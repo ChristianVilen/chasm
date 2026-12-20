@@ -731,8 +731,9 @@ pub mod polled {
     use chasm_shim_protocol::framing::HEADER_LEN;
 
     use super::{
-        BridgeFrame, BridgeHandshake, MAX_BRIDGE_PAYLOAD_LEN, MAX_HANDSHAKE_FRAME_LEN,
-        decode_bridge_frame, decode_handshake, parse_header, verify_checksum,
+        BridgeFrame, BridgeHandshake, BulkFrame, MAX_BRIDGE_PAYLOAD_LEN, MAX_BULK_CHUNK_LEN,
+        MAX_HANDSHAKE_FRAME_LEN, decode_bridge_frame, decode_bulk_frame, decode_handshake,
+        parse_header, verify_checksum,
     };
 
     const POLL_SLICE: Duration = Duration::from_millis(100);
@@ -743,8 +744,17 @@ pub mod polled {
         deadline: Instant,
         stop: &AtomicBool,
     ) -> io::Result<BridgeHandshake> {
-        let Some(payload) = read_payload(fd, MAX_HANDSHAKE_FRAME_LEN, || Some(deadline), stop)?
-        else {
+        read_handshake_with(fd, || Some(deadline), stop)
+    }
+
+    /// Reads one [`BridgeHandshake`] frame consulting `deadline()` on every
+    /// poll slice so cancellation interrupts slow SSH startups promptly.
+    pub fn read_handshake_with(
+        fd: RawFd,
+        deadline: impl Fn() -> Option<Instant>,
+        stop: &AtomicBool,
+    ) -> io::Result<BridgeHandshake> {
+        let Some(payload) = read_payload(fd, MAX_HANDSHAKE_FRAME_LEN, deadline, stop)? else {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "bridge closed before ready frame",
@@ -763,6 +773,18 @@ pub mod polled {
     ) -> io::Result<Option<BridgeFrame>> {
         read_payload(fd, MAX_BRIDGE_PAYLOAD_LEN, deadline, stop)?
             .map(|payload| decode_bridge_frame(&payload))
+            .transpose()
+    }
+
+    /// Reads one [`BulkFrame`], consulting `deadline()` on every poll slice so
+    /// half-open uploads time out and cancellations abort promptly.
+    pub fn read_bulk_frame(
+        fd: RawFd,
+        deadline: impl Fn() -> Option<Instant>,
+        stop: &AtomicBool,
+    ) -> io::Result<Option<BulkFrame>> {
+        read_payload(fd, MAX_BULK_CHUNK_LEN as u32 + 9, deadline, stop)?
+            .map(|payload| decode_bulk_frame(&payload))
             .transpose()
     }
 

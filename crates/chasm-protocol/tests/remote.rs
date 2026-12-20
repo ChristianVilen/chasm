@@ -255,6 +255,7 @@ fn remote_types_round_trip_and_unknown_variants_fail() {
                 prompt: "fix csv".into(),
                 attachments: Vec::new(),
                 snapshot: None,
+                trust_setup: false,
             }),
         },
         Action::CancelLaunch {

@@ -503,7 +503,7 @@ pub use file_mention::{MentionMenu, OpenMentioned};
 pub use found_message::FoundMessage;
 pub use git_mention::{NoComposer, ReferInChat, Referred, ShowGitReference};
 pub use kept::KeptAnswers;
-pub use launch::{UseCurrentFilesRequested, WorktreeChosen, WorktreeStarted};
+pub use launch::{LocalDraftSwitched, UseCurrentFilesRequested, WorktreeChosen, WorktreeStarted};
 pub(crate) use message_link::TurnAt;
 pub use message_link::{MessageLinkCopied, QuoteCopied};
 pub(crate) use path_probe::PathProbe;
@@ -1584,6 +1584,9 @@ impl ChatView {
 
     /// Opens or closes pasted text `i` of the prompt on row `key`.
     pub(super) fn toggle_pasted(&mut self, key: RowKey, i: usize, cx: &mut Context<Self>) {
+        if self.is_remote(cx) {
+            return;
+        }
         let which = (key.clone(), i);
         self.wells
             .retain(|(k, w), _| !(*k == key && *w == rows::Well::Pasted(i)));

@@ -84,6 +84,14 @@ pub trait Connector: Send + 'static {
         None
     }
 
+    /// Bounded window during which `Refusal::UiLocked` is retried with backoff
+    /// (for example while a stale remote bridge expires its heartbeat and
+    /// releases `ui.lock`). `None` reports `UiLocked` immediately as an
+    /// explicit second-app conflict.
+    fn ui_lock_retry_window(&self) -> Option<Duration> {
+        None
+    }
+
     /// chasmd refused `hello` for its protocol with `refusal`: replaces it,
     /// if this connector may, so connecting again reaches a chasmd that
     /// speaks the client's protocol. Returns whether chasmd was asked to
@@ -945,10 +953,19 @@ fn run(
     let mut delay = min;
     let mut last_error: Option<String> = None;
     let mut starting = false;
+    let mut ui_lock_since: Option<Instant> = None;
+    let mut was_paused = false;
+    let ui_lock_window = connector.ui_lock_retry_window();
     loop {
         let mut shared = inner.lock();
         while !shared.stopped && (shared.paused || (!shared.retry && shared.core.is_blocked())) {
+            if shared.paused {
+                was_paused = true;
+            }
             shared = inner.wake.wait(shared).unwrap_or_else(|e| e.into_inner());
+        }
+        if std::mem::take(&mut was_paused) {
+            ui_lock_since = None;
         }
         let retried = std::mem::take(&mut shared.retry);
         if retried {
@@ -956,6 +973,7 @@ fn run(
             connector.reset();
             delay = min;
             last_error = None;
+            ui_lock_since = None;
             shared = inner.lock();
         }
         // Each attempt adds events: wait for the consumer like the socket
@@ -972,13 +990,29 @@ fn run(
         // A welcome that does not last is a failure: backing off must not
         // restart from the minimum each time.
         let was_starting = std::mem::take(&mut starting);
+        let mut saw_ui_lock = false;
         let (welcomed, healthy, failure, crash_loop, identity_mismatch) = match connector.connect()
         {
-            Ok(stream) => match serve(inner, stream) {
+            Ok(stream) => match serve(inner, stream, ui_lock_window, ui_lock_since) {
                 Some(Served::Welcomed { uptime, error }) => {
+                    ui_lock_since = None;
                     let healthy = uptime >= healthy_after;
                     let failure = (!healthy).then(|| error.unwrap_or(Client::EARLY_CLOSE.into()));
                     (true, healthy, failure, false, connector.identity_mismatch())
+                }
+                Some(Served::UiLocked) => {
+                    saw_ui_lock = true;
+                    ui_lock_since.get_or_insert_with(Instant::now);
+                    (
+                        false,
+                        false,
+                        Some(
+                            "remote UI lock is held; waiting for previous connection to expire"
+                                .into(),
+                        ),
+                        false,
+                        None,
+                    )
                 }
                 Some(Served::NotWelcomed) => {
                     (false, false, None, false, connector.identity_mismatch())
@@ -1036,6 +1070,7 @@ fn run(
         // A welcome, refusal, or identity change ends the failure: the next one is new.
         if healthy || shared.core.is_blocked() {
             last_error = None;
+            ui_lock_since = None;
         }
         if let ConnState::Incompatible(Incompatible::Refused(refusal @ Refusal::Protocol { .. })) =
             shared.core.state()
@@ -1055,6 +1090,11 @@ fn run(
         }
         let wait = if starting {
             STARTING_RETRY.min(min)
+        } else if saw_ui_lock
+            && let (Some(window), Some(since)) = (ui_lock_window, ui_lock_since)
+        {
+            let left = window.saturating_sub(since.elapsed());
+            delay.min(left)
         } else {
             delay
         };
@@ -1108,6 +1148,9 @@ enum Served {
         /// The read error that ended it, if it was not a clean close.
         error: Option<String>,
     },
+    /// chasmd refused `Hello` with `Refusal::UiLocked` while within the
+    /// connector's bounded stale-lock retry window.
+    UiLocked,
     NotWelcomed,
     /// chasmd answered before welcoming with a frame this build can't
     /// decode, such as one of a protocol it misreads: retrying alone won't
@@ -1117,7 +1160,12 @@ enum Served {
 
 /// Runs one connection until it ends. Returns `None` once the client
 /// stopped.
-fn serve(inner: &Inner, stream: IpcStream) -> Option<Served> {
+fn serve(
+    inner: &Inner,
+    stream: IpcStream,
+    ui_lock_window: Option<Duration>,
+    ui_lock_since: Option<Instant>,
+) -> Option<Served> {
     let (Ok(write_half), Ok(control)) = (stream.try_clone(), stream.try_clone()) else {
         return Some(Served::NotWelcomed);
     };
@@ -1145,6 +1193,7 @@ fn serve(inner: &Inner, stream: IpcStream) -> Option<Served> {
     let mut welcomed_at = None;
     let mut unreadable = None;
     let mut read_error = None;
+    let mut ui_locked = false;
     let mut reader = BufReader::new(stream);
     loop {
         let payload = match wire::read_payload(&mut reader) {
@@ -1161,6 +1210,18 @@ fn serve(inner: &Inner, stream: IpcStream) -> Option<Served> {
             false => Err(e),
             true => Ok(wire::routing(&payload)),
         });
+        if !welcomed
+            && matches!(
+                msg,
+                Ok(ServerMsg::Refused {
+                    reason: Refusal::UiLocked {}
+                })
+            )
+            && ui_lock_window.is_some_and(|w| ui_lock_since.is_none_or(|s| s.elapsed() < w))
+        {
+            ui_locked = true;
+            break;
+        }
         let mut shared = inner.lock();
         let fx = match msg {
             Ok(msg) => shared.core.on_msg(msg),
@@ -1193,13 +1254,14 @@ fn serve(inner: &Inner, stream: IpcStream) -> Option<Served> {
         }
     }
     let _ = writer.join();
-    alive.then_some(match (welcomed, unreadable) {
-        (true, _) => Served::Welcomed {
+    alive.then_some(match (welcomed, ui_locked, unreadable) {
+        (true, _, _) => Served::Welcomed {
             uptime: welcomed_at.map_or(Duration::ZERO, |at| at.elapsed()),
             error: read_error,
         },
-        (false, Some(error)) => Served::Unreadable(error),
-        (false, None) => Served::NotWelcomed,
+        (false, true, _) => Served::UiLocked,
+        (false, false, Some(error)) => Served::Unreadable(error),
+        (false, false, None) => Served::NotWelcomed,
     })
 }
 
@@ -1723,6 +1785,230 @@ mod tests {
         }
 
         drop(go_tx);
+        drop(client);
+    }
+
+    #[test]
+    fn ui_lock_retry_reconnects_when_lock_clears_within_window() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::sync::atomic::AtomicBool;
+
+        struct UiLockConnector {
+            attempts: Arc<AtomicUsize>,
+            window: Duration,
+        }
+
+        impl Connector for UiLockConnector {
+            fn connect(&mut self) -> io::Result<IpcStream> {
+                let n = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                let (client, mut server) = UnixStream::pair()?;
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(server.try_clone().unwrap());
+                    let _ = wire::read::<ClientMsg>(&mut reader);
+                    let reply = if n < 3 {
+                        ServerMsg::Refused {
+                            reason: Refusal::UiLocked {},
+                        }
+                    } else {
+                        ServerMsg::Welcome {
+                            protocol: chasm_protocol::PROTOCOL,
+                            instance: chasm_model::InstanceId(crate::new_action_id().0),
+                            build_id: "b".into(),
+                            build_seq: 1,
+                            projection_epoch: 1,
+                            phase: DaemonPhase::Ready {},
+                            store_id: "store-1".into(),
+                        }
+                    };
+                    let _ = wire::write(&mut server, &reply);
+                    let _ = server.flush();
+                    // Keep the welcomed stream open until client drops it.
+                    let _ = wire::read::<ClientMsg>(&mut reader);
+                });
+                Ok(client)
+            }
+
+            fn ui_lock_retry_window(&self) -> Option<Duration> {
+                Some(self.window)
+            }
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let connector = UiLockConnector {
+            attempts: attempts.clone(),
+            window: Duration::from_secs(2),
+        };
+        let config = Config {
+            channel: "test".into(),
+            kind: chasm_protocol::ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        };
+        let (client, events) = Client::with_backoff(
+            config,
+            connector,
+            Duration::from_millis(10),
+            Duration::from_millis(20),
+        );
+        let saw_incompatible = Arc::new(AtomicBool::new(false));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "timed out waiting for Ready after UiLocked"
+            );
+            match events.recv_timeout(left).unwrap() {
+                Event::State(ConnState::Incompatible(_)) => {
+                    saw_incompatible.store(true, Ordering::SeqCst);
+                }
+                Event::State(ConnState::Ready) => break,
+                _ => {}
+            }
+        }
+        assert!(!saw_incompatible.load(Ordering::SeqCst));
+        assert!(attempts.load(Ordering::SeqCst) >= 3);
+        drop(client);
+    }
+
+    #[test]
+    fn ui_lock_retry_reports_conflict_after_window_expires() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        struct AlwaysLockedConnector {
+            attempts: Arc<AtomicUsize>,
+            window: Duration,
+        }
+
+        impl Connector for AlwaysLockedConnector {
+            fn connect(&mut self) -> io::Result<IpcStream> {
+                self.attempts.fetch_add(1, Ordering::SeqCst);
+                let (client, mut server) = UnixStream::pair()?;
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(server.try_clone().unwrap());
+                    let _ = wire::read::<ClientMsg>(&mut reader);
+                    let _ = wire::write(
+                        &mut server,
+                        &ServerMsg::Refused {
+                            reason: Refusal::UiLocked {},
+                        },
+                    );
+                    let _ = server.flush();
+                });
+                Ok(client)
+            }
+
+            fn ui_lock_retry_window(&self) -> Option<Duration> {
+                Some(self.window)
+            }
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let connector = AlwaysLockedConnector {
+            attempts: attempts.clone(),
+            window: Duration::from_millis(80),
+        };
+        let config = Config {
+            channel: "test".into(),
+            kind: chasm_protocol::ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        };
+        let (client, events) = Client::with_backoff(
+            config,
+            connector,
+            Duration::from_millis(15),
+            Duration::from_millis(25),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for UiLocked conflict");
+            if matches!(
+                events.recv_timeout(left).unwrap(),
+                Event::State(ConnState::Incompatible(Incompatible::Refused(
+                    Refusal::UiLocked {}
+                )))
+            ) {
+                break;
+            }
+        }
+        assert!(attempts.load(Ordering::SeqCst) >= 2);
+        drop(client);
+    }
+
+    #[test]
+    fn ui_lock_retry_window_does_not_reset_on_transient_eof() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        struct AlternatingConnector {
+            attempts: Arc<AtomicUsize>,
+            window: Duration,
+        }
+
+        impl Connector for AlternatingConnector {
+            fn connect(&mut self) -> io::Result<IpcStream> {
+                let n = self.attempts.fetch_add(1, Ordering::SeqCst);
+                let (client, mut server) = UnixStream::pair()?;
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(server.try_clone().unwrap());
+                    let _ = wire::read::<ClientMsg>(&mut reader);
+                    if n.is_multiple_of(2) {
+                        let _ = wire::write(
+                            &mut server,
+                            &ServerMsg::Refused {
+                                reason: Refusal::UiLocked {},
+                            },
+                        );
+                        let _ = server.flush();
+                    }
+                    // On odd attempts, close immediately (EOF / Served::NotWelcomed).
+                });
+                Ok(client)
+            }
+
+            fn ui_lock_retry_window(&self) -> Option<Duration> {
+                Some(self.window)
+            }
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let connector = AlternatingConnector {
+            attempts: attempts.clone(),
+            window: Duration::from_millis(80),
+        };
+        let config = Config {
+            channel: "test".into(),
+            kind: chasm_protocol::ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        };
+        let (client, events) = Client::with_backoff(
+            config,
+            connector,
+            Duration::from_millis(10),
+            Duration::from_millis(20),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "ui_lock window reset on transient EOF instead of expiring"
+            );
+            if matches!(
+                events.recv_timeout(left).unwrap(),
+                Event::State(ConnState::Incompatible(Incompatible::Refused(
+                    Refusal::UiLocked {}
+                )))
+            ) {
+                break;
+            }
+        }
+        assert!(attempts.load(Ordering::SeqCst) >= 3);
         drop(client);
     }
 }

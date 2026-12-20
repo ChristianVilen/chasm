@@ -4882,28 +4882,44 @@ impl Shell {
         let reg = HostRegistry::try_global(cx)?;
         let reg = reg.read(cx);
         let host_name = reg.host_display_name(self.host.id()).to_owned();
+        let (dest_store_id, dest_channel) = reg
+            .entry(self.host.id())
+            .and_then(|e| e.record())
+            .map(|r| (r.store_id.clone(), r.channel.clone()))
+            .unwrap_or_default();
         let (proj_group, wt_group) = self.model.worktree(worktree)?;
         let origin = crate::transfer::TransferOriginStore::try_get(self.host.id(), worktree, cx);
         let local_index = reg.local().hub().read(cx).index()?;
-        let (local_project, local_project_name) = origin
+        let local_projects: Vec<crate::transfer::LocalGitProject> = local_index
+            .values()
+            .filter_map(|r| match r {
+                Row::Project(p) if p.kind == ProjectKind::Git => {
+                    Some(crate::transfer::LocalGitProject {
+                        project: p.id.clone(),
+                        name: p.name.clone(),
+                        main_root: p.root.clone(),
+                        main_branch: None,
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        // Match ONLY via a verified `TransferOrigin` (or a unique confirmed
+        // `RepoPairing` loaded inside `BringBackMachine`). Never guess by
+        // display name — unrelated repos frequently share names.
+        let verified_local = origin
             .as_ref()
             .and_then(|o| o.local_project.as_ref())
             .and_then(|pid| {
-                local_index.values().find_map(|r| match r {
-                    Row::Project(p) if p.id == *pid && p.kind == ProjectKind::Git => {
-                        Some((p.id.clone(), p.name.clone()))
-                    }
-                    _ => None,
-                })
-            })
-            .or_else(|| {
-                local_index.values().find_map(|r| match r {
-                    Row::Project(p) if p.name == proj_group.name && p.kind == ProjectKind::Git => {
-                        Some((p.id.clone(), p.name.clone()))
-                    }
-                    _ => None,
-                })
-            })?;
+                local_projects
+                    .iter()
+                    .find(|p| p.project == *pid)
+                    .map(|p| (p.project.clone(), p.name.clone()))
+            });
+        let (local_project, local_project_name) = match verified_local {
+            Some((pid, name)) => (Some(pid), name),
+            None => (None, String::new()),
+        };
         let remote_agent_working = wt_group
             .agents
             .iter()
@@ -4911,12 +4927,15 @@ impl Shell {
         Some(crate::transfer::BringBackContext {
             server_id,
             host_name,
+            dest_store_id,
+            dest_channel,
             remote_project: proj_group.id.clone(),
             remote_worktree: worktree.clone(),
             remote_branch: (!wt_group.detached).then(|| wt_group.label.clone()),
             remote_agent_working,
             local_project,
             local_project_name,
+            local_projects,
             origin,
         })
     }
@@ -5718,6 +5737,7 @@ pub(crate) enum WindowEvent {
     SwitchHost(crate::hosts::ServerId),
     OpenRemoteProject(crate::hosts::ServerId),
     CopyFromLocal(crate::hosts::ServerId),
+    OpenLocalSession(SessionId),
     OpenLocalWorktree(WorktreeRef),
     OpenSettings(SettingsRequest),
     SettingsClosed,
@@ -6006,6 +6026,16 @@ impl Root {
                     });
                 }
             }
+            WindowEvent::OpenLocalSession(session) => {
+                self.activate_host(HostId::Local, window, cx);
+                if let Some(local) = self.shells.get(&HostId::Local).cloned() {
+                    local.update(cx, |s, cx| {
+                        s.show(Selection::Agent(*session), cx);
+                        s.focus_selected = true;
+                    });
+                }
+                cx.notify();
+            }
             WindowEvent::OpenLocalWorktree(worktree) => {
                 self.activate_host(HostId::Local, window, cx);
                 if let Some(local) = self.shells.get(&HostId::Local).cloned() {
@@ -6218,6 +6248,8 @@ impl Root {
         };
         let model = shell_entity.read(cx).model.clone();
         let existing = self.while_away.get(&server_id);
+        // Per-cause deadlines aren't carried on the wire yet; omit them rather
+        // than attributing one request's expiry to another on the same session.
         let summary = crate::reconnect::build_while_away_summary(
             server_id.clone(),
             &model,

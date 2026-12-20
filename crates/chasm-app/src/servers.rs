@@ -390,6 +390,7 @@ pub enum SetupPhase {
         expected_store_id: String,
         actual_store_id: String,
         remote_bin: Option<String>,
+        pending_launches: usize,
     },
     ConfirmInstall {
         target: SetupTarget,
@@ -503,8 +504,10 @@ pub enum SetupEvent {
         expected_store_id: String,
         actual_store_id: String,
         remote_bin: Option<String>,
+        pending_launches: usize,
     },
     ConfirmRePair,
+    ConfirmAbandonAndRePair,
     ToggleDetails,
     ToggleManual,
     StartInstall,
@@ -528,6 +531,7 @@ pub enum SetupEffect {
         id: ServerId,
         store_id: String,
         remote_bin: Option<String>,
+        abandon_pending_launches: bool,
     },
     RunCopyBinaries {
         target: SetupTarget,
@@ -600,6 +604,7 @@ impl SetupMachine {
                 expected_store_id,
                 actual_store_id,
                 remote_bin,
+                pending_launches,
             } => {
                 let target = match &self.phase {
                     SetupPhase::Checking { target } => target.clone(),
@@ -612,6 +617,7 @@ impl SetupMachine {
                     expected_store_id,
                     actual_store_id,
                     remote_bin,
+                    pending_launches,
                 };
                 Vec::new()
             }
@@ -629,6 +635,24 @@ impl SetupMachine {
                     id: existing_id,
                     store_id: actual_store_id,
                     remote_bin,
+                    abandon_pending_launches: false,
+                }]
+            }
+            SetupEvent::ConfirmAbandonAndRePair => {
+                let SetupPhase::IdentityMismatch {
+                    existing_id,
+                    actual_store_id,
+                    remote_bin,
+                    ..
+                } = self.phase.clone()
+                else {
+                    return Vec::new();
+                };
+                vec![SetupEffect::RePairExisting {
+                    id: existing_id,
+                    store_id: actual_store_id,
+                    remote_bin,
+                    abandon_pending_launches: true,
                 }]
             }
             SetupEvent::ToggleDetails => {
@@ -1634,6 +1658,7 @@ impl ServerSetupModal {
                 id,
                 store_id,
                 remote_bin,
+                abandon_pending_launches,
             } => {
                 let Some(reg) = self.registry.clone() else {
                     self.dispatch(
@@ -1643,7 +1668,13 @@ impl ServerSetupModal {
                     return;
                 };
                 let res = reg
-                    .update(cx, |r, cx| r.re_pair_remote(&id, store_id, remote_bin, cx))
+                    .update(cx, |r, cx| {
+                        if abandon_pending_launches {
+                            r.re_pair_remote_force(&id, store_id, remote_bin, cx)
+                        } else {
+                            r.re_pair_remote(&id, store_id, remote_bin, cx)
+                        }
+                    })
                     .map(|()| id);
                 self.dispatch(SetupEvent::Registered(res), cx);
             }
@@ -1738,9 +1769,16 @@ impl ServerSetupModal {
             (rec.destination == server.destination
                 && rec.channel == server.channel
                 && rec.store_id != server.store_id)
-                .then(|| (id.clone(), rec.display_name.clone(), rec.store_id.clone()))
+                .then(|| {
+                    (
+                        id.clone(),
+                        rec.display_name.clone(),
+                        rec.store_id.clone(),
+                        rec.pending_launches.len(),
+                    )
+                })
         });
-        if let Some((existing_id, display_name, expected_store_id)) = dest_match {
+        if let Some((existing_id, display_name, expected_store_id, pending_launches)) = dest_match {
             self.dispatch(
                 SetupEvent::IdentityMismatchDetected {
                     existing_id,
@@ -1748,6 +1786,7 @@ impl ServerSetupModal {
                     expected_store_id,
                     actual_store_id: server.store_id,
                     remote_bin: server.remote_bin,
+                    pending_launches,
                 },
                 cx,
             );
@@ -2105,38 +2144,70 @@ impl Render for ServerSetupModal {
                 display_name,
                 expected_store_id,
                 actual_store_id,
+                pending_launches,
                 ..
-            } => div()
-                .flex()
-                .flex_col()
-                .gap(style::r(12.))
-                .child(
-                    div()
-                        .ty(style::ty::UI)
-                        .text_color(style::fail())
-                        .child(format!(
-                            "The server at {display_name} reported store {actual_store_id}, but this app pinned {expected_store_id}. Pending actions are paused. Only re-pair if you intentionally rebuilt or replaced the server."
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(style::r(8.))
-                        .child(
-                            Self::button("server-setup-cancel", "Cancel", false, true).on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.dispatch(SetupEvent::Cancel, cx)
-                                }),
-                            ),
+            } => {
+                let has_pending = *pending_launches > 0;
+                let noun = if *pending_launches == 1 {
+                    "launch"
+                } else {
+                    "launches"
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(style::r(12.))
+                    .child(
+                        div()
+                            .ty(style::ty::UI)
+                            .text_color(style::fail())
+                            .child(format!(
+                                "The server at {display_name} reported store {actual_store_id}, but this app pinned {expected_store_id}. Pending actions are paused. Only re-pair if you intentionally rebuilt or replaced the server."
+                            )),
+                    )
+                    .when(has_pending, |d| {
+                        d.child(
+                            div()
+                                .p(style::r(10.))
+                                .rounded(style::radius::R6)
+                                .bg(style::well())
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::wait())
+                                .child(format!(
+                                    "{pending_launches} unresolved {noun} belong to the old store identity and cannot be checked on it. Abandoning clears them locally before re-pairing."
+                                )),
                         )
-                        .child(
-                            Self::button("server-setup-repair", "Re-pair server", true, true)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(style::r(8.))
+                            .child(
+                                Self::button("server-setup-cancel", "Cancel", false, true).on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.dispatch(SetupEvent::Cancel, cx)
+                                    }),
+                                ),
+                            )
+                            .child(if has_pending {
+                                Self::button(
+                                    "server-setup-repair",
+                                    "Abandon & Re-pair",
+                                    true,
+                                    true,
+                                )
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.dispatch(SetupEvent::ConfirmRePair, cx)
-                                })),
-                        ),
-                ),
+                                    this.dispatch(SetupEvent::ConfirmAbandonAndRePair, cx)
+                                }))
+                            } else {
+                                Self::button("server-setup-repair", "Re-pair server", true, true)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.dispatch(SetupEvent::ConfirmRePair, cx)
+                                    }))
+                            }),
+                    )
+            }
             SetupPhase::ConfirmInstall {
                 target,
                 details,
@@ -2783,6 +2854,7 @@ mod tests {
             expected_store_id: "store-old".into(),
             actual_store_id: "store-new".into(),
             remote_bin: Some("/usr/local/bin/chasm".into()),
+            pending_launches: 0,
         });
         assert!(effects.is_empty());
         assert!(matches!(machine.phase, SetupPhase::IdentityMismatch { .. }));
@@ -2790,9 +2862,20 @@ mod tests {
         assert_eq!(
             effects,
             vec![SetupEffect::RePairExisting {
+                id: existing_id.clone(),
+                store_id: "store-new".into(),
+                remote_bin: Some("/usr/local/bin/chasm".into()),
+                abandon_pending_launches: false,
+            }]
+        );
+        let abandon = machine.transition(SetupEvent::ConfirmAbandonAndRePair);
+        assert_eq!(
+            abandon,
+            vec![SetupEffect::RePairExisting {
                 id: existing_id,
                 store_id: "store-new".into(),
                 remote_bin: Some("/usr/local/bin/chasm".into()),
+                abandon_pending_launches: true,
             }]
         );
     }

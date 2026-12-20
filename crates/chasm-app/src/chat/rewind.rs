@@ -685,11 +685,28 @@ impl Rewind {
         let attachments = &prompt.attachments;
         // Alone, they are what the row has to tell the prompt by.
         let named = prompt.label.is_empty();
+        let is_remote = !self.hub.read(cx).host().is_local();
         let chips: Vec<AnyElement> = (attachments.iter().take(CHIPS).enumerate())
             .map(|(n, a)| {
-                attachments::inline_chip(a, named, window, cx)
-                    .debug_selector(move || format!("rewind-chip-{}-{}", at + 1, n + 1))
-                    .into_any_element()
+                if is_remote {
+                    let (label, _) = super::rows::remote_attachment_summary(a);
+                    div()
+                        .debug_selector(move || format!("rewind-chip-{}-{}", at + 1, n + 1))
+                        .px(style::space::S6)
+                        .py(px(1.))
+                        .rounded(style::radius::R4)
+                        .border_1()
+                        .border_color(style::border())
+                        .bg(style::well())
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .child(SharedString::from(label))
+                        .into_any_element()
+                } else {
+                    attachments::inline_chip(a, named, window, cx)
+                        .debug_selector(move || format!("rewind-chip-{}-{}", at + 1, n + 1))
+                        .into_any_element()
+                }
             })
             .collect();
         let more = attachments.len().saturating_sub(CHIPS);

@@ -3009,21 +3009,38 @@ impl SettingsPage {
                             ),
                     )
                     .when(pending_count > 0, |d| {
+                        let noun = if pending_count == 1 {
+                            "launch"
+                        } else {
+                            "launches"
+                        };
                         d.child(
                             div()
                                 .ty(style::ty::CAPTION)
                                 .text_color(style::wait())
                                 .child(format!(
-                                    "{pending_count} pending {} must be resolved before forgetting this server.",
-                                    if pending_count == 1 {
-                                        "launch"
-                                    } else {
-                                        "launches"
-                                    }
+                                    "{pending_count} unresolved {noun}. Resolve before forgetting, or abandon if the old server is gone."
                                 )),
                         )
                     })
                     .when(confirming_forget, |d| {
+                        let noun = if pending_count == 1 {
+                            "launch"
+                        } else {
+                            "launches"
+                        };
+                        let body = if pending_count > 0 {
+                            format!(
+                                "{pending_count} unresolved {noun} cannot be checked if the old server is gone or wiped. Abandoning removes this saved connection locally only; running agents and server data stay untouched."
+                            )
+                        } else {
+                            "Removes this saved connection locally only. Running agents and server data stay untouched.".to_owned()
+                        };
+                        let confirm_label = if pending_count > 0 {
+                            "Abandon & Forget"
+                        } else {
+                            "Forget"
+                        };
                         d.child(
                             div()
                                 .p(style::r(10.))
@@ -3037,7 +3054,7 @@ impl SettingsPage {
                                     div()
                                         .ty(style::ty::CAPTION)
                                         .text_color(style::text2())
-                                        .child("Removes this saved connection locally only. Running agents and server data stay untouched."),
+                                        .child(body),
                                 )
                                 .child(
                                     div()
@@ -3058,7 +3075,7 @@ impl SettingsPage {
                                         .child(
                                             button(
                                                 format!("settings-server-forget-confirm-{server_id}"),
-                                                "Forget",
+                                                confirm_label,
                                             )
                                                 .on_click(cx.listener(
                                                     move |this, _: &ClickEvent, _, cx| {
@@ -3067,10 +3084,17 @@ impl SettingsPage {
                                                             HostRegistry::try_global(cx)
                                                         {
                                                             match reg.update(cx, |r, cx| {
-                                                                r.remove_remote(
-                                                                    &srv_forget_confirm,
-                                                                    cx,
-                                                                )
+                                                                if pending_count > 0 {
+                                                                    r.remove_remote_force(
+                                                                        &srv_forget_confirm,
+                                                                        cx,
+                                                                    )
+                                                                } else {
+                                                                    r.remove_remote(
+                                                                        &srv_forget_confirm,
+                                                                        cx,
+                                                                    )
+                                                                }
                                                             }) {
                                                                 Ok(_) => this.servers.error = None,
                                                                 Err(e) => {

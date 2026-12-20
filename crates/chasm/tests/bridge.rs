@@ -119,6 +119,10 @@ fn main() {
             "bridge_bulk_transfer_upload_resume_download_and_rejections",
             bridge_bulk_transfer_upload_resume_download_and_rejections,
         ),
+        (
+            "bridge_bulk_upload_heartbeat_timeout_releases_lock",
+            bridge_bulk_upload_heartbeat_timeout_releases_lock,
+        ),
     ];
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") {
@@ -1161,4 +1165,96 @@ fn bridge_bulk_transfer_upload_resume_download_and_rejections() {
     assert_eq!(dl.received_bytes, total_bytes);
     assert_eq!(dl.sha256, sha_hex);
     assert_eq!(std::fs::read(&dl_dest).unwrap(), payload);
+}
+
+fn bridge_bulk_upload_heartbeat_timeout_releases_lock() {
+    use sha2::{Digest, Sha256};
+
+    let chasm = Chasm::start("bridge-hb-up", 0);
+    let status: BridgeStatus =
+        serde_json::from_str(&chasm.ok(&["bridge", "--status", "--channel", &chasm.channel]))
+            .unwrap();
+    let store_id = status.store_id.unwrap();
+    let sha_hex: String = Sha256::digest(b"hello")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let mut cmd = std::process::Command::new(chasm_bin());
+    cmd.args([
+        "bridge",
+        "--channel",
+        &chasm.channel,
+        "--store-id",
+        &store_id,
+        "--transfer-upload",
+        "tx-hb-timeout",
+        "--expected-bytes",
+        "5",
+        "--expected-sha256",
+        &sha_hex,
+        "--heartbeat-timeout-ms",
+        "200",
+    ])
+    .env("HOME", chasm.home.path())
+    .env("CHASM_CHANNEL", &chasm.channel)
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped());
+    for (k, v) in &chasm.vars {
+        cmd.env(k, v);
+    }
+    let start = Instant::now();
+    let mut child = cmd.spawn().unwrap();
+    let _held_stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let handshake = chasm_client::bridge::read_handshake(&mut stdout).unwrap();
+    assert!(matches!(handshake, BridgeHandshake::Ready(_)));
+    let resume = chasm_client::bridge::read_bulk_frame(&mut stdout).unwrap();
+    assert!(matches!(
+        resume,
+        Some(chasm_client::bridge::BulkFrame::Resume(_))
+    ));
+
+    // Stay silent past heartbeat_timeout_ms; bridge must exit and release lock.
+    let err_frame = chasm_client::bridge::read_bulk_frame(&mut stdout).unwrap();
+    assert!(matches!(
+        err_frame,
+        Some(chasm_client::bridge::BulkFrame::Error(e)) if e.code == "timeout"
+    ));
+    let status = child.wait().unwrap();
+    assert!(!status.success());
+    assert!(start.elapsed() < Duration::from_secs(5));
+
+    // Lock is released: a fresh upload with the same transfer_id succeeds.
+    let tmp = tempfile::tempdir().unwrap();
+    let bundle = tmp.path().join("ok.bundle");
+    std::fs::write(&bundle, b"hello").unwrap();
+    let mut env = vec![
+        ("HOME".into(), chasm.home.path().display().to_string()),
+        ("CHASM_CHANNEL".into(), chasm.channel.clone()),
+    ];
+    for (k, v) in &chasm.vars {
+        env.push(((*k).to_owned(), v.to_string_lossy().into_owned()));
+    }
+    let cfg = SshConfig::new(
+        SshTransport::Command {
+            program: chasm_bin(),
+            args: Vec::new(),
+            env,
+        },
+        &chasm.channel,
+    )
+    .with_pinned_store_id(&store_id);
+    let receipt = upload_transfer_bundle(
+        &cfg,
+        "tx-hb-timeout",
+        &bundle,
+        5,
+        &sha_hex,
+        10 << 20,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(receipt.received_bytes, 5);
 }

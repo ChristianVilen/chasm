@@ -83,6 +83,11 @@ pub struct RemoteLaunch {
     /// Opaque reference to a pre-staged, verified destination-side snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<String>,
+    /// Whether the user explicitly trusted project setup hooks for a
+    /// snapshot-backed launch. Older payloads omitting this field default to
+    /// `false` so hooks never run without explicit consent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trust_setup: bool,
 }
 
 /// Where a [`RemoteLaunch`] creates or opens its session.

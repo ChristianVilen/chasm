@@ -90,6 +90,10 @@ impl TransferGuard {
 /// Headroom kept free in addition to the bundle size when admitting staging.
 const FREE_SPACE_HEADROOM: u64 = 4 << 20;
 
+/// Default TTL for abandoned `preparing`, `receiving`, and `staged` transfers
+/// and unreferenced staging files (24 hours).
+pub(crate) const DEFAULT_STAGING_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+
 /// Durable worktree reservation stored in `transfers.reservation_json` for
 /// standalone (non-launch) `ReserveAndSetup` operations.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -112,8 +116,14 @@ pub(crate) fn returns_dir(shared: &Shared) -> PathBuf {
     shared.paths.data_dir.join("transfers").join("returns")
 }
 
-/// Startup reconciliation: marks any `setting_up` transfer with an in-flight
-/// hook as `hook:{index}:uncertain` so retries never silently rerun it.
+/// Startup reconciliation:
+/// - Marks any `setting_up` transfer with an in-flight hook as
+///   `hook:{index}:uncertain` so retries never silently rerun it.
+/// - Releases interrupted `reserved` return materializations whose worktree
+///   and branch were not created yet back to `imported` so retries start
+///   cleanly.
+/// - Cleans abandoned `preparing`/`receiving`/`staged` rows and stale files
+///   past [`DEFAULT_STAGING_TTL_MS`].
 pub(crate) fn reconcile(shared: &Shared) -> Vec<String> {
     let mut errors = Vec::new();
     let rows: rusqlite::Result<Vec<(String, Option<String>)>> = shared.with_db(|db| {
@@ -151,6 +161,83 @@ pub(crate) fn reconcile(shared: &Shared) -> Vec<String> {
                 "cannot mark uncertain hook for transfer {transfer_id}: {e}"
             ));
         }
+    }
+    // Reset unmaterialized interrupted return reservations back to `imported`.
+    // Only reset when both filesystem and Git inspection affirmatively confirm
+    // absence; preserve reservations on transient inspection errors.
+    let return_rows = shared.with_db(|db| {
+        db.prepare(
+            "SELECT transfer_id, project_id, branch, worktree_path FROM transfers \
+             WHERE direction = 'return' AND state = 'reserved'",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()
+    });
+    match return_rows {
+        Ok(return_rows) => {
+            for (transfer_id, project_id, branch, wt_path) in return_rows {
+                let wt_exists = match wt_path.as_deref() {
+                    Some(p) => match Path::new(p).try_exists() {
+                        Ok(exists) => exists,
+                        Err(e) => {
+                            errors.push(format!(
+                                "cannot inspect reserved return worktree {p} for {transfer_id}: {e}"
+                            ));
+                            continue;
+                        }
+                    },
+                    None => false,
+                };
+                if wt_exists {
+                    continue;
+                }
+                let branch_exists = match branch.as_deref() {
+                    None => Ok(false),
+                    Some(branch) => (|| -> Result<bool, String> {
+                        let pid = ProjectId(project_id);
+                        let proj = crate::worktree::project_of(shared, &pid)?
+                            .ok_or_else(|| format!("project {} not found", pid.0))?;
+                        let profile = crate::profile::of_project(shared, &pid)?;
+                        let tools = crate::worktree::tools_for(shared, &profile)?;
+                        chasm_worktree::create::branch_exists(&tools, &proj.root, branch)
+                    })(),
+                };
+                match branch_exists {
+                    Ok(false) => {
+                        if let Err(e) = shared.with_db(|db| {
+                            db.execute(
+                                "UPDATE transfers \
+                                 SET state = 'imported', branch = NULL, worktree_path = NULL, \
+                                     setup_step = NULL, updated_at = ?2 \
+                                 WHERE transfer_id = ?1 AND direction = 'return' AND state = 'reserved'",
+                                params![transfer_id, now],
+                            )
+                        }) {
+                            errors.push(format!(
+                                "cannot reset interrupted return transfer {transfer_id}: {e}"
+                            ));
+                        }
+                    }
+                    Ok(true) => {}
+                    Err(e) => {
+                        errors.push(format!(
+                            "cannot inspect reserved return branch for {transfer_id}: {e}"
+                        ));
+                    }
+                }
+            }
+        }
+        Err(e) => errors.push(format!("cannot list reserved return transfers: {e}")),
+    }
+    if let Err(e) = cleanup_abandoned_staging(shared, DEFAULT_STAGING_TTL_MS) {
+        errors.push(format!("cannot clean abandoned transfer staging: {e:?}"));
     }
     errors
 }
@@ -378,6 +465,51 @@ fn verify_worktree_belongs_to_project(
         ));
     }
     Ok(real)
+}
+
+fn validate_pairing_for_dest(
+    db: &Connection,
+    shared: &Shared,
+    pairing_id: &str,
+    project: &ProjectId,
+) -> Result<(), Rejection> {
+    let row: Option<(String, String, String, String)> = db
+        .query_row(
+            "SELECT dest_store_id, dest_channel, dest_project_id, dest_common_git_dir \
+             FROM repo_pairings WHERE pairing_id = ?1",
+            [pairing_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(err_internal)?;
+    let Some((dest_store_id, dest_channel, dest_project_id, dest_common_git_dir)) = row else {
+        return Err(Rejection::Internal {
+            message: format!("unknown pairing_id {pairing_id:?}"),
+        });
+    };
+    if dest_store_id != shared.store_id
+        || dest_channel != shared.paths.channel.to_string()
+        || dest_project_id != project.0
+    {
+        return Err(Rejection::PayloadMismatch {});
+    }
+    if !dest_common_git_dir.is_empty() {
+        let proj_git_dir: Option<String> = db
+            .query_row(
+                "SELECT common_git_dir FROM projects WHERE project_id = ?1",
+                [&project.0],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err_internal)?
+            .flatten();
+        if let Some(actual) = proj_git_dir
+            && actual != dest_common_git_dir
+        {
+            return Err(Rejection::PayloadMismatch {});
+        }
+    }
+    Ok(())
 }
 
 /// Handles [`chasm_protocol::Action::Transfer`]. Returns `(result, cacheable)`.
@@ -786,74 +918,63 @@ fn confirm_pairing(
     }
     let normalized = origin_url.and_then(wt::normalize_origin_url);
     let now = now_ms();
-    let pairing_id = ActionId(ulid::Ulid::generate()).to_string();
+    let candidate_id = ActionId(ulid::Ulid::generate()).to_string();
+    // Resolve `dest_common_git_dir` before opening the write statement so we
+    // never hold `shared.db()` across `Catalog::load`.
+    let dest_common_git_dir: String =
+        if dest_store_id == shared.store_id && dest_channel == shared.paths.channel.to_string() {
+            let from_db = shared
+                .with_db(|db| {
+                    db.query_row(
+                        "SELECT COALESCE(common_git_dir, '') FROM projects WHERE project_id = ?1",
+                        [&dest_project_id.0],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                })
+                .map_err(|e| Rejection::Internal {
+                    message: e.to_string(),
+                })?
+                .unwrap_or_default();
+            if !from_db.is_empty() {
+                from_db
+            } else {
+                let tools = crate::worktree::tools(shared)
+                    .unwrap_or_else(|_| chasm_catalog::Tools::inherit());
+                chasm_catalog::Catalog::load(&tools, Path::new(dest_main_root))
+                    .ok()
+                    .map(|c| c.project.git_dir.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            }
+        } else {
+            String::new()
+        };
     let db = shared.db();
-    let existing_id: Option<String> = db
+    let row = db
         .query_row(
-            "SELECT pairing_id FROM repo_pairings \
-             WHERE source_store_id = ?1 AND source_project_id = ?2 \
-               AND dest_store_id = ?3 AND dest_channel = ?4 AND dest_project_id = ?5",
+            "INSERT INTO repo_pairings \
+             (pairing_id, source_store_id, source_project_id, dest_store_id, dest_channel, \
+              dest_project_id, dest_main_root, dest_common_git_dir, origin_url, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10) \
+             ON CONFLICT(source_store_id, source_project_id, dest_store_id, dest_channel, dest_project_id) \
+             DO UPDATE SET dest_main_root = excluded.dest_main_root, \
+                           dest_common_git_dir = CASE WHEN excluded.dest_common_git_dir <> '' THEN excluded.dest_common_git_dir ELSE repo_pairings.dest_common_git_dir END, \
+                           origin_url = COALESCE(excluded.origin_url, repo_pairings.origin_url), \
+                           updated_at = excluded.updated_at \
+             RETURNING pairing_id, source_store_id, source_project_id, dest_store_id, dest_channel, \
+                       dest_project_id, dest_main_root, dest_common_git_dir, origin_url, created_at, updated_at",
             params![
+                candidate_id,
                 source_store_id,
                 source_project_id.0,
                 dest_store_id,
                 dest_channel,
-                dest_project_id.0
+                dest_project_id.0,
+                dest_main_root,
+                dest_common_git_dir,
+                normalized,
+                now
             ],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| Rejection::Internal {
-            message: e.to_string(),
-        })?;
-    let id = existing_id.unwrap_or(pairing_id);
-    let dest_common_git_dir: String =
-        if dest_store_id == shared.store_id && dest_channel == shared.paths.channel.to_string() {
-            db.query_row(
-                "SELECT COALESCE(common_git_dir, '') FROM projects WHERE project_id = ?1",
-                [&dest_project_id.0],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| Rejection::Internal {
-                message: e.to_string(),
-            })?
-            .unwrap_or_default()
-        } else {
-            String::new()
-        };
-    db.execute(
-        "INSERT INTO repo_pairings \
-         (pairing_id, source_store_id, source_project_id, dest_store_id, dest_channel, \
-          dest_project_id, dest_main_root, dest_common_git_dir, origin_url, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10) \
-         ON CONFLICT(source_store_id, source_project_id, dest_store_id, dest_channel, dest_project_id) \
-         DO UPDATE SET dest_main_root = excluded.dest_main_root, \
-                       dest_common_git_dir = CASE WHEN excluded.dest_common_git_dir <> '' THEN excluded.dest_common_git_dir ELSE repo_pairings.dest_common_git_dir END, \
-                       origin_url = COALESCE(excluded.origin_url, repo_pairings.origin_url), \
-                       updated_at = excluded.updated_at",
-        params![
-            id,
-            source_store_id,
-            source_project_id.0,
-            dest_store_id,
-            dest_channel,
-            dest_project_id.0,
-            dest_main_root,
-            dest_common_git_dir,
-            normalized,
-            now
-        ],
-    )
-    .map_err(|e| Rejection::Internal {
-        message: e.to_string(),
-    })?;
-    let row = db
-        .query_row(
-            "SELECT pairing_id, source_store_id, source_project_id, dest_store_id, dest_channel, \
-                    dest_project_id, dest_main_root, dest_common_git_dir, origin_url, created_at, updated_at \
-             FROM repo_pairings WHERE pairing_id = ?1",
-            [&id],
             row_to_pairing,
         )
         .map_err(|e| Rejection::Internal {
@@ -1156,6 +1277,9 @@ fn stage_begin(
     let dir_str = direction_to_sql(direction);
     let now = now_ms();
     let db = shared.db();
+    if let Some(pid) = pairing_id {
+        validate_pairing_for_dest(&db, shared, pid, project)?;
+    }
     if let Some(existing) = load_record(&db, &transfer_id.0).map_err(err_internal)? {
         let existing_digest: Option<String> = db
             .query_row(
@@ -1258,19 +1382,25 @@ fn import_staged_locked(
     if expected_ref != dest_ref {
         return Err(Rejection::PayloadMismatch {});
     }
-    let proj = crate::worktree::project_of(shared, project)
-        .map_err(err_internal)?
-        .ok_or(Rejection::NotFound {})?;
-    let profile = crate::profile::of_project(shared, project).map_err(err_internal)?;
-    let tools = crate::worktree::tools_for(shared, &profile).map_err(err_internal)?;
     let bundle_path = staging_dir(shared).join(format!("{}.bundle", transfer_id.0));
     let manifest_json = serde_json::to_string(manifest).map_err(err_internal)?;
     let manifest_digest = sha256_hex(manifest_json.as_bytes());
     let now = now_ms();
 
-    {
+    let existing_proj = crate::worktree::project_of(shared, project).map_err(err_internal)?;
+    let (existing_pairing_id, existing_direction) = {
         let db = shared.db();
         if let Some(existing) = load_record(&db, &transfer_id.0).map_err(err_internal)? {
+            // Preserve NotFound precedence when the target project does not exist
+            // and this is not a new-repository seed transfer.
+            if existing_proj.is_none()
+                && !(manifest.is_seed
+                    && expected_prefix == INCOMING_PREFIX
+                    && matches!(existing.direction, TransferDirection::Seed {})
+                    && existing.pairing_id.is_some())
+            {
+                return Err(Rejection::NotFound {});
+            }
             let stored_digest: Option<String> = db
                 .query_row(
                     "SELECT manifest_digest FROM transfers WHERE transfer_id = ?1",
@@ -1280,10 +1410,22 @@ fn import_staged_locked(
                 .optional()
                 .map_err(err_internal)?
                 .flatten();
-            if existing.project_id != *project
-                || stored_digest.as_deref() != Some(manifest_digest.as_str())
-            {
+            if stored_digest.as_deref() != Some(manifest_digest.as_str()) {
                 return Err(Rejection::PayloadMismatch {});
+            }
+            // Allow idempotent replay of an already-seeded transfer even when
+            // the caller still supplies the pre-seed placeholder project ID.
+            let seeded_replay = matches!(existing.direction, TransferDirection::Seed {})
+                && existing.setup_step.as_deref() == Some("seeded")
+                && matches!(
+                    existing.state,
+                    TransferState::Imported {} | TransferState::Completed {}
+                );
+            if existing.project_id != *project && !seeded_replay {
+                return Err(Rejection::PayloadMismatch {});
+            }
+            if let Some(pid) = existing.pairing_id.as_deref() {
+                validate_pairing_for_dest(&db, shared, pid, &existing.project_id)?;
             }
             if matches!(
                 existing.state,
@@ -1295,7 +1437,206 @@ fn import_staged_locked(
             ) {
                 return Ok(existing);
             }
+            (existing.pairing_id, Some(existing.direction))
+        } else {
+            (None, None)
         }
+    };
+
+    let wt_manifest = BundleManifest {
+        transfer_id: manifest.transfer_id.0.clone(),
+        ref_name: manifest.ref_name.clone(),
+        tip_oid: manifest.tip_oid.clone(),
+        source_head: manifest.source_head.clone(),
+        tree_oid: manifest.tree_oid.clone(),
+        is_wip: manifest.is_wip,
+        object_format: manifest.object_format.clone(),
+        prerequisites: manifest.prerequisites.clone(),
+        is_seed: manifest.is_seed,
+        bundle_bytes: manifest.bundle_bytes,
+        bundle_sha256: manifest.bundle_sha256.clone(),
+    };
+
+    // Seed a brand-new destination repository directly from a verified Seed
+    // bundle without creating a fake empty initial commit.
+    if existing_proj.is_none() {
+        let is_seed = manifest.is_seed
+            && expected_prefix == INCOMING_PREFIX
+            && matches!(existing_direction, Some(TransferDirection::Seed {}));
+        let Some(pid) = existing_pairing_id.as_deref().filter(|_| is_seed) else {
+            return Err(Rejection::NotFound {});
+        };
+        let dest_main_root: String = shared
+            .with_db(|db| {
+                db.query_row(
+                    "SELECT dest_main_root FROM repo_pairings WHERE pairing_id = ?1",
+                    [pid],
+                    |r| r.get(0),
+                )
+            })
+            .map_err(err_internal)?;
+        let dest_path = Path::new(&dest_main_root);
+        let seed_branch = manifest
+            .ref_name
+            .strip_prefix("refs/heads/")
+            .filter(|b| !b.is_empty())
+            .unwrap_or("main");
+        let tools = {
+            let parent = dest_path.parent().unwrap_or(dest_path);
+            crate::profile::for_new(shared, parent)
+                .ok()
+                .and_then(|p| crate::worktree::tools_for(shared, &p).ok())
+                .or_else(|| crate::worktree::tools(shared).ok())
+                .unwrap_or_else(chasm_catalog::Tools::inherit)
+        };
+        shared
+            .with_db(|db| {
+                db.execute(
+                    "UPDATE transfers SET state = 'importing', received_bytes = ?2, updated_at = ?3 \
+                     WHERE transfer_id = ?1 AND state IN ('preparing', 'receiving', 'staged', 'importing', 'failed')",
+                    params![transfer_id.0, manifest.bundle_bytes as i64, now],
+                )
+            })
+            .map_err(err_internal)?;
+        let imported = match wt::seed_repository_from_bundle(
+            &tools,
+            dest_path,
+            seed_branch,
+            &bundle_path,
+            &wt_manifest,
+        ) {
+            Ok(imp) => imp,
+            Err(err) => {
+                let code = transfer_error_code(&err);
+                let msg = err.to_string();
+                let _ = shared.with_db(|db| {
+                    db.execute(
+                        "UPDATE transfers SET state = 'failed', error_code = ?2, error = ?3, updated_at = ?4 \
+                         WHERE transfer_id = ?1",
+                        params![transfer_id.0, code, msg, now_ms()],
+                    )
+                });
+                return Err(Rejection::Internal { message: msg });
+            }
+        };
+        let (proj_row, _) = match crate::worktree::open(shared, dest_path) {
+            Some(Ok(loaded)) => loaded,
+            Some(Err(why)) => {
+                return Err(Rejection::Internal {
+                    message: format!(
+                        "seeded repository at {} but could not open project: {why}",
+                        dest_path.display()
+                    ),
+                });
+            }
+            None => {
+                return Err(Rejection::Internal {
+                    message: "the project catalog didn't answer in time after seeding".into(),
+                });
+            }
+        };
+        let mut db = shared.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err_internal)?;
+        let real_common_git_dir: String = tx
+            .query_row(
+                "SELECT COALESCE(common_git_dir, '') FROM projects WHERE project_id = ?1",
+                [&proj_row.id.0],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err_internal)?
+            .unwrap_or_default();
+        // Handle the case where a pairing for the resolved project already exists
+        // so updating `dest_project_id` never hits the UNIQUE constraint.
+        let pairing_conflict: Option<String> = tx
+            .query_row(
+                "SELECT existing.pairing_id \
+                 FROM repo_pairings cur \
+                 JOIN repo_pairings existing \
+                   ON existing.source_store_id = cur.source_store_id \
+                  AND existing.source_project_id = cur.source_project_id \
+                  AND existing.dest_store_id = cur.dest_store_id \
+                  AND existing.dest_channel = cur.dest_channel \
+                  AND existing.dest_project_id = ?2 \
+                 WHERE cur.pairing_id = ?1 AND existing.pairing_id <> ?1",
+                params![pid, proj_row.id.0],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err_internal)?;
+        let final_pairing_id = if let Some(existing_pid) = pairing_conflict {
+            tx.execute(
+                "UPDATE repo_pairings \
+                 SET dest_main_root = ?2, dest_common_git_dir = ?3, updated_at = ?4 \
+                 WHERE pairing_id = ?1",
+                params![existing_pid, proj_row.root, real_common_git_dir, now_ms()],
+            )
+            .map_err(err_internal)?;
+            tx.execute("DELETE FROM repo_pairings WHERE pairing_id = ?1", [pid])
+                .map_err(err_internal)?;
+            existing_pid
+        } else {
+            tx.execute(
+                "UPDATE repo_pairings \
+                 SET dest_project_id = ?2, dest_main_root = ?3, dest_common_git_dir = ?4, updated_at = ?5 \
+                 WHERE pairing_id = ?1",
+                params![
+                    pid,
+                    proj_row.id.0,
+                    proj_row.root,
+                    real_common_git_dir,
+                    now_ms()
+                ],
+            )
+            .map_err(err_internal)?;
+            pid.to_owned()
+        };
+        tx.execute(
+            "UPDATE transfers \
+             SET state = 'imported', \
+                 project_id = ?2, \
+                 pairing_id = ?3, \
+                 branch = ?4, \
+                 worktree_path = ?5, \
+                 ref_name = ?6, \
+                 transport_tip = ?7, \
+                 source_head = ?8, \
+                 work_tree = ?9, \
+                 result_head = ?7, \
+                 setup_step = 'seeded', \
+                 error_code = NULL, \
+                 error = NULL, \
+                 updated_at = ?10 \
+             WHERE transfer_id = ?1",
+            params![
+                transfer_id.0,
+                proj_row.id.0,
+                final_pairing_id,
+                seed_branch,
+                proj_row.root,
+                imported.dest_ref,
+                imported.tip_oid,
+                imported.source_head,
+                imported.tree_oid,
+                now_ms()
+            ],
+        )
+        .map_err(err_internal)?;
+        let record = load_record(&tx, &transfer_id.0)
+            .map_err(err_internal)?
+            .ok_or_else(|| err_internal("transfer disappeared after seeding"))?;
+        tx.commit().map_err(err_internal)?;
+        return Ok(record);
+    }
+
+    let proj = existing_proj.expect("checked Some above");
+    let profile = crate::profile::of_project(shared, project).map_err(err_internal)?;
+    let tools = crate::worktree::tools_for(shared, &profile).map_err(err_internal)?;
+
+    {
+        let db = shared.db();
         let dir = if expected_prefix == RETURNS_PREFIX {
             "return"
         } else if manifest.is_seed {
@@ -1349,20 +1690,6 @@ fn import_staged_locked(
             return Err(Rejection::PayloadMismatch {});
         }
     }
-
-    let wt_manifest = BundleManifest {
-        transfer_id: manifest.transfer_id.0.clone(),
-        ref_name: manifest.ref_name.clone(),
-        tip_oid: manifest.tip_oid.clone(),
-        source_head: manifest.source_head.clone(),
-        tree_oid: manifest.tree_oid.clone(),
-        is_wip: manifest.is_wip,
-        object_format: manifest.object_format.clone(),
-        prerequisites: manifest.prerequisites.clone(),
-        is_seed: manifest.is_seed,
-        bundle_bytes: manifest.bundle_bytes,
-        bundle_sha256: manifest.bundle_sha256.clone(),
-    };
 
     match wt::verify_and_import_bundle(&tools, &proj.root, &bundle_path, &wt_manifest, &dest_ref) {
         Ok(imported) => {
@@ -1465,6 +1792,22 @@ fn reserve_and_setup_locked(
         TransferState::Completed {} | TransferState::Canceled {}
     ) {
         return Ok((pre_rec, Vec::new()));
+    }
+    if matches!(pre_rec.direction, TransferDirection::Seed {})
+        && pre_rec.setup_step.as_deref() == Some("seeded")
+        && pre_rec.worktree_path.is_some()
+    {
+        let db = shared.db();
+        db.execute(
+            "UPDATE transfers SET state = 'completed', setup_step = 'completed', updated_at = ?2 \
+             WHERE transfer_id = ?1 AND state IN ('imported', 'reserved', 'setting_up')",
+            params![transfer_id.0, now_ms()],
+        )
+        .map_err(err_internal)?;
+        let done = load_record(&db, &transfer_id.0)
+            .map_err(err_internal)?
+            .ok_or_else(|| err_internal("seeded transfer disappeared"))?;
+        return Ok((done, Vec::new()));
     }
     if pre_rec.launch_request_id.is_some() {
         return Err(Rejection::Internal {
@@ -1836,7 +2179,12 @@ fn create_return_worktree_locked(
         }
         return Err(Rejection::PayloadMismatch {});
     }
-    if !matches!(rec.state, TransferState::Imported {}) {
+    let resuming_reserved = matches!(rec.state, TransferState::Reserved {});
+    if resuming_reserved {
+        if rec.branch.as_deref() != Some(branch) {
+            return Err(Rejection::PayloadMismatch {});
+        }
+    } else if !matches!(rec.state, TransferState::Imported {}) {
         return Err(Rejection::Internal {
             message: format!(
                 "return transfer {} is not imported (state={:?})",
@@ -1849,24 +2197,64 @@ fn create_return_worktree_locked(
         .ok_or(Rejection::NotFound {})?;
     let profile = crate::profile::of_project(shared, project).map_err(err_internal)?;
     let tools = crate::worktree::tools_for(shared, &profile).map_err(err_internal)?;
-    let cfg = create::config(&tools, &proj, &proj.root).map_err(err_internal)?;
-    let handle = cfg.handle(branch);
-    if handle.is_empty() {
-        return Err(Rejection::Internal {
-            message: format!("{branch:?} gives an empty worktree name"),
-        });
-    }
-    let wt_base = cfg
-        .worktree_base(&proj.root, &tools.env)
-        .map_err(err_internal)?;
-    let wt_path = wt_base.join(&handle);
+    let wt_path = if resuming_reserved && let Some(existing_path) = rec.worktree_path.as_deref() {
+        PathBuf::from(existing_path)
+    } else {
+        let cfg = create::config(&tools, &proj, &proj.root).map_err(err_internal)?;
+        let handle = cfg.handle(branch);
+        if handle.is_empty() {
+            return Err(Rejection::Internal {
+                message: format!("{branch:?} gives an empty worktree name"),
+            });
+        }
+        let wt_base = cfg
+            .worktree_base(&proj.root, &tools.env)
+            .map_err(err_internal)?;
+        wt_base.join(&handle)
+    };
     let immutable_tip = rec
         .transport_tip
         .as_deref()
         .ok_or_else(|| err_internal("return transfer missing immutable transport_tip"))?;
 
+    // If resuming a reserved return whose worktree was already materialized
+    // before interruption, verify ownership and contents (finishing WIP
+    // materialization if crashed between `worktree add` and `read-tree`).
+    if resuming_reserved && wt_path.is_dir() {
+        let expected_head = wt::check_or_finish_review_worktree(
+            &tools,
+            &proj.git_dir,
+            &wt_path,
+            branch,
+            immutable_tip,
+            rec.is_wip,
+        )
+        .map_err(|e| Rejection::Internal {
+            message: e.to_string(),
+        })?;
+        let _ = crate::worktree::refresh(shared, &proj.root);
+        let db = shared.db();
+        db.execute(
+            "UPDATE transfers \
+             SET state = 'completed', branch = ?2, worktree_path = ?3, result_head = ?4, \
+                 setup_step = 'materialized', error_code = NULL, error = NULL, updated_at = ?5 \
+             WHERE transfer_id = ?1 AND state = 'reserved'",
+            params![
+                transfer_id.0,
+                branch,
+                wt_path.to_string_lossy(),
+                expected_head,
+                now_ms()
+            ],
+        )
+        .map_err(err_internal)?;
+        return load_record(&db, &transfer_id.0)
+            .map_err(err_internal)?
+            .ok_or_else(|| err_internal("return transfer disappeared"));
+    }
+
     // Reserve (branch, worktree_path) durably before touching the filesystem.
-    {
+    if !resuming_reserved {
         let mut db = shared.db();
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1983,13 +2371,72 @@ fn cancel(shared: &Shared, transfer_id: &TransferId) -> Result<TransferRecord, R
     Ok(rec)
 }
 
-/// Removes abandoned `.part` and `.bundle` files older than `max_age_ms` from
-/// both `staging/` and `returns/` that are not referenced by an active transfer.
+/// Expires abandoned `preparing`, `receiving`, and `staged` transfers past
+/// `max_age_ms` (unbound to any remote launch) and removes abandoned `.part`
+/// and `.bundle` files older than `max_age_ms` from both `staging/` and
+/// `returns/` that are not referenced by an active transfer.
 pub(crate) fn cleanup_abandoned_staging(
     shared: &Shared,
     max_age_ms: u64,
 ) -> Result<u64, Rejection> {
-    let cutoff = now_ms().saturating_sub(max_age_ms as i64);
+    cleanup_abandoned_staging_at(shared, now_ms(), max_age_ms)
+}
+
+/// Like [`cleanup_abandoned_staging`], using an explicit `now` timestamp for
+/// deterministic pruning passes and tests.
+pub(crate) fn cleanup_abandoned_staging_at(
+    shared: &Shared,
+    now: i64,
+    max_age_ms: u64,
+) -> Result<u64, Rejection> {
+    let max_age_i64 = i64::try_from(max_age_ms).unwrap_or(i64::MAX);
+    let cutoff = now.saturating_sub(max_age_i64);
+    let sdir = staging_dir(shared);
+    let candidates: Vec<String> = shared
+        .with_db(|db| {
+            db.prepare(
+                "SELECT transfer_id FROM transfers \
+                 WHERE state IN ('preparing', 'receiving', 'staged') \
+                   AND launch_request_id IS NULL \
+                   AND updated_at <= ?1",
+            )?
+            .query_map([cutoff], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(err_internal)?;
+    // Skip any row whose `.part` file was modified more recently than `cutoff`
+    // so an actively uploading bridge is never expired mid-transfer.
+    let expired: Vec<String> = candidates
+        .into_iter()
+        .filter(|tid| {
+            let part = sdir.join(format!("{tid}.part"));
+            let recent_part = fs::symlink_metadata(&part)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|d| (d.as_millis() as i64) > cutoff);
+            !recent_part
+        })
+        .collect();
+    if !expired.is_empty() {
+        shared
+            .with_db(|db| {
+                for tid in &expired {
+                    db.execute(
+                        "UPDATE transfers \
+                         SET state = 'failed', error_code = 'Internal', error = 'staging expired', \
+                             updated_at = ?2 \
+                         WHERE transfer_id = ?1 \
+                           AND state IN ('preparing', 'receiving', 'staged') \
+                           AND launch_request_id IS NULL \
+                           AND updated_at <= ?3",
+                        params![tid, now, cutoff],
+                    )?;
+                }
+                Ok::<(), rusqlite::Error>(())
+            })
+            .map_err(err_internal)?;
+    }
     let active: std::collections::HashSet<String> = shared
         .with_db(|db| {
             db.prepare(

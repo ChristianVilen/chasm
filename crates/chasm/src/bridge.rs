@@ -28,8 +28,8 @@ use chasm_client::bridge::{
     BridgeHandshake, BridgeMode, BridgeReady, BridgeStatus, BridgeTiming, BulkAck, BulkComplete,
     BulkError, BulkFinish, BulkFrame, BulkResume, DaemonState, MAX_BULK_BUNDLE_BYTES,
     MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, encode_bridge_frame, encode_ping_frame,
-    encode_pong_frame, read_bounded_payload, read_bulk_frame, validate_sha256_hex,
-    validate_store_id, validate_transfer_id, write_bulk_frame, write_handshake,
+    encode_pong_frame, read_bounded_payload, validate_sha256_hex, validate_store_id,
+    validate_transfer_id, write_bulk_frame, write_handshake,
 };
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_core::daemon::{self, DaemonLock};
@@ -1587,13 +1587,40 @@ fn run_transfer_upload(
         return ExitCode::FAILURE;
     }
 
-    let mut stdin = io::stdin().lock();
+    let stdin = io::stdin();
+    #[cfg(unix)]
+    let stdin_fd = {
+        use std::os::unix::io::AsRawFd;
+        stdin.as_raw_fd()
+    };
+    #[cfg(not(unix))]
+    let mut stdin_lock = stdin.lock();
+    let stop = AtomicBool::new(false);
+    let hb_timeout = timing.heartbeat_timeout;
     loop {
-        let frame = match read_bulk_frame(&mut stdin) {
+        let deadline = Instant::now() + hb_timeout;
+        #[cfg(unix)]
+        let read_res =
+            chasm_client::bridge::polled::read_bulk_frame(stdin_fd, || Some(deadline), &stop);
+        #[cfg(not(unix))]
+        let read_res = chasm_client::bridge::read_bulk_frame(&mut stdin_lock);
+        let frame = match read_res {
             Ok(Some(f)) => f,
             Ok(None) => {
                 // Interrupted upload: leave `.part` intact for future resume.
                 let _ = file.sync_all();
+                return ExitCode::FAILURE;
+            }
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                let _ = file.sync_all();
+                let _ = write_bulk_frame(
+                    &mut stdout,
+                    &BulkFrame::Error(BulkError {
+                        code: "timeout".into(),
+                        message: "upload timed out waiting for peer".into(),
+                        retryable: true,
+                    }),
+                );
                 return ExitCode::FAILURE;
             }
             Err(e) => {

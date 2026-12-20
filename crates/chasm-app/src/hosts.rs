@@ -1139,16 +1139,36 @@ impl HostRegistry {
     /// `pending_launches` exist so uncertain remote launches can still be
     /// reconciled after reconnect. Persists before mutating live state so a
     /// failed write never desynchronizes memory from disk.
-    #[allow(dead_code)]
     pub fn remove_remote(
         &mut self,
         id: &ServerId,
         cx: &mut Context<Self>,
     ) -> Result<Option<ServerRecord>, String> {
+        self.remove_remote_inner(id, false, cx)
+    }
+
+    /// Explicitly forgets a remote registration and abandons any unresolved
+    /// `pending_launches` tied to its old store. Only call after deliberate
+    /// user confirmation (e.g. a wiped or permanently decommissioned server).
+    pub fn remove_remote_force(
+        &mut self,
+        id: &ServerId,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<ServerRecord>, String> {
+        self.remove_remote_inner(id, true, cx)
+    }
+
+    fn remove_remote_inner(
+        &mut self,
+        id: &ServerId,
+        abandon_pending_launches: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<ServerRecord>, String> {
         let Some(entry) = self.remotes.get(id) else {
             return Ok(None);
         };
-        if let Some(record) = &entry.record
+        if !abandon_pending_launches
+            && let Some(record) = &entry.record
             && !record.pending_launches.is_empty()
         {
             let count = record.pending_launches.len();
@@ -1213,8 +1233,8 @@ impl HostRegistry {
 
     /// Explicitly re-pairs an existing server registration to a newly
     /// verified `store_id` (and optional remote binary path), replacing its
-    /// SSH connector and resuming connection. Only call after deliberate user
-    /// confirmation.
+    /// SSH connector and resuming connection. Refuses while unresolved
+    /// `pending_launches` belong to the old store identity.
     pub fn re_pair_remote(
         &mut self,
         id: &ServerId,
@@ -1222,12 +1242,36 @@ impl HostRegistry {
         new_remote_bin: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.re_pair_remote_inner(id, new_store_id, new_remote_bin, false, cx)
+    }
+
+    /// Explicitly re-pairs an existing server registration to a newly
+    /// verified `store_id`, abandoning unresolved `pending_launches` from the
+    /// old store. Only call after deliberate user confirmation.
+    pub fn re_pair_remote_force(
+        &mut self,
+        id: &ServerId,
+        new_store_id: String,
+        new_remote_bin: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.re_pair_remote_inner(id, new_store_id, new_remote_bin, true, cx)
+    }
+
+    fn re_pair_remote_inner(
+        &mut self,
+        id: &ServerId,
+        new_store_id: String,
+        new_remote_bin: Option<String>,
+        abandon_pending_launches: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         chasm_client::bridge::validate_store_id(&new_store_id)
             .map_err(|e| format!("invalid store_id: {e}"))?;
         let Some(existing) = self.remotes.get(id).and_then(|e| e.record.clone()) else {
             return Err(format!("unknown server {id}"));
         };
-        if !existing.pending_launches.is_empty() {
+        if !abandon_pending_launches && !existing.pending_launches.is_empty() {
             let count = existing.pending_launches.len();
             let noun = if count == 1 { "launch" } else { "launches" };
             return Err(format!(
@@ -1249,6 +1293,9 @@ impl HostRegistry {
         }
         let mut updated = existing;
         updated.store_id = new_store_id;
+        if abandon_pending_launches {
+            updated.pending_launches.clear();
+        }
         if new_remote_bin.is_some() {
             updated.remote_bin = new_remote_bin;
         }
@@ -3063,6 +3110,73 @@ mod tests {
             assert!(r.remove_remote(&srv_id, cx).unwrap().is_some());
         });
         assert_eq!(reg.read_with(cx, |r, _| r.remote_count()), 0);
+    }
+
+    #[gpui::test]
+    fn remove_remote_force_and_re_pair_remote_force_abandon_pending_launches(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = cx.update(|cx| HostRegistry::init_offline_in(Some(dir.path()), cx));
+        let srv_a = ServerId::parse("srv-force-a").unwrap();
+        let srv_b = ServerId::parse("srv-force-b").unwrap();
+        let launch_a = LaunchRequestId(chasm_client::new_action_id());
+        let launch_b = LaunchRequestId(chasm_client::new_action_id());
+
+        let mut rec_a = make_record("srv-force-a", "Wiped A", "a.local", "store-a", "stable");
+        rec_a.pending_launches.push(PendingLaunch {
+            request_id: launch_a,
+            project: "proj".into(),
+            branch: Some("feat/a".into()),
+            created_at_ms: 1000,
+            label: None,
+            origin_host: None,
+            origin_session: None,
+            cancel_requested: false,
+        });
+        let mut rec_b = make_record("srv-force-b", "Wiped B", "b.local", "store-b", "stable");
+        rec_b.pending_launches.push(PendingLaunch {
+            request_id: launch_b,
+            project: "proj".into(),
+            branch: Some("feat/b".into()),
+            created_at_ms: 1000,
+            label: None,
+            origin_host: None,
+            origin_session: None,
+            cancel_requested: false,
+        });
+        reg.update(cx, |r, cx| {
+            r.attach_remote_offline(rec_a, cx).unwrap();
+            r.attach_remote_offline(rec_b, cx).unwrap();
+        });
+
+        // Default forget refuses; force forget removes.
+        assert!(reg.update(cx, |r, cx| r.remove_remote(&srv_a, cx)).is_err());
+        assert!(
+            reg.update(cx, |r, cx| r.remove_remote_force(&srv_a, cx))
+                .unwrap()
+                .is_some()
+        );
+        assert!(reg.read_with(cx, |r, _| r.entry(&HostId::Remote(srv_a.clone())).is_none()));
+
+        // Default re-pair refuses; force re-pair replaces store_id and clears pending launches.
+        assert!(
+            reg.update(cx, |r, cx| {
+                r.re_pair_remote(&srv_b, "store-b-new".into(), None, cx)
+            })
+            .is_err()
+        );
+        reg.update(cx, |r, cx| {
+            r.re_pair_remote_force(&srv_b, "store-b-new".into(), None, cx)
+                .unwrap();
+        });
+        let updated = reg.read_with(cx, |r, _| {
+            r.entry(&HostId::Remote(srv_b.clone()))
+                .and_then(|e| e.record().cloned())
+                .unwrap()
+        });
+        assert_eq!(updated.store_id, "store-b-new");
+        assert!(updated.pending_launches.is_empty());
     }
 
     #[test]

@@ -15,7 +15,7 @@ use super::machine::{
     INCOMING_REF_PREFIX, LARGE_TRANSFER_BYTES, LocalGitProject, PUBLISHING_NOTICE, PairingStatus,
     RETURNS_REF_PREFIX, SeedContext, SeedEvent, SeedMachine, SeedStage, SeedState,
     UseCurrentFilesContext, UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState,
-    is_large_transfer, unique_branch_name, validate_destination_branch,
+    is_large_transfer, seed_placeholder_project, unique_branch_name, validate_destination_branch,
 };
 use super::origin::{
     TransferOrigin, TransferOriginStore, normalize_origin_url, read_local_origin_url,
@@ -214,32 +214,35 @@ fn seed_lists_local_projects_with_full_paths_and_never_preselects() {
     });
     assert!(is_large_transfer(LARGE_TRANSFER_BYTES + 1));
 
-    // Full seed pipeline binds PrepareOutgoing to the reviewed token and uses
-    // refs/chasm/incoming/<id>, never outgoing manifest ref.
+    // Full seed pipeline prepares the bundle locally FIRST and NEVER invokes
+    // Action::CreateProject (which would leave an unrelated empty initial commit).
     let tid = TransferId("tr-seed-1".to_owned());
+    let placeholder = seed_placeholder_project(&tid);
     let effects = m.apply(SeedEvent::Confirm {
         transfer_id: tid.clone(),
     });
-    assert!(matches!(
-        effects.as_slice(),
-        [Effect::ActRemote {
-            action: Action::CreateProject { path, init: false },
-            ..
-        }] if path == "/srv/code/ledger"
-    ));
-
-    let op_gen = m.op_gen;
-    let effects = m.apply(SeedEvent::RemoteProjectCreated {
-        op_gen,
-        result: Ok(ProjectId("p-remote".to_owned())),
-    });
-    assert!(matches!(
-        effects.as_slice(),
-        [Effect::ActLocal {
-            action: Action::Transfer { .. },
-            ..
-        }]
-    ));
+    assert!(
+        !effects.iter().any(|e| matches!(
+            e,
+            Effect::ActRemote {
+                action: Action::CreateProject { .. },
+                ..
+            }
+        )),
+        "SeedMachine must never call Action::CreateProject"
+    );
+    match effects.as_slice() {
+        [
+            Effect::ActLocal {
+                action: Action::Transfer { action },
+                ..
+            },
+        ] => match action.as_ref() {
+            TransferAction::PrepareOutgoing { force_seed, .. } => assert!(*force_seed),
+            other => panic!("expected PrepareOutgoing, got {other:?}"),
+        },
+        other => panic!("unexpected effects: {other:?}"),
+    }
 
     let op_gen = m.op_gen;
     let manifest = sample_manifest("tr-seed-1", "tip1", "abc12345", 512);
@@ -250,13 +253,63 @@ fn seed_lists_local_projects_with_full_paths_and_never_preselects() {
             manifest.clone(),
         )),
     });
-    assert!(matches!(
-        effects.as_slice(),
-        [Effect::ActRemote {
-            action: Action::Transfer { .. },
-            ..
-        }]
-    ));
+    match effects.as_slice() {
+        [
+            Effect::ActRemote {
+                action: Action::Transfer { action },
+                ..
+            },
+        ] => match action.as_ref() {
+            TransferAction::ConfirmPairing {
+                dest_project_id,
+                dest_main_root,
+                ..
+            } => {
+                assert_eq!(*dest_project_id, placeholder);
+                assert_eq!(dest_main_root, "/srv/code/ledger");
+            }
+            other => panic!("expected remote ConfirmPairing, got {other:?}"),
+        },
+        other => panic!("unexpected effects: {other:?}"),
+    }
+
+    let op_gen = m.op_gen;
+    let effects = m.apply(SeedEvent::RemotePairingConfirmed {
+        op_gen,
+        result: Ok(RepoPairing {
+            pairing_id: "pair-seed-1".into(),
+            source_store_id: "store-local".into(),
+            source_project_id: ProjectId("p-b".into()),
+            dest_store_id: "store-remote".into(),
+            dest_channel: "stable".into(),
+            dest_project_id: placeholder.clone(),
+            dest_main_root: "/srv/code/ledger".into(),
+            dest_common_git_dir: None,
+            origin_url: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }),
+    });
+    match effects.as_slice() {
+        [
+            Effect::ActRemote {
+                action: Action::Transfer { action },
+                ..
+            },
+        ] => match action.as_ref() {
+            TransferAction::StageBegin {
+                direction: TransferDirection::Seed {},
+                project,
+                pairing_id,
+                ..
+            } => {
+                assert_eq!(*project, placeholder);
+                assert_eq!(pairing_id.as_deref(), Some("pair-seed-1"));
+            }
+            other => panic!("expected StageBegin(Seed), got {other:?}"),
+        },
+        other => panic!("unexpected effects: {other:?}"),
+    }
 
     let op_gen = m.op_gen;
     let effects = m.apply(SeedEvent::StageBegan {
@@ -285,32 +338,181 @@ fn seed_lists_local_projects_with_full_paths_and_never_preselects() {
         other => panic!("unexpected effects: {other:?}"),
     }
 
+    // ImportStaged returns the real registered project ID, canonical root, and checked-out branch.
     let op_gen = m.op_gen;
+    let mut seeded_rec = sample_record("tr-seed-1", "p-remote-real", Some("/srv/real/ledger"));
+    seeded_rec.branch = Some("main".into());
+    seeded_rec.setup_step = Some("seeded".into());
     let effects = m.apply(SeedEvent::Imported {
+        op_gen,
+        result: Ok(Box::new(seeded_rec)),
+    });
+    assert!(matches!(
+        m.state,
+        SeedState::Running {
+            stage: SeedStage::Finalizing,
+            ..
+        }
+    ));
+    match effects.as_slice() {
+        [
+            Effect::ActRemote {
+                action: Action::Transfer { action },
+                ..
+            },
+        ] => match action.as_ref() {
+            TransferAction::ReserveAndSetup {
+                project, branch, ..
+            } => {
+                assert_eq!(project.0, "p-remote-real");
+                assert_eq!(branch, "main");
+            }
+            other => panic!("expected ReserveAndSetup, got {other:?}"),
+        },
+        other => panic!("unexpected effects: {other:?}"),
+    }
+
+    // Finalized transitions to ConfirmingLocalPairing and does NOT toast/close yet.
+    let op_gen = m.op_gen;
+    let effects = m.apply(SeedEvent::Finalized {
         op_gen,
         result: Ok(()),
     });
     assert!(matches!(
         m.state,
         SeedState::Running {
-            stage: SeedStage::CheckingOut,
+            stage: SeedStage::ConfirmingLocalPairing,
             ..
         }
     ));
-    assert!(matches!(effects.as_slice(), [Effect::ActRemote { .. }]));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Toast(_) | Effect::Close))
+    );
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::ActLocal {
+            action: Action::Transfer { action },
+            ..
+        } if matches!(
+            action.as_ref(),
+            TransferAction::ConfirmPairing {
+                dest_project_id,
+                dest_main_root,
+                ..
+            } if dest_project_id.0 == "p-remote-real" && dest_main_root == "/srv/real/ledger"
+        )
+    )));
 
+    // Local pairing failure keeps the completed remote project and offers retry without re-seeding.
     let op_gen = m.op_gen;
-    let effects = m.apply(SeedEvent::CheckedOut {
+    let effects = m.apply(SeedEvent::LocalPairingConfirmed {
         op_gen,
-        result: Ok(()),
+        result: Err("local daemon busy".into()),
     });
-    assert!(matches!(m.state, SeedState::Done { .. }));
+    assert!(effects.is_empty());
+    assert!(matches!(
+        &m.state,
+        SeedState::Failed {
+            stage: SeedStage::ConfirmingLocalPairing,
+            remote_project: Some(p),
+            error,
+            ..
+        } if p.0 == "p-remote-real" && error.contains("local daemon busy")
+    ));
+
+    let retry_effects = m.apply(SeedEvent::RetryLocalPairing);
+    assert!(matches!(
+        retry_effects.as_slice(),
+        [Effect::ActLocal {
+            action: Action::Transfer { .. },
+            ..
+        }]
+    ));
+    let op_gen = m.op_gen;
+    let effects = m.apply(SeedEvent::LocalPairingConfirmed {
+        op_gen,
+        result: Ok(RepoPairing {
+            pairing_id: "pair-local-1".into(),
+            source_store_id: "store-local".into(),
+            source_project_id: ProjectId("p-b".into()),
+            dest_store_id: "store-remote".into(),
+            dest_channel: "stable".into(),
+            dest_project_id: ProjectId("p-remote-real".into()),
+            dest_main_root: "/srv/real/ledger".into(),
+            dest_common_git_dir: None,
+            origin_url: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }),
+    });
+    assert!(matches!(
+        &m.state,
+        SeedState::Done { remote_project, dest_path }
+            if remote_project.0 == "p-remote-real" && dest_path == "/srv/real/ledger"
+    ));
     assert!(effects.iter().any(|e| matches!(e, Effect::Toast(_))));
     assert!(
         effects
             .iter()
             .any(|e| matches!(e, Effect::OpenRemoteProject { .. }))
     );
+}
+
+#[test]
+fn seed_failure_and_cancel_delete_remote_placeholder_pairing() {
+    let mut m = SeedMachine::new(seed_ctx());
+    m.apply(SeedEvent::SelectRepo {
+        project: ProjectId("p-a".into()),
+    });
+    let op_gen = m.op_gen;
+    m.apply(SeedEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview("h1", TransferMode::CommittedOnly {}, 0)),
+    });
+    let tid = TransferId("tr-seed-clean".into());
+    m.apply(SeedEvent::Confirm {
+        transfer_id: tid.clone(),
+    });
+    let op_gen = m.op_gen;
+    let manifest = sample_manifest("tr-seed-clean", "tip1", "h1", 64);
+    m.apply(SeedEvent::BundlePrepared {
+        op_gen,
+        result: Ok((
+            Box::new(sample_record("tr-seed-clean", "p-a", None)),
+            manifest,
+        )),
+    });
+    let op_gen = m.op_gen;
+    m.apply(SeedEvent::RemotePairingConfirmed {
+        op_gen,
+        result: Ok(RepoPairing {
+            pairing_id: "pair-tmp".into(),
+            source_store_id: "store-local".into(),
+            source_project_id: ProjectId("p-a".into()),
+            dest_store_id: "store-remote".into(),
+            dest_channel: "stable".into(),
+            dest_project_id: seed_placeholder_project(&tid),
+            dest_main_root: "/srv/code/ledger".into(),
+            dest_common_git_dir: None,
+            origin_url: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }),
+    });
+    let op_gen = m.op_gen;
+    let fail_effects = m.apply(SeedEvent::StageBegan {
+        op_gen,
+        result: Err("disk full".into()),
+    });
+    assert!(fail_effects.iter().any(|e| matches!(
+        e,
+        Effect::ActRemote {
+            action: Action::Transfer { action },
+            ..
+        } if matches!(action.as_ref(), TransferAction::DeletePairing { pairing_id } if pairing_id == "pair-tmp")
+    )));
 }
 
 #[test]
@@ -432,12 +634,54 @@ fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
     assert!(PUBLISHING_NOTICE.contains("real history"));
 
     // PreviewChanged on PrepareOutgoing bounces cleanly back to Previewing with
-    // notice while preserving cached remote branch collision checks.
+    // notice while preserving cached remote branch collision checks and trust_setup.
+    assert!(matches!(
+        m.state,
+        UseCurrentFilesState::Previewing {
+            trust_setup: false,
+            ..
+        }
+    ));
     let req_id = LaunchRequestId(chasm_client::new_action_id());
-    m.apply(UseCurrentFilesEvent::Send {
+    let send_effects = m.apply(UseCurrentFilesEvent::Send {
         transfer_id: TransferId("tr-1".into()),
         request_id: req_id,
     });
+    assert!(matches!(
+        send_effects.as_slice(),
+        [Effect::ListLocalCandidateCommits { .. }]
+    ));
+    let op_gen = m.op_gen;
+    let cand_effects = m.apply(UseCurrentFilesEvent::CandidateCommitsReady {
+        op_gen,
+        candidates: vec!["base111".into()],
+    });
+    assert!(matches!(
+        cand_effects.as_slice(),
+        [Effect::FetchRemote {
+            query: chasm_protocol::TransferFetch::CommonCommits { .. },
+            ..
+        }]
+    ));
+    let op_gen = m.op_gen;
+    let prep_effects = m.apply(UseCurrentFilesEvent::CommonCommitsReady {
+        op_gen,
+        result: Ok(vec!["base111".into()]),
+    });
+    match prep_effects.as_slice() {
+        [
+            Effect::ActLocal {
+                action: Action::Transfer { action },
+                ..
+            },
+        ] => match action.as_ref() {
+            TransferAction::PrepareOutgoing {
+                candidate_bases, ..
+            } => assert_eq!(candidate_bases, &vec!["base111".to_owned()]),
+            other => panic!("expected PrepareOutgoing, got {other:?}"),
+        },
+        other => panic!("unexpected effects: {other:?}"),
+    }
     let op_gen = m.op_gen;
     let effects = m.apply(UseCurrentFilesEvent::BundlePrepared {
         op_gen,
@@ -448,6 +692,7 @@ fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
         &m.state,
         UseCurrentFilesState::Previewing {
             stale_error: Some(msg),
+            trust_setup: false,
             ..
         } if msg.contains("changed since preview")
     ));
@@ -456,6 +701,7 @@ fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
     m.apply(UseCurrentFilesEvent::SetBranch("feat/csv-run2".into()));
 
     // Retry succeeds and preserves exact request_id through SubmitRemoteLaunch.
+    // Default trust_setup must remain false unless explicitly toggled on.
     let op_gen = m.op_gen;
     m.apply(UseCurrentFilesEvent::PreviewReady {
         op_gen,
@@ -470,6 +716,31 @@ fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
         transfer_id: TransferId("tr-2".into()),
         request_id: req_id_2,
     });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::CandidateCommitsReady {
+        op_gen,
+        candidates: vec!["base222".into()],
+    });
+    let op_gen = m.op_gen;
+    // CommonCommits error falls back cleanly to empty candidate_bases (full seed).
+    let fallback_effects = m.apply(UseCurrentFilesEvent::CommonCommitsReady {
+        op_gen,
+        result: Err("unsupported".into()),
+    });
+    match fallback_effects.as_slice() {
+        [
+            Effect::ActLocal {
+                action: Action::Transfer { action },
+                ..
+            },
+        ] => match action.as_ref() {
+            TransferAction::PrepareOutgoing {
+                candidate_bases, ..
+            } => assert!(candidate_bases.is_empty()),
+            other => panic!("expected PrepareOutgoing, got {other:?}"),
+        },
+        other => panic!("unexpected effects: {other:?}"),
+    }
     let op_gen = m.op_gen;
     let manifest = sample_manifest("tr-2", "tip-c2", "head-c2", 200);
     m.apply(UseCurrentFilesEvent::BundlePrepared {
@@ -498,7 +769,100 @@ fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
         ] => {
             assert_eq!(launch.request_id, req_id_2);
             assert_eq!(launch.snapshot.as_deref(), Some("tr-2"));
+            assert!(!launch.trust_setup, "trust_setup must default to false");
             assert_eq!(origin.departure_tip.as_deref(), Some("tip-c2"));
+        }
+        other => panic!("unexpected effects: {other:?}"),
+    }
+}
+
+#[test]
+fn use_current_files_sends_trust_setup_only_after_explicit_opt_in() {
+    let (mut m, _) = UseCurrentFilesMachine::new(launch_ctx(None, "Run task"));
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::PairingsLoaded {
+        op_gen,
+        result: Ok(vec![RepoPairing {
+            pairing_id: "pair-1".into(),
+            source_store_id: "store-local".into(),
+            source_project_id: ProjectId("p-local".into()),
+            dest_store_id: "store-remote".into(),
+            dest_channel: "stable".into(),
+            dest_project_id: ProjectId("r1".into()),
+            dest_main_root: "/srv/r1".into(),
+            dest_common_git_dir: None,
+            origin_url: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }]),
+    });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview("h1", TransferMode::WorkingTree {}, 100)),
+    });
+    m.apply(UseCurrentFilesEvent::RemoteBranchesReady {
+        op_gen,
+        result: Ok(vec!["main".into()]),
+    });
+    assert!(matches!(
+        m.state,
+        UseCurrentFilesState::Previewing {
+            trust_setup: false,
+            ..
+        }
+    ));
+    m.apply(UseCurrentFilesEvent::ToggleTrustSetup(true));
+    // Survives mode toggle and refresh.
+    m.apply(UseCurrentFilesEvent::ToggleCommittedOnly(true));
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview("h1", TransferMode::CommittedOnly {}, 100)),
+    });
+    assert!(matches!(
+        m.state,
+        UseCurrentFilesState::Previewing {
+            trust_setup: true,
+            ..
+        }
+    ));
+    m.apply(UseCurrentFilesEvent::Send {
+        transfer_id: TransferId("tr-trust".into()),
+        request_id: LaunchRequestId(chasm_client::new_action_id()),
+    });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::CandidateCommitsReady {
+        op_gen,
+        candidates: Vec::new(),
+    });
+    let op_gen = m.op_gen;
+    let manifest = sample_manifest("tr-trust", "tip-t", "h1", 100);
+    m.apply(UseCurrentFilesEvent::BundlePrepared {
+        op_gen,
+        result: Ok((
+            Box::new(sample_record("tr-trust", "p-local", None)),
+            manifest,
+        )),
+    });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::StageBegan {
+        op_gen,
+        result: Ok(()),
+    });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::UploadFinished {
+        op_gen,
+        result: Ok(()),
+    });
+    let op_gen = m.op_gen;
+    let effects = m.apply(UseCurrentFilesEvent::Imported {
+        op_gen,
+        result: Ok(()),
+    });
+    match effects.as_slice() {
+        [Effect::SubmitRemoteLaunch { launch, .. }, Effect::Close] => {
+            assert!(launch.trust_setup);
         }
         other => panic!("unexpected effects: {other:?}"),
     }
@@ -509,6 +873,8 @@ fn bring_back_defaults_safely_when_working_and_uses_returns_ref() {
     let ctx = BringBackContext {
         server_id: sid(),
         host_name: "build".into(),
+        dest_store_id: "store-remote".into(),
+        dest_channel: "stable".into(),
         remote_project: ProjectId("r-proj".into()),
         remote_worktree: WorktreeRef {
             project: ProjectId("r-proj".into()),
@@ -516,8 +882,9 @@ fn bring_back_defaults_safely_when_working_and_uses_returns_ref() {
         },
         remote_branch: Some("feat/csv".into()),
         remote_agent_working: true,
-        local_project: ProjectId("l-proj".into()),
+        local_project: Some(ProjectId("l-proj".into())),
         local_project_name: "ledger".into(),
+        local_projects: Vec::new(),
         origin: Some(TransferOrigin {
             transfer_id: TransferId("tr-dep".into()),
             departure_transfer_id: None,
@@ -896,6 +1263,8 @@ fn bring_back_latches_uncommitted_toggle_when_switched_to_committed_only() {
     let ctx = BringBackContext {
         server_id: sid(),
         host_name: "build".into(),
+        dest_store_id: "store-remote".into(),
+        dest_channel: "stable".into(),
         remote_project: ProjectId("r-proj".into()),
         remote_worktree: WorktreeRef {
             project: ProjectId("r-proj".into()),
@@ -903,8 +1272,9 @@ fn bring_back_latches_uncommitted_toggle_when_switched_to_committed_only() {
         },
         remote_branch: Some("feat/csv".into()),
         remote_agent_working: false,
-        local_project: ProjectId("l-proj".into()),
+        local_project: Some(ProjectId("l-proj".into())),
         local_project_name: "ledger".into(),
+        local_projects: Vec::new(),
         origin: None,
     };
     let (mut m, _) = BringBackMachine::new(ctx);
@@ -931,6 +1301,122 @@ fn bring_back_latches_uncommitted_toggle_when_switched_to_committed_only() {
     });
     // Still latched so user can re-enable uncommitted edits without reopening.
     assert!(m.had_uncommitted);
+}
+
+#[test]
+fn bring_back_never_auto_pairs_unrelated_repos_with_same_display_name() {
+    let local_projects = vec![
+        LocalGitProject {
+            project: ProjectId("p-a".into()),
+            name: "ledger".into(),
+            main_root: "/Users/me/personal/ledger".into(),
+            main_branch: Some("main".into()),
+        },
+        LocalGitProject {
+            project: ProjectId("p-b".into()),
+            name: "ledger".into(),
+            main_root: "/Users/me/work/ledger".into(),
+            main_branch: Some("main".into()),
+        },
+    ];
+    let ctx = BringBackContext {
+        server_id: sid(),
+        host_name: "build".into(),
+        dest_store_id: "store-remote".into(),
+        dest_channel: "stable".into(),
+        remote_project: ProjectId("r-ledger".into()),
+        remote_worktree: WorktreeRef {
+            project: ProjectId("r-ledger".into()),
+            path: "/srv/ledger-feat".into(),
+        },
+        remote_branch: Some("feat".into()),
+        remote_agent_working: false,
+        local_project: None,
+        local_project_name: String::new(),
+        local_projects: local_projects.clone(),
+        origin: None,
+    };
+    let (mut m, init_effects) = BringBackMachine::new(ctx);
+    assert!(matches!(
+        m.state,
+        BringBackState::PickingLocalRepo {
+            pairings_loading: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        init_effects.as_slice(),
+        [Effect::FetchLocal {
+            query: chasm_protocol::TransferFetch::ListPairings { .. },
+            ..
+        }]
+    ));
+    // Zero confirmed pairings -> stay in picker listing BOTH repos with full paths.
+    let op_gen = m.op_gen;
+    let effects = m.apply(BringBackEvent::PairingsLoaded {
+        op_gen,
+        result: Ok(Vec::new()),
+    });
+    assert!(effects.is_empty());
+    assert!(matches!(
+        m.state,
+        BringBackState::PickingLocalRepo {
+            pairings_loading: false,
+            ..
+        }
+    ));
+    assert_eq!(m.filtered_projects().len(), 2);
+    assert!(m.ctx.local_project.is_none());
+
+    // Explicit selection opens Inspecting for that exact project.
+    let effects = m.apply(BringBackEvent::SelectLocalRepo {
+        project: ProjectId("p-b".into()),
+    });
+    assert_eq!(m.ctx.local_project, Some(ProjectId("p-b".into())));
+    assert!(matches!(m.state, BringBackState::Inspecting { .. }));
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::FetchLocalBranches { project, .. } if project.0 == "p-b"
+    )));
+
+    // Unique confirmed pairing resolves automatically without showing picker.
+    let ctx2 = BringBackContext {
+        server_id: sid(),
+        host_name: "build".into(),
+        dest_store_id: "store-remote".into(),
+        dest_channel: "stable".into(),
+        remote_project: ProjectId("r-ledger".into()),
+        remote_worktree: WorktreeRef {
+            project: ProjectId("r-ledger".into()),
+            path: "/srv/ledger-feat".into(),
+        },
+        remote_branch: Some("feat".into()),
+        remote_agent_working: false,
+        local_project: None,
+        local_project_name: String::new(),
+        local_projects,
+        origin: None,
+    };
+    let (mut m2, _) = BringBackMachine::new(ctx2);
+    let op_gen = m2.op_gen;
+    m2.apply(BringBackEvent::PairingsLoaded {
+        op_gen,
+        result: Ok(vec![RepoPairing {
+            pairing_id: "pair-exact".into(),
+            source_store_id: "store-local".into(),
+            source_project_id: ProjectId("p-a".into()),
+            dest_store_id: "store-remote".into(),
+            dest_channel: "stable".into(),
+            dest_project_id: ProjectId("r-ledger".into()),
+            dest_main_root: "/srv/ledger".into(),
+            dest_common_git_dir: None,
+            origin_url: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }]),
+    });
+    assert_eq!(m2.ctx.local_project, Some(ProjectId("p-a".into())));
+    assert!(matches!(m2.state, BringBackState::Inspecting { .. }));
 }
 
 #[gpui::test]

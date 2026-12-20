@@ -161,6 +161,11 @@ pub(crate) enum Effect {
         op_gen: u64,
         project: ProjectId,
     },
+    ListLocalCandidateCommits {
+        op_gen: u64,
+        path: PathBuf,
+        fallback_head: String,
+    },
     ActLocal {
         op_gen: u64,
         action: Action,
@@ -275,25 +280,35 @@ pub(crate) struct SeedContext {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SeedStage {
-    CreatingRemoteRepo,
     PreparingBundle,
+    RegisteringDestination,
     StagingRemote,
     Uploading,
     Importing,
-    CheckingOut,
+    Finalizing,
+    ConfirmingLocalPairing,
 }
 
 impl SeedStage {
     pub(crate) fn label(self, host: &str) -> String {
         match self {
-            Self::CreatingRemoteRepo => format!("Creating repository folder on {host}…"),
             Self::PreparingBundle => "Preparing history bundle on This Mac…".to_owned(),
+            Self::RegisteringDestination => {
+                format!("Registering destination folder on {host}…")
+            }
             Self::StagingRemote => format!("Reserving space on {host}…"),
             Self::Uploading => format!("Uploading to {host}…"),
-            Self::Importing => format!("Importing history on {host}…"),
-            Self::CheckingOut => format!("Checking out seed branch on {host}…"),
+            Self::Importing => format!("Seeding repository on {host}…"),
+            Self::Finalizing => format!("Finalizing repository on {host}…"),
+            Self::ConfirmingLocalPairing => "Saving repository pairing on This Mac…".to_owned(),
         }
     }
+}
+
+/// Placeholder destination project ID used while seeding a brand-new server
+/// repository before `ImportStaged` opens and registers the real project.
+pub(crate) fn seed_placeholder_project(transfer_id: &TransferId) -> ProjectId {
+    ProjectId(format!("seed-{}", transfer_id.0))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,7 +331,9 @@ pub(crate) enum SeedState {
         dest_path: String,
         transfer_id: TransferId,
         stage: SeedStage,
+        placeholder_project: ProjectId,
         remote_project: Option<ProjectId>,
+        pairing_id: Option<String>,
         manifest: Option<TransferManifest>,
         bytes_sent: u64,
         total_bytes: u64,
@@ -327,6 +344,7 @@ pub(crate) enum SeedState {
         transfer_id: TransferId,
         stage: SeedStage,
         remote_project: Option<ProjectId>,
+        pairing_id: Option<String>,
         manifest: Option<TransferManifest>,
         error: String,
     },
@@ -341,8 +359,6 @@ pub(crate) struct SeedMachine {
     pub ctx: SeedContext,
     pub state: SeedState,
     pub op_gen: u64,
-    next_transfer_id: Option<TransferId>,
-    reviewed_token: Option<chasm_protocol::TransferPreviewToken>,
 }
 
 #[derive(Clone, Debug)]
@@ -364,13 +380,13 @@ pub(crate) enum SeedEvent {
     Confirm {
         transfer_id: TransferId,
     },
-    RemoteProjectCreated {
-        op_gen: u64,
-        result: Result<ProjectId, String>,
-    },
     BundlePrepared {
         op_gen: u64,
         result: Result<(Box<TransferRecord>, TransferManifest), String>,
+    },
+    RemotePairingConfirmed {
+        op_gen: u64,
+        result: Result<RepoPairing, String>,
     },
     StageBegan {
         op_gen: u64,
@@ -386,12 +402,17 @@ pub(crate) enum SeedEvent {
     },
     Imported {
         op_gen: u64,
-        result: Result<(), String>,
+        result: Result<Box<TransferRecord>, String>,
     },
-    CheckedOut {
+    Finalized {
         op_gen: u64,
         result: Result<(), String>,
     },
+    LocalPairingConfirmed {
+        op_gen: u64,
+        result: Result<RepoPairing, String>,
+    },
+    RetryLocalPairing,
     Cancel,
 }
 
@@ -403,8 +424,36 @@ impl SeedMachine {
                 filter: String::new(),
             },
             op_gen: 1,
-            next_transfer_id: None,
-            reviewed_token: None,
+        }
+    }
+
+    fn delete_placeholder_pairing_effect(&self, pairing_id: Option<&str>) -> Option<Effect> {
+        let pairing_id = pairing_id?.to_owned();
+        Some(Effect::ActRemote {
+            op_gen: self.op_gen,
+            server_id: self.ctx.server_id.clone(),
+            action: Action::Transfer {
+                action: Box::new(TransferAction::DeletePairing { pairing_id }),
+            },
+        })
+    }
+
+    fn local_confirm_pairing_action(
+        &self,
+        source_project_id: ProjectId,
+        dest_project_id: ProjectId,
+        dest_main_root: String,
+    ) -> Action {
+        Action::Transfer {
+            action: Box::new(TransferAction::ConfirmPairing {
+                source_store_id: self.ctx.source_store_id.clone(),
+                source_project_id,
+                dest_store_id: self.ctx.dest_store_id.clone(),
+                dest_channel: self.ctx.dest_channel.clone(),
+                dest_project_id,
+                dest_main_root,
+                origin_url: None,
+            }),
         }
     }
 
@@ -533,79 +582,19 @@ impl SeedMachine {
                     return Vec::new();
                 }
                 self.op_gen += 1;
-                self.next_transfer_id = Some(transfer_id.clone());
-                self.reviewed_token = Some(preview.token);
-                self.state = SeedState::Running {
-                    repo,
-                    dest_path: dest_path.trim().to_owned(),
-                    transfer_id,
-                    stage: SeedStage::CreatingRemoteRepo,
-                    remote_project: None,
-                    manifest: None,
-                    bytes_sent: 0,
-                    total_bytes: 0,
-                };
-                vec![Effect::ActRemote {
-                    op_gen: self.op_gen,
-                    server_id: self.ctx.server_id.clone(),
-                    action: Action::CreateProject {
-                        path: dest_path.trim().to_owned(),
-                        init: false,
-                    },
-                }]
-            }
-            SeedEvent::RemoteProjectCreated { op_gen, result } => {
-                if op_gen != self.op_gen {
-                    return Vec::new();
-                }
-                let SeedState::Running {
-                    repo,
-                    dest_path,
-                    transfer_id,
-                    stage: SeedStage::CreatingRemoteRepo,
-                    ..
-                } = self.state.clone()
-                else {
-                    return Vec::new();
-                };
-                let remote_project = match result {
-                    Ok(p) => p,
-                    Err(error) => {
-                        self.state = SeedState::Failed {
-                            repo,
-                            dest_path,
-                            transfer_id,
-                            stage: SeedStage::CreatingRemoteRepo,
-                            remote_project: None,
-                            manifest: None,
-                            error,
-                        };
-                        return Vec::new();
-                    }
-                };
-                let Some(reviewed_token) = self.reviewed_token.clone() else {
-                    self.state = SeedState::Failed {
-                        repo,
-                        dest_path,
-                        transfer_id,
-                        stage: SeedStage::PreparingBundle,
-                        remote_project: Some(remote_project),
-                        manifest: None,
-                        error: "Missing reviewed revision token. Go back and confirm again."
-                            .to_owned(),
-                    };
-                    return Vec::new();
-                };
-                // Bind PrepareOutgoing directly to the reviewed preview token so
-                // concurrent commits fail cleanly instead of silently copying a
-                // different revision.
-                self.op_gen += 1;
+                let placeholder_project = seed_placeholder_project(&transfer_id);
+                // Prepare the non-WIP full seed bundle locally FIRST, bound to
+                // the reviewed preview token. Never invoke Action::CreateProject
+                // (which creates an unrelated empty initial commit); the remote
+                // daemon seeds `dest_path` directly in `ImportStaged`.
                 self.state = SeedState::Running {
                     repo: repo.clone(),
-                    dest_path,
+                    dest_path: dest_path.trim().to_owned(),
                     transfer_id: transfer_id.clone(),
                     stage: SeedStage::PreparingBundle,
-                    remote_project: Some(remote_project),
+                    placeholder_project,
+                    remote_project: None,
+                    pairing_id: None,
                     manifest: None,
                     bytes_sent: 0,
                     total_bytes: 0,
@@ -617,7 +606,7 @@ impl SeedMachine {
                             transfer_id,
                             project: repo.project,
                             worktree: repo.main_root,
-                            token: reviewed_token,
+                            token: preview.token,
                             force_seed: true,
                             candidate_bases: Vec::new(),
                             departure_transfer_id: None,
@@ -634,7 +623,8 @@ impl SeedMachine {
                     repo,
                     dest_path,
                     transfer_id,
-                    remote_project: Some(remote_project),
+                    placeholder_project,
+                    stage: SeedStage::PreparingBundle,
                     ..
                 } = self.state.clone()
                 else {
@@ -648,7 +638,8 @@ impl SeedMachine {
                             dest_path,
                             transfer_id,
                             stage: SeedStage::PreparingBundle,
-                            remote_project: Some(remote_project),
+                            remote_project: None,
+                            pairing_id: None,
                             manifest: None,
                             error,
                         };
@@ -658,11 +649,76 @@ impl SeedMachine {
                 self.op_gen += 1;
                 let total_bytes = manifest.bundle_bytes;
                 self.state = SeedState::Running {
+                    repo: repo.clone(),
+                    dest_path: dest_path.clone(),
+                    transfer_id,
+                    stage: SeedStage::RegisteringDestination,
+                    placeholder_project: placeholder_project.clone(),
+                    remote_project: None,
+                    pairing_id: None,
+                    manifest: Some(manifest),
+                    bytes_sent: 0,
+                    total_bytes,
+                };
+                vec![Effect::ActRemote {
+                    op_gen: self.op_gen,
+                    server_id: self.ctx.server_id.clone(),
+                    action: Action::Transfer {
+                        action: Box::new(TransferAction::ConfirmPairing {
+                            source_store_id: self.ctx.source_store_id.clone(),
+                            source_project_id: repo.project,
+                            dest_store_id: self.ctx.dest_store_id.clone(),
+                            dest_channel: self.ctx.dest_channel.clone(),
+                            dest_project_id: placeholder_project,
+                            dest_main_root: dest_path,
+                            origin_url: None,
+                        }),
+                    },
+                }]
+            }
+            SeedEvent::RemotePairingConfirmed { op_gen, result } => {
+                if op_gen != self.op_gen {
+                    return Vec::new();
+                }
+                let SeedState::Running {
+                    repo,
+                    dest_path,
+                    transfer_id,
+                    placeholder_project,
+                    manifest: Some(manifest),
+                    stage: SeedStage::RegisteringDestination,
+                    ..
+                } = self.state.clone()
+                else {
+                    return Vec::new();
+                };
+                let pairing = match result {
+                    Ok(p) => p,
+                    Err(error) => {
+                        self.state = SeedState::Failed {
+                            repo,
+                            dest_path,
+                            transfer_id,
+                            stage: SeedStage::RegisteringDestination,
+                            remote_project: None,
+                            pairing_id: None,
+                            manifest: Some(manifest),
+                            error,
+                        };
+                        return Vec::new();
+                    }
+                };
+                self.op_gen += 1;
+                let total_bytes = manifest.bundle_bytes;
+                let pairing_id = pairing.pairing_id;
+                self.state = SeedState::Running {
                     repo,
                     dest_path,
                     transfer_id: transfer_id.clone(),
                     stage: SeedStage::StagingRemote,
-                    remote_project: Some(remote_project.clone()),
+                    placeholder_project: placeholder_project.clone(),
+                    remote_project: None,
+                    pairing_id: Some(pairing_id.clone()),
                     manifest: Some(manifest.clone()),
                     bytes_sent: 0,
                     total_bytes,
@@ -674,8 +730,8 @@ impl SeedMachine {
                         action: Box::new(TransferAction::StageBegin {
                             transfer_id,
                             direction: TransferDirection::Seed {},
-                            project: remote_project,
-                            pairing_id: None,
+                            project: placeholder_project,
+                            pairing_id: Some(pairing_id),
                             manifest,
                             departure_transfer_id: None,
                             departure_tip: None,
@@ -691,7 +747,8 @@ impl SeedMachine {
                     repo,
                     dest_path,
                     transfer_id,
-                    remote_project: Some(remote_project),
+                    placeholder_project,
+                    pairing_id,
                     manifest: Some(manifest),
                     ..
                 } = self.state.clone()
@@ -699,16 +756,18 @@ impl SeedMachine {
                     return Vec::new();
                 };
                 if let Err(error) = result {
+                    let cleanup = self.delete_placeholder_pairing_effect(pairing_id.as_deref());
                     self.state = SeedState::Failed {
                         repo,
                         dest_path,
                         transfer_id,
                         stage: SeedStage::StagingRemote,
-                        remote_project: Some(remote_project),
+                        remote_project: None,
+                        pairing_id: None,
                         manifest: Some(manifest),
                         error,
                     };
-                    return Vec::new();
+                    return cleanup.into_iter().collect();
                 }
                 self.op_gen += 1;
                 self.state = SeedState::Running {
@@ -716,7 +775,9 @@ impl SeedMachine {
                     dest_path,
                     transfer_id: transfer_id.clone(),
                     stage: SeedStage::Uploading,
-                    remote_project: Some(remote_project),
+                    placeholder_project,
+                    remote_project: None,
+                    pairing_id,
                     manifest: Some(manifest.clone()),
                     bytes_sent: 0,
                     total_bytes: manifest.bundle_bytes,
@@ -747,7 +808,8 @@ impl SeedMachine {
                     repo,
                     dest_path,
                     transfer_id,
-                    remote_project: Some(remote_project),
+                    placeholder_project,
+                    pairing_id,
                     manifest: Some(manifest),
                     total_bytes,
                     ..
@@ -756,16 +818,18 @@ impl SeedMachine {
                     return Vec::new();
                 };
                 if let Err(error) = result {
+                    let cleanup = self.delete_placeholder_pairing_effect(pairing_id.as_deref());
                     self.state = SeedState::Failed {
                         repo,
                         dest_path,
                         transfer_id,
                         stage: SeedStage::Uploading,
-                        remote_project: Some(remote_project),
+                        remote_project: None,
+                        pairing_id: None,
                         manifest: Some(manifest),
                         error,
                     };
-                    return Vec::new();
+                    return cleanup.into_iter().collect();
                 }
                 self.op_gen += 1;
                 let expected_ref = format!("{INCOMING_REF_PREFIX}{}", transfer_id.0);
@@ -774,7 +838,9 @@ impl SeedMachine {
                     dest_path,
                     transfer_id: transfer_id.clone(),
                     stage: SeedStage::Importing,
-                    remote_project: Some(remote_project.clone()),
+                    placeholder_project: placeholder_project.clone(),
+                    remote_project: None,
+                    pairing_id,
                     manifest: Some(manifest.clone()),
                     bytes_sent: total_bytes,
                     total_bytes,
@@ -785,7 +851,7 @@ impl SeedMachine {
                     action: Action::Transfer {
                         action: Box::new(TransferAction::ImportStaged {
                             transfer_id,
-                            project: remote_project,
+                            project: placeholder_project,
                             expected_ref,
                             manifest,
                         }),
@@ -800,7 +866,8 @@ impl SeedMachine {
                     repo,
                     dest_path,
                     transfer_id,
-                    remote_project: Some(remote_project),
+                    placeholder_project,
+                    pairing_id,
                     manifest: Some(manifest),
                     total_bytes,
                     ..
@@ -808,27 +875,48 @@ impl SeedMachine {
                 else {
                     return Vec::new();
                 };
-                if let Err(error) = result {
-                    self.state = SeedState::Failed {
-                        repo,
-                        dest_path,
-                        transfer_id,
-                        stage: SeedStage::Importing,
-                        remote_project: Some(remote_project),
-                        manifest: Some(manifest),
-                        error,
-                    };
-                    return Vec::new();
-                }
+                let rec = match result {
+                    Ok(rec) => rec,
+                    Err(error) => {
+                        let cleanup = self.delete_placeholder_pairing_effect(pairing_id.as_deref());
+                        self.state = SeedState::Failed {
+                            repo,
+                            dest_path,
+                            transfer_id,
+                            stage: SeedStage::Importing,
+                            remote_project: None,
+                            pairing_id: None,
+                            manifest: Some(manifest),
+                            error,
+                        };
+                        return cleanup.into_iter().collect();
+                    }
+                };
+                let remote_project = rec.project_id;
+                let dest_path = rec
+                    .worktree_path
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or(dest_path);
+                let branch = rec
+                    .branch
+                    .or_else(|| {
+                        manifest
+                            .ref_name
+                            .strip_prefix("refs/heads/")
+                            .filter(|b| !b.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .or_else(|| repo.main_branch.clone())
+                    .unwrap_or_else(|| "main".to_owned());
                 self.op_gen += 1;
-                let branch =
-                    unique_branch_name(repo.main_branch.as_deref().unwrap_or("main"), "seed", &[]);
                 self.state = SeedState::Running {
                     repo,
                     dest_path,
                     transfer_id: transfer_id.clone(),
-                    stage: SeedStage::CheckingOut,
+                    stage: SeedStage::Finalizing,
+                    placeholder_project,
                     remote_project: Some(remote_project.clone()),
+                    pairing_id: None,
                     manifest: Some(manifest),
                     bytes_sent: total_bytes,
                     total_bytes,
@@ -846,7 +934,7 @@ impl SeedMachine {
                     },
                 }]
             }
-            SeedEvent::CheckedOut { op_gen, result } => {
+            SeedEvent::Finalized { op_gen, result } => {
                 if op_gen != self.op_gen {
                     return Vec::new();
                 }
@@ -854,8 +942,10 @@ impl SeedMachine {
                     repo,
                     dest_path,
                     transfer_id,
+                    placeholder_project,
                     remote_project: Some(remote_project),
                     manifest,
+                    total_bytes,
                     ..
                 } = self.state.clone()
                 else {
@@ -866,35 +956,77 @@ impl SeedMachine {
                         repo,
                         dest_path,
                         transfer_id,
-                        stage: SeedStage::CheckingOut,
+                        stage: SeedStage::Finalizing,
                         remote_project: Some(remote_project),
+                        pairing_id: None,
                         manifest,
                         error,
                     };
                     return Vec::new();
                 }
+                self.op_gen += 1;
+                let pairing = self.local_confirm_pairing_action(
+                    repo.project.clone(),
+                    remote_project.clone(),
+                    dest_path.clone(),
+                );
+                self.state = SeedState::Running {
+                    repo,
+                    dest_path,
+                    transfer_id,
+                    stage: SeedStage::ConfirmingLocalPairing,
+                    placeholder_project,
+                    remote_project: Some(remote_project),
+                    pairing_id: None,
+                    manifest,
+                    bytes_sent: total_bytes,
+                    total_bytes,
+                };
+                vec![Effect::ActLocal {
+                    op_gen: self.op_gen,
+                    action: pairing,
+                }]
+            }
+            SeedEvent::LocalPairingConfirmed { op_gen, result } => {
+                if op_gen != self.op_gen {
+                    return Vec::new();
+                }
+                let SeedState::Running {
+                    repo,
+                    dest_path,
+                    transfer_id,
+                    remote_project: Some(remote_project),
+                    manifest,
+                    stage: SeedStage::ConfirmingLocalPairing,
+                    ..
+                } = self.state.clone()
+                else {
+                    return Vec::new();
+                };
+                if let Err(err) = result {
+                    self.state = SeedState::Failed {
+                        repo,
+                        dest_path,
+                        transfer_id,
+                        stage: SeedStage::ConfirmingLocalPairing,
+                        remote_project: Some(remote_project),
+                        pairing_id: None,
+                        manifest,
+                        error: format!(
+                            "Copied repository to {}, but saving the pairing on This Mac failed: {err}",
+                            self.ctx.host_name
+                        ),
+                    };
+                    return Vec::new();
+                }
                 self.state = SeedState::Done {
                     remote_project: remote_project.clone(),
-                    dest_path: dest_path.clone(),
+                    dest_path,
                 };
-                let pairing = Action::Transfer {
-                    action: Box::new(TransferAction::ConfirmPairing {
-                        source_store_id: self.ctx.source_store_id.clone(),
-                        source_project_id: repo.project,
-                        dest_store_id: self.ctx.dest_store_id.clone(),
-                        dest_channel: self.ctx.dest_channel.clone(),
-                        dest_project_id: remote_project.clone(),
-                        dest_main_root: dest_path,
-                        origin_url: None,
-                    }),
-                };
-                let mut effects = vec![
-                    Effect::ActLocal {
-                        op_gen: self.op_gen,
-                        action: pairing,
-                    },
-                    Effect::Toast(format!("Copied {} to {}.", repo.name, self.ctx.host_name)),
-                ];
+                let mut effects = vec![Effect::Toast(format!(
+                    "Copied {} to {}.",
+                    repo.name, self.ctx.host_name
+                ))];
                 if let Some(cont) = self.ctx.continuation.clone() {
                     effects.push(Effect::SeedFinishedForLaunch { context: cont });
                 } else {
@@ -906,16 +1038,73 @@ impl SeedMachine {
                 }
                 effects
             }
+            SeedEvent::RetryLocalPairing => {
+                let SeedState::Failed {
+                    repo,
+                    dest_path,
+                    transfer_id,
+                    stage: SeedStage::ConfirmingLocalPairing,
+                    remote_project: Some(remote_project),
+                    manifest,
+                    ..
+                } = self.state.clone()
+                else {
+                    return Vec::new();
+                };
+                self.op_gen += 1;
+                let placeholder_project = seed_placeholder_project(&transfer_id);
+                let pairing = self.local_confirm_pairing_action(
+                    repo.project.clone(),
+                    remote_project.clone(),
+                    dest_path.clone(),
+                );
+                self.state = SeedState::Running {
+                    repo,
+                    dest_path,
+                    transfer_id,
+                    stage: SeedStage::ConfirmingLocalPairing,
+                    placeholder_project,
+                    remote_project: Some(remote_project),
+                    pairing_id: None,
+                    manifest,
+                    bytes_sent: 0,
+                    total_bytes: 0,
+                };
+                vec![Effect::ActLocal {
+                    op_gen: self.op_gen,
+                    action: pairing,
+                }]
+            }
             SeedEvent::Cancel => {
                 self.op_gen += 1;
                 let mut effects = Vec::new();
-                if let SeedState::Running { transfer_id, .. }
-                | SeedState::Failed { transfer_id, .. } = &self.state
-                {
-                    effects.push(Effect::CancelTransfer {
-                        host: HostId::Remote(self.ctx.server_id.clone()),
-                        transfer_id: transfer_id.clone(),
-                    });
+                match &self.state {
+                    SeedState::Running {
+                        transfer_id,
+                        remote_project,
+                        pairing_id,
+                        ..
+                    }
+                    | SeedState::Failed {
+                        transfer_id,
+                        remote_project,
+                        pairing_id,
+                        ..
+                    } => {
+                        if remote_project.is_none()
+                            && let Some(del) =
+                                self.delete_placeholder_pairing_effect(pairing_id.as_deref())
+                        {
+                            effects.push(del);
+                        }
+                        if remote_project.is_none() {
+                            effects.push(Effect::CancelTransfer {
+                                host: HostId::Remote(self.ctx.server_id.clone()),
+                                transfer_id: transfer_id.clone(),
+                            });
+                        }
+                    }
+                    _ => {}
                 }
                 effects.push(Effect::Close);
                 effects
@@ -959,6 +1148,7 @@ pub(crate) enum PairingStatus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SendStage {
+    NegotiatingBase,
     PreparingBundle,
     StagingRemote,
     Uploading,
@@ -968,6 +1158,7 @@ pub(crate) enum SendStage {
 impl SendStage {
     pub(crate) fn label(self, host: &str) -> String {
         match self {
+            Self::NegotiatingBase => format!("Checking shared history with {host}…"),
             Self::PreparingBundle => "Rechecking and freezing local files…".to_owned(),
             Self::StagingRemote => format!("Reserving space on {host}…"),
             Self::Uploading => format!("Uploading snapshot to {host}…"),
@@ -992,6 +1183,9 @@ pub(crate) enum UseCurrentFilesState {
         branch_error: Option<String>,
         remote_branches: Load<Vec<String>>,
         prompt: String,
+        /// Explicit user consent to run project setup hooks on the server for
+        /// this snapshot. Always defaults to `false`.
+        trust_setup: bool,
         stale_error: Option<String>,
         error: Option<String>,
     },
@@ -1002,9 +1196,11 @@ pub(crate) enum UseCurrentFilesState {
         mode: TransferMode,
         branch: String,
         prompt: String,
+        trust_setup: bool,
         transfer_id: TransferId,
         request_id: LaunchRequestId,
         stage: SendStage,
+        preview_token: Option<chasm_protocol::TransferPreviewToken>,
         manifest: Option<TransferManifest>,
         local_head: String,
         bytes_sent: u64,
@@ -1035,6 +1231,7 @@ pub(crate) enum UseCurrentFilesEvent {
         result: Result<RepoPairing, String>,
     },
     ToggleCommittedOnly(bool),
+    ToggleTrustSetup(bool),
     RefreshPreview,
     PreviewReady {
         op_gen: u64,
@@ -1049,6 +1246,14 @@ pub(crate) enum UseCurrentFilesEvent {
     Send {
         transfer_id: TransferId,
         request_id: LaunchRequestId,
+    },
+    CandidateCommitsReady {
+        op_gen: u64,
+        candidates: Vec<String>,
+    },
+    CommonCommitsReady {
+        op_gen: u64,
+        result: Result<Vec<String>, String>,
     },
     BundlePrepared {
         op_gen: u64,
@@ -1119,12 +1324,14 @@ impl UseCurrentFilesMachine {
             && p.total_bytes <= MAX_TRANSFER_BUNDLE_BYTES
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn enter_preview(
         &mut self,
         pairing_id: Option<String>,
         dest_project: ProjectId,
         dest_root: String,
         mode: TransferMode,
+        trust_setup: bool,
         stale_error: Option<String>,
         existing_branch: Option<String>,
     ) -> Vec<Effect> {
@@ -1154,6 +1361,7 @@ impl UseCurrentFilesMachine {
             branch_error,
             remote_branches,
             prompt,
+            trust_setup,
             stale_error,
             error: None,
         };
@@ -1184,6 +1392,7 @@ impl UseCurrentFilesMachine {
         mode: TransferMode,
         branch: String,
         prompt: String,
+        trust_setup: bool,
         stale_error: Option<String>,
         error: Option<String>,
     ) -> Vec<Effect> {
@@ -1193,6 +1402,7 @@ impl UseCurrentFilesMachine {
             dest_project,
             dest_root,
             mode,
+            trust_setup,
             stale_error,
             Some(branch),
         );
@@ -1202,6 +1412,37 @@ impl UseCurrentFilesMachine {
             *slot = error;
         }
         effects
+    }
+
+    fn prepare_outgoing(&mut self, candidate_bases: Vec<String>) -> Vec<Effect> {
+        let UseCurrentFilesState::Sending {
+            transfer_id,
+            stage: SendStage::NegotiatingBase,
+            preview_token: Some(token),
+            ..
+        } = self.state.clone()
+        else {
+            return Vec::new();
+        };
+        self.op_gen += 1;
+        if let UseCurrentFilesState::Sending { stage, .. } = &mut self.state {
+            *stage = SendStage::PreparingBundle;
+        }
+        vec![Effect::ActLocal {
+            op_gen: self.op_gen,
+            action: Action::Transfer {
+                action: Box::new(TransferAction::PrepareOutgoing {
+                    transfer_id,
+                    project: self.ctx.local_project.clone(),
+                    worktree: self.ctx.local_worktree.path.clone(),
+                    token,
+                    force_seed: false,
+                    candidate_bases,
+                    departure_transfer_id: None,
+                    is_return: false,
+                }),
+            },
+        }]
     }
 
     pub(crate) fn apply(&mut self, event: UseCurrentFilesEvent) -> Vec<Effect> {
@@ -1236,6 +1477,7 @@ impl UseCurrentFilesMachine {
                             p.dest_project_id,
                             p.dest_main_root,
                             TransferMode::WorkingTree {},
+                            false,
                             None,
                             None,
                         )
@@ -1314,6 +1556,7 @@ impl UseCurrentFilesMachine {
                         p.dest_project_id,
                         p.dest_main_root,
                         TransferMode::WorkingTree {},
+                        false,
                         None,
                         None,
                     ),
@@ -1334,6 +1577,7 @@ impl UseCurrentFilesMachine {
                     dest_root,
                     branch,
                     prompt,
+                    trust_setup,
                     ..
                 } = self.state.clone()
                 else {
@@ -1350,9 +1594,16 @@ impl UseCurrentFilesMachine {
                     dest_project,
                     dest_root,
                     next_mode,
+                    trust_setup,
                     None,
                     Some(branch),
                 )
+            }
+            UseCurrentFilesEvent::ToggleTrustSetup(next) => {
+                if let UseCurrentFilesState::Previewing { trust_setup, .. } = &mut self.state {
+                    *trust_setup = next;
+                }
+                Vec::new()
             }
             UseCurrentFilesEvent::RefreshPreview => {
                 let UseCurrentFilesState::Previewing {
@@ -1362,6 +1613,7 @@ impl UseCurrentFilesMachine {
                     mode,
                     branch,
                     prompt,
+                    trust_setup,
                     ..
                 } = self.state.clone()
                 else {
@@ -1373,6 +1625,7 @@ impl UseCurrentFilesMachine {
                     dest_project,
                     dest_root,
                     mode,
+                    trust_setup,
                     None,
                     Some(branch),
                 )
@@ -1460,6 +1713,7 @@ impl UseCurrentFilesMachine {
                     branch,
                     branch_error,
                     prompt,
+                    trust_setup,
                     ..
                 } = self.state.clone()
                 else {
@@ -1486,6 +1740,11 @@ impl UseCurrentFilesMachine {
                 }
                 self.op_gen += 1;
                 let local_head = preview.token.head.clone();
+                let total_bytes = preview.total_bytes;
+                let preview_token = preview.token;
+                // Negotiate shared history via CommonCommits before preparing
+                // the bundle so paired checkouts produce incremental bundles
+                // instead of always sending full history.
                 self.state = UseCurrentFilesState::Sending {
                     pairing_id,
                     dest_project,
@@ -1493,29 +1752,55 @@ impl UseCurrentFilesMachine {
                     mode,
                     branch: branch.trim().to_owned(),
                     prompt,
-                    transfer_id: transfer_id.clone(),
+                    trust_setup,
+                    transfer_id,
                     request_id,
-                    stage: SendStage::PreparingBundle,
+                    stage: SendStage::NegotiatingBase,
+                    preview_token: Some(preview_token),
                     manifest: None,
-                    local_head,
+                    local_head: local_head.clone(),
                     bytes_sent: 0,
-                    total_bytes: preview.total_bytes,
+                    total_bytes,
                 };
-                vec![Effect::ActLocal {
+                vec![Effect::ListLocalCandidateCommits {
                     op_gen: self.op_gen,
-                    action: Action::Transfer {
-                        action: Box::new(TransferAction::PrepareOutgoing {
-                            transfer_id,
-                            project: self.ctx.local_project.clone(),
-                            worktree: self.ctx.local_worktree.path.clone(),
-                            token: preview.token,
-                            force_seed: false,
-                            candidate_bases: Vec::new(),
-                            departure_transfer_id: None,
-                            is_return: false,
-                        }),
+                    path: PathBuf::from(&self.ctx.local_worktree.path),
+                    fallback_head: local_head,
+                }]
+            }
+            UseCurrentFilesEvent::CandidateCommitsReady { op_gen, candidates } => {
+                if op_gen != self.op_gen {
+                    return Vec::new();
+                }
+                let UseCurrentFilesState::Sending {
+                    dest_project,
+                    stage: SendStage::NegotiatingBase,
+                    preview_token: Some(_),
+                    ..
+                } = self.state.clone()
+                else {
+                    return Vec::new();
+                };
+                if candidates.is_empty() {
+                    return self.prepare_outgoing(Vec::new());
+                }
+                self.op_gen += 1;
+                vec![Effect::FetchRemote {
+                    op_gen: self.op_gen,
+                    server_id: self.ctx.server_id.clone(),
+                    query: TransferFetch::CommonCommits {
+                        project: dest_project,
+                        candidates,
                     },
                 }]
+            }
+            UseCurrentFilesEvent::CommonCommitsReady { op_gen, result } => {
+                if op_gen != self.op_gen {
+                    return Vec::new();
+                }
+                // Fall back to empty candidate_bases (full seed) only when
+                // negotiation fails or finds no shared commits.
+                self.prepare_outgoing(result.unwrap_or_default())
             }
             UseCurrentFilesEvent::BundlePrepared { op_gen, result, .. } => {
                 if op_gen != self.op_gen {
@@ -1528,6 +1813,7 @@ impl UseCurrentFilesMachine {
                     mode,
                     branch,
                     prompt,
+                    trust_setup,
                     transfer_id,
                     request_id,
                     ..
@@ -1556,6 +1842,7 @@ impl UseCurrentFilesMachine {
                             mode,
                             branch,
                             prompt,
+                            trust_setup,
                             stale,
                             err,
                         );
@@ -1572,9 +1859,11 @@ impl UseCurrentFilesMachine {
                     mode,
                     branch,
                     prompt,
+                    trust_setup,
                     transfer_id: transfer_id.clone(),
                     request_id,
                     stage: SendStage::StagingRemote,
+                    preview_token: None,
                     manifest: Some(manifest.clone()),
                     local_head,
                     bytes_sent: 0,
@@ -1588,7 +1877,8 @@ impl UseCurrentFilesMachine {
                             transfer_id,
                             direction: TransferDirection::Incoming {},
                             project: dest_project,
-                            pairing_id,
+                            // Local pairings live on the Mac daemon, not the destination.
+                            pairing_id: None,
                             manifest,
                             departure_transfer_id: None,
                             departure_tip: Some(departure_tip),
@@ -1607,6 +1897,7 @@ impl UseCurrentFilesMachine {
                     mode,
                     branch,
                     prompt,
+                    trust_setup,
                     transfer_id,
                     request_id,
                     manifest: Some(manifest),
@@ -1624,6 +1915,7 @@ impl UseCurrentFilesMachine {
                         mode,
                         branch,
                         prompt,
+                        trust_setup,
                         None,
                         Some(error),
                     );
@@ -1636,9 +1928,11 @@ impl UseCurrentFilesMachine {
                     mode,
                     branch,
                     prompt,
+                    trust_setup,
                     transfer_id: transfer_id.clone(),
                     request_id,
                     stage: SendStage::Uploading,
+                    preview_token: None,
                     manifest: Some(manifest.clone()),
                     local_head,
                     bytes_sent: 0,
@@ -1673,6 +1967,7 @@ impl UseCurrentFilesMachine {
                     mode,
                     branch,
                     prompt,
+                    trust_setup,
                     transfer_id,
                     request_id,
                     manifest: Some(manifest),
@@ -1691,6 +1986,7 @@ impl UseCurrentFilesMachine {
                         mode,
                         branch,
                         prompt,
+                        trust_setup,
                         None,
                         Some(error),
                     );
@@ -1704,9 +2000,11 @@ impl UseCurrentFilesMachine {
                     mode,
                     branch,
                     prompt,
+                    trust_setup,
                     transfer_id: transfer_id.clone(),
                     request_id,
                     stage: SendStage::Importing,
+                    preview_token: None,
                     manifest: Some(manifest.clone()),
                     local_head,
                     bytes_sent: total_bytes,
@@ -1736,6 +2034,7 @@ impl UseCurrentFilesMachine {
                     mode,
                     branch,
                     prompt,
+                    trust_setup,
                     transfer_id,
                     request_id,
                     manifest: Some(manifest),
@@ -1753,6 +2052,7 @@ impl UseCurrentFilesMachine {
                         mode,
                         branch,
                         prompt,
+                        trust_setup,
                         None,
                         Some(error),
                     );
@@ -1773,6 +2073,7 @@ impl UseCurrentFilesMachine {
                     prompt,
                     attachments: Vec::new(),
                     snapshot: Some(transfer_id.0.clone()),
+                    trust_setup,
                 };
                 let origin = TransferOrigin {
                     transfer_id: transfer_id.clone(),
@@ -1824,12 +2125,19 @@ impl UseCurrentFilesMachine {
 pub(crate) struct BringBackContext {
     pub server_id: ServerId,
     pub host_name: String,
+    pub dest_store_id: String,
+    pub dest_channel: String,
     pub remote_project: ProjectId,
     pub remote_worktree: WorktreeRef,
     pub remote_branch: Option<String>,
     pub remote_agent_working: bool,
-    pub local_project: ProjectId,
+    /// Verified local destination project from `TransferOrigin`, when known.
+    /// Never guessed by display name.
+    pub local_project: Option<ProjectId>,
     pub local_project_name: String,
+    /// Local Git projects with full paths, offered when no verified origin or
+    /// unique confirmed pairing exists.
+    pub local_projects: Vec<LocalGitProject>,
     /// Origin provenance from the remote worktree, if it started from a local
     /// snapshot (`departure_transfer_id`, `departure_tip`).
     pub origin: Option<TransferOrigin>,
@@ -1858,6 +2166,13 @@ impl ReturnStage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BringBackState {
+    /// Explicit local-repository picker shown when a remote worktree has no
+    /// verified `TransferOrigin` or unique confirmed `RepoPairing`.
+    PickingLocalRepo {
+        filter: String,
+        pairings_loading: bool,
+        error: Option<String>,
+    },
     Inspecting {
         mode: TransferMode,
         preview: Load<TransferPreview>,
@@ -1883,6 +2198,14 @@ pub(crate) enum BringBackState {
 
 #[derive(Clone, Debug)]
 pub(crate) enum BringBackEvent {
+    SetFilter(String),
+    PairingsLoaded {
+        op_gen: u64,
+        result: Result<Vec<RepoPairing>, String>,
+    },
+    SelectLocalRepo {
+        project: ProjectId,
+    },
     ToggleIncludeUncommitted(bool),
     PreviewReady {
         op_gen: u64,
@@ -1935,42 +2258,38 @@ pub(crate) struct BringBackMachine {
 
 impl BringBackMachine {
     pub(crate) fn new(ctx: BringBackContext) -> (Self, Vec<Effect>) {
-        // Default to CommittedOnly while an agent is actively editing so we
-        // don't race an unstable working tree; user can still request a stable
-        // snapshot explicitly.
-        let mode = if ctx.remote_agent_working {
-            TransferMode::CommittedOnly {}
-        } else {
-            TransferMode::WorkingTree {}
-        };
-        let branch = unique_branch_name(
-            ctx.remote_branch.as_deref().unwrap_or("remote"),
-            "review",
-            &[],
-        );
-        let effects = vec![
-            Effect::FetchRemote {
-                op_gen: 1,
-                server_id: ctx.server_id.clone(),
-                query: TransferFetch::Preview {
-                    project: ctx.remote_project.clone(),
-                    worktree: ctx.remote_worktree.path.clone(),
-                    mode,
+        if ctx.local_project.is_some() {
+            let mut this = Self {
+                ctx,
+                state: BringBackState::PickingLocalRepo {
+                    filter: String::new(),
+                    pairings_loading: false,
+                    error: None,
                 },
-            },
-            Effect::FetchLocalBranches {
+                op_gen: 0,
+                had_uncommitted: false,
+            };
+            let effects = this.enter_inspecting();
+            return (this, effects);
+        }
+        let check_pairings = !ctx.dest_store_id.is_empty() && !ctx.dest_channel.is_empty();
+        let effects = if check_pairings {
+            vec![Effect::FetchLocal {
                 op_gen: 1,
-                project: ctx.local_project.clone(),
-            },
-        ];
+                query: TransferFetch::ListPairings {
+                    source_project: None,
+                    dest_store_id: Some(ctx.dest_store_id.clone()),
+                    dest_channel: Some(ctx.dest_channel.clone()),
+                },
+            }]
+        } else {
+            Vec::new()
+        };
         let this = Self {
             ctx,
-            state: BringBackState::Inspecting {
-                mode,
-                preview: Load::Loading,
-                branch,
-                branch_error: None,
-                local_branches: Load::Loading,
+            state: BringBackState::PickingLocalRepo {
+                filter: String::new(),
+                pairings_loading: check_pairings,
                 error: None,
             },
             op_gen: 1,
@@ -1979,17 +2298,58 @@ impl BringBackMachine {
         (this, effects)
     }
 
+    pub(crate) fn filtered_projects(&self) -> Vec<&LocalGitProject> {
+        let filter = match &self.state {
+            BringBackState::PickingLocalRepo { filter, .. } => filter.trim(),
+            _ => "",
+        };
+        if filter.is_empty() {
+            return self.ctx.local_projects.iter().collect();
+        }
+        let needle = filter.to_ascii_lowercase();
+        self.ctx
+            .local_projects
+            .iter()
+            .filter(|p| {
+                p.name.to_ascii_lowercase().contains(&needle)
+                    || p.main_root.to_ascii_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    fn local_project_id(&self) -> Option<&ProjectId> {
+        self.ctx.local_project.as_ref()
+    }
+
+    fn enter_inspecting(&mut self) -> Vec<Effect> {
+        // Default to CommittedOnly while an agent is actively editing so we
+        // don't race an unstable working tree; user can still request a stable
+        // snapshot explicitly.
+        let mode = if self.ctx.remote_agent_working {
+            TransferMode::CommittedOnly {}
+        } else {
+            TransferMode::WorkingTree {}
+        };
+        let branch = unique_branch_name(
+            self.ctx.remote_branch.as_deref().unwrap_or("remote"),
+            "review",
+            &[],
+        );
+        self.reload_preview(mode, branch, None)
+    }
+
     pub(crate) fn can_confirm(&self) -> bool {
-        matches!(
-            &self.state,
-            BringBackState::Inspecting {
-                preview: Load::Ready(_),
-                branch,
-                branch_error: None,
-                local_branches: Load::Ready(_),
-                ..
-            } if !branch.trim().is_empty()
-        )
+        self.ctx.local_project.is_some()
+            && matches!(
+                &self.state,
+                BringBackState::Inspecting {
+                    preview: Load::Ready(_),
+                    branch,
+                    branch_error: None,
+                    local_branches: Load::Ready(_),
+                    ..
+                } if !branch.trim().is_empty()
+            )
     }
 
     fn reload_preview(
@@ -1998,6 +2358,14 @@ impl BringBackMachine {
         branch: String,
         error: Option<String>,
     ) -> Vec<Effect> {
+        let Some(local_project) = self.local_project_id().cloned() else {
+            self.state = BringBackState::PickingLocalRepo {
+                filter: String::new(),
+                pairings_loading: false,
+                error,
+            };
+            return Vec::new();
+        };
         self.op_gen += 1;
         self.state = BringBackState::Inspecting {
             mode,
@@ -2019,13 +2387,86 @@ impl BringBackMachine {
             },
             Effect::FetchLocalBranches {
                 op_gen: self.op_gen,
-                project: self.ctx.local_project.clone(),
+                project: local_project,
             },
         ]
     }
 
     pub(crate) fn apply(&mut self, event: BringBackEvent) -> Vec<Effect> {
         match event {
+            BringBackEvent::SetFilter(next) => {
+                if let BringBackState::PickingLocalRepo { filter, .. } = &mut self.state {
+                    *filter = next;
+                }
+                Vec::new()
+            }
+            BringBackEvent::PairingsLoaded { op_gen, result } => {
+                if op_gen != self.op_gen {
+                    return Vec::new();
+                }
+                let BringBackState::PickingLocalRepo { .. } = &self.state else {
+                    return Vec::new();
+                };
+                match result {
+                    Ok(pairings) => {
+                        let matches: Vec<&LocalGitProject> = pairings
+                            .iter()
+                            .filter(|p| {
+                                p.dest_project_id == self.ctx.remote_project
+                                    && p.dest_store_id == self.ctx.dest_store_id
+                                    && p.dest_channel == self.ctx.dest_channel
+                            })
+                            .filter_map(|p| {
+                                self.ctx
+                                    .local_projects
+                                    .iter()
+                                    .find(|lp| lp.project == p.source_project_id)
+                            })
+                            .collect();
+                        // Auto-select ONLY when there is a single verified
+                        // confirmed pairing; never guess by display name.
+                        if matches.len() == 1 {
+                            let repo = matches[0].clone();
+                            self.ctx.local_project = Some(repo.project);
+                            self.ctx.local_project_name = repo.name;
+                            return self.enter_inspecting();
+                        }
+                        if let BringBackState::PickingLocalRepo {
+                            pairings_loading, ..
+                        } = &mut self.state
+                        {
+                            *pairings_loading = false;
+                        }
+                        Vec::new()
+                    }
+                    Err(e) => {
+                        if let BringBackState::PickingLocalRepo {
+                            pairings_loading,
+                            error,
+                            ..
+                        } = &mut self.state
+                        {
+                            *pairings_loading = false;
+                            *error = Some(e);
+                        }
+                        Vec::new()
+                    }
+                }
+            }
+            BringBackEvent::SelectLocalRepo { project } => {
+                let Some(repo) = self
+                    .ctx
+                    .local_projects
+                    .iter()
+                    .find(|p| p.project == project)
+                    .cloned()
+                else {
+                    return Vec::new();
+                };
+                self.ctx.local_project = Some(repo.project);
+                self.ctx.local_project_name = repo.name;
+                self.enter_inspecting()
+            }
             BringBackEvent::ToggleIncludeUncommitted(include) => {
                 let BringBackState::Inspecting { branch, .. } = self.state.clone() else {
                     return Vec::new();
@@ -2195,13 +2636,16 @@ impl BringBackMachine {
                     bytes_received: 0,
                     total_bytes,
                 };
+                let Some(local_project) = self.local_project_id().cloned() else {
+                    return Vec::new();
+                };
                 vec![Effect::ActLocal {
                     op_gen: self.op_gen,
                     action: Action::Transfer {
                         action: Box::new(TransferAction::StageBegin {
                             transfer_id,
                             direction: TransferDirection::Return {},
-                            project: self.ctx.local_project.clone(),
+                            project: local_project,
                             pairing_id: None,
                             manifest,
                             departure_transfer_id,
@@ -2283,12 +2727,15 @@ impl BringBackMachine {
                     bytes_received: total_bytes,
                     total_bytes,
                 };
+                let Some(local_project) = self.local_project_id().cloned() else {
+                    return Vec::new();
+                };
                 vec![Effect::ActLocal {
                     op_gen: self.op_gen,
                     action: Action::Transfer {
                         action: Box::new(TransferAction::ImportStaged {
                             transfer_id,
-                            project: self.ctx.local_project.clone(),
+                            project: local_project,
                             expected_ref,
                             manifest,
                         }),
@@ -2323,12 +2770,15 @@ impl BringBackMachine {
                     bytes_received: total_bytes,
                     total_bytes,
                 };
+                let Some(local_project) = self.local_project_id().cloned() else {
+                    return Vec::new();
+                };
                 vec![Effect::ActLocal {
                     op_gen: self.op_gen,
                     action: Action::Transfer {
                         action: Box::new(TransferAction::CreateReturnWorktree {
                             transfer_id,
-                            project: self.ctx.local_project.clone(),
+                            project: local_project,
                             branch,
                         }),
                     },
@@ -2351,9 +2801,12 @@ impl BringBackMachine {
                     Ok(r) => r,
                     Err(error) => return self.reload_preview(mode, branch, Some(error)),
                 };
+                let Some(local_project) = self.local_project_id().cloned() else {
+                    return Vec::new();
+                };
                 let wt_path = rec.worktree_path.unwrap_or_else(|| branch.clone());
                 let local_worktree = WorktreeRef {
-                    project: self.ctx.local_project.clone(),
+                    project: local_project.clone(),
                     path: wt_path,
                 };
                 let origin = TransferOrigin {
@@ -2364,7 +2817,7 @@ impl BringBackMachine {
                         .origin
                         .as_ref()
                         .and_then(|o| o.departure_tip.clone()),
-                    local_project: Some(self.ctx.local_project.clone()),
+                    local_project: Some(local_project),
                     local_branch: self
                         .ctx
                         .origin

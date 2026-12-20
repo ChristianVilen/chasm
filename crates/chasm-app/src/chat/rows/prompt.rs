@@ -88,43 +88,52 @@ impl ChatView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let me = cx.entity().downgrade();
-        let opened = |i: usize| self.pasted.contains_key(&(key.clone(), i));
-        let toggled = key.clone();
-        let (viewed, shown) = (me.clone(), attachments.to_vec());
-        let (asked, sent) = (me.clone(), attachments.to_vec());
-        let thumbnails = crate::chat::attachments::thumbnails(
-            attachments,
-            &opened,
-            move |i, cx| {
-                me.update(cx, |this, cx| {
-                    if !this.dragged(cx) {
-                        this.toggle_pasted(toggled.clone(), i, cx)
-                    }
-                })
-                .ok();
-            },
-            move |i, window, cx| {
-                viewed
-                    .update(cx, |this, cx| {
+        let is_remote = self.is_remote(cx);
+        let (thumbnails, pasted) = if is_remote {
+            (
+                remote_unavailable_attachments(attachments, ix, cx),
+                Vec::new(),
+            )
+        } else {
+            let me = cx.entity().downgrade();
+            let opened = |i: usize| self.pasted.contains_key(&(key.clone(), i));
+            let toggled = key.clone();
+            let (viewed, shown) = (me.clone(), attachments.to_vec());
+            let (asked, sent) = (me.clone(), attachments.to_vec());
+            let thumbs = crate::chat::attachments::thumbnails(
+                attachments,
+                &opened,
+                move |i, cx| {
+                    me.update(cx, |this, cx| {
                         if !this.dragged(cx) {
-                            this.open_image(shown[i].clone(), window, cx)
+                            this.toggle_pasted(toggled.clone(), i, cx)
                         }
                     })
                     .ok();
-            },
-            move |i, at, cx| {
-                let Some(image) = crate::chat::attachments::images::stored(&sent[i], cx) else {
-                    return;
-                };
-                asked
-                    .update(cx, |this, cx| this.ask_image_menu(image, false, at, cx))
-                    .ok();
-            },
-            window,
-            cx,
-        );
-        let pasted = self.pasted_panels(key, attachments, ix, cx);
+                },
+                move |i, window, cx| {
+                    viewed
+                        .update(cx, |this, cx| {
+                            if !this.dragged(cx) {
+                                this.open_image(shown[i].clone(), window, cx)
+                            }
+                        })
+                        .ok();
+                },
+                move |i, at, cx| {
+                    let Some(image) = crate::chat::attachments::images::stored(&sent[i], cx) else {
+                        return;
+                    };
+                    asked
+                        .update(cx, |this, cx| this.ask_image_menu(image, false, at, cx))
+                        .ok();
+                },
+                window,
+                cx,
+            );
+            let panels = self.pasted_panels(key, attachments, ix, cx);
+            (thumbs, panels)
+        };
         // A heartbeat's prompt shows the agent's own words as the body,
         // between the line that says which wake it is and the one that says
         // how to end it.
@@ -573,6 +582,9 @@ impl ChatView {
         blob: &chasm_model::BlobId,
         cx: &mut Context<Self>,
     ) {
+        if self.is_remote(cx) {
+            return;
+        }
         let of = CopyOf::Pasted(blob.clone());
         match crate::chat::attachments::pasted_text(blob, cx) {
             Some(text) => self.copied(of, text, cx),
@@ -589,6 +601,9 @@ impl ChatView {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if self.is_remote(cx) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for (i, a) in attachments.iter().enumerate() {
             let (Some(slot), Some(blob)) = (self.pasted.get_mut(&(key.clone(), i)), a.blob())
@@ -982,4 +997,108 @@ pub(in crate::chat::rows) fn command_chip(typed: &str, skill: bool, zoom: f32) -
         ),
         ..Segment::default()
     }
+}
+
+/// Human-readable label for a remote attachment that cannot be loaded from the
+/// local Mac disk. Returns `(label, copyable_remote_path)`.
+pub(crate) fn remote_attachment_summary(
+    attachment: &chasm_model::Attachment,
+) -> (String, Option<String>) {
+    match attachment {
+        chasm_model::Attachment::Image {
+            name,
+            width,
+            height,
+            ..
+        } => {
+            let label = match name.as_deref() {
+                Some(n) if !n.is_empty() => format!("Image unavailable ({n}, {width}×{height})"),
+                _ => format!("Image unavailable ({width}×{height})"),
+            };
+            (label, None)
+        }
+        chasm_model::Attachment::Text { lines, bytes, .. } => (
+            format!(
+                "Large paste unavailable ({lines} lines, {})",
+                crate::transfer::machine::format_bytes(*bytes)
+            ),
+            None,
+        ),
+        chasm_model::Attachment::Video { path, bytes, .. } => {
+            let base = path
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(path);
+            (
+                format!(
+                    "Video unavailable ({base}, {})",
+                    crate::transfer::machine::format_bytes(*bytes)
+                ),
+                Some(path.clone()),
+            )
+        }
+    }
+}
+
+/// Renders remote prompt attachments strictly as unavailable placeholders
+/// without touching local disk, `attachments::paths(cx)`, or local viewers.
+fn remote_unavailable_attachments(
+    attachments: &[chasm_model::Attachment],
+    ix: usize,
+    cx: &mut Context<ChatView>,
+) -> Option<AnyElement> {
+    if attachments.is_empty() {
+        return None;
+    }
+    let chips: Vec<AnyElement> = attachments
+        .iter()
+        .enumerate()
+        .map(|(i, att)| {
+            let (label, remote_path) = remote_attachment_summary(att);
+            let glyph = match att {
+                chasm_model::Attachment::Image { .. } => Icon::Image,
+                chasm_model::Attachment::Text { .. } | chasm_model::Attachment::Video { .. } => {
+                    Icon::File
+                }
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(style::space::S6)
+                .px(style::space::S8)
+                .py(style::space::S4)
+                .rounded(style::radius::R6)
+                .border_1()
+                .border_color(style::border())
+                .bg(style::well())
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(icon(glyph, style::icon::I12).text_color(style::muted()))
+                .child(SharedString::from(label))
+                .children(remote_path.map(|path| {
+                    div()
+                        .id(SharedString::from(format!(
+                            "copy-remote-attachment-path-{ix}-{i}"
+                        )))
+                        .cursor_pointer()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::accent())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+                        }))
+                        .child("Copy remote path")
+                }))
+                .into_any_element()
+        })
+        .collect();
+    Some(
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(style::space::S6)
+            .children(chips)
+            .into_any_element(),
+    )
 }

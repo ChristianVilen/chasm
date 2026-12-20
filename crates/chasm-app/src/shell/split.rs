@@ -466,6 +466,18 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(
+            &chat,
+            move |_, _, switched: &chat::LocalDraftSwitched, cx| match switched {
+                chat::LocalDraftSwitched::Session(session) => {
+                    cx.emit(super::WindowEvent::OpenLocalSession(*session));
+                }
+                chat::LocalDraftSwitched::Worktree(worktree) => {
+                    cx.emit(super::WindowEvent::OpenLocalWorktree(worktree.clone()));
+                }
+            },
+        )
+        .detach();
         cx.subscribe(&chat, |this, _, show: &chat::ShowSession, cx| {
             this.show(Selection::Agent(show.0), cx);
         })

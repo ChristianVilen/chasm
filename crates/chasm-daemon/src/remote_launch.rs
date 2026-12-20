@@ -109,6 +109,9 @@ struct CanonicalLaunch<'a> {
     prompt: &'a str,
     attachments: &'a [Attachment],
     snapshot: &'a Option<String>,
+    // Omit when false so pre-upgrade canonical digests remain byte-identical.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    trust_setup: bool,
 }
 
 /// Computes the canonical lowercase SHA-256 hex digest of a decoded
@@ -124,6 +127,7 @@ pub(crate) fn canonical_digest(launch: &RemoteLaunch) -> String {
         prompt: &launch.prompt,
         attachments: &launch.attachments,
         snapshot: &launch.snapshot,
+        trust_setup: launch.trust_setup,
     };
     let encoded = serde_json::to_vec(&canonical).expect("RemoteLaunch encodes canonically");
     let hash = Sha256::digest(&encoded);
@@ -250,46 +254,96 @@ pub(crate) fn launch(shared: &Arc<Shared>, launch: &RemoteLaunch) -> (ActResult,
     }
 }
 
-/// Startup reconciliation: marks any `setting_up` launch with an in-flight
-/// hook as `hook:{index}:uncertain` so replays never silently repeat a hook
-/// whose outcome was lost during shutdown or crash.
+/// Startup reconciliation:
+/// - Marks any `setting_up` launch with an in-flight hook as
+///   `hook:{index}:uncertain` (and leaves already-`:uncertain` rows alone) so
+///   replays never silently repeat a hook whose outcome was lost during
+///   shutdown or crash.
+/// - Transitions interrupted `preparing` and non-hook `setting_up` rows to
+///   terminal `'refused'` with an actionable retry message and releases any
+///   bound transfer reservations so callers never hang in `Starting` forever.
 pub(crate) fn reconcile(shared: &Shared) -> Vec<String> {
     let mut errors = Vec::new();
-    let rows: rusqlite::Result<Vec<(String, Option<String>)>> = shared.with_db(|db| {
+    let rows = shared.with_db(|db| {
         db.prepare(
-            "SELECT request_id, reservation_json FROM launch_requests \
-             WHERE state = 'setting_up'",
+            "SELECT request_id, state, setup_step, reservation_json FROM launch_requests \
+             WHERE state IN ('preparing', 'setting_up')",
         )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect()
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()
     });
     let rows = match rows {
         Ok(r) => r,
         Err(e) => return vec![format!("cannot list pending launch requests: {e}")],
     };
     let now = now_ms();
-    for (req_id, res_json) in rows {
-        let Some(res_json) = res_json else {
-            continue;
+    for (req_id, state, setup_step, res_json) in rows {
+        if state == "setting_up" {
+            if let Some(index) = res_json
+                .as_deref()
+                .and_then(|j| serde_json::from_str::<Reservation>(j).ok())
+                .and_then(|r| match r {
+                    Reservation::NewWorktree { in_flight_hook, .. } => in_flight_hook,
+                    Reservation::Existing { .. } => None,
+                })
+            {
+                let step = format!("hook:{index}:uncertain");
+                if let Err(e) = shared.with_db(|db| {
+                    db.execute(
+                        "UPDATE launch_requests SET setup_step = ?2, updated_at = ?3 \
+                         WHERE request_id = ?1 AND state = 'setting_up'",
+                        params![req_id, step, now],
+                    )
+                }) {
+                    errors.push(format!(
+                        "cannot mark uncertain hook for launch {req_id}: {e}"
+                    ));
+                }
+                continue;
+            }
+            if setup_step
+                .as_deref()
+                .is_some_and(|s| s.ends_with(":uncertain"))
+            {
+                continue;
+            }
+        }
+        let reason = if state == "preparing" {
+            "daemon restarted before launch finished preparing; retry launch"
+        } else {
+            "daemon restarted during setup before launch completed; retry launch"
         };
-        let Ok(Reservation::NewWorktree {
-            in_flight_hook: Some(index),
-            ..
-        }) = serde_json::from_str::<Reservation>(&res_json)
-        else {
-            continue;
-        };
-        let step = format!("hook:{index}:uncertain");
-        if let Err(e) = shared.with_db(|db| {
-            db.execute(
-                "UPDATE launch_requests SET setup_step = ?2, updated_at = ?3 \
-                 WHERE request_id = ?1 AND state = 'setting_up'",
-                params![req_id, step, now],
-            )
-        }) {
-            errors.push(format!(
-                "cannot mark uncertain hook for launch {req_id}: {e}"
-            ));
+        let res = (|| -> rusqlite::Result<()> {
+            let mut db = shared.db();
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = tx.execute(
+                "UPDATE launch_requests \
+                 SET state = 'refused', error = ?2, updated_at = ?3 \
+                 WHERE request_id = ?1 AND state IN ('preparing', 'setting_up')",
+                params![req_id, reason, now],
+            )?;
+            if changed > 0
+                && let Ok(parsed) = req_id.parse::<ActionId>()
+            {
+                crate::transfer::fail_for_launch(
+                    &tx,
+                    LaunchRequestId(parsed),
+                    "Interrupted",
+                    reason,
+                    now,
+                )?;
+            }
+            tx.commit()
+        })();
+        if let Err(e) = res {
+            errors.push(format!("cannot refuse interrupted launch {req_id}: {e}"));
         }
     }
     errors
@@ -1017,7 +1071,7 @@ fn plan_reservation(shared: &Shared, launch: &RemoteLaunch) -> Result<Reservatio
                     false,
                     None,
                     None,
-                    true,
+                    launch.trust_setup,
                 )?
             } else {
                 let req = CreateRequest {
@@ -1108,19 +1162,23 @@ fn accept(
             message: e.to_string(),
         }
     })? {
-        tx.execute(
-            "UPDATE launch_requests SET state = 'refused', error = ?2, updated_at = ?3 \
-             WHERE request_id = ?1 AND state IN ('preparing', 'setting_up') AND digest = ?4",
-            params![
-                id,
-                "the project moved to another profile; retry launch",
-                now,
-                digest,
-            ],
-        )
-        .map_err(|e| Rejection::Internal {
-            message: e.to_string(),
-        })?;
+        let msg = "the project moved to another profile; retry launch";
+        let changed = tx
+            .execute(
+                "UPDATE launch_requests SET state = 'refused', error = ?2, updated_at = ?3 \
+                 WHERE request_id = ?1 AND state IN ('preparing', 'setting_up') AND digest = ?4",
+                params![id, msg, now, digest],
+            )
+            .map_err(|e| Rejection::Internal {
+                message: e.to_string(),
+            })?;
+        if changed > 0 {
+            crate::transfer::fail_for_launch(&tx, request_id, "Internal", msg, now).map_err(
+                |e| Rejection::Internal {
+                    message: e.to_string(),
+                },
+            )?;
+        }
         let status =
             crate::remote::launch_status(&tx, request_id).map_err(|e| Rejection::Internal {
                 message: format!("{e:?}"),
@@ -1290,6 +1348,7 @@ mod tests {
             prompt: prompt.into(),
             attachments: Vec::new(),
             snapshot: None,
+            trust_setup: false,
         }
     }
 
@@ -1303,6 +1362,60 @@ mod tests {
 
         a.prompt = "different prompt".into();
         assert_ne!(canonical_digest(&a), canonical_digest(&b));
+
+        let mut c = b.clone();
+        c.trust_setup = true;
+        assert_ne!(canonical_digest(&b), canonical_digest(&c));
+
+        // Digest with trust_setup=false must match the pre-upgrade canonical JSON
+        // (which omitted the `trust_setup` field entirely).
+        #[derive(Serialize)]
+        struct LegacyCanonical<'a> {
+            request_id: LaunchRequestId,
+            store_id: &'a str,
+            channel: &'a str,
+            project: &'a ProjectId,
+            target: &'a LaunchTarget,
+            agent: &'a LaunchAgent,
+            prompt: &'a str,
+            attachments: &'a [Attachment],
+            snapshot: &'a Option<String>,
+        }
+        let legacy_json = serde_json::to_vec(&LegacyCanonical {
+            request_id: b.request_id,
+            store_id: &b.store_id,
+            channel: &b.channel,
+            project: &b.project,
+            target: &b.target,
+            agent: &b.agent,
+            prompt: &b.prompt,
+            attachments: &b.attachments,
+            snapshot: &b.snapshot,
+        })
+        .unwrap();
+        let legacy_hex: String = Sha256::digest(&legacy_json)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(canonical_digest(&b), legacy_hex);
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@e")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@e")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
     fn test_daemon(
@@ -1706,5 +1819,279 @@ mod tests {
             } if matches!(&*status, LaunchStatus::SettingUp { step: Some(s), .. } if s.contains("uncertain"))
         ));
         assert!(!marker2.exists());
+    }
+
+    #[test]
+    fn reconcile_refuses_interrupted_non_hook_launches_and_releases_transfers() {
+        let (_home, _guard, daemon, project, _repo) = test_daemon("reconcile-nonhook");
+        let shared = daemon.shared();
+        let prep_id = req_id(1);
+        let setup_id = req_id(2);
+        let hook_id = req_id(3);
+        let mut hook_req = sample_launch(hook_id, "hook in flight");
+        hook_req.store_id = shared.store_id.clone();
+        hook_req.channel = shared.paths.channel.to_string();
+        hook_req.project = project.clone();
+        hook_req.target = LaunchTarget::NewWorktree {
+            start: None,
+            base: Some("main".into()),
+            name: Some("hook-row".into()),
+        };
+        let mut hook_res = plan_reservation(shared, &hook_req).unwrap();
+        if let Reservation::NewWorktree { in_flight_hook, .. } = &mut hook_res {
+            *in_flight_hook = Some(0);
+        }
+        let hook_res_json = serde_json::to_string(&hook_res).unwrap();
+
+        shared.with_db(|db| {
+            // Preparing launch with bound transfer.
+            db.execute(
+                "INSERT INTO launch_requests \
+                 (request_id, digest, state, project_id, branch, worktree_path, \
+                  request_json, created_at, updated_at) \
+                 VALUES (?1, 'd1', 'preparing', ?2, 'prep-br', '/tmp/prep-wt', '{}', 1, 1)",
+                params![prep_id.0.to_string(), project.0],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO transfers \
+                 (transfer_id, direction, state, project_id, branch, worktree_path, \
+                  launch_request_id, created_at, updated_at) \
+                 VALUES ('tx-prep', 'incoming', 'reserved', ?1, 'prep-br', '/tmp/prep-wt', ?2, 1, 1)",
+                params![project.0, prep_id.0.to_string()],
+            )
+            .unwrap();
+            // Non-hook setting_up launch with bound transfer.
+            db.execute(
+                "INSERT INTO launch_requests \
+                 (request_id, digest, state, project_id, branch, worktree_path, \
+                  request_json, setup_step, created_at, updated_at) \
+                 VALUES (?1, 'd2', 'setting_up', ?2, 'setup-br', '/tmp/setup-wt', '{}', 'worktree:running', 1, 1)",
+                params![setup_id.0.to_string(), project.0],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO transfers \
+                 (transfer_id, direction, state, project_id, branch, worktree_path, \
+                  launch_request_id, created_at, updated_at) \
+                 VALUES ('tx-setup', 'incoming', 'setting_up', ?1, 'setup-br', '/tmp/setup-wt', ?2, 1, 1)",
+                params![project.0, setup_id.0.to_string()],
+            )
+            .unwrap();
+            // Hook-in-flight setting_up launch stays uncertain.
+            db.execute(
+                "INSERT INTO launch_requests \
+                 (request_id, digest, state, project_id, branch, worktree_path, \
+                  request_json, reservation_json, setup_step, created_at, updated_at) \
+                 VALUES (?1, 'd3', 'setting_up', ?2, 'hook-row', '/tmp/hook-wt', '{}', ?3, 'hook:0:running', 1, 1)",
+                params![hook_id.0.to_string(), project.0, hook_res_json],
+            )
+            .unwrap();
+        });
+
+        assert!(reconcile(shared).is_empty());
+
+        let db = shared.db();
+        assert!(matches!(
+            crate::remote::launch_status(&db, prep_id).unwrap(),
+            LaunchStatus::Refused { reason } if reason.contains("retry")
+        ));
+        assert!(matches!(
+            crate::remote::launch_status(&db, setup_id).unwrap(),
+            LaunchStatus::Refused { reason } if reason.contains("retry")
+        ));
+        assert!(matches!(
+            crate::remote::launch_status(&db, hook_id).unwrap(),
+            LaunchStatus::SettingUp { step: Some(s), .. } if s == "hook:0:uncertain"
+        ));
+
+        for tid in ["tx-prep", "tx-setup"] {
+            let state: String = db
+                .query_row(
+                    "SELECT state FROM transfers WHERE transfer_id = ?1",
+                    [tid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(state, "failed", "transfer {tid} should be released");
+        }
+    }
+
+    #[test]
+    fn snapshot_launch_enforces_trust_setup_and_releases_transfer_on_profile_refusal() {
+        let (_home, _guard, daemon, project, repo) = test_daemon("snap-trust");
+        let shared = daemon.shared();
+        let store = shared.store_id.clone();
+        let channel = shared.paths.channel.to_string();
+        let marker_untrusted = _home.path().join("marker-untrusted");
+        let marker_trusted = _home.path().join("marker-trusted");
+        std::fs::write(
+            repo.join(".chasm.yaml"),
+            format!(
+                "worktree:\n  hooks:\n    post_create:\n      - \"printf x >> '{}'\"\n",
+                marker_untrusted.display()
+            ),
+        )
+        .unwrap();
+        git(&repo, &["add", ".chasm.yaml"]);
+        git(&repo, &["commit", "-q", "-m", "add hook"]);
+        let tip1 = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        git(
+            &repo,
+            &["update-ref", "refs/chasm/incoming/tx-untrusted", &tip1],
+        );
+        shared.with_db(|db| {
+            db.execute(
+                "INSERT INTO transfers \
+                 (transfer_id, direction, state, project_id, source_head, transport_tip, \
+                  work_tree, is_wip, object_format, ref_name, created_at, updated_at) \
+                 VALUES ('tx-untrusted', 'incoming', 'imported', ?1, ?2, ?2, ?2, 0, 'sha1', \
+                         'refs/chasm/incoming/tx-untrusted', 1, 1)",
+                params![project.0, tip1],
+            )
+            .unwrap();
+        });
+
+        let mut req_untrusted = sample_launch(req_id(1), "untrusted snapshot");
+        req_untrusted.store_id = store.clone();
+        req_untrusted.channel = channel.clone();
+        req_untrusted.project = project.clone();
+        req_untrusted.target = LaunchTarget::NewWorktree {
+            start: None,
+            base: None,
+            name: Some("snap-untrusted".into()),
+        };
+        req_untrusted.snapshot = Some("tx-untrusted".into());
+        req_untrusted.trust_setup = false;
+        let (res1, _) = launch(shared, &req_untrusted);
+        assert!(matches!(
+            res1,
+            ActResult::Done {
+                created: Some(Created::Launch { status, .. }),
+                ..
+            } if matches!(*status, LaunchStatus::Accepted { .. })
+        ));
+        assert!(
+            !marker_untrusted.exists(),
+            "hook must not run when trust_setup is false"
+        );
+
+        // Now with trust_setup = true: hook must execute.
+        std::fs::write(
+            repo.join(".chasm.yaml"),
+            format!(
+                "worktree:\n  hooks:\n    post_create:\n      - \"printf x >> '{}'\"\n",
+                marker_trusted.display()
+            ),
+        )
+        .unwrap();
+        git(&repo, &["add", ".chasm.yaml"]);
+        git(&repo, &["commit", "-q", "-m", "add trusted hook"]);
+        let tip2 = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        git(
+            &repo,
+            &["update-ref", "refs/chasm/incoming/tx-trusted", &tip2],
+        );
+        shared.with_db(|db| {
+            db.execute(
+                "INSERT INTO transfers \
+                 (transfer_id, direction, state, project_id, source_head, transport_tip, \
+                  work_tree, is_wip, object_format, ref_name, created_at, updated_at) \
+                 VALUES ('tx-trusted', 'incoming', 'imported', ?1, ?2, ?2, ?2, 0, 'sha1', \
+                         'refs/chasm/incoming/tx-trusted', 1, 1)",
+                params![project.0, tip2],
+            )
+            .unwrap();
+        });
+        let mut req_trusted = sample_launch(req_id(2), "trusted snapshot");
+        req_trusted.store_id = store.clone();
+        req_trusted.channel = channel.clone();
+        req_trusted.project = project.clone();
+        req_trusted.target = LaunchTarget::NewWorktree {
+            start: None,
+            base: None,
+            name: Some("snap-trusted".into()),
+        };
+        req_trusted.snapshot = Some("tx-trusted".into());
+        req_trusted.trust_setup = true;
+        let (res2, _) = launch(shared, &req_trusted);
+        assert!(matches!(
+            res2,
+            ActResult::Done {
+                created: Some(Created::Launch { status, .. }),
+                ..
+            } if matches!(*status, LaunchStatus::Accepted { .. })
+        ));
+        assert!(
+            marker_trusted.exists(),
+            "hook must run when trust_setup is true"
+        );
+
+        // Profile-move refusal inside accept() must mark bound transfer 'failed'.
+        let req_move_id = req_id(3);
+        let mut req_move = sample_launch(req_move_id, "profile moved");
+        req_move.store_id = store;
+        req_move.channel = channel;
+        req_move.project = project.clone();
+        req_move.target = LaunchTarget::NewWorktree {
+            start: None,
+            base: None,
+            name: Some("snap-moved".into()),
+        };
+        req_move.snapshot = Some("tx-moved".into());
+        let digest_move = canonical_digest(&req_move);
+        let moved_wt = _home.path().join("moved-wt");
+        std::fs::create_dir_all(&moved_wt).unwrap();
+        let moved_res = Reservation::Existing {
+            profile_id: "default".into(),
+            path: moved_wt.clone(),
+            branch: Some("snap-moved".into()),
+        };
+        shared.with_db(|db| {
+            db.execute(
+                "INSERT INTO launch_requests \
+                 (request_id, digest, state, project_id, branch, worktree_path, \
+                  request_json, created_at, updated_at) \
+                 VALUES (?1, ?2, 'setting_up', ?3, 'snap-moved', ?4, '{}', 1, 1)",
+                params![
+                    req_move_id.0.to_string(),
+                    digest_move,
+                    project.0,
+                    moved_wt.to_string_lossy()
+                ],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO transfers \
+                 (transfer_id, direction, state, project_id, branch, worktree_path, \
+                  launch_request_id, created_at, updated_at) \
+                 VALUES ('tx-moved', 'incoming', 'setting_up', ?1, 'snap-moved', ?2, ?3, 1, 1)",
+                params![
+                    project.0,
+                    moved_wt.to_string_lossy(),
+                    req_move_id.0.to_string()
+                ],
+            )
+            .unwrap();
+            // Simulate project moving to a different profile before accept().
+            db.execute(
+                "UPDATE projects SET profile_id = 'other-profile' WHERE project_id = ?1",
+                [&project.0],
+            )
+            .unwrap();
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let status = accept(shared, &req_move, &digest_move, &moved_res, &stop).unwrap();
+        assert!(matches!(status, LaunchStatus::Refused { .. }));
+        let tx_state: String = shared
+            .with_db(|db| {
+                db.query_row(
+                    "SELECT state FROM transfers WHERE transfer_id = 'tx-moved'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(tx_state, "failed");
     }
 }

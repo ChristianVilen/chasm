@@ -19,7 +19,7 @@
 //!   server: if the server already accepted, the coordinator settles to that
 //!   single accepted session instead of canceling or duplicating the prompt.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
@@ -1192,11 +1192,66 @@ impl RemoteLaunchCoordinator {
             HostChange::Added(HostId::Remote(server_id))
             | HostChange::Replaced(HostId::Remote(server_id)) => {
                 self.hub_subs.remove(server_id);
+                // When a server is force re-paired (`Abandon & Re-pair`),
+                // `pending_launches` no longer includes abandoned launches from
+                // the superseded store. Drop them from memory and origin store
+                // so originating drafts become usable again and abandoned IDs
+                // are never reconciled against the new store.
+                if matches!(event, HostChange::Replaced(_)) {
+                    let live_ids: HashSet<LaunchRequestId> = self
+                        .registry
+                        .read(cx)
+                        .entry(&HostId::Remote(server_id.clone()))
+                        .and_then(|e| e.record())
+                        .map(|r| r.pending_launches.iter().map(|p| p.request_id).collect())
+                        .unwrap_or_default();
+                    let mut dropped = Vec::new();
+                    self.launches.retain(|id, l| {
+                        if &l.server_id == server_id
+                            && l.phase.is_in_flight()
+                            && !live_ids.contains(id)
+                        {
+                            dropped.push(*id);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    if !dropped.is_empty() {
+                        crate::transfer::TransferOriginStore::update_if_present(cx, |store| {
+                            for id in &dropped {
+                                store.drop_pending_launch(*id);
+                            }
+                        });
+                        for id in dropped {
+                            cx.emit(LaunchEvent::Updated(id));
+                        }
+                    }
+                }
                 self.restore_all_from_registry(cx);
+                cx.notify();
             }
             HostChange::Removed(HostId::Remote(server_id)) => {
                 self.hub_subs.remove(server_id);
-                self.launches.retain(|_, l| &l.server_id != server_id);
+                let mut dropped = Vec::new();
+                self.launches.retain(|id, l| {
+                    if &l.server_id == server_id {
+                        dropped.push(*id);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if !dropped.is_empty() {
+                    crate::transfer::TransferOriginStore::update_if_present(cx, |store| {
+                        for id in &dropped {
+                            store.drop_pending_launch(*id);
+                        }
+                    });
+                    for id in dropped {
+                        cx.emit(LaunchEvent::Updated(id));
+                    }
+                }
                 cx.notify();
             }
             HostChange::Reconnected {
@@ -1278,6 +1333,7 @@ mod tests {
             prompt: "Fix CSV imports".into(),
             attachments: Vec::new(),
             snapshot: None,
+            trust_setup: false,
         }
     }
 
@@ -1664,5 +1720,52 @@ mod tests {
             .label("build"),
             "Needs setup"
         );
+    }
+
+    #[gpui::test]
+    fn force_re_pair_drops_abandoned_launches_from_coordinator(cx: &mut gpui::TestAppContext) {
+        let srv_id = ServerId::parse("srv-abandon").unwrap();
+        let req_id = LaunchRequestId(chasm_client::new_action_id());
+        let origin_session: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T801".parse().unwrap();
+
+        let (reg, coord) = cx.update(|cx| {
+            let reg = HostRegistry::init_offline(cx);
+            let mut rec = crate::hosts::ServerRecord::new(
+                srv_id.clone(),
+                "build",
+                "dev@build",
+                "store-old",
+                "stable",
+            );
+            rec.pending_launches.push(PendingLaunch {
+                request_id: req_id,
+                project: "p".into(),
+                branch: Some("feat".into()),
+                created_at_ms: 1000,
+                label: Some("abandoned".into()),
+                origin_host: Some(HostId::Local),
+                origin_session: Some(origin_session),
+                cancel_requested: false,
+            });
+            reg.update(cx, |r, cx| {
+                r.attach_remote_offline(rec, cx).unwrap();
+            });
+            let coord = RemoteLaunchCoordinator::init(reg.clone(), cx);
+            (reg, coord)
+        });
+        cx.run_until_parked();
+        assert!(coord.read_with(cx, |c, _| {
+            c.for_origin(&HostId::Local, origin_session).is_some()
+        }));
+
+        reg.update(cx, |r, cx| {
+            r.re_pair_remote_force(&srv_id, "store-new".into(), None, cx)
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(coord.read_with(cx, |c, _| {
+            c.for_origin(&HostId::Local, origin_session).is_none()
+        }));
+        assert!(coord.read_with(cx, |c, _| c.get(req_id).is_none()));
     }
 }

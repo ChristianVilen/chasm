@@ -176,6 +176,17 @@ pub struct UseCurrentFilesRequested {
 
 impl EventEmitter<UseCurrentFilesRequested> for ChatView {}
 
+/// Emitted after switching a blank draft's destination to `This Mac` succeeds
+/// so the window activates the local host and focuses the created session or
+/// worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalDraftSwitched {
+    Session(SessionId),
+    Worktree(chasm_protocol::WorktreeRef),
+}
+
+impl EventEmitter<LocalDraftSwitched> for ChatView {}
+
 /// A selected destination for an unsent draft session, which may target a
 /// different host from the one holding the draft itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -978,6 +989,12 @@ impl ChatView {
                 cx.notify();
                 return true;
             }
+            if !self.host_id(cx).is_local() && !attachments.is_empty() {
+                self.launch.remote_error =
+                    Some("Remove remote attachments before switching to This Mac.".to_owned());
+                cx.notify();
+                return true;
+            }
             let Some(local_handle) =
                 crate::hosts::HostRegistry::try_global(cx).map(|r| r.read(cx).local())
             else {
@@ -987,6 +1004,12 @@ impl ChatView {
             };
             match &dest.target {
                 CrossHostTarget::NewWorktree { start, base, name } => {
+                    let submitted_text = prompt.clone();
+                    let submitted_attachments = if self.host_id(cx).is_local() {
+                        attachments.clone()
+                    } else {
+                        Vec::new()
+                    };
                     let action = Action::CreateWorktree {
                         start: start.clone(),
                         project: dest.project.clone(),
@@ -994,11 +1017,7 @@ impl ChatView {
                         base: base.clone(),
                         pr: None,
                         prompt: (!prompt.is_empty()).then_some(prompt),
-                        attachments: if self.host_id(cx).is_local() {
-                            attachments
-                        } else {
-                            Vec::new()
-                        },
+                        attachments: submitted_attachments.clone(),
                         agent: true,
                         harness: facts.harness,
                         from: None,
@@ -1010,13 +1029,62 @@ impl ChatView {
                             .actions()
                             .update(cx, |a, cx| a.launch_worktree(self.session, action, cx));
                         self.set_launch_op(Some(id), cx);
+                        self.launch.remote_error = None;
+                        self.close_launch_picker();
                     } else {
+                        if self.launch.pending_local_switch {
+                            return true;
+                        }
+                        self.launch.pending_local_switch = true;
+                        self.launch.remote_error = None;
+                        let dest_project = dest.project.clone();
+                        let me = cx.weak_entity();
                         local_handle.hub().update(cx, |hub, _| {
-                            hub.act(action);
+                            hub.act_then(action, me, move |this, _, res, cx| {
+                                this.launch.pending_local_switch = false;
+                                match res {
+                                    chasm_protocol::ActResult::Done {
+                                        created:
+                                            Some(chasm_protocol::Created::Worktree {
+                                                path,
+                                                session,
+                                                ..
+                                            }),
+                                        ..
+                                    } => {
+                                        this.clear_draft_if_unchanged(
+                                            &submitted_text,
+                                            &submitted_attachments,
+                                            cx,
+                                        );
+                                        this.launch.remote_error = None;
+                                        this.close_launch_picker();
+                                        if let Some(sid) = session {
+                                            cx.emit(LocalDraftSwitched::Session(sid));
+                                        } else {
+                                            cx.emit(LocalDraftSwitched::Worktree(
+                                                chasm_protocol::WorktreeRef {
+                                                    project: dest_project,
+                                                    path,
+                                                },
+                                            ));
+                                        }
+                                    }
+                                    chasm_protocol::ActResult::Done { .. } => {
+                                        this.launch.remote_error = Some(
+                                            "Local worktree was not created. Your draft is preserved."
+                                                .to_owned(),
+                                        );
+                                    }
+                                    chasm_protocol::ActResult::Rejected { reason } => {
+                                        this.launch.remote_error =
+                                            Some(crate::actions::draft::describe(&reason));
+                                    }
+                                }
+                                cx.notify();
+                            });
                         });
                     }
-                    self.launch.remote_error = None;
-                    self.close_launch_picker();
                 }
                 CrossHostTarget::Existing { path, .. } => {
                     if self.host_id(cx).is_local()
@@ -1031,6 +1099,18 @@ impl ChatView {
                             a.send(session, chasm_protocol::SendMode::Queue, cx)
                         });
                     } else {
+                        if self.launch.pending_local_switch {
+                            return true;
+                        }
+                        self.launch.pending_local_switch = true;
+                        self.launch.remote_error = None;
+                        let submitted_text = prompt.clone();
+                        let send_attachments = if self.host_id(cx).is_local() {
+                            attachments
+                        } else {
+                            Vec::new()
+                        };
+                        let submitted_attachments = send_attachments.clone();
                         let action = Action::NewSession {
                             parent: None,
                             cwd: path.clone(),
@@ -1042,11 +1122,89 @@ impl ChatView {
                                 chasm_model::ApprovalMode::Ask
                             ),
                         };
+                        let local_hub = local_handle.hub().clone();
+                        let me = cx.weak_entity();
+                        let me_send = me.clone();
                         local_handle.hub().update(cx, |hub, _| {
-                            hub.act(action);
+                            hub.act_then(action, me, move |this, _, res, cx| match res {
+                                chasm_protocol::ActResult::Done {
+                                    created:
+                                        Some(chasm_protocol::Created::Session {
+                                            session: new_session,
+                                        }),
+                                    ..
+                                } => {
+                                    if prompt.is_empty() && send_attachments.is_empty() {
+                                        this.launch.pending_local_switch = false;
+                                        this.clear_draft_if_unchanged(
+                                            &submitted_text,
+                                            &submitted_attachments,
+                                            cx,
+                                        );
+                                        this.launch.remote_error = None;
+                                        this.close_launch_picker();
+                                        cx.emit(LocalDraftSwitched::Session(new_session));
+                                        cx.notify();
+                                        return;
+                                    }
+                                    let send = Action::Send {
+                                        session: new_session,
+                                        text: prompt,
+                                        attachments: send_attachments,
+                                        mode: chasm_protocol::SendMode::Queue,
+                                        consumes_draft_rev: None,
+                                        from: None,
+                                        no_report: false,
+                                    };
+                                    local_hub.update(cx, |hub, _| {
+                                        hub.act_then(
+                                            send,
+                                            me_send,
+                                            move |this, _, send_res, cx| {
+                                                this.launch.pending_local_switch = false;
+                                                match send_res {
+                                                    chasm_protocol::ActResult::Done { .. } => {
+                                                        this.clear_draft_if_unchanged(
+                                                            &submitted_text,
+                                                            &submitted_attachments,
+                                                            cx,
+                                                        );
+                                                        this.launch.remote_error = None;
+                                                        this.close_launch_picker();
+                                                        cx.emit(LocalDraftSwitched::Session(
+                                                            new_session,
+                                                        ));
+                                                    }
+                                                    chasm_protocol::ActResult::Rejected {
+                                                        reason,
+                                                    } => {
+                                                        this.launch.remote_error =
+                                                            Some(crate::actions::draft::describe(
+                                                                &reason,
+                                                            ));
+                                                    }
+                                                }
+                                                cx.notify();
+                                            },
+                                        );
+                                    });
+                                }
+                                chasm_protocol::ActResult::Done { .. } => {
+                                    this.launch.pending_local_switch = false;
+                                    this.launch.remote_error = Some(
+                                        "Local session was not created. Your draft is preserved."
+                                            .to_owned(),
+                                    );
+                                    cx.notify();
+                                }
+                                chasm_protocol::ActResult::Rejected { reason } => {
+                                    this.launch.pending_local_switch = false;
+                                    this.launch.remote_error =
+                                        Some(crate::actions::draft::describe(&reason));
+                                    cx.notify();
+                                }
+                            });
                         });
-                        self.launch.remote_error = None;
-                        self.close_launch_picker();
                     }
                 }
             }
@@ -1185,6 +1343,7 @@ impl ChatView {
             prompt,
             attachments: remote_attachments,
             snapshot: None,
+            trust_setup: false,
         };
         let label = Some(dest.summary());
         match coord.update(cx, |c, cx| {
@@ -1209,6 +1368,35 @@ impl ChatView {
         }
         cx.notify();
         true
+    }
+
+    fn clear_draft_if_unchanged(
+        &mut self,
+        submitted_text: &str,
+        submitted_attachments: &[chasm_model::Attachment],
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.session;
+        let current_text = self.draft_text(cx).trim().to_owned();
+        let current_attachments = self
+            .actions
+            .read(cx)
+            .draft(session)
+            .map(|d| d.attachments().to_vec())
+            .unwrap_or_default();
+        self.launch.destination = None;
+        if current_text != submitted_text || current_attachments.as_slice() != submitted_attachments
+        {
+            return;
+        }
+        self.editor.update(cx, |editor, cx| {
+            editor.set_text("", cx);
+        });
+        self.actions.update(cx, |a, cx| {
+            a.edited(session, "", cx);
+            a.set_attachments(session, Vec::new(), cx);
+            a.flush(session, cx);
+        });
     }
 
     pub(super) fn open_location_menu(

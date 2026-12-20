@@ -37,6 +37,7 @@ mod finding;
 mod frame;
 mod notice;
 mod prompt;
+pub(crate) use prompt::remote_attachment_summary;
 mod reply;
 mod request;
 mod run;

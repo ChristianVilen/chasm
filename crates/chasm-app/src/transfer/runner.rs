@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chasm_client::ssh::{SshConfig, download_transfer_bundle, upload_transfer_bundle};
+use chasm_client::ssh::{
+    SshConfig, download_transfer_bundle_with_cancel, upload_transfer_bundle_with_cancel,
+};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchReq, ProjectId, Rejection, TransferAction,
     TransferCreated, TransferFetch, TransferFetchBody, TransferId, TransferManifest,
@@ -47,13 +49,17 @@ pub(crate) enum RunnerReply {
         op_gen: u64,
         result: Result<(Vec<chasm_protocol::PairingSuggestion>, bool), String>,
     },
-    Branches {
+    CandidateCommits {
+        op_gen: u64,
+        candidates: Vec<String>,
+    },
+    CommonCommits {
         op_gen: u64,
         result: Result<Vec<String>, String>,
     },
-    ProjectCreated {
+    Branches {
         op_gen: u64,
-        result: Result<ProjectId, String>,
+        result: Result<Vec<String>, String>,
     },
     PairingConfirmed {
         op_gen: u64,
@@ -99,6 +105,7 @@ enum FetchKind {
     Preview,
     Pairings,
     Suggestions,
+    CommonCommits,
 }
 
 impl FetchKind {
@@ -106,6 +113,7 @@ impl FetchKind {
         match query {
             TransferFetch::ListPairings { .. } => Self::Pairings,
             TransferFetch::SuggestPairings { .. } => Self::Suggestions,
+            TransferFetch::CommonCommits { .. } => Self::CommonCommits,
             _ => Self::Preview,
         }
     }
@@ -121,6 +129,10 @@ impl FetchKind {
                 result: Err(message),
             },
             Self::Suggestions => RunnerReply::Suggestions {
+                op_gen,
+                result: Err(message),
+            },
+            Self::CommonCommits => RunnerReply::CommonCommits {
                 op_gen,
                 result: Err(message),
             },
@@ -240,6 +252,13 @@ pub(crate) fn run_effects<V: 'static>(
                     immediate.push(UiEffect::Reply(Box::new(reply)));
                 }
             }
+            Effect::ListLocalCandidateCommits {
+                op_gen,
+                path,
+                fallback_head,
+            } => {
+                spawn_candidate_commits(path, fallback_head, op_gen, view.clone(), on_reply, cx);
+            }
             Effect::ActLocal { op_gen, action } => {
                 if let Some(reply) =
                     dispatch_action(HostId::Local, op_gen, action, view.clone(), on_reply, cx)
@@ -283,6 +302,7 @@ pub(crate) fn run_effects<V: 'static>(
                 };
                 let bundle_path = local_staging_bundle_path(local_data_dir, &transfer_id);
                 let tid = transfer_id.0;
+                let cancel_io = cancel_flag.clone();
                 spawn_bundle_io(
                     op_gen,
                     view.clone(),
@@ -290,17 +310,16 @@ pub(crate) fn run_effects<V: 'static>(
                     cancel_flag.clone(),
                     cx,
                     move |on_progress| {
-                        upload_transfer_bundle(
+                        run_upload_bundle(
                             &ssh,
                             &tid,
                             &bundle_path,
                             expected_bytes,
                             &expected_sha256,
                             max_bytes,
+                            cancel_io,
                             on_progress,
                         )
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
                     },
                 );
             }
@@ -323,6 +342,7 @@ pub(crate) fn run_effects<V: 'static>(
                 };
                 let dest_path = local_staging_bundle_path(local_data_dir, &transfer_id);
                 let tid = transfer_id.0;
+                let cancel_io = cancel_flag.clone();
                 spawn_bundle_io(
                     op_gen,
                     view.clone(),
@@ -330,19 +350,15 @@ pub(crate) fn run_effects<V: 'static>(
                     cancel_flag.clone(),
                     cx,
                     move |on_progress| {
-                        if let Some(parent) = dest_path.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        download_transfer_bundle(
+                        run_download_bundle(
                             &ssh,
                             &tid,
                             &transfer_kind,
                             &dest_path,
                             max_bytes,
+                            cancel_io,
                             on_progress,
                         )
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
                     },
                 );
             }
@@ -453,6 +469,10 @@ fn dispatch_transfer_fetch<V: 'static>(
                         op_gen,
                         result: Ok((suggestions, ambiguous)),
                     },
+                    TransferFetchBody::CommonCommits { oids } => RunnerReply::CommonCommits {
+                        op_gen,
+                        result: Ok(oids),
+                    },
                     other => kind.err(op_gen, format!("Unexpected transfer response: {other:?}")),
                 },
                 Ok(other) => kind.err(op_gen, format!("Unexpected response: {other:?}")),
@@ -503,7 +523,6 @@ fn dispatch_action<V: 'static>(
     on_reply: fn(&mut V, RunnerReply, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> Option<RunnerReply> {
-    let is_create_project = matches!(action, Action::CreateProject { .. });
     let is_confirm_pairing = matches!(
         &action,
         Action::Transfer { action: inner } if matches!(**inner, TransferAction::ConfirmPairing { .. })
@@ -513,12 +532,7 @@ fn dispatch_action<V: 'static>(
         Action::Transfer { action: inner } if matches!(**inner, TransferAction::PrepareOutgoing { .. })
     );
     let mk_err = move |msg: String| {
-        if is_create_project {
-            RunnerReply::ProjectCreated {
-                op_gen,
-                result: Err(msg),
-            }
-        } else if is_confirm_pairing {
+        if is_confirm_pairing {
             RunnerReply::PairingConfirmed {
                 op_gen,
                 result: Err(msg),
@@ -543,12 +557,6 @@ fn dispatch_action<V: 'static>(
         h.act_then(action, view, move |v, _, res, cx| {
             let reply = match res {
                 ActResult::Done { created, .. } => match created {
-                    Some(Created::Project { project, .. }) if is_create_project => {
-                        RunnerReply::ProjectCreated {
-                            op_gen,
-                            result: Ok(project),
-                        }
-                    }
                     Some(Created::Transfer { result }) => match *result {
                         TransferCreated::Pairing { pairing } => RunnerReply::PairingConfirmed {
                             op_gen,
@@ -664,4 +672,155 @@ fn dir_size(path: &Path) -> u64 {
         }
     }
     total
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_upload_bundle(
+    ssh: &SshConfig,
+    transfer_id: &str,
+    bundle_path: &Path,
+    expected_bytes: u64,
+    expected_sha256: &str,
+    max_bytes: u64,
+    cancel: Arc<AtomicBool>,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<(), String> {
+    upload_transfer_bundle_with_cancel(
+        ssh,
+        transfer_id,
+        bundle_path,
+        expected_bytes,
+        expected_sha256,
+        max_bytes,
+        Some(cancel),
+        on_progress,
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+pub(crate) fn run_download_bundle(
+    ssh: &SshConfig,
+    transfer_id: &str,
+    transfer_kind: &str,
+    dest_path: &Path,
+    max_bytes: u64,
+    cancel: Arc<AtomicBool>,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<(), String> {
+    if let Some(parent) = dest_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    download_transfer_bundle_with_cancel(
+        ssh,
+        transfer_id,
+        transfer_kind,
+        dest_path,
+        max_bytes,
+        Some(cancel),
+        on_progress,
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn spawn_candidate_commits<V: 'static>(
+    repo_root: PathBuf,
+    fallback_head: String,
+    op_gen: u64,
+    view: WeakEntity<V>,
+    on_reply: fn(&mut V, RunnerReply, &mut Context<V>),
+    cx: &mut Context<V>,
+) {
+    let work = cx
+        .background_executor()
+        .spawn(async move { list_local_candidate_commits(&repo_root, &fallback_head) });
+    cx.spawn(async move |_, cx| {
+        let candidates = work.await;
+        let _ = view.update(cx, |v, cx| {
+            on_reply(v, RunnerReply::CandidateCommits { op_gen, candidates }, cx);
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn list_local_candidate_commits(repo_root: &Path, fallback_head: &str) -> Vec<String> {
+    const MAX_CANDIDATES: usize = 64;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(["log", "--format=%H", "-n"])
+        .arg(MAX_CANDIDATES.to_string())
+        .arg("HEAD")
+        .output();
+    if let Ok(output) = out
+        && output.status.success()
+    {
+        let oids: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| {
+                (l.len() == 40 || l.len() == 64) && l.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .map(str::to_owned)
+            .collect();
+        if !oids.is_empty() {
+            return oids;
+        }
+    }
+    let fb = fallback_head.trim();
+    if (fb.len() == 40 || fb.len() == 64) && fb.bytes().all(|b| b.is_ascii_hexdigit()) {
+        vec![fb.to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chasm_client::ssh::SshTransport;
+
+    #[test]
+    fn cancel_flag_propagates_to_upload_and_download() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("tx.bundle");
+        std::fs::write(&bundle, b"bundle-bytes").unwrap();
+        let cfg = SshConfig::new(
+            SshTransport::Command {
+                program: PathBuf::from("nonexistent-ssh-should-not-run"),
+                args: Vec::new(),
+                env: Vec::new(),
+            },
+            "test-ch",
+        )
+        .with_pinned_store_id("store-1");
+        let cancel = Arc::new(AtomicBool::new(true));
+
+        let up = run_upload_bundle(
+            &cfg,
+            "tx-cancel",
+            &bundle,
+            12,
+            &"a".repeat(64),
+            1024,
+            cancel.clone(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(up.to_ascii_lowercase().contains("cancel"), "got: {up}");
+
+        let dl_dest = tmp.path().join("sub").join("out.bundle");
+        let dl = run_download_bundle(
+            &cfg,
+            "tx-cancel",
+            "returns",
+            &dl_dest,
+            1024,
+            cancel,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(dl.to_ascii_lowercase().contains("cancel"), "got: {dl}");
+    }
 }

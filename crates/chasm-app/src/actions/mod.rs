@@ -147,6 +147,9 @@ pub struct Actions {
     answered: HashSet<(SessionId, RequestId)>,
     /// Requests whose latest reply chasmd refused.
     refused: HashSet<(SessionId, RequestId)>,
+    /// Requests rejected as expired, mapping `(session, request)` to the
+    /// explanation shown in place of interactive approval buttons.
+    expired: HashMap<(SessionId, RequestId), String>,
     /// Why the session's last action failed, until its next one.
     notices: HashMap<SessionId, String>,
     /// The latest turn marked seen, being marked or refused.
@@ -203,6 +206,7 @@ impl Actions {
                 busy: HashMap::new(),
                 answered: HashSet::new(),
                 refused: HashSet::new(),
+                expired: HashMap::new(),
                 notices: HashMap::new(),
                 seen: HashMap::new(),
                 timer: None,
@@ -335,10 +339,11 @@ impl Actions {
     }
 
     /// Whether an action answering a request of the session is in flight,
-    /// or chasmd took one and the request is still open.
+    /// chasmd took one and the request is still open, or it expired.
     pub fn request_busy(&self, session: SessionId, request: &RequestId) -> bool {
         self.is_busy(&Busy::Request(session, request.clone()))
             || self.answered.contains(&(session, request.clone()))
+            || self.expired.contains_key(&(session, request.clone()))
     }
 
     /// Whether chasmd refused the latest reply to `request`.
@@ -382,6 +387,16 @@ impl Actions {
     pub fn closed_requests(&mut self, session: SessionId, open: &[OpenRequest]) {
         self.answered
             .retain(|(s, id)| *s != session || open.iter().any(|r| r.id == *id));
+        self.expired
+            .retain(|(s, id), _| *s != session || open.iter().any(|r| r.id == *id));
+    }
+
+    /// Returns the expiry explanation if answering `request` was rejected as
+    /// expired.
+    pub fn expired_request(&self, session: SessionId, request: &RequestId) -> Option<&str> {
+        self.expired
+            .get(&(session, request.clone()))
+            .map(String::as_str)
     }
 
     /// Has a draft of `session` begun from now on answer `request`.
@@ -892,6 +907,11 @@ impl Actions {
         if !self.can_act(cx) || self.is_busy(&what) {
             return None;
         }
+        if let Busy::Request(session, request) = &what
+            && self.expired.contains_key(&(*session, request.clone()))
+        {
+            return None;
+        }
         self.notices.remove(&what.session());
         // Taken out of the queue, it isn't on its way any more.
         let mut removed = None;
@@ -1104,6 +1124,14 @@ impl Actions {
                 // render, so trying again would repeat the rejection at
                 // once. The session's next turn is marked as usual.
                 Busy::Seen(_) => {}
+                Busy::Request(session, request)
+                    if matches!(reason, Rejection::Expired {}) =>
+                {
+                    let msg = describe(reason);
+                    self.expired.insert((session, request), msg.clone());
+                    self.prompts.remove(session, acked.id);
+                    self.notices.insert(session, capitalized(&msg));
+                }
                 what => {
                     self.prompts.remove(what.session(), acked.id);
                     if let Busy::Request(session, request) = &what {

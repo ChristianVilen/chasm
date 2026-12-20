@@ -1136,6 +1136,209 @@ pub fn verify_and_import_bundle(
     })
 }
 
+/// Initializes a brand-new, non-bare Git repository at `dest_dir` directly from
+/// a verified seed bundle (`expected.is_seed == true`, `expected.is_wip == false`,
+/// zero prerequisites), without creating an unrelated empty initial commit.
+///
+/// Builds and verifies the repository inside an exclusively created sibling
+/// staging directory, then publishes it into `dest_dir` only if `dest_dir`
+/// does not exist or is empty. A failure can never remove another process's
+/// repository or unrelated files.
+pub fn seed_repository_from_bundle(
+    tools: &Tools,
+    dest_dir: &Path,
+    branch: &str,
+    bundle_path: &Path,
+    expected: &BundleManifest,
+) -> Result<ImportedTransfer, TransferError> {
+    validate_transfer_id(&expected.transfer_id)?;
+    if !expected.is_seed || !expected.prerequisites.is_empty() {
+        return Err(TransferError::InvalidBundle {
+            message: "seed repository requires a full seed bundle with zero prerequisites".into(),
+        });
+    }
+    if expected.is_wip {
+        return Err(TransferError::InvalidBundle {
+            message: "seed repository requires a committed snapshot (WIP commits cannot become the primary branch)".into(),
+        });
+    }
+    if expected.tip_oid != expected.source_head {
+        return Err(TransferError::InvalidBundle {
+            message: "non-WIP seed commit tip must equal source_head".into(),
+        });
+    }
+    if expected.object_format != "sha1" && expected.object_format != "sha256" {
+        return Err(TransferError::InvalidBundle {
+            message: format!("unsupported object format {:?}", expected.object_format),
+        });
+    }
+    if !dest_dir.is_absolute() {
+        return Err(TransferError::Failed {
+            message: format!("destination path {} must be absolute", dest_dir.display()),
+        });
+    }
+    let branch = branch.trim();
+    if branch.is_empty() || branch.starts_with('-') {
+        return Err(TransferError::Failed {
+            message: format!("invalid seed branch name {branch:?}"),
+        });
+    }
+    let parent = dest_dir.parent().ok_or_else(|| TransferError::Failed {
+        message: format!("destination {} has no parent directory", dest_dir.display()),
+    })?;
+
+    verify_bundle_file(bundle_path, expected.bundle_bytes, &expected.bundle_sha256)?;
+    let header = parse_bundle_header(bundle_path)?;
+    if header.refs.len() != 1 {
+        return Err(TransferError::UnexpectedRef {
+            expected: expected.ref_name.clone(),
+            actual: format!("{} refs", header.refs.len()),
+        });
+    }
+    let (ref_oid, advertised_ref) = &header.refs[0];
+    if advertised_ref != &expected.ref_name || ref_oid != &expected.tip_oid {
+        return Err(TransferError::UnexpectedRef {
+            expected: format!("{} {}", expected.tip_oid, expected.ref_name),
+            actual: format!("{ref_oid} {advertised_ref}"),
+        });
+    }
+    if !header.prerequisites.is_empty() {
+        return Err(TransferError::InvalidBundle {
+            message: format!(
+                "seed bundle must have zero prerequisites, got {:?}",
+                header.prerequisites
+            ),
+        });
+    }
+
+    // Refuse immediately if destination already holds anything or is not a dir.
+    match fs::symlink_metadata(dest_dir) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                return Err(TransferError::Failed {
+                    message: format!(
+                        "destination {} already exists and is not a directory",
+                        dest_dir.display()
+                    ),
+                });
+            }
+            let mut entries = fs::read_dir(dest_dir).map_err(|e| TransferError::Failed {
+                message: format!("cannot read destination {}: {e}", dest_dir.display()),
+            })?;
+            if entries.next().is_some() {
+                return Err(TransferError::Failed {
+                    message: format!(
+                        "destination {} already exists and is not empty",
+                        dest_dir.display()
+                    ),
+                });
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(TransferError::Failed {
+                message: format!("cannot inspect destination {}: {e}", dest_dir.display()),
+            });
+        }
+    }
+
+    fs::create_dir_all(parent).map_err(|e| TransferError::Failed {
+        message: format!("cannot create parent directory {}: {e}", parent.display()),
+    })?;
+
+    // Validate the branch name before initializing any repository.
+    no_hooks_bytes(tools, parent, &["check-ref-format", "--branch", branch])?;
+
+    // Build and verify the entire repository inside a uniquely owned sibling
+    // temp dir; failures only ever delete this staging dir.
+    let staging_dir = tempfile::Builder::new()
+        .prefix(".chasm-seed-")
+        .tempdir_in(parent)
+        .map_err(|e| TransferError::Failed {
+            message: format!("cannot create seed staging directory: {e}"),
+        })?;
+    let stage = staging_dir.path();
+    let obj_arg = format!("--object-format={}", expected.object_format);
+    no_hooks_bytes(tools, stage, &["init", "-q", &obj_arg, "-b", branch])?;
+
+    let bundle_str = bundle_path
+        .to_str()
+        .ok_or_else(|| TransferError::InvalidBundle {
+            message: "bundle path is not valid UTF-8".into(),
+        })?;
+
+    let mut verify_cmd = git_no_hooks(tools, stage);
+    verify_cmd.args(["bundle", "verify", bundle_str]);
+    let verify_out =
+        chasm_core::spawn::output(&mut verify_cmd).map_err(|e| TransferError::Failed {
+            message: format!("cannot run git bundle verify: {e}"),
+        })?;
+    if !verify_out.status.success() {
+        return Err(TransferError::InvalidBundle {
+            message: format!(
+                "git bundle verify failed: {}",
+                String::from_utf8_lossy(&verify_out.stderr).trim()
+            ),
+        });
+    }
+
+    let mut unbundle_cmd = git_no_hooks(tools, stage);
+    unbundle_cmd.args(["bundle", "unbundle", bundle_str]);
+    let unbundle_out =
+        chasm_core::spawn::output(&mut unbundle_cmd).map_err(|e| TransferError::Failed {
+            message: format!("cannot run git bundle unbundle: {e}"),
+        })?;
+    if !unbundle_out.status.success() {
+        return Err(TransferError::InvalidBundle {
+            message: format!(
+                "git bundle unbundle failed: {}",
+                String::from_utf8_lossy(&unbundle_out.stderr).trim()
+            ),
+        });
+    }
+
+    let (tree_oid, _parents, _wip_trailer) = inspect_commit(tools, stage, &expected.tip_oid)?;
+    if tree_oid != expected.tree_oid {
+        return Err(TransferError::InvalidBundle {
+            message: format!(
+                "imported commit tree mismatch (expected {}, got {tree_oid})",
+                expected.tree_oid
+            ),
+        });
+    }
+
+    let dest_ref = format!("refs/heads/{branch}");
+    no_hooks_bytes(
+        tools,
+        stage,
+        &["update-ref", "--no-deref", &dest_ref, &expected.tip_oid, ""],
+    )?;
+    no_hooks_bytes(tools, stage, &["symbolic-ref", "HEAD", &dest_ref])?;
+    no_hooks_bytes(tools, stage, &["read-tree", "--reset", "-u", &dest_ref])?;
+
+    // Publish atomically: `rename` onto a non-existent path or an empty dir
+    // succeeds, and fails without overwriting if another process populated it.
+    let staged_path = staging_dir.keep();
+    if let Err(e) = fs::rename(&staged_path, dest_dir) {
+        let _ = fs::remove_dir_all(&staged_path);
+        return Err(TransferError::Failed {
+            message: format!(
+                "cannot publish seeded repository to {}: {e}",
+                dest_dir.display()
+            ),
+        });
+    }
+
+    Ok(ImportedTransfer {
+        transfer_id: expected.transfer_id.clone(),
+        dest_ref,
+        tip_oid: expected.tip_oid.clone(),
+        source_head: expected.source_head.clone(),
+        tree_oid,
+        is_wip: false,
+    })
+}
+
 /// Creates a **new** linked review worktree on a unique branch from an
 /// imported return ref or commit. Never overwrites or resets an existing
 /// branch or checkout.
@@ -1249,6 +1452,162 @@ pub fn create_review_worktree(
             &["worktree", "add", "--no-track", "-b", branch, wt_str, &tip],
         )?;
         Ok((tip, None))
+    }
+}
+
+/// Verifies that an already-created review worktree belongs to `expected_git_dir`,
+/// checks out `branch` at the expected commit for `immutable_tip` (its single
+/// parent when `is_wip` is true), and guarantees the working tree matches the
+/// returned content.
+///
+/// For an interrupted dirty (`is_wip`) return whose checkout is still clean at
+/// `result_head` (crashed between `worktree add` and `read-tree`), finishes
+/// materializing the WIP tree as uncommitted edits before returning. Refuses
+/// diverged or unrelated checkouts instead of silently losing edits.
+pub fn check_or_finish_review_worktree(
+    tools: &Tools,
+    expected_git_dir: &Path,
+    wt_path: &Path,
+    branch: &str,
+    immutable_tip: &str,
+    is_wip: bool,
+) -> Result<String, TransferError> {
+    let catalog =
+        chasm_catalog::Catalog::load(tools, wt_path).map_err(|e| TransferError::Failed {
+            message: format!("cannot verify review worktree {}: {e}", wt_path.display()),
+        })?;
+    let cat_git =
+        chasm_core::os::canonicalize(&catalog.project.git_dir).unwrap_or(catalog.project.git_dir);
+    let exp_git = chasm_core::os::canonicalize(expected_git_dir)
+        .unwrap_or_else(|_| expected_git_dir.to_path_buf());
+    if cat_git != exp_git {
+        return Err(TransferError::Failed {
+            message: format!(
+                "reserved return worktree {} belongs to another repository",
+                wt_path.display()
+            ),
+        });
+    }
+    let actual_branch = no_hooks_maybe(
+        tools,
+        wt_path,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+    )?;
+    if actual_branch.as_deref() != Some(branch) {
+        return Err(TransferError::Failed {
+            message: format!(
+                "reserved return worktree {} is on {:?}, expected {branch:?}",
+                wt_path.display(),
+                actual_branch
+            ),
+        });
+    }
+    if is_wip {
+        let (work_tree, parents, wip_trailer) = inspect_commit(tools, wt_path, immutable_tip)?;
+        if parents.len() != 1 || wip_trailer.is_none() {
+            return Err(TransferError::InvalidBundle {
+                message: "dirty return tip must be a single-parent WIP commit".into(),
+            });
+        }
+        let result_head = parents[0].clone();
+        let actual_head = no_hooks_maybe(
+            tools,
+            wt_path,
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+        )?;
+        if actual_head.as_deref() != Some(result_head.as_str()) {
+            return Err(TransferError::Failed {
+                message: format!(
+                    "reserved return worktree {} HEAD {:?} does not match expected {result_head}",
+                    wt_path.display(),
+                    actual_head
+                ),
+            });
+        }
+        let status = no_hooks_text(tools, wt_path, &["status", "--porcelain=v1", "-uall"])?;
+        if status.trim().is_empty() {
+            // Crashed right after `git worktree add` before materializing edits:
+            // finish applying the WIP tree cleanly as uncommitted changes.
+            no_hooks_bytes(tools, wt_path, &["read-tree", "--reset", "-u", &work_tree])?;
+            no_hooks_bytes(tools, wt_path, &["read-tree", "--reset", &result_head])?;
+            let _ = no_hooks_bytes(tools, wt_path, &["update-index", "-q", "--refresh"]);
+            return Ok(result_head);
+        }
+        // Check whether the working tree already matches `work_tree` using a
+        // private index (never touches the user's index).
+        let idx_dir = tempfile::tempdir().map_err(|e| TransferError::Failed {
+            message: format!("cannot create temp index dir: {e}"),
+        })?;
+        let idx_path = idx_dir.path().join("index");
+        let mut add_cmd = git_no_hooks(tools, wt_path);
+        add_cmd.env("GIT_INDEX_FILE", &idx_path);
+        add_cmd.args(["add", "-A"]);
+        let add_out =
+            chasm_core::spawn::output(&mut add_cmd).map_err(|e| TransferError::Failed {
+                message: format!("cannot inspect review worktree contents: {e}"),
+            })?;
+        if !add_out.status.success() {
+            return Err(TransferError::Failed {
+                message: format!(
+                    "cannot inspect review worktree contents: {}",
+                    String::from_utf8_lossy(&add_out.stderr).trim()
+                ),
+            });
+        }
+        let mut tree_cmd = git_no_hooks(tools, wt_path);
+        tree_cmd.env("GIT_INDEX_FILE", &idx_path);
+        tree_cmd.arg("write-tree");
+        let tree_out =
+            chasm_core::spawn::output(&mut tree_cmd).map_err(|e| TransferError::Failed {
+                message: format!("cannot compute review worktree tree: {e}"),
+            })?;
+        if !tree_out.status.success() {
+            return Err(TransferError::Failed {
+                message: format!(
+                    "cannot compute review worktree tree: {}",
+                    String::from_utf8_lossy(&tree_out.stderr).trim()
+                ),
+            });
+        }
+        let actual_tree = String::from_utf8_lossy(&tree_out.stdout).trim().to_owned();
+        if actual_tree != work_tree {
+            return Err(TransferError::Failed {
+                message: format!(
+                    "reserved return worktree {} contents diverged from transported snapshot",
+                    wt_path.display()
+                ),
+            });
+        }
+        // If crashed between the two `read-tree` calls, reset index back to
+        // `result_head` so edits remain unstaged.
+        let _ = no_hooks_bytes(tools, wt_path, &["read-tree", "--reset", &result_head]);
+        let _ = no_hooks_bytes(tools, wt_path, &["update-index", "-q", "--refresh"]);
+        Ok(result_head)
+    } else {
+        let actual_head = no_hooks_maybe(
+            tools,
+            wt_path,
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+        )?;
+        if actual_head.as_deref() != Some(immutable_tip) {
+            return Err(TransferError::Failed {
+                message: format!(
+                    "reserved return worktree {} HEAD {:?} does not match expected {immutable_tip}",
+                    wt_path.display(),
+                    actual_head
+                ),
+            });
+        }
+        let status = no_hooks_text(tools, wt_path, &["status", "--porcelain=v1", "-uall"])?;
+        if !status.trim().is_empty() {
+            return Err(TransferError::Failed {
+                message: format!(
+                    "reserved return worktree {} is not clean",
+                    wt_path.display()
+                ),
+            });
+        }
+        Ok(immutable_tip.to_owned())
     }
 }
 

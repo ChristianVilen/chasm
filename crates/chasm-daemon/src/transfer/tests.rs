@@ -435,20 +435,62 @@ fn cleanup_abandoned_staging_removes_only_expired_unreferenced_files() {
     ensure_private_dir(&dir).unwrap();
     let abandoned = dir.join("old-abandoned.part");
     let active = dir.join("still-active.part");
+    let stale_recv = dir.join("stale-receiving.part");
+    let stale_staged = dir.join("stale-staged.bundle");
     fs::write(&abandoned, b"partial").unwrap();
     fs::write(&active, b"partial").unwrap();
+    fs::write(&stale_recv, b"partial").unwrap();
+    fs::write(&stale_staged, b"bundle").unwrap();
+    // Backdate files past the 60s TTL window while keeping `active` fresh.
+    let now = now_ms();
+    let old_ts = now - 120_000;
     shared.with_db(|db| {
         db.execute(
             "INSERT INTO transfers (transfer_id, direction, state, project_id, created_at, updated_at) \
-             VALUES ('still-active', 'incoming', 'receiving', ?1, 1, 1)",
-            [&project.0],
+             VALUES ('still-active', 'incoming', 'receiving', ?1, ?2, ?2)",
+            params![project.0, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO transfers (transfer_id, direction, state, project_id, created_at, updated_at) \
+             VALUES ('stale-receiving', 'incoming', 'receiving', ?1, ?2, ?2)",
+            params![project.0, old_ts],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO transfers (transfer_id, direction, state, project_id, created_at, updated_at) \
+             VALUES ('stale-staged', 'incoming', 'staged', ?1, ?2, ?2)",
+            params![project.0, old_ts],
         )
         .unwrap();
     });
-    let removed = cleanup_abandoned_staging(shared, 0).unwrap();
-    assert_eq!(removed, 1);
+    // Backdate mtimes on the expired files so cleanup removes them.
+    let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(old_ts as u64);
+    for p in [&abandoned, &stale_recv, &stale_staged] {
+        let f = fs::OpenOptions::new().write(true).open(p).unwrap();
+        f.set_modified(old_time).unwrap();
+    }
+    let removed = cleanup_abandoned_staging(shared, 60_000).unwrap();
+    assert_eq!(removed, 3);
     assert!(!abandoned.exists());
+    assert!(!stale_recv.exists());
+    assert!(!stale_staged.exists());
     assert!(active.exists());
+
+    for tid in ["stale-receiving", "stale-staged"] {
+        let state = load_record(&shared.db(), tid).unwrap().unwrap().state;
+        assert!(
+            matches!(state, TransferState::Failed {}),
+            "{tid} should fail"
+        );
+    }
+    assert!(matches!(
+        load_record(&shared.db(), "still-active")
+            .unwrap()
+            .unwrap()
+            .state,
+        TransferState::Receiving {}
+    ));
 }
 
 #[test]
@@ -505,6 +547,7 @@ fn remote_launch_binds_verified_snapshot_and_completes_atomically() {
         prompt: "work on snapshot".into(),
         attachments: Vec::new(),
         snapshot: Some("tx-launch".into()),
+        trust_setup: false,
     };
 
     let (res, _) = crate::remote_launch::launch(shared, &launch_req);
@@ -684,4 +727,420 @@ fn review_regressions_identity_binding_missing_baseline_and_launch_cancel() {
     assert!(matches!(c_res, ActResult::Done { .. }));
     let after = load_record(&shared.db(), "tx-cancel-rel").unwrap().unwrap();
     assert!(matches!(after.state, TransferState::Canceled {}));
+}
+
+#[test]
+fn seed_new_repository_checks_out_source_commits_without_empty_commit() {
+    let (home, _guard, daemon, _project, _repo) = test_daemon("seed-clean");
+    let shared = daemon.shared();
+    let tools = chasm_catalog::Tools::inherit();
+
+    // Build a local source repo with two real commits on `main`.
+    let src = home.path().join("src-repo");
+    fs::create_dir(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    fs::write(src.join("a.txt"), "first\n").unwrap();
+    git(&src, &["add", "a.txt"]);
+    git(&src, &["commit", "-q", "-m", "first"]);
+    fs::write(src.join("b.txt"), "second\n").unwrap();
+    git(&src, &["add", "b.txt"]);
+    git(&src, &["commit", "-q", "-m", "second"]);
+    let src_head = git(&src, &["rev-parse", "HEAD"]).trim().to_owned();
+    let src_tree = git(&src, &["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+
+    // Create a full seed bundle pointing at refs/heads/main.
+    let bundle_path = staging_dir(shared).join("tx-seed-clean.bundle");
+    ensure_private_dir(&staging_dir(shared)).unwrap();
+    git(
+        &src,
+        &[
+            "bundle",
+            "create",
+            bundle_path.to_str().unwrap(),
+            "refs/heads/main",
+        ],
+    );
+    let bundle_bytes = fs::read(&bundle_path).unwrap();
+    let manifest = TransferManifest {
+        transfer_id: TransferId("tx-seed-clean".into()),
+        ref_name: "refs/heads/main".into(),
+        tip_oid: src_head.clone(),
+        source_head: src_head.clone(),
+        tree_oid: src_tree.clone(),
+        is_wip: false,
+        object_format: "sha1".into(),
+        prerequisites: Vec::new(),
+        is_seed: true,
+        bundle_bytes: bundle_bytes.len() as u64,
+        bundle_sha256: sha256_hex(&bundle_bytes),
+    };
+
+    // Confirm a pairing targeting a brand-new non-existent destination directory.
+    let dest_dir = home.path().join("seeded-dest");
+    let placeholder_proj = ProjectId("placeholder-seed-proj".into());
+    let (pair_res, _) = act(
+        shared,
+        &TransferAction::ConfirmPairing {
+            source_store_id: "mac-store".into(),
+            source_project_id: ProjectId("mac-proj".into()),
+            dest_store_id: shared.store_id.clone(),
+            dest_channel: shared.paths.channel.to_string(),
+            dest_project_id: placeholder_proj.clone(),
+            dest_main_root: dest_dir.to_string_lossy().into_owned(),
+            origin_url: None,
+        },
+    );
+    let ActResult::Done {
+        created: Some(Created::Transfer { result }),
+        ..
+    } = pair_res
+    else {
+        panic!("expected pairing created");
+    };
+    let TransferCreated::Pairing { pairing } = *result else {
+        panic!("expected pairing");
+    };
+
+    let (stage_res, _) = act(
+        shared,
+        &TransferAction::StageBegin {
+            transfer_id: TransferId("tx-seed-clean".into()),
+            direction: TransferDirection::Seed {},
+            project: placeholder_proj.clone(),
+            pairing_id: Some(pairing.pairing_id.clone()),
+            manifest: manifest.clone(),
+            departure_transfer_id: None,
+            departure_tip: None,
+        },
+    );
+    assert!(matches!(stage_res, ActResult::Done { .. }));
+
+    let (imp_res, _) = act(
+        shared,
+        &TransferAction::ImportStaged {
+            transfer_id: TransferId("tx-seed-clean".into()),
+            project: placeholder_proj,
+            expected_ref: "refs/chasm/incoming/tx-seed-clean".into(),
+            manifest: manifest.clone(),
+        },
+    );
+    let ActResult::Done {
+        created: Some(Created::Transfer { result }),
+        ..
+    } = imp_res
+    else {
+        panic!("expected import done, got {imp_res:?}");
+    };
+    let TransferCreated::Updated { record, .. } = *result else {
+        panic!("expected updated record");
+    };
+    assert_eq!(record.branch.as_deref(), Some("main"));
+    assert_eq!(record.setup_step.as_deref(), Some("seeded"));
+
+    // Verify clean main checkout with zero unrelated empty initial commit.
+    assert_eq!(
+        git(&dest_dir, &["symbolic-ref", "--short", "HEAD"]).trim(),
+        "main"
+    );
+    assert_eq!(git(&dest_dir, &["rev-parse", "HEAD"]).trim(), src_head);
+    assert_eq!(git(&dest_dir, &["rev-list", "--count", "HEAD"]).trim(), "2");
+    assert_eq!(
+        fs::read_to_string(dest_dir.join("a.txt")).unwrap(),
+        "first\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dest_dir.join("b.txt")).unwrap(),
+        "second\n"
+    );
+
+    // Pairing updated with real project_id and real dest_common_git_dir.
+    let updated_pairing: (String, String) = shared
+        .with_db(|db| {
+            db.query_row(
+                "SELECT dest_project_id, dest_common_git_dir FROM repo_pairings WHERE pairing_id = ?1",
+                [&pairing.pairing_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(updated_pairing.0, record.project_id.0);
+    assert!(!updated_pairing.1.is_empty());
+
+    // ReserveAndSetup marks the already-seeded transfer completed without a redundant worktree.
+    let (done_res, _) = act(
+        shared,
+        &TransferAction::ReserveAndSetup {
+            transfer_id: TransferId("tx-seed-clean".into()),
+            project: record.project_id.clone(),
+            branch: "main-seed".into(),
+            trust_setup: false,
+        },
+    );
+    let ActResult::Done {
+        created: Some(Created::Transfer { result }),
+        ..
+    } = done_res
+    else {
+        panic!("expected reserve done");
+    };
+    let TransferCreated::Updated {
+        record: done_rec, ..
+    } = *result
+    else {
+        panic!("expected record");
+    };
+    assert!(matches!(done_rec.state, TransferState::Completed {}));
+    assert_eq!(done_rec.branch.as_deref(), Some("main"));
+
+    // Seeding into an existing non-empty directory must be refused cleanly.
+    let nonempty = home.path().join("nonempty");
+    fs::create_dir(&nonempty).unwrap();
+    fs::write(nonempty.join("keep.txt"), "do not touch").unwrap();
+    let wt_manifest = BundleManifest {
+        transfer_id: "tx-seed-clean".into(),
+        ref_name: "refs/heads/main".into(),
+        tip_oid: src_head.clone(),
+        source_head: src_head,
+        tree_oid: src_tree,
+        is_wip: false,
+        object_format: "sha1".into(),
+        prerequisites: Vec::new(),
+        is_seed: true,
+        bundle_bytes: bundle_bytes.len() as u64,
+        bundle_sha256: sha256_hex(&bundle_bytes),
+    };
+    assert!(
+        wt::seed_repository_from_bundle(&tools, &nonempty, "main", &bundle_path, &wt_manifest)
+            .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(nonempty.join("keep.txt")).unwrap(),
+        "do not touch"
+    );
+
+    // Leading `-` branch name and WIP seed bundles are rejected before touching disk.
+    let bad_dest = home.path().join("should-not-exist");
+    assert!(
+        wt::seed_repository_from_bundle(&tools, &bad_dest, "--bad", &bundle_path, &wt_manifest)
+            .is_err()
+    );
+    assert!(!bad_dest.exists());
+    let mut wip_manifest = wt_manifest;
+    wip_manifest.is_wip = true;
+    assert!(
+        wt::seed_repository_from_bundle(&tools, &bad_dest, "main", &bundle_path, &wip_manifest)
+            .is_err()
+    );
+    assert!(!bad_dest.exists());
+}
+
+#[test]
+fn pairing_validation_common_git_dir_and_reserved_return_resume() {
+    let (_home, _guard, daemon, project, repo) = test_daemon("pair-ret");
+    let shared = daemon.shared();
+    let head = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+
+    // Unknown pairing_id rejected on StageBegin.
+    let manifest = TransferManifest {
+        transfer_id: TransferId("tx-bad-pair".into()),
+        ref_name: "refs/chasm/outgoing/tx-bad-pair".into(),
+        tip_oid: head.clone(),
+        source_head: head.clone(),
+        tree_oid: tree,
+        is_wip: false,
+        object_format: "sha1".into(),
+        prerequisites: Vec::new(),
+        is_seed: true,
+        bundle_bytes: 16,
+        bundle_sha256: "a".repeat(64),
+    };
+    let (bad, _) = act(
+        shared,
+        &TransferAction::StageBegin {
+            transfer_id: TransferId("tx-bad-pair".into()),
+            direction: TransferDirection::Incoming {},
+            project: project.clone(),
+            pairing_id: Some("does-not-exist".into()),
+            manifest: manifest.clone(),
+            departure_transfer_id: None,
+            departure_tip: None,
+        },
+    );
+    assert!(matches!(bad, ActResult::Rejected { .. }));
+
+    // ConfirmPairing populates real dest_common_git_dir from existing checkout fallback.
+    let (pair_res, _) = act(
+        shared,
+        &TransferAction::ConfirmPairing {
+            source_store_id: "mac-store".into(),
+            source_project_id: ProjectId("mac-proj".into()),
+            dest_store_id: shared.store_id.clone(),
+            dest_channel: shared.paths.channel.to_string(),
+            dest_project_id: ProjectId("unindexed-proj".into()),
+            dest_main_root: repo.to_string_lossy().into_owned(),
+            origin_url: None,
+        },
+    );
+    let ActResult::Done {
+        created: Some(Created::Transfer { result }),
+        ..
+    } = pair_res
+    else {
+        panic!("expected pairing");
+    };
+    let TransferCreated::Pairing { pairing } = *result else {
+        panic!("expected pairing");
+    };
+    assert!(
+        pairing
+            .dest_common_git_dir
+            .as_deref()
+            .is_some_and(|d| d.ends_with(".git")),
+        "expected real dest_common_git_dir, got {:?}",
+        pairing.dest_common_git_dir
+    );
+
+    // Mismatched pairing_id (different project) rejected on StageBegin.
+    let (mismatch, _) = act(
+        shared,
+        &TransferAction::StageBegin {
+            transfer_id: TransferId("tx-mismatch-pair".into()),
+            direction: TransferDirection::Incoming {},
+            project: project.clone(),
+            pairing_id: Some(pairing.pairing_id),
+            manifest,
+            departure_transfer_id: None,
+            departure_tip: None,
+        },
+    );
+    assert_eq!(mismatch, rejected(Rejection::PayloadMismatch {}));
+
+    // Interrupted `reserved` return transfer with missing worktree resets cleanly on reconcile()
+    // and can also resume directly via CreateReturnWorktree.
+    let ret_wt = _home.path().join("ret-review-wt");
+    shared.with_db(|db| {
+        db.execute(
+            "INSERT INTO transfers \
+             (transfer_id, direction, state, project_id, branch, worktree_path, \
+              source_head, transport_tip, is_wip, object_format, ref_name, setup_step, created_at, updated_at) \
+             VALUES ('tx-ret-res', 'return', 'reserved', ?1, 'ret-br', ?2, ?3, ?3, 0, 'sha1', \
+                     'refs/chasm/returns/tx-ret-res', 'materializing', 1, 1)",
+            params![project.0, ret_wt.to_string_lossy(), head],
+        )
+        .unwrap();
+    });
+    let (resumed, _) = act(
+        shared,
+        &TransferAction::CreateReturnWorktree {
+            transfer_id: TransferId("tx-ret-res".into()),
+            project: project.clone(),
+            branch: "ret-br".into(),
+        },
+    );
+    let ActResult::Done {
+        created: Some(Created::Transfer { result }),
+        ..
+    } = resumed
+    else {
+        panic!("expected return worktree resume, got {resumed:?}");
+    };
+    let TransferCreated::Updated { record, .. } = *result else {
+        panic!("expected record");
+    };
+    assert!(matches!(record.state, TransferState::Completed {}));
+    assert!(ret_wt.is_dir());
+
+    // Reconcile resets unmaterialized reserved return transfer back to imported.
+    let gone_wt = _home.path().join("never-created-wt");
+    shared.with_db(|db| {
+        db.execute(
+            "INSERT INTO transfers \
+             (transfer_id, direction, state, project_id, branch, worktree_path, \
+              source_head, transport_tip, is_wip, object_format, ref_name, setup_step, created_at, updated_at) \
+             VALUES ('tx-ret-gone', 'return', 'reserved', ?1, 'gone-br', ?2, ?3, ?3, 0, 'sha1', \
+                     'refs/chasm/returns/tx-ret-gone', 'materializing', 1, 1)",
+            params![project.0, gone_wt.to_string_lossy(), head],
+        )
+        .unwrap();
+    });
+    assert!(reconcile(shared).is_empty());
+    let rec_after = load_record(&shared.db(), "tx-ret-gone").unwrap().unwrap();
+    assert!(matches!(rec_after.state, TransferState::Imported {}));
+    assert!(rec_after.branch.is_none());
+    assert!(rec_after.worktree_path.is_none());
+
+    // Interrupted dirty (WIP) return worktree that stopped right after `git worktree add`
+    // (still clean at result_head) must finish materializing edits instead of losing them.
+    let base_head = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    let dirty_file = repo.join("wip.txt");
+    fs::write(&dirty_file, "uncommitted edit\n").unwrap();
+    git(&repo, &["add", "wip.txt"]);
+    let wip_tree = git(&repo, &["write-tree"]).trim().to_owned();
+    let wip_tip = git(
+        &repo,
+        &[
+            "commit-tree",
+            &wip_tree,
+            "-p",
+            &base_head,
+            "-m",
+            "wip\n\nChasm-Transfer-WIP: tx-ret-wip",
+        ],
+    )
+    .trim()
+    .to_owned();
+    git(&repo, &["reset", "--hard", &base_head]);
+    git(&repo, &["clean", "-fd"]);
+    git(
+        &repo,
+        &["update-ref", "refs/chasm/returns/tx-ret-wip", &wip_tip],
+    );
+    let wip_wt = _home.path().join("ret-wip-wt");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            "ret-wip-br",
+            wip_wt.to_str().unwrap(),
+            &base_head,
+        ],
+    );
+    assert!(!wip_wt.join("wip.txt").exists());
+    shared.with_db(|db| {
+        db.execute(
+            "INSERT INTO transfers \
+             (transfer_id, direction, state, project_id, branch, worktree_path, \
+              source_head, transport_tip, work_tree, is_wip, object_format, ref_name, setup_step, created_at, updated_at) \
+             VALUES ('tx-ret-wip', 'return', 'reserved', ?1, 'ret-wip-br', ?2, ?3, ?4, ?5, 1, 'sha1', \
+                     'refs/chasm/returns/tx-ret-wip', 'materializing', 1, 1)",
+            params![
+                project.0,
+                wip_wt.to_string_lossy(),
+                base_head,
+                wip_tip,
+                wip_tree
+            ],
+        )
+        .unwrap();
+    });
+    let (wip_resumed, _) = act(
+        shared,
+        &TransferAction::CreateReturnWorktree {
+            transfer_id: TransferId("tx-ret-wip".into()),
+            project: project.clone(),
+            branch: "ret-wip-br".into(),
+        },
+    );
+    assert!(
+        matches!(wip_resumed, ActResult::Done { .. }),
+        "expected WIP return resume to succeed, got {wip_resumed:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(wip_wt.join("wip.txt")).unwrap(),
+        "uncommitted edit\n"
+    );
 }

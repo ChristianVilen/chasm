@@ -464,6 +464,9 @@ impl ChatView {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if !named && self.is_remote(cx) {
+            return;
+        }
         let file = named.then(|| {
             let root = self.worktree().map(|w| w.path);
             let host = self.host_id(cx);
@@ -724,6 +727,9 @@ pub(crate) trait ImageHost: Sized + 'static {
     /// The file holding the viewed image's pixels, and whether it is one
     /// the chat names rather than one the user sent.
     fn viewed_file(&self, cx: &App) -> Option<(PathBuf, bool)> {
+        if !self.image_host_id(cx).is_local() {
+            return None;
+        }
         match &self.image_viewer().as_ref()?.picture {
             Picture::Sent(image, _) => {
                 Some((super::attachments::images::stored(image, cx)?, false))
@@ -882,7 +888,7 @@ pub(crate) trait ImageHost: Sized + 'static {
 
     /// Shows image attachment `image` over the window.
     fn open_image(&mut self, image: Attachment, window: &mut Window, cx: &mut Context<Self>) {
-        if !image.is_image() {
+        if !self.image_host_id(cx).is_local() || !image.is_image() {
             return;
         }
         let read = super::attachments::images::load(&image, None, cx);
@@ -899,6 +905,9 @@ pub(crate) trait ImageHost: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.image_host_id(cx).is_local() {
+            return;
+        }
         let (picture, read) = local_picture(path, shown, cx);
         self.show_picture(picture, read, window, cx);
     }
@@ -2565,5 +2574,106 @@ mod tests {
         assert!(super::super::attachments::images::local::translucent(
             &bitmap(128)
         ));
+    }
+
+    #[gpui::test]
+    fn remote_prompt_attachments_never_open_or_read_local_disk(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let img_blob: chasm_model::BlobId = "a".repeat(64).parse().unwrap();
+        let txt_blob: chasm_model::BlobId = "b".repeat(64).parse().unwrap();
+        let img_path = dir.path().join("shot.png");
+        let txt_path = dir.path().join("paste.txt");
+        let vid_path = dir.path().join("clip.mp4");
+        std::fs::write(&img_path, b"fake-png").unwrap();
+        std::fs::write(&txt_path, b"secret local paste").unwrap();
+        std::fs::write(&vid_path, b"fake-mp4").unwrap();
+
+        let img_att = Attachment::Image {
+            blob: img_blob,
+            media_type: "image/png".into(),
+            width: 320,
+            height: 200,
+            bytes: 8,
+            name: Some("shot.png".into()),
+            layout: None,
+            callouts: None,
+        };
+        let txt_att = Attachment::Text {
+            blob: txt_blob.clone(),
+            bytes: 18,
+            lines: 1,
+        };
+        let vid_att = Attachment::Video {
+            path: vid_path.to_string_lossy().into_owned(),
+            bytes: 8,
+            duration_ms: Some(1000),
+            poster: None,
+        };
+
+        let (img_label, img_copy) = super::super::rows::remote_attachment_summary(&img_att);
+        assert!(img_label.contains("Image unavailable"));
+        assert!(img_label.contains("shot.png"));
+        assert!(img_copy.is_none());
+
+        let (txt_label, txt_copy) = super::super::rows::remote_attachment_summary(&txt_att);
+        assert!(txt_label.contains("Large paste unavailable"));
+        assert!(txt_copy.is_none());
+
+        let (vid_label, vid_copy) = super::super::rows::remote_attachment_summary(&vid_att);
+        assert!(vid_label.contains("Video unavailable"));
+        assert!(vid_label.contains("clip.mp4"));
+        assert_eq!(vid_copy.as_deref(), Some(vid_path.to_str().unwrap()));
+
+        let srv_id = crate::hosts::ServerId::parse("srv-media").unwrap();
+        let remote_host = crate::hosts::HostId::Remote(srv_id.clone());
+        let session: chasm_model::SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T909".parse().unwrap();
+        let reg = cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            chasm_editor::init(cx);
+            let reg = crate::hosts::HostRegistry::init_offline(cx);
+            let rec =
+                crate::hosts::ServerRecord::new(srv_id, "build", "dev@build", "store-b", "stable");
+            reg.update(cx, |r, cx| {
+                r.attach_remote_offline(rec, cx).unwrap();
+            });
+            reg
+        });
+        let remote_handle = reg.read_with(cx, |r, _| r.entry(&remote_host).unwrap().handle());
+        let (chat, cx) = cx.add_window_view(|window, cx| {
+            ChatView::new_for_host(
+                remote_handle,
+                session,
+                crate::chat::Mode::Active,
+                window,
+                cx,
+            )
+        });
+        let item_id: chasm_model::ItemId = serde_json::from_str("\"item-1\"").unwrap();
+        let row_key = super::super::model::RowKey::Item(chasm_model::ScopeId::Main {}, item_id);
+        let decoded = super::super::attachments::images::local::Decoded {
+            image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255])),
+            )])),
+            natural: (4, 4),
+            translucent: false,
+            density: 1.0,
+        };
+        chat.update_in(cx, |chat, window, cx| {
+            assert!(chat.is_remote(cx));
+            chat.open_image(img_att, window, cx);
+            assert!(chat.viewer.is_none(), "remote open_image must be blocked");
+            chat.open_local_image(img_path, decoded, window, cx);
+            assert!(
+                chat.viewer.is_none(),
+                "remote open_local_image must be blocked"
+            );
+            chat.toggle_pasted(row_key, 0, cx);
+            assert!(
+                chat.pasted.is_empty(),
+                "remote toggle_pasted must be blocked"
+            );
+            chat.copy_pasted(&txt_blob, cx);
+            assert!(chat.viewed_file(cx).is_none());
+        });
     }
 }

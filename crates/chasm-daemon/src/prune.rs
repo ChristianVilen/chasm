@@ -158,6 +158,12 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     db(&mut |tx| reports(tx, cutoff))?;
     db(&mut |tx| crate::remote::prune_activity(tx, cutoff))?;
     db(&mut |tx| crate::report::prune_obligations(tx, cutoff))?;
+    crate::transfer::cleanup_abandoned_staging_at(
+        shared,
+        now,
+        crate::transfer::DEFAULT_STAGING_TTL_MS,
+    )
+    .map_err(|e| format!("cleanup abandoned staging: {e:?}"))?;
     db(&mut |tx| stopped_jobs(tx, cutoff))?;
     db(&mut |tx| blank_wake_prompts(tx, cutoff))?;
     let (copies, bytes) = transcript_copies(shared).map_err(|e| e.to_string())?;

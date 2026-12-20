@@ -538,21 +538,128 @@ fn resolve_inherited_parent(
         .optional()
         .map_err(|e| e.to_string())?
     };
-    let Some(parent_cwd) = parent_cwd else {
-        return Ok(None);
-    };
-    let parent_path = Path::new(&parent_cwd);
-    if !parent_path.is_dir() {
-        return Ok(None);
-    }
-    let Ok(parent_catalog) = chasm_catalog::Catalog::load(tools, parent_path) else {
-        return Ok(None);
-    };
-    if parent_catalog.project.git_dir != project.git_dir {
-        return Ok(None);
-    }
     if !name.is_empty() && create::branch_exists(tools, &project.root, name)? {
         return Ok(None);
     }
+    let Some(parent_cwd) = parent_cwd.filter(|c| !c.trim().is_empty()) else {
+        return Err(
+            "remote parent session has no checkout directory; pass --base explicitly".into(),
+        );
+    };
+    let parent_path = Path::new(&parent_cwd);
+    if !parent_path.is_dir() {
+        return Err(format!(
+            "remote parent checkout {} is missing; cannot inherit its branch (pass --base explicitly)",
+            parent_path.display()
+        ));
+    }
+    let parent_catalog = chasm_catalog::Catalog::load(tools, parent_path).map_err(|e| {
+        format!(
+            "cannot read remote parent checkout {}: {e}; pass --base explicitly",
+            parent_path.display()
+        )
+    })?;
+    if parent_catalog.project.git_dir != project.git_dir {
+        return Ok(None);
+    }
     create::parent_branch(tools, &project.root, parent_path).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chasm_core::channel::{Channel, ChannelPaths};
+
+    #[test]
+    fn missing_or_invalid_remote_parent_checkout_refuses_instead_of_falling_back() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = Channel::parse(&format!("test-plan-parent-{}", std::process::id())).unwrap();
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let paths = ChannelPaths::new(channel, home.path(), uid);
+        let _guard = chasm_run::procs::ChannelGuard::new(paths.clone());
+        let daemon = crate::Daemon::start(paths).unwrap();
+        let shared = daemon.shared();
+        let repo = home.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let tools = chasm_catalog::Tools::inherit();
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["init", "-q", "-b", "main"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let project = Project {
+            root: chasm_core::os::canonicalize(&repo).unwrap(),
+            git_dir: chasm_core::os::canonicalize(&repo).unwrap().join(".git"),
+        };
+
+        let missing_parent = chasm_model::SessionId(
+            "01ARZ3NDEKTSV4RRFFQ69G5FB1"
+                .parse::<chasm_model::ActionId>()
+                .unwrap()
+                .0,
+        );
+        let corrupt_dir = home.path().join("not-a-repo");
+        std::fs::create_dir(&corrupt_dir).unwrap();
+        let corrupt_parent = chasm_model::SessionId(
+            "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+                .parse::<chasm_model::ActionId>()
+                .unwrap()
+                .0,
+        );
+        let missing_path = home.path().join("does-not-exist");
+        shared.with_db(|db| {
+            for (sid, cwd) in [
+                (missing_parent, missing_path.as_path()),
+                (corrupt_parent, corrupt_dir.as_path()),
+            ] {
+                db.execute(
+                    "INSERT INTO sessions (session_id, profile_id, cwd, harness, created_at) \
+                     VALUES (?1, 'default', ?2, 'claude', 1)",
+                    rusqlite::params![sid.to_string(), cwd.to_string_lossy()],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO launch_requests \
+                     (request_id, digest, state, session_id, prompt_action_id, project_id, worktree_path, created_at, updated_at) \
+                     VALUES (?1, ?1, 'accepted', ?2, ?3, 'p1', ?4, 1, 1)",
+                    rusqlite::params![
+                        format!("req-{sid}"),
+                        sid.to_string(),
+                        format!("prompt-{sid}"),
+                        cwd.to_string_lossy()
+                    ],
+                )
+                .unwrap();
+            }
+        });
+
+        let err1 = resolve_inherited_parent(shared, &tools, &project, missing_parent, "worker")
+            .unwrap_err();
+        assert!(err1.contains("missing"), "unexpected error: {err1}");
+
+        let err2 = resolve_inherited_parent(shared, &tools, &project, corrupt_parent, "worker")
+            .unwrap_err();
+        assert!(
+            err2.contains("cannot read remote parent checkout"),
+            "unexpected error: {err2}"
+        );
+
+        // Existing branch does not need parent inheritance even if parent checkout is missing.
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["commit", "--allow-empty", "-q", "-m", "init"])
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@e")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@e")
+            .status()
+            .unwrap();
+        assert!(out.success());
+        assert_eq!(
+            resolve_inherited_parent(shared, &tools, &project, missing_parent, "main").unwrap(),
+            None
+        );
+    }
 }

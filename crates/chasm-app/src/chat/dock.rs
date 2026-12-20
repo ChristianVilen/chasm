@@ -943,6 +943,17 @@ impl ChatView {
                         .child(review)
                         .child(answer_foot(outcome))
                         .into_any_element();
+                } else if let Some(reason) = self
+                    .actions
+                    .read(cx)
+                    .expired_request(session, &open.id)
+                    .map(str::to_owned)
+                {
+                    return card
+                        .max_h(relative(1.))
+                        .child(review)
+                        .child(expired_approval_foot(&reason))
+                        .into_any_element();
                 } else if self.is_claude()
                     && let Some(editor) = self.denial_feedback.get(&open.id)
                 {
@@ -2840,7 +2851,6 @@ fn dock_row() -> Div {
 
 /// Renders an explanatory footer for an expired approval request instead of
 /// interactive Approve/Deny buttons that can no longer succeed.
-#[allow(dead_code)]
 pub(crate) fn expired_approval_foot(reason: &str) -> Div {
     div()
         .px(style::space::S14)
