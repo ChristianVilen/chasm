@@ -245,7 +245,9 @@ pub fn track(window: &mut Window, cx: &mut App) {
     state.update(cx, |this, cx| {
         let sub = cx.observe_window_bounds(window, |this, window, cx| {
             this.latest = Some(Saved {
-                bounds: window.inner_window_bounds(),
+                // With the margin of a frame the window draws itself, as
+                // a window opened at these bounds includes it.
+                bounds: window.window_bounds(),
                 display: (window.display(cx))
                     .and_then(|d| d.uuid().ok())
                     .map(|u| *u.as_bytes()),

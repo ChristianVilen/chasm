@@ -30,7 +30,7 @@ impl Render for MarkdownDemo {
             .child(chasm_markup_view::render(&self.doc, &style, "body", None));
         let controls = titlebar::Controls::for_window(window, cx);
         if !controls.is_client() {
-            return body.into_any_element();
+            return titlebar::frame(body.into_any_element(), window);
         }
         let close = |window: &mut Window, _: &mut App| window.remove_window();
         let bar = div()
@@ -42,7 +42,8 @@ impl Render for MarkdownDemo {
             .child(self.drag.area("markdown-title").flex_1().h_full())
             .children(controls.render(close))
             .children(controls.render_trailing(close));
-        self.drag
+        let page = self
+            .drag
             .follow(div())
             .relative()
             .size_full()
@@ -50,8 +51,8 @@ impl Render for MarkdownDemo {
             .flex_col()
             .child(bar)
             .child(body.flex_1().min_h_0())
-            .children(titlebar::resize_handles(window))
-            .into_any_element()
+            .into_any_element();
+        titlebar::frame(page, window)
     }
 }
 
@@ -83,6 +84,8 @@ pub fn run(path: &Path) -> Result<()> {
             app_id: Some(chasm_core::channel::APP_ID.into()),
             #[cfg(target_os = "linux")]
             icon: crate::linux::window_icon(),
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(crate::linux::window_decorations("")),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(title),
                 ..Default::default()

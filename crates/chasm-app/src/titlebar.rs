@@ -1,6 +1,8 @@
-//! The empty space of the top rows moves and zooms the window. Linux
-//! requests server decorations (GPUI's default), but a Wayland compositor
-//! can leave the buttons and resize handles to the client.
+//! The empty space of the top rows moves and zooms the window. Linux asks
+//! to draw the window's own frame unless the user chose the desktop's
+//! (`linux::window_decorations`); the compositor decides, and where it
+//! leaves the frame to the window, the window draws its buttons, border,
+//! shadow and resize edges.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -33,6 +35,9 @@ pub enum Controls {
         buttons: gpui::WindowControls,
         maximized: bool,
         layout: WindowButtonLayout,
+        /// Whether the window is the active one; an inactive window's
+        /// buttons are dimmed, as the desktop's title bars are.
+        active: bool,
     },
 }
 
@@ -56,16 +61,15 @@ impl Controls {
                 buttons: gpui::WindowControls::default(),
                 maximized: window.is_maximized(),
                 layout,
+                active: window.is_window_active(),
             };
         }
-        if matches!(
-            window.window_decorations(),
-            gpui::Decorations::Client { .. }
-        ) {
+        if client_tiling(window).is_some() {
             return Self::Client {
                 buttons: window.window_controls(),
                 maximized: window.is_maximized(),
                 layout: cx.button_layout().unwrap_or_else(default_layout),
+                active: window.is_window_active(),
             };
         }
         Self::None
@@ -131,8 +135,16 @@ impl Controls {
             icons::{Icon, icon},
             style, tooltip,
         };
-        let Self::Client { maximized, .. } = self else {
+        let Self::Client {
+            maximized, active, ..
+        } = self
+        else {
             return None;
+        };
+        let ink = if active {
+            style::text()
+        } else {
+            style::faint()
         };
         let buttons = self.side(side);
         if buttons.is_empty() {
@@ -151,7 +163,7 @@ impl Controls {
                 .hover(|s| s.bg(style::hover()))
                 .active(|s| s.bg(style::press()))
                 .tooltip(move |_, cx| tooltip::text(label, cx))
-                .child(icon(glyph, style::icon::I14).text_color(style::text()))
+                .child(icon(glyph, style::icon::I14).text_color(ink))
         };
         Some(
             div()
@@ -252,70 +264,204 @@ pub fn sidebar_button(
         )
 }
 
-pub fn resize_handles(window: &Window) -> Vec<Div> {
-    use gpui::{CursorStyle::*, Decorations, ResizeEdge::*};
-    let Decorations::Client { tiling } = window.window_decorations() else {
-        return vec![];
+/// How far the window's surface reaches past its border on each free
+/// edge while it draws its own frame: room for the shadow, and the band
+/// that resizes the window.
+const SHADOW: Pixels = px(10.);
+const BORDER: Pixels = px(1.);
+const RADIUS: Pixels = px(10.);
+
+/// The edges of a window drawing its own frame that lie against the
+/// screen or another window, or `None` while the desktop draws the
+/// frame. GPUI counts every edge of a maximized or full-screen window.
+fn client_tiling(window: &Window) -> Option<gpui::Tiling> {
+    match window.window_decorations() {
+        gpui::Decorations::Client { tiling } => Some(tiling),
+        gpui::Decorations::Server => None,
+    }
+}
+
+/// The rounding of the window's corners at its free edges: `radius` where
+/// neither edge meeting there is tiled.
+fn free_corners(tiling: gpui::Tiling, radius: Pixels) -> gpui::Corners<Pixels> {
+    let round = |free: bool| if free { radius } else { px(0.) };
+    gpui::Corners {
+        top_left: round(!tiling.top && !tiling.left),
+        top_right: round(!tiling.top && !tiling.right),
+        bottom_left: round(!tiling.bottom && !tiling.left),
+        bottom_right: round(!tiling.bottom && !tiling.right),
+    }
+}
+
+/// `el` with its corners rounded by `corners`.
+pub fn rounded<E: Styled>(el: E, corners: gpui::Corners<Pixels>) -> E {
+    el.rounded_tl(corners.top_left)
+        .rounded_tr(corners.top_right)
+        .rounded_bl(corners.bottom_left)
+        .rounded_br(corners.bottom_right)
+}
+
+/// The rounding of the window's content inside its border, for what
+/// paints a background into a corner of the window. Square while the
+/// desktop draws the frame.
+pub fn content_corners(window: &Window) -> gpui::Corners<Pixels> {
+    client_tiling(window).map_or_else(Default::default, |t| free_corners(t, RADIUS - BORDER))
+}
+
+/// Where the window's content is, in window coordinates: inside the
+/// margin and border of the frame the window draws, or all of it while
+/// the desktop draws the frame. For what places itself by the window
+/// rather than by its parent.
+pub fn content_bounds(window: &Window) -> gpui::Bounds<Pixels> {
+    let mut bounds = gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
+    let Some(tiling) = client_tiling(window) else {
+        return bounds;
     };
-    if window.is_fullscreen() || window.is_maximized() {
-        return vec![];
-    }
-    let grip = px(4.);
-    let handle = |edge, cursor| {
-        div()
-            .absolute()
-            .occlude()
-            .cursor(cursor)
-            .on_mouse_down(MouseButton::Left, move |_, window, _| {
-                window.start_window_resize(edge)
-            })
-    };
-    let mut handles = Vec::new();
-    if !tiling.left {
-        handles.push(handle(Left, ResizeLeftRight).left_0().h_full().w(grip));
-    }
-    if !tiling.right {
-        handles.push(handle(Right, ResizeLeftRight).right_0().h_full().w(grip));
-    }
+    let edge = SHADOW + BORDER;
     if !tiling.top {
-        handles.push(handle(Top, ResizeUpDown).top_0().w_full().h(grip));
-        if !tiling.left {
-            handles.push(
-                handle(TopLeft, ResizeUpLeftDownRight)
-                    .top_0()
-                    .left_0()
-                    .size(grip * 2.),
-            );
-        }
-        if !tiling.right {
-            handles.push(
-                handle(TopRight, ResizeUpRightDownLeft)
-                    .top_0()
-                    .right_0()
-                    .size(grip * 2.),
-            );
-        }
+        bounds.origin.y += edge;
+        bounds.size.height -= edge;
     }
     if !tiling.bottom {
-        handles.push(handle(Bottom, ResizeUpDown).bottom_0().w_full().h(grip));
-        if !tiling.left {
-            handles.push(
-                handle(BottomLeft, ResizeUpRightDownLeft)
-                    .bottom_0()
-                    .left_0()
-                    .size(grip * 2.),
-            );
-        }
-        if !tiling.right {
-            handles.push(
-                handle(BottomRight, ResizeUpLeftDownRight)
-                    .bottom_0()
-                    .right_0()
-                    .size(grip * 2.),
-            );
-        }
+        bounds.size.height -= edge;
     }
-    handles
+    if !tiling.left {
+        bounds.origin.x += edge;
+        bounds.size.width -= edge;
+    }
+    if !tiling.right {
+        bounds.size.width -= edge;
+    }
+    bounds
+}
+
+/// The window's content in the frame it draws itself, where the
+/// compositor leaves that to it: a 1px border with rounded corners and a
+/// shadow, in a transparent margin whose band resizes the window. Edges
+/// against the screen or another window get none of these, and a window
+/// the desktop frames gets the content alone. Read every frame, as the
+/// compositor can change either at any time.
+pub fn frame(content: gpui::AnyElement, window: &mut Window) -> gpui::AnyElement {
+    let Some(tiling) = client_tiling(window) else {
+        if cfg!(target_os = "linux") {
+            window.set_client_inset(px(0.));
+            window.set_client_corner_radii(gpui::Corners::default());
+        }
+        return content;
+    };
+    let corners = free_corners(tiling, RADIUS);
+    window.set_client_inset(SHADOW);
+    window.set_client_corner_radii(corners);
+    let resizable = window.is_resizable();
+    let inner = rounded(div(), corners)
+        .size_full()
+        .cursor(gpui::CursorStyle::Arrow)
+        .border_color(crate::style::border())
+        .when(!tiling.top, |d| d.border_t(BORDER))
+        .when(!tiling.bottom, |d| d.border_b(BORDER))
+        .when(!tiling.left, |d| d.border_l(BORDER))
+        .when(!tiling.right, |d| d.border_r(BORDER))
+        // Off the surface past tiled edges.
+        .when(
+            !(tiling.top && tiling.bottom && tiling.left && tiling.right),
+            |d| {
+                d.shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.4))
+                        .blur_radius(SHADOW / 2.),
+                ])
+            },
+        )
+        .child(content);
+    div()
+        .id("window-frame")
+        .size_full()
+        .when(!tiling.top, |d| d.pt(SHADOW))
+        .when(!tiling.bottom, |d| d.pb(SHADOW))
+        .when(!tiling.left, |d| d.pl(SHADOW))
+        .when(!tiling.right, |d| d.pr(SHADOW))
+        .when(resizable, |d| {
+            d.child(
+                gpui::canvas(
+                    move |_, window, _| {
+                        resize_regions(window.viewport_size(), tiling)
+                            .into_iter()
+                            .map(|(bounds, edge)| {
+                                let hitbox =
+                                    window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                (hitbox, edge)
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                    move |_, regions, window, _| {
+                        use gpui::{CursorStyle::*, ResizeEdge::*};
+                        for (hitbox, edge) in &regions {
+                            let cursor = match edge {
+                                Top | Bottom => ResizeUpDown,
+                                Left | Right => ResizeLeftRight,
+                                TopLeft | BottomRight => ResizeUpLeftDownRight,
+                                TopRight | BottomLeft => ResizeUpRightDownLeft,
+                            };
+                            window.set_cursor_style(cursor, hitbox);
+                        }
+                        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                            if phase.bubble()
+                                && event.button == MouseButton::Left
+                                && let Some((_, edge)) =
+                                    regions.iter().find(|(hitbox, _)| hitbox.is_hovered(window))
+                            {
+                                window.start_window_resize(*edge);
+                                cx.stop_propagation();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+        })
+        .child(inner)
+        .into_any_element()
+}
+
+/// The stretches of the margin of a window of `size` that resize it, each
+/// with the edge it resizes from: the margin of each free edge, and its
+/// first one and a half margins at a corner where both edges are free.
+fn resize_regions(
+    size: gpui::Size<Pixels>,
+    tiling: gpui::Tiling,
+) -> Vec<(gpui::Bounds<Pixels>, gpui::ResizeEdge)> {
+    use gpui::ResizeEdge::*;
+    let rect = |x, y, w, h| gpui::Bounds::new(gpui::point(x, y), gpui::size(w, h));
+    let (w, h, s, c) = (size.width, size.height, SHADOW, SHADOW * 1.5);
+    let (top, bottom, left, right) = (!tiling.top, !tiling.bottom, !tiling.left, !tiling.right);
+    let reach = |a: bool, b: bool| if a && b { c } else { px(0.) };
+    let mut regions = Vec::new();
+    let mut add = |free: bool, bounds, edge| {
+        if free {
+            regions.push((bounds, edge));
+        }
+    };
+    let (tl, tr, bl, br) = (
+        reach(top, left),
+        reach(top, right),
+        reach(bottom, left),
+        reach(bottom, right),
+    );
+    add(top, rect(tl, px(0.), w - tl - tr, s), Top);
+    add(bottom, rect(bl, h - s, w - bl - br, s), Bottom);
+    add(left, rect(px(0.), tl, s, h - tl - bl), Left);
+    add(right, rect(w - s, tr, s, h - tr - br), Right);
+    for (free, x, y, dx, dy, edge) in [
+        (top && left, px(0.), px(0.), px(0.), px(0.), TopLeft),
+        (top && right, w - c, px(0.), c - s, px(0.), TopRight),
+        (bottom && left, px(0.), h - c, px(0.), c - s, BottomLeft),
+        (bottom && right, w - c, h - c, c - s, c - s, BottomRight),
+    ] {
+        // Along each of the corner's two edges.
+        add(free, rect(x, y + dy, c, s), edge);
+        add(free, rect(x + dx, y, s, c), edge);
+    }
+    regions
 }
 
 /// A press on a drag area that hasn't moved yet. It lives with the window
@@ -340,11 +486,7 @@ impl Drag {
                 armed.set(event.click_count == 1)
             })
             .on_mouse_down(MouseButton::Right, |event: &MouseDownEvent, window, cx| {
-                if matches!(
-                    window.window_decorations(),
-                    gpui::Decorations::Client { .. }
-                ) && window.window_controls().window_menu
-                {
+                if client_tiling(window).is_some() && window.window_controls().window_menu {
                     window.show_window_menu(event.position);
                     cx.stop_propagation();
                 }
@@ -361,16 +503,34 @@ impl Drag {
             })
     }
 
-    /// Starts the move on the window's root, which sees the first move
-    /// wherever it lands, and every release.
+    /// Starts the move on the first move after the press, and forgets the
+    /// press on any release, wherever in the window either lands: the
+    /// margin of a frame the window draws itself is outside `root`.
     pub fn follow(&self, root: Div) -> Div {
-        let (moved, released) = (self.0.clone(), self.0.clone());
-        root.on_mouse_move(move |event: &MouseMoveEvent, window, _| {
-            if moved.replace(false) && event.pressed_button == Some(MouseButton::Left) {
-                window.start_window_move();
-            }
-        })
-        .capture_any_mouse_up(move |_, _, _| released.set(false))
+        let armed = self.0.clone();
+        root.child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let (moved, released) = (armed.clone(), armed.clone());
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                        if phase.bubble()
+                            && moved.replace(false)
+                            && event.pressed_button == Some(MouseButton::Left)
+                        {
+                            window.start_window_move();
+                        }
+                    });
+                    window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, _| {
+                        if phase.capture() {
+                            released.set(false);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0(),
+        )
     }
 }
 
@@ -402,6 +562,7 @@ mod tests {
             },
             maximized: true,
             layout,
+            active: true,
         }
     }
 
@@ -429,6 +590,80 @@ mod tests {
         assert!(controls.side(Side::Right).is_empty());
         assert_eq!(Controls::None.inset(), px(13.));
         assert_eq!(Controls::TrafficLights.inset(), px(89.));
+    }
+
+    #[test]
+    fn the_margin_resizes_from_free_edges_and_corners_only() {
+        use gpui::{ResizeEdge::*, Tiling, point, size};
+        let window = size(px(800.), px(600.));
+        let at = |x: f32, y: f32, tiling| {
+            let regions = resize_regions(window, tiling);
+            let found = regions
+                .iter()
+                .filter(|(b, _)| b.contains(&point(px(x), px(y))));
+            let edges = found.map(|(_, edge)| *edge).collect::<Vec<_>>();
+            // Regions that meet resize from the same edge.
+            assert!(edges.windows(2).all(|w| w[0] == w[1]), "{edges:?}");
+            edges.first().copied()
+        };
+        let free = Tiling::default();
+        assert_eq!(at(400., 300., free), None);
+        assert_eq!(at(5., 300., free), Some(Left));
+        assert_eq!(at(795., 300., free), Some(Right));
+        assert_eq!(at(400., 5., free), Some(Top));
+        assert_eq!(at(400., 595., free), Some(Bottom));
+        // A corner reaches past the margin, along both edges.
+        assert_eq!(at(14., 3., free), Some(TopLeft));
+        assert_eq!(at(3., 14., free), Some(TopLeft));
+        assert_eq!(at(790., 590., free), Some(BottomRight));
+        assert_eq!(at(797., 5., free), Some(TopRight));
+        assert_eq!(at(5., 597., free), Some(BottomLeft));
+        // The corner stays in the margin, out of the content.
+        assert_eq!(at(12., 12., free), None);
+        // Past the margin, away from a corner, is content.
+        assert_eq!(at(12., 300., free), None);
+        // Snapped to the left half: the left, top and bottom edges hold.
+        let left = Tiling {
+            left: true,
+            top: true,
+            bottom: true,
+            right: false,
+        };
+        assert_eq!(at(5., 300., left), None);
+        assert_eq!(at(400., 5., left), None);
+        assert_eq!(at(3., 3., left), None);
+        assert_eq!(at(795., 3., left), Some(Right));
+        assert_eq!(at(795., 300., left), Some(Right));
+        assert_eq!(at(5., 5., Tiling::tiled()), None);
+    }
+
+    #[test]
+    fn only_corners_between_two_free_edges_are_rounded() {
+        let left = gpui::Tiling {
+            left: true,
+            ..Default::default()
+        };
+        let corners = free_corners(left, px(10.));
+        assert_eq!(corners.top_left, px(0.));
+        assert_eq!(corners.bottom_left, px(0.));
+        assert_eq!(corners.top_right, px(10.));
+        assert_eq!(corners.bottom_right, px(10.));
+        assert_eq!(
+            free_corners(gpui::Tiling::tiled(), px(10.)),
+            gpui::Corners::default()
+        );
+    }
+
+    #[gpui::test]
+    fn a_window_the_desktop_frames_has_its_content_everywhere(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Row(Controls::None));
+        cx.update(|window, _| {
+            assert_eq!(window.window_decorations(), gpui::Decorations::Server);
+            let bounds = content_bounds(window);
+            assert_eq!(bounds.origin, gpui::Point::default());
+            assert_eq!(bounds.size, window.viewport_size());
+            assert_eq!(content_corners(window), gpui::Corners::default());
+        });
     }
 
     #[gpui::test]

@@ -62,6 +62,8 @@ pub(super) struct SidebarInputs {
     /// hover from the sidebar's rows.
     pub covered: bool,
     pub controls: crate::titlebar::Controls,
+    /// The rounding of the window's top left corner.
+    pub top_left: gpui::Pixels,
     /// The text size, which changes every row's height.
     pub text_size: TextSize,
     /// The sidebar's width, in design px.
@@ -733,6 +735,7 @@ impl Shell {
             peek,
             covered: self.sidebar_covered(),
             controls: self.controls,
+            top_left: self.top_left,
             text_size: self.text_size,
             width: self.sidebar_width,
             chips: self.chips.clone(),
@@ -1008,6 +1011,7 @@ impl Render for SidebarView {
             inputs.order.sort,
             cx,
         )
+        .rounded_tl(inputs.top_left)
         .child(chasm_ui::scroll_edges::scroll_edges(
             "shell-sidebar-view-edges",
             &self.list,

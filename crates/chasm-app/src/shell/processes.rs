@@ -218,8 +218,8 @@ impl Shell {
         if self.processes.as_ref().is_some_and(|o| o.scope.is_none()) {
             return self.close_processes(cx);
         }
-        let bottom =
-            window.viewport_size().height - style::height::H26.to_pixels(window.rem_size());
+        let bottom = crate::titlebar::content_bounds(window).bottom()
+            - style::height::H26.to_pixels(window.rem_size());
         self.show_processes(None, point(x, bottom - px(8.)), window, cx);
     }
 
@@ -244,9 +244,10 @@ impl Shell {
             Some(_) => window.mouse_position(),
             None => {
                 let rem = window.rem_size();
-                let bottom = window.viewport_size().height - style::height::H26.to_pixels(rem);
+                let content = crate::titlebar::content_bounds(window);
+                let bottom = content.bottom() - style::height::H26.to_pixels(rem);
                 point(
-                    style::r(self.sidebar_width + 8.).to_pixels(rem),
+                    content.left() + style::r(self.sidebar_width + 8.).to_pixels(rem),
                     bottom - px(8.),
                 )
             }
@@ -625,7 +626,8 @@ impl Shell {
             return out;
         };
         let rem = window.rem_size();
-        let beside = style::r(self.sidebar_width + 8.).to_pixels(rem);
+        let beside = crate::titlebar::content_bounds(window).left()
+            + style::r(self.sidebar_width + 8.).to_pixels(rem);
         let hover = self
             .worktree_hover
             .read(cx)
@@ -686,12 +688,12 @@ impl Shell {
             ],
         };
         let rem = window.rem_size();
-        let viewport = window.viewport_size();
+        let content = crate::titlebar::content_bounds(window);
         let bar = style::height::H26.to_pixels(rem);
         // A press on the status bar toggles it there.
         let dismiss = me.clone();
         let outside = move |e: &MouseDownEvent, _: &mut Window, cx: &mut gpui::App| {
-            if e.position.y >= viewport.height - bar {
+            if e.position.y >= content.bottom() - bar {
                 return;
             }
             let _ = dismiss.update(cx, |this, cx| this.close_processes(cx));
@@ -713,8 +715,8 @@ impl Shell {
                 }
             })
             .on_mouse_down_out(outside)
-            .max_h(viewport.height - style::r(90.).to_pixels(rem))
-            .max_w(viewport.width - px(16.))
+            .max_h(content.size.height - style::r(90.).to_pixels(rem))
+            .max_w(content.size.width - px(16.))
             .gap(style::r(6.))
             .occlude()
             .children(body)
@@ -729,7 +731,7 @@ impl Shell {
             .child(open.spinners.clone());
         let placed = match &open.scope {
             Some(_) => anchored().position(point(
-                style::r(self.sidebar_width + 8.).to_pixels(rem),
+                content.left() + style::r(self.sidebar_width + 8.).to_pixels(rem),
                 open.at.y - style::r(14.).to_pixels(rem),
             )),
             None => anchored().anchor(Anchor::BottomLeft).position(open.at),

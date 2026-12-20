@@ -329,15 +329,15 @@ impl Viewer {
     fn stage(&self, window: &Window) -> Stage {
         let (w, h) = self.natural();
         let rem = window.rem_size();
-        let viewport = window.viewport_size();
+        let content = crate::titlebar::content_bounds(window);
         let (x, y) = (MARGIN_X.to_pixels(rem), MARGIN_Y.to_pixels(rem));
         Stage {
             image: size(w.max(1) as f32, h.max(1) as f32),
             area: Bounds::new(
-                point(x, y),
+                content.origin + point(x, y),
                 size(
-                    (viewport.width - x * 2.).max(px(1.)),
-                    (viewport.height - y * 2.).max(px(1.)),
+                    (content.size.width - x * 2.).max(px(1.)),
+                    (content.size.height - y * 2.).max(px(1.)),
                 ),
             ),
             scale: window.scale_factor(),
@@ -1180,7 +1180,9 @@ pub(crate) trait ImageHost: Sized + 'static {
         stage.settle(&mut zoom);
         let level = stage.level(&zoom);
         let bounds = stage.bounds(&zoom);
-        let viewport = window.viewport_size();
+        // Over the window's content, inside the frame it draws itself.
+        let content = crate::titlebar::content_bounds(window);
+        let viewport = content.size;
 
         let (name, detail, path) = match &viewer.picture {
             Picture::Sent(Attachment::Image { name, bytes, .. }, _) => (
@@ -1219,11 +1221,12 @@ pub(crate) trait ImageHost: Sized + 'static {
             Some(_) => CursorStyle::OpenHand,
             None => CursorStyle::PointingHand,
         };
+        // At `bounds` in window coordinates.
         let placed = |bounds: Bounds<Pixels>| {
             div()
                 .absolute()
-                .left(bounds.origin.x)
-                .top(bounds.origin.y)
+                .left(bounds.origin.x - content.origin.x)
+                .top(bounds.origin.y - content.origin.y)
                 .w(bounds.size.width)
                 .h(bounds.size.height)
         };
@@ -1570,6 +1573,7 @@ pub(crate) trait ImageHost: Sized + 'static {
                 .h(viewport.height)
                 .overflow_hidden()
                 .bg(style::lightbox_scrim())
+                .map(|d| crate::titlebar::rounded(d, crate::titlebar::content_corners(window)))
                 .child(edge)
                 .child(picture)
                 .child(
@@ -1595,7 +1599,7 @@ pub(crate) trait ImageHost: Sized + 'static {
             // Over the whole window, whichever pane the chat is in.
             deferred(
                 anchored()
-                    .position(point(px(0.), px(0.)))
+                    .position(content.origin)
                     .child(Hover::appearing(overlay, &shown)),
             )
             .with_priority(3)

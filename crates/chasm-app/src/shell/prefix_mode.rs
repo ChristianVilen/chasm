@@ -98,10 +98,11 @@ impl Shell {
         });
         let place = move |_, window: &mut Window, cx: &mut App| {
             let rem = window.rem_size();
-            let viewport = window.viewport_size();
-            let (left, width) = main.get().map_or((sidebar, viewport.width - sidebar), |e| {
-                (e.left(), e.size.width)
-            });
+            let content = titlebar::content_bounds(window);
+            let (left, width) = main.get().map_or(
+                (content.left() + sidebar, content.size.width - sidebar),
+                |e| (e.left(), e.size.width),
+            );
             // Under the tab strip and banners, else clear of the title bar.
             let top = main.get().map_or(px(0.), |e| e.top());
             let margin = style::r(12.).to_pixels(rem);
@@ -110,9 +111,9 @@ impl Shell {
             let top = if top > px(0.) {
                 top
             } else {
-                px(titlebar::ROW_HEIGHT)
+                content.top() + px(titlebar::ROW_HEIGHT)
             } + gap;
-            let mut bottom = viewport.height - style::height::H26.to_pixels(rem);
+            let mut bottom = content.bottom() - style::height::H26.to_pixels(rem);
             for composer in composers.iter().filter_map(|c| c.get()) {
                 if composer.left() < left + width && composer.right() > left {
                     bottom = bottom.min(composer.top());

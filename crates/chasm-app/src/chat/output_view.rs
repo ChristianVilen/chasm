@@ -26,7 +26,7 @@ use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FollowMode, KeyBinding,
     ListAlignment, ListOffset, ListState, MouseButton, ScrollHandle, SharedString, Subscription,
-    Window, actions, anchored, deferred, div, list, point, prelude::*, px,
+    Window, actions, anchored, deferred, div, list, prelude::*, px,
 };
 
 use super::ChatView;
@@ -1035,20 +1035,22 @@ pub(super) fn over_window(
     appears: SharedString,
     window: &Window,
 ) -> AnyElement {
-    let viewport = window.viewport_size();
+    // Inside the window's own frame, where it draws one.
+    let content = crate::titlebar::content_bounds(window);
     let overlay = overlay
         .occlude()
-        .w(viewport.width)
-        .h(viewport.height)
+        .w(content.size.width)
+        .h(content.size.height)
         .px(MARGIN)
         .pt(MARGIN_TOP)
         .pb(MARGIN)
         .bg(style::lightbox_scrim())
+        .map(|d| crate::titlebar::rounded(d, crate::titlebar::content_corners(window)))
         .child(Hover::appearance(appears.clone()));
     // Over the whole window, whichever pane the chat is in.
     deferred(
         anchored()
-            .position(point(px(0.), px(0.)))
+            .position(content.origin)
             .child(Hover::appearing(overlay, &appears)),
     )
     .with_priority(3)
@@ -1584,7 +1586,7 @@ mod tests {
         for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Moved] {
             cx.simulate_event(gpui::ScrollEvent {
                 position: over,
-                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(120.))),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(120.))),
                 touch_phase: phase,
                 ..Default::default()
             });

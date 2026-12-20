@@ -298,7 +298,7 @@ impl Markup {
     fn stage(&self, window: &Window) -> Stage {
         let (w, h) = self.natural();
         let rem = window.rem_size();
-        let viewport = window.viewport_size();
+        let content = crate::titlebar::content_bounds(window);
         let (x, y) = (
             super::viewer::MARGIN_X.to_pixels(rem),
             super::viewer::MARGIN_Y.to_pixels(rem),
@@ -306,10 +306,10 @@ impl Markup {
         Stage {
             image: size(w as f32, h as f32),
             area: Bounds::new(
-                point(x, y),
+                content.origin + point(x, y),
                 size(
-                    (viewport.width - x * 2.).max(px(1.)),
-                    (viewport.height - y * 2.).max(px(1.)),
+                    (content.size.width - x * 2.).max(px(1.)),
+                    (content.size.height - y * 2.).max(px(1.)),
                 ),
             ),
             scale: window.scale_factor(),
@@ -883,10 +883,11 @@ impl Markup {
         let lines = text.lines().count().max(1) + usize::from(text.ends_with('\n'));
         let width = marks::estimate(&text, &m).max(m.text * 3.) + m.text;
         let b = marks::callout_box(t.at, lines, width, &m);
-        let at = Self::to_screen(t.at, bounds, per);
+        // Over the window's content, where the markup is.
+        let at =
+            Self::to_screen(t.at, bounds, per) - crate::titlebar::content_bounds(window).origin;
         let i = t.ink % ink::INKS.len();
         let badge = b.badge_r * 2. * per;
-        let _ = window;
         Some(
             div()
                 .absolute()
@@ -973,9 +974,12 @@ impl gpui::Render for Markup {
         stage.settle(&mut zoom);
         let level = stage.level(&zoom);
         let (bounds, per) = self.placed(window);
-        let viewport = window.viewport_size();
+        // Over the window's content, inside the frame it draws itself.
+        let content = crate::titlebar::content_bounds(window);
+        let viewport = content.size;
         let (w, h) = self.natural();
-        self.draw_layer(Preview::visible(bounds, viewport, (w, h), stage.scale), cx);
+        let local = Bounds::new(bounds.origin - content.origin, bounds.size);
+        self.draw_layer(Preview::visible(local, viewport, (w, h), stage.scale), cx);
         for image in self.stale.drain(..) {
             cx.drop_image(image, Some(window));
         }
@@ -990,11 +994,12 @@ impl gpui::Render for Markup {
             n => format!("{name}  {w}×{h} · {n} marks"),
         };
 
+        // At `b` in window coordinates.
         let placed = |b: Bounds<Pixels>| {
             div()
                 .absolute()
-                .left(b.origin.x)
-                .top(b.origin.y)
+                .left(b.origin.x - content.origin.x)
+                .top(b.origin.y - content.origin.y)
                 .w(b.size.width)
                 .h(b.size.height)
         };
@@ -1340,6 +1345,7 @@ impl gpui::Render for Markup {
             .h(viewport.height)
             .overflow_hidden()
             .bg(style::lightbox_scrim())
+            .map(|d| crate::titlebar::rounded(d, crate::titlebar::content_corners(window)))
             .cursor(cursor)
             .child(edge)
             .child(picture)
@@ -1703,12 +1709,13 @@ impl ChatView {
     }
 
     /// The markup over the window, while open.
-    pub(super) fn render_markup(&self) -> Option<AnyElement> {
+    pub(super) fn render_markup(&self, window: &Window) -> Option<AnyElement> {
         let open = self.marking.open.as_ref()?;
         Some(
             deferred(
                 anchored()
-                    .position(point(px(0.), px(0.)))
+                    // Inside the window's own frame, where it draws one.
+                    .position(crate::titlebar::content_bounds(window).origin)
                     .child(open.view.clone()),
             )
             .with_priority(3)

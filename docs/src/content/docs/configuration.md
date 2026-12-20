@@ -60,11 +60,14 @@ ui:
   spinner_color: green       # named theme colour or #rrggbb
   inactive_pane_opacity: 0.62 # 0 to 1 (default: 0.62); 1 disables dimming on split panes
   usage_meters: columns      # columns or stacked
+  window_decorations: client # Linux only: client (default) or server
 
 sidebar:
   sort: manual               # manual or activity
   outside_processes: none    # none or all (list non-Chasm processes in worktree cards)
 ```
+
+On Linux, Chasm draws its own title bar buttons, border, rounded corners and shadow by default. Set `ui.window_decorations: server` to use your desktop's title bar and frame instead, as on KDE Plasma with Breeze. The `CHASM_WINDOW_DECORATIONS` environment variable (`client` or `server`) overrides the setting. Chasm reads both when it starts, so restart it after changing either. Desktops that only support one kind, such as GNOME, which has no server-side decorations, use that kind whatever you set.
 
 Built-in themes include `default` (Default Dark), `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `tokyo-night`, `tokyo-night-storm`, `tokyo-night-day`, `gruvbox-dark`, `gruvbox-light`, `nord`, `dracula`, `rose-pine`, `rose-pine-moon`, `rose-pine-dawn`, `one-dark`, `solarized-dark`, `solarized-light`, `github-dark`, `github-light`, and `kanagawa`.
 

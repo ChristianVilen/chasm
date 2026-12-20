@@ -2425,7 +2425,7 @@ impl Render for ChatView {
                 )
                 .children(self.render_find(window, cx))
                 .children(self.render_viewer(window, cx))
-                .children(self.render_markup())
+                .children(self.render_markup(window))
                 .children(output_view),
         };
         // It fills the place its host gives it as a cached view.

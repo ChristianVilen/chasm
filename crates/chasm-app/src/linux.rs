@@ -18,6 +18,43 @@ pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
     ICON.clone()
 }
 
+/// Names who draws the window's frame, `client` or `server`, over
+/// `ui.window_decorations`.
+pub const DECORATIONS_ENV: &str = "CHASM_WINDOW_DECORATIONS";
+
+/// Who the window asks to draw its title bar and frame: [`DECORATIONS_ENV`]
+/// when it names one, else `channel`'s `ui.window_decorations` in the config
+/// file as it is now. The compositor has the last word; the window follows
+/// what it grants.
+pub fn window_decorations(channel: &str) -> gpui::WindowDecorations {
+    let env = std::env::var(DECORATIONS_ENV)
+        .ok()
+        .filter(|v| !v.is_empty());
+    let setting = env
+        .as_deref()
+        .and_then(|value| {
+            let parsed = chasm_config::WindowDecorations::parse(value);
+            if parsed.is_none() {
+                eprintln!("chasm-app: {DECORATIONS_ENV}={value:?} is not client or server");
+            }
+            parsed
+        })
+        .or_else(|| configured_decorations(channel))
+        .unwrap_or_default();
+    match setting {
+        chasm_config::WindowDecorations::Client => gpui::WindowDecorations::Client,
+        chasm_config::WindowDecorations::Server => gpui::WindowDecorations::Server,
+    }
+}
+
+fn configured_decorations(channel: &str) -> Option<chasm_config::WindowDecorations> {
+    let home = chasm_core::os::home_dir()?;
+    let path = chasm_config::path(|name| std::env::var_os(name), std::path::Path::new(&home));
+    let text = std::fs::read_to_string(path).ok()?;
+    let parsed = chasm_config::parse(&text, channel, std::path::Path::new(&home));
+    Some(parsed.config?.ui.window_decorations)
+}
+
 fn display_diagnostic(env: &GraphicalEnvironment) -> Result<&'static str> {
     match env.guess_compositor() {
         "Wayland" => Ok("cannot connect to Wayland. Check WAYLAND_DISPLAY and XDG_RUNTIME_DIR"),

@@ -150,7 +150,7 @@ fn every_key_is_read() {
          retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
          terminal:\n  shell: {}\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  padding_color: extend-always\n  remain_on_exit: true\n  copy_on_select: false\n\
          worktree:\n  hook_timeout: 2m\n  cleanup:\n    idle_after: 3d\n    disposable: [target, .cache]\n\
-         ui:\n  text_size: 17\n  usage_meters: stacked\n  inactive_pane_opacity: 0.8\n",
+         ui:\n  text_size: 17\n  usage_meters: stacked\n  inactive_pane_opacity: 0.8\n  window_decorations: server\n",
         serde_json::to_string(&shell).unwrap()
     ));
     assert_eq!(c.editor.command.as_deref(), Some("zed --new-window"));
@@ -180,6 +180,8 @@ fn every_key_is_read() {
     assert_eq!(c.ui.usage_meters, UsageMeters::Stacked);
     assert_eq!(config("").ui.usage_meters, UsageMeters::Columns);
     assert_eq!(c.ui.inactive_pane_opacity, 0.8);
+    assert_eq!(c.ui.window_decorations, WindowDecorations::Server);
+    assert_eq!(config("").ui.window_decorations, WindowDecorations::Client);
     assert_eq!(config("").ui.inactive_pane_opacity, 0.62);
     assert_eq!(
         config("ui: { inactive_pane_opacity: 1 }")
@@ -282,6 +284,10 @@ fn wrong_values_of_each_kind_are_errors() {
         (
             "ui: { usage_meters: rings }",
             "ui.usage_meters: expected columns or stacked, not \"rings\"",
+        ),
+        (
+            "ui: { window_decorations: none }",
+            "ui.window_decorations: expected client or server, not \"none\"",
         ),
         (
             "ui: { inactive_pane_opacity: 1.5 }",

@@ -267,6 +267,40 @@ pub struct Ui {
     /// selected one are drawn while a tab is split, from 0 to 1; 1 leaves
     /// them undimmed. Default [`Ui::DEFAULT_INACTIVE_PANE_OPACITY`].
     pub inactive_pane_opacity: f32,
+    /// `ui.window_decorations`: who draws the window's title bar, border
+    /// and resize edges on Linux. Read when the app starts. Default
+    /// `client`.
+    pub window_decorations: WindowDecorations,
+}
+
+/// The values of `ui.window_decorations`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowDecorations {
+    /// `client`: the app draws its own controls, border, rounded corners
+    /// and shadow, and the desktop adds no title bar.
+    #[default]
+    Client,
+    /// `server`: the desktop draws its own title bar and frame around the
+    /// window.
+    Server,
+}
+
+impl WindowDecorations {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Client => "client",
+            Self::Server => "server",
+        }
+    }
+
+    /// Reads `client` or `server`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "client" => Some(Self::Client),
+            "server" => Some(Self::Server),
+            _ => None,
+        }
+    }
 }
 
 // The opacity is checked to be a finite number.
@@ -621,6 +655,7 @@ impl Default for Config {
                 spinner: SpinnerStyle::default(),
                 spinner_color: SpinnerColor::default(),
                 inactive_pane_opacity: Ui::DEFAULT_INACTIVE_PANE_OPACITY,
+                window_decorations: WindowDecorations::default(),
             },
             sidebar: Sidebar::default(),
             notification_sounds: NotificationSounds::default(),
@@ -1304,6 +1339,17 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.ui.inactive_pane_opacity.to_string()),
+        default: "",
+    },
+    Key {
+        path: "ui.window_decorations",
+        set: |c, n, _| {
+            let text = scalar(n, "client or server")?;
+            c.ui.window_decorations = WindowDecorations::parse(&text)
+                .ok_or_else(|| format!("expected client or server, not {text:?}"))?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.window_decorations.as_str().to_owned()),
         default: "",
     },
     Key {

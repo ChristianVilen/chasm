@@ -319,6 +319,8 @@ fn open_window(
         app_id: Some(paths.channel.desktop_id()),
         #[cfg(target_os = "linux")]
         icon: linux::window_icon(),
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(linux::window_decorations(paths.channel.as_str())),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(title.clone()),
             appears_transparent: cfg!(target_os = "macos"),
