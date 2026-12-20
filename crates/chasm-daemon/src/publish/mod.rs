@@ -28,6 +28,7 @@ pub mod pr;
 mod prompts;
 pub mod session;
 mod trees;
+mod watches;
 
 use chasm_core::ipc::{IpcListener, IpcStream};
 use std::collections::HashMap;
@@ -1279,6 +1280,9 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 },
             );
         }
+        what @ (FetchReq::Watches { .. }
+        | FetchReq::Watch { .. }
+        | FetchReq::WatchFindings { .. }) => watches::fetch(shared, conn, req, what),
         what @ (FetchReq::InspectWorktree { .. }
         | FetchReq::CleanupCandidates { .. }
         | FetchReq::WorktreeSize { .. }) => {

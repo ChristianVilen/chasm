@@ -224,8 +224,18 @@ pub(super) fn decide(
             }
             done()
         }
+        Action::AckFindings { session, through } => ack_findings(env, *session, *through)?,
         _ => unreachable!("routed to its own domain"),
     })
+}
+
+/// Marks `session`'s findings seen through `through`.
+fn ack_findings(
+    _env: Env<'_>,
+    _session: SessionId,
+    _through: chasm_protocol::FindingId,
+) -> rusqlite::Result<ActResult> {
+    Ok(rejected(Rejection::Unsupported {}))
 }
 
 /// Approve, Deny or Answer `request`.

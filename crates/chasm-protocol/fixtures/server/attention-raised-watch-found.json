@@ -1,0 +1,16 @@
+{
+  "AttentionRaised": {
+    "cause_id": "watch-finding:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:41",
+    "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+    "at_ms": 1764850300000,
+    "reason": {
+      "WatchFound": {
+        "watch": "w7k2pq",
+        "finding": 41,
+        "title": "Pikler triangles · Tori",
+        "preview": "€70 · Vantaa · Pikler triangle with slide",
+        "items": 2
+      }
+    }
+  }
+}

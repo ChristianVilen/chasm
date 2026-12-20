@@ -67,6 +67,11 @@ pub enum Request {
     Heartbeats {
         now_ms: Option<i64>,
     },
+    /// Look at the watches as of `now_ms` or of now: start the checks
+    /// due, and wait for them to end.
+    Watches {
+        now_ms: Option<i64>,
+    },
     /// The latest jobs snapshot, sampled again first if `fresh`.
     Jobs {
         #[serde(default)]
@@ -208,6 +213,8 @@ pub enum Response {
     AutoContinued(Option<String>),
     /// The heartbeats were looked at.
     HeartbeatsRan,
+    /// The watches were looked at and their due checks ended.
+    WatchesRan,
     /// The session's run was started; `state` is where it got to in the
     /// time chasmd waited for it.
     SessionStarted {

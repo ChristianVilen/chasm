@@ -89,6 +89,7 @@ mod session;
 pub(crate) use session::stash_queued;
 #[cfg(test)]
 mod tests;
+mod watch;
 mod worker;
 
 pub(crate) use attention::interrupt_payload;
@@ -1607,6 +1608,12 @@ fn decide(
         Action::AddHeartbeat { .. } | Action::RemoveHeartbeat { .. } => {
             schedule::decide(env, fx, prepared, action)?
         }
+        Action::ProposeWatch { .. }
+        | Action::ReviseWatch { .. }
+        | Action::ConfirmWatch { .. }
+        | Action::PauseWatch { .. }
+        | Action::ResumeWatch { .. }
+        | Action::StopWatch { .. } => watch::decide(env, fx, prepared, action)?,
         Action::MarkSeen { .. }
         | Action::MarkUnread { .. }
         | Action::Approve { .. }
@@ -1619,7 +1626,8 @@ fn decide(
         | Action::SetGoal { .. }
         | Action::Snooze { .. }
         | Action::Wake { .. }
-        | Action::UndoSnooze { .. } => attention::decide(env, fx, action)?,
+        | Action::UndoSnooze { .. }
+        | Action::AckFindings { .. } => attention::decide(env, fx, action)?,
     })
 }
 

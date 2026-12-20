@@ -216,6 +216,23 @@ pub struct LiveSnapshot {
     /// Recent passive CI notices in transcript order (row, timestamp, text).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ci_notices: Vec<(i64, i64, String)>,
+    /// The session's watches: drafts, active and paused ones, then a few
+    /// of the latest ended ones. Republished when a watch's state,
+    /// revision or findings change, not with each check, so the times and
+    /// counts of its checks may be behind: `FetchReq::Watch` reads them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watches: Vec<crate::WatchSummary>,
+    /// The session's latest findings, oldest first, bounded, each with
+    /// its first few items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<crate::WatchFinding>,
+    /// Older findings than those in `findings` remain, for
+    /// `FetchReq::WatchFindings` with `before` the first one's ID.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub findings_older: bool,
+    /// The newest finding the user has seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings_seen: Option<crate::FindingId>,
     /// What chasmd lists a prompt can name, for a session whose agent hasn't
     /// reported its commands (`state.commands` is empty): read off a run
     /// of the agent started only to list them, or off its files. `None`

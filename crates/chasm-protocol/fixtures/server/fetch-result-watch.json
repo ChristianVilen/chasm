@@ -1,0 +1,253 @@
+{
+  "FetchResult": {
+    "req": 62,
+    "body": {
+      "Ok": {
+        "Watch": {
+          "watch": {
+            "summary": {
+              "id": "w7k2pq",
+              "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+              "profile": "default",
+              "title": "Pikler triangles · Tori",
+              "state": {
+                "Draft": {}
+              },
+              "rev": 2,
+              "trigger": {
+                "Crossing": {}
+              },
+              "lifetime": {
+                "Once": {}
+              },
+              "every_ms": 3600000,
+              "created_ms": 1764840000000,
+              "attempts": 0,
+              "failures": 0,
+              "findings": 0
+            },
+            "spec": {
+              "rev": 2,
+              "profile": "default",
+              "proposal": {
+                "title": "Pikler triangle 123",
+                "brief": "Below €150 and available.",
+                "matches": "Once it costs under €150",
+                "trigger": {
+                  "Crossing": {}
+                },
+                "lifetime": {
+                  "Once": {}
+                },
+                "every_ms": 3600000,
+                "sources": [
+                  {
+                    "source": "tori-item",
+                    "argv": [
+                      "/usr/local/bin/flea",
+                      "--format",
+                      "json",
+                      "tori",
+                      "item",
+                      "123"
+                    ],
+                    "records": "",
+                    "key": {
+                      "Constant": {
+                        "key": "123"
+                      }
+                    },
+                    "coverage": "one listing"
+                  },
+                  {
+                    "source": "tori",
+                    "argv": [
+                      "flea-missing",
+                      "search"
+                    ],
+                    "records": "/data/results",
+                    "key": {
+                      "Pointer": {
+                        "pointer": "/listing_id"
+                      }
+                    },
+                    "coverage": "newest 30 results"
+                  }
+                ],
+                "seeds": [
+                  {
+                    "key": {
+                      "source": "tori-item",
+                      "id": "123"
+                    },
+                    "last": false
+                  }
+                ]
+              },
+              "executables": [
+                {
+                  "path": "/usr/local/bin/flea",
+                  "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+                },
+                null
+              ],
+              "problems": [
+                "no model is chosen",
+                "flea-missing isn't on PATH"
+              ]
+            },
+            "runs": [
+              {
+                "id": 311,
+                "rev": 2,
+                "started_ms": 1764850660000
+              },
+              {
+                "id": 310,
+                "rev": 2,
+                "started_ms": 1764850600000,
+                "ended_ms": 1764850620000,
+                "outcome": {
+                  "Interrupted": {}
+                }
+              },
+              {
+                "id": 309,
+                "rev": 2,
+                "started_ms": 1764850540000,
+                "ended_ms": 1764850560000,
+                "outcome": {
+                  "Cancelled": {}
+                }
+              },
+              {
+                "id": 308,
+                "rev": 2,
+                "started_ms": 1764850480000,
+                "ended_ms": 1764850500000,
+                "outcome": {
+                  "TimedOut": {
+                    "stage": {
+                      "Lookup": {}
+                    }
+                  }
+                }
+              },
+              {
+                "id": 307,
+                "rev": 2,
+                "started_ms": 1764850420000,
+                "ended_ms": 1764850440000,
+                "outcome": {
+                  "Failed": {
+                    "stage": {
+                      "Commit": {}
+                    },
+                    "reason": "database is locked"
+                  }
+                }
+              },
+              {
+                "id": 306,
+                "rev": 2,
+                "started_ms": 1764850360000,
+                "ended_ms": 1764850380000,
+                "outcome": {
+                  "Failed": {
+                    "stage": {
+                      "Validate": {}
+                    },
+                    "reason": "index 5 is out of range"
+                  }
+                }
+              },
+              {
+                "id": 305,
+                "rev": 2,
+                "started_ms": 1764850300000,
+                "ended_ms": 1764850320000,
+                "outcome": {
+                  "Failed": {
+                    "stage": {
+                      "Model": {}
+                    },
+                    "reason": "the agent exited with status 1"
+                  }
+                }
+              },
+              {
+                "id": 304,
+                "rev": 2,
+                "started_ms": 1764850240000,
+                "ended_ms": 1764850260000,
+                "outcome": {
+                  "Failed": {
+                    "stage": {
+                      "Parse": {}
+                    },
+                    "reason": "invalid JSON at line 1"
+                  }
+                }
+              },
+              {
+                "id": 303,
+                "rev": 2,
+                "started_ms": 1764850180000,
+                "ended_ms": 1764850200000,
+                "outcome": {
+                  "Blocked": {
+                    "reason": "tori asks to sign in"
+                  }
+                }
+              },
+              {
+                "id": 302,
+                "rev": 2,
+                "started_ms": 1764850120000,
+                "ended_ms": 1764850140000,
+                "outcome": {
+                  "Inconclusive": {
+                    "records": 2,
+                    "unknown": 2
+                  }
+                }
+              },
+              {
+                "id": 301,
+                "rev": 2,
+                "started_ms": 1764850060000,
+                "ended_ms": 1764850080000,
+                "outcome": {
+                  "Ok": {
+                    "records": 30,
+                    "yes": 0,
+                    "no": 30,
+                    "unknown": 0,
+                    "alerts": 0,
+                    "baseline": true
+                  }
+                }
+              },
+              {
+                "id": 300,
+                "rev": 2,
+                "started_ms": 1764850000000,
+                "ended_ms": 1764850020000,
+                "outcome": {
+                  "Ok": {
+                    "records": 30,
+                    "yes": 2,
+                    "no": 27,
+                    "unknown": 1,
+                    "alerts": 2,
+                    "finding": 41
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

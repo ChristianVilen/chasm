@@ -1,0 +1,111 @@
+{
+  "Snapshot": {
+    "sub": 6,
+    "seq": 0,
+    "body": {
+      "Live": {
+        "live": {
+          "state": {
+            "run": {
+              "NotStarted": {}
+            },
+            "turn": {
+              "Idle": {}
+            },
+            "open_requests": [],
+            "tasks": []
+          },
+          "draft": {
+            "rev": 0,
+            "text": ""
+          },
+          "queued": [],
+          "outbox": [],
+          "watches": [
+            {
+              "id": "w7k2pq",
+              "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+              "profile": "default",
+              "title": "Pikler triangles · Tori",
+              "state": {
+                "Active": {}
+              },
+              "rev": 1,
+              "confirmed": 1,
+              "trigger": {
+                "New": {}
+              },
+              "lifetime": {
+                "Ongoing": {}
+              },
+              "every_ms": 900000,
+              "model": {
+                "harness": "Claude",
+                "model": "haiku"
+              },
+              "created_ms": 1764840000000,
+              "next_ms": 1764850900000,
+              "last_attempt_ms": 1764850000000,
+              "last_ok_ms": 1764850000000,
+              "attempts": 10,
+              "failures": 0,
+              "max_runs": 96,
+              "expires_ms": 1765444800000,
+              "findings": 2,
+              "baselined": true
+            }
+          ],
+          "findings": [
+            {
+              "id": 12,
+              "watch": "w7k2pq",
+              "run": 220,
+              "at_ms": 1764800000000,
+              "title": "Pikler triangles · Tori",
+              "items": [
+                {
+                  "key": {
+                    "source": "tori",
+                    "id": "99"
+                  },
+                  "summary": "€90 · Helsinki",
+                  "reason": "Listed as available."
+                }
+              ]
+            },
+            {
+              "id": 41,
+              "watch": "w7k2pq",
+              "run": 300,
+              "at_ms": 1764850300000,
+              "title": "Pikler triangles · Tori",
+              "items": [
+                {
+                  "key": {
+                    "source": "tori",
+                    "id": "123"
+                  },
+                  "summary": "€70 · Vantaa · Pikler triangle with slide",
+                  "reason": "Under your limit and listed as available.",
+                  "link": "https://www.tori.fi/recommerce/forsale/item/123"
+                },
+                {
+                  "key": {
+                    "source": "tori",
+                    "id": "124"
+                  },
+                  "summary": "€120 · Espoo",
+                  "reason": "Seller says it is available."
+                }
+              ],
+              "more": 3,
+              "ended": true
+            }
+          ],
+          "findings_older": true,
+          "findings_seen": 12
+        }
+      }
+    }
+  }
+}

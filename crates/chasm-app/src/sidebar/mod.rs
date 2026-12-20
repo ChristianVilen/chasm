@@ -2112,7 +2112,7 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
     let Some(row) = row else {
         return (Icon::StatusIdle, GlyphTone::Faint);
     };
-    let cause = row.effective.as_ref().filter(|_| row.needs_attention());
+    let cause = status_cause(row);
     let finished = cause.is_some_and(|c| matches!(c.reason, AttentionReason::TurnCompleted {}));
     // A finished turn gives way to what follows it: subagents at work, or
     // a prompt chasmd holds.
@@ -2142,7 +2142,9 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
             AttentionReason::SetupStopped { message: None } => {
                 (Icon::StatusStopped, GlyphTone::Wait)
             }
-            AttentionReason::TurnCompleted {} => (Icon::StatusDone, GlyphTone::Done),
+            AttentionReason::TurnCompleted {} | AttentionReason::WatchFound { .. } => {
+                (Icon::StatusDone, GlyphTone::Done)
+            }
         };
     }
     if row.last_turn_failed {
@@ -2499,7 +2501,7 @@ pub fn status_label(
         };
         return StatusLabel::plain(glyph, label.into(), color);
     }
-    let cause = row.effective.as_ref().filter(|_| row.needs_attention());
+    let cause = status_cause(row);
     // The subagents speak for the session unless the lead itself waits on
     // something else: an approval may be theirs, a finished turn is the
     // lead's past.
@@ -2566,15 +2568,23 @@ pub fn status_label(
                 fixed("Setup interrupted", style::wait())
             }
             // Finished: the glyph says so; the label says what it does now.
-            AttentionReason::TurnCompleted {} => lifecycle(),
+            AttentionReason::TurnCompleted {} | AttentionReason::WatchFound { .. } => lifecycle(),
         },
     };
     StatusLabel::plain(glyph, label, color)
 }
 
+/// The cause the row's status shows. A watch's finding shows in its chat,
+/// so a row shows what its agent does instead.
+fn status_cause(row: &AgentRow) -> Option<&chasm_protocol::EffectiveAttention> {
+    row.effective.as_ref().filter(|c| {
+        row.needs_attention() && !matches!(c.reason, AttentionReason::WatchFound { .. })
+    })
+}
+
 /// What an agent that needs the user waits on, in one line.
 pub(crate) fn detail(row: &AgentRow) -> Option<String> {
-    let cause = row.effective.as_ref().filter(|_| row.needs_attention())?;
+    let cause = status_cause(row)?;
     let request = || {
         row.open_request
             .as_deref()
@@ -2616,7 +2626,7 @@ pub(crate) fn detail(row: &AgentRow) -> Option<String> {
             crate::harness::short_name(row.harness)
         ),
         AttentionReason::RunLost { .. } => "The agent stopped unexpectedly".into(),
-        AttentionReason::TurnCompleted {} => return None,
+        AttentionReason::TurnCompleted {} | AttentionReason::WatchFound { .. } => return None,
     };
     Some(text)
 }
@@ -2842,6 +2852,35 @@ mod tests {
         assert_eq!(summary_text(summary(0, 0, &[], 1, false)), "1 terminal");
         assert_eq!(summary_text(summary(0, 0, &[], 0, false)), "no agents");
         assert_eq!(summary_text(summary(0, 0, &[], 0, true)), "no sessions");
+    }
+
+    #[test]
+    fn a_watch_finding_leaves_the_row_showing_its_work() {
+        let mut working = row(SessionStatus::Working {});
+        let before = (
+            agent_glyph(Some(&working)),
+            status_label(Some(&working), true, None).text,
+        );
+        working.effective = Some(EffectiveAttention {
+            rank: AttentionRank::FinishedUnread,
+            reason: AttentionReason::WatchFound {
+                watch: chasm_protocol::WatchId("w".into()),
+                finding: chasm_protocol::FindingId(1),
+                title: "Tori".into(),
+                preview: "€70".into(),
+                items: 1,
+            },
+            cause_id: "watch-finding:1".into(),
+            cause_ms: 0,
+        });
+        assert_eq!(
+            (
+                agent_glyph(Some(&working)),
+                status_label(Some(&working), true, None).text
+            ),
+            before
+        );
+        assert_eq!(super::detail(&working), None);
     }
 
     #[test]

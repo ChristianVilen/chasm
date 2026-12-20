@@ -99,6 +99,7 @@ fn body(row: &SessionSummary, reason: &AttentionReason, preview: Option<&PeekPre
         AttentionReason::SetupStopped { message: None } => {
             "Setup interrupted: retry it to send its prompts".to_owned()
         }
+        AttentionReason::WatchFound { title, preview, .. } => with(title, Some(preview)),
     }
 }
 

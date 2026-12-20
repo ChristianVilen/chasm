@@ -221,6 +221,67 @@ pub enum Action {
         session: SessionId,
         heartbeat: String,
     },
+    /// Makes a draft watch of `session` from `proposal`, resolving each
+    /// source's program into its first revision ([`Created::Watch`]). A
+    /// draft never runs until the user confirms a revision of it with
+    /// [`Action::ConfirmWatch`]. Rejected as `BadWatch` for a proposal
+    /// chasmd can't take.
+    ProposeWatch {
+        session: SessionId,
+        proposal: Box<crate::WatchProposal>,
+        /// A watch of `session` this one takes the place of: confirming
+        /// this one ends it as `Replaced`, in the same commit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<crate::WatchId>,
+        /// The chasm session whose agent proposes it, when one does.
+        /// Attributes, doesn't authenticate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
+    },
+    /// Replaces a draft's proposal with a new revision. Rejected as
+    /// `WatchChanged` unless `base` is its latest revision, and as
+    /// `BadWatch` once it has started.
+    ReviseWatch {
+        session: SessionId,
+        watch: crate::WatchId,
+        base: crate::WatchRev,
+        proposal: Box<crate::WatchProposal>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
+    },
+    /// Starts a draft at revision `rev`, exactly as that revision has it.
+    /// Only the user confirms: chasmd takes it from the app alone. Rejected
+    /// as `WatchChanged` unless `rev` is the latest and its programs still
+    /// match their pins, and as `BadWatch` while the revision has problems.
+    ConfirmWatch {
+        session: SessionId,
+        watch: crate::WatchId,
+        rev: crate::WatchRev,
+    },
+    /// Pauses an active watch and cancels its running check.
+    PauseWatch {
+        session: SessionId,
+        watch: crate::WatchId,
+    },
+    /// Resumes a paused watch at its confirmed revision, keeping what it
+    /// remembers, and checks once right away. Rejected as `WatchChanged`
+    /// when a program no longer matches its pin.
+    ResumeWatch {
+        session: SessionId,
+        watch: crate::WatchId,
+    },
+    /// Ends a watch, or discards a draft, and cancels its running check.
+    StopWatch {
+        session: SessionId,
+        watch: crate::WatchId,
+    },
+    /// Marks `session`'s findings seen through `through`, one of its
+    /// findings shown to the user, never past it; marks only move forward.
+    /// Rejected as `NotFound` unless `through` is the session's.
+    AckFindings {
+        session: SessionId,
+        through: crate::FindingId,
+    },
     /// Approves the request. `mode`, for a request whose approval ends
     /// plan mode (Claude's `ExitPlanMode`), is the mode the agent carries
     /// the plan out in, and the session keeps for its later runs; without
@@ -1025,6 +1086,12 @@ pub enum Created {
     Heartbeat {
         id: String,
     },
+    /// The watch a `ProposeWatch` made, or the revision a `ReviseWatch`
+    /// made of it.
+    Watch {
+        id: crate::WatchId,
+        rev: crate::WatchRev,
+    },
     Session {
         session: SessionId,
     },
@@ -1159,6 +1226,17 @@ pub enum Rejection {
     },
     /// A heartbeat can't be added, for `reason`.
     BadHeartbeat {
+        reason: String,
+    },
+    /// A watch can't be proposed, revised or started, for `reason`.
+    BadWatch {
+        reason: String,
+    },
+    /// The watch moved on from what the action expects: `rev` is its
+    /// latest revision, and `reason` says what changed, such as a program
+    /// that no longer matches its pin.
+    WatchChanged {
+        rev: crate::WatchRev,
         reason: String,
     },
     /// The session can't be forked at that reply, for `reason`: its agent

@@ -1,0 +1,53 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8W2",
+    "action": {
+      "ReviseWatch": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "watch": "w7k2pq",
+        "base": 1,
+        "proposal": {
+          "title": "Pikler triangle 123",
+          "brief": "Below €150 and available.",
+          "matches": "Once it costs under €150",
+          "trigger": {
+            "Crossing": {}
+          },
+          "lifetime": {
+            "Once": {}
+          },
+          "every_ms": 3600000,
+          "sources": [
+            {
+              "source": "tori-item",
+              "argv": [
+                "/usr/local/bin/flea",
+                "--format",
+                "json",
+                "tori",
+                "item",
+                "123"
+              ],
+              "records": "",
+              "key": {
+                "Constant": {
+                  "key": "123"
+                }
+              },
+              "coverage": "one listing"
+            }
+          ],
+          "seeds": [
+            {
+              "key": {
+                "source": "tori-item",
+                "id": "123"
+              },
+              "last": false
+            }
+          ]
+        }
+      }
+    }
+  }
+}

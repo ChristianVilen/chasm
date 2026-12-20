@@ -612,7 +612,10 @@ pub fn describe(reason: &Rejection) -> String {
                 .into()
         }
         Rejection::Unsupported {} => "chasmd doesn't support this".into(),
-        Rejection::BadAttachment { reason } | Rejection::BadHeartbeat { reason } => reason.clone(),
+        Rejection::BadAttachment { reason }
+        | Rejection::BadHeartbeat { reason }
+        | Rejection::BadWatch { reason } => reason.clone(),
+        Rejection::WatchChanged { reason, .. } => format!("the watch changed: {reason}"),
         Rejection::HarnessUnavailable { reason, .. } => reason.clone(),
         Rejection::ProjectCloseChanged {} => {
             "its work changed. Review the project and try closing it again".into()

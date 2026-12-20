@@ -1,0 +1,31 @@
+{
+  "FetchResult": {
+    "req": 63,
+    "body": {
+      "Ok": {
+        "WatchFindings": {
+          "findings": [
+            {
+              "id": 12,
+              "watch": "w7k2pq",
+              "run": 220,
+              "at_ms": 1764800000000,
+              "title": "Pikler triangles · Tori",
+              "items": [
+                {
+                  "key": {
+                    "source": "tori",
+                    "id": "99"
+                  },
+                  "summary": "€90 · Helsinki",
+                  "reason": "Listed as available."
+                }
+              ]
+            }
+          ],
+          "more": true
+        }
+      }
+    }
+  }
+}

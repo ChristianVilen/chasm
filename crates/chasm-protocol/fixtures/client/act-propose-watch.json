@@ -1,0 +1,84 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8W1",
+    "action": {
+      "ProposeWatch": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "proposal": {
+          "title": "Pikler triangles · Tori",
+          "brief": "Only in Uusimaa. Exclude sold and previously discussed listings.",
+          "matches": "New listings from now on",
+          "trigger": {
+            "New": {}
+          },
+          "lifetime": {
+            "Ongoing": {}
+          },
+          "every_ms": 900000,
+          "sources": [
+            {
+              "source": "tori",
+              "argv": [
+                "flea",
+                "--format",
+                "json",
+                "tori",
+                "search",
+                "pikler",
+                "--sort",
+                "newest",
+                "--limit",
+                "30"
+              ],
+              "records": "/data/results",
+              "key": {
+                "Pointer": {
+                  "pointer": "/listing_id"
+                }
+              },
+              "link": "/url",
+              "fields": [
+                "/title",
+                "/price",
+                "/location"
+              ],
+              "coverage": "newest 30 results"
+            }
+          ],
+          "model": {
+            "harness": "Claude",
+            "model": "haiku"
+          },
+          "ignore": [
+            {
+              "source": "tori",
+              "id": "98765"
+            }
+          ],
+          "seeds": [
+            {
+              "key": {
+                "source": "tori",
+                "id": "55555"
+              }
+            }
+          ],
+          "seeds_complete": true,
+          "max_runs": 96,
+          "expires_in_ms": 604800000,
+          "limits": {
+            "deadline_ms": 90000,
+            "output_bytes": 262144,
+            "input_bytes": 32768,
+            "reply_bytes": 16384
+          },
+          "caveats": [
+            "Search results can't prove a listing is still available."
+          ]
+        },
+        "replaces": "w1old",
+        "from": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW"
+      }
+    }
+  }
+}

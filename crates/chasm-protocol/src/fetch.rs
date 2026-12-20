@@ -153,6 +153,27 @@ pub enum FetchReq {
     /// The heartbeats of `session`, live ones by next slot, then ended
     /// ones, latest first.
     Heartbeats { session: SessionId },
+    /// The watches of `scope`.
+    Watches { scope: crate::WatchScope },
+    /// One of `session`'s watches with its latest revision, or revision
+    /// `rev`, and its recent checks.
+    Watch {
+        session: SessionId,
+        watch: crate::WatchId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<crate::WatchRev>,
+    },
+    /// Up to `limit` of `session`'s findings, of `watch` alone if given,
+    /// newest first, older than `before` if given, each with all its
+    /// items.
+    WatchFindings {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch: Option<crate::WatchId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<crate::FindingId>,
+        limit: u32,
+    },
     /// The open pull requests of the project's GitHub repository (that of
     /// its `upstream` remote, else `origin`, else its only GitHub remote),
     /// read with `gh`: those awaiting the user's review first, then the
@@ -302,6 +323,19 @@ pub enum FetchBody {
     },
     Heartbeats {
         heartbeats: Vec<crate::Heartbeat>,
+    },
+    Watches {
+        watches: Vec<crate::WatchSummary>,
+    },
+    Watch {
+        watch: Box<crate::WatchDetail>,
+    },
+    WatchFindings {
+        /// Newest first.
+        findings: Vec<crate::WatchFinding>,
+        /// Older ones remain: ask again with `before` the last one's ID.
+        #[serde(default, skip_serializing_if = "is_false")]
+        more: bool,
     },
     Branches {
         branches: Vec<String>,

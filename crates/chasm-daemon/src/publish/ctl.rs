@@ -109,6 +109,7 @@ fn classify(request: &Request) -> CtlRoute {
         | Request::Prune
         | Request::IdleStop { .. }
         | Request::Heartbeats { .. }
+        | Request::Watches { .. }
         | Request::AutoContinue { .. }
         | Request::SessionNew { .. }
         | Request::SendRaw { .. }
@@ -321,6 +322,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 Err(e) => Response::Error(e),
             }
         }
+        Request::Watches { .. } => Response::Error("chasmd doesn't keep watches".into()),
         Request::AutoContinue { now_ms } => match crate::auto_continue::pass(shared, now_ms) {
             Ok(continued) => Response::AutoContinued(continued),
             Err(e) => Response::Error(e),
