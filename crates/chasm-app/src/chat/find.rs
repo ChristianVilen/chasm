@@ -292,6 +292,12 @@ pub(super) struct Find {
 }
 
 impl Find {
+    /// What the find field holds.
+    #[cfg(test)]
+    pub(super) fn field_text<'a>(&self, cx: &'a gpui::App) -> &'a str {
+        self.editor.read(cx).text()
+    }
+
     fn new(cx: &mut Context<ChatView>) -> Self {
         let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| query_style(), cx));
         let edits = cx.subscribe(&editor, |this: &mut ChatView, _, event, cx| {

@@ -2437,6 +2437,8 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::open_find))
             .on_action(cx.listener(Self::open_location_menu))
             .on_action(cx.listener(Self::open_base_menu))
+            .on_action(cx.listener(Self::paste_into_composer))
+            .on_action(cx.listener(Self::paste_as_text_into_composer))
             .children(
                 self.unavailable_banner(cx)
                     .or_else(|| self.other_account_banner()),

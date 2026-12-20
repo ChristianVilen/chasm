@@ -147,6 +147,8 @@ pub fn init(cx: &mut App) {
 /// caret and the mention under it.
 pub fn bind_fixed(cx: &mut App) {
     let ctx = Some("Composer > Editor");
+    let chat = format!("{} && !Secret", super::find::CHAT_CONTEXT);
+    let chat = Some(chat.as_str());
     cx.bind_keys([
         // Over the editor's, when the caret is on the edge row.
         KeyBinding::new("up", RecallBack, ctx),
@@ -157,6 +159,11 @@ pub fn bind_fixed(cx: &mut App) {
         // Over the editor's, when the caret is at the start of the text.
         KeyBinding::new("backspace", PickChip, ctx),
         KeyBinding::new("enter", Send, Some("AsyncAnswer > Editor")),
+        // The editor's paste keys, anywhere else in the chat: they paste
+        // into the composer. An editor in the chat keeps its own, and the
+        // secret field reads its keys itself.
+        KeyBinding::new(chasm_editor::secondary!("v"), chasm_editor::Paste, chat),
+        KeyBinding::new(PASTE_AS_TEXT, chasm_editor::PasteAsText, chat),
     ]);
     super::async_questions::bind(cx);
     super::approval::bind(cx);

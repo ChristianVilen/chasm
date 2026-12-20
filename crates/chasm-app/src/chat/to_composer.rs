@@ -1,8 +1,10 @@
 //! Keys pressed with the transcript focused that belong to the composer:
 //! Tab moves there, and a typed character goes there as typed, as in
-//! Slack and t3code.
+//! Slack and t3code. The paste keys, pressed anywhere in the chat but an
+//! editor, paste into the composer.
 
-use gpui::{Context, EntityInputHandler, Focusable, KeyDownEvent, Keystroke, Window};
+use chasm_editor::{Paste, PasteAsText};
+use gpui::{Action, Context, EntityInputHandler, Focusable, KeyDownEvent, Keystroke, Window};
 
 use super::{ChatView, Mode};
 
@@ -41,6 +43,47 @@ impl ChatView {
             .update(cx, |e, cx| e.replace_text_in_range(None, text, window, cx));
     }
 
+    /// ⌘V with something in the chat focused that isn't an editor, such
+    /// as the transcript or a question's options: the composer takes the
+    /// clipboard as its own ⌘V would, images as attachments, and keeps
+    /// focus.
+    pub(super) fn paste_into_composer(
+        &mut self,
+        _: &Paste,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.redirect_paste(Paste.boxed_clone(), window, cx);
+    }
+
+    /// ⇧⌘V as [`ChatView::paste_into_composer`] takes ⌘V.
+    pub(super) fn paste_as_text_into_composer(
+        &mut self,
+        _: &PasteAsText,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.redirect_paste(PasteAsText.boxed_clone(), window, cx);
+    }
+
+    fn redirect_paste(
+        &mut self,
+        paste: Box<dyn Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composer = self.editor.read(cx).focus_handle(cx);
+        // An overlay or the rewind dock has the keys; a composer that
+        // has focus and still sent the paste here doesn't take it.
+        if !self.takes_drops() || self.overlaid() || self.rewinding() || composer.is_focused(window)
+        {
+            cx.propagate();
+            return;
+        }
+        self.focus_composer_end(window, cx);
+        window.dispatch_action(paste, cx);
+    }
+
     fn focus_composer_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| {
             let end = e.text().len();
@@ -74,7 +117,7 @@ mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::super::find;
-    use super::super::tests::{asked, asking, live, picks};
+    use super::super::tests::{asked, asking, chips, live, picks, store};
     use super::*;
 
     fn focus_transcript(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
@@ -189,5 +232,69 @@ mod tests {
         cx.simulate_keystrokes("x");
         assert!(composer_focused(&chat, cx));
         assert_eq!(draft(&chat, cx).0, "x");
+    }
+
+    fn png() -> gpui::ClipboardItem {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(4, 3, image::Rgb([9, 8, 7]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.into_inner());
+        gpui::ClipboardItem::new_image(&image)
+    }
+
+    #[gpui::test]
+    fn paste_in_the_transcript_attaches_an_image_to_the_composer(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, "see "));
+        let (_home, _paths) = store(cx);
+        focus_transcript(&chat, cx);
+        cx.write_to_clipboard(png());
+        cx.simulate_keystrokes(chasm_editor::secondary!("v"));
+        cx.run_until_parked();
+        assert!(composer_focused(&chat, cx));
+        assert!(matches!(
+            &chips(&chat, cx)[..],
+            [chasm_model::Attachment::Image {
+                width: 4,
+                height: 3,
+                ..
+            }]
+        ));
+    }
+
+    #[gpui::test]
+    fn paste_in_the_transcript_types_text_at_the_draft_s_end(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, "hello "));
+        chat.update(cx, |c, cx| {
+            c.editor.update(cx, |e, cx| e.select_range(0..0, cx))
+        });
+        focus_transcript(&chat, cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("world".into()));
+        cx.simulate_keystrokes(chasm_editor::secondary!("v"));
+        cx.run_until_parked();
+        assert!(composer_focused(&chat, cx));
+        assert_eq!(draft(&chat, cx), ("hello world".to_owned(), 11));
+    }
+
+    #[gpui::test]
+    fn the_find_field_keeps_its_own_paste(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "cmd-f",
+                find::FindInChat,
+                Some(find::CHAT_CONTEXT),
+            )])
+        });
+        cx.simulate_keystrokes("cmd-f");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("needle".into()));
+        cx.simulate_keystrokes(chasm_editor::secondary!("v"));
+        cx.run_until_parked();
+        assert!(!composer_focused(&chat, cx));
+        assert_eq!(draft(&chat, cx).0, "");
+        let field = chat.read_with(cx, |c, cx| {
+            c.find.as_ref().unwrap().field_text(cx).to_owned()
+        });
+        assert_eq!(field, "needle");
     }
 }
