@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
-use chasm_model::SessionId;
+use chasm_model::{SessionId, file_name, short_paths};
 use chasm_protocol::{
     Action, Created, FetchBody, FetchError, FetchReq, FindingId, WatchDetail, WatchEnd,
     WatchFinding, WatchId, WatchLifetime, WatchPause, WatchProposal, WatchRunOutcome, WatchScope,
@@ -290,7 +290,7 @@ fn state_text(state: &WatchState, now: i64) -> String {
                 WatchPause::Blocked { detail } => format!("blocked: {detail}"),
                 WatchPause::Unsupported { detail } => format!("unsupported: {detail}"),
                 WatchPause::ExecutableChanged { path } => {
-                    format!("{path} changed since it was reviewed")
+                    format!("{} changed since it was reviewed", file_name(path))
                 }
                 WatchPause::PermissionRequested { detail } => {
                     format!("the checking agent asked for a permission: {detail}")
@@ -299,7 +299,7 @@ fn state_text(state: &WatchState, now: i64) -> String {
                     format!("its model is unavailable: {detail}")
                 }
                 WatchPause::KeyLimit { limit } => format!("it remembers {limit} items, the most"),
-                WatchPause::Other { detail } => detail.clone(),
+                WatchPause::Other { detail } => short_paths(detail),
             };
             format!("paused {why} since {}", clock(*since_ms, now))
         }
@@ -485,6 +485,22 @@ mod tests {
         let json = &section[start..start + section[start..].find("```").unwrap()];
         let p: WatchProposal = serde_json::from_str(json).unwrap();
         assert_eq!(p.seeds.len(), 2);
+    }
+
+    #[test]
+    fn a_pause_names_a_program_by_its_file_name() {
+        let paused = |reason| WatchState::Paused {
+            reason,
+            since_ms: 0,
+        };
+        let changed = paused(WatchPause::ExecutableChanged {
+            path: "/tmp/chasm-routed-4248cda1/fixture/flea".into(),
+        });
+        assert!(state_text(&changed, 0).starts_with("paused flea changed since it was reviewed"));
+        let other = paused(WatchPause::Other {
+            detail: "cannot read /opt/tools/bin/flea: denied".into(),
+        });
+        assert!(state_text(&other, 0).starts_with("paused cannot read flea: denied since"));
     }
 
     #[test]

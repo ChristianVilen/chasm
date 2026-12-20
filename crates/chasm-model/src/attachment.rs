@@ -182,6 +182,19 @@ pub fn file_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// `text` with each absolute path of more than one part, a word of it,
+/// as its file name: "cannot read /opt/bin/flea: denied" reads "cannot
+/// read flea: denied".
+pub fn short_paths(text: &str) -> String {
+    (text.split(' '))
+        .map(|word| match word.strip_prefix('/') {
+            Some(rest) if rest.contains('/') => file_name(word),
+            _ => word,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The line that goes to the agent before an attachment stored at `path`,
 /// an image if `image`, as Claude Code names an image it reads:
 /// `[Image: source: /abs/path]`, or `[Pasted text: source: /abs/path]`.

@@ -1947,8 +1947,12 @@ impl ChatView {
         // A draft's card shows while it waits for review, however far up
         // the transcript it was proposed.
         let drafts = watches::drafts(watches).map(|w| {
-            let (shown, reviewing, menu) = self.watches.card_state(w);
-            (w.created_ms, model::watch_setup(w, shown, reviewing, menu))
+            let rechecking = self.actions.read(cx).rechecking(self.session, &w.id);
+            let (shown, reviewing, menu, recheck) = self.watches.card_state(w, rechecking);
+            (
+                w.created_ms,
+                model::watch_setup(w, shown, reviewing, menu, recheck),
+            )
         });
         let extra = notices.chain(cards).chain(drafts);
         findings::place(&mut rows, extra, main_at, footer_at);

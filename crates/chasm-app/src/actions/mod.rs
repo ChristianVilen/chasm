@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use chasm_model::{
     ActionId, Attachment, MAX_ATTACHMENTS, OpenRequest, RequestId, SessionId, TaskId, TurnId,
 };
-use chasm_protocol::{ActResult, Action, Draft, SendMode};
+use chasm_protocol::{ActResult, Action, Draft, Rejection, SendMode};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task, Window};
 
 use crate::chat::attachments;
@@ -62,6 +62,9 @@ pub enum Busy {
     SideChat(SessionId),
     /// A change to one of the session's watches.
     Watch(SessionId, chasm_protocol::WatchId),
+    /// A draft watch confirmed again at the revision its card shows, to
+    /// have chasmd look at its programs and problems again.
+    WatchRecheck(SessionId, chasm_protocol::WatchId, chasm_protocol::WatchRev),
 }
 
 impl Busy {
@@ -81,7 +84,8 @@ impl Busy {
             | Self::Stashed(s, _)
             | Self::Goal(s)
             | Self::SideChat(s)
-            | Self::Watch(s, _) => *s,
+            | Self::Watch(s, _)
+            | Self::WatchRecheck(s, ..) => *s,
         }
     }
 }
@@ -269,6 +273,12 @@ impl Actions {
     /// Whether an action about `what` is in flight.
     pub fn is_busy(&self, what: &Busy) -> bool {
         self.busy.values().any(|b| b == what)
+    }
+
+    /// Whether a recheck of the session's watch `watch` is in flight.
+    pub fn rechecking(&self, session: SessionId, watch: &chasm_protocol::WatchId) -> bool {
+        (self.busy.values())
+            .any(|b| matches!(b, Busy::WatchRecheck(s, w, _) if *s == session && w == watch))
     }
 
     /// Whether an action answering a request of the session is in flight,
@@ -907,6 +917,12 @@ impl Actions {
                 // render, so trying again would repeat the rejection at
                 // once. The session's next turn is marked as usual.
                 Busy::Seen(_) => {}
+                // The card says what a recheck found: nothing changed, or
+                // a newer revision it shows next.
+                Busy::WatchRecheck(_, _, checked)
+                    if matches!(reason, Rejection::BadWatch { .. })
+                        || matches!(reason, Rejection::WatchChanged { rev, .. } if *rev > checked) =>
+                    {}
                 what => {
                     self.prompts.remove(what.session(), acked.id);
                     self.notices

@@ -1042,8 +1042,9 @@ pub(super) fn watch_setup(
     shown: u8,
     reviewing: bool,
     menu: bool,
+    recheck: super::watches::Recheck,
 ) -> Row {
-    let ver = rehash(0, (watch.rev, shown, reviewing, menu));
+    let ver = rehash(0, (watch.rev, shown, reviewing, menu, recheck));
     let mut row = row(RowKey::WatchSetup(watch.id.clone()), 0, ver);
     row.gap = Gap::Normal;
     row

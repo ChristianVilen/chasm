@@ -328,3 +328,159 @@ fn the_model_button_closes_its_open_menu(cx: &mut TestAppContext) {
     click(cx, "watch-model-w1");
     assert!(drawn(cx, "menu-panel").is_none());
 }
+
+/// chasmd's reply to the latest action: rejected for `reason`.
+fn reject_last(cx: &mut VisualTestContext, reason: chasm_protocol::Rejection) {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let (action_id, _) = *hub.acted().last().expect("an action");
+        let result = chasm_protocol::ActResult::Rejected { reason };
+        hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx);
+    });
+    find::tests::frames(cx);
+}
+
+fn recheck(
+    chat: &Entity<ChatView>,
+    cx: &mut VisualTestContext,
+    watch: &chasm_protocol::WatchSummary,
+) -> crate::chat::watches::Recheck {
+    chat.read_with(cx, |chat, cx| {
+        let rechecking = (chat.actions.read(cx)).rechecking(chat.session, &watch.id);
+        chat.watches.card_state(watch, rechecking).3
+    })
+}
+
+fn notice(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| {
+        let actions = chat.read(cx).actions.clone();
+        actions.read(cx).notice(session(1)).map(str::to_owned)
+    })
+}
+
+#[gpui::test]
+fn check_again_confirms_the_revision_shown_and_follows_chasmd_s_answer(cx: &mut TestAppContext) {
+    use crate::chat::watches::Recheck;
+    let (chats, cx) = mounted(cx);
+    let draft = summary("w1", WatchState::Draft {});
+    let mut l = live(2, "");
+    l.watches = vec![draft.clone()];
+    serve_live(cx, vec![(1, l.clone())], 1);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    // Without problems, there is nothing to check again.
+    answer(
+        cx,
+        asked[0].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&draft, vec![])),
+        },
+    );
+    assert!(drawn(cx, "watch-again-w1").is_none());
+    // Revised with a problem, the card offers it.
+    let mut blocked = draft.clone();
+    blocked.rev = WatchRev(2);
+    l.watches = vec![blocked.clone()];
+    serve_live(cx, vec![(1, l.clone())], 2);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    answer(
+        cx,
+        asked[1].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&blocked, vec!["tori: flea not found".into()])),
+        },
+    );
+    assert!(drawn(cx, "watch-again-w1").is_some());
+    // It confirms the revision shown, once while chasmd answers.
+    click(cx, "watch-again-w1");
+    assert_eq!(watch_actions(cx), ["confirm w1 2"]);
+    assert_eq!(recheck(&chats[0], cx, &blocked), Recheck::Pending);
+    click(cx, "watch-again-w1");
+    assert_eq!(watch_actions(cx), ["confirm w1 2"]);
+    // Nothing changed and still blocked: the card says so, without a
+    // notice of its own.
+    reject_last(
+        cx,
+        chasm_protocol::Rejection::BadWatch {
+            reason: "tori: flea not found".into(),
+        },
+    );
+    assert_eq!(recheck(&chats[0], cx, &blocked), Recheck::StillBlocked);
+    assert_eq!(notice(&chats[0], cx), None);
+    // Changed: chasmd lists revision 3 and the card moves to it.
+    click(cx, "watch-again-w1");
+    assert_eq!(watch_actions(cx), ["confirm w1 2", "confirm w1 2"]);
+    let mut changed = blocked.clone();
+    changed.rev = WatchRev(3);
+    l.watches = vec![changed.clone()];
+    serve_live(cx, vec![(1, l)], 3);
+    find::tests::frames(cx);
+    reject_last(
+        cx,
+        chasm_protocol::Rejection::WatchChanged {
+            rev: WatchRev(3),
+            reason: "flea is now found".into(),
+        },
+    );
+    assert_eq!(recheck(&chats[0], cx, &changed), Recheck::None);
+    let asked = watch_fetches(cx);
+    assert_eq!(asked.len(), 3);
+    answer(
+        cx,
+        asked[2].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&changed, vec![])),
+        },
+    );
+    assert!(drawn(cx, "watch-again-w1").is_none());
+    click(cx, "watch-start-w1");
+    assert_eq!(
+        watch_actions(cx),
+        ["confirm w1 2", "confirm w1 2", "confirm w1 3"]
+    );
+}
+
+#[gpui::test]
+fn check_again_reports_a_change_that_brings_no_new_revision(cx: &mut TestAppContext) {
+    use crate::chat::watches::Recheck;
+    let (chats, cx) = mounted(cx);
+    let draft = summary("w1", WatchState::Draft {});
+    let mut l = live(2, "");
+    l.watches = vec![draft.clone()];
+    serve_live(cx, vec![(1, l)], 1);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    answer(
+        cx,
+        asked[0].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&draft, vec!["tori: flea not found".into()])),
+        },
+    );
+    // Its chat moved to another profile: the same revision, rejected.
+    click(cx, "watch-again-w1");
+    reject_last(
+        cx,
+        chasm_protocol::Rejection::WatchChanged {
+            rev: WatchRev(1),
+            reason: "its chat's profile changed".into(),
+        },
+    );
+    assert_eq!(recheck(&chats[0], cx, &draft), Recheck::None);
+    assert_eq!(
+        notice(&chats[0], cx).as_deref(),
+        Some("The watch changed: its chat's profile changed.")
+    );
+    // Checked again, the notice goes and the card says what it found.
+    click(cx, "watch-again-w1");
+    assert_eq!(notice(&chats[0], cx), None);
+    reject_last(
+        cx,
+        chasm_protocol::Rejection::BadWatch {
+            reason: "tori: flea not found".into(),
+        },
+    );
+    assert_eq!(recheck(&chats[0], cx, &draft), Recheck::StillBlocked);
+    assert_eq!(notice(&chats[0], cx), None);
+}

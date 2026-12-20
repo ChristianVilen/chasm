@@ -11,11 +11,11 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use chasm_model::{Harness, ModelOption};
+use chasm_model::{Harness, ModelOption, file_name, short_paths};
 use chasm_protocol::{
-    Action, FetchBody, FetchReq, LiveSnapshot, WatchDetail, WatchEnd, WatchId, WatchKeyRule,
-    WatchLifetime, WatchModel, WatchPause, WatchProposal, WatchRev, WatchRun, WatchRunOutcome,
-    WatchSpec, WatchStage, WatchState, WatchSummary, WatchTrigger,
+    ActResult, Action, FetchBody, FetchReq, LiveSnapshot, Rejection, WatchDetail, WatchEnd,
+    WatchId, WatchKeyRule, WatchLifetime, WatchModel, WatchPause, WatchProposal, WatchRev,
+    WatchRun, WatchRunOutcome, WatchSpec, WatchStage, WatchState, WatchSummary, WatchTrigger,
 };
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
@@ -62,13 +62,20 @@ pub(super) struct Watches {
     model_menu: Option<WatchId>,
     /// While the popover is open, keeps its times current.
     ticking: Option<Task<()>>,
+    /// The drafts Check again found unchanged and still blocked, with the
+    /// revision it checked.
+    still_blocked: HashMap<WatchId, WatchRev>,
 }
 
 impl Watches {
     /// What a draft's setup card shows, which its row's version follows:
-    /// its revision's spec (1), its loading (0) or a failure (2), and
-    /// whether its sources and its model menu show.
-    pub(super) fn card_state(&self, watch: &WatchSummary) -> (u8, bool, bool) {
+    /// its revision's spec (1), its loading (0) or a failure (2), whether
+    /// its sources and its model menu show, and how Check again stands.
+    pub(super) fn card_state(
+        &self,
+        watch: &WatchSummary,
+        rechecking: bool,
+    ) -> (u8, bool, bool, Recheck) {
         let shown = if self.spec_of(watch).is_some() {
             1
         } else if self.failed.contains(&watch.id) {
@@ -80,7 +87,20 @@ impl Watches {
             shown,
             self.reviewing.contains(&watch.id),
             self.model_menu.as_ref() == Some(&watch.id),
+            self.recheck(watch, rechecking),
         )
+    }
+
+    /// How Check again stands on `watch`'s card, `pending` while it is on
+    /// its way.
+    fn recheck(&self, watch: &WatchSummary, pending: bool) -> Recheck {
+        if pending {
+            Recheck::Pending
+        } else if self.still_blocked.get(&watch.id) == Some(&watch.rev) {
+            Recheck::StillBlocked
+        } else {
+            Recheck::None
+        }
     }
 
     /// Whether `watch`'s detail, as last fetched, has a check running.
@@ -103,6 +123,16 @@ impl Watches {
             .map(|d| &d.spec)
             .filter(|s| s.rev == watch.rev)
     }
+}
+
+/// How a draft card's Check again stands.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Recheck {
+    None,
+    /// Sent, without chasmd's reply yet.
+    Pending,
+    /// chasmd found nothing changed, and the revision shown still blocked.
+    StillBlocked,
 }
 
 /// The session's drafts, for their setup cards.
@@ -308,22 +338,6 @@ pub(crate) fn resume_blocked(
 
 const PROPOSE_AGAIN: &str =
     "Resume can't use a changed program. Ask the agent to propose the watch again to review it.";
-
-/// The last part of `path`.
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').find(|p| !p.is_empty()).unwrap_or(path)
-}
-
-/// `text` with each absolute path of more than one part as its file name.
-fn short_paths(text: &str) -> String {
-    (text.split(' '))
-        .map(|word| match word.strip_prefix('/') {
-            Some(rest) if rest.contains('/') => file_name(word),
-            _ => word,
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
 
 /// When the next check is, for the popover: "checking now" while one
 /// runs, "due now" once its time has come.
@@ -576,6 +590,8 @@ impl ChatView {
         let listed: Vec<WatchSummary> = self.watch_list(cx).to_vec();
         (self.watches.details).retain(|id, _| listed.iter().any(|w| &w.id == id));
         (self.watches.reviewing).retain(|id| drafts(&listed).any(|w| &w.id == id));
+        (self.watches.still_blocked)
+            .retain(|id, rev| drafts(&listed).any(|w| &w.id == id && w.rev == *rev));
         if (self.watches.model_menu.as_ref())
             .is_some_and(|id| !drafts(&listed).any(|w| &w.id == id))
         {
@@ -615,6 +631,40 @@ impl ChatView {
         self.mode == crate::chat::Mode::Active
             && self.hub.read(cx).state().can_act()
             && !(self.actions.read(cx)).is_busy(&Busy::Watch(self.session, watch.clone()))
+            && !(self.actions.read(cx)).rechecking(self.session, watch)
+    }
+
+    /// Asks chasmd to confirm the draft `watch` at `rev`, the revision its
+    /// card shows, after resolving its programs and problems again. A
+    /// change comes back as a new revision for the card to show; nothing
+    /// changed and still blocked, the card says so.
+    fn check_watch_again(&mut self, watch: &WatchId, rev: WatchRev, cx: &mut Context<Self>) {
+        if !self.can_act_on(watch, cx) {
+            return;
+        }
+        self.watches.still_blocked.remove(watch);
+        let action = Action::ConfirmWatch {
+            session: self.session,
+            watch: watch.clone(),
+            rev,
+        };
+        let busy = Busy::WatchRecheck(self.session, watch.clone(), rev);
+        let Some(sent) = self.actions.update(cx, |a, cx| a.act(busy, action, cx)) else {
+            return;
+        };
+        let (me, id) = (cx.entity().downgrade(), watch.clone());
+        self.hub.update(cx, |hub, _| {
+            hub.on_acked(sent, me, move |chat, _, result, cx| {
+                if let ActResult::Rejected {
+                    reason: Rejection::BadWatch { .. },
+                } = result
+                {
+                    chat.watches.still_blocked.insert(id, rev);
+                }
+                chat.invalidate(cx);
+            })
+        });
+        self.invalidate(cx);
     }
 
     /// The setup card of the draft `id`: what it checks, how often and
@@ -627,6 +677,8 @@ impl ChatView {
         let key = id.0.clone();
         let spec = self.watches.spec_of(watch);
         let reviewing = self.watches.reviewing.contains(id);
+        let pending = (self.actions.read(cx)).rechecking(self.session, id);
+        let recheck = self.watches.recheck(watch, pending);
         let tone = style::accent();
         let head = ui::card_head(Icon::Search, tone)
             .child(ui::card_title().child(watch.title.clone()))
@@ -814,6 +866,38 @@ impl ChatView {
         }
         let blocked = start_blocked(spec);
         let rev = spec.rev;
+        let again = blocked.is_some().then(|| {
+            let enabled = can;
+            let watch = id.clone();
+            let label = if recheck == Recheck::Pending {
+                "Checking…"
+            } else {
+                "Check again"
+            };
+            ui::button(
+                format!("watch-again-{key}"),
+                label,
+                Tone::Secondary,
+                enabled,
+            )
+            .relative()
+            .children(crate::dev_control::maybe_target({
+                let key = key.clone();
+                move || format!("watch-again-{key}")
+            }))
+            .debug_selector({
+                let key = key.clone();
+                move || format!("watch-again-{key}")
+            })
+            .tooltip_beside(|_, cx| {
+                crate::tooltip::text("Looks at its programs and problems again", cx)
+            })
+            .when(enabled, |b| {
+                b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.check_watch_again(&watch, rev, cx);
+                }))
+            })
+        });
         let start = {
             let enabled = can && blocked.is_none();
             let watch = id.clone();
@@ -870,14 +954,16 @@ impl ChatView {
                     this.invalidate(cx);
                 }))
         };
-        let note = match &blocked {
-            Some(_) => "Fix the problems above to start it",
-            None => "Start runs these commands on its schedule",
+        let note = match (&blocked, recheck) {
+            (Some(_), Recheck::StillBlocked) => "Still blocked: nothing changed",
+            (Some(_), _) => "Fix the problems above to start it",
+            (None, _) => "Start runs these commands on its schedule",
         };
         let foot = ui::card_foot(true)
             .child(review)
             .child(div().flex_1().min_w_0().truncate().child(note))
             .child(cancel)
+            .children(again)
             .child(start);
         let card = ui::card(tone)
             .debug_selector(move || format!("watch-setup-{key}"))
