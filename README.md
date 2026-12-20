@@ -117,7 +117,7 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 
 ## How it compares to Orca and T3 Code
 
-Despite the early `0.1` version number, Chasm already covers most of the day-to-day local workflow of [Orca](https://github.com/stablyai/orca) and [T3 Code](https://github.com/pingdotgg/t3code), including git worktrees, diffs with inline comments, rewind/fork/side chats, browser previews with annotations, multi-agent orchestration, searchable history, and multi-account usage tracking.
+Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/stablyai/orca) and [T3 Code](https://github.com/pingdotgg/t3code), including git worktrees, diffs with inline comments, rewind/fork/side chats, browser previews with annotations, multi-agent orchestration, searchable history, and multi-account usage tracking.
 
 <details>
 <summary>Full feature comparison</summary>
