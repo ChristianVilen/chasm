@@ -215,6 +215,8 @@ pub enum Cmd {
     CopySupportInfo,
     /// Opens the settings' project roots with a folder to add asked for.
     AddProjectRoot,
+    /// Opens Settings → Servers with the Add server dialog open.
+    AddServer,
     /// Lists every command with its keys, to run one.
     CommandPalette,
     /// Opens the profile switcher.

@@ -154,6 +154,9 @@ pub struct ServerRecord {
     pub store_id: String,
     /// Pinned daemon channel name.
     pub channel: String,
+    /// Optional absolute path to the remote `chasm` binary discovered during
+    /// preflight when non-interactive SSH omits `~/.local/bin` from `PATH`.
+    pub remote_bin: Option<String>,
     /// User explicitly chose Disconnect; stays offline across restarts until
     /// an explicit Reconnect.
     pub explicitly_disconnected: bool,
@@ -180,6 +183,7 @@ impl ServerRecord {
             destination: destination.into(),
             store_id: store_id.into(),
             channel: channel.into(),
+            remote_bin: None,
             explicitly_disconnected: false,
             last_synced_ms: None,
             last_activity_seq: 0,
@@ -199,10 +203,11 @@ impl ServerRecord {
     }
 
     pub fn ssh_config(&self) -> SshConfig {
-        let mut cfg = SshConfig::new(
-            SshTransport::Ssh(SshOptions::new(self.destination.clone())),
-            self.channel.clone(),
-        );
+        let mut opts = SshOptions::new(self.destination.clone());
+        if let Some(bin) = &self.remote_bin {
+            opts.remote_bin = bin.clone();
+        }
+        let mut cfg = SshConfig::new(SshTransport::Ssh(opts), self.channel.clone());
         if !self.store_id.is_empty() {
             cfg = cfg.with_pinned_store_id(self.store_id.clone());
         }
@@ -240,6 +245,9 @@ impl ServerRecord {
         if let Some(ts) = self.last_synced_ms {
             v["last_synced_ms"] = json!(ts);
         }
+        if let Some(bin) = &self.remote_bin {
+            v["remote_bin"] = json!(bin);
+        }
         if !launches.is_empty() {
             v["pending_launches"] = json!(launches);
         }
@@ -262,6 +270,16 @@ impl ServerRecord {
         let channel = req_str("channel")?;
         chasm_core::channel::Channel::parse(&channel)
             .map_err(|e| format!("invalid channel {channel:?}: {e}"))?;
+        let remote_bin = match v.get("remote_bin") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                if s.is_empty() || s.chars().any(char::is_control) {
+                    return Err("remote_bin must be a non-empty path".to_owned());
+                }
+                Some(s.clone())
+            }
+            Some(_) => return Err("remote_bin must be a string".to_owned()),
+        };
         let explicitly_disconnected = match v.get("explicitly_disconnected") {
             None => false,
             Some(Value::Bool(b)) => *b,
@@ -339,6 +357,7 @@ impl ServerRecord {
             destination,
             store_id,
             channel,
+            remote_bin,
             explicitly_disconnected,
             last_synced_ms,
             last_activity_seq,
@@ -601,6 +620,7 @@ pub enum HostChange {
     Added(HostId),
     Removed(HostId),
     Updated(HostId),
+    Replaced(HostId),
     Reconnected { host: HostId, connection: u64 },
 }
 
@@ -661,8 +681,17 @@ impl HostRegistry {
     /// deterministic GPUI tests.
     #[cfg(test)]
     pub fn init_offline(cx: &mut App) -> Entity<Self> {
+        Self::init_offline_in(None, cx)
+    }
+
+    /// Installs an offline local-only registry backed by `store_dir` with no
+    /// background sync threads, for deterministic persistence tests.
+    #[cfg(test)]
+    fn init_offline_in(store_dir: Option<&Path>, cx: &mut App) -> Entity<Self> {
         let hub = SyncHub::new_offline(HostId::Local, "test".to_owned(), cx);
         let actions = Actions::start(HostId::Local, hub.clone(), cx);
+        let mut store = store_dir.map(ServersFile::new);
+        let saved = store.as_mut().map(ServersFile::load).unwrap_or_default();
         let registry = cx.new(|cx| {
             let local = build_entry(
                 HostId::Local,
@@ -674,12 +703,16 @@ impl HostRegistry {
                 None,
                 cx,
             );
-            Self {
+            let mut this = Self {
                 local,
                 remotes: BTreeMap::new(),
-                store: None,
+                store,
                 aliases: AliasRegistry::new(),
+            };
+            for record in saved {
+                this.attach_saved_remote(record, cx);
             }
+            this
         });
         cx.set_global(GlobalHosts(registry.clone()));
         registry
@@ -1051,6 +1084,132 @@ impl HostRegistry {
         cx.emit(HostChange::Removed(HostId::Remote(id.clone())));
         cx.notify();
         Ok(entry.record)
+    }
+
+    /// Looks up a registered remote server by its pinned `(store_id, channel)`.
+    pub fn find_by_identity(&self, identity: &HostIdentity) -> Option<(&ServerId, &HostEntry)> {
+        self.remotes.iter().find(|(_, entry)| {
+            entry.record().and_then(ServerRecord::identity).as_ref() == Some(identity)
+        })
+    }
+
+    /// Renames a registered remote server without changing its pinned identity
+    /// or SSH destination.
+    pub fn rename_remote(
+        &mut self,
+        id: &ServerId,
+        display_name: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let trimmed = display_name.trim();
+        if trimmed.is_empty() {
+            return Err("Display name must not be empty.".to_owned());
+        }
+        if !self.remotes.contains_key(id) {
+            return Err(format!("unknown server {id}"));
+        }
+        let candidate = self.candidate_records(
+            |_| true,
+            |rid, rec| {
+                if rid == id {
+                    rec.display_name = trimmed.to_owned();
+                }
+            },
+        );
+        self.persist_records(&candidate)?;
+        if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut()) {
+            record.display_name = trimmed.to_owned();
+        }
+        cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
+        cx.notify();
+        Ok(())
+    }
+
+    /// Explicitly re-pairs an existing server registration to a newly
+    /// verified `store_id` (and optional remote binary path), replacing its
+    /// SSH connector and resuming connection. Only call after deliberate user
+    /// confirmation.
+    pub fn re_pair_remote(
+        &mut self,
+        id: &ServerId,
+        new_store_id: String,
+        new_remote_bin: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        chasm_client::bridge::validate_store_id(&new_store_id)
+            .map_err(|e| format!("invalid store_id: {e}"))?;
+        let Some(existing) = self.remotes.get(id).and_then(|e| e.record.clone()) else {
+            return Err(format!("unknown server {id}"));
+        };
+        if !existing.pending_launches.is_empty() {
+            let count = existing.pending_launches.len();
+            let noun = if count == 1 { "launch" } else { "launches" };
+            return Err(format!(
+                "Can't re-pair {}: {count} pending {noun} belong to the previous store identity.",
+                existing.display_name
+            ));
+        }
+        let new_identity = HostIdentity {
+            store_id: new_store_id.clone(),
+            channel: existing.channel.clone(),
+        };
+        if let Some((other_id, other_entry)) = self.find_by_identity(&new_identity)
+            && other_id != id
+        {
+            return Err(format!(
+                "that server identity is already registered as {}",
+                other_entry.display_name()
+            ));
+        }
+        let mut updated = existing;
+        updated.store_id = new_store_id;
+        if new_remote_bin.is_some() {
+            updated.remote_bin = new_remote_bin;
+        }
+        updated.last_activity_seq = 0;
+        updated.last_synced_ms = None;
+        updated.explicitly_disconnected = false;
+        let connector = SshConnector::new(updated.ssh_config())?;
+        let ssh = connector.handle();
+        let candidate = self.candidate_records(
+            |_| true,
+            |rid, rec| {
+                if rid == id {
+                    *rec = updated.clone();
+                }
+            },
+        );
+        self.persist_records(&candidate)?;
+        let old = self.remotes.remove(id).expect("checked contains_key");
+        old.handle.revoke();
+        old.hub().update(cx, |h, cx| {
+            h.set_explicitly_disconnected(true, cx);
+            h.pause();
+        });
+        let host_id = HostId::Remote(id.clone());
+        let hub = SyncHub::start_with_connector(
+            host_id.clone(),
+            updated.channel.clone(),
+            connector,
+            false,
+            cx,
+        );
+        let actions = Actions::start(host_id.clone(), hub.clone(), cx);
+        let entry = build_entry(
+            host_id.clone(),
+            updated.channel.clone(),
+            hub,
+            actions,
+            Some(updated),
+            Some(ssh),
+            None,
+            cx,
+        );
+        self.remotes.insert(id.clone(), entry);
+        self.rebuild_aliases();
+        cx.emit(HostChange::Replaced(host_id));
+        cx.notify();
+        Ok(())
     }
 
     /// Explicitly disconnects a remote server and persists the choice so it
@@ -2702,14 +2861,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let reg = cx.update(|cx| {
-            HostRegistry::init_with_connector(
-                "test".into(),
-                || Err(std::io::Error::other("offline")),
-                Some(dir.path()),
-                cx,
-            )
-        });
+        let reg = cx.update(|cx| HostRegistry::init_offline_in(Some(dir.path()), cx));
         let srv_id = ServerId::parse("srv-guard").unwrap();
         let mut rec = make_record("srv-guard", "Build", "build.local", "store-g", "stable");
         let launch_id = LaunchRequestId(chasm_client::new_action_id());

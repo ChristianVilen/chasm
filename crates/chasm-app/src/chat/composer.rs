@@ -420,6 +420,21 @@ impl ChatView {
         let chat = cx.entity().downgrade();
         editor.update(cx, |editor, _| {
             editor.set_paste_handler(move |item, window, cx| {
+                let is_remote = chat
+                    .read_with(cx, |this, cx| this.is_remote(cx))
+                    .unwrap_or(false);
+                if is_remote {
+                    // Reject local files and images before `attachments::pasted`
+                    // can stat local paths (e.g. `video::pasted_paths`). Plain
+                    // text falls through directly to the editor.
+                    let has_local_media = item.entries().iter().any(|e| {
+                        matches!(
+                            e,
+                            gpui::ClipboardEntry::ExternalPaths(_) | gpui::ClipboardEntry::Image(_)
+                        )
+                    });
+                    return has_local_media;
+                }
                 let Some(intakes) = attachments::pasted(item) else {
                     return false;
                 };
@@ -533,6 +548,7 @@ impl ChatView {
         }
         self.leave_unread_form();
         let answering = self.answering.clone();
+        let remote = self.is_remote(cx);
         // Text first: the draft takes the edit before an import changes
         // it, which would otherwise put the draft's older text back.
         intakes.sort_by_key(|i| !matches!(i, attachments::Intake::Text(_)));
@@ -548,6 +564,16 @@ impl ChatView {
                         };
                         e.paste_text(&text, window, cx)
                     });
+                }
+                // Remote hosts do not accept local file, image, video, or
+                // large-paste blob attachments; paste text inline instead.
+                attachments::Intake::Files(files) if remote => {
+                    for f in files {
+                        if let attachments::Pending::Text(text) = f {
+                            self.editor
+                                .update(cx, |e, cx| e.paste_text(&text, window, cx));
+                        }
+                    }
                 }
                 // An answer to the open form stays text, however long.
                 attachments::Intake::Files(files)
@@ -821,6 +847,10 @@ impl ChatView {
         let answers = (Kind::Mention, query.clone());
         self.completing.search += 1;
         self.completing.searching = None;
+        if self.is_remote(cx) {
+            self.show_choices(answers, Vec::new(), cx);
+            return;
+        }
         let Some((root, inside)) = self.files_root() else {
             self.show_files(answers, Vec::new(), cx);
             return;
@@ -982,7 +1012,9 @@ impl ChatView {
                     let Some(m) = file_mention::resolve(path, cwd, home.as_deref()) else {
                         continue;
                     };
-                    let kind = file_mention::kind(&m.path, cx);
+                    let kind = (!self.is_remote(cx))
+                        .then(|| file_mention::kind(&m.path, cx))
+                        .flatten();
                     let mut chip = file_mention::editor_chip(token.range, &m.look(kind));
                     // Text such as `@host`, which names no file, can still
                     // become part of a word.
@@ -1052,7 +1084,8 @@ impl ChatView {
             return;
         };
         let root = facts.worktree.as_ref().map(|(w, _)| w.path.as_str());
-        let file = crate::file_actions::FileTarget::linked(root, &m.path, None);
+        let host = self.host_id(cx);
+        let file = crate::file_actions::FileTarget::linked_on(host, root, &m.path, None);
         cx.emit(crate::file_actions::FileMenuRequested { file, at });
     }
 
@@ -3366,6 +3399,16 @@ impl ChatView {
     /// The foot's paperclip: picks files to attach, as dropping them would;
     /// inert while the chat takes no files, as under an overlay.
     fn attach_button(&self, cx: &Context<Self>) -> AnyElement {
+        if self.is_remote(cx) {
+            return attach_mark(false)
+                .tooltip_beside(|_, cx| {
+                    crate::tooltip::text(
+                        "Local file attachments aren't available on remote servers",
+                        cx,
+                    )
+                })
+                .into_any_element();
+        }
         if !self.takes_drops() {
             return attach_mark(false).into_any_element();
         }

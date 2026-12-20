@@ -1038,6 +1038,9 @@ pub struct WorktreeMenu<'a> {
     pub merge_busy: Option<&'a str>,
     /// The URL of its branch's pull request, if it has one.
     pub pr: Option<&'a str>,
+    /// The worktree lives on a remote server; local-only items are disabled
+    /// and paths are never passed through local `$HOME` expansion.
+    pub remote: bool,
 }
 
 pub fn new_tab_menu(
@@ -1068,13 +1071,23 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         busy,
         merge_busy,
         pr,
+        remote,
     } = menu;
     let startable = |label, pick| match can_start {
         true => item(label, None, pick),
         false => disabled(label, None, pick),
     };
+    let title = if remote {
+        worktree.path.clone()
+    } else {
+        crate::paths::tilde(&worktree.path)
+    };
+    let local_only = |label: &str, how| match remote {
+        true => disabled(label.to_owned(), Some("remote".into()), Pick::OpenIn(how)),
+        false => item(label.to_owned(), None, Pick::OpenIn(how)),
+    };
     let mut items = vec![
-        heading(crate::paths::tilde(&worktree.path)),
+        heading(title),
         marked(
             startable("New agent", Pick::NewAgentIn(worktree.clone())),
             Icon::Agent,
@@ -1084,16 +1097,20 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
             Icon::Terminal,
         ),
         separator(),
-        item("Open in editor", None, Pick::OpenIn(OpenIn::Editor)),
+        local_only("Open in editor", OpenIn::Editor),
+        local_only(crate::open_in::REVEAL, OpenIn::FileManager),
         item(
-            crate::open_in::REVEAL,
+            if remote {
+                "Copy remote path"
+            } else {
+                "Copy path"
+            },
             None,
-            Pick::OpenIn(OpenIn::FileManager),
+            Pick::Copy(worktree.path.clone()),
         ),
-        item("Copy path", None, Pick::Copy(worktree.path.clone())),
     ];
-    // A folder project's link is its project's.
-    if kind != WorktreeKind::Folder {
+    // Local `chasm://` deep links only open local folders.
+    if !remote && kind != WorktreeKind::Folder {
         items.push(link_item("Copy worktree link", &worktree.path));
     }
     let processes = item("Processes…", None, Pick::Processes(Some(worktree.clone())));
@@ -1620,10 +1637,21 @@ pub fn terminal_menu(
 /// diff, open it in the editor and reveal it in the file manager. A file
 /// gone from disk can only be copied.
 pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> {
+    let remote = !file.host.is_local();
     let gone = || Some("missing".to_owned());
-    let there = |label: &str, how| match file.exists {
-        true => item(label.to_owned(), None, Pick::OpenIn(how)),
-        false => disabled(label.to_owned(), gone(), Pick::OpenIn(how)),
+    let there = |label: &str, how| {
+        if remote {
+            disabled(label.to_owned(), Some("remote".into()), Pick::OpenIn(how))
+        } else if file.exists {
+            item(label.to_owned(), None, Pick::OpenIn(how))
+        } else {
+            disabled(label.to_owned(), gone(), Pick::OpenIn(how))
+        }
+    };
+    let copy_label = if remote {
+        "Copy remote path"
+    } else {
+        "Copy path"
     };
     let mut items = Vec::new();
     if let Some(label) = file.whole {
@@ -1634,10 +1662,14 @@ pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> 
         });
         items.push(separator());
     }
-    items.push(item("Copy path", None, Pick::Copy(file.path.clone())));
+    items.push(item(copy_label, None, Pick::Copy(file.path.clone())));
     if !file.is_absolute() {
         items.push(item(
-            "Copy absolute path",
+            if remote {
+                "Copy absolute remote path"
+            } else {
+                "Copy absolute path"
+            },
             None,
             Pick::Copy(file.absolute()),
         ));
@@ -2321,6 +2353,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let file = crate::file_actions::FileTarget {
+            host: crate::hosts::HostId::Local,
             root: "/w".into(),
             path: "src/a.rs".into(),
             diff: Some("--- a/src/a.rs\n".into()),
@@ -2455,6 +2488,7 @@ pub(crate) mod tests {
             busy: None,
             merge_busy: None,
             pr: None,
+            remote: false,
         }
     }
 
@@ -2972,6 +3006,85 @@ pub(crate) mod tests {
                 "-Merge into develop (detached)",
                 "-Change base… (detached)"
             ]
+        );
+    }
+
+    #[test]
+    fn remote_file_and_worktree_menus_copy_remote_path_and_disable_local_actions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local_file = tmp.path().join("lib.rs");
+        std::fs::write(&local_file, "fn main() {}\n").unwrap();
+        let remote = crate::hosts::HostId::Remote(crate::hosts::ServerId::parse("srv-b").unwrap());
+
+        // Same path exists locally on disk, but remote FileTarget must never stat it.
+        let target = crate::file_actions::FileTarget::at_on(
+            remote.clone(),
+            tmp.path().to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+            local_file.to_str().unwrap(),
+            None,
+        );
+        assert!(
+            !target.exists,
+            "remote FileTarget must never stat local disk"
+        );
+        let items = file_menu(&target);
+        assert!(
+            items
+                .iter()
+                .any(|i| i.label == "Copy remote path" && i.enabled)
+        );
+        let editor = items.iter().find(|i| i.label == "Open in editor").unwrap();
+        assert!(!editor.enabled);
+        assert_eq!(editor.detail.as_deref(), Some("remote"));
+        let reveal = items
+            .iter()
+            .find(|i| i.label == crate::open_in::REVEAL)
+            .unwrap();
+        assert!(!reveal.enabled);
+        assert_eq!(reveal.detail.as_deref(), Some("remote"));
+
+        let linked_target = crate::file_actions::FileTarget::linked_on(
+            remote,
+            Some(tmp.path().to_str().unwrap()),
+            &local_file,
+            None,
+        );
+        assert!(
+            !linked_target.exists,
+            "remote linked FileTarget must never stat local disk"
+        );
+
+        let wt = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: tmp.path().to_str().unwrap().to_owned(),
+        };
+        let wt_items = worktree_menu(
+            &wt,
+            WorktreeMenu {
+                remote: true,
+                ..linked(WorktreeKind::Main, Some("main"), None)
+            },
+        );
+        assert!(
+            wt_items
+                .iter()
+                .any(|i| i.label == "Copy remote path" && i.enabled)
+        );
+        assert!(wt_items.iter().all(|i| i.label != "Copy worktree link"));
+        assert!(
+            !wt_items
+                .iter()
+                .find(|i| i.label == "Open in editor")
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            !wt_items
+                .iter()
+                .find(|i| i.label == crate::open_in::REVEAL)
+                .unwrap()
+                .enabled
         );
     }
 

@@ -989,18 +989,20 @@ impl ChatView {
 
     /// The file an edit names at `path`, with `diff`, in the session's
     /// worktree.
-    fn file_target(&self, path: &str, diff: Option<String>) -> Option<FileTarget> {
+    fn file_target(&self, path: &str, diff: Option<String>, cx: &App) -> Option<FileTarget> {
         let cwd = &self.facts.as_ref()?.cwd;
         let (root, _) = self.files_root()?;
-        Some(FileTarget::at(root.to_str()?, cwd, path, diff))
+        let host = self.host_id(cx);
+        Some(FileTarget::at_on(host, root.to_str()?, cwd, path, diff))
     }
 
     /// What a click on a row of a diff of the file an edit names at `path`
     /// does: opens the file at the row's line in the changes panel's
     /// viewer, or in the editor with [`EDIT_CLICK`](super::file_links::EDIT_CLICK).
-    /// A click ending a drag only selects.
+    /// A click ending a drag only selects. Disabled on remote hosts so a
+    /// matching local path is never opened or executed.
     pub(super) fn line_opener(&self, path: &str, cx: &Context<Self>) -> Option<OpenLine> {
-        if path.is_empty() {
+        if path.is_empty() || self.is_remote(cx) {
             return None;
         }
         let cwd = &self.facts.as_ref()?.cwd;
@@ -1128,7 +1130,7 @@ impl ChatView {
                 cx.listener(move |this, _, _, cx| {
                     // Not a click on the row, which opens or closes it.
                     cx.stop_propagation();
-                    if let Some(file) = this.file_target(&copy_path, None) {
+                    if let Some(file) = this.file_target(&copy_path, None, cx) {
                         this.copied(of.clone(), file.path, cx);
                     }
                 }),
@@ -1143,7 +1145,7 @@ impl ChatView {
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             let diff = this.copy_diff(&menu_members, Some(&menu_path), cx);
-                            if let Some(mut file) = this.file_target(&menu_path, Some(diff)) {
+                            if let Some(mut file) = this.file_target(&menu_path, Some(diff), cx) {
                                 file.line = menu_line;
                                 let at = event.position;
                                 cx.emit(FileMenuRequested { file, at });

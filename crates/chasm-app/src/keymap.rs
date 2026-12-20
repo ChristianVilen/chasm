@@ -660,6 +660,7 @@ impl Cmd {
             "reveal-crash-reports" => RevealCrashReports,
             "copy-support-info" => CopySupportInfo,
             "add-project-root" => AddProjectRoot,
+            "add-server" => AddServer,
             "command-palette" => CommandPalette,
             "switch-profile" => SwitchProfile,
             "last-profile" => LastProfile,

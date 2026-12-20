@@ -252,7 +252,8 @@ impl Shell {
         Rc::new(move |target, inverted, cx| {
             let shell = shell.upgrade()?;
             let shell = shell.read(cx);
-            route(target, inverted, &shell.link_place(id, cx)).map(|r| r.hint())
+            route_for_host(shell.host.id(), target, inverted, &shell.link_place(id, cx))
+                .map(|r| r.hint())
         })
     }
 
@@ -286,10 +287,26 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let place = self.link_place(id, cx);
-        let Some(route) = route(target, inverted, &place) else {
+        let Some(route) = route_for_host(self.host.id(), target, inverted, &place) else {
+            if !self.host.id().is_local() {
+                self.hint(
+                    "Remote paths and local-only URLs aren't opened locally.",
+                    cx,
+                );
+            }
             return;
         };
+        let is_remote = !self.host.id().is_local();
         match route {
+            LinkRoute::View { .. } | LinkRoute::Edit { .. } if is_remote => {
+                self.hint("Remote files can't be opened locally.", cx);
+            }
+            LinkRoute::Browser { .. } if is_remote => {
+                self.hint("Remote loopback URLs aren't opened locally.", cx);
+            }
+            LinkRoute::System(url) if is_remote && is_local_only_url(&url) => {
+                self.hint("Remote loopback and file URLs aren't opened locally.", cx);
+            }
             LinkRoute::View { path, line } => {
                 let view = crate::chat::ViewFile {
                     worktree: place.worktree,
@@ -322,6 +339,54 @@ impl Shell {
             LinkRoute::System(url) => crate::dev_control::open_url(&url, cx),
             LinkRoute::Worktree { worktree, .. } => self.select_worktree(worktree, cx),
         }
+    }
+}
+
+/// Routes a terminal link respecting host provenance: remote terminals never
+/// stat local disk or open `file://` / loopback URLs on the desktop.
+pub(super) fn route_for_host(
+    host: &crate::hosts::HostId,
+    target: &LinkTarget,
+    inverted: bool,
+    place: &Place,
+) -> Option<LinkRoute> {
+    if !host.is_local() {
+        return match target {
+            LinkTarget::Url(url)
+                if chasm_terminal_view::openable(url) && !is_local_only_url(url) =>
+            {
+                Some(LinkRoute::System(url.clone()))
+            }
+            _ => None,
+        };
+    }
+    route(target, inverted, place)
+}
+
+/// Returns `true` for URLs that refer to a machine-local address (`file://`,
+/// `localhost`, `127.0.0.0/8`, `::1`, `::ffff:127.0.0.1`, or `0.0.0.0`) so
+/// remote terminals never open them against the local desktop.
+pub(crate) fn is_local_only_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return raw.trim_start().to_ascii_lowercase().starts_with("file:");
+    };
+    if parsed.scheme().eq_ignore_ascii_case("file") {
+        return true;
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(host)) => {
+            let h = host.trim_end_matches('.').to_ascii_lowercase();
+            h == "localhost" || h.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
+        None => false,
     }
 }
 
@@ -536,5 +601,27 @@ mod tests {
         let opened = route(&url(&dir_url), false, &place).unwrap();
         assert_eq!(opened, LinkRoute::System(dir_url));
         assert_eq!(opened.hint(), "Open in the default app");
+    }
+
+    #[test]
+    fn remote_local_only_url_blocks_loopback_and_file_urls() {
+        for local in [
+            "file:///tmp/project/index.html",
+            "http://localhost:3000/app",
+            "http://sub.localhost:8080/",
+            "http://127.0.0.1:5173/",
+            "http://[::1]:4000/",
+            "http://[::ffff:127.0.0.1]:3000/",
+            "http://0.0.0.0:8000/",
+        ] {
+            assert!(is_local_only_url(local), "expected blocked: {local}");
+        }
+        for public in [
+            "https://example.com/docs",
+            "http://localhost.example/page",
+            "https://github.com/org/repo",
+        ] {
+            assert!(!is_local_only_url(public), "expected allowed: {public}");
+        }
     }
 }

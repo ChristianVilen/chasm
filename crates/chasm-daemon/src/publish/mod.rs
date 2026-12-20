@@ -1802,11 +1802,29 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 move || crate::remote::activity_since(&mut job_shared.db(), after_seq, limit),
             );
         }
-        FetchReq::BrowseDirectory { .. } | FetchReq::ValidateCheckout { .. } => {
-            conn.push_global(ServerMsg::FetchResult {
+        FetchReq::BrowseDirectory { path, after, limit } => {
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
                 req,
-                body: Err(FetchError::Unsupported {}),
-            });
+                Disconnect::Skip,
+                move || crate::remote::browse_directory(&path, after.as_deref(), limit),
+            );
+        }
+        FetchReq::ValidateCheckout { path } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    let config = job_shared.settings.config();
+                    let tools = crate::worktree::tools(&job_shared)
+                        .unwrap_or_else(|_| chasm_catalog::Tools::inherit());
+                    crate::remote::validate_checkout(&job_shared.db(), &config, &tools, &path)
+                },
+            );
         }
         FetchReq::Repos {} => {
             // Each listing opens chasm.sqlite and history.sqlite. SQLite

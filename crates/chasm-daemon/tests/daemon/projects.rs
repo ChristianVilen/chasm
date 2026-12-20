@@ -1599,6 +1599,111 @@ fn a_project_lists_the_images_its_repository_could_be_known_by() {
     app.wait("Home's icon", |app| project(app, index, &home).icon == icon);
 }
 
+#[test]
+fn host_info_advertises_remote_browse_and_serves_directory_and_checkout_fetches() {
+    use chasm_protocol::CheckoutValidation;
+
+    let live = Live::with_config(&[], &[], ROOTS);
+    let home = live.env.home.path().to_path_buf();
+    let root = home.join("browse");
+    let repo = root.join("alpha");
+    let folder = root.join("beta");
+    let file = root.join("note.txt");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(&file, "hello").unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let (mut app, _index) = app_with_index(&live);
+
+    match app.fetch(FetchReq::HostInfo {}) {
+        Ok(FetchBody::HostInfo { info }) => {
+            assert!(info.remote_browse, "expected remote_browse = true");
+            assert!(info.remote_launch, "expected remote_launch = true");
+        }
+        other => panic!("expected HostInfo, got {other:?}"),
+    }
+
+    let first_page = app
+        .fetch(FetchReq::BrowseDirectory {
+            path: root.to_str().unwrap().to_owned(),
+            after: None,
+            limit: 1,
+        })
+        .unwrap();
+    let next_cursor = match first_page {
+        FetchBody::BrowseDirectory { entries, next, .. } => {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].name, "alpha");
+            next.expect("expected pagination cursor")
+        }
+        other => panic!("expected BrowseDirectory, got {other:?}"),
+    };
+
+    match app.fetch(FetchReq::BrowseDirectory {
+        path: root.to_str().unwrap().to_owned(),
+        after: Some(next_cursor),
+        limit: 10,
+    }) {
+        Ok(FetchBody::BrowseDirectory { entries, next, .. }) => {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].name, "beta");
+            assert!(next.is_none());
+        }
+        other => panic!("expected BrowseDirectory page 2, got {other:?}"),
+    }
+
+    match app.fetch(FetchReq::ValidateCheckout {
+        path: repo.to_str().unwrap().to_owned(),
+    }) {
+        Ok(FetchBody::ValidateCheckout {
+            result:
+                CheckoutValidation::Valid {
+                    kind: ProjectKind::Git,
+                    branch,
+                    ..
+                },
+        }) => {
+            assert_eq!(branch.as_deref(), Some("main"));
+        }
+        other => panic!("expected valid git checkout, got {other:?}"),
+    }
+
+    match app.fetch(FetchReq::ValidateCheckout {
+        path: folder.to_str().unwrap().to_owned(),
+    }) {
+        Ok(FetchBody::ValidateCheckout {
+            result:
+                CheckoutValidation::Valid {
+                    kind: ProjectKind::Folder,
+                    ..
+                },
+        }) => {}
+        other => panic!("expected valid folder checkout, got {other:?}"),
+    }
+
+    match app.fetch(FetchReq::ValidateCheckout {
+        path: file.to_str().unwrap().to_owned(),
+    }) {
+        Ok(FetchBody::ValidateCheckout {
+            result: CheckoutValidation::NotDirectory {},
+        }) => {}
+        other => panic!("expected NotDirectory, got {other:?}"),
+    }
+
+    match app.fetch(FetchReq::ValidateCheckout {
+        path: root.join("missing").to_str().unwrap().to_owned(),
+    }) {
+        Ok(FetchBody::ValidateCheckout {
+            result: CheckoutValidation::Missing {},
+        }) => {}
+        other => panic!("expected Missing, got {other:?}"),
+    }
+}
+
 /// Muting a project is stored with it: it holds over a restart, and for one
 /// taken out of the sidebar and opened again.
 #[test]

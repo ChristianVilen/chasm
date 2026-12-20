@@ -115,6 +115,8 @@ pub enum Target {
     Unusable(String),
     /// Opens the folder the system's folder dialog chooses.
     OpenFolder,
+    /// Opens a remote server's project picker (never `Add server…`).
+    OpenRemoteProject(crate::hosts::ServerId),
     /// Opens the root sheet.
     AddRoot,
     /// Adds the directory as a project root.
@@ -129,7 +131,10 @@ impl Target {
 
     /// One of the picker's actions, listed whatever is typed.
     pub fn is_action(&self) -> bool {
-        matches!(self, Self::OpenFolder | Self::AddRoot)
+        matches!(
+            self,
+            Self::OpenFolder | Self::OpenRemoteProject(_) | Self::AddRoot
+        )
     }
 }
 
@@ -510,6 +515,20 @@ pub fn project_rows(
     offers: &[Row],
     now_ms: i64,
 ) -> Vec<Row> {
+    project_rows_for_host(model, repos, profile, query, offers, now_ms, false)
+}
+
+/// Like [`project_rows`], but when `remote` is `true`, never checks the local
+/// filesystem (`typed_dir`) and never strips the local user's `$HOME` prefix.
+pub fn project_rows_for_host(
+    model: &SidebarModel,
+    repos: Option<&[Repo]>,
+    profile: Option<&str>,
+    query: &str,
+    offers: &[Row],
+    now_ms: i64,
+    remote: bool,
+) -> Vec<Row> {
     let mut entries: Vec<Entry> = Vec::new();
     for group in &model.projects {
         let path = group
@@ -582,16 +601,23 @@ pub fn project_rows(
     let names: Vec<String> = (recent.iter().chain(&rest))
         .map(|e| e.name.to_lowercase())
         .collect();
+    let show_path = |p: &str| {
+        if remote {
+            p.to_owned()
+        } else {
+            crate::paths::tilde(p)
+        }
+    };
     let mut rows = Vec::new();
     let sections =
         recent
             .into_iter()
             .map(|e| ("Recent".to_owned(), e))
             .chain(rest.into_iter().map(|e| {
-                let section = e.root.as_deref().map_or_else(
-                    || "Projects".to_owned(),
-                    |r| format!("In {}", crate::paths::tilde(r)),
-                );
+                let section = e
+                    .root
+                    .as_deref()
+                    .map_or_else(|| "Projects".to_owned(), |r| format!("In {}", show_path(r)));
                 (section, e)
             }));
     for (section, entry) in sections {
@@ -617,7 +643,7 @@ pub fn project_rows(
             )),
             title: entry.name.clone(),
             detail: entry.name.clone(),
-            path: crate::paths::tilde(&entry.path),
+            path: show_path(&entry.path),
             tag,
             live: entry.live > 0,
             ..Row::default()
@@ -636,15 +662,17 @@ pub fn project_rows(
                 glyph: Some((Icon::Branch, style::GlyphTone::Faint)),
                 title: w.label.clone(),
                 detail: entry.name.clone(),
-                path: crate::paths::tilde(&w.path),
+                path: show_path(&w.path),
                 typed_only: true,
                 pr: w.pr.clone(),
                 ..Row::default()
             });
         }
     }
-    // A directory listed already is found by its row.
-    if let Some(dir) = typed_dir(query)
+    // A directory listed already is found by its row. Remote hosts validate
+    // paths via `FetchReq::ValidateCheckout`, never local `std::fs`.
+    if !remote
+        && let Some(dir) = typed_dir(query)
         && !listed.contains(&dir)
     {
         rows.push(Row {
@@ -900,30 +928,229 @@ fn suggested_rows(suggestions: &Suggestions, profile: Option<&str>, now_ms: i64)
     repos.chain(roots).collect()
 }
 
-/// The picker's folder and project root actions.
-fn action_rows(only_home: bool) -> Vec<Row> {
-    let row = |target, glyph, title: &str, path: &str| Row {
+/// The picker's top actions (`Open folder…`, `Add project root…`) and bottom
+/// `More` actions (`Open project on <host>…`).
+///
+/// `Add server…` lives strictly in Settings → Servers and the command palette.
+pub(crate) fn action_rows_split(
+    remote: bool,
+    only_home: bool,
+    remote_servers: &[(crate::hosts::ServerId, String)],
+) -> (Vec<Row>, Vec<Row>) {
+    let row = |project: &str, target, glyph, title: String, path: String| Row {
         target,
+        project: project.to_owned(),
         glyph: Some((glyph, style::GlyphTone::Faint)),
-        title: title.into(),
-        path: path.into(),
+        title,
+        path,
         ..Row::default()
     };
-    let mut rows = vec![row(
-        Target::OpenFolder,
-        Icon::Folder,
-        "Open folder…",
-        "Open a repository or any folder",
-    )];
-    if only_home {
-        rows.push(row(
-            Target::AddRoot,
-            Icon::Plus,
-            "Add project root…",
-            "Find the Git repositories inside a folder",
+    let mut top = Vec::new();
+    let mut more = Vec::new();
+    if !remote {
+        top.push(row(
+            "",
+            Target::OpenFolder,
+            Icon::Folder,
+            "Open folder…".into(),
+            "Open a repository or any folder".into(),
         ));
+        if only_home {
+            top.push(row(
+                "",
+                Target::AddRoot,
+                Icon::Plus,
+                "Add project root…".into(),
+                "Find the Git repositories inside a folder".into(),
+            ));
+        }
+        for (server_id, name) in remote_servers {
+            more.push(row(
+                "More",
+                Target::OpenRemoteProject(server_id.clone()),
+                Icon::Repo,
+                format!("Open project on {name}…"),
+                format!("Browse folders on {name}"),
+            ));
+        }
+    }
+    (top, more)
+}
+
+#[cfg(test)]
+pub(crate) fn action_rows_for(
+    remote: bool,
+    only_home: bool,
+    remote_servers: &[(crate::hosts::ServerId, String)],
+) -> Vec<Row> {
+    let (mut top, more) = action_rows_split(remote, only_home, remote_servers);
+    top.extend(more);
+    top
+}
+
+/// Parent directory queried on a remote host for `BrowseDirectory`.
+fn remote_query_dir(trimmed: &str) -> &str {
+    if trimmed.ends_with('/') {
+        if trimmed.len() > 1 {
+            trimmed.trim_end_matches('/')
+        } else {
+            "/"
+        }
+    } else {
+        match trimmed.rsplit_once('/') {
+            Some(("", _)) => "/",
+            Some((parent, _)) => parent,
+            None => "/",
+        }
+    }
+}
+
+/// Cached outcome of a single remote `BrowseDirectory` request, keyed by the
+/// **requested** directory so errors and symlinked canonical paths never loop.
+struct RemoteBrowseCache {
+    requested: String,
+    result: Result<(String, Option<String>, Vec<chasm_protocol::DirectoryEntry>), String>,
+}
+
+/// Builds remote browse/validation rows from server-returned entries and
+/// checkout validation without touching the local filesystem.
+pub(crate) fn remote_path_rows(
+    host_name: &str,
+    query: &str,
+    validated: Option<&(String, chasm_protocol::CheckoutValidation)>,
+    browsed: Option<&(String, Option<String>, Vec<chasm_protocol::DirectoryEntry>)>,
+) -> Vec<Row> {
+    use chasm_protocol::CheckoutValidation;
+    let query = query.trim();
+    if !query.starts_with('/') {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    if let Some((path, result)) = validated
+        && path == query
+    {
+        match result {
+            CheckoutValidation::Valid {
+                path, kind, branch, ..
+            } => {
+                let tag = match (kind, branch.as_deref()) {
+                    (ProjectKind::Git, Some(branch)) => format!("{branch} on {host_name}"),
+                    (ProjectKind::Git, None) => format!("git repo on {host_name}"),
+                    _ => format!("folder on {host_name}"),
+                };
+                rows.push(Row {
+                    target: Target::OpenRepo(path.clone()),
+                    project: host_name.to_owned(),
+                    glyph: Some((
+                        if *kind == ProjectKind::Git {
+                            Icon::Repo
+                        } else {
+                            Icon::Folder
+                        },
+                        style::GlyphTone::Accent,
+                    )),
+                    title: path.clone(),
+                    detail: path.clone(),
+                    path: path.clone(),
+                    tag: Some(tag),
+                    ..Row::default()
+                });
+            }
+            CheckoutValidation::Missing {} => rows.push(Row {
+                target: Target::Unusable(format!("{path} does not exist on {host_name}")),
+                project: host_name.to_owned(),
+                glyph: Some((Icon::Warn, style::GlyphTone::Fail)),
+                title: path.clone(),
+                path: format!("Not found on {host_name}"),
+                ..Row::default()
+            }),
+            CheckoutValidation::NotDirectory {} => rows.push(Row {
+                target: Target::Unusable(format!("{path} is not a directory on {host_name}")),
+                project: host_name.to_owned(),
+                glyph: Some((Icon::Warn, style::GlyphTone::Fail)),
+                title: path.clone(),
+                path: format!("Not a directory on {host_name}"),
+                ..Row::default()
+            }),
+            CheckoutValidation::Unreadable { message } => rows.push(Row {
+                target: Target::Unusable(message.clone()),
+                project: host_name.to_owned(),
+                glyph: Some((Icon::Warn, style::GlyphTone::Fail)),
+                title: path.clone(),
+                path: message.clone(),
+                ..Row::default()
+            }),
+            CheckoutValidation::Invalid { message } => rows.push(Row {
+                target: Target::Unusable(message.clone()),
+                project: host_name.to_owned(),
+                glyph: Some((Icon::Warn, style::GlyphTone::Fail)),
+                title: path.clone(),
+                path: message.clone(),
+                ..Row::default()
+            }),
+        }
+    }
+    if let Some((dir, _parent, entries)) = browsed {
+        let target_dir = remote_query_dir(query);
+        if dir.trim_end_matches('/') == target_dir.trim_end_matches('/') {
+            let prefix = query.rsplit_once('/').map_or("", |(_, tail)| tail);
+            for entry in entries {
+                if !prefix.is_empty() && !query.ends_with('/') && !entry.name.starts_with(prefix) {
+                    continue;
+                }
+                rows.push(Row {
+                    target: Target::OpenRepo(entry.path.clone()),
+                    project: format!("In {dir}"),
+                    glyph: Some((Icon::Folder, style::GlyphTone::Faint)),
+                    title: entry.name.clone(),
+                    detail: entry.path.clone(),
+                    path: entry.path.clone(),
+                    tag: Some(format!("on {host_name}")),
+                    ..Row::default()
+                });
+            }
+        }
     }
     rows
+}
+
+fn remote_complete_from_entries(
+    query: &str,
+    browsed: Option<&(String, Option<String>, Vec<chasm_protocol::DirectoryEntry>)>,
+) -> Option<String> {
+    let query = query.trim_start();
+    if !query.starts_with('/') {
+        return None;
+    }
+    let (parent, prefix) = query.rsplit_once('/')?;
+    let parent_dir = if parent.is_empty() { "/" } else { parent };
+    let (dir, _, entries) = browsed?;
+    if dir.trim_end_matches('/') != parent_dir.trim_end_matches('/') {
+        return None;
+    }
+    let mut names: Vec<&str> = entries
+        .iter()
+        .map(|e| e.name.as_str())
+        .filter(|n| n.starts_with(prefix))
+        .collect();
+    names.sort_unstable();
+    let first = *names.first()?;
+    let shared = names.iter().fold(first.len(), |n, name| {
+        first
+            .char_indices()
+            .zip(name.chars())
+            .take_while(|((_, a), b)| a == b)
+            .last()
+            .map_or(0, |((i, a), _)| i + a.len_utf8())
+            .min(n)
+    });
+    let base = if parent.is_empty() { "/" } else { parent };
+    let sep = if base.ends_with('/') { "" } else { "/" };
+    let mut done = format!("{base}{sep}{}", &first[..shared]);
+    if names.len() == 1 {
+        done.push('/');
+    }
+    (done != query).then_some(done)
 }
 
 /// The picker's rows for `query`, with what it offers to make checked at
@@ -1331,9 +1558,21 @@ fn makes_then(init: bool, opens: Opens) -> &'static str {
 }
 
 /// What the project picker lists besides the registered projects.
+struct RemoteBrowse {
+    host_name: String,
+    browse_req: Option<(FetchId, String)>,
+    browsed: Option<RemoteBrowseCache>,
+    validate_req: Option<(FetchId, String)>,
+    validated: Option<(String, chasm_protocol::CheckoutValidation)>,
+}
+
 struct Picker {
     hub: Entity<SyncHub>,
     model: Rc<SidebarModel>,
+    /// Connected remote servers offered under More in the local picker.
+    remote_servers: Vec<(crate::hosts::ServerId, String)>,
+    /// Server-side browse & validation state for remote hosts.
+    remote: Option<RemoteBrowse>,
     /// The profile shown, with several: only its repositories are listed,
     /// and those of none.
     profile: Option<String>,
@@ -1550,6 +1789,21 @@ impl Chooser {
         cx.notify();
     }
 
+    /// The project picker scoped to a [`HostHandle`]: lists the host's
+    /// registered projects and repositories, and for remote hosts uses
+    /// `FetchReq::BrowseDirectory` / `FetchReq::ValidateCheckout` instead of
+    /// touching local disk.
+    pub fn projects_on(
+        handle: &crate::hosts::HostHandle,
+        model: Rc<SidebarModel>,
+        profile: Option<String>,
+        opens: Opens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::projects(handle.hub().clone(), model, profile, opens, window, cx)
+    }
+
     /// The project picker: the registered projects and the repositories
     /// chasmd last listed at once, then its fresh list when it answers.
     pub fn projects(
@@ -1561,16 +1815,34 @@ impl Chooser {
         cx: &mut Context<Self>,
     ) -> Self {
         let now_ms = sidebar::now_ms();
+        let host = hub.read(cx).host().clone();
+        let is_remote = !host.is_local();
+        let (remote_servers, host_name) = crate::hosts::HostRegistry::try_global(cx).map_or_else(
+            || (Vec::new(), host.to_string()),
+            |reg| {
+                let reg = reg.read(cx);
+                let connected = if is_remote {
+                    Vec::new()
+                } else {
+                    reg.remotes()
+                        .filter(|(_, entry)| entry.status(cx).is_ready())
+                        .map(|(id, entry)| (id.clone(), entry.display_name().to_owned()))
+                        .collect()
+                };
+                (connected, reg.host_display_name(&host).to_owned())
+            },
+        );
         let repos = hub.read(cx).repos().map(<[Repo]>::to_vec);
         let roots = hub.read(cx).repo_roots().to_vec();
         let suggestions = hub.read(cx).repo_suggestions().clone();
-        let rows = project_rows(
+        let rows = project_rows_for_host(
             &model,
             repos.as_deref(),
             profile.as_deref(),
             "",
             &[],
             now_ms,
+            is_remote,
         );
         let mut this = Self::new(Mode::Projects(opens), rows, window, cx);
         this.selected = 0;
@@ -1581,6 +1853,14 @@ impl Chooser {
         });
         this.picker = Some(Picker {
             hub,
+            remote_servers,
+            remote: is_remote.then_some(RemoteBrowse {
+                host_name,
+                browse_req: None,
+                browsed: None,
+                validate_req: None,
+                validated: None,
+            }),
             roots,
             suggestions,
             note: None,
@@ -1750,9 +2030,61 @@ impl Chooser {
     }
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
-        let Some(picker) = self.picker.as_mut().filter(|p| p.req == fetched.req) else {
+        let Some(picker) = self.picker.as_mut() else {
             return;
         };
+        if let Some(remote) = picker.remote.as_mut() {
+            if remote
+                .browse_req
+                .as_ref()
+                .is_some_and(|(id, _)| *id == fetched.req)
+            {
+                let requested = remote.browse_req.take().map(|(_, d)| d).unwrap_or_default();
+                let result = match &fetched.body {
+                    Ok(FetchBody::BrowseDirectory {
+                        path,
+                        parent,
+                        entries,
+                        ..
+                    }) => Ok((path.clone(), parent.clone(), entries.clone())),
+                    Ok(other) => Err(format!("unexpected response: {other:?}")),
+                    Err(FetchError::Internal { message }) => Err(message.clone()),
+                    Err(err) => Err(format!("{err:?}")),
+                };
+                remote.browsed = Some(RemoteBrowseCache { requested, result });
+                self.rebuild_keeping(cx);
+                return;
+            }
+            if remote
+                .validate_req
+                .as_ref()
+                .is_some_and(|(id, _)| *id == fetched.req)
+            {
+                let asked = remote
+                    .validate_req
+                    .take()
+                    .map(|(_, p)| p)
+                    .unwrap_or_default();
+                if let Ok(FetchBody::ValidateCheckout { result }) = &fetched.body {
+                    remote.validated = Some((asked, result.clone()));
+                } else if let Err(err) = &fetched.body {
+                    remote.validated = Some((
+                        asked,
+                        chasm_protocol::CheckoutValidation::Unreadable {
+                            message: match err {
+                                FetchError::Internal { message } => message.clone(),
+                                other => format!("{other:?}"),
+                            },
+                        },
+                    ));
+                }
+                self.rebuild_keeping(cx);
+                return;
+            }
+        }
+        if picker.req != fetched.req {
+            return;
+        }
         let error = match &fetched.body {
             Ok(FetchBody::Repos {
                 repos,
@@ -1805,18 +2137,40 @@ impl Chooser {
         self.check_offers(&query, cx);
         match &self.picker {
             Some(picker) => {
-                let offers = (picker.offers.as_ref())
-                    .filter(|(checked, _)| *checked == query)
-                    .map_or(&[][..], |(_, rows)| rows.as_slice());
-                let listed = project_rows(
+                let is_remote = picker.remote.is_some();
+                let remote_rows = picker.remote.as_ref().map_or_else(Vec::new, |r| {
+                    let target_dir = remote_query_dir(query.trim());
+                    let browsed = r.browsed.as_ref().and_then(|cache| {
+                        if cache.requested.trim_end_matches('/') != target_dir.trim_end_matches('/')
+                        {
+                            return None;
+                        }
+                        match &cache.result {
+                            Ok((_, parent, entries)) => {
+                                Some((cache.requested.clone(), parent.clone(), entries.clone()))
+                            }
+                            Err(_) => None,
+                        }
+                    });
+                    remote_path_rows(&r.host_name, &query, r.validated.as_ref(), browsed.as_ref())
+                });
+                let offers = if is_remote {
+                    remote_rows.as_slice()
+                } else {
+                    (picker.offers.as_ref())
+                        .filter(|(checked, _)| *checked == query)
+                        .map_or(&[][..], |(_, rows)| rows.as_slice())
+                };
+                let listed = project_rows_for_host(
                     &picker.model,
                     picker.repos.as_deref(),
                     picker.profile.as_deref(),
                     &query,
                     offers,
                     picker.now_ms,
+                    is_remote,
                 );
-                let home_only = picker.repos.is_some() && self.lists_only_home();
+                let home_only = !is_remote && picker.repos.is_some() && self.lists_only_home();
                 let mut rows = match home_only {
                     true => suggested_rows(
                         &picker.suggestions,
@@ -1826,12 +2180,16 @@ impl Chooser {
                     false => Vec::new(),
                 };
                 rows.extend(listed);
-                // Keep folder browsing visible above even a long project list.
+                let (top_actions, more_actions) =
+                    action_rows_split(is_remote, home_only, &picker.remote_servers);
+                // Keep folder browsing visible above even a long project list,
+                // while remote servers always sit below local projects under More.
                 if self.mode == Mode::Projects(Opens::Project) && query.trim().is_empty() {
-                    rows.splice(..0, action_rows(home_only));
+                    rows.splice(..0, top_actions);
                 } else {
-                    rows.extend(action_rows(home_only));
+                    rows.extend(top_actions);
                 }
+                rows.extend(more_actions);
                 self.rows = rows;
                 self.shown = rank(&self.rows, &query);
                 self.ranked = !query.trim().is_empty();
@@ -1858,9 +2216,54 @@ impl Chooser {
     /// or being checked already; the rows take the offers when they come,
     /// if the query is still the same.
     fn check_offers(&mut self, query: &str, cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
+        if let Some(remote) = picker.remote.as_mut() {
+            let trimmed = query.trim();
+            if !trimmed.starts_with('/') {
+                return;
+            }
+            let dir = remote_query_dir(trimmed);
+            let need_browse = remote
+                .browsed
+                .as_ref()
+                .is_none_or(|cache| cache.requested != dir)
+                && remote.browse_req.as_ref().is_none_or(|(_, d)| d != dir);
+            let need_validate = remote.validated.as_ref().is_none_or(|(p, _)| p != trimmed)
+                && remote
+                    .validate_req
+                    .as_ref()
+                    .is_none_or(|(_, p)| p != trimmed);
+            if need_browse {
+                let req = picker.hub.update(cx, |hub, _| {
+                    hub.fetch_to(
+                        FetchReq::BrowseDirectory {
+                            path: dir.to_owned(),
+                            after: None,
+                            limit: chasm_protocol::MAX_DIRECTORY_ENTRIES,
+                        },
+                        me.clone(),
+                        Self::fetched,
+                    )
+                });
+                remote.browse_req = Some((req, dir.to_owned()));
+            }
+            if need_validate {
+                let req = picker.hub.update(cx, |hub, _| {
+                    hub.fetch_to(
+                        FetchReq::ValidateCheckout {
+                            path: trimmed.to_owned(),
+                        },
+                        me,
+                        Self::fetched,
+                    )
+                });
+                remote.validate_req = Some((req, trimmed.to_owned()));
+            }
+            return;
+        }
         if picker.checked(query) || picker.checking.as_ref().is_some_and(|(q, _)| q == query) {
             return;
         }
@@ -1925,10 +2328,34 @@ impl Chooser {
     /// off the UI thread; typed on meanwhile, or once a project is being
     /// made, the query keeps what it has.
     fn complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.is_none() || self.making() {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        if self.making() {
             return;
         }
         let query = self.query.read(cx).text().to_owned();
+        if let Some(remote) = picker.remote.as_ref() {
+            let target_dir = remote_query_dir(query.trim());
+            let browsed = remote.browsed.as_ref().and_then(|cache| {
+                if cache.requested.trim_end_matches('/') != target_dir.trim_end_matches('/') {
+                    return None;
+                }
+                cache
+                    .result
+                    .as_ref()
+                    .ok()
+                    .map(|(_, p, e)| (cache.requested.clone(), p.clone(), e.clone()))
+            });
+            if let Some(done) = remote_complete_from_entries(&query, browsed.as_ref()) {
+                self.query.update(cx, |editor, cx| {
+                    editor.replace_all(&done, cx);
+                    editor.select_range(done.len()..done.len(), cx);
+                });
+                window.focus(&self.query.read(cx).focus_handle(cx), cx);
+            }
+            return;
+        }
         let read = cx.background_spawn({
             let query = query.clone();
             async move { complete_path(&query) }
@@ -2322,6 +2749,7 @@ impl Chooser {
             .children(
                 crate::dev_control::maybe_target(|| match &row.target {
                     Target::OpenFolder => "picker-open-folder".to_owned(),
+                    Target::OpenRemoteProject(id) => format!("picker-open-remote-{id}"),
                     Target::AddRoot => "picker-add-root".to_owned(),
                     Target::AddSuggestedRoot(_) => format!("picker-suggested-root-{at}"),
                     _ => format!("chooser-row-{at}"),
@@ -2441,6 +2869,7 @@ impl Render for Chooser {
             },
             Some(Target::Unusable(_)) => (None, None),
             Some(Target::OpenFolder) => (Some("choose a folder"), None),
+            Some(Target::OpenRemoteProject(_)) => (Some("open on server"), None),
             Some(Target::AddRoot) => (Some("add a project root"), None),
             Some(Target::AddSuggestedRoot(_)) => (Some("add as project root"), None),
             _ => (Some(enter), other),
@@ -4084,5 +4513,111 @@ mod offer_tests {
             fresh.to_str().unwrap(),
         );
         assert!(by_explicit.iter().any(|r| r.target.makes()));
+    }
+
+    #[test]
+    fn main_picker_shows_open_project_on_remote_under_more_never_add_server() {
+        let srv = crate::hosts::ServerId::parse("srv-build").unwrap();
+        let (top_actions, more_actions) =
+            action_rows_split(false, false, &[(srv.clone(), "build".into())]);
+        assert!(
+            top_actions
+                .iter()
+                .chain(&more_actions)
+                .all(|r| !r.title.to_lowercase().contains("add server")),
+            "project picker must never show Add server…"
+        );
+        assert!(top_actions.iter().all(|r| r.project.is_empty()));
+        let remote_row = more_actions
+            .iter()
+            .find(|r| r.target == Target::OpenRemoteProject(srv.clone()))
+            .expect("expected Open project on build…");
+        assert_eq!(remote_row.project, "More");
+        assert_eq!(remote_row.title, "Open project on build…");
+
+        let remote_actions = action_rows_for(true, true, &[(srv, "build".into())]);
+        assert!(remote_actions.is_empty());
+    }
+
+    #[test]
+    fn remote_picker_uses_server_browse_and_validation_never_local_fs() {
+        use chasm_protocol::{CheckoutValidation, DirectoryEntry};
+        let tmp = tempfile::tempdir().unwrap();
+        let same_path = tmp.path().to_str().unwrap().to_owned();
+        let missing_rows = remote_path_rows(
+            "build",
+            &same_path,
+            Some(&(same_path.clone(), CheckoutValidation::Missing {})),
+            None,
+        );
+        assert_eq!(missing_rows.len(), 1);
+        assert!(matches!(missing_rows[0].target, Target::Unusable(_)));
+
+        let valid_rows = remote_path_rows(
+            "build",
+            &same_path,
+            Some(&(
+                same_path.clone(),
+                CheckoutValidation::Valid {
+                    path: same_path.clone(),
+                    kind: ProjectKind::Git,
+                    project: None,
+                    profile: None,
+                    main: Some(same_path.clone()),
+                    branch: Some("main".into()),
+                    head: None,
+                },
+            )),
+            Some(&(
+                "/srv".into(),
+                None,
+                vec![DirectoryEntry {
+                    name: "app".into(),
+                    path: "/srv/app".into(),
+                }],
+            )),
+        );
+        assert!(
+            valid_rows
+                .iter()
+                .any(|r| r.target == Target::OpenRepo(same_path.clone()))
+        );
+        assert_eq!(
+            remote_complete_from_entries(
+                "/srv/a",
+                Some(&(
+                    "/srv".into(),
+                    None,
+                    vec![DirectoryEntry {
+                        name: "app".into(),
+                        path: "/srv/app".into(),
+                    }],
+                )),
+            )
+            .as_deref(),
+            Some("/srv/app/")
+        );
+        let model = SidebarModel::default();
+        let rows = project_rows_for_host(&model, None, None, &same_path, &[], 0, true);
+        assert!(
+            rows.iter()
+                .all(|r| r.target != Target::OpenRepo(same_path.clone())),
+            "remote project_rows_for_host must never call local typed_dir"
+        );
+        // Stale browse entries from `/home/dev` must never show for `/other/`.
+        let stale_rows = remote_path_rows(
+            "build",
+            "/other/",
+            None,
+            Some(&(
+                "/home/dev".into(),
+                None,
+                vec![DirectoryEntry {
+                    name: "secret".into(),
+                    path: "/home/dev/secret".into(),
+                }],
+            )),
+        );
+        assert!(stale_rows.is_empty());
     }
 }

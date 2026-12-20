@@ -99,7 +99,7 @@ mod status_items;
 #[cfg(test)]
 mod subagent_tests;
 mod support;
-mod terminal_links;
+pub(crate) mod terminal_links;
 mod terminal_to_chat;
 mod themes;
 mod toasts;
@@ -3075,6 +3075,9 @@ impl Shell {
             resume: None,
             fork: false,
             ask_approvals: false,
+            model: None,
+            effort: None,
+            mode: None,
             last_picked: intent.last_picked(),
         };
         self.notice = None;
@@ -3910,6 +3913,7 @@ impl Shell {
                 {
                     self.pending_worktree_forms.insert(*session);
                 }
+                self.chat_made(id, *session);
                 if let AgentIntent::Attach(text) = &intent {
                     self.to_chat.add(*session, text);
                 }
@@ -5054,6 +5058,8 @@ pub(crate) enum WindowEvent {
     StepLine { forward: bool },
     NextAttention(Option<chasm_protocol::AttentionRank>),
     OpenSearchHit { host: HostId, hit: Box<HistoryHit> },
+    SwitchHost(crate::hosts::ServerId),
+    OpenRemoteProject(crate::hosts::ServerId),
 }
 
 impl gpui::EventEmitter<WindowEvent> for Shell {}
@@ -5106,6 +5112,21 @@ impl Root {
                     WindowEvent::OpenSearchHit { host, hit } => {
                         this.open_search_hit(host.clone(), hit.clone(), window, cx)
                     }
+                    WindowEvent::SwitchHost(server_id) => {
+                        let host = HostId::Remote(server_id.clone());
+                        this.collapsed_hosts.remove(&host);
+                        this.activate_host(host, window, cx);
+                        cx.notify();
+                    }
+                    WindowEvent::OpenRemoteProject(server_id) => {
+                        let host = HostId::Remote(server_id.clone());
+                        this.collapsed_hosts.remove(&host);
+                        this.activate_host(host.clone(), window, cx);
+                        if let Some(shell) = this.shells.get(&host).cloned() {
+                            shell.update(cx, |s, cx| s.open_project(window, cx));
+                        }
+                        cx.notify();
+                    }
                 },
             );
             shell_subs.insert(id.clone(), sub);
@@ -5135,6 +5156,21 @@ impl Root {
                                 WindowEvent::OpenSearchHit { host, hit } => {
                                     this.open_search_hit(host.clone(), hit.clone(), window, cx)
                                 }
+                                WindowEvent::SwitchHost(server_id) => {
+                                    let host = HostId::Remote(server_id.clone());
+                                    this.collapsed_hosts.remove(&host);
+                                    this.activate_host(host, window, cx);
+                                    cx.notify();
+                                }
+                                WindowEvent::OpenRemoteProject(server_id) => {
+                                    let host = HostId::Remote(server_id.clone());
+                                    this.collapsed_hosts.remove(&host);
+                                    this.activate_host(host.clone(), window, cx);
+                                    if let Some(shell) = this.shells.get(&host).cloned() {
+                                        shell.update(cx, |s, cx| s.open_project(window, cx));
+                                    }
+                                    cx.notify();
+                                }
                             },
                         );
                         this.shell_subs.insert(host_id.clone(), sub);
@@ -5155,6 +5191,54 @@ impl Root {
                         if &this.active_host == host_id {
                             this.activate_host(HostId::Local, window, cx);
                         }
+                        cx.notify();
+                    }
+                }
+                HostChange::Replaced(host_id) => {
+                    if !host_id.is_local()
+                        && let Some(handle) = registry.read(cx).get(host_id)
+                    {
+                        let was_active = &this.active_host == host_id;
+                        if let HostId::Remote(srv_id) = host_id {
+                            this.while_away.remove(srv_id);
+                            this.recovery.cancel(srv_id);
+                        }
+                        crate::resources::Latest::remove_host(host_id, cx);
+                        let paths = this.paths.clone();
+                        let shell =
+                            cx.new(|cx| Shell::new_for_host(handle, paths, was_active, window, cx));
+                        let sub = cx.subscribe_in(
+                            &shell,
+                            window,
+                            |this, _, event: &WindowEvent, window, cx| match event {
+                                WindowEvent::StepLine { forward } => {
+                                    this.step_line_across_hosts(*forward, window, cx)
+                                }
+                                WindowEvent::NextAttention(rank) => {
+                                    this.next_attention_across_hosts(*rank, window, cx)
+                                }
+                                WindowEvent::OpenSearchHit { host, hit } => {
+                                    this.open_search_hit(host.clone(), hit.clone(), window, cx)
+                                }
+                                WindowEvent::SwitchHost(server_id) => {
+                                    let host = HostId::Remote(server_id.clone());
+                                    this.collapsed_hosts.remove(&host);
+                                    this.activate_host(host, window, cx);
+                                    cx.notify();
+                                }
+                                WindowEvent::OpenRemoteProject(server_id) => {
+                                    let host = HostId::Remote(server_id.clone());
+                                    this.collapsed_hosts.remove(&host);
+                                    this.activate_host(host.clone(), window, cx);
+                                    if let Some(shell) = this.shells.get(&host).cloned() {
+                                        shell.update(cx, |s, cx| s.open_project(window, cx));
+                                    }
+                                    cx.notify();
+                                }
+                            },
+                        );
+                        this.shell_subs.insert(host_id.clone(), sub);
+                        this.shells.insert(host_id.clone(), shell);
                         cx.notify();
                     }
                 }
@@ -5447,17 +5531,9 @@ impl Root {
                 cx.notify();
             }
             HostAction::Settings(server_id) => {
-                let name = HostRegistry::try_global(cx).map_or_else(
-                    || server_id.to_string(),
-                    |r| {
-                        r.read(cx)
-                            .host_display_name(&HostId::Remote(server_id.clone()))
-                            .to_owned()
-                    },
-                );
                 let active = self.active_shell().clone();
                 active.update(cx, |s, cx| {
-                    s.hint(format!("Server settings for {name}"), cx);
+                    s.open_server_settings(server_id, window, cx);
                 });
             }
             HostAction::ServerMenu(server_id, _at) => {
@@ -6148,7 +6224,9 @@ impl Shell {
             )
             .on_action(
                 cx.listener(|this, asked: &crate::chat::MentionMenu, _, cx| {
-                    let file = crate::file_actions::FileTarget::linked(None, &asked.path, None);
+                    let host = this.host.id().clone();
+                    let file =
+                        crate::file_actions::FileTarget::linked_on(host, None, &asked.path, None);
                     let asked = crate::file_actions::FileMenuRequested { file, at: asked.at };
                     this.open_file_menu(&asked, cx);
                 }),

@@ -84,7 +84,9 @@ impl Shell {
                 return self.project_blocked(cmd, cx).and_then(why);
             }
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
-            Cmd::ShowSettings | Cmd::ShowDiagnostics | Cmd::AddProjectRoot => return None,
+            Cmd::ShowSettings | Cmd::ShowDiagnostics | Cmd::AddProjectRoot | Cmd::AddServer => {
+                return None;
+            }
             Cmd::RevealLogs
             | Cmd::OpenDaemonLog
             | Cmd::RevealDataFolder
@@ -609,7 +611,9 @@ impl Shell {
                     {
                         this.toast("Port changed. Choose a port again.", None, cx);
                     }
-                    PaletteEvent::Port(port, ..) if port.target.can_open() => {
+                    PaletteEvent::Port(port, ..)
+                        if this.host.id().is_local() && port.target.can_open() =>
+                    {
                         crate::dev_control::open_url(&port.target.external_url(), cx)
                     }
                     PaletteEvent::Port(port, ..) => {
@@ -617,7 +621,11 @@ impl Shell {
                         if !crate::dev_control::enabled() {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                         }
-                        this.toast(format!("Copied {text}"), None, cx);
+                        if !this.host.id().is_local() {
+                            this.toast(format!("Copied {text} (remote port)"), None, cx);
+                        } else {
+                            this.toast(format!("Copied {text}"), None, cx);
+                        }
                     }
                     PaletteEvent::Stop(job, ..) => {
                         this.stop_job(job.pid, job.start_us, job.command.clone(), cx)

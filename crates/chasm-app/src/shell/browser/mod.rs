@@ -259,7 +259,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if cfg!(windows) {
+        if cfg!(windows) || !self.host.id().is_local() {
             return;
         }
         let browser = self
@@ -279,6 +279,9 @@ impl Shell {
     ) {
         if cfg!(windows) {
             return;
+        }
+        if !self.host.id().is_local() {
+            return self.hint("The in-app browser isn't available on remote servers.", cx);
         }
         self.unmaximise_browser(cx);
         let replacing_changes = self.shown_changes().is_some();

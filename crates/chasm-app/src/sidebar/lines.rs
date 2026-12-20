@@ -767,15 +767,19 @@ pub(super) fn ports_badge(
         },
         _ => menu::MenuTarget::Jobs(jobs),
     };
+    let is_remote = !cx.props.host.is_local();
     let mut tip: Vec<String> = ports
         .iter()
         .map(|p| match p.listener.web {
+            Some(true) if is_remote => format!("{} · remote web port", p.raw_host()),
             Some(true) => format!("{} · a web page", p.external_url()),
             Some(false) => format!("{} · not a web page", p.raw_host()),
             None => p.raw_host(),
         })
         .collect();
-    tip.push(if first.is_web() {
+    tip.push(if is_remote {
+        "Click to view or copy remote port".to_owned()
+    } else if first.is_web() {
         "Click to open · Right-click for more options".to_owned()
     } else {
         "Click to open or copy".to_owned()
@@ -799,7 +803,7 @@ pub(super) fn ports_badge(
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_click(move |event: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            if first.is_web() {
+            if !is_remote && first.is_web() {
                 crate::dev_control::open_url(&first.external_url(), cx);
             } else {
                 on_click(

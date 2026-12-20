@@ -269,8 +269,11 @@ impl ChangesView {
     }
 
     /// Shows the file at `path`, relative to the worktree, whole at
-    /// `line`. A folder project's file shows the same way.
+    /// `line`. Disabled on remote hosts so a matching local path is never read.
     pub fn open_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).host().is_local() {
+            return;
+        }
         if let Some(folder) = &self.folder {
             let path = Path::new(&folder.path).join(path);
             return self.visit(FileRef::Local(path), line, cx);
@@ -280,8 +283,11 @@ impl ChangesView {
 
     /// Shows the local file at `path`, which may be outside the worktree,
     /// whole at `line`. A file in the worktree shows as a citation of it
-    /// does.
+    /// does. Refused on remote hosts so a matching local path is never read.
     pub fn view_local(&mut self, path: PathBuf, line: Option<u32>, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).host().is_local() {
+            return;
+        }
         if self.folder.is_none()
             && let Some(worktree) = &self.worktree
             && let (Ok(root), Ok(file)) = (
@@ -426,6 +432,9 @@ impl ChangesView {
                 }
             }
             Place::File { file, line, top } => {
+                if !self.hub.read(cx).host().is_local() {
+                    return;
+                }
                 let (shown, local, path, read): (_, _, _, Reader) = match file {
                     FileRef::Worktree(path) => {
                         let Some(worktree) = self.worktree.clone() else {

@@ -91,6 +91,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let BrowserCalled { call, request } = called.clone();
+        if !self.host.id().is_local() {
+            return reply(
+                &self.hub,
+                call,
+                Err("The in-app browser is only available for local sessions.".into()),
+                cx,
+            );
+        }
         match self.browsers.get(&request.session).cloned() {
             Some(browser) => {
                 browser.update(cx, |b, cx| b.agent_call(call, request.command, window, cx))

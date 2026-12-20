@@ -365,8 +365,6 @@ pub(crate) fn prune_activity(tx: &Connection, cutoff: i64) -> rusqlite::Result<u
 
 /// Lists subdirectories of an absolute directory path, bounded by
 /// [`MAX_DIRECTORY_ENTRIES`] and paginated lexicographically with `after`.
-/// Wired to `FetchReq::BrowseDirectory` once `publish/mod.rs` enables it.
-#[allow(dead_code)]
 pub(crate) fn browse_directory(
     path: &str,
     after: Option<&str>,
@@ -451,8 +449,6 @@ pub(crate) fn browse_directory(
 
 /// Validates a path on this host as a Git checkout or folder project without
 /// creating or modifying anything.
-/// Wired to `FetchReq::ValidateCheckout` once `publish/mod.rs` enables it.
-#[allow(dead_code)]
 pub(crate) fn validate_checkout(
     db: &Connection,
     config: &chasm_config::Config,

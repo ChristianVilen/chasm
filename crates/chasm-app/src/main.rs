@@ -60,6 +60,7 @@ mod remove_worktree;
 mod resources;
 mod root_sheet;
 mod search;
+mod servers;
 mod settings;
 mod sheet;
 mod shell;

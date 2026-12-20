@@ -140,13 +140,21 @@ fn edit_click(window: &gpui::Window, cx: &gpui::App) -> bool {
 /// open at `line`.
 fn file_menu(chat: WeakEntity<ChatView>, paths: Vec<PathBuf>, line: Option<u32>) -> LinkMenu {
     Box::new(move |at, _, cx| {
-        let Some(path) = paths.iter().find(|p| p.exists()).or(paths.first()) else {
+        let is_remote = chat
+            .read_with(cx, |chat, cx| chat.is_remote(cx))
+            .unwrap_or(false);
+        let path = if is_remote {
+            paths.first()
+        } else {
+            paths.iter().find(|p| p.exists()).or(paths.first())
+        };
+        let Some(path) = path.cloned() else {
             return;
         };
-        let path = path.clone();
         chat.update(cx, |chat, cx| {
             let root = chat.worktree().map(|w| w.path);
-            let file = FileTarget::linked(root.as_deref(), &path, line);
+            let host = chat.host_id(cx);
+            let file = FileTarget::linked_on(host, root.as_deref(), &path, line);
             cx.emit(FileMenuRequested { file, at });
         })
         .ok();
@@ -678,6 +686,29 @@ impl ChatView {
     /// files are listed now, if that changed since they last did, or
     /// `restyle` asks for new styles anyway.
     pub(super) fn style_links(&mut self, restyle: bool, cx: &mut Context<Self>) -> bool {
+        if self.is_remote(cx) {
+            let had = self.links_for.take().is_some();
+            if !restyle && !had && self.markup.file_links.is_none() && self.markup.image.is_none() {
+                return false;
+            }
+            let tables = style::table_tools(self.tables.clone(), self.zoom);
+            let allow_url: Rc<dyn Fn(&str) -> bool> =
+                Rc::new(|u| !crate::shell::terminal_links::is_local_only_url(u));
+            let remote_style = |mut markup: MarkupStyle| {
+                markup.allow_url = Some(allow_url.clone());
+                Rc::new(markup)
+            };
+            let reply = |mut markup: MarkupStyle| {
+                markup.tables = Some(tables.clone());
+                remote_style(markup)
+            };
+            self.markup = reply(style::chat_markup(true, self.zoom));
+            self.markup_plain = reply(style::chat_markup(false, self.zoom));
+            self.markup_thought = remote_style(style::thought_markup(true, self.zoom));
+            self.markup_thought_plain = remote_style(style::thought_markup(false, self.zoom));
+            self.markup_prompt = remote_style(style::prompt_markup(self.zoom));
+            return true;
+        }
         let worktree = self.facts.as_ref().and_then(|f| f.worktree.as_ref());
         let folder = matches!(
             self.facts.as_ref().and_then(|f| f.place),
@@ -1557,6 +1588,7 @@ mod tests {
         cx.update(|window, cx| menu(point(px(5.), px(6.)), window, cx));
         cx.run_until_parked();
         let cited = FileTarget {
+            host: crate::hosts::HostId::Local,
             root: root.display().to_string(),
             path: "notes/plan.md".into(),
             diff: None,

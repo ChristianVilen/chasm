@@ -466,7 +466,8 @@ impl ChatView {
     ) {
         let file = named.then(|| {
             let root = self.worktree().map(|w| w.path);
-            crate::file_actions::FileTarget::linked(root.as_deref(), &image, None)
+            let host = self.host_id(cx);
+            crate::file_actions::FileTarget::linked_on(host, root.as_deref(), &image, None)
         });
         cx.emit(crate::file_actions::ImageMenuRequested { image, file, at });
     }
@@ -649,9 +650,18 @@ impl ImageHost for ChatView {
         self.mark_local(window, cx)
     }
 
-    fn image_menu_file(&self, image: &std::path::Path) -> Option<crate::file_actions::FileTarget> {
+    fn image_host_id(&self, cx: &App) -> crate::hosts::HostId {
+        self.host_id(cx)
+    }
+
+    fn image_menu_file(
+        &self,
+        image: &std::path::Path,
+        cx: &App,
+    ) -> Option<crate::file_actions::FileTarget> {
         let root = self.worktree().map(|w| w.path);
-        Some(crate::file_actions::FileTarget::linked(
+        Some(crate::file_actions::FileTarget::linked_on(
+            self.host_id(cx),
             root.as_deref(),
             image,
             None,
@@ -694,8 +704,17 @@ pub(crate) trait ImageHost: Sized + 'static {
 
     fn mark_image(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
+    /// Owning host for the viewed image (defaults to local).
+    fn image_host_id(&self, _cx: &App) -> crate::hosts::HostId {
+        crate::hosts::HostId::Local
+    }
+
     /// The file target the menu of the image file at `image` acts on.
-    fn image_menu_file(&self, _image: &std::path::Path) -> Option<crate::file_actions::FileTarget> {
+    fn image_menu_file(
+        &self,
+        _image: &std::path::Path,
+        _cx: &App,
+    ) -> Option<crate::file_actions::FileTarget> {
         None
     }
 
@@ -782,7 +801,8 @@ pub(crate) trait ImageHost: Sized + 'static {
         use crate::sidebar::menu::{OpenIn, Pick, image_menu};
         let at = self.image_viewer().as_ref()?.menu?;
         let (image, named) = self.viewed_file(cx)?;
-        let file = named.then(|| self.image_menu_file(&image)).flatten();
+        let is_remote = !self.image_host_id(cx).is_local();
+        let file = named.then(|| self.image_menu_file(&image, cx)).flatten();
         let items = image_menu(&image, file.as_ref());
         let (pick, dismiss) = (cx.entity().downgrade(), cx.entity().downgrade());
         let close = |this: &mut Self| {
@@ -800,8 +820,12 @@ pub(crate) trait ImageHost: Sized + 'static {
                         Pick::Copy(text) => {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
                         }
-                        Pick::OpenIn(OpenIn::FileManager) => crate::shell::reveal(&image, cx),
-                        Pick::OpenIn(OpenIn::Editor) => this.edit_image(image.clone(), cx),
+                        Pick::OpenIn(OpenIn::FileManager) if !is_remote => {
+                            crate::shell::reveal(&image, cx)
+                        }
+                        Pick::OpenIn(OpenIn::Editor) if !is_remote => {
+                            this.edit_image(image.clone(), cx)
+                        }
                         _ => {}
                     }
                     cx.notify();

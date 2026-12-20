@@ -305,6 +305,7 @@ impl Shell {
                         busy,
                         merge_busy: busy.filter(|_| merge_busy),
                         pr: group.and_then(|w| w.pr.as_ref()).map(|pr| pr.url.as_str()),
+                        remote: !self.host.id().is_local(),
                     },
                 ))
             }
@@ -546,9 +547,20 @@ impl Shell {
                         menu::Pick::Focus(Some(project)) => this.focus_on(project, cx),
                         menu::Pick::Focus(None) => this.set_focused(false, cx),
                         menu::Pick::Processes(scope) => this.open_processes(scope, window, cx),
-                        menu::Pick::OpenUrl(url) => crate::dev_control::open_url(&url, cx),
                         menu::Pick::OpenBeside(session, url) => {
                             this.open_beside_chat(session, url, window, cx)
+                        }
+                        menu::Pick::OpenUrl(url) => {
+                            if !this.host.id().is_local()
+                                && crate::shell::terminal_links::is_local_only_url(&url)
+                            {
+                                this.toast(format!("Copied {url} (remote loopback)"), None, cx);
+                                if !crate::dev_control::enabled() {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                                }
+                            } else {
+                                crate::dev_control::open_url(&url, cx)
+                            }
                         }
                         menu::Pick::Copy(text) => this.copy(text, cx),
                         menu::Pick::CopyMessage(text) => {

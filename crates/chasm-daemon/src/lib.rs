@@ -879,7 +879,7 @@ impl Shared {
             phase,
             scheduler_enabled,
             remote_launch: true,
-            remote_browse: false,
+            remote_browse: true,
         }
     }
 

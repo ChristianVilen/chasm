@@ -470,17 +470,18 @@ fn folder(path: &str) -> Option<&str> {
 /// Copying a changed file's path, and its menu.
 impl ChangesView {
     /// The file at `index` of the listing, with its diff once read.
-    pub(super) fn file_target(&self, index: usize) -> Option<FileTarget> {
+    pub(super) fn file_target(&self, index: usize, cx: &App) -> Option<FileTarget> {
         let root = &self.worktree.as_ref()?.path;
         let path = &self.files().get(index)?.path;
         let diff = match self.patches.get(path) {
             Some(Patch::Ready { prepared, .. }) => Some(prepared.unified(path)),
             _ => None,
         };
+        let host = self.hub.read(cx).host().clone();
         Some(FileTarget {
             whole: self.whole_label(index),
             discards: self.file_discards(index),
-            ..FileTarget::at(root, root, path, diff)
+            ..FileTarget::at_on(host, root, root, path, diff)
         })
     }
 
@@ -506,7 +507,7 @@ impl ChangesView {
     /// Puts the path of the file at `index` on the clipboard, and has its
     /// buttons say so for a moment.
     pub(super) fn copy_path(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(file) = self.file_target(index) else {
+        let Some(file) = self.file_target(index, cx) else {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(file.path.clone()));
@@ -537,7 +538,7 @@ impl ChangesView {
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
-            if let Some(file) = this.file_target(index) {
+            if let Some(file) = this.file_target(index, cx) {
                 let at = event.position;
                 cx.emit(ChangesEvent::FileMenu(FileMenuRequested { file, at }));
             }

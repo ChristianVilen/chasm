@@ -519,8 +519,11 @@ fn the_global_popup_is_in_no_worktree_beside_the_worktrees_own() {
     assert!(started.direnv_keys.is_empty());
 
     // Once its shell has exited, its next run starts in the home directory.
+    // Keep the viewer open until the run exits so the shim finishes reading
+    // the buffered input frames under load.
     let pid = fx.child_pid(first, "1");
-    fx.viewer(first, "1").type_line("cd /tmp; exit");
+    let mut viewer = fx.viewer(first, "1");
+    viewer.type_line("cd /tmp; exit");
     wait_until(
         "the global popup's run to end",
         || matches!(fx.run(first, "1"), Some(r) if matches!(r.state, RunState::Exited { .. })),

@@ -146,6 +146,9 @@ pub struct MarkupStyle {
     /// Resolves explicit link destinations left over after web, mail and
     /// source-file links.
     pub explicit_link: Option<ExplicitLink>,
+    /// Optional predicate restricting which otherwise-openable web/mail URLs
+    /// become clickable links (used on remote hosts to block loopback URLs).
+    pub allow_url: Option<AllowUrl>,
     /// A preview and fallback link for an image in a text leaf.
     pub image: Option<ImagePreview>,
     /// Sets images next to each other in their text side by side, where
@@ -161,6 +164,8 @@ pub struct MarkupStyle {
 
 /// The link to the file `text` cites, if it cites one that exists.
 pub type FileLinks = Rc<dyn Fn(&str, bool) -> Option<Link>>;
+/// Whether a web or mail address may be a link.
+pub type AllowUrl = Rc<dyn Fn(&str) -> bool>;
 /// Its arguments are the image's source, the body it is in and how the
 /// document says it shows.
 pub type ImagePreview =
@@ -556,6 +561,7 @@ impl MarkupStyle {
             file_links: None,
             web_link: None,
             explicit_link: None,
+            allow_url: None,
             image: None,
             image_rows: false,
             disclosure: None,
@@ -1436,9 +1442,15 @@ impl<'a> Renderer<'a> {
             };
             run = span.link.as_deref().zip(carded.clone());
             let link = match span.link.as_deref() {
-                Some(url) if is_openable(url) => (style.web_link.as_ref())
-                    .and_then(|resolve| resolve(url))
-                    .or_else(|| Some(Link::Url(url.to_owned().into()))),
+                Some(url)
+                    if is_openable(url)
+                        && style.allow_url.as_ref().is_none_or(|allow| allow(url)) =>
+                {
+                    (style.web_link.as_ref())
+                        .and_then(|resolve| resolve(url))
+                        .or_else(|| Some(Link::Url(url.to_owned().into())))
+                }
+                Some(url) if is_openable(url) => None,
                 Some(_) if fallback.is_some() => fallback,
                 Some(_) if carded.is_some() => carded,
                 Some(url) => files

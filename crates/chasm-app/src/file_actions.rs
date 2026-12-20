@@ -10,6 +10,7 @@ use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
 use gpui::{Div, Pixels, Point, SharedString, Stateful, div, prelude::*};
 
+use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
 use crate::style;
 
@@ -19,6 +20,8 @@ pub const COPIED_SHOWN: std::time::Duration = std::time::Duration::from_millis(1
 /// A changed or linked file, as its menu acts on it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FileTarget {
+    /// The host owning this path. Remote paths are never statted or opened locally.
+    pub host: HostId,
     /// The root of its worktree.
     pub root: String,
     /// Relative to `root`, `/`-separated, as git and agents name it; the
@@ -33,6 +36,7 @@ pub struct FileTarget {
     /// The line it opens in the editor at, counted from 1.
     pub line: Option<u32>,
     /// It was there when the menu opened, so it can be opened or revealed.
+    /// Always `false` for remote hosts.
     pub exists: bool,
     /// Its uncommitted changes show, which can be discarded.
     pub discards: Option<crate::changes::Discards>,
@@ -41,9 +45,16 @@ pub struct FileTarget {
 }
 
 impl FileTarget {
-    /// The file at `path`, absolute or relative to `cwd`, in the worktree
+    /// The local file at `path`, absolute or relative to `cwd`, in the worktree
     /// at `root`.
+    #[cfg(test)]
     pub fn at(root: &str, cwd: &str, path: &str, diff: Option<String>) -> Self {
+        Self::at_on(HostId::Local, root, cwd, path, diff)
+    }
+
+    /// The file at `path`, absolute or relative to `cwd`, in the worktree
+    /// at `root` on `host`. Only local hosts check whether the path exists.
+    pub fn at_on(host: HostId, root: &str, cwd: &str, path: &str, diff: Option<String>) -> Self {
         let root = root.trim_end_matches('/');
         let absolute = match path.starts_with('/') {
             true => path.to_owned(),
@@ -53,8 +64,10 @@ impl FileTarget {
             .and_then(|p| p.strip_prefix('/'))
             .unwrap_or(&absolute)
             .to_owned();
+        let exists = host.is_local() && std::path::Path::new(&absolute).exists();
         FileTarget {
-            exists: std::path::Path::new(&absolute).exists(),
+            host,
+            exists,
             root: root.to_owned(),
             path,
             diff,
@@ -66,9 +79,22 @@ impl FileTarget {
         }
     }
 
-    /// The file a link names at `path`, absolute, in the worktree at
+    /// The local file a link names at `path`, absolute, in the worktree at
     /// `root` if it has one, to open at `line`.
+    #[cfg(test)]
     pub fn linked(root: Option<&str>, path: &std::path::Path, line: Option<u32>) -> Self {
+        Self::linked_on(HostId::Local, root, path, line)
+    }
+
+    /// The file a link names at `path`, absolute, in the worktree at `root`
+    /// on `host` if it has one, to open at `line`. Only local hosts check
+    /// whether the path exists.
+    pub fn linked_on(
+        host: HostId,
+        root: Option<&str>,
+        path: &std::path::Path,
+        line: Option<u32>,
+    ) -> Self {
         let inside = root.and_then(|root| path.strip_prefix(root).ok());
         let shown = match inside {
             Some(inside) => (inside.components())
@@ -77,14 +103,16 @@ impl FileTarget {
                 .join("/"),
             None => path.display().to_string(),
         };
+        let exists = host.is_local() && path.exists();
         FileTarget {
+            host,
             root: root.unwrap_or_default().trim_end_matches('/').to_owned(),
             path: shown,
             diff: None,
             changed: false,
             turn: None,
             line,
-            exists: path.exists(),
+            exists,
             discards: None,
             whole: None,
         }

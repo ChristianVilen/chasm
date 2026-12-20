@@ -133,6 +133,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::RevealCrashReports
         | Cmd::CopySupportInfo
         | Cmd::AddProjectRoot
+        | Cmd::AddServer
         | Cmd::CommandPalette
         | Cmd::SwitchProfile
         | Cmd::LastProfile
@@ -392,6 +393,7 @@ impl Shell {
             Cmd::RevealCrashReports => return self.reveal_crash_reports(cx),
             Cmd::CopySupportInfo => return self.copy_support_info(cx),
             Cmd::AddProjectRoot => return self.add_project_root(window, cx),
+            Cmd::AddServer => return self.add_server(window, cx),
             Cmd::OpenFile => return self.pick_file(window, cx),
             Cmd::SearchFiles => return self.search_files(window, cx),
             Cmd::OpenInEditor => {
@@ -883,10 +885,10 @@ impl Shell {
                 cx.new(|cx| Chooser::new(mode, rows, window, cx))
             }
             chooser::Mode::Projects(opens) => {
-                let hub = self.hub.clone();
+                let handle = self.host.clone();
                 let model = self.model.clone();
                 let profile = self.profile.clone().filter(|_| self.all.multi());
-                cx.new(|cx| Chooser::projects(hub, model, profile, opens, window, cx))
+                cx.new(|cx| Chooser::projects_on(&handle, model, profile, opens, window, cx))
             }
         };
         let events = cx.subscribe_in(
@@ -1127,6 +1129,10 @@ impl Shell {
                     this.toast(format!("{file} is in the Trash"), None, cx)
                 }
                 SettingsEvent::AskForStatusItem => this.ask_for_status_item(cx),
+                SettingsEvent::SwitchHost(server_id) => {
+                    this.close_page(cx);
+                    cx.emit(super::WindowEvent::SwitchHost(server_id.clone()));
+                }
                 SettingsEvent::Close => this.close_page(cx),
             },
         );
@@ -1162,6 +1168,31 @@ impl Shell {
         self.open_project_roots(window, cx);
         if let Some(open) = &self.settings {
             open.view.update(cx, |page, cx| page.add_root(window, cx));
+        }
+    }
+
+    /// Shows Settings → Servers focused on `server_id`.
+    pub(super) fn open_server_settings(
+        &mut self,
+        server_id: crate::hosts::ServerId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(window, cx);
+        if let Some(open) = &self.settings {
+            open.view.update(cx, |page, cx| {
+                page.focus_server(server_id, cx);
+            });
+        }
+    }
+
+    /// Opens Settings → Servers with the Add server modal open.
+    pub(super) fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        if let Some(open) = &self.settings {
+            open.view.update(cx, |page, cx| {
+                page.open_add_server(window, cx);
+            });
         }
     }
 
@@ -1343,6 +1374,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() {
+            return self.hint(
+                "Local file previews aren't available on remote servers.",
+                cx,
+            );
+        }
         use crate::chat::attachments::video;
         if video::is_video_path(&view.path) && view.path.is_file() {
             video::open(&view.path, cx);
@@ -1628,7 +1665,7 @@ impl Shell {
         let Some(cwd) = hit.cwd.clone() else {
             return self.hint("The agent didn't record where this session ran.", cx);
         };
-        if !std::path::Path::new(&cwd).is_dir() {
+        if self.host.id().is_local() && !std::path::Path::new(&cwd).is_dir() {
             return self.hint("The directory this session ran in is gone.", cx);
         }
         if self.new_agent.is_some() {
@@ -1660,7 +1697,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if search::missing_directory(hit) {
+        if self.host.id().is_local() && search::missing_directory(hit) {
             if palette.is_none()
                 && let Some(open) = &self.history
             {
@@ -1688,6 +1725,10 @@ impl Shell {
 
     fn chose(&mut self, target: Target, opens: Opens, cx: &mut Context<Self>) {
         self.focus_selected = true;
+        if let Target::OpenRemoteProject(server_id) = target {
+            cx.emit(super::WindowEvent::OpenRemoteProject(server_id));
+            return;
+        }
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; the layout can't change now.", cx);
         }
@@ -1702,7 +1743,8 @@ impl Shell {
             Target::Project(project) => self.switch_project(project, cx),
             // The chooser makes the project, or does what its actions
             // do, before it ends.
-            Target::Create { .. }
+            Target::OpenRemoteProject(_)
+            | Target::Create { .. }
             | Target::Unusable(_)
             | Target::OpenFolder
             | Target::AddRoot
@@ -1738,6 +1780,13 @@ impl Shell {
         how: OpenIn,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() {
+            let what = match how {
+                OpenIn::FileManager => crate::open_in::REVEAL,
+                OpenIn::Editor => "Open in editor",
+            };
+            return self.hint(format!("{what} isn't available on remote servers."), cx);
+        }
         let path = std::path::PathBuf::from(&worktree.path);
         match how {
             _ if !path.is_dir() => self.hint(format!("{} doesn't exist", path.display()), cx),
@@ -1778,6 +1827,13 @@ impl Shell {
         how: OpenIn,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() {
+            let what = match how {
+                OpenIn::FileManager => crate::open_in::REVEAL,
+                OpenIn::Editor => "Open in editor",
+            };
+            return self.hint(format!("{what} isn't available on remote servers."), cx);
+        }
         let path = std::path::PathBuf::from(path);
         match how {
             _ if !path.exists() => {
@@ -1819,6 +1875,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() {
+            return self.hint("Remote files can't be opened locally.", cx);
+        }
         use crate::chat::file_links::{is_html, is_image};
         let path = &open.path;
         let Ok(meta) = std::fs::metadata(path) else {
@@ -1859,6 +1918,9 @@ impl Shell {
     /// Opens the config file in the editor, at `line` if the editor takes
     /// one.
     pub(super) fn open_config(&mut self, line: Option<u32>, cx: &mut Context<Self>) {
+        if !self.host.id().is_local() {
+            return self.hint("Editing remote config files isn't available yet.", cx);
+        }
         match self.app_config(cx) {
             Some(config) => {
                 // A config that was never written is made empty to edit.

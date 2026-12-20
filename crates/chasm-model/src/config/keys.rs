@@ -317,6 +317,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "reveal-crash-reports",
     "copy-support-info",
     "add-project-root",
+    "add-server",
     "command-palette",
     "switch-profile",
     "last-profile",

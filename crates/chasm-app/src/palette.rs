@@ -882,6 +882,12 @@ const SPECS: &[Spec] = &[
         "projects folder scan repositories code directory list",
     ),
     spec(
+        "add-server",
+        "Add server…",
+        Group::App,
+        "ssh remote server host connect install linux",
+    ),
+    spec(
         "open-config",
         "Open config file",
         Group::App,

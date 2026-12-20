@@ -540,8 +540,11 @@ impl ChatView {
         };
         let session = self.session;
         let hub = self.hub.read(cx);
+        let is_remote = !hub.host().is_local();
         let main = self.view(hub, &ScopeId::Main {});
         // The command each task's tool call ran, and where it writes.
+        // Never extract output paths on remote hosts so task tooltips never
+        // open a matching local file on disk.
         let calls: Vec<(Option<String>, Option<String>)> = running
             .iter()
             .map(|task| {
@@ -551,7 +554,9 @@ impl ChatView {
                 match call {
                     Some(ItemBody::ToolCall { input, result, .. }) => (
                         input["command"].as_str().map(str::to_owned),
-                        result.as_ref().and_then(|r| output_path(&r.preview)),
+                        (!is_remote)
+                            .then(|| result.as_ref().and_then(|r| output_path(&r.preview)))
+                            .flatten(),
                     ),
                     _ => (None, None),
                 }

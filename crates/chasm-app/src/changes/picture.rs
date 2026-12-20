@@ -688,6 +688,9 @@ impl ChangesView {
         index: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.hub.read(cx).host().is_local() {
+            return None;
+        }
         let file = self.files().get(index)?.clone();
         if file.lines.is_some() || kind(Path::new(&file.path)) != Some(Kind::Image) {
             return None;

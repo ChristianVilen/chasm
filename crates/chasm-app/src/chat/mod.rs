@@ -1203,6 +1203,16 @@ impl ChatView {
             && (!self.checkout_missing || self.answering.is_some())
     }
 
+    /// Whether this chat belongs to a remote server host.
+    pub(super) fn is_remote(&self, cx: &App) -> bool {
+        !self.hub.read(cx).host().is_local()
+    }
+
+    /// The owning host of this chat.
+    pub(super) fn host_id(&self, cx: &App) -> crate::hosts::HostId {
+        self.hub.read(cx).host().clone()
+    }
+
     /// Takes files dropped on the chat or beside it into the composer, as
     /// a drop on the composer would; a chat that takes no drops ignores
     /// them.
@@ -1214,6 +1224,9 @@ impl ChatView {
     ) {
         (self.drop_over, self.drop_over_host) = (false, false);
         cx.notify();
+        if self.is_remote(cx) {
+            return;
+        }
         if self.takes_drops() {
             self.take_in(attachments::dropped(paths.paths()), window, cx);
         }

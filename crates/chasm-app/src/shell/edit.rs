@@ -85,6 +85,9 @@ impl Shell {
         worktree: Option<&WorktreeRef>,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() {
+            return self.hint("Open in editor isn't available on remote servers.", cx);
+        }
         match opens(&path) {
             Opens::Edit => self.edit(path, line, worktree, cx),
             Opens::Reveal => super::reveal(&path, cx),
@@ -104,6 +107,9 @@ impl Shell {
         worktree: Option<&WorktreeRef>,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() {
+            return self.hint("Open in editor isn't available on remote servers.", cx);
+        }
         #[cfg(test)]
         self.edited.push((path.clone(), line));
         if crate::dev_control::enabled() {
@@ -156,6 +162,9 @@ impl Shell {
         line: Option<u32>,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() {
+            return self.hint("Editing remote config files isn't available yet.", cx);
+        }
         let page = self.diagnostics.as_ref().map(|open| open.view.entity_id());
         let worktree = self.worktree_holding(&path);
         let editor = self.app_config(cx).map(|c| c.editor).unwrap_or_default();
