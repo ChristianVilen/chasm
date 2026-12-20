@@ -1,0 +1,1517 @@
+//! SSH-backed [`Connector`] and terminal-stream opener with pre-`ClientCore`
+//! identity verification.
+//!
+//! [`SshConnector`] invokes `chasm bridge` over a locked-down `ssh -T` exec
+//! session (strict host key verification, batch mode, no agent/X11/port
+//! forwarding, bounded connect/startup timeouts, optional ControlMaster reuse,
+//! stderr drained separately). For tests, [`SshTransport::Command`] runs a
+//! custom local command speaking the same bridge protocol.
+//!
+//! Identity enforcement happens **before** `ClientCore` ever receives
+//! `ServerMsg::Welcome`, so pending actions are never replayed to a changed
+//! store or channel. A same-store daemon restart (`Welcome.instance` changes
+//! while `store_id` stays pinned) reconnects cleanly. Automatic
+//! `ShutdownForUpgrade` and local daemon startup are never attempted.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chasm_core::channel::Channel;
+use chasm_core::ipc::IpcStream;
+use chasm_model::{InstanceId, RunSeq, TerminalId};
+use chasm_protocol::{ClientMsg, Refusal, ServerMsg};
+use chasm_shim_protocol::framing::write_frame;
+
+use crate::bridge::{
+    BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame, BridgeHandshake, BridgeMode,
+    BridgeReady, BridgeStatus, BridgeTiming, MAX_DATA_PAYLOAD_LEN, encode_bridge_frame,
+    encode_ping_frame, encode_pong_frame, sanitize_snippet, validate_destination,
+    validate_store_id,
+};
+use crate::conn::Connector;
+use crate::core::IdentityMismatch;
+use crate::terminal::{ShimConnector, Target as TerminalTarget};
+
+/// Maximum bytes retained from remote stderr for diagnostics.
+const MAX_STDERR_TAIL: usize = 16 << 10;
+/// Maximum queued frames waiting to write onto the bridge transport stdin.
+const MAX_BRIDGE_OUT_FRAMES: usize = 1024;
+/// Maximum queued bytes waiting to write onto the bridge transport stdin.
+const MAX_BRIDGE_OUT_BYTES: usize = 32 << 20;
+/// Bounded wait for a wake-probe pong before tearing down a half-open stream.
+const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Grace wait for a bridge child to exit on clean EOF before SIGKILL.
+const CHILD_EXIT_GRACE: Duration = Duration::from_millis(500);
+
+/// Persistent identity of a remote Chasm daemon store.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HostIdentity {
+    pub store_id: String,
+    pub channel: String,
+}
+
+/// Outcome of registering an SSH alias in [`AliasRegistry`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AliasOutcome {
+    Added,
+    Duplicate { existing_alias: String },
+}
+
+/// Tracks SSH aliases by resolved [`HostIdentity`] so aliases pointing at the
+/// same `(store_id, channel)` are deduplicated.
+#[derive(Clone, Debug, Default)]
+pub struct AliasRegistry {
+    by_identity: BTreeMap<HostIdentity, String>,
+}
+
+impl AliasRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `alias` for `identity`. If another alias already maps to the
+    /// same `(store_id, channel)`, returns [`AliasOutcome::Duplicate`] with
+    /// the canonical existing alias.
+    pub fn register(&mut self, alias: impl Into<String>, identity: HostIdentity) -> AliasOutcome {
+        let alias = alias.into();
+        if let Some(existing) = self.by_identity.get(&identity) {
+            if existing == &alias {
+                AliasOutcome::Added
+            } else {
+                AliasOutcome::Duplicate {
+                    existing_alias: existing.clone(),
+                }
+            }
+        } else {
+            self.by_identity.insert(identity, alias);
+            AliasOutcome::Added
+        }
+    }
+
+    pub fn canonical_alias(&self, identity: &HostIdentity) -> Option<&str> {
+        self.by_identity.get(identity).map(String::as_str)
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_identity.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_identity.is_empty()
+    }
+}
+
+/// Deduplicates `(alias, identity)` pairs, keeping the first alias for each
+/// distinct `(store_id, channel)`.
+pub fn deduplicate_aliases(
+    entries: impl IntoIterator<Item = (String, HostIdentity)>,
+) -> Vec<(String, HostIdentity)> {
+    let mut registry = AliasRegistry::new();
+    let mut out = Vec::new();
+    for (alias, identity) in entries {
+        if matches!(
+            registry.register(alias.clone(), identity.clone()),
+            AliasOutcome::Added
+        ) {
+            out.push((alias, identity));
+        }
+    }
+    out
+}
+
+/// OpenSSH transport options for [`SshTransport::Ssh`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshOptions {
+    pub destination: String,
+    pub remote_bin: String,
+    pub ssh_bin: PathBuf,
+    pub connect_timeout: Duration,
+    pub server_alive_interval: Duration,
+    pub server_alive_count_max: u32,
+    /// Optional OpenSSH `ControlPath` for reusing authenticated connections.
+    pub control_path: Option<PathBuf>,
+    pub control_persist: Duration,
+}
+
+impl SshOptions {
+    pub fn new(destination: impl Into<String>) -> Self {
+        Self {
+            destination: destination.into(),
+            remote_bin: "chasm".into(),
+            ssh_bin: PathBuf::from("ssh"),
+            connect_timeout: Duration::from_secs(10),
+            server_alive_interval: Duration::from_secs(5),
+            server_alive_count_max: 3,
+            control_path: None,
+            control_persist: Duration::from_secs(60),
+        }
+    }
+}
+
+/// How [`SshConnector`] spawns `chasm bridge`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SshTransport {
+    /// Fixed hardened `ssh -T` exec invocation.
+    Ssh(SshOptions),
+    /// Direct custom command for tests (receives bridge arguments appended).
+    Command {
+        program: PathBuf,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    },
+}
+
+/// Configuration for [`SshConnector`], [`fetch_status`], and
+/// [`open_terminal_stream`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshConfig {
+    pub transport: SshTransport,
+    pub channel: String,
+    /// Pinned remote `store_id`. When set, connecting to any daemon reporting
+    /// a different or empty `store_id` fails closed before `ClientCore` sees
+    /// `Welcome`.
+    pub pinned_store_id: Option<String>,
+    pub timing: BridgeTiming,
+}
+
+impl SshConfig {
+    pub fn new(transport: SshTransport, channel: impl Into<String>) -> Self {
+        Self {
+            transport,
+            channel: channel.into(),
+            pinned_store_id: None,
+            timing: BridgeTiming::default(),
+        }
+    }
+
+    pub fn with_pinned_store_id(mut self, store_id: impl Into<String>) -> Self {
+        self.pinned_store_id = Some(store_id.into());
+        self
+    }
+
+    pub fn with_timing(mut self, timing: BridgeTiming) -> Self {
+        self.timing = timing;
+        self
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        Channel::parse(&self.channel).map_err(|e| e.to_string())?;
+        if let Some(pin) = &self.pinned_store_id {
+            validate_store_id(pin)?;
+        }
+        if let SshTransport::Ssh(opts) = &self.transport {
+            validate_destination(&opts.destination)?;
+            if opts.remote_bin.is_empty()
+                || opts
+                    .remote_bin
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\0'))
+            {
+                return Err(format!("invalid remote chasm path {:?}", opts.remote_bin));
+            }
+        }
+        Ok(())
+    }
+
+    fn destination_label(&self) -> String {
+        match &self.transport {
+            SshTransport::Ssh(opts) => opts.destination.clone(),
+            SshTransport::Command { program, .. } => program.display().to_string(),
+        }
+    }
+}
+
+/// Errors produced by [`fetch_status`] and [`open_terminal_stream`].
+#[derive(Debug)]
+pub enum SshError {
+    InvalidConfig(String),
+    Identity(IdentityMismatch),
+    ProtocolMismatch {
+        message: String,
+        protocol: Option<u16>,
+        build_seq: Option<u64>,
+    },
+    Bridge {
+        code: BridgeErrorCode,
+        message: String,
+    },
+    Io(io::Error),
+}
+
+impl fmt::Display for SshError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidConfig(msg) => write!(f, "invalid SSH config: {msg}"),
+            Self::Identity(mismatch) => write!(f, "{mismatch}"),
+            Self::ProtocolMismatch { message, .. } => write!(f, "protocol mismatch: {message}"),
+            Self::Bridge { message, .. } => write!(f, "{message}"),
+            Self::Io(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for SshError {}
+
+impl From<io::Error> for SshError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+/// Shared state between [`SshConnector`], its [`SshHandle`], and the active
+/// bridge proxy.
+#[derive(Clone, Default)]
+struct SharedState {
+    identity_mismatch: Option<IdentityMismatch>,
+    observed_identity: Option<HostIdentity>,
+    last_instance: Option<InstanceId>,
+    stderr_tail: String,
+    active: Option<Arc<ActiveProxy>>,
+}
+
+/// Control handle for probing or inspecting an active [`SshConnector`].
+#[derive(Clone, Default)]
+pub struct SshHandle {
+    shared: Arc<Mutex<SharedState>>,
+}
+
+impl SshHandle {
+    /// Sends an immediate bridge-level heartbeat ping on the active stream and
+    /// arms a bounded pong deadline so a half-open connection closes promptly
+    /// after wake. Returns `true` if a live proxy was probed.
+    pub fn probe_wake(&self) -> bool {
+        let active = self.lock().active.clone();
+        match active {
+            Some(proxy) => proxy.probe_wake(),
+            None => false,
+        }
+    }
+
+    pub fn identity_mismatch(&self) -> Option<IdentityMismatch> {
+        self.lock().identity_mismatch.clone()
+    }
+
+    pub fn observed_identity(&self) -> Option<HostIdentity> {
+        self.lock().observed_identity.clone()
+    }
+
+    pub fn last_instance(&self) -> Option<InstanceId> {
+        self.lock().last_instance
+    }
+
+    pub fn stderr_tail(&self) -> String {
+        self.lock().stderr_tail.clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SharedState> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Connects to a remote `chasmd` over `ssh -T <dest> chasm bridge`.
+pub struct SshConnector {
+    config: SshConfig,
+    handle: SshHandle,
+}
+
+impl SshConnector {
+    pub fn new(config: SshConfig) -> Result<Self, String> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            handle: SshHandle::default(),
+        })
+    }
+
+    pub fn handle(&self) -> SshHandle {
+        self.handle.clone()
+    }
+
+    pub fn config(&self) -> &SshConfig {
+        &self.config
+    }
+
+    /// Updates the pinned `store_id` for deliberate re-pairing and clears any
+    /// prior identity mismatch.
+    pub fn re_pair(&mut self, store_id: String) -> Result<(), String> {
+        validate_store_id(&store_id)?;
+        self.config.pinned_store_id = Some(store_id);
+        self.handle.lock().identity_mismatch = None;
+        Ok(())
+    }
+
+    /// Opens a separate verified SSH stream attached to a remote terminal run.
+    pub fn open_terminal_stream(
+        &self,
+        terminal: TerminalId,
+        run: RunSeq,
+    ) -> Result<RemoteTerminalStream, SshError> {
+        open_terminal_stream(&self.config, terminal, run)
+    }
+
+    /// Runs `chasm bridge --status` over the configured transport.
+    pub fn fetch_status(&self) -> Result<BridgeStatus, SshError> {
+        fetch_status(&self.config)
+    }
+}
+
+impl Connector for SshConnector {
+    fn connect(&mut self) -> io::Result<IpcStream> {
+        if let Some(mismatch) = self.handle.identity_mismatch() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                mismatch.to_string(),
+            ));
+        }
+        match open_bridge(
+            &self.config,
+            BridgeMode::Daemon,
+            None,
+            Some(self.handle.clone()),
+        ) {
+            Ok((stream, _ready)) => Ok(stream),
+            Err(SshError::Identity(mismatch)) => {
+                self.handle.lock().identity_mismatch = Some(mismatch.clone());
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    mismatch.to_string(),
+                ))
+            }
+            Err(err) => Err(io::Error::other(err.to_string())),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.handle.lock().identity_mismatch = None;
+    }
+
+    fn identity_mismatch(&self) -> Option<IdentityMismatch> {
+        self.handle.identity_mismatch()
+    }
+
+    /// Remote connectors never trigger automatic `ShutdownForUpgrade`.
+    fn upgrade(&mut self, _hello: &ClientMsg, _refusal: &Refusal) -> bool {
+        false
+    }
+}
+
+/// Active verified bridge stream to a remote terminal PTY shim.
+pub struct RemoteTerminalStream {
+    pub stream: IpcStream,
+    pub ready: BridgeReady,
+    pub handle: SshHandle,
+}
+
+/// Implements [`ShimConnector`] over `chasm bridge --terminal`.
+pub struct RemoteTerminalConnector {
+    config: SshConfig,
+    handle: SshHandle,
+}
+
+impl RemoteTerminalConnector {
+    pub fn new(config: SshConfig) -> Result<Self, String> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            handle: SshHandle::default(),
+        })
+    }
+
+    pub fn handle(&self) -> SshHandle {
+        self.handle.clone()
+    }
+}
+
+impl ShimConnector for RemoteTerminalConnector {
+    fn connect(&mut self, target: &TerminalTarget) -> io::Result<IpcStream> {
+        if target.channel != self.config.channel {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                IdentityMismatch::ChannelChanged {
+                    expected: self.config.channel.clone(),
+                    actual: target.channel.clone(),
+                }
+                .to_string(),
+            ));
+        }
+        let terminal: TerminalId = target
+            .session_id
+            .parse()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid terminal id"))?;
+        let run_num: u32 = target
+            .run_id
+            .parse()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid run sequence"))?;
+        let run = RunSeq(run_num);
+        let remote = open_terminal_stream(&self.config, terminal, run)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        *self.handle.lock() = remote.handle.lock().clone();
+        Ok(remote.stream)
+    }
+}
+
+/// Opens a separate verified SSH stream attached to a remote terminal run's
+/// live PTY shim.
+pub fn open_terminal_stream(
+    config: &SshConfig,
+    terminal: TerminalId,
+    run: RunSeq,
+) -> Result<RemoteTerminalStream, SshError> {
+    config.validate().map_err(SshError::InvalidConfig)?;
+    let handle = SshHandle::default();
+    let (stream, ready) = open_bridge(
+        config,
+        BridgeMode::Terminal,
+        Some((terminal, run)),
+        Some(handle.clone()),
+    )?;
+    Ok(RemoteTerminalStream {
+        stream,
+        ready,
+        handle,
+    })
+}
+
+/// Runs read-only `chasm bridge --status` over the configured transport and
+/// decodes the returned [`BridgeStatus`] JSON.
+pub fn fetch_status(config: &SshConfig) -> Result<BridgeStatus, SshError> {
+    config.validate().map_err(SshError::InvalidConfig)?;
+    let args = vec![
+        "bridge".to_owned(),
+        "--status".to_owned(),
+        "--channel".to_owned(),
+        config.channel.clone(),
+    ];
+    let mut cmd = build_command(&config.transport, &args).map_err(SshError::InvalidConfig)?;
+    let mut child = chasm_core::spawn::spawn(
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing stdout pipe"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("missing stderr pipe"))?;
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    let stderr_thread = spawn_stderr_drain(stderr, stderr_tail.clone(), None);
+
+    let out_bytes = Arc::new(Mutex::new(Vec::new()));
+    let out_clone = out_bytes.clone();
+    let out_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.take(256 << 10).read_to_end(&mut buf);
+        *out_clone.lock().unwrap_or_else(|e| e.into_inner()) = buf;
+    });
+
+    let deadline = Instant::now() + config.timing.startup_timeout;
+    let status = wait_child_timeout(&mut child, deadline)?;
+    let _ = out_thread.join();
+    let _ = stderr_thread.join();
+    let stderr_text = stderr_tail
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let stdout_bytes = out_bytes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+
+    if stdout_bytes.is_empty() {
+        if let Some(detail) = detect_host_key_mismatch(&stderr_text) {
+            return Err(SshError::Identity(IdentityMismatch::HostKeyChanged {
+                destination: config.destination_label(),
+                detail,
+            }));
+        }
+        return Err(SshError::Io(io::Error::other(format!(
+            "bridge --status exited with {status} without output{}",
+            format_stderr_suffix(&stderr_text)
+        ))));
+    }
+    serde_json::from_slice(&stdout_bytes).map_err(|e| {
+        SshError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "invalid bridge --status JSON: {e} ({}){}",
+                sanitize_snippet(&stdout_bytes),
+                format_stderr_suffix(&stderr_text)
+            ),
+        ))
+    })
+}
+
+/// Builds the hardened `ssh -T` command or the injected test command.
+pub fn build_command(transport: &SshTransport, remote_args: &[String]) -> Result<Command, String> {
+    match transport {
+        SshTransport::Ssh(opts) => build_ssh_command(opts, remote_args),
+        SshTransport::Command { program, args, env } => {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            cmd.args(remote_args);
+            for (k, v) in env {
+                cmd.env(k, v);
+            }
+            Ok(cmd)
+        }
+    }
+}
+
+/// Builds the fixed OpenSSH exec command with strict host verification,
+/// forwarding disabled, batch mode, bounded timeouts, and optional
+/// ControlMaster reuse.
+pub fn build_ssh_command(opts: &SshOptions, remote_args: &[String]) -> Result<Command, String> {
+    validate_destination(&opts.destination)?;
+    let mut cmd = Command::new(&opts.ssh_bin);
+    cmd.arg("-T")
+        .arg("-o")
+        .arg("BatchMode=yes")
+        .arg("-o")
+        .arg("StrictHostKeyChecking=yes")
+        .arg("-o")
+        .arg("ForwardAgent=no")
+        .arg("-o")
+        .arg("ForwardX11=no")
+        .arg("-o")
+        .arg("ClearAllForwardings=yes")
+        .arg("-o")
+        .arg(format!(
+            "ConnectTimeout={}",
+            opts.connect_timeout.as_secs().max(1)
+        ))
+        .arg("-o")
+        .arg(format!(
+            "ServerAliveInterval={}",
+            opts.server_alive_interval.as_secs().max(1)
+        ))
+        .arg("-o")
+        .arg(format!(
+            "ServerAliveCountMax={}",
+            opts.server_alive_count_max.max(1)
+        ));
+    if let Some(control_path) = &opts.control_path {
+        let path_str = control_path
+            .to_str()
+            .ok_or_else(|| "SSH ControlPath must be valid UTF-8".to_owned())?;
+        if path_str.is_empty() || path_str.chars().any(char::is_control) {
+            return Err("invalid SSH ControlPath".into());
+        }
+        cmd.arg("-o")
+            .arg("ControlMaster=auto")
+            .arg("-o")
+            .arg(format!("ControlPath={path_str}"))
+            .arg("-o")
+            .arg(format!(
+                "ControlPersist={}",
+                opts.control_persist.as_secs().max(1)
+            ));
+    }
+    cmd.arg("--").arg(&opts.destination);
+
+    let mut quoted = Vec::with_capacity(1 + remote_args.len());
+    quoted.push(shell_quote(&opts.remote_bin));
+    for arg in remote_args {
+        quoted.push(shell_quote(arg));
+    }
+    cmd.arg(quoted.join(" "));
+    Ok(cmd)
+}
+
+fn shell_quote(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b'='))
+    {
+        return arg.to_owned();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('\'');
+    for ch in arg.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn detect_host_key_mismatch(stderr: &str) -> Option<String> {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("remote host identification has changed")
+        || lower.contains("host key verification failed")
+    {
+        let line = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| {
+                let ll = l.to_ascii_lowercase();
+                ll.contains("host identification has changed")
+                    || ll.contains("host key verification failed")
+            })
+            .unwrap_or("host key verification failed");
+        Some(line.to_owned())
+    } else {
+        None
+    }
+}
+
+fn format_stderr_suffix(stderr: &str) -> String {
+    let trimmed = stderr.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        let snippet = sanitize_snippet(trimmed.as_bytes());
+        format!(" (stderr: {snippet})")
+    }
+}
+
+fn bridge_args(
+    config: &SshConfig,
+    mode: BridgeMode,
+    terminal: Option<(TerminalId, RunSeq)>,
+) -> Vec<String> {
+    let mut args = vec![
+        "bridge".to_owned(),
+        "--channel".to_owned(),
+        config.channel.clone(),
+        "--heartbeat-ms".to_owned(),
+        config
+            .timing
+            .heartbeat_interval
+            .as_millis()
+            .max(50)
+            .to_string(),
+        "--heartbeat-timeout-ms".to_owned(),
+        config
+            .timing
+            .heartbeat_timeout
+            .as_millis()
+            .max(150)
+            .to_string(),
+    ];
+    if let Some(store_id) = &config.pinned_store_id {
+        args.push("--store-id".to_owned());
+        args.push(store_id.clone());
+    }
+    if mode == BridgeMode::Terminal
+        && let Some((term, run)) = terminal
+    {
+        args.push("--terminal".to_owned());
+        args.push(term.to_string());
+        args.push("--run".to_owned());
+        args.push(run.to_string());
+    }
+    args
+}
+
+fn open_bridge(
+    config: &SshConfig,
+    mode: BridgeMode,
+    terminal: Option<(TerminalId, RunSeq)>,
+    handle: Option<SshHandle>,
+) -> Result<(IpcStream, BridgeReady), SshError> {
+    let args = bridge_args(config, mode, terminal);
+    let mut cmd = build_command(&config.transport, &args).map_err(SshError::InvalidConfig)?;
+    let mut child = chasm_core::spawn::spawn(
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?;
+    let child_stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("missing bridge stdin pipe"))?;
+    let child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
+    let child_stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("missing bridge stderr pipe"))?;
+
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    let stderr_thread = spawn_stderr_drain(child_stderr, stderr_tail.clone(), handle.clone());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let deadline = Instant::now() + config.timing.startup_timeout;
+    let handshake = match read_handshake_with_timeout(&child_stdout, deadline, &stop) {
+        Ok(hs) => hs,
+        Err(err) => {
+            stop.store(true, Ordering::Release);
+            drop(child_stdin);
+            drop(child_stdout);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_thread.join();
+            let stderr = stderr_tail
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(detail) = detect_host_key_mismatch(&stderr) {
+                return Err(SshError::Identity(IdentityMismatch::HostKeyChanged {
+                    destination: config.destination_label(),
+                    detail,
+                }));
+            }
+            return Err(SshError::Io(io::Error::new(
+                err.kind(),
+                format!("{err}{}", format_stderr_suffix(&stderr)),
+            )));
+        }
+    };
+
+    let ready = match validate_handshake(config, mode, terminal, handshake) {
+        Ok(ready) => ready,
+        Err(err) => {
+            stop.store(true, Ordering::Release);
+            drop(child_stdin);
+            drop(child_stdout);
+            terminate_child(&mut child);
+            return Err(err);
+        }
+    };
+
+    let expected_store_id = ready.store_id.clone();
+    if let Some(h) = &handle {
+        let mut st = h.lock();
+        if let Some(store_id) = &ready.store_id {
+            st.observed_identity = Some(HostIdentity {
+                store_id: store_id.clone(),
+                channel: ready.channel.clone(),
+            });
+        }
+        if let Some(inst) = ready.instance.as_deref().and_then(|s| s.parse().ok()) {
+            st.last_instance = Some(inst);
+        }
+    }
+
+    let (client_stream, proxy_stream) = IpcStream::pair()?;
+    let active = start_proxy(
+        child,
+        child_stdin,
+        child_stdout,
+        proxy_stream,
+        ProxyConfig {
+            mode,
+            expected_channel: config.channel.clone(),
+            expected_store_id,
+            timing: config.timing,
+        },
+        handle,
+    )?;
+    let _ = active;
+    Ok((client_stream, ready))
+}
+
+#[cfg(unix)]
+fn read_handshake_with_timeout(
+    stdout: &std::process::ChildStdout,
+    deadline: Instant,
+    stop: &AtomicBool,
+) -> io::Result<BridgeHandshake> {
+    use std::os::unix::io::AsRawFd;
+    crate::bridge::polled::read_handshake(stdout.as_raw_fd(), deadline, stop)
+}
+
+#[cfg(not(unix))]
+fn read_handshake_with_timeout(
+    stdout: &std::process::ChildStdout,
+    _deadline: Instant,
+    _stop: &AtomicBool,
+) -> io::Result<BridgeHandshake> {
+    let mut reader = stdout;
+    crate::bridge::read_handshake(&mut reader)
+}
+
+fn validate_handshake(
+    config: &SshConfig,
+    mode: BridgeMode,
+    terminal: Option<(TerminalId, RunSeq)>,
+    handshake: BridgeHandshake,
+) -> Result<BridgeReady, SshError> {
+    match handshake {
+        BridgeHandshake::Error {
+            code,
+            message,
+            channel,
+            store_id,
+            protocol,
+            build_seq,
+        } => match code {
+            BridgeErrorCode::StoreMismatch => {
+                Err(SshError::Identity(IdentityMismatch::StoreChanged {
+                    expected: config.pinned_store_id.clone().unwrap_or_default(),
+                    actual: store_id.unwrap_or_default(),
+                }))
+            }
+            BridgeErrorCode::WrongChannel => {
+                Err(SshError::Identity(IdentityMismatch::ChannelChanged {
+                    expected: config.channel.clone(),
+                    actual: channel.unwrap_or_default(),
+                }))
+            }
+            BridgeErrorCode::ProtocolMismatch => Err(SshError::ProtocolMismatch {
+                message,
+                protocol,
+                build_seq,
+            }),
+            other => Err(SshError::Bridge {
+                code: other,
+                message,
+            }),
+        },
+        BridgeHandshake::Ready(ready) => {
+            if ready.magic != BRIDGE_READY_MAGIC {
+                return Err(SshError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unexpected bridge magic {:?}", ready.magic),
+                )));
+            }
+            if ready.bridge_protocol != BRIDGE_PROTOCOL {
+                return Err(SshError::ProtocolMismatch {
+                    message: format!(
+                        "unsupported bridge protocol {} (expected {BRIDGE_PROTOCOL})",
+                        ready.bridge_protocol
+                    ),
+                    protocol: Some(ready.bridge_protocol),
+                    build_seq: ready.build_seq,
+                });
+            }
+            if ready.mode != mode {
+                return Err(SshError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unexpected bridge mode {:?}", ready.mode),
+                )));
+            }
+            if ready.channel != config.channel {
+                return Err(SshError::Identity(IdentityMismatch::ChannelChanged {
+                    expected: config.channel.clone(),
+                    actual: ready.channel,
+                }));
+            }
+            match (mode, &config.pinned_store_id, &ready.store_id) {
+                (BridgeMode::Daemon, _, None) => {
+                    return Err(SshError::Identity(IdentityMismatch::MissingStoreId));
+                }
+                (BridgeMode::Daemon, _, Some(actual)) if actual.is_empty() => {
+                    return Err(SshError::Identity(IdentityMismatch::MissingStoreId));
+                }
+                (_, Some(expected), Some(actual)) if expected != actual => {
+                    return Err(SshError::Identity(IdentityMismatch::StoreChanged {
+                        expected: expected.clone(),
+                        actual: actual.clone(),
+                    }));
+                }
+                (BridgeMode::Terminal, Some(_), None) => {
+                    return Err(SshError::Identity(IdentityMismatch::MissingStoreId));
+                }
+                _ => {}
+            }
+            if let Some((term, run)) = terminal {
+                if ready.terminal_id.as_deref() != Some(&term.to_string()) {
+                    return Err(SshError::Io(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("bridge attached to wrong terminal {:?}", ready.terminal_id),
+                    )));
+                }
+                if ready.run_id.as_deref() != Some(&run.to_string()) {
+                    return Err(SshError::Io(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("bridge attached to wrong run {:?}", ready.run_id),
+                    )));
+                }
+            }
+            Ok(ready)
+        }
+    }
+}
+
+struct ProxyConfig {
+    mode: BridgeMode,
+    expected_channel: String,
+    expected_store_id: Option<String>,
+    timing: BridgeTiming,
+}
+
+struct OutQueue {
+    frames: VecDeque<Vec<u8>>,
+    bytes: usize,
+    closed: bool,
+}
+
+struct ActiveProxy {
+    stop: AtomicBool,
+    started: Instant,
+    last_peer_ms: AtomicU64,
+    next_ping_seq: AtomicU64,
+    wake_seq: AtomicU64,
+    wake_deadline_ms: AtomicU64,
+    write_started_ms: AtomicU64,
+    out: Mutex<OutQueue>,
+    out_wake: Condvar,
+    local_ctl: IpcStream,
+}
+
+impl ActiveProxy {
+    fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis().max(1) as u64
+    }
+
+    fn note_peer_activity(&self) {
+        self.last_peer_ms.store(self.now_ms(), Ordering::Release);
+    }
+
+    fn note_pong(&self, seq: u64) {
+        let waiting = self.wake_seq.load(Ordering::Acquire);
+        if waiting != 0 && seq >= waiting {
+            self.wake_deadline_ms.store(0, Ordering::Release);
+        }
+    }
+
+    fn probe_wake(&self) -> bool {
+        if self.stop.load(Ordering::Acquire) {
+            return false;
+        }
+        let seq = self.next_ping_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let deadline = self
+            .now_ms()
+            .saturating_add(WAKE_PROBE_TIMEOUT.as_millis() as u64);
+        self.wake_seq.store(seq, Ordering::Release);
+        self.wake_deadline_ms.store(deadline, Ordering::Release);
+        self.enqueue_control(encode_ping_frame(seq))
+    }
+
+    fn enqueue_control(&self, frame: Vec<u8>) -> bool {
+        let mut q = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        if q.closed {
+            return false;
+        }
+        q.bytes += frame.len();
+        q.frames.push_front(frame);
+        self.out_wake.notify_all();
+        true
+    }
+
+    fn enqueue_data(&self, frame: Vec<u8>) -> bool {
+        let mut q = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        if q.closed
+            || q.frames.len() >= MAX_BRIDGE_OUT_FRAMES
+            || q.bytes + frame.len() > MAX_BRIDGE_OUT_BYTES
+        {
+            return false;
+        }
+        q.bytes += frame.len();
+        q.frames.push_back(frame);
+        self.out_wake.notify_all();
+        true
+    }
+
+    fn close(&self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.local_ctl.shutdown(Shutdown::Both);
+        let mut q = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        q.closed = true;
+        q.frames.clear();
+        q.bytes = 0;
+        self.out_wake.notify_all();
+    }
+
+    fn deadline(&self, timeout: Duration) -> Instant {
+        let now = self.now_ms();
+        let last = self.last_peer_ms.load(Ordering::Acquire);
+        let hb_due = last.saturating_add(timeout.as_millis().max(1) as u64);
+        let wake_due = self.wake_deadline_ms.load(Ordering::Acquire);
+        let due = if wake_due != 0 {
+            hb_due.min(wake_due)
+        } else {
+            hb_due
+        };
+        if due <= now {
+            Instant::now()
+        } else {
+            Instant::now() + Duration::from_millis(due - now)
+        }
+    }
+
+    fn write_stalled(&self, write_timeout: Duration) -> bool {
+        let started = self.write_started_ms.load(Ordering::Acquire);
+        started != 0
+            && self.now_ms().saturating_sub(started) >= write_timeout.as_millis().max(1) as u64
+    }
+}
+
+fn start_proxy(
+    mut child: Child,
+    mut child_stdin: std::process::ChildStdin,
+    child_stdout: std::process::ChildStdout,
+    local: IpcStream,
+    cfg: ProxyConfig,
+    handle: Option<SshHandle>,
+) -> io::Result<Arc<ActiveProxy>> {
+    let local_ctl = local.try_clone()?;
+    let local_reader = local.try_clone()?;
+    let mut local_writer = local;
+
+    let started = Instant::now();
+    let proxy = Arc::new(ActiveProxy {
+        stop: AtomicBool::new(false),
+        started,
+        last_peer_ms: AtomicU64::new(1),
+        next_ping_seq: AtomicU64::new(0),
+        wake_seq: AtomicU64::new(0),
+        wake_deadline_ms: AtomicU64::new(0),
+        write_started_ms: AtomicU64::new(0),
+        out: Mutex::new(OutQueue {
+            frames: VecDeque::new(),
+            bytes: 0,
+            closed: false,
+        }),
+        out_wake: Condvar::new(),
+        local_ctl,
+    });
+
+    if let Some(h) = &handle {
+        h.lock().active = Some(proxy.clone());
+    }
+
+    // Thread 1: write queued frames and periodic heartbeat pings to bridge stdin.
+    let writer_proxy = proxy.clone();
+    let hb_interval = cfg.timing.heartbeat_interval.max(Duration::from_millis(25));
+    let _writer = thread::Builder::new()
+        .name("chasm-ssh-writer".into())
+        .spawn(move || {
+            let mut last_ping = Instant::now();
+            loop {
+                let next_frame = {
+                    let mut q = writer_proxy.out.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        if q.closed || writer_proxy.stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Some(frame) = q.frames.pop_front() {
+                            q.bytes -= frame.len();
+                            break Some(frame);
+                        }
+                        let wait = hb_interval.saturating_sub(last_ping.elapsed());
+                        if wait.is_zero() {
+                            break None;
+                        }
+                        q = writer_proxy
+                            .out_wake
+                            .wait_timeout(q, wait)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
+                    }
+                };
+                let frame = match next_frame {
+                    Some(frame) => frame,
+                    None => {
+                        last_ping = Instant::now();
+                        let seq = writer_proxy.next_ping_seq.fetch_add(1, Ordering::AcqRel) + 1;
+                        encode_ping_frame(seq)
+                    }
+                };
+                writer_proxy
+                    .write_started_ms
+                    .store(writer_proxy.now_ms(), Ordering::Release);
+                let result = child_stdin
+                    .write_all(&frame)
+                    .and_then(|()| child_stdin.flush());
+                writer_proxy.write_started_ms.store(0, Ordering::Release);
+                if result.is_err() {
+                    writer_proxy.close();
+                    return;
+                }
+            }
+        })?;
+
+    // Thread 2: read IPC frames from local Client/Viewer and enqueue for bridge stdin.
+    let up_proxy = proxy.clone();
+    let mode = cfg.mode;
+    let _upstream = thread::Builder::new()
+        .name("chasm-ssh-up".into())
+        .spawn(move || {
+            let _ = local_reader.set_read_timeout(None);
+            let mut reader = local_reader;
+            while !up_proxy.stop.load(Ordering::Acquire) {
+                let payload =
+                    match crate::bridge::read_bounded_payload(&mut reader, MAX_DATA_PAYLOAD_LEN) {
+                        Ok(Some(payload)) => payload,
+                        Ok(None) | Err(_) => break,
+                    };
+                if mode == BridgeMode::Daemon && is_shutdown_for_upgrade(&payload) {
+                    // Never forward ShutdownForUpgrade on a remote connector.
+                    break;
+                }
+                let Ok(frame) = encode_bridge_frame(&BridgeFrame::Data(payload)) else {
+                    break;
+                };
+                if !up_proxy.enqueue_data(frame) {
+                    break;
+                }
+            }
+            up_proxy.close();
+        })?;
+
+    // Thread 3: read tagged frames from bridge stdout, enforce pre-ClientCore
+    // Welcome identity verification, handle heartbeat pings/pongs, and reap
+    // the child process on exit.
+    let down_proxy = proxy.clone();
+    let _downstream = thread::Builder::new()
+        .name("chasm-ssh-down".into())
+        .spawn(move || {
+            let _ = local_writer.set_write_timeout(Some(cfg.timing.write_timeout));
+            let mut welcome_verified = mode != BridgeMode::Daemon;
+            while !down_proxy.stop.load(Ordering::Acquire) {
+                if down_proxy.write_stalled(cfg.timing.write_timeout) {
+                    break;
+                }
+                let frame =
+                    match read_next_frame(&child_stdout, &down_proxy, cfg.timing.heartbeat_timeout)
+                    {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) | Err(_) => break,
+                    };
+                down_proxy.note_peer_activity();
+                match frame {
+                    BridgeFrame::Ping(seq) => {
+                        if !down_proxy.enqueue_control(encode_pong_frame(seq)) {
+                            break;
+                        }
+                    }
+                    BridgeFrame::Pong(seq) => {
+                        down_proxy.note_pong(seq);
+                    }
+                    BridgeFrame::Data(payload) => {
+                        if !welcome_verified {
+                            match verify_first_server_msg(
+                                &payload,
+                                &cfg.expected_channel,
+                                cfg.expected_store_id.as_deref(),
+                                handle.as_ref(),
+                            ) {
+                                FirstMsgAction::Verified => {
+                                    welcome_verified = true;
+                                }
+                                FirstMsgAction::ForwardRefusal => {}
+                                FirstMsgAction::Reject => {
+                                    break;
+                                }
+                            }
+                        }
+                        if write_frame(&mut local_writer, &payload).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            down_proxy.close();
+            if let Some(h) = &handle {
+                let mut st = h.lock();
+                if st
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| Arc::ptr_eq(a, &down_proxy))
+                {
+                    st.active = None;
+                }
+            }
+            terminate_child(&mut child);
+        })?;
+
+    Ok(proxy)
+}
+
+#[cfg(unix)]
+fn read_next_frame(
+    stdout: &std::process::ChildStdout,
+    proxy: &ActiveProxy,
+    heartbeat_timeout: Duration,
+) -> io::Result<Option<BridgeFrame>> {
+    use std::os::unix::io::AsRawFd;
+    crate::bridge::polled::read_bridge_frame(
+        stdout.as_raw_fd(),
+        || Some(proxy.deadline(heartbeat_timeout)),
+        &proxy.stop,
+    )
+}
+
+#[cfg(not(unix))]
+fn read_next_frame(
+    stdout: &std::process::ChildStdout,
+    _proxy: &ActiveProxy,
+    _heartbeat_timeout: Duration,
+) -> io::Result<Option<BridgeFrame>> {
+    let mut reader = stdout;
+    crate::bridge::read_bridge_frame(&mut reader)
+}
+
+enum FirstMsgAction {
+    Verified,
+    ForwardRefusal,
+    Reject,
+}
+
+fn verify_first_server_msg(
+    payload: &[u8],
+    expected_channel: &str,
+    expected_store_id: Option<&str>,
+    handle: Option<&SshHandle>,
+) -> FirstMsgAction {
+    let Ok(msg) = chasm_protocol::wire::decode::<ServerMsg>(payload) else {
+        return FirstMsgAction::Reject;
+    };
+    match msg {
+        ServerMsg::Welcome {
+            store_id, instance, ..
+        } => {
+            if store_id.is_empty() {
+                if let Some(h) = handle {
+                    h.lock().identity_mismatch = Some(IdentityMismatch::MissingStoreId);
+                }
+                return FirstMsgAction::Reject;
+            }
+            if let Some(expected) = expected_store_id
+                && store_id != expected
+            {
+                if let Some(h) = handle {
+                    h.lock().identity_mismatch = Some(IdentityMismatch::StoreChanged {
+                        expected: expected.to_owned(),
+                        actual: store_id,
+                    });
+                }
+                return FirstMsgAction::Reject;
+            }
+            if let Some(h) = handle {
+                let mut st = h.lock();
+                st.observed_identity = Some(HostIdentity {
+                    store_id,
+                    channel: expected_channel.to_owned(),
+                });
+                st.last_instance = Some(instance);
+            }
+            FirstMsgAction::Verified
+        }
+        ServerMsg::Refused {
+            reason: Refusal::WrongChannel { channel },
+        } => {
+            if let Some(h) = handle {
+                h.lock().identity_mismatch = Some(IdentityMismatch::ChannelChanged {
+                    expected: expected_channel.to_owned(),
+                    actual: channel,
+                });
+            }
+            FirstMsgAction::Reject
+        }
+        ServerMsg::Refused { .. } => FirstMsgAction::ForwardRefusal,
+        _ => FirstMsgAction::Reject,
+    }
+}
+
+fn is_shutdown_for_upgrade(payload: &[u8]) -> bool {
+    // Fast skip before JSON decode for normal traffic; also check escaped JSON.
+    (payload.windows(18).any(|w| w == b"ShutdownForUpgrade") || payload.contains(&b'\\'))
+        && matches!(
+            chasm_protocol::wire::decode::<ClientMsg>(payload),
+            Ok(ClientMsg::ShutdownForUpgrade { .. })
+        )
+}
+
+fn spawn_stderr_drain(
+    mut stderr: std::process::ChildStderr,
+    tail: Arc<Mutex<String>>,
+    handle: Option<SshHandle>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stderr.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    let updated = {
+                        let mut guard = tail.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.push_str(&chunk);
+                        if guard.len() > MAX_STDERR_TAIL {
+                            let drop_to = guard.len() - MAX_STDERR_TAIL;
+                            let mut idx = drop_to;
+                            while !guard.is_char_boundary(idx) {
+                                idx += 1;
+                            }
+                            guard.drain(..idx);
+                        }
+                        guard.clone()
+                    };
+                    if let Some(h) = &handle {
+                        h.lock().stderr_tail = updated;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    })
+}
+
+fn wait_child_timeout(
+    child: &mut Child,
+    deadline: Instant,
+) -> io::Result<std::process::ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "bridge --status timed out",
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn terminate_child(child: &mut Child) {
+    let deadline = Instant::now() + CHILD_EXIT_GRACE;
+    while Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_command_locks_down_forwarding_and_host_checking() {
+        let mut opts = SshOptions::new("dev@build.example");
+        opts.control_path = Some(PathBuf::from("/tmp/chasm-ssh-%C"));
+        let cmd = build_ssh_command(
+            &opts,
+            &[
+                "bridge".into(),
+                "--channel".into(),
+                "stable".into(),
+                "--store-id".into(),
+                "abc123".into(),
+            ],
+        )
+        .unwrap();
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"-T".into()));
+        assert!(args.contains(&"BatchMode=yes".into()));
+        assert!(args.contains(&"StrictHostKeyChecking=yes".into()));
+        assert!(args.contains(&"ForwardAgent=no".into()));
+        assert!(args.contains(&"ForwardX11=no".into()));
+        assert!(args.contains(&"ClearAllForwardings=yes".into()));
+        assert!(args.contains(&"ControlMaster=auto".into()));
+        assert!(args.contains(&"ControlPath=/tmp/chasm-ssh-%C".into()));
+        let sep = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(args[sep + 1], "dev@build.example");
+        assert!(args[sep + 2].contains("chasm bridge --channel stable --store-id abc123"));
+    }
+
+    #[test]
+    fn ssh_command_rejects_option_injection() {
+        let opts = SshOptions::new("-oProxyCommand=id");
+        assert!(build_ssh_command(&opts, &["bridge".into()]).is_err());
+    }
+
+    #[test]
+    fn alias_deduplication_keeps_first_alias_per_store_and_channel() {
+        let id_a = HostIdentity {
+            store_id: "store-a".into(),
+            channel: "stable".into(),
+        };
+        let id_b = HostIdentity {
+            store_id: "store-a".into(),
+            channel: "nightly".into(),
+        };
+        let deduped = deduplicate_aliases([
+            ("build".into(), id_a.clone()),
+            ("build-ip".into(), id_a.clone()),
+            ("build-nightly".into(), id_b.clone()),
+        ]);
+        assert_eq!(
+            deduped,
+            vec![("build".into(), id_a), ("build-nightly".into(), id_b)]
+        );
+    }
+
+    #[test]
+    fn validate_handshake_fails_closed_on_identity_change() {
+        let cfg = SshConfig::new(SshTransport::Ssh(SshOptions::new("build")), "stable")
+            .with_pinned_store_id("expected-store");
+        let wrong_store = BridgeHandshake::Ready(BridgeReady {
+            magic: BRIDGE_READY_MAGIC.into(),
+            bridge_protocol: BRIDGE_PROTOCOL,
+            mode: BridgeMode::Daemon,
+            channel: "stable".into(),
+            store_id: Some("other-store".into()),
+            instance: Some("inst-1".into()),
+            protocol: Some(chasm_protocol::PROTOCOL),
+            build_id: Some("b".into()),
+            build_seq: Some(1),
+            terminal_id: None,
+            run_id: None,
+            heartbeat_interval_ms: 5000,
+            heartbeat_timeout_ms: 20000,
+        });
+        assert!(matches!(
+            validate_handshake(&cfg, BridgeMode::Daemon, None, wrong_store),
+            Err(SshError::Identity(IdentityMismatch::StoreChanged { .. }))
+        ));
+
+        let wrong_channel = BridgeHandshake::Ready(BridgeReady {
+            magic: BRIDGE_READY_MAGIC.into(),
+            bridge_protocol: BRIDGE_PROTOCOL,
+            mode: BridgeMode::Daemon,
+            channel: "other".into(),
+            store_id: Some("expected-store".into()),
+            instance: Some("inst-1".into()),
+            protocol: Some(chasm_protocol::PROTOCOL),
+            build_id: Some("b".into()),
+            build_seq: Some(1),
+            terminal_id: None,
+            run_id: None,
+            heartbeat_interval_ms: 5000,
+            heartbeat_timeout_ms: 20000,
+        });
+        assert!(matches!(
+            validate_handshake(&cfg, BridgeMode::Daemon, None, wrong_channel),
+            Err(SshError::Identity(IdentityMismatch::ChannelChanged { .. }))
+        ));
+    }
+
+    #[test]
+    fn detect_host_key_mismatch_recognizes_openssh_errors() {
+        assert!(
+            detect_host_key_mismatch("@@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@@")
+                .is_some()
+        );
+        assert!(detect_host_key_mismatch("Host key verification failed.\n").is_some());
+        assert!(detect_host_key_mismatch("Connection refused\n").is_none());
+    }
+}

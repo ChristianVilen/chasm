@@ -122,6 +122,41 @@ pub enum Incompatible {
     Protocol(u16),
 }
 
+/// Why a remote host's identity failed verification before replaying pending
+/// actions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdentityMismatch {
+    HostKeyChanged { destination: String, detail: String },
+    StoreChanged { expected: String, actual: String },
+    ChannelChanged { expected: String, actual: String },
+    MissingStoreId,
+}
+
+impl std::fmt::Display for IdentityMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HostKeyChanged {
+                destination,
+                detail,
+            } => write!(
+                f,
+                "SSH host key changed for {destination}: {detail}; re-pair this server before reconnecting"
+            ),
+            Self::StoreChanged { expected, actual } => write!(
+                f,
+                "remote store identity changed (expected {expected}, got {actual}); re-pair this server before replaying pending actions"
+            ),
+            Self::ChannelChanged { expected, actual } => write!(
+                f,
+                "remote channel changed (expected {expected}, got {actual}); re-pair this server before replaying pending actions"
+            ),
+            Self::MissingStoreId => f.write_str(
+                "remote daemon did not report a store identity; re-pair or upgrade the server",
+            ),
+        }
+    }
+}
+
 /// What the consumer hears.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -133,6 +168,10 @@ pub enum Event {
         request: chasm_protocol::BrowserCall,
     },
     State(ConnState),
+    /// A remote host's identity changed (host key, store ID, or channel).
+    /// Automatic retries stop and pending actions are held until deliberate
+    /// re-pairing or [`ClientCore::retry`].
+    IdentityChanged(IdentityMismatch),
     Welcome {
         instance: InstanceId,
         build_id: String,
@@ -236,6 +275,7 @@ struct Mounted {
 pub struct ClientCore {
     config: Config,
     state: ConnState,
+    identity_mismatch: Option<IdentityMismatch>,
     daemon_ready: bool,
     next_handle: u32,
     next_sub: u32,
@@ -262,6 +302,7 @@ impl ClientCore {
         Self {
             config,
             state: ConnState::Disconnected,
+            identity_mismatch: None,
             daemon_ready: false,
             next_handle: 0,
             next_sub: 0,
@@ -298,6 +339,25 @@ impl ClientCore {
 
     pub fn is_incompatible(&self) -> bool {
         matches!(self.state, ConnState::Incompatible(_))
+    }
+
+    pub fn identity_mismatch(&self) -> Option<&IdentityMismatch> {
+        self.identity_mismatch.as_ref()
+    }
+
+    /// Whether automatic reconnects are stopped until [`Self::retry`] or
+    /// re-pairing.
+    pub fn is_blocked(&self) -> bool {
+        self.is_incompatible() || self.identity_mismatch.is_some()
+    }
+
+    /// Records a verified identity change, holds pending actions untouched,
+    /// and stops automatic retries until explicit re-pairing / retry.
+    pub fn identity_changed(&mut self, mismatch: IdentityMismatch) -> Effects {
+        let mut fx = self.disconnect_to(ConnState::Disconnected);
+        self.identity_mismatch = Some(mismatch.clone());
+        fx.events.push(Event::IdentityChanged(mismatch));
+        fx
     }
 
     /// A connection attempt starts.
@@ -355,10 +415,11 @@ impl ClientCore {
         fx
     }
 
-    /// Leaves [`ConnState::Incompatible`] or [`ConnState::CrashLoop`], so
-    /// the driver connects again.
+    /// Leaves [`ConnState::Incompatible`], [`ConnState::CrashLoop`], or an
+    /// identity-mismatch stop so the driver connects again.
     pub fn retry(&mut self) -> Effects {
         let mut fx = Effects::default();
+        self.identity_mismatch = None;
         if matches!(
             self.state,
             ConnState::Incompatible(_) | ConnState::CrashLoop { .. }

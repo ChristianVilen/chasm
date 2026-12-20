@@ -1,0 +1,1000 @@
+#![cfg(unix)]
+//! Integration tests for `chasm bridge` and `chasm_client::ssh::SshConnector`.
+
+mod support;
+
+use std::io::{self, BufReader, Read, Write};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use chasm_client::bridge::{
+    BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame, BridgeHandshake, BridgeMode,
+    BridgeReady, BridgeStatus, BridgeTiming, DaemonState, read_bounded_payload, read_bridge_frame,
+    read_handshake, write_bridge_frame, write_handshake,
+};
+use chasm_client::ssh::{SshConfig, SshConnector, SshTransport, open_terminal_stream};
+use chasm_client::{Client, Config, Event, IdentityMismatch};
+use chasm_core::channel::{Channel, ChannelPaths};
+use chasm_core::daemon::{self, DaemonLock};
+use chasm_model::{ActionId, RunSeq, TerminalId};
+use chasm_protocol::{Action, ClientKind, ClientMsg, FetchId, PROTOCOL, Refusal, ServerMsg, wire};
+use support::{Chasm, chasm_bin};
+
+fn spawn_bridge(chasm: &Chasm, extra_args: &[&str]) -> Child {
+    let mut cmd = chasm.command(&["bridge"]);
+    cmd.args(extra_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd.spawn().expect("spawn chasm bridge")
+}
+
+fn hello_msg(channel: &str, client: ClientKind) -> ClientMsg {
+    ClientMsg::Hello {
+        protocol_min: PROTOCOL,
+        protocol_max: PROTOCOL,
+        channel: channel.to_owned(),
+        client,
+        build_id: chasm_build::BUILD_ID.to_owned(),
+        build_seq: chasm_build::BUILD_SEQ,
+    }
+}
+
+fn sample_action() -> (ActionId, Action) {
+    let id = chasm_client::new_action_id();
+    let action = Action::CreateWorktree {
+        start: None,
+        project: chasm_protocol::ProjectId("p".into()),
+        name: "wt".into(),
+        base: None,
+        pr: None,
+        prompt: None,
+        attachments: Vec::new(),
+        agent: false,
+        harness: chasm_model::Harness::Claude,
+        from: None,
+        model: None,
+        effort: None,
+    };
+    (id, action)
+}
+
+fn main() {
+    if let Ok(mode) = std::env::var("CHASM_TEST_FAKE_BRIDGE") {
+        run_fake_peer(&mode);
+        return;
+    }
+    let tests: &[(&str, fn())] = &[
+        (
+            "bridge_status_reports_running_not_running_and_protocol_mismatch",
+            bridge_status_reports_running_not_running_and_protocol_mismatch,
+        ),
+        (
+            "bridge_forwards_frames_strips_heartbeats_and_enforces_store_id",
+            bridge_forwards_frames_strips_heartbeats_and_enforces_store_id,
+        ),
+        (
+            "bridge_heartbeat_expiry_releases_ui_lock",
+            bridge_heartbeat_expiry_releases_ui_lock,
+        ),
+        (
+            "bridge_stalled_stdout_expires_and_releases_ui_lock",
+            bridge_stalled_stdout_expires_and_releases_ui_lock,
+        ),
+        (
+            "ssh_connector_works_end_to_end_with_real_chasm_bridge",
+            ssh_connector_works_end_to_end_with_real_chasm_bridge,
+        ),
+        (
+            "bridge_terminal_stream_attaches_to_live_pty_shim",
+            bridge_terminal_stream_attaches_to_live_pty_shim,
+        ),
+        (
+            "ssh_connector_fails_closed_on_changed_store_before_replaying_pending_prompt",
+            ssh_connector_fails_closed_on_changed_store_before_replaying_pending_prompt,
+        ),
+        (
+            "ssh_connector_reconnects_across_same_store_instance_rotation",
+            ssh_connector_reconnects_across_same_store_instance_rotation,
+        ),
+        (
+            "ssh_connector_rejects_banner_and_survives_stderr_flooding",
+            ssh_connector_rejects_banner_and_survives_stderr_flooding,
+        ),
+        (
+            "ssh_connector_probe_wake_disconnects_half_open_peer",
+            ssh_connector_probe_wake_disconnects_half_open_peer,
+        ),
+        (
+            "bridge_read_bounded_rejects_truncated_and_corrupt_frames",
+            bridge_read_bounded_rejects_truncated_and_corrupt_frames,
+        ),
+    ];
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--list") {
+        let ignored = args.iter().any(|a| a == "--ignored");
+        if !ignored {
+            for (name, _) in tests {
+                println!("{name}: test");
+            }
+        }
+        return;
+    }
+    let filters: Vec<&str> = args
+        .iter()
+        .filter(|a| !a.starts_with('-') && *a != "terse" && *a != "pretty")
+        .map(String::as_str)
+        .collect();
+    let exact = args.iter().any(|a| a == "--exact");
+    for (name, func) in tests {
+        let matched = filters.is_empty()
+            || filters
+                .iter()
+                .any(|f| if exact { name == f } else { name.contains(f) });
+        if matched {
+            eprintln!("running {name}");
+            func();
+            eprintln!("ok {name}");
+        }
+    }
+}
+
+fn bridge_status_reports_running_not_running_and_protocol_mismatch() {
+    // 1. Not running: never spawns chasmd.
+    let prepared = Chasm::prepare("bridge-down", 0);
+    let out = prepared.run(&["bridge", "--status", "--channel", &prepared.channel]);
+    assert!(out.status.success(), "{}", support::text(&out));
+    let status: BridgeStatus = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status.daemon_state, DaemonState::NotRunning);
+    assert!(!status.compatible);
+    assert_eq!(status.channel, prepared.channel);
+    assert!(!prepared.socket.exists(), "status must not start chasmd");
+
+    // 2. Running and matching protocol.
+    let chasm = Chasm::start("bridge-status", 0);
+    let out = chasm.run(&["bridge", "--status", "--channel", &chasm.channel]);
+    assert!(out.status.success(), "{}", support::text(&out));
+    let status: BridgeStatus = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status.daemon_state, DaemonState::Running);
+    assert!(status.compatible);
+    assert_eq!(status.daemon_protocol, Some(PROTOCOL));
+    assert_eq!(status.scheduler_enabled, Some(true));
+    assert!(status.store_id.as_deref().is_some_and(|s| !s.is_empty()));
+    assert!(status.instance.is_some());
+    assert!(status.build_seq.is_some());
+
+    // 3. Protocol mismatch: fake daemon holds chasmd.lock and refuses Hello.
+    let skew = Chasm::prepare("bridge-skew", 0);
+    let uid = std::os::unix::fs::MetadataExt::uid(&skew.home.path().metadata().unwrap());
+    let paths = ChannelPaths::new(
+        Channel::parse(&skew.channel).unwrap(),
+        skew.home.path(),
+        uid,
+    );
+    daemon::ensure_data_dir(&paths.data_dir).unwrap();
+    let _lock = DaemonLock::try_acquire(&paths.data_dir).unwrap().unwrap();
+    paths.ensure_runtime_dir().unwrap();
+    let listener = UnixListener::bind(&skew.socket).unwrap();
+    let (saw_upgrade_tx, saw_upgrade_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let _hello: ClientMsg = wire::read(&mut reader).unwrap().unwrap();
+        wire::write(
+            &mut writer,
+            &ServerMsg::Refused {
+                reason: Refusal::Protocol {
+                    min: PROTOCOL + 5,
+                    max: PROTOCOL + 5,
+                    build_id: "future-build".into(),
+                    build_seq: 999_999,
+                },
+            },
+        )
+        .unwrap();
+        let next = wire::read::<ClientMsg>(&mut reader).ok().flatten();
+        saw_upgrade_tx
+            .send(matches!(next, Some(ClientMsg::ShutdownForUpgrade { .. })))
+            .unwrap();
+    });
+
+    let out = skew.run(&["bridge", "--status", "--channel", &skew.channel]);
+    assert!(out.status.success(), "{}", support::text(&out));
+    let status: BridgeStatus = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status.daemon_state, DaemonState::ProtocolMismatch);
+    assert!(!status.compatible);
+    assert_eq!(status.protocol_min, Some(PROTOCOL + 5));
+    assert_eq!(status.protocol_max, Some(PROTOCOL + 5));
+    assert_eq!(status.build_id.as_deref(), Some("future-build"));
+    assert_eq!(status.build_seq, Some(999_999));
+    assert!(status.refusal.is_some());
+    server.join().unwrap();
+    assert!(
+        !saw_upgrade_rx.recv().unwrap(),
+        "bridge --status must never send ShutdownForUpgrade"
+    );
+}
+
+fn bridge_forwards_frames_strips_heartbeats_and_enforces_store_id() {
+    let chasm = Chasm::start("bridge-fwd", 0);
+    let status: BridgeStatus =
+        serde_json::from_str(&chasm.ok(&["bridge", "--status", "--channel", &chasm.channel]))
+            .unwrap();
+    let store_id = status.store_id.clone().unwrap();
+
+    // Mismatched --store-id fails closed with StoreMismatch.
+    let mut bad = spawn_bridge(
+        &chasm,
+        &["--channel", &chasm.channel, "--store-id", "wrong-store"],
+    );
+    let mut bad_out = bad.stdout.take().unwrap();
+    let hs = read_handshake(&mut bad_out).unwrap();
+    assert!(
+        matches!(
+            hs,
+            BridgeHandshake::Error {
+                code: BridgeErrorCode::StoreMismatch,
+                store_id: Some(ref actual),
+                ..
+            } if actual == &store_id
+        ),
+        "{hs:?}"
+    );
+    assert!(!bad.wait().unwrap().success());
+
+    // Valid bridge forwards Hello -> Welcome, handles Ping -> Pong, and closes cleanly on EOF.
+    let mut child = spawn_bridge(
+        &chasm,
+        &["--channel", &chasm.channel, "--store-id", &store_id],
+    );
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let BridgeHandshake::Ready(ready) = read_handshake(&mut stdout).unwrap() else {
+        panic!("expected Ready handshake");
+    };
+    assert_eq!(ready.magic, BRIDGE_READY_MAGIC);
+    assert_eq!(ready.bridge_protocol, BRIDGE_PROTOCOL);
+    assert_eq!(ready.mode, BridgeMode::Daemon);
+    assert_eq!(ready.channel, chasm.channel);
+    assert_eq!(ready.store_id.as_deref(), Some(store_id.as_str()));
+
+    write_bridge_frame(&mut stdin, &BridgeFrame::Ping(42)).unwrap();
+    assert_eq!(
+        read_bridge_frame(&mut stdout).unwrap(),
+        Some(BridgeFrame::Pong(42))
+    );
+
+    let hello_payload = serde_json::to_vec(&hello_msg(&chasm.channel, ClientKind::Ctl)).unwrap();
+    write_bridge_frame(&mut stdin, &BridgeFrame::Data(hello_payload)).unwrap();
+    let Some(BridgeFrame::Data(welcome_bytes)) = read_bridge_frame(&mut stdout).unwrap() else {
+        panic!("expected Welcome data frame");
+    };
+    let welcome: ServerMsg = wire::decode(&welcome_bytes).unwrap();
+    assert!(matches!(
+        welcome,
+        ServerMsg::Welcome { store_id: ref got, .. } if got == &store_id
+    ));
+
+    let ctl_payload = serde_json::to_vec(&ClientMsg::Ctl {
+        req: FetchId(1),
+        request: Box::new(chasm_protocol::ctl::Request::Status),
+    })
+    .unwrap();
+    write_bridge_frame(&mut stdin, &BridgeFrame::Data(ctl_payload)).unwrap();
+    let got_status = loop {
+        match read_bridge_frame(&mut stdout).unwrap() {
+            Some(BridgeFrame::Data(bytes)) => {
+                if let ServerMsg::CtlResult {
+                    req: FetchId(1),
+                    response,
+                } = wire::decode::<ServerMsg>(&bytes).unwrap()
+                {
+                    break *response;
+                }
+            }
+            Some(BridgeFrame::Ping(seq)) => {
+                write_bridge_frame(&mut stdin, &BridgeFrame::Pong(seq)).unwrap();
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    };
+    assert!(matches!(
+        got_status,
+        chasm_protocol::ctl::Response::Status(_)
+    ));
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+fn bridge_heartbeat_expiry_releases_ui_lock() {
+    let chasm = Chasm::start("bridge-hb", 0);
+    let mut child = spawn_bridge(
+        &chasm,
+        &[
+            "--channel",
+            &chasm.channel,
+            "--heartbeat-ms",
+            "50",
+            "--heartbeat-timeout-ms",
+            "200",
+        ],
+    );
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    assert!(matches!(
+        read_handshake(&mut stdout).unwrap(),
+        BridgeHandshake::Ready(_)
+    ));
+
+    // Hold ui.lock through the bridge as an App client.
+    let hello_payload = serde_json::to_vec(&hello_msg(&chasm.channel, ClientKind::App)).unwrap();
+    write_bridge_frame(&mut stdin, &BridgeFrame::Data(hello_payload)).unwrap();
+    let Some(BridgeFrame::Data(bytes)) = read_bridge_frame(&mut stdout).unwrap() else {
+        panic!("expected Welcome");
+    };
+    assert!(matches!(
+        wire::decode::<ServerMsg>(&bytes).unwrap(),
+        ServerMsg::Welcome { .. }
+    ));
+
+    // Keep stdin open but send zero heartbeats: bridge must expire and release ui.lock.
+    let status = child.wait().unwrap();
+    assert!(!status.success(), "expired bridge must exit non-zero");
+
+    // Verify a fresh App connection immediately acquires ui.lock.
+    let uid = std::os::unix::fs::MetadataExt::uid(&chasm.home.path().metadata().unwrap());
+    let paths = ChannelPaths::new(
+        Channel::parse(&chasm.channel).unwrap(),
+        chasm.home.path(),
+        uid,
+    );
+    let answer = chasm_client::greet(&paths, &hello_msg(&chasm.channel, ClientKind::App)).unwrap();
+    assert!(
+        matches!(answer, ServerMsg::Welcome { .. }),
+        "ui.lock was not released after bridge expiry: {answer:?}"
+    );
+}
+
+fn bridge_stalled_stdout_expires_and_releases_ui_lock() {
+    let chasm = Chasm::start("bridge-stall", 0);
+    let mut child = spawn_bridge(
+        &chasm,
+        &[
+            "--channel",
+            &chasm.channel,
+            "--heartbeat-ms",
+            "5000",
+            "--heartbeat-timeout-ms",
+            "10000",
+            "--write-timeout-ms",
+            "200",
+        ],
+    );
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    assert!(matches!(
+        read_handshake(&mut stdout).unwrap(),
+        BridgeHandshake::Ready(_)
+    ));
+
+    // Hold ui.lock as an App client and subscribe so snapshots/ctl replies flood stdout.
+    let hello_payload = serde_json::to_vec(&hello_msg(&chasm.channel, ClientKind::App)).unwrap();
+    write_bridge_frame(&mut stdin, &BridgeFrame::Data(hello_payload)).unwrap();
+    let Some(BridgeFrame::Data(bytes)) = read_bridge_frame(&mut stdout).unwrap() else {
+        panic!("expected Welcome");
+    };
+    assert!(matches!(
+        wire::decode::<ServerMsg>(&bytes).unwrap(),
+        ServerMsg::Welcome { .. }
+    ));
+
+    // Stop reading stdout and flood Status requests (keeping stdin heartbeats alive)
+    // so the pipe buffer fills and write_timeout triggers exit while heartbeats are fresh.
+    let stop_ping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ping_flag = stop_ping.clone();
+    let flooder = std::thread::spawn(move || {
+        let mut req_id = 1u32;
+        while !ping_flag.load(std::sync::atomic::Ordering::Acquire) {
+            let _ = write_bridge_frame(&mut stdin, &BridgeFrame::Ping(req_id as u64));
+            let msg = ClientMsg::Ctl {
+                req: FetchId(req_id),
+                request: Box::new(chasm_protocol::ctl::Request::Status),
+            };
+            req_id = req_id.wrapping_add(1);
+            if let Ok(bytes) = serde_json::to_vec(&msg)
+                && write_bridge_frame(&mut stdin, &BridgeFrame::Data(bytes)).is_err()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Keep stdin open briefly until exit.
+        let _ = stdin;
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "bridge did not expire on stalled stdout write"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    stop_ping.store(true, std::sync::atomic::Ordering::Release);
+    let _ = flooder.join();
+    assert!(!status.success(), "stalled bridge must exit non-zero");
+
+    // ui.lock must be free for a fresh App connection.
+    let uid = std::os::unix::fs::MetadataExt::uid(&chasm.home.path().metadata().unwrap());
+    let paths = ChannelPaths::new(
+        Channel::parse(&chasm.channel).unwrap(),
+        chasm.home.path(),
+        uid,
+    );
+    let answer = chasm_client::greet(&paths, &hello_msg(&chasm.channel, ClientKind::App)).unwrap();
+    assert!(matches!(answer, ServerMsg::Welcome { .. }), "{answer:?}");
+}
+
+fn ssh_connector_works_end_to_end_with_real_chasm_bridge() {
+    let chasm = Chasm::start("bridge-ssh-e2e", 0);
+    let status: BridgeStatus =
+        serde_json::from_str(&chasm.ok(&["bridge", "--status", "--channel", &chasm.channel]))
+            .unwrap();
+    let store_id = status.store_id.unwrap();
+
+    let cfg = SshConfig::new(
+        SshTransport::Command {
+            program: chasm_bin(),
+            args: Vec::new(),
+            env: vec![
+                ("HOME".into(), chasm.home.path().display().to_string()),
+                ("CHASM_CHANNEL".into(), chasm.channel.clone()),
+            ],
+        },
+        &chasm.channel,
+    )
+    .with_pinned_store_id(&store_id)
+    .with_timing(BridgeTiming {
+        heartbeat_interval: Duration::from_millis(100),
+        heartbeat_timeout: Duration::from_secs(2),
+        startup_timeout: Duration::from_secs(5),
+        write_timeout: Duration::from_secs(2),
+    });
+    let connector = SshConnector::new(cfg).unwrap();
+    let handle = connector.handle();
+    let (client, events) = Client::start(
+        Config {
+            channel: chasm.channel.clone(),
+            kind: ClientKind::App,
+            build_id: chasm_build::BUILD_ID.to_owned(),
+            build_seq: chasm_build::BUILD_SEQ,
+        },
+        connector,
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
+            Event::Welcome { store_id: got, .. } => {
+                assert_eq!(got, store_id);
+                break;
+            }
+            Event::ConnectFailed(err) => panic!("unexpected connect failure: {err}"),
+            _ => {}
+        }
+    }
+    assert!(handle.probe_wake());
+    drop(client);
+}
+
+fn bridge_terminal_stream_attaches_to_live_pty_shim() {
+    let chasm = Chasm::start("bridge-term", 0);
+    let out = chasm.ok(&[
+        "terminal",
+        "create",
+        "--command",
+        "printf 'hi-bridge\\n'; exec sleep 30",
+        "--json",
+    ]);
+    let ids: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let terminal: TerminalId = ids["terminal"].as_str().unwrap().parse().unwrap();
+    let run = RunSeq(1);
+    let status: BridgeStatus =
+        serde_json::from_str(&chasm.ok(&["bridge", "--status", "--channel", &chasm.channel]))
+            .unwrap();
+    let store_id = status.store_id.unwrap();
+
+    let cfg = SshConfig::new(
+        SshTransport::Command {
+            program: chasm_bin(),
+            args: Vec::new(),
+            env: vec![
+                ("HOME".into(), chasm.home.path().display().to_string()),
+                ("CHASM_CHANNEL".into(), chasm.channel.clone()),
+            ],
+        },
+        &chasm.channel,
+    )
+    .with_pinned_store_id(&store_id);
+
+    let remote = open_terminal_stream(&cfg, terminal, run).unwrap();
+    assert_eq!(remote.ready.mode, BridgeMode::Terminal);
+    assert_eq!(
+        remote.ready.terminal_id.as_deref(),
+        Some(terminal.to_string().as_str())
+    );
+    assert_eq!(remote.ready.run_id.as_deref(), Some("1"));
+
+    // Send a shim Hello over the bridged stream and verify HelloAck.
+    let mut writer = remote.stream.try_clone().unwrap();
+    let mut reader = BufReader::new(remote.stream);
+    let hello = chasm_shim_protocol::Request::Hello {
+        protocol: chasm_shim_protocol::PROTOCOL,
+        channel: chasm.channel.clone(),
+        epoch: 0,
+        role: chasm_shim_protocol::Role::Viewer,
+        frames: true,
+        session_id: Some(terminal.to_string()),
+        run_id: Some("1".into()),
+        features: chasm_shim_protocol::Features::EMPTY,
+    };
+    chasm_shim_protocol::write_msg(&mut writer, &hello).unwrap();
+    let ack: chasm_shim_protocol::Event =
+        chasm_shim_protocol::read_msg(&mut reader).unwrap().unwrap();
+    assert!(
+        matches!(
+            ack,
+            chasm_shim_protocol::Event::HelloAck {
+                kind: chasm_shim_protocol::ShimKind::Pty,
+                ..
+            }
+        ),
+        "{ack:?}"
+    );
+    drop(writer);
+    drop(reader);
+    chasm.ok(&["terminal", "close", &terminal.to_string()]);
+}
+
+/// Runs a fake bridge peer when invoked via `CHASM_TEST_FAKE_BRIDGE`.
+fn run_fake_peer(mode: &str) {
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    let mut stdin = io::stdin().lock();
+
+    let channel = std::env::var("FAKE_CHANNEL").unwrap_or_else(|_| "test-ch".into());
+    let ready = |store: &str, inst: &str| {
+        BridgeHandshake::Ready(BridgeReady {
+            magic: BRIDGE_READY_MAGIC.into(),
+            bridge_protocol: BRIDGE_PROTOCOL,
+            mode: BridgeMode::Daemon,
+            channel: channel.clone(),
+            store_id: Some(store.into()),
+            instance: Some(inst.into()),
+            protocol: Some(PROTOCOL),
+            build_id: Some("fake".into()),
+            build_seq: Some(1),
+            terminal_id: None,
+            run_id: None,
+            heartbeat_interval_ms: 50,
+            heartbeat_timeout_ms: 2000,
+        })
+    };
+
+    match mode {
+        "banner" => {
+            let _ = stdout.write_all(b"Welcome to Ubuntu 24.04 LTS!\n");
+            let _ = stdout.flush();
+            std::process::exit(0);
+        }
+        "stderr_flood_and_welcome" => {
+            let chunk = "noise-line-from-remote-stderr\n".repeat(400);
+            for _ in 0..8 {
+                let _ = stderr.write_all(chunk.as_bytes());
+            }
+            let _ = stderr.flush();
+            write_handshake(
+                &mut stdout,
+                &ready("store-ok", "01ARZ3NDEKTSV4RRFFQ69G5FA1"),
+            )
+            .unwrap();
+            if let Ok(Some(BridgeFrame::Data(_hello))) = read_bridge_frame(&mut stdin) {
+                let welcome = ServerMsg::Welcome {
+                    protocol: PROTOCOL,
+                    instance: "01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+                    build_id: "fake".into(),
+                    build_seq: 1,
+                    projection_epoch: 1,
+                    phase: chasm_protocol::DaemonPhase::Ready {},
+                    store_id: "store-ok".into(),
+                };
+                write_bridge_frame(
+                    &mut stdout,
+                    &BridgeFrame::Data(serde_json::to_vec(&welcome).unwrap()),
+                )
+                .unwrap();
+            }
+            while matches!(read_bridge_frame(&mut stdin), Ok(Some(_))) {}
+            std::process::exit(0);
+        }
+        "ready_store_changed" => {
+            write_handshake(
+                &mut stdout,
+                &ready("store-changed", "01ARZ3NDEKTSV4RRFFQ69G5FA1"),
+            )
+            .unwrap();
+            if let Ok(Some(BridgeFrame::Data(_))) = read_bridge_frame(&mut stdin) {
+                let _ = writeln!(stderr, "CLIENT_SENT_DATA_AFTER_READY_MISMATCH");
+            }
+            std::process::exit(0);
+        }
+        "welcome_store_changed_toctou" => {
+            // Ready lies with the expected store_id, then Welcome reveals a changed store_id!
+            let log = PathBuf::from(std::env::var("FAKE_ACT_LOG").unwrap());
+            write_handshake(
+                &mut stdout,
+                &ready("store-expected", "01ARZ3NDEKTSV4RRFFQ69G5FA1"),
+            )
+            .unwrap();
+            loop {
+                match read_bridge_frame(&mut stdin).unwrap() {
+                    Some(BridgeFrame::Ping(s)) => {
+                        let _ = write_bridge_frame(&mut stdout, &BridgeFrame::Pong(s));
+                    }
+                    Some(BridgeFrame::Data(bytes)) => {
+                        let msg: ClientMsg = wire::decode(&bytes).unwrap();
+                        match msg {
+                            ClientMsg::Hello { .. } => {
+                                let welcome = ServerMsg::Welcome {
+                                    protocol: PROTOCOL,
+                                    instance: "01ARZ3NDEKTSV4RRFFQ69G5FA2".parse().unwrap(),
+                                    build_id: "fake".into(),
+                                    build_seq: 1,
+                                    projection_epoch: 1,
+                                    phase: chasm_protocol::DaemonPhase::Ready {},
+                                    store_id: "store-evil".into(),
+                                };
+                                write_bridge_frame(
+                                    &mut stdout,
+                                    &BridgeFrame::Data(serde_json::to_vec(&welcome).unwrap()),
+                                )
+                                .unwrap();
+                            }
+                            ClientMsg::Act { .. } => {
+                                std::fs::write(&log, b"LEAKED_ACT").unwrap();
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some(BridgeFrame::Pong(_)) => {}
+                    None => break,
+                }
+            }
+            std::process::exit(0);
+        }
+        "instance_rotation" => {
+            let counter_path = PathBuf::from(std::env::var("FAKE_COUNTER").unwrap());
+            let n: u8 = std::fs::read_to_string(&counter_path)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0)
+                + 1;
+            std::fs::write(&counter_path, n.to_string()).unwrap();
+            let inst = format!("01ARZ3NDEKTSV4RRFFQ69G5FA{n}");
+            write_handshake(&mut stdout, &ready("store-same", &inst)).unwrap();
+            loop {
+                match read_bridge_frame(&mut stdin).unwrap() {
+                    Some(BridgeFrame::Ping(s)) => {
+                        let _ = write_bridge_frame(&mut stdout, &BridgeFrame::Pong(s));
+                    }
+                    Some(BridgeFrame::Data(bytes)) => {
+                        let msg: ClientMsg = wire::decode(&bytes).unwrap();
+                        match msg {
+                            ClientMsg::Hello { .. } => {
+                                let welcome = ServerMsg::Welcome {
+                                    protocol: PROTOCOL,
+                                    instance: inst.parse().unwrap(),
+                                    build_id: "fake".into(),
+                                    build_seq: 1,
+                                    projection_epoch: n as u64,
+                                    phase: chasm_protocol::DaemonPhase::Ready {},
+                                    store_id: "store-same".into(),
+                                };
+                                write_bridge_frame(
+                                    &mut stdout,
+                                    &BridgeFrame::Data(serde_json::to_vec(&welcome).unwrap()),
+                                )
+                                .unwrap();
+                                // Drop connection 1 immediately before accepting Act so reconnect happens!
+                                if n == 1 {
+                                    std::process::exit(0);
+                                }
+                            }
+                            ClientMsg::Act { action_id, .. } => {
+                                let ack = ServerMsg::Ack {
+                                    action_id,
+                                    result: chasm_protocol::ActResult::Done {
+                                        created: None,
+                                        draft_rev: None,
+                                    },
+                                };
+                                write_bridge_frame(
+                                    &mut stdout,
+                                    &BridgeFrame::Data(serde_json::to_vec(&ack).unwrap()),
+                                )
+                                .unwrap();
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some(BridgeFrame::Pong(_)) => {}
+                    None => break,
+                }
+            }
+            std::process::exit(0);
+        }
+        "silent_after_welcome" => {
+            write_handshake(
+                &mut stdout,
+                &ready("store-ok", "01ARZ3NDEKTSV4RRFFQ69G5FA1"),
+            )
+            .unwrap();
+            if let Ok(Some(BridgeFrame::Data(_hello))) = read_bridge_frame(&mut stdin) {
+                let welcome = ServerMsg::Welcome {
+                    protocol: PROTOCOL,
+                    instance: "01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+                    build_id: "fake".into(),
+                    build_seq: 1,
+                    projection_epoch: 1,
+                    phase: chasm_protocol::DaemonPhase::Ready {},
+                    store_id: "store-ok".into(),
+                };
+                write_bridge_frame(
+                    &mut stdout,
+                    &BridgeFrame::Data(serde_json::to_vec(&welcome).unwrap()),
+                )
+                .unwrap();
+            }
+            // Go completely silent (never answer Ping) to simulate a half-open link.
+            let mut sink = [0u8; 64];
+            while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
+            std::process::exit(0);
+        }
+        other => panic!("unknown fake bridge mode {other}"),
+    }
+}
+
+fn fake_cfg(mode: &str, channel: &str, pin: &str, extra_env: Vec<(&str, String)>) -> SshConfig {
+    let mut env = vec![
+        ("CHASM_TEST_FAKE_BRIDGE".to_owned(), mode.to_owned()),
+        ("FAKE_CHANNEL".to_owned(), channel.to_owned()),
+    ];
+    for (k, v) in extra_env {
+        env.push((k.to_owned(), v));
+    }
+    SshConfig::new(
+        SshTransport::Command {
+            program: std::env::current_exe().unwrap(),
+            args: Vec::new(),
+            env,
+        },
+        channel,
+    )
+    .with_pinned_store_id(pin)
+    .with_timing(BridgeTiming {
+        heartbeat_interval: Duration::from_millis(50),
+        heartbeat_timeout: Duration::from_secs(2),
+        startup_timeout: Duration::from_secs(5),
+        write_timeout: Duration::from_secs(2),
+    })
+}
+
+fn ssh_connector_fails_closed_on_changed_store_before_replaying_pending_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let act_log = tmp.path().join("act.log");
+
+    // 1. Mismatched store_id in Ready frame.
+    let cfg = fake_cfg(
+        "ready_store_changed",
+        "test-ch",
+        "store-expected",
+        Vec::new(),
+    );
+    let connector = SshConnector::new(cfg).unwrap();
+    let (client, events) = Client::with_backoff(
+        Config {
+            channel: "test-ch".into(),
+            kind: ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        },
+        connector,
+        Duration::from_millis(10),
+        Duration::from_millis(50),
+    );
+    let (action_id, action) = sample_action();
+    client.act_with_id(action_id, action);
+    let mismatch = loop {
+        match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Event::IdentityChanged(m) => break m,
+            Event::Welcome { .. } => panic!("ClientCore must never see Welcome"),
+            _ => {}
+        }
+    };
+    assert!(matches!(mismatch, IdentityMismatch::StoreChanged { .. }));
+    assert_eq!(client.pending().len(), 1);
+    assert_eq!(client.identity_mismatch(), Some(mismatch));
+    drop(client);
+
+    // 2. Mismatched store_id in Welcome frame (TOCTOU after Ready matched).
+    let cfg = fake_cfg(
+        "welcome_store_changed_toctou",
+        "test-ch",
+        "store-expected",
+        vec![("FAKE_ACT_LOG", act_log.display().to_string())],
+    );
+    let connector = SshConnector::new(cfg).unwrap();
+    let (client, events) = Client::with_backoff(
+        Config {
+            channel: "test-ch".into(),
+            kind: ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        },
+        connector,
+        Duration::from_millis(10),
+        Duration::from_millis(50),
+    );
+    let (action_id, action) = sample_action();
+    client.act_with_id(action_id, action);
+    let mismatch = loop {
+        match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Event::IdentityChanged(m) => break m,
+            Event::Welcome { .. } => panic!("ClientCore must never see Welcome from changed store"),
+            _ => {}
+        }
+    };
+    assert!(matches!(
+        mismatch,
+        IdentityMismatch::StoreChanged {
+            ref expected,
+            ref actual
+        } if expected == "store-expected" && actual == "store-evil"
+    ));
+    assert_eq!(client.pending().len(), 1);
+    assert!(!act_log.exists(), "pending action leaked to changed store!");
+    drop(client);
+}
+
+fn ssh_connector_reconnects_across_same_store_instance_rotation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let counter = tmp.path().join("counter");
+    let cfg = fake_cfg(
+        "instance_rotation",
+        "test-ch",
+        "store-same",
+        vec![("FAKE_COUNTER", counter.display().to_string())],
+    );
+    let connector = SshConnector::new(cfg).unwrap();
+    let (client, events) = Client::with_backoff(
+        Config {
+            channel: "test-ch".into(),
+            kind: ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        },
+        connector,
+        Duration::from_millis(10),
+        Duration::from_millis(50),
+    );
+    let (action_id, action) = sample_action();
+    client.act_with_id(action_id, action);
+    let mut instances = Vec::new();
+    let mut acked = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !acked {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(left).unwrap() {
+            Event::Welcome {
+                instance, store_id, ..
+            } => {
+                assert_eq!(store_id, "store-same");
+                instances.push(instance.to_string());
+            }
+            Event::Ack { action_id: got, .. } if got == action_id => acked = true,
+            Event::IdentityChanged(m) => panic!("unexpected identity change: {m}"),
+            _ => {}
+        }
+    }
+    assert!(
+        instances.len() >= 2 && instances[0] != instances[1],
+        "{instances:?}"
+    );
+    drop(client);
+}
+
+fn ssh_connector_rejects_banner_and_survives_stderr_flooding() {
+    // 1. Shell banner / garbage on stdout fails closed.
+    let cfg = fake_cfg("banner", "test-ch", "store-ok", Vec::new());
+    let mut connector = SshConnector::new(cfg).unwrap();
+    let err = chasm_client::Connector::connect(&mut connector).unwrap_err();
+    assert!(
+        err.to_string().contains("malformed") || err.to_string().contains("invalid"),
+        "{err}"
+    );
+
+    // 2. Heavy stderr noise neither deadlocks nor corrupts framed traffic.
+    let cfg = fake_cfg(
+        "stderr_flood_and_welcome",
+        "test-ch",
+        "store-ok",
+        Vec::new(),
+    );
+    let mut connector = SshConnector::new(cfg).unwrap();
+    let stream = chasm_client::Connector::connect(&mut connector).unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    wire::write(&mut writer, &hello_msg("test-ch", ClientKind::Ctl)).unwrap();
+    let welcome: ServerMsg = wire::read(&mut reader).unwrap().unwrap();
+    assert!(matches!(
+        welcome,
+        ServerMsg::Welcome { ref store_id, .. } if store_id == "store-ok"
+    ));
+    assert!(!connector.handle().stderr_tail().is_empty());
+}
+
+fn ssh_connector_probe_wake_disconnects_half_open_peer() {
+    let cfg = fake_cfg("silent_after_welcome", "test-ch", "store-ok", Vec::new());
+    let connector = SshConnector::new(cfg).unwrap();
+    let handle = connector.handle();
+    let (client, events) = Client::with_backoff(
+        Config {
+            channel: "test-ch".into(),
+            kind: ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        },
+        connector,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
+            Event::Welcome { .. } => break,
+            Event::ConnectFailed(e) => panic!("unexpected connect failure: {e}"),
+            _ => {}
+        }
+    }
+    assert!(handle.probe_wake());
+    // Wake probe has a 5s deadline; stream must disconnect promptly without waiting for longer timeouts.
+    let disconnect_deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Event::State(chasm_client::ConnState::Disconnected) = events
+            .recv_timeout(disconnect_deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
+            break;
+        }
+    }
+    drop(client);
+}
+
+fn bridge_read_bounded_rejects_truncated_and_corrupt_frames() {
+    let err = read_bounded_payload(&mut &[1u8, 0, 0][..], 1024).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+}

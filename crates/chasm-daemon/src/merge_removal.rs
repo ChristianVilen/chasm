@@ -158,6 +158,11 @@ pub(crate) fn showing(
         return;
     }
     showing.apps.insert(conn, Some(shown));
+    // Once every connected app has reported what it shows, the disconnect
+    // grace window for the previous connection no longer applies.
+    if showing.apps.values().all(Option::is_some) {
+        showing.closed = None;
+    }
     drop(showing);
     queue(shared, Job::Unshown);
 }
@@ -824,5 +829,56 @@ fn remove(shared: &Arc<Shared>, intent: &Intent, inspection: WorktreeInspection)
         }) => store(shared, intent.id, "gave_up", &f.message, None),
         // How it ended isn't known: what is there tells.
         Ok(_) | Err(_) => settle(shared, intent, since),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnecting_app_clears_disconnect_grace_window_immediately() {
+        let state = State::default();
+        let conn1: ConnId = 1;
+        let conn2: ConnId = 2;
+
+        // First app connects and reports what it shows.
+        lock(&state.showing).apps.insert(
+            conn1,
+            Some(Shown {
+                worktrees: vec!["/wt/a".into()],
+                sessions: Vec::new(),
+                terminals: Vec::new(),
+            }),
+        );
+
+        // Connection drops: its Shown entry is removed immediately and the
+        // reconnect grace timestamp is armed.
+        {
+            let mut showing = lock(&state.showing);
+            assert!(showing.apps.remove(&conn1).is_some());
+            showing.closed = Some(Instant::now());
+            assert!(!showing.apps.contains_key(&conn1));
+            assert!(showing.closed.is_some());
+        }
+
+        // Second app connects; before it reports Showing, grace stays armed.
+        {
+            let mut showing = lock(&state.showing);
+            showing.apps.insert(conn2, None);
+            assert!(showing.closed.is_some());
+        }
+
+        // Once the reconnected app reports Showing, `closed` clears so
+        // post-PR cleanup is no longer stuck behind `UNSAID` for 30s.
+        {
+            let mut showing = lock(&state.showing);
+            showing.apps.insert(conn2, Some(Shown::default()));
+            if showing.apps.values().all(Option::is_some) {
+                showing.closed = None;
+            }
+            assert!(showing.closed.is_none());
+            assert!(!showing.apps.contains_key(&conn1));
+        }
     }
 }

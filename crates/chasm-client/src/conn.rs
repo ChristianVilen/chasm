@@ -35,7 +35,8 @@ use chasm_protocol::{
 };
 
 use crate::core::{
-    ClientCore, Config, ConnState, Effects, Event, Incompatible, RESYNC_HEALTHY, TopicHandle,
+    ClientCore, Config, ConnState, Effects, Event, IdentityMismatch, Incompatible, RESYNC_HEALTHY,
+    TopicHandle,
 };
 
 /// Events waiting for the consumer before the socket waits.
@@ -74,6 +75,13 @@ pub trait Connector: Send + 'static {
     /// until [`Self::reset`].
     fn is_crash_loop(&self) -> bool {
         false
+    }
+
+    /// When a remote connector failed closed because the host's identity
+    /// changed, returns the mismatch so [`Client`] stops retrying and holds
+    /// pending actions until explicit re-pairing.
+    fn identity_mismatch(&self) -> Option<IdentityMismatch> {
+        None
     }
 
     /// chasmd refused `hello` for its protocol with `refusal`: replaces it,
@@ -767,6 +775,11 @@ impl Client {
         self.inner.lock().core.pending().to_vec()
     }
 
+    /// The active identity mismatch holding automatic reconnects, if any.
+    pub fn identity_mismatch(&self) -> Option<IdentityMismatch> {
+        self.inner.lock().core.identity_mismatch().cloned()
+    }
+
     /// Connects again now while waiting to: after chasmd refused the
     /// client, or during the backoff, which also clears the connector's
     /// failures and reports the next failure even if it repeats the last.
@@ -909,8 +922,7 @@ fn run(
     let mut starting = false;
     loop {
         let mut shared = inner.lock();
-        while !shared.stopped && (shared.paused || (!shared.retry && shared.core.is_incompatible()))
-        {
+        while !shared.stopped && (shared.paused || (!shared.retry && shared.core.is_blocked())) {
             shared = inner.wake.wait(shared).unwrap_or_else(|e| e.into_inner());
         }
         let retried = std::mem::take(&mut shared.retry);
@@ -935,23 +947,39 @@ fn run(
         // A welcome that does not last is a failure: backing off must not
         // restart from the minimum each time.
         let was_starting = std::mem::take(&mut starting);
-        let (welcomed, healthy, failure, crash_loop) = match connector.connect() {
+        let (welcomed, healthy, failure, crash_loop, identity_mismatch) = match connector.connect()
+        {
             Ok(stream) => match serve(inner, stream) {
                 Some(Served::Welcomed { uptime, error }) => {
                     let healthy = uptime >= healthy_after;
                     let failure = (!healthy).then(|| error.unwrap_or(Client::EARLY_CLOSE.into()));
-                    (true, healthy, failure, false)
+                    (true, healthy, failure, false, connector.identity_mismatch())
                 }
-                Some(Served::NotWelcomed) => (false, false, None, false),
-                Some(Served::Unreadable(error)) => (false, false, Some(error), false),
+                Some(Served::NotWelcomed) => {
+                    (false, false, None, false, connector.identity_mismatch())
+                }
+                Some(Served::Unreadable(error)) => (
+                    false,
+                    false,
+                    Some(error),
+                    false,
+                    connector.identity_mismatch(),
+                ),
                 None => return,
             },
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 starting = true;
-                (false, false, None, false)
+                (false, false, None, false, None)
             }
-            Err(e) => (false, false, Some(e.to_string()), connector.is_crash_loop()),
+            Err(e) => (
+                false,
+                false,
+                Some(e.to_string()),
+                connector.is_crash_loop(),
+                connector.identity_mismatch(),
+            ),
         };
+        let failure = failure.or_else(|| identity_mismatch.as_ref().map(ToString::to_string));
         if let Some(error) = &failure
             && last_error.as_ref() != Some(error)
         {
@@ -964,7 +992,9 @@ fn run(
         if starting && !was_starting {
             inner.push(&mut shared, Event::DaemonStarting);
         } else if !starting {
-            let fx = if crash_loop {
+            let fx = if let Some(mismatch) = identity_mismatch {
+                shared.core.identity_changed(mismatch)
+            } else if crash_loop {
                 shared.core.crash_loop(failure.unwrap_or_default())
             } else {
                 shared.core.disconnected()
@@ -978,8 +1008,8 @@ fn run(
             // A retry asked for while connecting is moot once welcomed.
             shared.retry = false;
         }
-        // A welcome or a refusal ends the failure: the next one is new.
-        if healthy || shared.core.is_incompatible() {
+        // A welcome, refusal, or identity change ends the failure: the next one is new.
+        if healthy || shared.core.is_blocked() {
             last_error = None;
         }
         if let ConnState::Incompatible(Incompatible::Refused(refusal @ Refusal::Protocol { .. })) =

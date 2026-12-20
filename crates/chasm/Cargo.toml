@@ -26,6 +26,7 @@ chasm-doctor = { path = "../chasm-doctor" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
+chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 chasm-update = { path = "../chasm-update" }
 chasm-worktree = { path = "../chasm-worktree" }
 semver.workspace = true
@@ -43,3 +44,7 @@ tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[[test]]
+name = "bridge"
+harness = false

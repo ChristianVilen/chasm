@@ -14,12 +14,14 @@ chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
+crc32fast = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 ulid = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 chasm-fake = { path = "../chasm-fake" }
-serde_json.workspace = true
 tempfile.workspace = true
 
-[target.'cfg(unix)'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true

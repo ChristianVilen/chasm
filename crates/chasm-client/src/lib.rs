@@ -31,9 +31,11 @@
 //! # }
 //! ```
 
+pub mod bridge;
 mod conn;
 mod core;
 pub mod ctl;
+pub mod ssh;
 mod store;
 pub mod terminal;
 
@@ -43,8 +45,8 @@ pub use conn::{
     shutdown_older,
 };
 pub use core::{
-    ClientCore, Config, ConnState, Effects, Event, Incompatible, JobsWatch, RESYNC_HEALTHY,
-    RESYNC_MAX, RESYNC_MIN, Showing, TopicHandle,
+    ClientCore, Config, ConnState, Effects, Event, IdentityMismatch, Incompatible, JobsWatch,
+    RESYNC_HEALTHY, RESYNC_MAX, RESYNC_MIN, Showing, TopicHandle,
 };
 pub use store::{
     Applied, Desync, DesyncKind, Store, TimelineView, TopicState, View, WorkspaceView,

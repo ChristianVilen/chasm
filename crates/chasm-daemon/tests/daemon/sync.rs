@@ -1212,3 +1212,42 @@ fn a_fetch_waits_for_the_client_to_be_welcomed() {
         app.fetch(FetchReq::Repos {}).unwrap();
     });
 }
+
+/// A dying app connection frees `ui.lock` within the bounded retry window,
+/// a second live app gets an explicit `UiLocked` refusal, and CLI (`Ctl`)
+/// clients stay completely independent of `ui.lock`.
+#[test]
+fn ui_lock_retries_dying_app_refuses_second_live_app_and_leaves_ctl_free() {
+    let live = Live::new(&[]);
+    let paths = &live.env.paths;
+    let ours = chasm_build::BUILD_SEQ;
+
+    let mut app1 = Raw::hello(paths, ClientKind::App, PROTOCOL, ours);
+    assert!(matches!(app1.recv(), Some(ServerMsg::Welcome { .. })));
+
+    // CLI client connects and queries status while app1 holds ui.lock.
+    let status = chasm_client::ctl::request(paths, &chasm_client::ctl::Request::Status).unwrap();
+    assert!(matches!(status, chasm_client::ctl::Response::Status(_)));
+
+    // A second live app gets an explicit UiLocked conflict.
+    let mut app2 = Raw::hello(paths, ClientKind::App, PROTOCOL, ours);
+    assert_eq!(
+        app2.recv(),
+        Some(ServerMsg::Refused {
+            reason: Refusal::UiLocked {}
+        })
+    );
+
+    // Dropping app1 shortly after app3 says Hello simulates a reconnecting
+    // bridge racing with a dying bridge: bounded retry succeeds cleanly.
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        drop(app1);
+    });
+    let mut app3 = Raw::hello(paths, ClientKind::App, PROTOCOL, ours);
+    assert!(
+        matches!(app3.recv(), Some(ServerMsg::Welcome { .. })),
+        "reconnecting app should acquire ui.lock once dying bridge closes"
+    );
+    releaser.join().unwrap();
+}

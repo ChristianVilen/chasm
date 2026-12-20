@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 mod act;
 mod add;
 mod agent;
+mod bridge;
 mod browser;
 mod chasmd;
 mod closed_stdout;
@@ -52,6 +53,8 @@ enum Commands {
     /// Inspect and control chasm from scripts, agents and tests
     #[command(subcommand)]
     Ctl(ctl::Ctl),
+    /// Bridge a framed SSH stream to this channel's daemon or a terminal shim
+    Bridge(bridge::BridgeCmd),
     /// List, read, message, wait on, start and control agents
     Agent(agent::AgentCmd),
     /// Search and read past sessions of every harness
@@ -213,6 +216,9 @@ fn run() -> Result<ExitCode> {
     if let Commands::Doctor(args) = command {
         return doctor::run(args);
     }
+    if let Commands::Bridge(args) = command {
+        return Ok(bridge::run(args));
+    }
     if let Commands::Skill { topic } = command {
         print!(
             "{}",
@@ -254,6 +260,7 @@ fn run() -> Result<ExitCode> {
         Commands::Ctl(cmd) => ctl::run(&paths, cmd),
         Commands::Secret(_)
         | Commands::Doctor(_)
+        | Commands::Bridge(_)
         | Commands::Skill { .. }
         | Commands::Docs { .. }
         | Commands::Completions { .. }

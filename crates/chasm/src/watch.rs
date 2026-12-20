@@ -91,6 +91,10 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 eprintln!("chasm: cannot connect: {e}");
                 None
             }
+            Event::IdentityChanged(mismatch) => {
+                eprintln!("chasm: identity changed: {mismatch}");
+                None
+            }
             Event::OpenBrowser(_)
             | Event::BrowserCall { .. }
             | Event::DaemonStarting
