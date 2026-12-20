@@ -14,7 +14,9 @@
 //! worktrees listen on instead, to open or copy one; "Stop process…" lists
 //! the jobs, runaways first and then by memory, to stop one; "Select
 //! theme…" lists the built-in themes and shows each as it is highlighted
-//! ([`crate::themes`]). Esc goes back to the commands.
+//! ([`crate::themes`]); "Watches…" lists the profile's watches, paused
+//! ones too, to open the chat each checks for, and counts the paused ones
+//! beside its entry. Esc goes back to the commands.
 //!
 //! What is listed, how a query matches and how the rows are laid out don't
 //! need GPUI; the shell says which commands can't run and acts on the one
@@ -852,6 +854,8 @@ pub enum Run {
     /// A popup of `popups`, with no arguments.
     Popup(Call),
     ToggleBanners,
+    /// Lists the profile's watches.
+    Watches,
     Script(Option<Box<chasm_protocol::pane::Launch>>),
 }
 
@@ -1205,6 +1209,57 @@ impl JobItem {
     }
 }
 
+/// The palette's entry that lists the profile's watches.
+pub fn watches_item() -> Item {
+    Item {
+        name: "watches".into(),
+        title: "Watches…".into(),
+        group: Group::Agents,
+        keywords: "background checks monitor search paused alerts",
+        run: Run::Watches,
+        blocked: None,
+        keys: Vec::new(),
+        lost: Vec::new(),
+    }
+}
+
+/// A watch "Watches…" lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchItem {
+    pub session: chasm_model::SessionId,
+    pub watch: chasm_protocol::WatchId,
+    pub title: String,
+    /// The title of the chat it checks for.
+    pub parent: String,
+    /// How it is doing, or why it is paused.
+    pub status: String,
+    pub paused: bool,
+}
+
+impl WatchItem {
+    fn matches(&self, query: &str) -> bool {
+        words_match(
+            &format!("{} {} {}", self.title, self.parent, self.status),
+            query,
+        )
+    }
+}
+
+/// The watches fetched: none while on their way or if they couldn't be.
+fn fetched(watches: &Option<Result<Vec<WatchItem>, String>>) -> &[WatchItem] {
+    match watches {
+        Some(Ok(watches)) => watches,
+        _ => &[],
+    }
+}
+
+/// The watches listed for `query`, by index.
+pub fn watch_lines(watches: &[WatchItem], query: &str) -> Vec<usize> {
+    (0..watches.len())
+        .filter(|at| watches[*at].matches(query))
+        .collect()
+}
+
 /// The jobs listed for `query`, by index.
 pub fn job_lines(jobs: &[JobItem], query: &str) -> Vec<usize> {
     (0..jobs.len())
@@ -1238,6 +1293,8 @@ pub enum List {
     Jobs,
     /// "Select theme…"'s built-in themes.
     Themes,
+    /// "Watches…"'s watches.
+    Watches,
 }
 
 /// What ended the palette, with the key that did, if one did: it is
@@ -1251,6 +1308,8 @@ pub enum PaletteEvent {
     Stop(JobItem, Option<&'static str>, bool),
     /// The theme "Select theme…" keeps, likewise. It stays shown.
     Theme(ThemeId, Option<&'static str>, bool),
+    /// A watch of "Watches…", likewise.
+    Watch(WatchItem, Option<&'static str>, bool),
     Dismissed(Option<&'static str>),
 }
 
@@ -1259,6 +1318,9 @@ pub struct Palette {
     items: Vec<Item>,
     ports: Vec<PortItem>,
     jobs: Vec<JobItem>,
+    /// The profile's watches, once fetched: why they couldn't be, if
+    /// they couldn't.
+    watches: Option<Result<Vec<WatchItem>, String>>,
     /// The built-in themes in [`crate::themes::order`].
     themes: Vec<ThemeId>,
     /// The theme shown when the themes were listed, which is marked.
@@ -1320,6 +1382,7 @@ impl Palette {
             items,
             ports,
             jobs,
+            watches: None,
             themes: crate::themes::order(),
             theme_shown: chasm_ui::theme::resolved(cx),
             trial: None,
@@ -1378,6 +1441,7 @@ impl Palette {
                 List::Ports => port_lines(&self.ports, &query),
                 List::Jobs => job_lines(&self.jobs, &query),
                 List::Themes => theme_lines(&self.themes, &query),
+                List::Watches => watch_lines(fetched(&self.watches), &query),
             };
             // The theme shown stays highlighted while it is listed.
             self.selected = match list {
@@ -1395,6 +1459,27 @@ impl Palette {
         }
         self.scroll_to_selected();
         cx.notify();
+    }
+
+    /// The profile's watches as fetched: none while on their way.
+    fn watch_items(&self) -> &[WatchItem] {
+        fetched(&self.watches)
+    }
+
+    /// How many of the profile's watches are paused, once fetched.
+    pub fn paused_watches(&self) -> usize {
+        self.watch_items().iter().filter(|w| w.paused).count()
+    }
+
+    /// Takes the profile's watches as fetched, keeping what is typed and
+    /// highlighted unless they are listed.
+    pub fn set_watches(&mut self, watches: Result<Vec<WatchItem>, String>, cx: &mut Context<Self>) {
+        self.watches = Some(watches);
+        if self.list() == Some(List::Watches) {
+            self.refilter(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Opens on `list`, as its command run by its key does: Esc closes
@@ -1459,6 +1544,7 @@ impl Palette {
         cx.emit(match list {
             List::Ports => PaletteEvent::Port(self.ports[i].clone(), key, from_commands),
             List::Jobs => PaletteEvent::Stop(self.jobs[i].clone(), key, from_commands),
+            List::Watches => PaletteEvent::Watch(self.watch_items()[i].clone(), key, from_commands),
             List::Themes => {
                 // Kept: it stays shown.
                 self.trial = None;
@@ -1518,6 +1604,7 @@ impl Palette {
             Run::Cmd(Cmd::OpenPort) => return self.show(Some(List::Ports), cx),
             Run::Cmd(Cmd::StopProcess) => return self.show(Some(List::Jobs), cx),
             Run::Cmd(Cmd::SelectTheme) => return self.show(Some(List::Themes), cx),
+            Run::Watches => return self.show(Some(List::Watches), cx),
             _ => {}
         }
         cx.emit(PaletteEvent::Chose(item, key));
@@ -1591,7 +1678,18 @@ impl Palette {
                             .child(SharedString::from(text.to_owned()))
                     }),
             );
+        let paused = match self.paused_watches() {
+            0 => None,
+            n if item.run == Run::Watches => Some(format!("{n} paused")),
+            _ => None,
+        };
         let end = match &item.blocked {
+            _ if item.run == Run::Watches => div()
+                .flex_none()
+                .debug_selector(|| "palette-watches-paused".to_owned())
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .children(paused),
             Some(why) => div()
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -1779,6 +1877,80 @@ impl Palette {
             )
     }
 
+    /// A watch's row: its title and how it is doing, and under them the
+    /// chat it checks for.
+    fn watch_row(
+        &self,
+        at: usize,
+        watch: &WatchItem,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selected = at == self.selected;
+        let key = watch.watch.0.clone();
+        div()
+            .id(("palette-watch", at))
+            .debug_selector(move || format!("palette-watch-{key}"))
+            .flex_none()
+            .py(style::r(5.))
+            .px(style::r(10.))
+            .flex()
+            .flex_col()
+            .gap(style::r(1.))
+            .rounded(style::radius::R7)
+            .cursor_pointer()
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.selected = at;
+                    this.choose_listed(at, None, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .ty(style::ty::UI)
+                            .text_color(style::text())
+                            .child(SharedString::from(watch.title.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(gpui::relative(0.5))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .ty(style::ty::CAPTION)
+                            .text_color(if watch.paused {
+                                style::wait()
+                            } else {
+                                style::muted()
+                            })
+                            .child(SharedString::from(watch.status.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(SharedString::from(watch.parent.clone())),
+            )
+    }
+
     /// A theme's row: its name, and a check on the one shown when the
     /// themes were listed.
     fn theme_row(&self, at: usize, id: ThemeId, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -1838,6 +2010,7 @@ impl Palette {
         };
         match (list, listed.get(self.selected).copied()) {
             (List::Jobs, _) => "stop",
+            (List::Watches, _) => "open",
             (List::Themes, _) => "keep",
             (List::Ports, Some(i)) if !self.ports[i].target.can_open() => "copy",
             (List::Ports, _) => "open",
@@ -1862,6 +2035,7 @@ impl Palette {
             }
             List::Jobs => format!("Stops {} and what it started", self.jobs[i].command),
             List::Themes => format!("Saves ui.theme: {}", self.themes[i].as_str()),
+            List::Watches => format!("Opens {}", self.watch_items()[i].parent),
         };
         div().min_w_0().truncate().child(SharedString::from(text))
     }
@@ -1873,6 +2047,9 @@ impl Palette {
 fn key_tip(item: &Item, prefix: &str, file: &str) -> String {
     if item.run == Run::ToggleBanners {
         return "Notification banners for this channel".into();
+    }
+    if item.run == Run::Watches {
+        return "The watches that check for this profile's chats".into();
     }
     let key = |key: &str, direct: bool| match direct {
         true => display_key(key),
@@ -1970,6 +2147,9 @@ impl Render for Palette {
             Some((List::Jobs, listed)) => (listed.iter().enumerate())
                 .map(|(at, i)| self.job_row(at, &self.jobs[*i], cx).into_any_element())
                 .collect(),
+            Some((List::Watches, listed)) => (listed.iter().enumerate())
+                .map(|(at, i)| (self.watch_row(at, &self.watch_items()[*i], cx)).into_any_element())
+                .collect(),
             Some((List::Themes, listed)) => (listed.iter().enumerate())
                 .map(|(at, i)| {
                     // A polarity's name over its first theme, in the
@@ -1993,6 +2173,7 @@ impl Render for Palette {
             Some(List::Ports) => "Open a port",
             Some(List::Jobs) => "Stop a process",
             Some(List::Themes) => "Select a theme",
+            Some(List::Watches) => "Open a watch's chat",
             None => "Run a command",
         };
         self.query
@@ -2047,6 +2228,14 @@ impl Render for Palette {
                                             }
                                             Some(List::Jobs) => "No process matches.",
                                             Some(List::Themes) => "No theme matches.",
+                                            Some(List::Watches) => match &self.watches {
+                                                None => "Loading watches…",
+                                                Some(Err(_)) => "Couldn't load the watches.",
+                                                Some(Ok(w)) if w.is_empty() => {
+                                                    "No watch checks for this profile's chats."
+                                                }
+                                                Some(Ok(_)) => "No watch matches.",
+                                            },
                                             None => "No matching command.",
                                         }),
                                 )
@@ -2186,6 +2375,26 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn watches_are_found_by_title_chat_and_status() {
+        let watch = |title: &str, parent: &str, status: &str| WatchItem {
+            session: "00000000000000000000000001".parse().unwrap(),
+            watch: chasm_protocol::WatchId(title.into()),
+            title: title.into(),
+            parent: parent.into(),
+            status: status.into(),
+            paused: false,
+        };
+        let watches = [
+            watch("Pikler triangles", "Kids room", "Active · every 15 minutes"),
+            watch("Releases", "Chasm", "Paused: a source is blocked (sign in)"),
+        ];
+        assert_eq!(watch_lines(&watches, ""), [0, 1]);
+        assert_eq!(watch_lines(&watches, "pikler"), [0]);
+        assert_eq!(watch_lines(&watches, "kids"), [0]);
+        assert_eq!(watch_lines(&watches, "paused"), [1]);
     }
 
     #[gpui::test]

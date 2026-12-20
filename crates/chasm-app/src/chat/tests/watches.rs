@@ -1,0 +1,189 @@
+//! A draft watch's setup card in the chat, which starts only the
+//! revision it shows and only without problems.
+
+use chasm_protocol::{Action, FetchBody, FetchReq, WatchRev, WatchState};
+
+use super::*;
+use crate::chat::watches::tests::{detail, summary};
+
+/// The `FetchReq::Watch` asked so far, by ID, with the watch each asks.
+fn watch_fetches(cx: &mut VisualTestContext) -> Vec<(chasm_protocol::FetchId, String)> {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.read_with(cx, |hub, _| {
+        (hub.asked().iter())
+            .filter_map(|(id, req)| match req {
+                FetchReq::Watch { watch, .. } => Some((*id, watch.0.clone())),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+fn answer(cx: &mut VisualTestContext, id: chasm_protocol::FetchId, body: FetchBody) {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| hub.answer(id, Ok(body), cx));
+    find::tests::frames(cx);
+}
+
+/// Where `selector` is drawn, if it is.
+fn drawn(cx: &mut VisualTestContext, selector: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+}
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let at = drawn(cx, selector)
+        .unwrap_or_else(|| panic!("{selector} isn't drawn"))
+        .center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    find::tests::frames(cx);
+}
+
+/// The watch actions sent so far, as `Kind watch rev`.
+fn watch_actions(cx: &mut VisualTestContext) -> Vec<String> {
+    acted(cx)
+        .into_iter()
+        .filter_map(|a| match a {
+            Action::ConfirmWatch { watch, rev, .. } => {
+                Some(format!("confirm {} {}", watch.0, rev.0))
+            }
+            Action::StopWatch { watch, .. } => Some(format!("stop {}", watch.0)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn mounted(cx: &mut TestAppContext) -> (Vec<Entity<ChatView>>, &mut VisualTestContext) {
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+    for n in 1..=3 {
+        serve_timeline(cx, n, vec![reply(1, "reply", ItemStatus::Complete)]);
+    }
+    cx.update(|window, _| window.activate_window());
+    find::tests::frames(cx);
+    (chats, cx)
+}
+
+#[gpui::test]
+fn a_draft_starts_only_the_revision_shown_and_only_without_problems(cx: &mut TestAppContext) {
+    let (chats, cx) = mounted(cx);
+    let draft = summary("w1", WatchState::Draft {});
+    let mut l = live(2, "");
+    l.watches = vec![draft.clone()];
+    serve_live(cx, vec![(1, l.clone())], 1);
+    find::tests::frames(cx);
+    // The card shows at once, and asks for the draft's spec.
+    assert!(drawn(cx, "watch-setup-w1").is_some());
+    assert!(chats[0].read_with(cx, |chat, _| {
+        chat.rows
+            .iter()
+            .any(|r| matches!(&r.key, RowKey::WatchSetup(id) if id.0 == "w1"))
+    }));
+    let asked = watch_fetches(cx);
+    assert_eq!(asked.len(), 1);
+    // Unloaded, there is nothing to start.
+    assert!(drawn(cx, "watch-start-w1").is_none());
+    // A problem leaves Start disabled: pressed, it sends nothing.
+    let problem = "claude isn't verified for watches".to_owned();
+    answer(
+        cx,
+        asked[0].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&draft, vec![problem])),
+        },
+    );
+    assert!(drawn(cx, "watch-setup-w1-command-0").is_some());
+    click(cx, "watch-start-w1");
+    assert_eq!(watch_actions(cx), Vec::<String>::new());
+    // Revised without the problem, the card asks for revision 2's spec
+    // and starts revision 2.
+    let mut revised = draft.clone();
+    revised.rev = WatchRev(2);
+    l.watches = vec![revised.clone()];
+    serve_live(cx, vec![(1, l.clone())], 2);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    assert_eq!(asked.len(), 2);
+    // Until it is in, the card shows no Start for revision 1.
+    assert!(drawn(cx, "watch-start-w1").is_none());
+    answer(
+        cx,
+        asked[1].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&revised, vec![])),
+        },
+    );
+    click(cx, "watch-review-w1");
+    click(cx, "watch-start-w1");
+    assert_eq!(watch_actions(cx), ["confirm w1 2"]);
+    // Started, its card goes.
+    let mut started = revised;
+    started.state = WatchState::Active {};
+    started.confirmed = Some(WatchRev(2));
+    l.watches = vec![started];
+    serve_live(cx, vec![(1, l)], 3);
+    find::tests::frames(cx);
+    assert!(drawn(cx, "watch-setup-w1").is_none());
+}
+
+#[gpui::test]
+fn cancel_discards_a_draft(cx: &mut TestAppContext) {
+    let (_, cx) = mounted(cx);
+    let draft = summary("w1", WatchState::Draft {});
+    let mut l = live(2, "");
+    l.watches = vec![draft.clone()];
+    serve_live(cx, vec![(1, l)], 1);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    answer(
+        cx,
+        asked[0].0,
+        FetchBody::Watch {
+            watch: Box::new(detail(&draft, vec![])),
+        },
+    );
+    click(cx, "watch-cancel-w1");
+    assert_eq!(watch_actions(cx), ["stop w1"]);
+}
+
+#[gpui::test]
+fn a_revision_listed_while_a_fetch_is_out_is_fetched_too(cx: &mut TestAppContext) {
+    let (_, cx) = mounted(cx);
+    let draft = summary("w1", WatchState::Draft {});
+    let mut l = live(2, "");
+    l.watches = vec![draft.clone()];
+    serve_live(cx, vec![(1, l.clone())], 1);
+    find::tests::frames(cx);
+    let mut revised = draft.clone();
+    revised.rev = WatchRev(2);
+    l.watches = vec![revised.clone()];
+    serve_live(cx, vec![(1, l)], 2);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    assert_eq!(asked.len(), 2);
+    // Revision 1's reply, in last, isn't what Start confirms.
+    let reply = |d: &chasm_protocol::WatchSummary| FetchBody::Watch {
+        watch: Box::new(detail(d, vec![])),
+    };
+    answer(cx, asked[1].0, reply(&revised));
+    answer(cx, asked[0].0, reply(&draft));
+    click(cx, "watch-start-w1");
+    assert_eq!(watch_actions(cx), ["confirm w1 2"]);
+}
+
+#[gpui::test]
+fn a_draft_whose_sources_fail_to_load_can_still_be_cancelled(cx: &mut TestAppContext) {
+    let (_, cx) = mounted(cx);
+    let mut l = live(2, "");
+    l.watches = vec![summary("w1", WatchState::Draft {})];
+    serve_live(cx, vec![(1, l)], 1);
+    find::tests::frames(cx);
+    let asked = watch_fetches(cx);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        hub.answer(asked[0].0, Err(chasm_protocol::FetchError::NotFound {}), cx)
+    });
+    find::tests::frames(cx);
+    assert!(drawn(cx, "watch-start-w1").is_none());
+    click(cx, "watch-cancel-w1");
+    assert_eq!(watch_actions(cx), ["stop w1"]);
+}

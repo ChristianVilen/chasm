@@ -34,6 +34,8 @@ pub enum RowKey {
     Ci(i64, String),
     /// A watch's finding card.
     Finding(chasm_protocol::FindingId),
+    /// A draft watch's setup card.
+    WatchSetup(chasm_protocol::WatchId),
     /// Where a scope's older items load, above its first shown row.
     Older(ScopeId),
     /// An item on its own row, or the first part of its text.
@@ -1027,6 +1029,16 @@ pub(super) fn ci_notice(id: i64, text: String) -> Row {
 pub(super) fn finding_card(card: &chasm_protocol::WatchFinding, stop: bool) -> Row {
     let ver = rehash(0, (super::findings::found(card), stop));
     let mut row = row(RowKey::Finding(card.id), 0, ver);
+    row.gap = Gap::Normal;
+    row
+}
+
+/// The row of a draft watch's setup card, drawn again for each revision,
+/// once its spec is in (`loaded`) and as its sources show or hide
+/// (`reviewing`).
+pub(super) fn watch_setup(watch: &chasm_protocol::WatchSummary, shown: u8, reviewing: bool) -> Row {
+    let ver = rehash(0, (watch.rev, shown, reviewing));
+    let mut row = row(RowKey::WatchSetup(watch.id.clone()), 0, ver);
     row.gap = Gap::Normal;
     row
 }

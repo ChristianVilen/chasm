@@ -2215,6 +2215,19 @@ printf '%s\n' '#!/usr/bin/env bash' \
   "[[ -s $(printf %q "$fake/name") ]] || { echo 'no demo name' >&2; exit 1; }" \
   "head -n 1 $(printf %q "$fake/name")" >"$CHASM_NAMING_BIN"
 chmod +x "$CHASM_NAMING_BIN"
+# Stands for the model that checks watches: every check's first record
+# matches. `$fixture/flea` is a lookup program to propose watches with,
+# by its full path; it always lists the same one record, so a watch shows
+# a match only with the FirstQualifying trigger.
+export CHASM_WATCH_BIN="$fixture/watch-judge"
+printf '%s\n' '#!/usr/bin/env bash' 'cat >/dev/null' \
+  "echo '{\"outcome\":\"ok\",\"items\":[{\"index\":0,\"verdict\":\"yes\",\"summary\":\"Pikler triangle, birch, 45 €\",\"reason\":\"Pickup in Vantaa\"}]}'" \
+  >"$CHASM_WATCH_BIN"
+chmod +x "$CHASM_WATCH_BIN"
+printf '%s\n' '#!/usr/bin/env bash' \
+  "echo '{\"results\":[{\"id\":\"a1\",\"title\":\"Pikler triangle, birch\",\"price\":\"45 €\",\"url\":\"https://example.com/a1\"}]}'" \
+  >"$fixture/flea"
+chmod +x "$fixture/flea"
 # chasmd runs agy's agents against fake-agy, unless agy is to be missing.
 export CHASM_DEMO_AGY="${CHASM_DEMO_AGY:-ready}"
 case "$CHASM_DEMO_AGY" in

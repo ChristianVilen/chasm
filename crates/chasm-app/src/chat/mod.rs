@@ -83,6 +83,7 @@ mod tasks;
 mod to_composer;
 pub mod ui;
 pub mod viewer;
+pub(crate) mod watches;
 mod worktree_mention;
 
 use crate::chat::viewer::ImageHost as _;
@@ -116,6 +117,7 @@ pub(crate) use findings::matches_label;
 use markdown::MarkdownCache;
 pub(crate) use markdown::PromptDocs;
 use model::{ChatModel, Row, RowKey, Tail, diff};
+pub(crate) use watches::{every_words as watch_every, state_text as watch_state};
 
 pub use activation::Mode;
 pub use commands::ComposerMenu;
@@ -198,6 +200,8 @@ pub struct ChatView {
     agent_menu: bool,
     /// The popover of the header's heartbeat marks is open.
     heartbeat_menu: bool,
+    /// The watches' setup cards and the header's watch popover.
+    watches: watches::Watches,
     mcp: mcp::Panel,
     /// The room a popover has in the window, as of the last frame.
     room: gpui::Pixels,
@@ -747,6 +751,7 @@ impl ChatView {
             model_menu: false,
             agent_menu: false,
             heartbeat_menu: false,
+            watches: watches::Watches::default(),
             mcp: Default::default(),
             room: gpui::Pixels::MAX,
             heartbeat_mark_hovered: false,
@@ -1157,16 +1162,25 @@ impl ChatView {
             fn cards(l: &LiveSnapshot) -> (&[chasm_protocol::WatchFinding], bool) {
                 (&l.findings, l.findings_older)
             }
-            fn running(l: &LiveSnapshot) -> Vec<&chasm_protocol::WatchId> {
+            // Drafts show as setup cards, and a running watch offers Stop
+            // on its cards: what a check changes, its times and counts,
+            // changes no row.
+            fn watch_states(
+                l: &LiveSnapshot,
+            ) -> Vec<(
+                &chasm_protocol::WatchId,
+                &chasm_protocol::WatchState,
+                chasm_protocol::WatchRev,
+            )> {
                 (l.watches.iter())
-                    .filter(|w| findings::runs(w))
-                    .map(|w| &w.id)
+                    .map(|w| (&w.id, &w.state, w.rev))
                     .collect()
             }
             let new_cards = self.live_shown.as_ref().map(cards) != live.as_ref().map(cards);
-            let new_running = self.live_shown.as_ref().map(running) != live.as_ref().map(running);
+            let new_watches =
+                self.live_shown.as_ref().map(watch_states) != live.as_ref().map(watch_states);
             let new_turn = new_cards
-                || new_running
+                || new_watches
                 || self.live_shown.as_ref().map(tail) != live.as_ref().map(tail);
             if self.live_shown.as_ref().map(|l| &l.state.pending_steers)
                 != live.as_ref().map(|l| &l.state.pending_steers)
@@ -1179,6 +1193,9 @@ impl ChatView {
             self.live_shown = live;
             if new_commands {
                 self.commands_changed(cx);
+            }
+            if new_watches {
+                self.watches_changed(cx);
             }
             if new_turn {
                 self.dirty = true;
@@ -1920,7 +1937,13 @@ impl ChatView {
             let stop = findings::stoppable(card, watches);
             (card.at_ms, model::finding_card(card, stop))
         });
-        findings::place(&mut rows, cards, main_at);
+        // A draft's card shows while it waits for review, however far up
+        // the transcript it was proposed.
+        let drafts = watches::drafts(watches).map(|w| {
+            let (shown, reviewing) = self.watches.card_state(w);
+            (w.created_ms, model::watch_setup(w, shown, reviewing))
+        });
+        findings::place(&mut rows, cards.chain(drafts), main_at);
         self.findings_floor = floor;
         let rows = self.with_subagents(rows, cx);
         self.split_text(rows, cx)

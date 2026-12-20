@@ -464,9 +464,10 @@ impl Shell {
         let mut items = palette::items(&hints, &popups, &state, |run| match run {
             Chosen::Cmd(cmd) => self.blocked(*cmd, cx),
             Chosen::Popup(_) => self.popup_blocked(cx).map(SharedString::from),
-            Chosen::ToggleBanners => None,
+            Chosen::ToggleBanners | Chosen::Watches => None,
             Chosen::Script(_) => None,
         });
+        items.push(palette::watches_item());
         if let Some(enabled) = crate::notifications::Notifier::enabled(cx) {
             items.push(palette::banner_toggle(enabled));
         }
@@ -520,6 +521,7 @@ impl Shell {
             }
             palette
         });
+        self.fetch_palette_watches(&entity, cx);
         let events = cx.subscribe_in(
             &entity,
             window,
@@ -531,6 +533,7 @@ impl Shell {
                 | PaletteEvent::Port(_, key, _)
                 | PaletteEvent::Stop(_, key, _)
                 | PaletteEvent::Theme(_, key, _)
+                | PaletteEvent::Watch(_, key, _)
                 | PaletteEvent::Dismissed(key)) = event;
                 // The key that ended it is still down: its repeats aren't
                 // for what gets focus next.
@@ -548,7 +551,8 @@ impl Shell {
                         PaletteEvent::Chose(..)
                         | PaletteEvent::Port(..)
                         | PaletteEvent::Stop(..)
-                        | PaletteEvent::Theme(..),
+                        | PaletteEvent::Theme(..)
+                        | PaletteEvent::Watch(..),
                     ) => window.focus(&handle, cx),
                     (Some(handle), PaletteEvent::Dismissed(_)) => this.refocus = Some(handle),
                     (None, _) => this.focus_selected = true,
@@ -563,6 +567,9 @@ impl Shell {
                     }
                     PaletteEvent::Theme(_, _, true) => {
                         palette::remember(&mut this.palette_recent, "select-theme")
+                    }
+                    PaletteEvent::Watch(_, _, true) => {
+                        palette::remember(&mut this.palette_recent, "watches")
                     }
                     _ => {}
                 }
@@ -588,6 +595,7 @@ impl Shell {
                         this.stop_job(job.pid, job.start_us, job.command.clone(), cx)
                     }
                     PaletteEvent::Theme(id, ..) => this.keep_theme(*id, cx),
+                    PaletteEvent::Watch(watch, ..) => this.open_watch(watch, cx),
                     PaletteEvent::Dismissed(_) => {}
                 }
                 this.mark_seen();
@@ -601,6 +609,67 @@ impl Shell {
             events,
         ));
         cx.notify();
+    }
+
+    /// Asks for the watches of the profile shown, for the palette's
+    /// "Watches…" and its paused count.
+    fn fetch_palette_watches(&mut self, palette: &gpui::Entity<Palette>, cx: &mut Context<Self>) {
+        let profile =
+            (self.profile.clone()).unwrap_or_else(|| chasm_config::IMPLICIT_PROFILE.into());
+        let what = chasm_protocol::FetchReq::Watches {
+            scope: chasm_protocol::WatchScope::Profile { profile },
+        };
+        let me = cx.entity().downgrade();
+        let palette = palette.downgrade();
+        self.hub.update(cx, |hub, _| {
+            hub.fetch_then(what, me, move |this, _, body, cx| {
+                let watches = match body {
+                    Ok(chasm_protocol::FetchBody::Watches { watches }) => {
+                        Ok(this.watch_items(watches))
+                    }
+                    Ok(_) => Err("chasmd answered with something else".to_owned()),
+                    Err(e) => Err(format!("{e:?}")),
+                };
+                palette
+                    .update(cx, |palette, cx| palette.set_watches(watches, cx))
+                    .ok();
+            })
+        });
+    }
+
+    /// The palette's rows of `watches`, each with the title of the chat
+    /// it checks for.
+    fn watch_items(&self, watches: Vec<chasm_protocol::WatchSummary>) -> Vec<palette::WatchItem> {
+        watches
+            .into_iter()
+            .map(|w| palette::WatchItem {
+                parent: (self.all.agent(w.session))
+                    .map_or_else(|| "A chat not shown".to_owned(), |a| a.title.clone()),
+                status: match &w.state {
+                    chasm_protocol::WatchState::Active {} => format!(
+                        "Active · {}",
+                        crate::chat::watch_every(w.every_ms).to_lowercase()
+                    ),
+                    state => crate::chat::watch_state(state),
+                },
+                paused: matches!(w.state, chasm_protocol::WatchState::Paused { .. }),
+                session: w.session,
+                watch: w.id,
+                title: w.title,
+            })
+            .collect()
+    }
+
+    /// Shows the chat `watch` checks for, with the popover of its watches
+    /// open once the chat shows.
+    fn open_watch(&mut self, watch: &palette::WatchItem, cx: &mut Context<Self>) {
+        if self.all.agent(watch.session).is_none() {
+            return self.hint("That watch's chat wasn't found.", cx);
+        }
+        let session = watch.session;
+        self.watch_menu_for = Some((session, watch.watch.clone()));
+        self.show(crate::workspace::Selection::Agent(session), cx);
+        self.open_wanted_watch_menu(cx);
     }
 
     pub(super) fn capture_script(
@@ -686,6 +755,8 @@ impl Shell {
             Chosen::Script(None) => {}
             Chosen::Popup(call) => self.run_popup(call.clone(), window, cx),
             Chosen::ToggleBanners => cx.defer(crate::notifications::Notifier::toggle),
+            // The palette lists them itself.
+            Chosen::Watches => {}
         }
     }
 }

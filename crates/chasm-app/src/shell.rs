@@ -56,6 +56,8 @@ mod themes;
 mod toasts;
 #[cfg(test)]
 mod view_file_tests;
+#[cfg(test)]
+mod watch_tests;
 mod worktree_log;
 #[cfg(test)]
 mod worktree_tests;
@@ -387,6 +389,9 @@ pub struct Shell {
     /// The conversation of an agent outside every worktree.
     loose_chat: Option<Entity<ChatView>>,
     departures: HashMap<SessionId, chat::Departure>,
+    /// The chat chosen from the palette's watches, whose popover opens
+    /// for the watch once the chat is selected.
+    watch_menu_for: Option<(SessionId, chasm_protocol::WatchId)>,
     /// The checkout recovery awaiting confirmation.
     recovery: Option<former::Recovery>,
     returning: Option<(Selection, WorktreeRef)>,
@@ -908,6 +913,7 @@ impl Shell {
             renaming: None,
             loose_chat: None,
             departures: HashMap::new(),
+            watch_menu_for: None,
             recovery: None,
             returning: None,
             terminals: HashMap::new(),
@@ -1816,6 +1822,11 @@ impl Shell {
     /// Shows an agent or shell: the pane that shows it, else a new tab of
     /// its worktree. One outside every worktree shows by itself.
     fn show(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        if (self.watch_menu_for.as_ref())
+            .is_some_and(|(session, _)| selection != Selection::Agent(*session))
+        {
+            self.watch_menu_for = None;
+        }
         // A subagent on its way waits for its own session alone, through
         // the profile switch or layout change showing it.
         if (self.pending_subagent.as_ref())

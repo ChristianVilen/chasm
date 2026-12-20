@@ -982,3 +982,4 @@ mod slash;
 mod stopping;
 mod theming;
 mod tool_cards;
+mod watches;

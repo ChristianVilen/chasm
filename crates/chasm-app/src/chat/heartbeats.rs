@@ -253,6 +253,7 @@ impl ChatView {
                     me.update(cx, |this, cx| {
                         this.heartbeat_menu = !this.heartbeat_menu;
                         this.heartbeat_prompts_open.clear();
+                        this.watches.menu = false;
                         cx.notify();
                     })
                     .ok();

@@ -259,6 +259,22 @@ impl Shell {
         for id in self.visible_terminals() {
             self.mount_terminal(id, window, cx);
         }
+        self.open_wanted_watch_menu(cx);
+    }
+
+    /// Opens the watch popover of the chat chosen from the palette's
+    /// watches once that chat is the one selected.
+    pub(super) fn open_wanted_watch_menu(&mut self, cx: &mut Context<Self>) {
+        let Some((session, _)) = self.watch_menu_for else {
+            return;
+        };
+        if let Some(chat) = (self.selected_chat())
+            .filter(|c| c.read(cx).session() == session)
+            .cloned()
+            && let Some((_, watch)) = self.watch_menu_for.take()
+        {
+            chat.update(cx, |chat, cx| chat.open_watch_menu(&watch, cx));
+        }
     }
 
     fn unmount_chat(&mut self, chat: Entity<ChatView>, cx: &mut Context<Self>) {
@@ -1397,6 +1413,27 @@ impl Shell {
                     ),
             )
         });
+        // How many watches check for the chat, with the popover that shows
+        // how each is doing.
+        let watches = chat.and_then(|c| {
+            let me = c.downgrade();
+            let chat = c.read(cx);
+            let mark = chat.watch_mark(me.clone(), cx)?;
+            let popover = chat.watch_popover(me, cx);
+            Some(
+                div()
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S10)
+                    .child(sep())
+                    .child(mark)
+                    .children(
+                        popover.map(|p| div().absolute().top(style::height::H18).left_0().child(p)),
+                    ),
+            )
+        });
         // The place gives way first in a narrow pane, then the harness. In a
         // worktree, it opens the worktree's menu.
         let worktree = agent.and_then(|a| a.worktree.clone());
@@ -1531,6 +1568,7 @@ impl Shell {
             .when_some(harness, |m, h| m.child(with_sep(h, 100.)))
             .when_some(bypass, |m, b| m.child(sep()).child(b))
             .children(beats)
+            .children(watches)
             .when_some(place, |m, p| m.child(with_sep(p, 10000.)))
             .children(stats)
             .children(pr);
