@@ -88,7 +88,6 @@ fn answer(db: &Connection, what: FetchReq) -> rusqlite::Result<Result<FetchBody,
 /// pausing or ending, shows in its session's live snapshot and index row.
 /// A check that only moved the watch on to its next slot publishes
 /// nothing, so a watch's check times and counts in the snapshot may lag.
-#[allow(dead_code, reason = "called by the watch scheduler")]
 pub(crate) fn publish_committed(
     shared: &Shared,
     db: &Connection,
@@ -109,7 +108,6 @@ pub(crate) fn publish_committed(
 
 /// Publishes the watches of `sessions` that ended or paused instead of
 /// being claimed ([`store::Claimed::changed`]).
-#[allow(dead_code, reason = "called by the watch scheduler")]
 pub(crate) fn publish_changed(shared: &Shared, sessions: &[String]) {
     for session in sessions {
         shared.engine().control_changed(session);
@@ -117,7 +115,6 @@ pub(crate) fn publish_changed(shared: &Shared, sessions: &[String]) {
 }
 
 /// Whether watch `watch` is active.
-#[allow(dead_code, reason = "called by the watch scheduler")]
 fn still_active(db: &Connection, watch: &str) -> rusqlite::Result<bool> {
     Ok(db
         .query_row("SELECT state FROM watches WHERE id = ?1", [watch], |r| {

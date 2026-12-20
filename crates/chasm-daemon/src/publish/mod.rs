@@ -29,7 +29,6 @@ mod prompts;
 pub mod session;
 mod trees;
 mod watches;
-#[allow(unused_imports, reason = "called by the watch scheduler")]
 pub(crate) use watches::{publish_changed, publish_committed};
 
 use chasm_core::ipc::{IpcListener, IpcStream};

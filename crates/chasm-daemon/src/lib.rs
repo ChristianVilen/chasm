@@ -229,6 +229,8 @@ pub struct Shared {
     resuming: Mutex<HashSet<String>>,
     /// Sessions the scheduler is looking at on a thread of their own.
     pub(crate) scheduling: scheduler::Busy,
+    /// The watch checks running now.
+    pub(crate) watch_checks: watches::sched::Running,
     /// Wakes the [`stop`] worker.
     stops: Sender<stop::Wake>,
     /// Wakes the [`schedule`] deadline thread early.
@@ -440,6 +442,7 @@ impl Daemon {
             awake: power::Assertion::default(),
             idle_seen: idle_stop::Seen::default(),
             scheduling: scheduler::Busy::default(),
+            watch_checks: Default::default(),
             continue_pace: auto_continue::Pace::default(),
             pools: pool::Pools::default(),
             retries: Arc::default(),
@@ -590,6 +593,7 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.shared.stop_jobs();
+        self.shared.watch_checks.close();
         self.shared.pools.shutdown();
         self.shared.scripts.shutdown();
         self.shared.engine.secrets.shutdown();
@@ -747,6 +751,7 @@ impl Shared {
     /// Finishes the stop side effects after [`Self::begin_stop`].
     pub(crate) fn finish_stop(&self) {
         self.stop_jobs();
+        self.watch_checks.close();
         self.engine.secrets.shutdown();
         self.publish(GlobalMsg::Phase);
     }

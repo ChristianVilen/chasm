@@ -20,6 +20,9 @@
 //! wake is pending is folded into it (`last_coalesced_ms`); slots missed
 //! while asleep or while chasmd was down fire once.
 //!
+//! The same looks run watch checks ([`crate::watches::sched`]); the
+//! thread sleeps until the sooner of the two is due.
+//!
 //! A heartbeat ends when a wake-up fires, on `RemoveHeartbeat`, at its
 //! expiry or `max_runs`, or when its session is archived.
 
@@ -43,7 +46,7 @@ use crate::{Shared, now_ms};
 pub const MIN_EVERY_MS: u64 = 60_000;
 
 /// The longest the deadline thread goes between looks.
-const TICK: Duration = Duration::from_secs(30);
+pub(crate) const TICK: Duration = Duration::from_secs(30);
 
 /// How often it looks while a wake waits for its session.
 const PENDING_TICK: Duration = Duration::from_secs(5);
@@ -123,6 +126,10 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
+                // Cancelling spends nothing, so it waits for neither.
+                if let Err(e) = crate::watches::sched::cancel_stale(&*shared) {
+                    eprintln!("chasmd: cannot look at watch checks: {e}");
+                }
                 let now = now_ms();
                 let held = clock.look(now, Instant::now());
                 wait = TICK;
@@ -133,12 +140,24 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
                     wait = PENDING_TICK;
                     continue;
                 }
-                match pass(&shared, now) {
-                    Ok(next) => wait = next,
-                    Err(e) => eprintln!("chasmd: cannot look at heartbeats: {e}"),
-                }
+                wait = soonest(
+                    pass(&shared, now)
+                        .inspect_err(|e| eprintln!("chasmd: cannot look at heartbeats: {e}")),
+                    crate::watches::sched::pass(&shared)
+                        .inspect_err(|e| eprintln!("chasmd: cannot look at watches: {e}")),
+                );
             }
         });
+}
+
+/// How long until the next look, given what the heartbeat and watch looks
+/// asked for: the sooner, and [`TICK`] for a look that failed, so one
+/// failing never stops the other.
+fn soonest(heartbeats: Result<Duration, String>, watches: Result<Duration, String>) -> Duration {
+    [heartbeats, watches]
+        .into_iter()
+        .map(|next| next.unwrap_or(TICK))
+        .fold(TICK, Duration::min)
 }
 
 /// One look at `now`: ends what expired, makes wakes of the slots that fell
@@ -971,6 +990,16 @@ mod tests {
         assert!(clock.look(1_030_000 + 3_600_000 + 65_000, t0 + s(95)));
         assert!(!clock.look(1_030_000 + 3_600_000 + 125_000, t0 + s(155)));
         assert!(!clock.look(1_030_000 + 3_600_000 + 155_000, t0 + s(185)));
+    }
+
+    #[test]
+    fn the_thread_sleeps_until_the_sooner_look_and_survives_either_failing() {
+        let s = Duration::from_secs;
+        assert_eq!(soonest(Ok(s(20)), Ok(s(5))), s(5));
+        assert_eq!(soonest(Ok(s(90)), Ok(s(45))), TICK);
+        assert_eq!(soonest(Err("db".into()), Ok(s(5))), s(5));
+        assert_eq!(soonest(Ok(s(7)), Err("db".into())), s(7));
+        assert_eq!(soonest(Err("a".into()), Err("b".into())), TICK);
     }
 
     #[test]

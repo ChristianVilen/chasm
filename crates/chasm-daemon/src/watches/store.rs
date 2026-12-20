@@ -331,20 +331,38 @@ pub(crate) fn recover(db: &mut Connection, now: i64) -> rusqlite::Result<usize> 
     Ok(open.len())
 }
 
-/// When the earliest active watch without an open claim falls due.
-pub(crate) fn next_due(db: &Connection) -> rusqlite::Result<Option<i64>> {
+/// Whether run `run` still holds its watch's claim: open, its watch
+/// active and of the run's generation.
+pub(crate) fn holds(db: &Connection, run: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT 1 FROM watch_runs r JOIN watches w ON w.id = r.watch \
+         WHERE r.id = ?1 AND r.ended_ms IS NULL AND w.state = 'active' \
+           AND w.generation = r.generation",
+        [run],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|row| row.is_some())
+}
+
+/// When the earliest active watch without an open claim, and not in
+/// `busy`, falls due.
+pub(crate) fn next_due(db: &Connection, busy: &[String]) -> rusqlite::Result<Option<i64>> {
     db.query_row(
         "SELECT min(next_ms) FROM watches w WHERE state = 'active' AND next_ms IS NOT NULL \
-         AND NOT EXISTS (SELECT 1 FROM watch_runs r WHERE r.watch = w.id AND r.ended_ms IS NULL)",
-        [],
+         AND NOT EXISTS (SELECT 1 FROM watch_runs r WHERE r.watch = w.id AND r.ended_ms IS NULL) \
+         AND w.id NOT IN (SELECT value FROM json_each(?1))",
+        [json(&busy)],
         |r| r.get(0),
     )
 }
 
 /// Claims the earliest due active watch without an open claim, as of
-/// `now`. A due watch past its expiry or out of runs ends instead, and one
-/// whose spec can't be read pauses.
-pub(crate) fn claim(db: &mut Connection, now: i64) -> rusqlite::Result<Claimed> {
+/// `now`, skipping those in `busy`: watches whose cancelled check hasn't
+/// stopped yet. A due watch past its expiry or out of runs ends instead,
+/// and one whose spec can't be read pauses.
+pub(crate) fn claim(db: &mut Connection, now: i64, busy: &[String]) -> rusqlite::Result<Claimed> {
+    let busy = json(&busy);
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut out = Claimed::default();
     loop {
@@ -354,8 +372,9 @@ pub(crate) fn claim(db: &mut Connection, now: i64) -> rusqlite::Result<Claimed> 
                  WHERE state = 'active' AND next_ms IS NOT NULL AND next_ms <= ?1 \
                  AND NOT EXISTS (SELECT 1 FROM watch_runs r \
                    WHERE r.watch = w.id AND r.ended_ms IS NULL) \
+                 AND w.id NOT IN (SELECT value FROM json_each(?2)) \
                  ORDER BY next_ms, id LIMIT 1",
-                [now],
+                params![now, busy],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -908,7 +927,7 @@ mod tests {
     }
 
     fn take(db: &mut Connection, now: i64) -> Claim {
-        claim(db, now).unwrap().claim.expect("a due watch")
+        claim(db, now, &[]).unwrap().claim.expect("a due watch")
     }
 
     fn state(db: &Connection, id: &str) -> (String, Option<String>, Option<i64>) {
@@ -960,18 +979,18 @@ mod tests {
         let (_dir, mut db) = open();
         insert_draft(&db, "w", S, &spec("New", "Ongoing", json!({})), T0).unwrap();
         assert!(
-            claim(&mut db, T0).unwrap().claim.is_none(),
+            claim(&mut db, T0, &[]).unwrap().claim.is_none(),
             "a draft never runs"
         );
         assert!(activate(&db, "w", T0).unwrap());
         assert!(!activate(&db, "w", T0).unwrap());
-        assert_eq!(next_due(&db).unwrap(), Some(T0));
+        assert_eq!(next_due(&db, &[]).unwrap(), Some(T0));
         let c = take(&mut db, T0);
         assert_eq!((c.watch.as_str(), c.session.as_str()), ("w", S));
         assert_eq!(c.profile, "default");
         assert_eq!(c.generation, 1);
-        assert!(claim(&mut db, T0 + 10 * MIN).unwrap().claim.is_none());
-        assert_eq!(next_due(&db).unwrap(), None);
+        assert!(claim(&mut db, T0 + 10 * MIN, &[]).unwrap().claim.is_none());
+        assert_eq!(next_due(&db, &[]).unwrap(), None);
         assert_eq!(count(&db, "SELECT attempts FROM watches"), 1);
         // The open run keeps a second claim out even at the database.
         assert!(
@@ -1064,7 +1083,7 @@ mod tests {
         let late = take(&mut db, T0);
         assert!(pause(&db, "w", &WatchPause::User {}, T0 + 1).unwrap());
         assert_eq!(results(&db, "w"), [WatchRunOutcome::Cancelled {}]);
-        assert!(claim(&mut db, T0 + 10 * MIN).unwrap().claim.is_none());
+        assert!(claim(&mut db, T0 + 10 * MIN, &[]).unwrap().claim.is_none());
         assert!(resume(&db, "w", T0 + 2).unwrap());
         assert_eq!(
             finish(&mut db, &late, scan(&[("a", YES)]), T0 + 3).unwrap(),
@@ -1100,7 +1119,7 @@ mod tests {
         );
         assert_eq!(results(&db, "w")[1], WatchRunOutcome::Cancelled {});
         assert_eq!(count(&db, "SELECT count(*) FROM watch_items"), 0);
-        assert!(claim(&mut db, T0 + 10 * MIN).unwrap().claim.is_none());
+        assert!(claim(&mut db, T0 + 10 * MIN, &[]).unwrap().claim.is_none());
         assert!(!resume(&db, "w", T0 + 10 * MIN).unwrap());
     }
 
@@ -1163,7 +1182,7 @@ mod tests {
         let a = take(&mut db, T0);
         let b = take(&mut db, T0);
         assert_eq!((a.watch.as_str(), b.watch.as_str()), ("w1", "w2"));
-        assert!(claim(&mut db, T0).unwrap().claim.is_none());
+        assert!(claim(&mut db, T0, &[]).unwrap().claim.is_none());
         assert!(pause(&db, "w1", &WatchPause::User {}, T0 + 1).unwrap());
         assert_eq!(
             finish(&mut db, &a, scan(&[("x", YES)]), T0 + 2).unwrap(),
@@ -1387,7 +1406,7 @@ mod tests {
         drop(db);
         let mut db = reopen(&dir);
         recover(&mut db, T0 + MIN).unwrap();
-        let got = claim(&mut db, T0 + 2 * MIN).unwrap();
+        let got = claim(&mut db, T0 + 2 * MIN, &[]).unwrap();
         assert!(got.claim.is_none());
         assert_eq!(got.changed, [S]);
         for (id, why) in [
@@ -1494,7 +1513,7 @@ mod tests {
         let (_dir, mut db) = open();
         start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
         db.execute("UPDATE watches SET spec = '{}'", []).unwrap();
-        let got = claim(&mut db, T0).unwrap();
+        let got = claim(&mut db, T0, &[]).unwrap();
         assert!(got.claim.is_none());
         assert_eq!(got.changed, [S]);
         assert_eq!(state(&db, "w").0, "paused");
@@ -1521,7 +1540,7 @@ mod tests {
         }
         // Restoring doesn't start them again.
         assert!(crate::disposition::restore(&db, S).unwrap());
-        assert!(claim(&mut db, T0 + 10 * MIN).unwrap().claim.is_none());
+        assert!(claim(&mut db, T0 + 10 * MIN, &[]).unwrap().claim.is_none());
     }
 
     #[test]
@@ -1737,7 +1756,7 @@ mod tests {
         let err = finish(&mut db, &c, scan(&[("a", YES)]), T0).unwrap_err();
         assert_eq!(count(&db, "SELECT count(*) FROM watch_items"), 0);
         assert_eq!(count(&db, "SELECT baseline_done FROM watches"), 0);
-        assert_eq!(next_due(&db).unwrap(), None, "the claim is still open");
+        assert_eq!(next_due(&db, &[]).unwrap(), None, "the claim is still open");
         committed(abandon(&mut db, &c, err.to_string(), T0).unwrap());
         assert!(matches!(
             results(&db, "w")[0],
@@ -1746,7 +1765,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(next_due(&db).unwrap(), Some(T0 + 2 * MIN));
+        assert_eq!(next_due(&db, &[]).unwrap(), Some(T0 + 2 * MIN));
     }
 
     fn seeds(ids: impl Iterator<Item = u32>) -> serde_json::Value {

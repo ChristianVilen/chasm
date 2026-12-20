@@ -305,7 +305,10 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             Ok(pruned) => Response::Pruned(pruned),
             Err(e) => Response::Error(e),
         },
-        Request::IdleStop { .. } | Request::AutoContinue { .. } | Request::Heartbeats { .. }
+        Request::IdleStop { .. }
+        | Request::AutoContinue { .. }
+        | Request::Heartbeats { .. }
+        | Request::Watches { .. }
             if !shared.state().global_blockers().is_empty() =>
         {
             Response::Error("chasmd is still recovering".into())
@@ -322,7 +325,12 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 Err(e) => Response::Error(e),
             }
         }
-        Request::Watches { .. } => Response::Error("chasmd doesn't keep watches".into()),
+        Request::Watches { now_ms } => {
+            match crate::watches::sched::run_due(shared, now_ms.unwrap_or_else(crate::now_ms)) {
+                Ok(()) => Response::WatchesRan,
+                Err(e) => Response::Error(e),
+            }
+        }
         Request::AutoContinue { now_ms } => match crate::auto_continue::pass(shared, now_ms) {
             Ok(continued) => Response::AutoContinued(continued),
             Err(e) => Response::Error(e),
