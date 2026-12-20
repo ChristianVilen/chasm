@@ -223,11 +223,11 @@ pub(super) fn found(card: &WatchFinding) -> usize {
     card.items.len() + card.more as usize
 }
 
-/// "1 new match", "3 new matches".
+/// "1 match", "3 matches".
 pub(crate) fn matches_label(n: usize) -> String {
     match n {
-        1 => "1 new match".into(),
-        n => format!("{n} new matches"),
+        1 => "1 match".into(),
+        n => format!("{n} matches"),
     }
 }
 

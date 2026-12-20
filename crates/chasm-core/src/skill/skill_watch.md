@@ -39,7 +39,7 @@ chasm agent watch pause k3v9qa      # also resume, stop
 - `trigger`: `New` reports items first seen after the first scan, which
   is recorded silently; `FirstQualifying` reports any item that qualifies,
   current ones included; `Crossing` reports an item going from a definite
-  no to yes, such as a price dropping below a limit.
+  no to yes, such as a value dropping below a limit.
 - `lifetime`: `Ongoing` keeps watching until stopped, `max_runs` or
   `expires_in_ms`; `Once` ends with its first finding. "Tell me when
   a 3.0 release is out" is `FirstQualifying` and `Once`; "tell me about

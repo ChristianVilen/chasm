@@ -46,8 +46,7 @@ fn watch_finding_cards_stay_in_the_transcript(cx: &mut TestAppContext) {
         );
     }
     let mut updated = live(2, "");
-    let mut first = card(1, 100, 1);
-    first.items[0].link = Some("https://www.tori.fi/1".into());
+    let first = card(1, 100, 1);
     let mut second = card(2, 200, 3);
     second.more = 2;
     updated.findings = vec![first, second];

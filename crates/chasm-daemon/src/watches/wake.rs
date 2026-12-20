@@ -22,8 +22,8 @@ use super::carry;
 use crate::Shared;
 
 /// What the prompt asks of the agent, after the block of findings.
-pub(crate) const TEXT: &str = "This chat's background watches found the new matches listed \
-                               above. Tell the user about them briefly.";
+pub(crate) const TEXT: &str = "This chat's background watches found the matches listed above. \
+                               Tell the user about them briefly, with their links.";
 
 /// The `prompts.source` of the prompts [`found`] queues.
 pub(crate) fn source() -> &'static str {

@@ -1,5 +1,5 @@
 //! A watch's finding card: what one check found, with each item's
-//! evidence and the link read from its record.
+//! evidence.
 
 use chasm_protocol::{Action, FindingId};
 
@@ -32,37 +32,23 @@ impl ChatView {
                     .child(clock(card.at_ms, crate::sidebar::now_ms())),
             );
         let shown = shown_items(card, self.findings.is_expanded(id));
-        let items = card.items.iter().take(shown).enumerate().map(|(n, item)| {
-            // chasmd keeps only HTTP(S) links; anything else opens nothing.
-            let web = |url: &&String| url.starts_with("https://") || url.starts_with("http://");
-            let link = item.link.as_ref().filter(web).cloned().map(|url| {
-                ui::text_button(format!("finding-{}-link-{n}", id.0), "View listing", true)
-                    .on_click(move |_, _, cx| crate::dev_control::open_url(&url, cx))
-            });
+        let items = card.items.iter().take(shown).map(|item| {
             div()
+                .min_w_0()
                 .flex()
-                .items_start()
-                .gap(style::space::S8)
+                .flex_col()
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(style::strong())
-                                .child(item.summary.clone()),
-                        )
-                        .child(
-                            div()
-                                .ty(style::ty::CAPTION)
-                                .text_color(style::muted())
-                                .child(item.reason.clone()),
-                        ),
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(style::strong())
+                        .child(item.summary.clone()),
                 )
-                .children(link)
+                .child(
+                    div()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .child(item.reason.clone()),
+                )
         });
         let rest = found(card).saturating_sub(shown);
         let body = div()

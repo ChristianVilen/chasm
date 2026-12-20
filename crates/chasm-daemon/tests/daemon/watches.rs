@@ -24,7 +24,7 @@ use support::wait_until;
 const EVERY_MS: u64 = 900_000;
 const BLOCK: &str = "<chasm-watch-findings>";
 /// What chasm's prompt about new findings asks of the agent.
-const TELL: &str = "Tell the user about them briefly.";
+const TELL: &str = "Tell the user about them briefly, with their links.";
 /// The `prompts.source` of chasm's prompts about new findings.
 const WAKE: &str = r#"{"Chasm":{"reason":{"Watch":{}}}}"#;
 

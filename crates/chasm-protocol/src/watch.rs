@@ -79,7 +79,7 @@ pub enum WatchKeyRule {
 /// shell, that prints JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchSource {
-    /// The namespace of its keys, such as `tori`. Sources may share one,
+    /// The namespace of its keys, such as `cli-issues`. Sources may share one,
     /// which merges their records by key.
     pub source: String,
     /// The program and its arguments, as proposed. chasmd resolves the

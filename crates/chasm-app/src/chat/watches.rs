@@ -25,7 +25,7 @@ use gpui::{
 };
 
 use super::ChatView;
-use super::findings::{matches_label, runs};
+use super::findings::runs;
 use super::heartbeats::{button, clock, until};
 use super::rows::{centered, column};
 use super::ui::{self, Tone};
@@ -222,7 +222,7 @@ pub(crate) fn model_text(model: &WatchModel, options: &[ModelOption]) -> String 
 /// so the user reviews what chasmd will do.
 pub(crate) fn match_sentence(proposal: &WatchProposal) -> String {
     let what = match proposal.trigger {
-        WatchTrigger::New {} => "Each new item that qualifies, once",
+        WatchTrigger::New {} => "Each item new to the watch, if it qualifies when first judged",
         WatchTrigger::FirstQualifying {} => {
             "Each item the first time it qualifies, current ones included"
         }
@@ -230,7 +230,7 @@ pub(crate) fn match_sentence(proposal: &WatchProposal) -> String {
     };
     let first = match proposal.trigger {
         WatchTrigger::FirstQualifying {} => None,
-        _ if proposal.seeds_complete => Some("compared with the earlier search"),
+        _ if proposal.seeds_complete => Some("compared with the earlier scan"),
         _ => Some("from now on: the first check records what is there"),
     };
     let lifetime = match proposal.lifetime {
@@ -243,7 +243,7 @@ pub(crate) fn match_sentence(proposal: &WatchProposal) -> String {
 }
 
 /// The items `proposal` skips: those it ignores and those an earlier
-/// search already found, or `None` when there are neither.
+/// scan already found, or `None` when there are neither.
 fn known_text(proposal: &WatchProposal) -> Option<String> {
     let counts = [
         (proposal.ignore.len(), "ignored"),
@@ -418,10 +418,10 @@ pub(crate) fn outcome_text(run: &WatchRun) -> String {
         } if *baseline => format!("{}, recorded as the starting point", results(*records)),
         WatchRunOutcome::Ok {
             records, alerts: 0, ..
-        } => format!("{}, no new match", results(*records)),
+        } => format!("{}, nothing reported", results(*records)),
         WatchRunOutcome::Ok {
             records, alerts, ..
-        } => format!("{}, {}", results(*records), matches_label(*alerts as usize)),
+        } => format!("{}, {alerts} reported", results(*records)),
         WatchRunOutcome::Inconclusive { records, unknown } => {
             format!("{}, {unknown} uncertain", results(*records))
         }
@@ -1613,14 +1613,14 @@ pub(crate) mod tests {
         p.matches = "Anything at all".into();
         assert_eq!(
             match_sentence(&p),
-            "Each new item that qualifies, once · from now on: the first check records what \
-             is there · keeps watching"
+            "Each item new to the watch, if it qualifies when first judged · from now on: the \
+             first check records what is there · keeps watching"
         );
         p.seeds_complete = true;
         assert_eq!(
             match_sentence(&p),
-            "Each new item that qualifies, once · compared with the earlier search · keeps \
-             watching"
+            "Each item new to the watch, if it qualifies when first judged · compared with the \
+             earlier scan · keeps watching"
         );
         p.trigger = WatchTrigger::FirstQualifying {};
         p.lifetime = WatchLifetime::Once {};
@@ -1765,11 +1765,11 @@ pub(crate) mod tests {
             outcome_text(&run(ok(0, true))),
             "30 results, recorded as the starting point"
         );
-        assert_eq!(outcome_text(&run(ok(0, false))), "30 results, no new match");
         assert_eq!(
-            outcome_text(&run(ok(2, false))),
-            "30 results, 2 new matches"
+            outcome_text(&run(ok(0, false))),
+            "30 results, nothing reported"
         );
+        assert_eq!(outcome_text(&run(ok(2, false))), "30 results, 2 reported");
         let failed = run(WatchRunOutcome::Failed {
             stage: WatchStage::Lookup {},
             reason: "exit 1".into(),

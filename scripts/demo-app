@@ -2216,7 +2216,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
   "head -n 1 $(printf %q "$fake/name")" >"$CHASM_NAMING_BIN"
 chmod +x "$CHASM_NAMING_BIN"
 # Stands for the model that checks watches: every check's first record
-# matches. `$fixture/flea` is a lookup program to propose watches with,
+# matches. `$fixture/issues` is a lookup program to propose watches with,
 # by its full path; it always lists the same one record, so a watch shows
 # a match only with the FirstQualifying trigger. To show other checks,
 # write `$fake/watch-feed` (the lookup's output) and `$fake/watch-judge`
@@ -2227,15 +2227,15 @@ chmod +x "$CHASM_NAMING_BIN"
 export CHASM_WATCH_BIN="$fixture/watch-judge"
 printf '%s\n' '#!/usr/bin/env bash' 'cat >/dev/null' \
   "if [[ -e $(printf %q "$fake/watch-judge") ]]; then cat $(printf %q "$fake/watch-judge"); exit; fi" \
-  "echo '{\"outcome\":\"ok\",\"items\":[{\"index\":0,\"verdict\":\"yes\",\"summary\":\"Pikler triangle, birch, 45 €\",\"reason\":\"Pickup in Vantaa\"}]}'" \
+  "echo '{\"outcome\":\"ok\",\"items\":[{\"index\":0,\"verdict\":\"yes\",\"summary\":\"Crash when config file is missing\",\"reason\":\"Open bug report with the crash label\"}]}'" \
   >"$CHASM_WATCH_BIN"
 chmod +x "$CHASM_WATCH_BIN"
 printf '%s\n' '#!/usr/bin/env bash' \
-  "if [[ -e $(printf %q "$fake/watch-signed-out") ]]; then echo 'Error: not logged in; run flea login' >&2; exit 1; fi" \
+  "if [[ -e $(printf %q "$fake/watch-signed-out") ]]; then echo 'Error: not logged in; run issues login' >&2; exit 1; fi" \
   "if [[ -e $(printf %q "$fake/watch-feed") ]]; then cat $(printf %q "$fake/watch-feed"); exit; fi" \
-  "echo '{\"results\":[{\"id\":\"a1\",\"title\":\"Pikler triangle, birch\",\"price\":\"45 €\",\"url\":\"https://example.com/a1\"}]}'" \
-  >"$fixture/flea"
-chmod +x "$fixture/flea"
+  "echo '{\"results\":[{\"id\":\"1\",\"title\":\"Crash when config file is missing\",\"labels\":[\"bug\",\"crash\"],\"url\":\"https://example.com/issues/1\"}]}'" \
+  >"$fixture/issues"
+chmod +x "$fixture/issues"
 # chasmd runs agy's agents against fake-agy, unless agy is to be missing.
 export CHASM_DEMO_AGY="${CHASM_DEMO_AGY:-ready}"
 case "$CHASM_DEMO_AGY" in
