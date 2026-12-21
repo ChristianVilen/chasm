@@ -625,6 +625,16 @@ fn a_new_worktree_s_prompt_waits_out_a_failed_setup() {
     std::fs::write(chasm.repo.parent().unwrap().join("ok"), "").unwrap();
     let args: Vec<&str> = retry.split(' ').skip(1).collect();
     chasm.ok(&args);
+    // Retry schedules setup. Until it launches the agent, an unfenced
+    // wait can see a new session with no turn to wait for.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while chasm.sessions().lines().count() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "retry never launched the held agent"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let out = chasm.run(&["agent", "wait", "held", "--timeout", "60s"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let read = chasm.ok(&["agent", "read", "held"]);
