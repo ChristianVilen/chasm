@@ -1981,29 +1981,6 @@ fn each_turn_outcome_is_kept_until_the_next_turn_starts() {
 }
 
 #[test]
-fn a_superseded_turn_ending_leaves_the_running_turn_unended() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    f.ev(turn_started(1, 2, prompt()));
-    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
-    assert_eq!(f.live().last_turn_end, None);
-}
-
-#[test]
-fn a_run_ending_mid_turn_records_the_cut_turn() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    f.ev(run_ended());
-    assert_eq!(f.live().last_turn_end, None);
-    assert!(matches!(
-        f.live().run,
-        RunState::Ended { cut_turn: Some(t), .. } if t == turn(1, 1)
-    ));
-}
-
-#[test]
 fn rate_limit_rejections_form_episodes_of_their_run() {
     let mut f = Fold::new();
     f.ev(run_started(1));

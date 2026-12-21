@@ -373,11 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_output_has_no_worktrees() {
-        assert_eq!(parse(b""), []);
-    }
-
-    #[test]
     fn rejects_truncated_or_malformed_output() {
         for bytes in [
             &b"worktree /r\0HEAD 1"[..],

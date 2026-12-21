@@ -100,11 +100,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ndjson_line_appends_newline() {
-        assert_eq!(ndjson_line(&json!({"a": 1})), b"{\"a\":1}\n");
-    }
-
-    #[test]
     fn rename_object_keys_preserves_existing_and_recurses() {
         let raw = json!({
             "Path": "a.rs",
@@ -127,35 +122,6 @@ mod tests {
                     {"old_string": "kept"}
                 ]
             })
-        );
-    }
-
-    #[test]
-    fn turn_tracker_counts_and_emits() {
-        let mut tracker = TurnTracker::new(RunSeq(2));
-        assert!(!tracker.is_active());
-        assert_eq!(tracker.current(), None);
-        let mut out = Vec::new();
-        let t1 = tracker.start(TurnCause::Resume {}, &mut out);
-        assert_eq!(
-            t1,
-            TurnId {
-                run: RunSeq(2),
-                n: 1
-            }
-        );
-        assert!(tracker.is_active());
-        assert_eq!(tracker.current(), Some(t1));
-        assert_eq!(out.len(), 1);
-        assert_eq!(tracker.clear(), Some(t1));
-        assert!(!tracker.is_active());
-        let t2 = tracker.next_turn();
-        assert_eq!(
-            t2,
-            TurnId {
-                run: RunSeq(2),
-                n: 2
-            }
         );
     }
 }

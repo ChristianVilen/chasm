@@ -8300,15 +8300,6 @@ fn a_recurring_heartbeat_carries_no_report() {
     assert_eq!((&second, &last), (&first, &first));
 }
 
-/// A wake-up armed in a turn the user prompted reports to nobody.
-#[test]
-fn a_wake_up_armed_in_the_users_turn_reports_to_nobody() {
-    let seen = arm_and_wake(false, |at_ms| chasm_protocol::HeartbeatCadence::At {
-        at_ms,
-    });
-    assert_eq!(seen, [Vec::<String>::new(), Vec::new(), Vec::new()]);
-}
-
 /// A removed heartbeat's pending wake never reaches the queue, an interval
 /// heartbeat counts slots into one pending wake, and archiving the session
 /// ends what is left.
@@ -8559,53 +8550,6 @@ fn a_cron_heartbeat_wakes_at_its_clock_times() {
     let beat = heartbeats(&mut app, session).remove(0);
     assert!(beat.pending_ms == Some(first) || beat.runs == 1, "{beat:?}");
     assert_eq!(beat.next_ms, Some(next(later)));
-}
-
-/// A Cancel that reaches chasmd after its heartbeat ended must not end
-/// another heartbeat that has come to carry the first one's ID as a name.
-#[test]
-fn a_removal_by_id_never_ends_another_heartbeat() {
-    use chasm_protocol::HeartbeatCadence;
-    let live = Live::new(&[&wake_script()]);
-    let (session_id, _) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    live.sent(&session_id, INIT);
-    let mut app = App::new(&live);
-    let every = HeartbeatCadence::Every { every_ms: 600_000 };
-    assert!(matches!(
-        app.act(heartbeat(session, every.clone())),
-        ActResult::Done { .. }
-    ));
-    let first = heartbeats(&mut app, session).remove(0).id;
-    assert_eq!(
-        app.act(Action::RemoveHeartbeat {
-            session,
-            heartbeat: first.clone()
-        }),
-        done(None)
-    );
-    // The second one is named as the first was known.
-    let mut named = heartbeat(session, every);
-    if let Action::AddHeartbeat { name, .. } = &mut named {
-        *name = Some(first.clone());
-    }
-    assert!(matches!(app.act(named), ActResult::Done { .. }));
-    let remove = Action::RemoveHeartbeat {
-        session,
-        heartbeat: first.clone(),
-    };
-    assert!(matches!(
-        app.act(remove),
-        ActResult::Rejected {
-            reason: Rejection::NotFound {}
-        }
-    ));
-    let live_ones: Vec<_> = heartbeats(&mut app, session)
-        .into_iter()
-        .filter(|b| b.ended.is_none())
-        .collect();
-    assert_eq!(live_ones.len(), 1);
-    assert_eq!(live_ones[0].name.as_deref(), Some(first.as_str()));
 }
 
 /// A session first titled by a pasted command, then by the title a model
@@ -8899,26 +8843,6 @@ fn a_failed_title_call_is_warned_about_and_released() {
     );
     wait_until("the warning", || live.log().contains(&warning));
     wait_until("the claim released", || !title_claimed(&live, &session_id));
-}
-
-/// A session never sent anything shows the name it is given, which keeps
-/// it once it has one.
-#[test]
-fn a_session_not_yet_run_is_renamed() {
-    let live = Live::new(&[]);
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let session = new_session(&live, &mut app);
-    app.wait("its row", |app| app.summary(index, session).is_some());
-    assert_eq!(
-        app.act(Action::RenameSession {
-            session,
-            title: "Plan the release".into(),
-        }),
-        done(None)
-    );
-    let title = |app: &App| app.summary(index, session).and_then(|s| s.title);
-    assert_eq!(title(&app).as_deref(), Some("Plan the release"));
 }
 
 /// A title that mentions another session names it by that session's

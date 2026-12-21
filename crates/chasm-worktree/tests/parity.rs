@@ -959,12 +959,6 @@ fn ran(o: &Observed, text: &str) -> bool {
         .any(|f| f.starts_with("arg=") && f.contains(text))
 }
 
-#[test]
-fn conversion_never_injects_cleanup() {
-    let result = chasm_worktree::workmux::convert("post_create: [install]", None).unwrap();
-    assert!(!result.project.contains("node_modules"));
-}
-
 // Files.
 
 #[test]

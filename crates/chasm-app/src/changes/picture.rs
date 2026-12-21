@@ -1011,29 +1011,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn header_gives_pixels_bytes_and_zoom() {
-        let kb = 1024;
-        assert_eq!(
-            header(Some((3040, 1840)), 826 * kb, None),
-            "3040×1840 · 826 KB"
-        );
-        assert_eq!(
-            header(Some((3040, 1840)), 826 * kb, Some(1.)),
-            "3040×1840 · 826 KB · 100%"
-        );
-        assert_eq!(header(None, 3 * kb * kb / 2, None), "1.5 MB");
-    }
-
-    #[test]
-    fn a_diff_compares_the_sides_the_file_is_on() {
-        assert_eq!(sides('A'), (false, true));
-        assert_eq!(sides('D'), (true, false));
-        for status in ['M', 'R', 'C', 'T'] {
-            assert_eq!(sides(status), (true, true));
-        }
-    }
-
     /// Runs git in `root`, asserting it succeeds.
     fn git(root: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")

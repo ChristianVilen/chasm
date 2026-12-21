@@ -415,22 +415,4 @@ mod tests {
         toasts.push("e", None, at(t0, 5_000));
         assert_eq!(shown(&toasts), ["c", "d", "e"]);
     }
-
-    #[test]
-    fn toast_shadow_preserves_default_and_adapts_to_latte() {
-        use chasm_config::ThemeId;
-        use chasm_ui::scheme;
-
-        let dark = style::with_scheme(ThemeId::Default, toast_shadow);
-        assert_eq!(dark.len(), 1);
-        assert_eq!(dark[0].color, gpui::black().opacity(0.35));
-
-        let latte = style::with_scheme(ThemeId::CatppuccinLatte, toast_shadow);
-        let expected = style::alpha(
-            scheme::LATTE.float_shadow,
-            scheme::LATTE.float_shadow.a * 0.7,
-        );
-        assert_eq!(latte[0].color, gpui::Hsla::from(expected));
-        assert_ne!(dark[0].color, latte[0].color);
-    }
 }

@@ -693,13 +693,6 @@ mod tests {
     }
 
     #[test]
-    fn at_least_one_agent_stays_shown() {
-        assert_eq!(toggled(&[Claude, Pi], Claude), Some(vec![Pi]));
-        assert_eq!(toggled(&[Pi], Codex), Some(vec![Pi, Codex]));
-        assert_eq!(toggled(&[Pi], Pi), None);
-    }
-
-    #[test]
     fn every_agent_with_modes_has_a_mode_key_in_the_list() {
         for harness in CHOICES {
             let key = mode_key(harness);

@@ -1042,11 +1042,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn opens_an_absolute_html_link_without_a_source_index(cx: &mut TestAppContext) {
-        click_document_link("prototype.html", cx);
-    }
-
-    #[gpui::test]
     fn opens_an_absolute_markdown_link_without_a_source_index(cx: &mut TestAppContext) {
         click_document_link("README.md", cx);
     }

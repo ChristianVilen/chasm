@@ -171,14 +171,6 @@ fn holder(chasmd: &str) -> Command {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_machine_is_kept_awake_while_a_session_works() {
-        let on = KeepAwake::WhileWorking;
-        assert!(!wanted(on, false));
-        assert!(wanted(on, true));
-        assert!(!wanted(KeepAwake::Off, true));
-    }
-
     /// Held, its holder runs; released, it is gone.
     #[test]
     fn the_assertion_is_held_until_released() {

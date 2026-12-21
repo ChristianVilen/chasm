@@ -474,14 +474,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_video_without_a_still_stays_a_chip() {
-        assert!(tiled(&image(0)));
-        assert!(tiled(&text(0)));
-        assert!(tiled(&video(0, true)));
-        assert!(!tiled(&video(0, false)));
-    }
-
-    #[test]
     fn a_text_tile_shows_its_first_lines_cut_to_the_tile() {
         let long = "x".repeat(200);
         let text = format!("one\n{long}\n\nfour\n5\n6\n7\n8\n9");

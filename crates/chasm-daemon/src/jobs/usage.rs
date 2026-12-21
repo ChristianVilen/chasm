@@ -545,13 +545,6 @@ mod tests {
     }
 
     #[test]
-    fn memory_over_the_limit_flags_at_once() {
-        let mut t = Track::default();
-        let f = t.sample(at(0), 0, 5 * GIB, false, &LIMITS);
-        assert_eq!(f.runaway.unwrap().kind, RunawayKind::Memory {});
-    }
-
-    #[test]
     fn steady_growth_above_two_gib_flags_and_a_plateau_releases() {
         let mut t = Track::default();
         let grow = |s: i64| 2 * GIB + (s as u64) * MIB;

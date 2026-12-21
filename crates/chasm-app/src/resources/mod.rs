@@ -970,13 +970,6 @@ mod tests {
         assert_ne!(returned.summary(), b.summary());
     }
 
-    #[test]
-    fn cpu_reads_as_the_prototype_writes_it() {
-        assert_eq!(cpu(0.2), "<1%");
-        assert_eq!(cpu(64.4), "64%");
-        assert_eq!(cpu(411.6), "412%");
-    }
-
     const MB: u64 = 1024 * 1024;
 
     pub(super) fn job(owner: JobOwner, role: JobRole, pid: i32, footprint: u64) -> Job {

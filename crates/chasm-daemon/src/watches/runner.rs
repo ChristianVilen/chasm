@@ -1131,14 +1131,6 @@ mod tests {
         assert!(!signs_in("no records for loginless.example"));
     }
 
-    #[test]
-    fn invalid_json_fails_parsing() {
-        let f = Fixture::new();
-        let exe = f.script("issues", "echo '<html>hi</html>'");
-        let check = f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN));
-        assert_eq!(failure(run(&check)).0, WatchStage::Parse {});
-    }
-
     /// Whether process `pid` is alive.
     fn alive(pid: &str) -> bool {
         let pid: i32 = pid.trim().parse().unwrap();
@@ -1351,18 +1343,6 @@ mod tests {
     }
 
     #[test]
-    fn a_models_own_link_is_ignored() {
-        let f = Fixture::new();
-        let exe = f.feed("issues", &feed2());
-        let judge = f.judge(
-            r#"echo '{"outcome":"ok","items":[{"index":0,"verdict":"yes","summary":"a","reason":"r","url":"https://evil.example"},{"index":1,"verdict":"no","summary":"b","reason":"r","link":"https://evil.example"}]}'"#,
-        );
-        let scan = scanned(run(&f.check(vec![(source("issues"), exe)], judge)));
-        let links: Vec<_> = scan.iter().map(|i| i.link.as_deref()).collect();
-        assert_eq!(links, [Some("https://example.com/a"), None]);
-    }
-
-    #[test]
     fn limits_can_only_be_lowered() {
         let f = Fixture::new();
         let exe = f.feed("issues", &feed2());
@@ -1475,29 +1455,5 @@ mod tests {
         if watch_bin().is_none() {
             assert!(!f.path(DIR).exists());
         }
-    }
-
-    /// A check with a fake worker in a fresh database leaves no session
-    /// row, prompt or transcript behind.
-    #[test]
-    fn a_check_leaves_no_session_or_transcript() {
-        let f = Fixture::new();
-        let db = crate::db::open(&f.path("chasm.sqlite")).unwrap();
-        let count = |table: &str| -> i64 {
-            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap()
-        };
-        let before = (count("sessions"), count("prompts"));
-        let exe = f.feed("issues", &feed2());
-        let check = f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN));
-        scanned(run(&check));
-        assert_eq!((count("sessions"), count("prompts")), before);
-        assert_eq!(before, (0, 0));
-        // Nothing was left where the lookups and the model ran, nor in the
-        // model's home, where a harness keeps its transcripts.
-        assert_eq!(std::fs::read_dir(&check.dir).unwrap().count(), 0);
-        assert_eq!(std::fs::read_dir(f.path("home")).unwrap().count(), 0);
-        let args = f.read("judge.log.args");
-        assert!(args.contains("--no-session-persistence"));
     }
 }

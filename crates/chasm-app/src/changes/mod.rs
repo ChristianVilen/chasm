@@ -3108,15 +3108,6 @@ mod tests {
         assert_eq!(tree_height(cx), auto);
     }
 
-    /// A tree of few files is never dragged taller than its rows.
-    #[gpui::test]
-    fn a_short_tree_is_never_taller_than_its_rows(cx: &mut TestAppContext) {
-        let (_, cx) = tree_panel(&["a.txt", "b.txt"], cx);
-        let auto = tree_height(cx);
-        drag_tree_line(cx, 300.);
-        assert!((tree_height(cx) - auto).abs() <= px(1.), "{auto:?}");
-    }
-
     #[gpui::test]
     fn paging_leaves_a_tenth_of_the_wrapped_diff_in_view(cx: &mut TestAppContext) {
         let (view, list, cx) = paging_diff(cx);

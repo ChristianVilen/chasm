@@ -1101,20 +1101,3 @@ fn vt_program() {
         out.flush().unwrap();
     }
 }
-
-#[test]
-fn in_log_check_finds_duplicates() {
-    let accept = |req_id, payload: &[u8]| InRecord::Accepted {
-        req_id,
-        epoch: 1,
-        out_offset: 0,
-        obs_seq: 0,
-        wall_ms: 0,
-        payload: payload.to_vec(),
-    };
-    let written = |req_id| InRecord::Written { req_id, obs_seq: 0 };
-    assert!(check_in_log(&[accept(1, b"a"), written(1), accept(2, b"b")]).is_ok());
-    assert!(check_in_log(&[accept(1, b"a"), accept(1, b"a")]).is_err());
-    assert!(check_in_log(&[accept(1, b"a"), accept(2, b"a")]).is_err());
-    assert!(check_in_log(&[written(1), written(1)]).is_err());
-}

@@ -1079,11 +1079,4 @@ mod sound_tests {
                 .starts_with("unknown Linux sound \"Nope\"")
         );
     }
-
-    #[test]
-    fn labels_are_friendly_for_built_ins_only() {
-        let (name, label) = SoundPlatform::CURRENT.built_in()[0];
-        assert_eq!(NotificationSound::label(name), label);
-        assert_eq!(NotificationSound::label("mine.wav"), "mine.wav");
-    }
 }

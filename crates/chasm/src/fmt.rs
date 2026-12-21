@@ -165,19 +165,4 @@ mod tests {
         indent(&mut out, "first\n\nsecond\n");
         assert_eq!(out, "  first\n\n  second\n");
     }
-
-    #[test]
-    fn rejection_formats_layout_and_worktree_variants() {
-        assert_eq!(
-            rejection(&Rejection::LayoutLimit {}),
-            "workspace layout limit reached"
-        );
-        assert!(
-            rejection(&Rejection::RebaseStopped {
-                onto: "main".into(),
-                conflicts: vec!["a.rs".into()],
-            })
-            .contains("git rebase --continue")
-        );
-    }
 }

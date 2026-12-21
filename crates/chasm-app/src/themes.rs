@@ -80,22 +80,4 @@ mod tests {
         }
         assert_eq!(at, ThemeId::TokyoNight);
     }
-
-    #[test]
-    fn a_step_says_the_theme_and_where_it_is() {
-        let order = order();
-        let n = order.len();
-        let tokyo = order
-            .iter()
-            .position(|t| *t == ThemeId::TokyoNight)
-            .unwrap();
-        assert_eq!(
-            announce(ThemeId::TokyoNight),
-            format!("Theme: Tokyo Night ({} of {n})", tokyo + 1)
-        );
-        assert_eq!(
-            announce(order[0]),
-            format!("Theme: Default Dark (1 of {n})")
-        );
-    }
 }

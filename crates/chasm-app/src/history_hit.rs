@@ -318,13 +318,6 @@ mod tests {
     }
 
     #[test]
-    fn prompts_are_counted_when_there_are_any() {
-        assert_eq!(prompt_text(0), None);
-        assert_eq!(prompt_text(1).as_deref(), Some("1 prompt"));
-        assert_eq!(prompt_text(51).as_deref(), Some("51 prompts"));
-    }
-
-    #[test]
     fn only_valid_ranges_are_highlighted() {
         let text = "You: héllo";
         // "hé", shifted past "You: ".

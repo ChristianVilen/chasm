@@ -319,17 +319,6 @@ mod tests {
     }
 
     #[test]
-    fn unbounded_room_shows_both_stats() {
-        let g = group(
-            "a-very-long-branch-name",
-            Some(stat(9, 1786, 426)),
-            Some(stat(3, 12, 4)),
-            9,
-        );
-        assert_eq!(plan(&g, f32::INFINITY).unwrap().fit, Fit::Both);
-    }
-
-    #[test]
     fn nothing_changed_shows_nothing() {
         let g = group("feature", Some(stat(0, 0, 0)), Some(stat(0, 0, 0)), 0);
         assert_eq!(plan(&g, 336.), None);

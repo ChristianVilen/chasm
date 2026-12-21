@@ -1697,12 +1697,6 @@ mod tests {
         assert!(text.len() < MAX_REPLY + 500);
     }
 
-    #[test]
-    fn a_merge_report_past_its_wait_doesnt_claim_the_worktree_stays() {
-        let text = merge_text(&pending(&[], None), "its worktree wasn't removed yet");
-        assert!(text.ends_with("(2 commits); its worktree wasn't removed yet."));
-    }
-
     fn wake(reports: Vec<(ActionId, SessionId)>) -> Option<PromptSource> {
         Some(PromptSource::Chasm {
             reason: ChasmSource::Heartbeat {

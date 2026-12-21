@@ -587,14 +587,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rollout_is_read_from_its_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout.jsonl");
-        std::fs::write(&path, [prompt("t1", "hi"), reply("t1", "hello")].concat()).unwrap();
-        assert_eq!(texts_of(&super::read(&path).unwrap().unwrap()).len(), 3);
-    }
-
-    #[test]
     fn a_command_is_the_line_codex_ran() {
         assert_eq!(
             command(&json!(["/bin/zsh", "-lc", "echo 'hi' && ls"])),

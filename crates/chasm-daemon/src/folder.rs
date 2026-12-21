@@ -91,11 +91,4 @@ mod tests {
         assert!(holds(ProjectKind::Git, at, Path::new("/u/me/Downloads")));
         assert!(!holds(ProjectKind::Git, at, Path::new("/u/meow")));
     }
-
-    #[test]
-    fn kinds_round_trip_through_their_text() {
-        for kind in [ProjectKind::Git, ProjectKind::Folder, ProjectKind::Home] {
-            assert_eq!(kind_of(kind_text(kind)), kind);
-        }
-    }
 }

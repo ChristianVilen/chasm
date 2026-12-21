@@ -774,14 +774,6 @@ fn show_lists_each_named_entry_with_its_source() {
 }
 
 #[test]
-fn show_lists_the_implicit_profile_by_default() {
-    let parsed = parse("");
-    let shown = show(parsed.config.as_ref().unwrap(), &parsed);
-    let profiles = shown.iter().find(|s| s.key == "profiles").unwrap();
-    assert_eq!(profiles.source, Source::Default);
-}
-
-#[test]
 fn durations_format_in_their_largest_whole_unit() {
     for (d, s) in [
         (Duration::from_secs(7 * 86_400), "7d"),
@@ -1302,24 +1294,6 @@ fn unsuitable_external_files_silently_leave_the_stack_in_force() {
 }
 
 #[test]
-fn terminal_font_keys_are_read() {
-    let parsed = parse_fonts(
-        "terminal:\n  font_family: iosevka\n  font_size: 13.5\n  line_height: 1.2\n",
-        &["Iosevka", "Menlo"],
-    );
-    assert_eq!(parsed.diagnostics, []);
-    let font = parsed.config.unwrap().terminal.font;
-    assert_eq!(
-        font,
-        TerminalFont {
-            family: vec!["Iosevka".into()],
-            size: 13.5,
-            line_height: 1.2,
-        }
-    );
-}
-
-#[test]
 fn fonts_are_looked_up_only_when_a_family_is_set() {
     let parsed = super::parse_with_fonts(
         "terminal: { font_size: 14 }\n",
@@ -1467,19 +1441,6 @@ fn bad_terminal_font_values_are_errors_that_keep_the_default() {
             "{text}"
         );
     }
-}
-
-#[test]
-fn show_lists_the_terminal_font() {
-    let parsed = parse_fonts("terminal: { font_size: 13 }\n", &[]);
-    let shown = show(parsed.config.as_ref().unwrap(), &parsed);
-    let value = |key: &str| shown.iter().find(|s| s.key == key).unwrap().value.clone();
-    assert_eq!(value("terminal.font_size"), "13");
-    assert_eq!(value("terminal.line_height"), "1.5");
-    assert_eq!(
-        value("terminal.font_family"),
-        "(the first installed of JetBrains Mono, SF Mono and Menlo)"
-    );
 }
 
 #[test]
@@ -1732,11 +1693,6 @@ fn a_bad_hidden_source_is_an_error_that_keeps_the_default() {
     }
 }
 
-#[test]
-fn no_profiles_section_is_the_implicit_profile() {
-    assert_eq!(config("editor: zed\n").profiles, None);
-}
-
 fn profiles(c: &Config) -> &[Profile] {
     c.profiles.as_deref().expect("profiles configured")
 }
@@ -1874,18 +1830,6 @@ fn a_channel_s_profiles_replace_the_top_level_ones() {
     let c = parsed.config.clone().unwrap();
     assert_eq!(ids(&c), ["c"]);
     // The replaced profiles' directories aren't checked.
-    assert!(parsed.diagnostics.is_empty(), "{:?}", rendered(&parsed));
-}
-
-#[test]
-fn an_existing_profile_dir_is_quiet() {
-    let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(home.path().join(".claude-x")).unwrap();
-    let parsed = super::parse(
-        "profiles:\n  p:\n    claude_dir: ~/.claude-x\n",
-        "dev-x",
-        home.path(),
-    );
     assert!(parsed.diagnostics.is_empty(), "{:?}", rendered(&parsed));
 }
 

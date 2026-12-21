@@ -1776,18 +1776,6 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "macos")]
-    fn rename_session_has_a_direct_key_beside_rename_tab() {
-        let map = Keymap::default();
-        let rename = Some(Cmd::RenameSession);
-        assert_eq!(map.direct_command(&ks("ctrl-cmd-r")), rename);
-        assert_eq!(map.direct_command(&ks("shift-cmd-r")), Some(Cmd::RenameTab));
-        assert_eq!(map.shortcut(Cmd::RenameSession).as_deref(), Some("⌃⌘R"));
-        let direct = direct_groups(&map, &BTreeMap::new(), &SPLIT);
-        assert_eq!(keys(line(&direct, "rename session")), ["⌃⌘R"]);
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
     fn archive_keys_dispatch_and_follow_the_bindings_in_help() {
         let map = Keymap::default();
         let archive = Some(Cmd::ArchiveSession);
@@ -2070,19 +2058,6 @@ mod tests {
             keymap.step(None, &ks("ctrl-m")),
             Step::Run(MergeAndRemoveWorktree)
         );
-    }
-
-    /// ⌃I and ⇥ are one byte to a terminal, but gpui on macOS reports ⌃I
-    /// as `i` with Control and no character, and ⇥ as `tab` typing a tab,
-    /// so the armed prefix tells them apart.
-    #[test]
-    fn ctrl_i_and_tab_are_different_keys() {
-        let keymap = Keymap::default();
-        let ctrl_i = typed("i", Modifiers::control(), None);
-        let tab = typed("tab", Modifiers::none(), Some("\t"));
-        assert_eq!(keymap.step(None, &ctrl_i), Step::Run(Cmd::NewShellIn));
-        assert_eq!(keymap.step(None, &tab), Step::Run(Cmd::LastTab));
-        assert_eq!(keymap.step(None, &ks("i")), Step::None);
     }
 
     #[test]

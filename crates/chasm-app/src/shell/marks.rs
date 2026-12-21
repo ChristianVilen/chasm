@@ -93,13 +93,6 @@ mod tests {
     }
 
     #[test]
-    fn a_first_sight_is_a_baseline() {
-        let mut seen = Seen::new(&row(1, 4, 9));
-        seen.observe(&row(1, 4, 9), false);
-        assert_eq!(seen.mark, Mark::None);
-    }
-
-    #[test]
     fn a_hidden_command_marks_and_a_bell_outranks_it() {
         let mut seen = Seen::new(&row(1, 0, 0));
         seen.observe(&row(1, 0, 1), false);

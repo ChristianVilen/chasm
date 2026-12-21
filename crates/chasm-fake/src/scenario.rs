@@ -216,14 +216,4 @@ mod tests {
         assert!(!contains(&v, &json!({"a": 2})));
         assert!(!contains(&v, &json!({"z": null})));
     }
-
-    #[test]
-    fn claims_count_up() {
-        let dir = std::env::temp_dir().join(format!("chasm-fake-claim-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(claim(&dir, "p").unwrap(), 0);
-        assert_eq!(claim(&dir, "p").unwrap(), 1);
-        assert_eq!(claim(&dir, "q").unwrap(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 }

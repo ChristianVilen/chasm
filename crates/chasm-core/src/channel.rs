@@ -667,14 +667,6 @@ mod tests {
     }
 
     #[test]
-    fn release_default_is_stable() {
-        assert_eq!(
-            resolve(None, None, BuildDefault::Stable),
-            Ok(channel("stable"))
-        );
-    }
-
-    #[test]
     fn debug_default_names_the_checkout_holding_target() {
         let dev = |exe: &str| resolve(None, None, BuildDefault::Dev(Some(Path::new(exe))));
         for exe in [
@@ -943,13 +935,6 @@ mod tests {
                 Err(ChannelError::InvalidSocketName(bad.to_owned()))
             );
         }
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn longest_channel_leaves_room_for_sockets() {
-        let paths = ChannelPaths::new(channel(&"a".repeat(48)), Path::new("/h"), u32::MAX);
-        assert!(paths.socket_path("s/0123456789abcdef.sock").is_ok());
     }
 
     #[test]

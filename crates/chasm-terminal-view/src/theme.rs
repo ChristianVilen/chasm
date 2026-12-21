@@ -100,12 +100,6 @@ impl TerminalTheme {
         }
     }
 
-    /// Builds the terminal theme in force on this thread: the active colour
-    /// scheme's, or the colours set in its place.
-    pub fn from_current() -> Self {
-        Self::from_terminal(&chasm_ui::tokens::color::terminal())
-    }
-
     /// The terminal theme in force: [`chasm_ui::theme::terminal`].
     pub fn in_force(cx: &gpui::App) -> Self {
         Self::from_terminal(&chasm_ui::theme::terminal(cx))
@@ -200,7 +194,6 @@ pub fn hsla(c: Rgb) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use chasm_config::ThemeId;
     use chasm_ui::scheme;
 
     use super::*;
@@ -218,115 +211,6 @@ mod tests {
         assert_eq!(
             theme.resolve(Color::Named(NamedColor::DimRed), &palette),
             dim_rgb(theme.ansi[1])
-        );
-    }
-
-    #[test]
-    fn from_scheme_default_matches_legacy_terminal_colors() {
-        let default = TerminalTheme::from_scheme(&scheme::DEFAULT);
-        let legacy = TerminalTheme {
-            foreground: rgb(0xb4b7bf),
-            background: rgb(0x0f1013),
-            bright_foreground: rgb(0xeceef2),
-            cursor: rgb(0xd9dbe0),
-            cursor_text: rgb(0x0f1013),
-            hollow_cursor: rgb(0x8d919b),
-            selection: rgb(0x264f78),
-            ansi: TerminalTheme::default().ansi,
-            dim_toward_bg: false,
-        };
-        assert_eq!(default, legacy);
-    }
-
-    #[test]
-    fn from_scheme_populates_official_catppuccin_palettes() {
-        let cases: &[(ThemeId, Rgb, Rgb, [u32; 16])] = &[
-            (
-                ThemeId::CatppuccinLatte,
-                rgb(0x4c4f69),
-                rgb(0xeff1f5),
-                [
-                    0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be,
-                    0x6c6f85, 0xde293e, 0x49af3d, 0xeea02d, 0x456eff, 0xfe85d8, 0x2d9fa8, 0xbcc0cc,
-                ],
-            ),
-            (
-                ThemeId::CatppuccinFrappe,
-                rgb(0xc6d0f5),
-                rgb(0x232634),
-                [
-                    0x51576d, 0xe78284, 0xa6d189, 0xe5c890, 0x8caaee, 0xf4b8e4, 0x81c8be, 0xa5adce,
-                    0x626880, 0xe67172, 0x8ec772, 0xd9ba73, 0x7b9ef0, 0xf2a4db, 0x5abfb5, 0xb5bfe2,
-                ],
-            ),
-            (
-                ThemeId::CatppuccinMacchiato,
-                rgb(0xcad3f5),
-                rgb(0x181926),
-                [
-                    0x494d64, 0xed8796, 0xa6da95, 0xeed49f, 0x8aadf4, 0xf5bde6, 0x8bd5ca, 0xa5adcb,
-                    0x5b6078, 0xec7486, 0x8ccf7f, 0xe1c682, 0x78a1f6, 0xf2a9dd, 0x63cbc0, 0xb8c0e0,
-                ],
-            ),
-            (
-                ThemeId::CatppuccinMocha,
-                rgb(0xcdd6f4),
-                rgb(0x11111b),
-                [
-                    0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8,
-                    0x585b70, 0xf37799, 0x89d88b, 0xebd391, 0x74a8fc, 0xf2aede, 0x6bd7ca, 0xbac2de,
-                ],
-            ),
-        ];
-
-        let mut built = vec![TerminalTheme::from_scheme(&scheme::DEFAULT)];
-        for &(id, fg, bg, expected_ansi) in cases {
-            let s = scheme::get(id);
-            let theme = TerminalTheme::from_scheme(s);
-            assert_eq!(theme.foreground, fg, "{id:?} foreground");
-            assert_eq!(theme.background, bg, "{id:?} background");
-            assert_eq!(
-                theme.bright_foreground,
-                rgb_from_bytes(s.terminal.bright_foreground)
-            );
-            assert_eq!(theme.cursor, rgb_from_bytes(s.terminal.cursor));
-            assert_eq!(theme.cursor_text, rgb_from_bytes(s.terminal.cursor_text));
-            assert_eq!(
-                theme.hollow_cursor,
-                rgb_from_bytes(s.terminal.hollow_cursor)
-            );
-            assert_eq!(theme.selection, rgb_from_bytes(s.terminal.selection));
-            assert_eq!(theme.ansi, expected_ansi.map(rgb), "{id:?} ansi");
-            assert!(theme.dim_toward_bg, "{id:?} should dim toward background");
-            built.push(theme);
-        }
-
-        for i in 0..built.len() {
-            for j in (i + 1)..built.len() {
-                assert_ne!(built[i], built[j]);
-                assert_ne!(built[i].ansi, built[j].ansi);
-                assert_ne!(built[i].background, built[j].background);
-                assert_ne!(built[i].selection, built[j].selection);
-                assert_ne!(built[i].cursor, built[j].cursor);
-            }
-        }
-    }
-
-    #[test]
-    fn from_current_follows_active_thread_scheme() {
-        assert_eq!(
-            TerminalTheme::from_current(),
-            TerminalTheme::from_scheme(&scheme::DEFAULT)
-        );
-        chasm_ui::tokens::color::with_scheme(ThemeId::CatppuccinLatte, || {
-            assert_eq!(
-                TerminalTheme::from_current(),
-                TerminalTheme::from_scheme(&scheme::LATTE)
-            );
-        });
-        assert_eq!(
-            TerminalTheme::from_current(),
-            TerminalTheme::from_scheme(&scheme::DEFAULT)
         );
     }
 

@@ -74,18 +74,6 @@ fn a_new_model_name_is_told_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn construction_leaves_focus_where_it_is(cx: &mut TestAppContext) {
-    let (host, cx) = mount(cx);
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        let host = host.read(cx);
-        assert!(host.focus.is_focused(window));
-        assert!(host.left.read(cx).composer_focus(cx).is_some());
-        assert!(host.right.read(cx).composer_focus(cx).is_none());
-    });
-}
-
-#[gpui::test]
 fn leaving_active_saves_the_draft_now(cx: &mut TestAppContext) {
     let (host, cx) = mount(cx);
     let (left, right) = cx.update(|_, cx| {

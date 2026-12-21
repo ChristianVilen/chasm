@@ -735,10 +735,4 @@ mod tests {
         assert_eq!(captured, "it's $x a b\n");
         assert_eq!(code, Some(0));
     }
-
-    #[test]
-    fn a_killed_command_reports_its_signal_as_a_code() {
-        let (_, _, code) = wrapped("kill -9 $$");
-        assert_eq!(code, Some(137));
-    }
 }

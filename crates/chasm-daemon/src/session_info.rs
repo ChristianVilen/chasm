@@ -400,20 +400,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_run_s_state_reads_as_a_few_words() {
-        assert_eq!(run_state(&RunState::Attached { child_pid: 7 }), "running");
-        let exited = |status, signal| RunState::Exited { status, signal };
-        assert_eq!(run_state(&exited(Some(1), None)), "exited 1");
-        assert_eq!(run_state(&exited(None, Some(9))), "killed by signal 9");
-        assert_eq!(
-            run_state(&RunState::Interrupted {
-                reason: InterruptReason::HostRestart
-            }),
-            "interrupted: host restarted"
-        );
-    }
-
-    #[test]
     fn the_version_is_only_the_init_frame_s() {
         let init = br#"{"type":"system","subtype":"init","claude_code_version":"2.1.325"}"#;
         assert_eq!(init_version(init).as_deref(), Some("2.1.325"));

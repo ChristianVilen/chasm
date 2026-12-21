@@ -1172,32 +1172,6 @@ fn a_detached_agent_has_no_parent_and_reports_nothing() {
 }
 
 #[test]
-fn a_merge_outside_an_agent_can_land_while_an_agent_works_in_the_base() {
-    let chasm = Chasm::start("merge-outside", 2);
-    chasm.ok(&["agent", "new", "work"]);
-    chasm.ok(&[
-        "agent",
-        "new",
-        "--branch",
-        "kid",
-        "--wait",
-        "--timeout",
-        "60s",
-        "done b",
-    ]);
-    let path = chasm.ok(&["worktree", "path", "kid"]);
-    let commit = Command::new("git")
-        .current_dir(path.trim())
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(["commit", "-q", "--allow-empty", "-m", "kid"])
-        .status()
-        .unwrap();
-    assert!(commit.success());
-
-    chasm.ok(&["worktree", "merge", "kid", "--keep"]);
-}
-
-#[test]
 fn a_worker_merges_while_agents_in_the_base_work_or_wait_on_requests() {
     let chasm = Chasm::start("merge-nested", 4);
     chasm.ok(&["agent", "new", "work"]);

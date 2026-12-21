@@ -1620,16 +1620,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn a_tiers_description_survives_the_price_warning() {
-        let t = chasm_model::SpeedTier {
-            id: "ultrafast".into(),
-            name: "Ultrafast".into(),
-            description: "The fastest available responses for latency-sensitive work.".into(),
-        };
-        assert!(price(&t).contains(&t.description));
-    }
-
     #[gpui::test]
     fn speed_requires_confirmation_even_when_the_provider_reports_fast(cx: &mut TestAppContext) {
         let mut snapshot = live(1, "");

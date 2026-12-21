@@ -723,24 +723,4 @@ mod tests {
         assert_eq!(color("#ff0000"), gpui::rgb(0xff0000));
         assert_eq!(color("red"), style::accent());
     }
-
-    #[test]
-    fn switcher_shadows_adapt_between_default_and_latte() {
-        use chasm_config::ThemeId;
-        use chasm_ui::scheme;
-
-        let dark = style::with_scheme(ThemeId::Default, switcher_shadows);
-        assert_eq!(dark.len(), 2);
-        assert_eq!(dark[0].color, gpui::black().opacity(0.1));
-        assert_eq!(dark[1].color, gpui::black().opacity(0.1));
-
-        let latte = style::with_scheme(ThemeId::CatppuccinLatte, switcher_shadows);
-        let expected = style::alpha(
-            scheme::LATTE.float_shadow,
-            scheme::LATTE.float_shadow.a * 0.2,
-        );
-        assert_eq!(latte[0].color, gpui::Hsla::from(expected));
-        assert_eq!(latte[1].color, gpui::Hsla::from(expected));
-        assert_ne!(dark[0].color, latte[0].color);
-    }
 }

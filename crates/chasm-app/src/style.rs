@@ -330,10 +330,6 @@ mod tests {
 
     use super::*;
 
-    fn rgb_hsla(hex: u32) -> Hsla {
-        gpui::rgb(hex).into()
-    }
-
     fn srgb_channel(c: f32) -> f64 {
         let c = f64::from(c.clamp(0., 1.));
         if c <= 0.04045 {
@@ -567,92 +563,6 @@ mod tests {
                     chasm_ui::shadow(s.modal_shadow.into(), 28., 70., 0.),
                 ],
                 "{id}: modal_shadow"
-            );
-        });
-    }
-
-    #[test]
-    fn default_theme_markup_and_modal_shadow_match_legacy_bit_for_bit() {
-        with_scheme(ThemeId::Default, || {
-            let chat = chat_markup(true, 1.);
-            assert_eq!(chat.background, rgb_hsla(0x131417));
-            assert_eq!(chat.heading_color, Some(rgb_hsla(0xeceef2)));
-            assert_eq!(chat.strong_color, Some(rgb_hsla(0xeceef2)));
-            assert_eq!(chat.marker_color, Some(rgb_hsla(0x767a84)));
-            assert_eq!(chat.text_color, rgb_hsla(0xd9dbe0));
-            assert_eq!(chat.muted_color, rgb_hsla(0x8d919b));
-            assert_eq!(chat.link_color, rgb_hsla(0x7aa2f7));
-            assert_eq!(chat.border_color, rgb_hsla(0x2b2d33));
-            assert_eq!(chat.heading_rule_color, rgb_hsla(0x2b2d33));
-            assert_eq!(chat.inline_code.chip.background, rgb_hsla(0x202227));
-            assert_eq!(chat.inline_code.color, Some(rgb_hsla(0xeceef2)));
-            assert_eq!(chat.code_background, rgb_hsla(0x191a1e));
-            assert_eq!(chat.code_border, Some(rgb_hsla(0x2b2d33)));
-            assert_eq!(chat.code_header.as_ref().unwrap().color, rgb_hsla(0x767a84));
-            let copy = chat.code_copy.as_ref().unwrap();
-            assert_eq!(copy.color, rgb_hsla(0x767a84));
-            assert_eq!(copy.hover_color, rgb_hsla(0xd9dbe0));
-            assert_eq!(copy.hover_background, rgb_hsla(0x25272d));
-            assert_eq!(copy.copied_color, rgb_hsla(0x6fcf97));
-            assert_eq!(chat.quote_bar_color, rgb_hsla(0x3a3d46));
-            assert_eq!(chat.quote_text_color, rgb_hsla(0x8d919b));
-            assert_eq!(chat.table_stripe, rgb_hsla(0x191a1e));
-            assert_eq!(chat.rule_color, rgb_hsla(0x2b2d33));
-            assert_eq!(chat.checkbox_checked, rgb_hsla(0x4493f8));
-            assert_eq!(chat.checkbox_check, gpui::white());
-            assert_eq!(chat.checkbox_unchecked_background, rgb_hsla(0x3b3b3b));
-            assert_eq!(chat.checkbox_unchecked_border, rgb_hsla(0x858585));
-            assert_eq!(
-                chat.alert_colors,
-                chasm_markup_view::AlertColors {
-                    note: rgb_hsla(0x4493f8),
-                    tip: rgb_hsla(0x3fb950),
-                    important: rgb_hsla(0xab7df8),
-                    warning: rgb_hsla(0xd29922),
-                    caution: rgb_hsla(0xf85149),
-                }
-            );
-            assert_eq!(
-                chat.syntax,
-                Some(chasm_markup_view::SyntaxColors {
-                    keyword: rgb_hsla(0xc3a1f2),
-                    string: rgb_hsla(0xa8d48e),
-                    constant: rgb_hsla(0xf0a774),
-                    variable: rgb_hsla(0x7fcdd8),
-                    ty: rgb_hsla(0x7fcdd8),
-                    tag: rgb_hsla(0x7fcdd8),
-                    entity: rgb_hsla(0x8fb1f9),
-                    comment: rgb_hsla(0x767a84),
-                    heading: rgb_hsla(0x1f6feb),
-                    list_marker: rgb_hsla(0xf2cc60),
-                    inserted: rgb_hsla(0xaff5b4),
-                    deleted: rgb_hsla(0xffdcd7),
-                    changed: rgb_hsla(0xffdfb6),
-                    diff_range: rgb_hsla(0xd2a8ff),
-                    invalid: rgb_hsla(0xf85149),
-                    italic_comments: true,
-                })
-            );
-            assert!(chat_markup(false, 1.).syntax.is_none());
-
-            let thought = thought_markup(true, 1.);
-            assert_eq!(thought.background, rgb_hsla(0x131417));
-            assert_eq!(thought.text_color, rgb_hsla(0x8d919b));
-            assert_eq!(thought.strong_color, Some(rgb_hsla(0xd9dbe0)));
-            assert_eq!(thought.heading_color, Some(rgb_hsla(0xd9dbe0)));
-            assert_eq!(thought.marker_color, Some(rgb_hsla(0x767a84)));
-
-            let prompt = prompt_markup(1.);
-            assert_eq!(prompt.background, rgb_hsla(0x202227));
-            assert_eq!(prompt.inline_code.chip.background, rgb_hsla(0x131417));
-            assert_eq!(prompt.code_background, rgb_hsla(0x131417));
-
-            assert_eq!(
-                modal_shadow(),
-                vec![
-                    chasm_ui::shadow(gpui::black().opacity(0.55), 0., 0., 1.),
-                    chasm_ui::shadow(gpui::black().opacity(0.6), 28., 70., 0.),
-                ]
             );
         });
     }

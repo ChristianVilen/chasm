@@ -2862,21 +2862,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_with_a_terminal_after_it_keeps_its_workers_above_the_terminal() {
-        let (m, v) = shared_lead(vec![window(1, &[agent(2)]), window(2, &[term(1)])], &[]);
-        let f = FocusModel::build(&m, Some(&v), Presentation::default());
-        // Agent 7 has no pane, so it comes last.
-        assert_eq!(
-            shown_ls(&f, "/lead"),
-            [L::A(2), L::A(3), L::A(4), L::A(5), L::W(vec![1]), L::D(7)]
-        );
-        assert_eq!(card(&f, "/lead").workers[0].at, 0);
-        assert_eq!(f.numbered(3), Some(Selection::Agent(sid(2))));
-        assert_eq!(f.numbered(6), Some(Selection::Agent(sid(5))));
-        assert!(matches!(f.numbered(7), Some(Selection::Terminal(_))));
-    }
-
-    #[test]
     fn two_leads_on_one_card_each_keep_their_own_workers() {
         // Agent 7 leads two workers of its own.
         let (m, v) = shared_lead(

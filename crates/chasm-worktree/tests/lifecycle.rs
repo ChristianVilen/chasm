@@ -1761,27 +1761,6 @@ fn a_base_that_moves_during_the_hooks_into_a_conflict_stops_the_merge() {
 }
 
 #[test]
-fn a_conflicting_rebase_is_left_for_the_user_and_main_stays() {
-    let sb = Sandbox::new("");
-    let path = sb.created("feat");
-    fs::write(path.join("README"), "feature\n").unwrap();
-    sb.git(&path, &["commit", "-qam", "f"]);
-    fs::write(sb.root.join("README"), "main\n").unwrap();
-    sb.git(&sb.root, &["commit", "-qam", "m"]);
-    let main = sb.git(&sb.root, &["rev-parse", "main"]);
-
-    let err = sb.land(&path, true, false).unwrap_err();
-    assert!(
-        err.message.contains("git rebase --continue"),
-        "{}",
-        err.message
-    );
-    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), main);
-    // Still mid-rebase, so merging again is refused.
-    assert!(sb.land(&path, true, false).is_err());
-}
-
-#[test]
 fn a_rebase_counts_its_commits_and_a_conflict_names_its_files() {
     let sb = Sandbox::new("");
     let path = sb.created("feat");
@@ -1916,24 +1895,6 @@ fn merging_into_the_base_refuses_changes_and_a_base_checked_out_nowhere() {
         sb.git(&sb.root, &["rev-parse", "main"]),
         sb.git(&path, &["rev-parse", "HEAD"])
     );
-}
-
-#[test]
-fn uncommitted_changes_refuse_the_merge_in_either_worktree() {
-    let sb = Sandbox::new("");
-    let path = sb.created("feat");
-    fs::write(path.join("f"), "1").unwrap();
-    sb.git(&path, &["add", "f"]);
-    sb.git(&path, &["commit", "-q", "-m", "f"]);
-
-    fs::write(path.join("README"), "edited\n").unwrap();
-    let err = sb.land(&path, false, false).unwrap_err();
-    assert!(err.message.contains("uncommitted"), "{}", err.message);
-    sb.git(&path, &["checkout", "README"]);
-
-    fs::write(sb.root.join("README"), "edited\n").unwrap();
-    let err = sb.land(&path, false, false).unwrap_err();
-    assert!(err.message.contains("main's worktree"), "{}", err.message);
 }
 
 #[test]

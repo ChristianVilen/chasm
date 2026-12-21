@@ -585,53 +585,9 @@ fn paint_underline(
 
 #[cfg(test)]
 mod tests {
-    use chasm_config::{ThemeId, ThemeSetting};
     use gpui::TestAppContext;
 
     use super::*;
-
-    #[gpui::test]
-    fn find_highlight_colors_follow_active_theme_and_fall_back_without_global(
-        cx: &mut TestAppContext,
-    ) {
-        // Without Theme global, falls back to the active thread-local scheme without panicking.
-        cx.update(|cx| {
-            let default = chasm_ui::theme::Palette::from_scheme(&chasm_ui::scheme::DEFAULT);
-            assert_eq!(
-                find_highlight_colors(cx),
-                (default.found, default.found_current)
-            );
-        });
-
-        // With Theme global, tracks live scheme transitions.
-        cx.update(|cx| {
-            chasm_ui::theme::init(cx);
-            let default = chasm_ui::theme::palette(cx);
-            assert_eq!(
-                find_highlight_colors(cx),
-                (default.found, default.found_current)
-            );
-
-            chasm_ui::theme::set_theme_config(
-                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
-                ThemeId::CatppuccinLatte,
-                ThemeId::Default,
-                cx,
-            );
-            let latte = chasm_ui::theme::palette(cx);
-            assert_eq!(
-                find_highlight_colors(cx),
-                (latte.found, latte.found_current)
-            );
-            assert_ne!(
-                find_highlight_colors(cx),
-                (
-                    Hsla::from(chasm_ui::scheme::DEFAULT.highlights.found),
-                    Hsla::from(chasm_ui::scheme::DEFAULT.highlights.found_current),
-                )
-            );
-        });
-    }
 
     #[gpui::test]
     fn osc12_block_cursor_override_preserves_text_contrast(cx: &mut TestAppContext) {

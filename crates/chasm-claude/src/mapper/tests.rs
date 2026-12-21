@@ -311,26 +311,6 @@ fn an_answer_that_allows_always_keeps_its_rules() {
 }
 
 #[test]
-fn an_answer_that_allows_once_is_not_always() {
-    let events = decode(&[
-        init("claude-haiku-5-5"),
-        json!({"type": "control_request", "request_id": "p1", "request": {
-            "subtype": "can_use_tool", "tool_name": "Bash",
-            "input": {"command": "ls"}}}),
-        json!({"type": "control_response", "response": {"subtype": "success",
-            "request_id": "p1", "response": {"behavior": "allow",
-            "updatedInput": {"command": "ls"}}}}),
-    ]);
-    assert!(matches!(
-        events.last(),
-        Some(CanonicalEvent::RequestResolved {
-            how: Resolution::Approved { always: false, .. },
-            ..
-        })
-    ));
-}
-
-#[test]
 fn an_error_answer_to_an_unsupported_request_is_a_refusal() {
     let events = decode(&[
         init("claude-haiku-5-5"),

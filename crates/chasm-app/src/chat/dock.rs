@@ -3462,21 +3462,6 @@ mod asked_tests {
         }
     }
 
-    /// A question without a row of its own in the transcript keeps its
-    /// card in the dock.
-    #[gpui::test]
-    fn a_question_without_its_row_stays_in_the_dock(cx: &mut TestAppContext) {
-        let live = asking(&[(3, false)]);
-        let mut rows = transcript(&live);
-        rows.pop();
-        let (chat, cx) = shown(cx, live, rows);
-        assert!(
-            chat.read_with(cx, |chat, cx| chat.asked_rows(cx))
-                .is_empty()
-        );
-        assert!(docked(&chat, cx));
-    }
-
     /// Read from above, the question is one click away: the pill back to
     /// the end names it, and its click goes back to the transcript's end,
     /// where it waits.

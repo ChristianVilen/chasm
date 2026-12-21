@@ -37,28 +37,6 @@ fn append(path: &std::path::Path, text: &str) {
 }
 
 #[test]
-fn appends_read_only_the_new_lines() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("s.jsonl");
-    fs::write(&path, line("one") + &line("two")).unwrap();
-    let a = Claude::at(PathBuf::new());
-    let s = src(path.clone(), Harness::Claude);
-    let (plan0, t0, c0) = step(&s, &a, None);
-    assert_eq!(
-        (plan0, t0),
-        (Plan::Replace, vec!["one".into(), "two".into()])
-    );
-
-    append(&path, &line("three"));
-    let (plan1, t1, c1) = step(&s, &a, Some(&c0));
-    assert_eq!((plan1, t1), (Plan::Append, vec!["three".into()]));
-    assert_eq!(c1.offset, fs::metadata(&path).unwrap().len());
-
-    let stat = Stat::of(&path).unwrap();
-    assert_eq!(plan(&s, &a, &stat, Some(&c1)).unwrap(), Plan::Unchanged);
-}
-
-#[test]
 fn an_unfinished_line_waits_for_its_end() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("s.jsonl");

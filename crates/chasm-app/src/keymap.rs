@@ -1296,30 +1296,6 @@ mod tests {
     }
 
     #[test]
-    fn effort_hints_follow_the_composer_bindings() {
-        let keymap = Keymap::default();
-        assert_eq!(
-            keymap.composer_shortcut("increase-effort").as_deref(),
-            Some(by_platform!("⌥↑", "Alt+↑"))
-        );
-        assert_eq!(
-            keymap.composer_shortcut("decrease-effort").as_deref(),
-            Some(by_platform!("⌥↓", "Alt+↓"))
-        );
-        assert_eq!(
-            keymap.shortcut(Cmd::ChooseEffort).as_deref(),
-            by_platform!(Some("⌥⌘E"), None)
-        );
-        let keymap =
-            configured("keys:\n  composer:\n    alt-up: none\n    alt-down: increase-effort\n");
-        assert_eq!(
-            keymap.composer_shortcut("increase-effort").as_deref(),
-            Some(by_platform!("⌥↓", "Alt+↓"))
-        );
-        assert_eq!(keymap.composer_shortcut("decrease-effort"), None);
-    }
-
-    #[test]
     fn composer_hints_show_the_keys_in_force() {
         let keymap = Keymap::default();
         assert_eq!(

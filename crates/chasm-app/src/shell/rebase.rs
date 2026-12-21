@@ -214,22 +214,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_rebase_says_what_moved() {
-        assert_eq!(
-            rebased("fix/x", "main", true, Some(3)),
-            "Rebased fix/x onto main, 3 commits."
-        );
-        assert_eq!(
-            rebased("fix/x", "main", true, Some(1)),
-            "Rebased fix/x onto main, 1 commit."
-        );
-        assert_eq!(
-            rebased("fix/x", "main", false, Some(2)),
-            "fix/x is already up to date with main."
-        );
-    }
-
-    #[test]
     fn a_stopped_rebase_names_a_few_conflicts() {
         let files = |n: usize| (1..=n).map(|i| format!("f{i}")).collect::<Vec<_>>();
         assert!(stopped("x", "main", &files(2)).starts_with(

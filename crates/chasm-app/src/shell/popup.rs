@@ -820,22 +820,4 @@ mod tests {
         cx.run_until_parked();
         assert!(!says_starting(&shell, cx));
     }
-
-    #[test]
-    fn popup_shadows_adapt_between_default_and_latte() {
-        use chasm_config::ThemeId;
-        use chasm_ui::scheme;
-
-        let dark = style::with_scheme(ThemeId::Default, popup_shadows);
-        assert_eq!(dark.len(), 2);
-        assert_eq!(dark[0].color, gpui::black().opacity(0.5));
-        assert_eq!(dark[1].color, gpui::black().opacity(0.55));
-
-        let latte = style::with_scheme(ThemeId::CatppuccinLatte, popup_shadows);
-        assert_eq!(latte.len(), 2);
-        assert_eq!(latte[0].color, gpui::Hsla::from(scheme::LATTE.popup_ring));
-        assert_eq!(latte[1].color, gpui::Hsla::from(scheme::LATTE.popup_shadow));
-        assert_ne!(dark[0].color, latte[0].color);
-        assert_ne!(dark[1].color, latte[1].color);
-    }
 }

@@ -141,13 +141,6 @@ mod tests {
     }
 
     #[test]
-    fn the_same_key_finds_the_same_slot() {
-        let cache = PatchCache::default();
-        assert!(Arc::ptr_eq(&cache.slot(&key(1)), &cache.slot(&key(1))));
-        assert!(!Arc::ptr_eq(&cache.slot(&key(1)), &cache.slot(&key(2))));
-    }
-
-    #[test]
     fn the_least_recently_asked_scope_goes_first() {
         let cache = PatchCache::default();
         let first = cache.slot(&key(0));

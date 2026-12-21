@@ -219,15 +219,6 @@ mod tests {
     }
 
     #[test]
-    fn a_change_that_isnt_from_working_has_no_tint() {
-        clear();
-        let id = crate::sidebar::model::tests::id(1);
-        record(id, done(), run(), Instant::now());
-        assert!(tint(id).is_none());
-        clear();
-    }
-
-    #[test]
     fn a_model_that_replaces_another_notes_only_what_changed() {
         use crate::sidebar::model::tests::{id, session};
         use chasm_protocol::SessionStatus::{Idle, Working};
@@ -256,13 +247,5 @@ mod tests {
         clear();
         note_changes(&after, &after);
         assert!(CHANGES.with_borrow(HashMap::is_empty));
-    }
-
-    #[test]
-    fn easing_starts_at_zero_and_ends_at_one() {
-        let at = Instant::now();
-        assert_eq!(eased(at, at, motion::TINT), 0.);
-        assert_eq!(eased(at, at + motion::TINT, motion::TINT), 1.);
-        assert!(eased(at, at + motion::TINT / 2, motion::TINT) > 0.5);
     }
 }

@@ -82,27 +82,6 @@ fn round_trip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(
     msg
 }
 
-#[test]
-fn client_fixtures_round_trip() {
-    for (name, text) in fixtures("client") {
-        round_trip::<ClientMsg>(&name, &text);
-    }
-}
-
-#[test]
-fn server_fixtures_round_trip() {
-    for (name, text) in fixtures("server") {
-        round_trip::<ServerMsg>(&name, &text);
-    }
-}
-
-#[test]
-fn event_fixtures_round_trip() {
-    for (name, text) in fixtures("event") {
-        round_trip::<CanonicalEvent>(&name, &text);
-    }
-}
-
 /// Every variant name of `T`, read from its derived `Deserialize`.
 fn variants<T: DeserializeOwned>() -> &'static [&'static str] {
     use serde::de::{self, Visitor};

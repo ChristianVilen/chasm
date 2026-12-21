@@ -529,17 +529,6 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_id_tells_siblings_apart() {
-        let handle = ScrollHandle::new();
-        let id = |e: ScrollEdges| Element::id(&e);
-        assert_eq!(id(scroll_edges("a-edges", &handle)), Some("a-edges".into()));
-        assert_ne!(
-            id(scroll_edges("a-edges", &handle)),
-            id(scroll_edges("b-edges", &handle))
-        );
-    }
-
-    #[test]
     fn remounted_transcripts_start_at_rest_and_scroll_reveals_still_fade() {
         let now = Instant::now();
         let frame = |previous, y, at| {

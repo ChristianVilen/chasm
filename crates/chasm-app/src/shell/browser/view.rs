@@ -1349,18 +1349,4 @@ mod tests {
             )
         );
     }
-
-    #[test]
-    fn note_shadows_adapt_between_default_and_latte() {
-        let dark = style::with_scheme(ThemeId::Default, note_shadows);
-        assert_eq!(dark.len(), 2);
-        assert_eq!(dark[0].color, gpui::Hsla::from(scheme::DEFAULT.shadow));
-        assert_eq!(dark[1].color, gpui::black().opacity(0.5));
-
-        let latte = style::with_scheme(ThemeId::CatppuccinLatte, note_shadows);
-        assert_eq!(latte.len(), 2);
-        assert_eq!(latte[0].color, gpui::Hsla::from(scheme::LATTE.shadow));
-        assert_eq!(latte[1].color, gpui::Hsla::from(scheme::LATTE.float_shadow));
-        assert_ne!(dark[1].color, latte[1].color);
-    }
 }

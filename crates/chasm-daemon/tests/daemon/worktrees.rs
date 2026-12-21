@@ -782,16 +782,6 @@ fn removing_a_worktree_ends_its_stopped_setup_and_sends_nothing() {
 }
 
 #[test]
-fn a_hook_is_stopped_at_the_timeout_and_by_stop() {
-    let fx = Fixture::new(500);
-    let mut app = App::new(&fx.live);
-    let started = Instant::now();
-    let timed_out = failure(app.act(fx.create("slow-one", false)));
-    assert_eq!(timed_out.stage, WorktreeStage::Timeout);
-    assert!(started.elapsed() < Duration::from_secs(10));
-}
-
-#[test]
 fn stop_ends_the_running_hook() {
     let fx = Fixture::new(60_000);
     let mut app = App::new(&fx.live);

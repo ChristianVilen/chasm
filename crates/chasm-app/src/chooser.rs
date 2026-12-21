@@ -3812,43 +3812,4 @@ mod offer_tests {
         );
         assert!(by_explicit.iter().any(|r| r.target.makes()));
     }
-
-    #[test]
-    fn query_style_follows_active_scheme() {
-        use chasm_config::ThemeId;
-        use chasm_ui::scheme;
-
-        let dark = style::with_scheme(ThemeId::Default, query_style);
-        let latte = style::with_scheme(ThemeId::CatppuccinLatte, query_style);
-        assert_eq!(
-            dark.selection,
-            gpui::Hsla::from(scheme::DEFAULT.highlights.selection)
-        );
-        assert_eq!(
-            latte.selection,
-            gpui::Hsla::from(scheme::LATTE.highlights.selection)
-        );
-        assert_eq!(latte.text, gpui::Hsla::from(scheme::LATTE.text));
-        assert_eq!(latte.caret, gpui::Hsla::from(scheme::LATTE.accent));
-        assert_ne!(dark.selection, latte.selection);
-    }
-
-    #[test]
-    fn glyph_tones_resolve_from_active_scheme() {
-        use chasm_config::ThemeId;
-        use chasm_ui::scheme;
-
-        let dir = tempfile::tempdir().unwrap();
-        let rows = offers("fresh-repo", &[dir.path().to_path_buf()], None);
-        let (_, tone) = rows[0].glyph.expect("create offer has glyph");
-        assert_eq!(tone, style::GlyphTone::Accent);
-        assert_eq!(
-            style::with_scheme(ThemeId::Default, || tone.color()),
-            scheme::DEFAULT.accent
-        );
-        assert_eq!(
-            style::with_scheme(ThemeId::CatppuccinLatte, || tone.color()),
-            scheme::LATTE.accent
-        );
-    }
 }

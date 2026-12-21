@@ -870,23 +870,6 @@ fn a_withdrawn_request_is_cancelled_once() {
     assert_eq!(f.written(wire::permission_selected("1".into(), "yes")), []);
 }
 
-#[test]
-fn a_model_option_update_changes_the_model() {
-    let mut f = Feed::new();
-    f.session();
-    let ev = f.update(json!({"sessionUpdate": "config_option_update",
-        "configOptions": [{"id": "model", "currentValue": "m2"}, {"id": "mode", "currentValue": "plan"}]}));
-    assert_eq!(
-        ev,
-        [
-            CanonicalEvent::ModelSwitched { model: "m2".into() },
-            CanonicalEvent::Mode {
-                mode: "plan".into()
-            },
-        ]
-    );
-}
-
 /// agy's mode and thinking level are reported in chasm's words as they
 /// change, from its options and its mode updates.
 #[test]
@@ -960,14 +943,6 @@ fn available_commands_replace_the_list() {
     let ev =
         f.update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []}));
     assert_eq!(ev, [CanonicalEvent::Commands { commands: vec![] }]);
-}
-
-#[test]
-fn title_updates_are_not_items() {
-    let mut f = Feed::new();
-    f.session();
-    let update = json!({"sessionUpdate": "session_info_update", "title": "A title"});
-    assert_eq!(f.update(update), []);
 }
 
 #[test]

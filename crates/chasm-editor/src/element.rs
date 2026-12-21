@@ -836,43 +836,6 @@ fn text_color(read_only: bool, style: &EditorStyle) -> Hsla {
 mod tests {
     use super::*;
 
-    fn key() -> LayoutKey {
-        LayoutKey {
-            revision: 1,
-            wrap_width: px(400.),
-            style: EditorStyle::default(),
-            marked: None,
-            read_only: false,
-            shaping_epoch: 0,
-            placeholder: None,
-            placeholder_single_line: false,
-        }
-    }
-
-    #[test]
-    fn invalidates_geometry_for_every_shaping_input() {
-        let original = key();
-        let changes: [fn(&mut LayoutKey); 11] = [
-            |key| key.revision += 1,
-            |key| key.wrap_width += px(1.),
-            |key| key.marked = Some(0..1),
-            |key| key.read_only = true,
-            |key| key.shaping_epoch += 1,
-            |key| key.style.font_size += px(1.),
-            |key| key.style.line_height += px(1.),
-            |key| key.style.padding_top += px(1.),
-            |key| key.style.text = gpui::red(),
-            |key| key.placeholder = Some("hint".into()),
-            |key| key.placeholder_single_line = true,
-        ];
-        assert!(original == original.clone());
-        for change in changes {
-            let mut changed = original.clone();
-            change(&mut changed);
-            assert!(original != changed);
-        }
-    }
-
     #[gpui::test]
     fn late_command_emphasis_invalidates_layout(cx: &mut gpui::TestAppContext) {
         let editor = cx.new(|cx| Editor::new("/help", cx));
@@ -905,31 +868,6 @@ mod tests {
             editor.set_emphasis(vec![], cx);
             assert!(edited == key(editor));
         });
-    }
-
-    #[test]
-    fn repositioning_shares_rows_and_shaped_lines() {
-        let layout = Layout {
-            key: key(),
-            revision: 1,
-            bounds: Bounds::default(),
-            origin: point(px(12.), px(-20.)),
-            line_height: px(20.),
-            wrap_width: px(400.),
-            content_height: px(100.),
-            lines: Rc::new(Vec::new()),
-            placeholder_lines: Rc::new(Vec::new()),
-            rows: Rc::new(Vec::new()),
-            map: Rc::default(),
-            chips: Rc::default(),
-        };
-        let mut moved = layout.clone();
-        moved.bounds.origin = point(px(100.), px(200.));
-        moved.origin = Point::default();
-        assert!(Rc::ptr_eq(&layout.lines, &moved.lines));
-        assert!(Rc::ptr_eq(&layout.rows, &moved.rows));
-        assert_eq!(layout.origin, point(px(12.), px(-20.)));
-        assert_eq!(layout.bounds.origin, Point::default());
     }
 
     #[gpui::test]

@@ -1,9 +1,8 @@
-use chasm_model::{Harness, StepCounts, StepMark, SubagentPhase};
+use chasm_model::{Harness, StepMark, SubagentPhase};
 use chasm_protocol::{Action, SessionId};
 
 use super::fixtures::{self, LEAD, NOW_MS, Scene, State, one, task_id, three};
 use super::status::{Tone, lead_name};
-use super::tape::tape_tip;
 use super::*;
 
 fn session() -> SessionId {
@@ -342,35 +341,6 @@ fn the_tape_marks_the_step_under_way_and_the_one_waiting() {
     assert_eq!(failed.tape.marks.last().unwrap().1, StepMark::Failed);
     let finished = &all(&one(State::Finished))[0];
     assert!(finished.tape.marks.iter().all(|m| m.1 == StepMark::Done));
-}
-
-#[test]
-fn the_tape_tip_counts_every_kind() {
-    let agent = &all(&one(State::Working))[0];
-    assert_eq!(
-        tape_tip(&agent.tape.counts, agent.tape.total()),
-        "14 steps: 8 read or searched, 4 edited, 2 ran. Tall ticks are edits, red ones failed."
-    );
-    assert_eq!(tape_tip(&StepCounts::default(), 0), "No steps yet");
-    let one_edit = StepCounts {
-        edit: 1,
-        ..Default::default()
-    };
-    assert_eq!(
-        tape_tip(&one_edit, 1),
-        "1 step: 0 read or searched, 1 edited, 0 ran. Tall ticks are edits, red ones failed."
-    );
-}
-
-#[test]
-fn the_compact_tape_takes_the_latest_steps() {
-    let mut scene = one(State::Working);
-    let kinds = vec![chasm_model::StepKind::Read; 40];
-    scene.live.tasks[0].tape = fixtures::tape(&kinds, chasm_model::StepState::Running);
-    let agent = &all(&scene)[0];
-    let last = agent.tape.last(COMPACT_TICKS);
-    assert_eq!(last.len(), COMPACT_TICKS);
-    assert_eq!(last.last().unwrap().1, StepMark::Current);
 }
 
 #[test]

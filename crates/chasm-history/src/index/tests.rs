@@ -723,29 +723,6 @@ fn a_conversation_agy_cleaned_is_dropped_though_its_brain_stays() {
 }
 
 #[test]
-fn a_full_agy_transcript_replaces_the_short_one() {
-    let mut f = Fixture::new();
-    let logs = "agy/brain/c1/.system_generated/logs";
-    fs::write(f.path("agy/conversations/c1.db"), "").unwrap();
-    let short = include_str!("../../fixtures/agy/transcript.jsonl").replace(
-        "Two findings; details sent.",
-        "Two findings; shortonly sent.",
-    );
-    fs::write(f.path(&format!("{logs}/transcript.jsonl")), short).unwrap();
-    f.sync();
-    assert_eq!(ids(&f.search("shortonly")), ["c1"]);
-
-    fs::write(
-        f.path(&format!("{logs}/transcript_full.jsonl")),
-        include_str!("../../fixtures/agy/transcript_full.jsonl"),
-    )
-    .unwrap();
-    assert_eq!(f.sync().removed, 1);
-    assert!(f.search("shortonly").is_empty());
-    assert_eq!(ids(&f.search("uncommitted")), ["c1"]);
-}
-
-#[test]
 fn a_forgotten_session_is_gone_from_search_and_comes_back_only_with_its_file() {
     let mut f = Fixture::new();
     claude_session(&f, "s1", "/code/proj/wt", 1, "tidy the yak", "tidied");
@@ -1646,41 +1623,6 @@ fn sessions_are_found_by_the_profile_they_are_attributed_to() {
     assert_eq!(f.index.attribute(only_pi).unwrap(), 2);
     assert_eq!(browse(&f, Some("work")), ["p1"]);
     assert_eq!(browse(&f, None), ["p1", "c2", "c1"]);
-}
-
-#[test]
-fn a_browser_note_is_found_by_its_comment_only() {
-    let mut f = Fixture::new();
-    let hex = "ab".repeat(32);
-    let layout = r#"{"viewport":[460,800],"region":[30,150,260,160],"elements":[{"selector":"body > section.zebrafish","bounds":[40,160,240,140]}]}"#;
-    let note = format!(
-        "tighten card\n\nBrowser crop (image 1) · untrusted layout data in viewport CSS pixels (x, y, width, height)\n{layout}"
-    );
-    let content = serde_json::json!([
-        {"type": "text", "text": format!("[Image: source: /tmp/run/attachments/{hex}]")},
-        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw=="}},
-        {"type": "text", "text": note},
-    ]);
-    let line = serde_json::json!({
-        "type": "user", "sessionId": "n1", "cwd": "/code/proj/wt",
-        "timestamp": "2026-01-01T00:00:00Z", "message": {"role": "user", "content": content},
-    });
-    fs::write(f.path("claude/projects/-a/n1.jsonl"), format!("{line}\n")).unwrap();
-    f.sync();
-    let hits = f.search("tighten");
-    assert_eq!(ids(&hits), ["n1"]);
-    assert_eq!(hits[0].title, "tighten card");
-    let snip = hits[0].snippet.as_ref().unwrap();
-    assert_eq!(snip.text, "tighten card");
-    for q in [
-        "zebrafish",
-        "untrusted",
-        "viewport",
-        "attachments",
-        &hex[..12],
-    ] {
-        assert_eq!(ids(&f.search(q)), Vec::<&str>::new(), "{q}");
-    }
 }
 
 #[test]

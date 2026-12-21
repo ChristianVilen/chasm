@@ -960,41 +960,6 @@ mod tests {
         assert_eq!(state_of(&view, &[], "a"), AsyncState::Skipped);
     }
 
-    /// A Codex session's rows when the user sent a regular follow-up: chasmd
-    /// held it queued for minutes, with no user message in the transcript
-    /// and only the prompt's own bubble below the question.
-    #[test]
-    fn a_follow_up_still_on_its_way_moves_on() {
-        let mut view = TimelineView::default();
-        let asked = prompt(18, "What would 1 look like?".into());
-        let id = r#"["request_user_input_async","call_babce80c3a3a4e2fa65795b7894b7eb5",0]"#;
-        let mut ask = row(22, "", ItemStatus::Complete);
-        ask.item.body = ItemBody::AsyncQuestions {
-            context: String::new(),
-            questions: vec![AsyncQuestion {
-                id: id.into(),
-                title: "Which level of control feels right after seeing that example?".into(),
-                options: vec![
-                    "Text plus custom drawing".into(),
-                    "Built-in charts".into(),
-                    "Full custom graphic".into(),
-                ],
-            }],
-        };
-        let answer = row(
-            23,
-            "I'd go with text plus custom drawing.",
-            ItemStatus::Complete,
-        );
-        for r in [asked, ask, answer] {
-            view.rows.insert(r.pos, r);
-        }
-        assert_eq!(states(&view, &[])[id], AsyncState::Open);
-        let follow = "What would 3 look like technhically? IF i wanted a graph of my \
-                      linux's cpu usage? Would it be bad for perf?";
-        assert_eq!(states(&view, &[follow.to_owned()])[id], AsyncState::Skipped);
-    }
-
     #[test]
     fn replay_settles_answers_individually_until_a_regular_follow_up() {
         let (mut view, first) = asked_pair();

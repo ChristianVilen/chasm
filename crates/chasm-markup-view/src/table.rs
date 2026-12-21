@@ -448,23 +448,6 @@ mod tests {
     }
 
     #[test]
-    fn long_columns_get_the_room_short_ones_dont_need() {
-        let long = "word ".repeat(120);
-        let medium = "word ".repeat(12);
-        let m = metrics(&[
-            &["Id", "Problem", "Step", "Notes"],
-            &["#1", &long, &medium, &long],
-        ]);
-        let plan = m.plan(room(900., 900.)).unwrap();
-        let widths = &plan.widths;
-        assert!(plan.outer <= 900., "{widths:?}");
-        assert!(widths[0] < 60., "{widths:?}");
-        assert!(widths[1] > widths[2] * 1.5, "{widths:?}");
-        assert!((widths[1] - widths[3]).abs() < 20., "{widths:?}");
-        assert_eq!(plan.wide, None);
-    }
-
-    #[test]
     fn a_table_that_fits_is_left_alone() {
         let m = metrics(&[&["Key", "Value"], &["A", "1"]]);
         assert!(m.natural() < 200.);

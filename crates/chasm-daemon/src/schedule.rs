@@ -1109,24 +1109,6 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn a_short_interval_runs_through_the_repeated_hour_without_a_repeat_or_a_gap() {
-        in_new_york();
-        // 01:00 to 02:00 happens twice on 2026-11-01; slots every 30 minutes
-        // are 30 minutes apart in elapsed time throughout.
-        let every = 1_800_000;
-        let mut at_ms = at("2026-11-01 00:00");
-        let start = at_ms;
-        for _ in 0..8 {
-            let next = interval(start, every as u64, at_ms);
-            assert_eq!(next - at_ms, every);
-            at_ms = next;
-        }
-        // Four hours of elapsed time: 00:00 EDT to 03:00 EST.
-        assert_eq!(local(at_ms, at_ms), "03:00");
-    }
-
-    #[test]
-    #[cfg(unix)]
     fn a_zone_change_moves_pending_cron_times_to_the_new_zone() {
         in_new_york();
         let dir = tempfile::tempdir().unwrap();

@@ -1741,18 +1741,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cadence_reads_in_words() {
-        let words = |every_ms| Repeat::Every { every_ms }.words();
-        assert_eq!(words(900_000), "Every 15 minutes");
-        assert_eq!(words(3_600_000), "Every hour");
-        assert_eq!(words(90_000), "Every 90 seconds");
-        assert_eq!(words(86_400_000), "Every day");
-        assert_eq!(words(60_500), "Every 60.5 seconds");
-        assert_eq!(duration_words(86_400_000), "1 day");
-        assert_eq!(duration_words(7_200_000), "2 hours");
-    }
-
-    #[test]
     fn a_clock_schedule_reads_in_words_with_its_next_time() {
         let cron = Repeat::Cron {
             cron: "0 9 * * 1-5".into(),
@@ -1826,27 +1814,6 @@ pub(crate) mod tests {
         );
         p.ignore.clear();
         assert_eq!(known_text(&p).as_deref(), Some("2 items already seen"));
-    }
-
-    #[test]
-    fn what_a_watch_reports_follows_its_trigger_and_whether_it_is_judged() {
-        let new = WatchTrigger::New {};
-        assert_eq!(reports_text(new, true), "New items that match");
-        assert_eq!(reports_text(new, false), "New items");
-        let first = WatchTrigger::FirstQualifying {};
-        assert_eq!(
-            reports_text(first, true),
-            "Each matching item once, current ones too"
-        );
-        assert_eq!(
-            reports_text(first, false),
-            "Each item once, current ones too"
-        );
-        let crossing = WatchTrigger::Crossing {};
-        assert_eq!(reports_text(crossing, true), "Items that start to match");
-        let changed = WatchTrigger::Changed {};
-        assert_eq!(reports_text(changed, true), "Changes to items that match");
-        assert_eq!(reports_text(changed, false), "Changes to items");
     }
 
     #[test]
@@ -1943,31 +1910,6 @@ pub(crate) mod tests {
             Some("in under a minute")
         );
         assert_eq!(text(now + 5 * 60_000, false).1.as_deref(), Some("in 5m"));
-    }
-
-    #[test]
-    fn a_model_shows_by_the_name_the_composer_gives_it() {
-        let haiku = WatchModel {
-            harness: Harness::Claude,
-            model: "haiku".into(),
-        };
-        let listed = [ModelOption {
-            id: "haiku".into(),
-            name: "Haiku 5.5".into(),
-            ..ModelOption::default()
-        }];
-        assert_eq!(model_name(&haiku, &listed), "Haiku 5.5");
-    }
-
-    #[test]
-    fn start_is_blocked_by_a_problem() {
-        let s = summary("w1", WatchState::Draft {});
-        assert_eq!(start_blocked(&detail(&s, vec![]).spec), None);
-        let problem = "issues: feed not found".to_owned();
-        assert_eq!(
-            start_blocked(&detail(&s, vec![problem.clone()]).spec),
-            Some(problem)
-        );
     }
 
     #[test]

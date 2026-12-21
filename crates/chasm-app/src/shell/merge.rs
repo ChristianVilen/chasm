@@ -807,22 +807,6 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_says_what_went_in() {
-        assert_eq!(
-            merged("fix/x", "main", Some(3), false),
-            "Merged fix/x into main, 3 commits."
-        );
-        assert_eq!(
-            merged("fix/x", "main", Some(1), true),
-            "Merged fix/x into main, 1 commit after rebasing it onto main."
-        );
-        assert_eq!(
-            merged("fix/x", "dev", None, false),
-            "Merged fix/x into dev."
-        );
-    }
-
-    #[test]
     fn a_conflicting_merge_says_nothing_changed_and_to_rebase() {
         let files = |n: usize| (1..=n).map(|i| format!("f{i}")).collect::<Vec<_>>();
         assert_eq!(

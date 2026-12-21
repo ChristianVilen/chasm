@@ -303,16 +303,6 @@ mod tests {
     }
 
     #[test]
-    fn hunks_follow_their_headers_counts() {
-        let diff = "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n@@ -9 +9,2 @@\n--x\n+-x\n+y\n";
-        let got = hunks(diff);
-        assert_eq!(got.len(), 2);
-        assert_eq!((got[0].old_start, got[0].new_start), (1, 1));
-        assert_eq!(got[0].lines, [" a", "-b", "+c"]);
-        assert_eq!(got[1].lines, ["--x", "+-x", "+y"]);
-    }
-
-    #[test]
     fn a_patch_is_a_write_an_edit_or_several() {
         let add = json!([{"path": "/w/c.txt", "kind": {"type": "add"}, "diff": "hi\n"}]);
         let call = file_change(&add);

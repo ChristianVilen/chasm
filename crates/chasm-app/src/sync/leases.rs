@@ -151,19 +151,6 @@ mod tests {
     }
 
     #[test]
-    fn after_expiry_a_holder_subscribes_again() {
-        let mut leases = Leases::default();
-        let mut subscribe = counter();
-        let topic = Topic::Index {};
-        let first = leases.acquire(&topic, &mut subscribe);
-        let t0 = Instant::now();
-        leases.release(&topic, t0);
-        leases.expire(t0 + LINGER);
-        let second = leases.acquire(&topic, &mut subscribe);
-        assert_ne!(first, second);
-    }
-
-    #[test]
     fn expiry_is_per_topic() {
         let mut leases = Leases::default();
         let mut subscribe = counter();

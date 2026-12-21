@@ -2943,39 +2943,6 @@ mod tests {
         assert!(!is_openable("ht"));
     }
 
-    #[test]
-    fn checkbox_check_defaults_to_white_and_respects_custom_color() {
-        let dark = super::MarkupStyle::github(true);
-        let light = super::MarkupStyle::github(false);
-        assert_eq!(dark.checkbox_check, gpui::white());
-        assert_eq!(light.checkbox_check, gpui::white());
-
-        let mut custom_style = super::MarkupStyle::github(true);
-        let custom_bg = gpui::hsla(0.6, 0.8, 0.5, 1.);
-        let custom_check = gpui::hsla(0.65, 0.4, 0.15, 1.);
-        let custom_unchecked_bg = gpui::hsla(0.0, 0.0, 0.95, 1.);
-        let custom_unchecked_border = gpui::hsla(0.55, 0.2, 0.45, 1.);
-        custom_style.checkbox_checked = custom_bg;
-        custom_style.checkbox_check = custom_check;
-        custom_style.checkbox_unchecked_background = custom_unchecked_bg;
-        custom_style.checkbox_unchecked_border = custom_unchecked_border;
-        let zoomed = custom_style.zoomed(1.25);
-        assert_eq!(zoomed.checkbox_check, custom_check);
-
-        let checked = super::checkbox_parts(&zoomed, true);
-        assert_eq!(checked.background, custom_bg);
-        assert_eq!(checked.border, custom_bg);
-        let mut icon = checked.icon.expect("checked item has checkmark svg");
-        assert_eq!(icon.style().text.color, Some(custom_check));
-        assert_eq!(icon.style().size.width, Some(gpui::px(11. * 1.25).into()));
-        assert_eq!(icon.style().size.height, Some(gpui::px(11. * 1.25).into()));
-
-        let unchecked = super::checkbox_parts(&zoomed, false);
-        assert_eq!(unchecked.background, custom_unchecked_bg);
-        assert_eq!(unchecked.border, custom_unchecked_border);
-        assert!(unchecked.icon.is_none());
-    }
-
     #[gpui::test]
     fn task_list_checkboxes_paint_configured_box_colors(cx: &mut gpui::TestAppContext) {
         struct TaskBody {

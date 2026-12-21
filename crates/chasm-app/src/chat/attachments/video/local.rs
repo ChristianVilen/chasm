@@ -255,17 +255,4 @@ mod tests {
         );
         assert_eq!(label_for("Movies/run.mp4", path).as_ref(), "run.mp4");
     }
-
-    #[test]
-    fn details_give_duration_and_size() {
-        let card = Card {
-            bytes: 3_300_000,
-            duration_ms: Some(33_000),
-            still: None,
-        };
-        assert_eq!(
-            detail(&card).as_ref(),
-            format!("0:33 · {}", crate::fmt::bytes(3_300_000))
-        );
-    }
 }

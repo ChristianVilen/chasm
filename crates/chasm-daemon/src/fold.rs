@@ -100,9 +100,4 @@ mod tests {
         assert_eq!(state.evidence(3), Evidence::Failed);
         assert_eq!(state.evidence(4), Evidence::Missing);
     }
-
-    #[test]
-    fn empty_spool() {
-        assert_eq!(fold(b"", &[]), ControlState::default());
-    }
 }

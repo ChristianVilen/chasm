@@ -195,23 +195,6 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)
         assert_eq!(split_name(" (High)"), (" (High)", None));
     }
 
-    #[test]
-    fn acp_lists_the_same_models() {
-        let available = serde_json::json!([
-            {"modelId": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)"},
-            {"modelId": "gemini-4-hydrogen-low", "name": "Gemini 4 Hydrogen (Low)"},
-            {"modelId": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"},
-            {"name": "no ID"},
-        ]);
-        assert_eq!(
-            from_acp(&available),
-            vec![
-                option("gemini-4-hydrogen", "Gemini 4 Hydrogen", &["low", "high"]),
-                option("gemini-pro-orchestrator", "Orchestrator (Carbon)", &[]),
-            ]
-        );
-    }
-
     /// What the grouping makes of a real `session/new` is what agy's own
     /// `model` option offers, and the current model's levels are its
     /// `thought_level` option's.

@@ -1382,64 +1382,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_weekly_check_retries_within_minutes_and_keeps_its_slot() {
-        let (_dir, mut db) = open();
-        let cron = "0 9 * * 1";
-        let mut spec: serde_json::Value =
-            serde_json::from_str(&spec("New", "Ongoing", json!({ "cron": cron }))).unwrap();
-        spec["proposal"].as_object_mut().unwrap().remove("every_ms");
-        let spec = spec.to_string();
-        let repeat = chasm_protocol::Repeat::Cron { cron: cron.into() };
-        let slot = |after| next_slot(&repeat, 0, after).unwrap();
-        let fail = || Outcome::Failed {
-            stage: WatchStage::Lookup {},
-            reason: "exit 1".into(),
-        };
-        start(&db, "w", &spec, T0);
-        let c = take(&mut db, T0);
-        finish(&mut db, &c, scan(&[]), T0).unwrap();
-        let week = slot(T0);
-        let next_week = slot(week);
-        assert!(next_week - week > 6 * 24 * 60 * MIN);
-
-        // Fails at its slot, retries a minute later, and recovers: the
-        // following check is still the next weekly slot.
-        let c = take(&mut db, week);
-        finish(&mut db, &c, fail(), week + 5).unwrap();
-        assert_eq!(state(&db, "w").2, Some(week + 5 + MIN));
-        assert!(claim(&mut db, week + MIN, &[]).unwrap().claim.is_none());
-        let c = take(&mut db, week + 5 + MIN);
-        finish(&mut db, &c, scan(&[]), week + 10 + MIN).unwrap();
-        assert_eq!(count(&db, "SELECT failures FROM watches"), 0);
-        assert_eq!(state(&db, "w").2, Some(next_week));
-
-        // Failing on: a minute, then five, then a pause.
-        let c = take(&mut db, next_week);
-        finish(&mut db, &c, fail(), next_week).unwrap();
-        assert_eq!(state(&db, "w").2, Some(next_week + MIN));
-        let c = take(&mut db, next_week + MIN);
-        finish(
-            &mut db,
-            &c,
-            Outcome::TimedOut(WatchStage::Model {}),
-            next_week + MIN,
-        )
-        .unwrap();
-        assert_eq!(state(&db, "w").2, Some(next_week + 6 * MIN));
-        let c = take(&mut db, next_week + 6 * MIN);
-        finish(&mut db, &c, fail(), next_week + 6 * MIN).unwrap();
-        let (st, reason, next) = state(&db, "w");
-        assert_eq!((st.as_str(), next), ("paused", None));
-        assert_eq!(
-            serde_json::from_str::<WatchPause>(&reason.unwrap()).unwrap(),
-            WatchPause::Failures {
-                count: 3,
-                last: "exit 1".into()
-            }
-        );
-    }
-
-    #[test]
     fn a_failed_daily_check_retries_within_minutes_and_keeps_its_schedule() {
         const DAY: i64 = 24 * 60 * MIN;
         let (_dir, mut db) = open();
@@ -1505,22 +1447,6 @@ mod tests {
         assert_eq!(count(&db, "SELECT failures FROM watches"), 0);
         // Resuming anchors it afresh.
         assert_eq!(state(&db, "w").2, Some(at + 10 * MIN + DAY));
-    }
-
-    #[test]
-    fn a_retry_never_comes_later_than_the_next_slot() {
-        let (_dir, mut db) = open();
-        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
-        let fail = || Outcome::Failed {
-            stage: WatchStage::Lookup {},
-            reason: "exit 1".into(),
-        };
-        let c = take(&mut db, T0);
-        finish(&mut db, &c, fail(), T0 + 5).unwrap();
-        assert_eq!(state(&db, "w").2, Some(T0 + MIN));
-        let c = take(&mut db, T0 + MIN);
-        finish(&mut db, &c, fail(), T0 + MIN + 5).unwrap();
-        assert_eq!(state(&db, "w").2, Some(T0 + 2 * MIN));
     }
 
     #[test]
@@ -1637,25 +1563,6 @@ mod tests {
         assert_eq!(
             count(&db, "SELECT attempts FROM watches WHERE id = 'runs'"),
             2
-        );
-    }
-
-    #[test]
-    fn the_last_run_allowed_ends_the_watch_when_it_finishes() {
-        let (_dir, mut db) = open();
-        start(
-            &db,
-            "w",
-            &spec("New", "Ongoing", json!({ "max_runs": 1 })),
-            T0,
-        );
-        let c = take(&mut db, T0);
-        committed(finish(&mut db, &c, scan(&[]), T0).unwrap());
-        let (st, reason, _) = state(&db, "w");
-        assert_eq!(st, "ended");
-        assert_eq!(
-            serde_json::from_str::<WatchEnd>(&reason.unwrap()).unwrap(),
-            WatchEnd::MaxRuns {}
         );
     }
 

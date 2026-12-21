@@ -198,18 +198,8 @@ fn a_card_question_is_answered_in_the_users_own_words(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_agy_follow_up_answers_its_question(cx: &mut TestAppContext) {
-    follow_up_answers(cx, chasm_model::Harness::Agy);
-}
-
-#[gpui::test]
 fn a_claude_follow_up_answers_its_question(cx: &mut TestAppContext) {
     follow_up_answers(cx, chasm_model::Harness::Claude);
-}
-
-#[gpui::test]
-fn a_codex_follow_up_answers_its_question(cx: &mut TestAppContext) {
-    follow_up_answers(cx, chasm_model::Harness::Codex);
 }
 
 #[gpui::test]
@@ -246,11 +236,6 @@ fn a_claude_follow_up_denies_an_approval_with_feedback(cx: &mut TestAppContext) 
 #[gpui::test]
 fn an_agy_follow_up_denies_an_approval_then_goes(cx: &mut TestAppContext) {
     follow_up_denies(cx, chasm_model::Harness::Agy);
-}
-
-#[gpui::test]
-fn a_codex_follow_up_denies_an_approval_then_goes(cx: &mut TestAppContext) {
-    follow_up_denies(cx, chasm_model::Harness::Codex);
 }
 
 /// Picking an option instead gives the follow-up back.

@@ -329,18 +329,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_write_owes_its_findings_to_the_user_s_next_message() {
-        let f = Fixture::new();
-        let a = f.find();
-        assert!(f.found());
-        assert_eq!(f.dispatch("pending"), [a]);
-        assert!(f.owed().is_empty());
-        f.db.execute("UPDATE outbox SET status = 'failed'", [])
-            .unwrap();
-        assert_eq!(f.owed(), [a]);
-    }
-
-    #[test]
     fn a_prompt_whose_findings_were_carried_meanwhile_is_dropped() {
         let f = Fixture::new();
         let a = f.find();

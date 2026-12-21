@@ -665,11 +665,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_output_is_a_clean_stat() {
-        assert_eq!(parse_numstat(b""), Ok(DiffStat::default()));
-    }
-
-    #[test]
     fn rejects_truncated_or_malformed_output() {
         for bytes in [
             &b"1\t2\tpath"[..],

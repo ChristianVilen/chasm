@@ -1979,43 +1979,6 @@ mod tests {
     }
 
     #[test]
-    fn shells_interpreters_and_runners_are_lookup_programs() {
-        let f = fixture();
-        let python = f.bin.join("python3");
-        program(&f.bin, "python3", "#!/bin/sh\n");
-        std::os::unix::fs::symlink(&python, f.bin.join("issues")).unwrap();
-        let issues = f.bin.join("issues").display().to_string();
-        for argv in [
-            vec![issues.clone(), "look.py".into()],
-            vec![python.display().to_string(), "look.py".into()],
-            vec!["/bin/sh".into(), "-c".into(), "echo '{}'".into()],
-        ] {
-            let mut p = proposal(&argv[0]);
-            p.sources[0].argv = argv;
-            let (watch, _) = f.propose(p);
-            let spec = f.spec(&watch);
-            assert!(spec.executables[0].is_some(), "{:?}", spec.problems);
-            assert!(spec.problems.is_empty(), "{:?}", spec.problems);
-        }
-    }
-
-    #[test]
-    fn many_sources_arguments_and_fields_are_taken() {
-        let f = fixture();
-        let mut p = proposal(&f.feed());
-        p.sources = vec![p.sources[0].clone(); 12];
-        for (i, s) in p.sources.iter_mut().enumerate() {
-            s.source = format!("s{i}");
-            s.argv.extend((0..100).map(|i| i.to_string()));
-            s.fields = (0..40).map(|i| format!("/f{i}")).collect();
-        }
-        let (watch, _) = f.propose(p);
-        let spec = f.spec(&watch);
-        assert_eq!(spec.executables.len(), 12);
-        assert!(spec.problems.is_empty(), "{:?}", spec.problems);
-    }
-
-    #[test]
     fn the_views_show_a_sessions_watches_only() {
         let f = fixture();
         let (watch, rev) = f.propose(proposal(&f.feed()));

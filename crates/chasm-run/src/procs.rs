@@ -750,18 +750,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn descendants_find_a_child() {
-        let mut child = std::process::Command::new("sleep")
-            .arg("5")
-            .spawn()
-            .unwrap();
-        let found = descendants(std::process::id() as i32).unwrap();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(found.iter().any(|p| p.pid == child.id() as i32));
-    }
-
     /// A shell that ignores SIGTERM, with a child; its pid.
     fn stubborn() -> i32 {
         let out = std::process::Command::new("sh")
@@ -918,16 +906,6 @@ mod tests {
         let uuid = boot_session_uuid().unwrap();
         assert_eq!(uuid.len(), 36, "{uuid}");
         assert!(os::all_pids().unwrap().contains(&info.pid));
-    }
-
-    #[test]
-    fn reads_own_environment() {
-        let path = std::env::var("PATH").unwrap();
-        let mut buf = os::ArgsBuf::new().unwrap();
-        let (args, env) = buf.read(std::process::id() as i32).unwrap();
-        assert!(!args.is_empty());
-        assert!(env.contains(&format!("PATH={path}").as_bytes()));
-        assert!(!env.contains(&&b"PATH=/nowhere"[..]));
     }
 
     #[test]

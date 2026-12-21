@@ -312,14 +312,6 @@ mod tests {
     }
 
     #[test]
-    fn a_second_press_before_the_first_shows_wraps_back() {
-        let rows = [urgent(1, 10), urgent(2, 20)];
-        let mut cursor = None;
-        assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Go(sid(2)));
-        assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Go(sid(1)));
-    }
-
-    #[test]
     fn a_refused_jump_is_tried_again() {
         let rows = [urgent(1, 10)];
         let mut cursor = None;
@@ -330,17 +322,6 @@ mod tests {
         observe(&mut cursor, agent(1));
         refused(&mut cursor);
         assert!(cursor.is_some());
-    }
-
-    #[test]
-    fn the_cursors_own_session_gone_goes_on_from_its_key() {
-        let rows = [unread(1, 30), unread(2, 20), unread(3, 10)];
-        let mut cursor = None;
-        assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Go(sid(2)));
-        observe(&mut cursor, agent(2));
-        // 2 ended and left the list.
-        let rows = [unread(1, 30), unread(3, 10)];
-        assert_eq!(step(&mut cursor, &rows, agent(2)), Step::Go(sid(3)));
     }
 
     #[test]

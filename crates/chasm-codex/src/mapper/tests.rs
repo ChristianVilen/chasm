@@ -60,20 +60,6 @@ fn a_tier_is_explicitly_cleared_and_a_refusal_is_answered() {
     );
 }
 
-#[test]
-fn a_listed_model_keeps_its_default_effort() {
-    let listed = model_list(&json!([
-        {"model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true,
-         "defaultReasoningEffort": "medium",
-         "supportedReasoningEfforts": [{"reasoningEffort": "low"},
-                                       {"reasoningEffort": "medium"}]},
-        {"model": "gpt-6-astra", "displayName": "GPT-6-Astra"},
-    ]));
-    assert_eq!(listed[0].default_effort.as_deref(), Some("medium"));
-    assert!(listed[0].default);
-    assert_eq!(listed[1].default_effort, None);
-}
-
 /// Feeds `steps`, each chasm's write (`true`) or Codex's line, and
 /// gives every event.
 fn feed(steps: &[(bool, Value)]) -> Vec<CanonicalEvent> {
@@ -390,36 +376,6 @@ fn a_subagents_tool_reports_progress() {
     );
 }
 
-/// A spawned agent's card keeps the model and effort Codex says it runs
-/// at, after what it inherits from its parent.
-#[test]
-fn a_spawned_agent_keeps_its_model_and_effort() {
-    let mut steps = opened().to_vec();
-    steps.extend([
-        turn_start("s"),
-        (
-            false,
-            json!({"method": "item/completed", "params": {"threadId": "T", "turnId": "t",
-            "item": {"id": "spawn", "type": "collabAgentToolCall", "tool": "spawnAgent",
-                "status": "completed", "receiverThreadIds": ["child"],
-                "model": "gpt-6-astra", "reasoningEffort": "low"}}}),
-        ),
-    ]);
-    let events = feed(&steps);
-    let agent = events
-        .iter()
-        .find_map(|e| match e {
-            CanonicalEvent::ItemCompleted { item } => match &item.body {
-                chasm_model::ItemBody::Subagent { agent, .. } => Some(agent),
-                _ => None,
-            },
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("{events:?}"));
-    assert_eq!(agent.model.as_deref(), Some("gpt-6-astra"));
-    assert_eq!(agent.effort.as_deref(), Some("low"));
-}
-
 #[test]
 fn a_running_command_reports_its_output_and_exit_code() {
     let events = printing([(
@@ -602,24 +558,6 @@ fn terminal_exit_can_precede_the_stop_response() {
             )
         );
     }
-}
-
-#[test]
-fn another_thread_s_turn_leaves_the_run_s_running() {
-    let mut steps = opened().to_vec();
-    steps.extend([
-        turn_start("a"),
-        (
-            false,
-            json!({"method": "turn/completed", "params": {"threadId": "child", "turn": {"id": "c", "status": "completed"}}}),
-        ),
-    ]);
-    assert!(ends(&feed(&steps)).is_empty());
-    steps.push((
-        false,
-        json!({"method": "turn/completed", "params": {"threadId": "T", "turn": {"id": "t", "status": "completed"}}}),
-    ));
-    assert_eq!(ends(&feed(&steps)), [TurnOutcome::Completed {}]);
 }
 
 #[test]

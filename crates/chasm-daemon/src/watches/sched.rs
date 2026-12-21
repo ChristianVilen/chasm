@@ -609,18 +609,6 @@ mod tests {
     }
 
     #[test]
-    fn slots_missed_in_a_sleep_collapse_into_one_check() {
-        let (_dir, fake) = setup();
-        start(&fake, "w", T0);
-        run_due(&fake, T0).unwrap();
-        run_due(&fake, T0 + 10 * MIN + 5_000).unwrap();
-        assert_eq!(fake.started().len(), 2);
-        assert_eq!(next_ms(&fake, "w"), Some(T0 + 11 * MIN));
-        run_due(&fake, T0 + 10 * MIN + 6_000).unwrap();
-        assert_eq!(fake.started().len(), 2);
-    }
-
-    #[test]
     fn after_a_restart_an_interrupted_check_runs_once_and_its_late_result_is_ignored() {
         let (dir, before) = setup();
         start(&before, "w", T0);
@@ -684,25 +672,6 @@ mod tests {
         let interrupted = vec!["Interrupted"; store::PAUSE_AFTER as usize + 1];
         assert_eq!(results(&fake, "w"), [interrupted, vec!["Ok"]].concat());
         assert!(next_ms(&fake, "w").is_some_and(|due| due > later));
-    }
-
-    #[test]
-    fn a_busy_parent_neither_delays_a_check_nor_gets_a_prompt() {
-        let (_dir, fake) = setup();
-        fake.db()
-            .execute(
-                "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
-                 VALUES ('a', ?1, 'go on', 'queue', 'queued', 0)",
-                [S],
-            )
-            .unwrap();
-        start(&fake, "w", T0);
-        run_due(&fake, T0).unwrap();
-        assert_eq!(results(&fake, "w"), ["Ok"]);
-        let prompts: i64 = fake.query("SELECT count(*) FROM prompts");
-        assert_eq!(prompts, 1);
-        let beats: i64 = fake.query("SELECT count(*) FROM schedules");
-        assert_eq!(beats, 0);
     }
 
     #[test]

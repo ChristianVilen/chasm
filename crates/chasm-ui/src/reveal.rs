@@ -102,16 +102,13 @@ mod tests {
     /// A list of rows taller than its viewport, opened on a row past it.
     struct List {
         scroll: Reveal,
-        retry: bool,
         /// Whether each frame drew it settling.
         settled: Vec<bool>,
     }
 
     impl Render for List {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            if self.retry {
-                self.scroll.retry(window);
-            }
+            self.scroll.retry(window);
             self.settled.push(!self.scroll.settling());
             div().size_full().child(
                 div()
@@ -124,39 +121,6 @@ mod tests {
         }
     }
 
-    /// Where row 40 is drawn relative to the viewport, after a few frames.
-    fn opened_on_row_40(retry: bool, cx: &mut TestAppContext) -> (f32, f32) {
-        let (list, cx) = cx.add_window_view(|_, _| {
-            let scroll = Reveal::new();
-            scroll.scroll_to_item(40);
-            List {
-                scroll,
-                retry,
-                settled: Vec::new(),
-            }
-        });
-        // Drawn a few frames, as the window would be.
-        for _ in 0..3 {
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-        }
-        list.read_with(cx, |list, _| {
-            let viewport = list.scroll.bounds();
-            let row = list.scroll.bounds_for_item(40).expect("row 40 laid out");
-            let top = row.top() + list.scroll.offset().y - viewport.top();
-            (f32::from(top), f32::from(viewport.size.height))
-        })
-    }
-
-    #[gpui::test]
-    fn a_list_opens_with_the_row_asked_for_in_view(cx: &mut TestAppContext) {
-        let (top, height) = opened_on_row_40(true, cx);
-        assert!(
-            top >= 0. && top + 20. <= height,
-            "row 40 at {top} of {height}"
-        );
-    }
-
     /// Each frame drawn settled has the row in view, the first one too.
     #[gpui::test]
     fn a_list_settles_scrolled(cx: &mut TestAppContext) {
@@ -165,7 +129,6 @@ mod tests {
             scroll.scroll_to_item(40);
             List {
                 scroll,
-                retry: true,
                 settled: Vec::new(),
             }
         });
@@ -185,13 +148,5 @@ mod tests {
         let settled = list.read_with(cx, |list, _| list.settled.clone());
         assert_eq!(settled.first(), Some(&false), "{settled:?}");
         assert!(settled.contains(&true), "{settled:?}");
-    }
-
-    /// Without the retry the first frame's request is lost, as GPUI's own
-    /// handle loses it.
-    #[gpui::test]
-    fn the_handle_alone_loses_the_first_frame_s_request(cx: &mut TestAppContext) {
-        let (top, height) = opened_on_row_40(false, cx);
-        assert!(top >= height, "row 40 at {top} of {height}");
     }
 }

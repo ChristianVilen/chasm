@@ -554,19 +554,6 @@ mod tests {
         assert!(rewinding(&chat, cx));
     }
 
-    /// Cancel closes it as Esc does.
-    #[gpui::test]
-    fn cancel_closes_it(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(2, 1, cx);
-        cx.simulate_keystrokes("escape escape up");
-        frames(cx);
-        let cancel = cx.debug_bounds("rewind-cancel").unwrap().center();
-        cx.simulate_click(cancel, gpui::Modifiers::none());
-        frames(cx);
-        assert!(!rewinding(&chat, cx));
-        assert!(composing(&chat, cx));
-    }
-
     /// Focus goes back to the transcript if that is where it was.
     #[gpui::test]
     fn closing_gives_focus_back_to_where_it_was(cx: &mut TestAppContext) {

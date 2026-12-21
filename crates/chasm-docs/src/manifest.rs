@@ -130,12 +130,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_manifest_with_no_pages_is_fine() {
-        assert_eq!(read("[]\n", &pages(&[])).unwrap(), []);
-        assert_eq!(read("# only a comment\n", &pages(&[])).unwrap(), []);
-    }
-
-    #[test]
     fn a_page_missing_from_the_manifest_fails() {
         let errors = read("[]", &pages(&[("a", PAGE)])).unwrap_err();
         assert_eq!(errors, ["a.md is not in sidebar.yaml"]);

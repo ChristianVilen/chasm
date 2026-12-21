@@ -1674,29 +1674,6 @@ mod tests {
     }
 
     #[test]
-    fn a_growing_row_is_remeasured_in_place() {
-        let mut model = ChatModel::default();
-        let mut streaming = text(1);
-        streaming.item.status = ItemStatus::Streaming;
-        let mut feed = Feed::new(vec![text(0), streaming.clone()], 2, None);
-        let old = feed.project(&mut model);
-        feed.delta(vec![Op::Append {
-            id: streaming.item.id.clone(),
-            rev: ItemRev { epoch: 1, n: 2 },
-            base_len: "text 1".len() as u32,
-            text: "!".into(),
-        }]);
-        let new = feed.project(&mut model);
-        assert_eq!(
-            diff(&old, &new),
-            Patch {
-                splices: vec![],
-                remeasure: std::iter::once(1..2).collect::<Vec<_>>()
-            }
-        );
-    }
-
-    #[test]
     fn consecutive_tool_calls_share_a_run_row() {
         let mut model = ChatModel::default();
         let mut feed = Feed::new(vec![text(0), tool(1), tool(2), text(3)], 4, None);

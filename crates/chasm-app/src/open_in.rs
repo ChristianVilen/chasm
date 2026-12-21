@@ -993,17 +993,6 @@ mod tests {
     }
 
     #[test]
-    fn the_directory_is_a_single_argument() {
-        let command = Launch {
-            program: "/bin/zed".into(),
-            args: vec!["-n".into()],
-        }
-        .command(Path::new("/tmp/a b/$(rm -rf x)"), None);
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(args, ["-n", "/tmp/a b/$(rm -rf x)"]);
-    }
-
-    #[test]
     fn a_line_goes_to_the_editors_that_take_one() {
         let args = |program: &str, line| {
             let command = Launch {

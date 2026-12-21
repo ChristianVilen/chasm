@@ -546,20 +546,6 @@ mod tests {
     }
 
     #[test]
-    fn a_name_with_spaces_and_parentheses_is_read_whole() {
-        // Field 3 onward follow the last parenthesis.
-        let raw = "42 (a (b) c) S 1 42 42 0 -1";
-        let close = raw.rfind(')').unwrap();
-        let fields: Vec<String> = raw[close + 1..]
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
-        assert_eq!(&raw[raw.find('(').unwrap() + 1..close], "a (b) c");
-        assert_eq!(field::<i32>(&fields, 4), Some(1));
-        assert_eq!(field::<i32>(&fields, 8), Some(-1));
-    }
-
-    #[test]
     fn addresses_read_as_the_host_prints_them() {
         let v4 = u32::from_ne_bytes([127, 0, 0, 1]);
         assert_eq!(

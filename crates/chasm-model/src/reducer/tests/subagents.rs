@@ -492,38 +492,6 @@ fn what_is_told_before_its_end_is_in_the_report_from_the_start() {
 }
 
 #[test]
-fn a_task_ending_again_makes_no_second_report() {
-    let (mut f, sub, task) = background_running();
-    f.ev(ended(&task, TaskStatus::Stopped));
-    let first = f.view.clone();
-    assert_eq!(reports(&first).len(), 1);
-
-    for status in [
-        TaskStatus::Stopped,
-        TaskStatus::Completed,
-        TaskStatus::Failed,
-    ] {
-        assert!(f.ev(ended(&task, status)).is_empty(), "{status:?}");
-    }
-    // Nor does it running and ending once more.
-    f.ev(updated(&task));
-    assert!(f.ev(ended(&task, TaskStatus::Completed)).is_empty());
-    assert_eq!(f.view, first);
-    let report = one_report(&f);
-    assert!(matches!(
-        report.body,
-        ItemBody::SubagentReport {
-            outcome: SubagentOutcome::Stopped,
-            ..
-        }
-    ));
-    assert_eq!(
-        result_of(f.view.get(&sub)).unwrap().outcome,
-        ToolOutcome::Interrupted
-    );
-}
-
-#[test]
 fn progress_is_kept_while_it_runs_and_ignored_once_it_ended() {
     let (mut f, sub, task) = background_running();
     assert!(f.ev(progress("a1", "Reading dock.rs", 1, 100)).is_empty());

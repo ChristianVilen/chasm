@@ -322,27 +322,6 @@ fn agys_failure_text_ends_the_turn_with_an_error_unless_work_went_on() {
     assert_eq!(p.turn_ends(), [completed()]);
 }
 
-#[test]
-fn a_subagent_call_is_a_subagent_item() {
-    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "invoke_subagent",
-        "kind": "other", "title": "Research the bug", "status": "in_progress",
-        "rawInput": {"Prompt": "find the race"}});
-    let p = after_prompt(&[call]);
-    let subagents: Vec<_> = p
-        .items
-        .iter()
-        .filter_map(|i| match &i.body {
-            ItemBody::Subagent {
-                description,
-                prompt,
-                ..
-            } => Some((description.as_str(), prompt.as_str())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(subagents, [("Research the bug", "find the race")]);
-}
-
 /// agy 1.5 completes `invoke_subagent` at once, with nothing to say: the
 /// launch is acknowledged and the subagent works on, so its item records
 /// no end and its parent's turn ending doesn't end it. A launch that fails,

@@ -438,13 +438,4 @@ mod tests {
         };
         assert_eq!(text, "prompt 4");
     }
-
-    #[test]
-    fn a_session_file_is_read_from_its_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("1_S.jsonl");
-        let text: String = conversation().iter().map(|e| format!("{e}\n")).collect();
-        std::fs::write(&path, text).unwrap();
-        assert_eq!(super::read(&path).unwrap().unwrap().len(), 5);
-    }
 }

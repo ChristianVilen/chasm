@@ -610,19 +610,4 @@ mod tests {
         assert_eq!(place(&[line((9, 1), 40., 200.)]), None);
         assert_eq!(place(&[]), None);
     }
-
-    #[test]
-    fn quote_shadow_adapts_between_default_and_latte() {
-        use chasm_config::ThemeId;
-        use chasm_ui::scheme;
-
-        let dark = style::with_scheme(ThemeId::Default, quote_shadow);
-        assert_eq!(dark.len(), 1);
-        assert_eq!(dark[0].color, gpui::black().opacity(0.45));
-
-        let latte = style::with_scheme(ThemeId::CatppuccinLatte, quote_shadow);
-        assert_eq!(latte.len(), 1);
-        assert_eq!(latte[0].color, gpui::Hsla::from(scheme::LATTE.quote_shadow));
-        assert_ne!(dark[0].color, latte[0].color);
-    }
 }

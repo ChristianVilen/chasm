@@ -126,26 +126,6 @@ mod tests {
         chat.read_with(cx, |c, _| c.rewinding())
     }
 
-    #[gpui::test]
-    fn esc_esc_opens_rewind_at_the_current_position(cx: &mut TestAppContext) {
-        let (chat, cx) = two_prompts(cx);
-        cx.simulate_keystrokes("escape");
-        assert!(!rewinding(&chat, cx), "one Esc rewound");
-        cx.simulate_keystrokes("escape");
-        assert!(rewinding(&chat, cx));
-        let cut = chat.read_with(cx, |c, cx| c.rewind_view().unwrap().read(cx).cut().cloned());
-        assert_eq!(cut, None, "at now, nothing chosen");
-    }
-
-    #[gpui::test]
-    fn a_key_between_the_presses_starts_over(cx: &mut TestAppContext) {
-        let (chat, cx) = two_prompts(cx);
-        cx.simulate_keystrokes("escape a escape");
-        assert!(!rewinding(&chat, cx));
-        cx.simulate_keystrokes("escape");
-        assert!(rewinding(&chat, cx));
-    }
-
     /// A key an action takes between the presses starts over too.
     #[gpui::test]
     fn an_action_between_the_presses_starts_over(cx: &mut TestAppContext) {

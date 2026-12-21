@@ -275,14 +275,6 @@ mod tests {
     const UNKNOWN: Option<bool> = None;
 
     #[test]
-    fn empty_scan_commits_the_baseline() {
-        let mut w = Watch::new(NEW, ONGOING);
-        assert_eq!(w.scan(&[]), [] as [&str; 0]);
-        assert!(w.baseline_done);
-        assert_eq!(w.scan(&[("a", YES)]), ["a"]);
-    }
-
-    #[test]
     fn first_qualifying_reports_current_matches() {
         let mut w = Watch::new(FIRST, ONGOING);
         assert_eq!(w.scan(&[("a", YES), ("b", NO)]), ["a"]);

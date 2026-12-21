@@ -560,25 +560,4 @@ impl Scene {
             last_activity_ms: STARTED_MS,
         }
     }
-
-    /// Subagent `n`'s own transcript: a reply, then its steps' calls.
-    pub(crate) fn scope_rows(n: &str, text: &str) -> Vec<TimelineRow> {
-        let scope = ScopeId::Agent { task: task_id(n) };
-        vec![row(
-            0,
-            Item {
-                parent: Some(launch_id(n)),
-                ..item(
-                    ItemId::user(&format!("{n}-reply")),
-                    scope,
-                    ItemStatus::Complete,
-                    STARTED_MS + 1_000,
-                    ItemBody::AssistantText {
-                        text: text.into(),
-                        resume_at: None,
-                    },
-                )
-            },
-        )]
-    }
 }

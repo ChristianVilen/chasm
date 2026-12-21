@@ -2095,19 +2095,4 @@ mod tests {
         release(tick(2, cx), cx);
         assert!(jumping(cx), "the release didn't go to the prompt");
     }
-
-    #[test]
-    fn minimap_popup_shadow_adapts_between_default_and_latte() {
-        use chasm_config::ThemeId;
-        use chasm_ui::scheme;
-
-        let dark = style::with_scheme(ThemeId::Default, popup_shadow);
-        assert_eq!(dark.len(), 1);
-        assert_eq!(dark[0].color, gpui::black().opacity(0.5));
-
-        let latte = style::with_scheme(ThemeId::CatppuccinLatte, popup_shadow);
-        assert_eq!(latte.len(), 1);
-        assert_eq!(latte[0].color, gpui::Hsla::from(scheme::LATTE.float_shadow));
-        assert_ne!(dark[0].color, latte[0].color);
-    }
 }

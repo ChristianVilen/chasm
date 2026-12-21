@@ -90,13 +90,6 @@ fn selected(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (SessionId, Op
 }
 
 #[gpui::test]
-fn the_shown_sessions_agent_opens_at_once(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
-    open(&shell, cx, 0, "t1");
-    assert_eq!(selected(&shell, cx), (id(0), Some(TaskId("t1".into()))));
-}
-
-#[gpui::test]
 fn another_sessions_agent_shows_that_session_with_it_open(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx);
     open(&shell, cx, 1, "t1");

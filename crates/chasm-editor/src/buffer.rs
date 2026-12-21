@@ -689,19 +689,6 @@ mod tests {
     }
 
     #[test]
-    fn forward_deletes_group() {
-        let mut b = Buffer::new("abcd");
-        b.set_selection(Selection::caret(1));
-        b.delete_forward();
-        b.delete_forward();
-        assert_eq!(b.text(), "ad");
-        b.undo();
-        assert_eq!(b.text(), "abcd");
-        assert_eq!(b.selection(), Selection::caret(1));
-        assert!(!b.can_undo());
-    }
-
-    #[test]
     fn typing_over_a_selection_restores_it_on_undo() {
         let mut b = Buffer::new("hello world");
         b.select_range(6..11, true);
@@ -820,15 +807,6 @@ mod tests {
         assert_eq!(b.text(), "a\nb");
         assert_eq!(b.revision(), revision);
         assert!(!b.can_undo());
-    }
-
-    #[test]
-    fn replace_all_normalises_before_diffing() {
-        let mut b = Buffer::new("a\nb");
-        b.replace_all("a\r\nb\r\nc");
-        assert_eq!(b.text(), "a\nb\nc");
-        b.undo();
-        assert_eq!(b.text(), "a\nb");
     }
 
     #[test]

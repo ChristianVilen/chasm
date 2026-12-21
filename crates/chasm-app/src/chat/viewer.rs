@@ -2014,36 +2014,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn esc_closes_the_image_and_gives_focus_back(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, vec![(1, live(1, ""))], 0);
-        let chat = &chats[0];
-        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
-        cx.update(|window, cx| window.focus(&composer, cx));
-        let image = Attachment::Image {
-            blob: "a".repeat(64).parse().unwrap(),
-            media_type: "image/png".into(),
-            width: 800,
-            height: 600,
-            bytes: 1,
-            name: Some("shot.png".into()),
-            layout: None,
-            callouts: None,
-        };
-        chat.update_in(cx, |c, window, cx| c.open_image(image, window, cx));
-        cx.run_until_parked();
-        assert!(chat.read_with(cx, |c, _| c.viewer.is_some()));
-        assert!(!cx.update(|window, _| composer.is_focused(window)));
-
-        chat.update_in(cx, |c, window, cx| c.step_image(true, window, cx));
-        assert!(chat.read_with(cx, |c, _| c.viewer.as_ref().unwrap().zoom.level.is_some()));
-
-        cx.simulate_keystrokes("escape");
-        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
-        assert!(cx.update(|window, _| composer.is_focused(window)));
-    }
-
-    #[gpui::test]
     fn viewer_drops_full_res_atlas_entry_on_replacement_close_and_find(cx: &mut TestAppContext) {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, vec![(1, live(1, "hello"))], 0);

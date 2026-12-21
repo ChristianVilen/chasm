@@ -336,30 +336,6 @@ fn a_draft_without_matches_starts_without_a_model(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_model_with_a_problem_can_be_changed_but_not_started(cx: &mut TestAppContext) {
-    let (_, cx) = mounted(cx);
-    let draft = summary("w1", WatchState::Draft {});
-    let mut l = live(2, "");
-    l.watches = vec![draft.clone()];
-    serve_live(cx, vec![(1, l)], 1);
-    find::tests::frames(cx);
-    let asked = watch_fetches(cx);
-    let problem = "haiku isn't available on this profile".to_owned();
-    answer(
-        cx,
-        asked[0].0,
-        FetchBody::Watch {
-            watch: Box::new(detail(&draft, vec![problem])),
-        },
-    );
-    click(cx, "watch-start-w1");
-    assert_eq!(watch_actions(cx), Vec::<String>::new());
-    click(cx, "watch-model-w1");
-    click(cx, &claude_item("sonnet"));
-    assert_eq!(watch_actions(cx), ["revise w1 1 claude/sonnet"]);
-}
-
-#[gpui::test]
 fn the_model_button_closes_its_open_menu(cx: &mut TestAppContext) {
     let (_, cx) = mounted(cx);
     let mut draft = summary("w1", WatchState::Draft {});

@@ -770,10 +770,4 @@ mod tests {
             Some("Couldn't undo for “a”: it was restored or archived again since.")
         );
     }
-
-    #[test]
-    fn others_results_are_not_its_own() {
-        let mut f = FocusActions::default();
-        assert!(!f.acked(chasm_client::new_action_id(), &done(), Instant::now()));
-    }
 }

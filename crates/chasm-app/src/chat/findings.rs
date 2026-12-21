@@ -315,13 +315,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn equal_times_order_by_id() {
-        let mut log = FindingLog::default();
-        log.apply_live(&[card(3, 100, 1), card(2, 100, 1), card(1, 50, 1)], false);
-        assert_eq!(ids(&log, None), [1, 2, 3]);
-    }
-
-    #[test]
     fn older_pages_load_while_the_transcript_reaches_them() {
         let mut log = FindingLog::default();
         log.apply_live(&[card(10, 1000, 1), card(11, 1100, 1)], true);

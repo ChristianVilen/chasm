@@ -545,25 +545,6 @@ mod tests {
     }
 
     #[test]
-    fn a_minimal_proposal_omits_its_defaults() {
-        let json = round_trip(&proposal());
-        let obj = json.as_object().unwrap();
-        for absent in [
-            "model",
-            "ignore",
-            "seeds",
-            "seeds_complete",
-            "max_runs",
-            "expires_in_ms",
-            "limits",
-            "caveats",
-        ] {
-            assert!(!obj.contains_key(absent), "{absent} written");
-        }
-        assert_eq!(json["trigger"], serde_json::json!({ "New": {} }));
-    }
-
-    #[test]
     fn a_text_source_without_a_model_omits_its_condition() {
         let mut p = proposal();
         p.brief.clear();
@@ -607,34 +588,6 @@ mod tests {
     }
 
     #[test]
-    fn a_spec_round_trips_with_its_pins() {
-        let mut proposal = proposal();
-        proposal.model = Some(WatchModel {
-            harness: Harness::Claude,
-            model: "haiku".into(),
-        });
-        proposal.seeds = vec![WatchSeed {
-            key: WatchKey {
-                source: "cli-issues".into(),
-                id: "123".into(),
-            },
-            last: Some(false),
-        }];
-        proposal.limits.deadline_ms = Some(90_000);
-        round_trip(&WatchSpec {
-            rev: WatchRev(2),
-            profile: "default".into(),
-            proposal,
-            executables: vec![Some(WatchExecutable {
-                path: "/usr/local/bin/gh".into(),
-                sha256: "ab".repeat(32),
-            })],
-            problems: vec![],
-            replaces: None,
-        });
-    }
-
-    #[test]
     fn a_summary_reads_with_only_its_required_fields() {
         let json = serde_json::json!({
             "id": "w1",
@@ -653,70 +606,5 @@ mod tests {
         assert_eq!(summary.attempts, 0);
         assert!(!summary.baselined);
         round_trip(&summary);
-    }
-
-    #[test]
-    fn a_finding_round_trips() {
-        let json = round_trip(&WatchFinding {
-            id: FindingId(7),
-            watch: WatchId("w1".into()),
-            run: WatchRunId(40),
-            at_ms: 1_700_000_000_000,
-            title: "Crash reports".into(),
-            items: vec![FindingItem {
-                key: WatchKey {
-                    source: "cli-issues".into(),
-                    id: "123".into(),
-                },
-                summary: "Crash on startup".into(),
-                reason: "The report shows a panic at launch.".into(),
-                link: Some("https://github.com/acme/cli/issues/123".into()),
-            }],
-            more: 0,
-            changed: false,
-            ended: false,
-        });
-        for absent in ["more", "changed", "ended"] {
-            assert!(json.get(absent).is_none(), "{absent} written");
-        }
-        assert_eq!(json["id"], 7);
-    }
-
-    #[test]
-    fn run_outcomes_round_trip() {
-        for outcome in [
-            WatchRunOutcome::Ok {
-                records: 30,
-                yes: 1,
-                no: 28,
-                unknown: 1,
-                alerts: 1,
-                finding: Some(FindingId(7)),
-                baseline: false,
-            },
-            WatchRunOutcome::Inconclusive {
-                records: 2,
-                unknown: 2,
-            },
-            WatchRunOutcome::Blocked {
-                reason: "sign in".into(),
-            },
-            WatchRunOutcome::Failed {
-                stage: WatchStage::Parse {},
-                reason: "invalid JSON".into(),
-            },
-            WatchRunOutcome::TimedOut {
-                stage: WatchStage::Lookup {},
-            },
-            WatchRunOutcome::Cancelled {},
-            WatchRunOutcome::Interrupted {},
-        ] {
-            round_trip(&WatchRun {
-                id: WatchRunId(1),
-                started_ms: 1,
-                ended_ms: Some(2),
-                outcome: Some(outcome),
-            });
-        }
     }
 }

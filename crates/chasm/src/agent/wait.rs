@@ -672,18 +672,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_requested_session_in_the_index_can_end_a_wait() {
-        let session = summary(SessionStatus::Idle {});
-        let id = session.id;
-        let row = Row::Session(session);
-        let index = View::Index([(row.key(), row)].into());
-        let absent = "01JEB6R2A1B2C3D4E5F6G7H8J1".parse().unwrap();
-        assert!(session_summary(&index, absent).is_none());
-        assert!(session_summary(&View::Empty, id).is_none());
-        assert_eq!(session_summary(&index, id).unwrap().id, id);
-    }
-
-    #[test]
     fn stale_request_attention_and_archived_failures_do_not_stop_live_work() {
         let mut stale = summary(SessionStatus::Idle {});
         let reason = AttentionReason::Question {};

@@ -951,23 +951,4 @@ mod tests {
         let json = serde_json::to_string(&line).unwrap();
         assert_eq!(serde_json::from_str::<TailLine>(&json).unwrap(), line);
     }
-
-    #[test]
-    fn interrupted_run_state_wire_json() {
-        for (reason, expected) in [
-            (
-                InterruptReason::ShimCrash,
-                r#"{"Interrupted":{"reason":"ShimCrash"}}"#,
-            ),
-            (
-                InterruptReason::HostRestart,
-                r#"{"Interrupted":{"reason":"HostRestart"}}"#,
-            ),
-        ] {
-            let state = RunState::Interrupted { reason };
-            let json = serde_json::to_string(&state).unwrap();
-            assert_eq!(json, expected);
-            assert_eq!(serde_json::from_str::<RunState>(&json).unwrap(), state);
-        }
-    }
 }

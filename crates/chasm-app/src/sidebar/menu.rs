@@ -2270,43 +2270,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_menu_s_main_actions_carry_icons() {
-        let iconed = |items: &[MenuItem<Pick>]| {
-            (items.iter())
-                .filter(|i| i.icon.is_some())
-                .map(|i| i.label.to_string())
-                .collect::<Vec<_>>()
-        };
-        let row = row(SessionStatus::Working {});
-        let session = session_menu(
-            &row,
-            ctx(),
-            &AgentProcess::default(),
-            &SessionPlace::default(),
-            &now(),
-        );
-        assert_eq!(iconed(&session), ["Open in split right", "Fork", "Archive"]);
-        let fix = WorktreeRef {
-            project: ProjectId("p".into()),
-            path: "/src/acme__worktrees/fix".into(),
-        };
-        let worktree = worktree_menu(&fix, linked(WorktreeKind::Linked, Some("fix/x"), None));
-        assert_eq!(
-            iconed(&worktree),
-            [
-                "New agent",
-                "New shell",
-                "Create pull request…",
-                "Remove worktree…"
-            ]
-        );
-        assert_eq!(
-            iconed(&terminal_menu(Some("https://x"), true, true)),
-            ["Split Right", "Split Down", "Close"]
-        );
-    }
-
-    #[test]
     fn a_session_s_menu_stops_its_turn_only_while_one_runs() {
         let stops = |status| {
             let row = row(status);

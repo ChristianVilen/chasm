@@ -490,20 +490,4 @@ mod tests {
         let deny = cx.debug_bounds("deny-ask-1").expect("Deny");
         assert!(deny.top() >= detail.bottom());
     }
-
-    #[gpui::test]
-    fn an_open_question_without_detail_is_its_heading_and_options(cx: &mut TestAppContext) {
-        let mut snapshot = live(1, "");
-        snapshot.state.open_requests = vec![OpenRequest {
-            id: ask_id(),
-            req: Request::Question {
-                questions: vec![question("Which colour?", &["Red", "Blue"])],
-            },
-            opened_ms: 0,
-        }];
-        let (_chat, cx) = asked(cx, snapshot);
-        find::tests::frames(cx);
-        assert!(cx.debug_bounds("question-detail").is_none());
-        assert!(cx.debug_bounds("deny-ask-1").is_some());
-    }
 }

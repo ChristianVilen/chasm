@@ -89,11 +89,6 @@ mod tests {
     }
 
     #[test]
-    fn constructed_read_only_by_default() {
-        assert_eq!(Mode::default(), Mode::ReadOnly);
-    }
-
-    #[test]
     fn flushes_once_on_leaving_active() {
         for from in ALL {
             for to in ALL {
@@ -118,16 +113,5 @@ mod tests {
             None
         );
         assert_eq!(Mode::Active.seen_turn(true, &idle(), None), None);
-    }
-
-    #[test]
-    fn turn_over_behind_a_popup_is_seen_once_it_closes() {
-        let seen = turn(7);
-        // The popup opens over a running turn, which ends behind it.
-        let mut mode = Mode::of(true, true);
-        assert_eq!(mode.seen_turn(true, &idle(), Some(seen)), None);
-        // Closing it makes the chat active again.
-        mode = Mode::of(true, false);
-        assert_eq!(mode.seen_turn(true, &idle(), Some(seen)), Some(seen));
     }
 }

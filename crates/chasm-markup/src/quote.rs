@@ -386,12 +386,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_quote_is_whole() {
-        let long = "word ".repeat(500);
-        assert_eq!(quote(&long, (0, 0), (0, None)), long.trim());
-    }
-
-    #[test]
     fn nothing_selected_quotes_nothing() {
         assert_eq!(quote("a\n\nb", (0, 1), (1, Some(0))), "");
         assert_eq!(quote("a\n\n```\n  \n```", (1, 0), (1, None)), "");

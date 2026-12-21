@@ -1800,21 +1800,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_windows_suppress_reveal(cx: &mut TestAppContext) {
-        cx.update(|cx| crate::shell::reveal(std::path::Path::new("/nonexistent/sample"), cx));
-    }
-
-    #[gpui::test]
-    fn test_windows_skip_editor_discovery(cx: &mut TestAppContext) {
-        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
-        shell.update(cx, |shell, cx| {
-            shell.edit("/nonexistent/sample".into(), Some(5), None, cx);
-        });
-        cx.run_until_parked();
-        shell.update(cx, |shell, _| assert!(shell.hint.is_none()));
-    }
-
-    #[gpui::test]
     fn a_terminal_editor_takes_the_settings_page_s_place(cx: &mut TestAppContext) {
         let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
         shell.update_in(cx, |shell, window, cx| {

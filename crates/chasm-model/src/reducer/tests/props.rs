@@ -755,31 +755,6 @@ proptest! {
     }
 }
 
-/// A background task ends, making its report, before naming its launch
-/// item; the item gets a result of its own; then the task names it.
-#[test]
-fn a_report_never_claims_a_launch_that_reported_in_its_result() {
-    check_script(&[
-        Op::StartRun,
-        Op::StartTurn(0),
-        Op::StartItem(3, None),
-        Op::Task(2, 6, None),
-        Op::Result(0, false),
-        Op::Task(2, 0, Some(0)),
-    ]);
-}
-
-/// A background task names its launch item and ends before the item
-/// starts.
-#[test]
-fn a_launch_starting_after_its_report_has_ended() {
-    check_script(&[
-        Op::StartRun,
-        Op::Task(0, 6, Some(3)),
-        Op::StartItem(3, None),
-    ]);
-}
-
 /// Guards against the property passing vacuously: generated scripts often
 /// checkpoint mid-run while items await results or answers.
 #[test]

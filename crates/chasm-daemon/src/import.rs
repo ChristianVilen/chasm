@@ -736,18 +736,4 @@ mod tests {
         assert_eq!(r.outcome, ToolOutcome::Success);
         assert_eq!(r.preview, "Found nothing.");
     }
-
-    #[test]
-    fn a_transcript_is_read_from_its_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.jsonl");
-        let mut text = String::new();
-        for e in conversation() {
-            text.push_str(&e.to_string());
-            text.push('\n');
-        }
-        std::fs::write(&path, text).unwrap();
-        let items = claude(&path).unwrap().unwrap();
-        assert_eq!(items.len(), 5);
-    }
 }

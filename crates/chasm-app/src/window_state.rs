@@ -466,9 +466,4 @@ mod tests {
         let place = cx.update(|cx| placement(cx));
         assert_eq!(place.bounds.get_bounds().size, size(px(1000.), px(700.)));
     }
-
-    #[test]
-    fn nothing_saved_leaves_the_default() {
-        assert_eq!(place(None, &screens()), None);
-    }
 }

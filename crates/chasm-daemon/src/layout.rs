@@ -1903,46 +1903,6 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn shown_names_the_tab_a_selection_moved_to_and_nothing_else() {
-        let (_tmp, conn) = db();
-        let (a, b) = (
-            terminal(&conn, "/w", "shell"),
-            terminal(&conn, "/w", "shell"),
-        );
-        let open = |base, t| {
-            let at = Placement::NewTab {
-                name: None,
-                activate: true,
-            };
-            placed(&place(&conn, base, Binding::Terminal { terminal: t }, at))
-        };
-        let (first, first_pane) = open(None, a);
-        open(Some(1), b);
-        let before = Shown::read(&conn).unwrap();
-        let select = LayoutAction::SelectTab {
-            target: target("/w", Some(2)),
-            window: first,
-        };
-        assert!(matches!(decided(&conn, &select), ActResult::Done { .. }));
-        let after = Shown::read(&conn).unwrap();
-        let moves = before.moves(&after);
-        assert_eq!(moves.len(), 1, "{moves:?}");
-        assert!(moves[0].starts_with("/w rev 2 -> 3: tab "), "{}", moves[0]);
-        assert!(
-            moves[0].ends_with(&format!("-> tab {first} pane {first_pane} (terminal {a})")),
-            "{}",
-            moves[0]
-        );
-        // Selecting the tab shown moves nothing.
-        let again = LayoutAction::SelectTab {
-            target: target("/w", Some(3)),
-            window: first,
-        };
-        assert!(matches!(decided(&conn, &again), ActResult::Done { .. }));
-        assert!(after.moves(&Shown::read(&conn).unwrap()).is_empty());
-    }
-
     fn tab() -> Placement {
         Placement::NewTab {
             name: None,

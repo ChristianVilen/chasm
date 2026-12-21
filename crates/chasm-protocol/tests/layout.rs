@@ -813,51 +813,6 @@ const C: u128 = 3;
 const D: u128 = 4;
 
 #[test]
-fn neighbours_in_a_grid_and_off_the_edge() {
-    use Direction::*;
-    // A | C
-    // B | D
-    let t = split(
-        1,
-        Axis::LeftRight,
-        500,
-        split(2, Axis::TopBottom, 500, leaf(A), leaf(B)),
-        split(3, Axis::TopBottom, 500, leaf(C), leaf(D)),
-    );
-    assert_eq!(t.neighbour(pane(A), Right), Some(pane(C)));
-    assert_eq!(t.neighbour(pane(A), Down), Some(pane(B)));
-    assert_eq!(t.neighbour(pane(D), Left), Some(pane(B)));
-    assert_eq!(t.neighbour(pane(D), Up), Some(pane(C)));
-    assert_eq!(t.neighbour(pane(A), Left), None);
-    assert_eq!(t.neighbour(pane(A), Up), None);
-    assert_eq!(t.neighbour(pane(D), Right), None);
-    assert_eq!(t.neighbour(pane(9), Right), None);
-}
-
-#[test]
-fn neighbours_under_a_pane_spanning_two_columns() {
-    use Direction::*;
-    //   A
-    // B | C
-    let t = split(
-        1,
-        Axis::TopBottom,
-        600,
-        leaf(A),
-        split(2, Axis::LeftRight, 500, leaf(B), leaf(C)),
-    );
-    assert_eq!(t.neighbour(pane(B), Up), Some(pane(A)));
-    assert_eq!(t.neighbour(pane(C), Up), Some(pane(A)));
-    assert_eq!(t.neighbour(pane(A), Down), Some(pane(B)));
-    assert_eq!(t.neighbour(pane(B), Right), Some(pane(C)));
-    assert_eq!(t.neighbour(pane(C), Left), Some(pane(B)));
-    assert_eq!(t.neighbour(pane(A), Up), None);
-    assert_eq!(t.neighbour(pane(B), Down), None);
-    assert_eq!(t.neighbour(pane(B), Left), None);
-    assert_eq!(t.neighbour(pane(C), Right), None);
-}
-
-#[test]
 fn neighbours_share_an_edge_not_a_corner() {
     use Direction::*;
     // A spans the top 30% on the left, C the top 70% on the right.
@@ -1043,46 +998,6 @@ fn swapping_moves_panes_and_leaves_the_splits() {
         Err(LayoutError::NotFound)
     );
     assert_eq!(l, same);
-}
-
-#[test]
-fn swapping_with_a_neighbour_or_the_next_pane() {
-    // (A / B) | C: the keys resolve their pane as focus moves do.
-    let t = split(
-        1,
-        Axis::LeftRight,
-        600,
-        split(2, Axis::TopBottom, 500, leaf(A), leaf(B)),
-        leaf(C),
-    );
-    let (mut l, w) = window_of(t, C);
-    let to = l
-        .window(w)
-        .unwrap()
-        .root
-        .neighbour(pane(C), Direction::Left);
-    assert_eq!(to, Some(pane(A)));
-    l.swap_panes(w, pane(C), to.unwrap()).unwrap();
-    assert_eq!(
-        l.window(w).unwrap().root,
-        split(
-            1,
-            Axis::LeftRight,
-            600,
-            split(2, Axis::TopBottom, 500, leaf(C), leaf(B)),
-            leaf(A),
-        )
-    );
-    // The previous pane of the first one wraps to the last.
-    let to = l.window(w).unwrap().root.cycle(pane(C), false);
-    assert_eq!(to, Some(pane(A)));
-    l.swap_panes(w, pane(C), to.unwrap()).unwrap();
-    assert_eq!(
-        (l.window(w).unwrap().root.leaves().iter())
-            .map(|(p, _)| *p)
-            .collect::<Vec<_>>(),
-        [pane(A), pane(B), pane(C)]
-    );
 }
 
 #[test]

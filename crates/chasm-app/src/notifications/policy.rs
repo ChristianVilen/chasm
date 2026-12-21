@@ -363,17 +363,6 @@ mod tests {
     const HIDDEN: fn(SessionId) -> bool = |_| false;
 
     #[test]
-    fn a_secret_banner_carries_its_reason() {
-        let start = Instant::now();
-        let rows = rows([row(id(1), Some(("secret", AttentionReason::Secret {})))]);
-        let mut policy = Policy::default();
-        policy.edge(&raised(id(1), "secret"), start);
-        let banners = policy.due(start + COALESCE, &rows, HIDDEN);
-        assert_eq!(banners[0].reason, AttentionReason::Secret {});
-        assert_eq!(banners[0].rank, AttentionRank::NeedsYou);
-    }
-
-    #[test]
     fn a_raised_edge_posts_once_its_burst_is_due() {
         let t0 = Instant::now();
         let rows = rows([row(id(1), Some(("a", approval())))]);

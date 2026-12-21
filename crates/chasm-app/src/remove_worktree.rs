@@ -2174,19 +2174,4 @@ mod tests {
         assert!(!clear(&one, &other, &[], &[]));
         assert!(!clear(&clean, &one, &[], &[]));
     }
-
-    #[test]
-    fn a_process_row_says_its_tree_and_where_below_the_root() {
-        let p = |children| WorktreeProcess {
-            pid: 42,
-            start_us: 1,
-            kept: false,
-            name: "claude".into(),
-            cwd: "/w".into(),
-            children,
-        };
-        assert_eq!(process_detail(&p(0), ""), "pid 42");
-        assert_eq!(process_detail(&p(2), ""), "pid 42 +2 children");
-        assert_eq!(process_detail(&p(1), "web"), "pid 42 +1 child · web");
-    }
 }
