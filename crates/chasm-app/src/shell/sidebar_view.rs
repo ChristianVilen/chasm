@@ -95,6 +95,7 @@ pub(super) struct SidebarInputs {
     pub order: SidebarOrder,
     /// The projects' icons.
     pub icons: sidebar::project_icon::Icons,
+    pub hide_chevrons: bool,
     /// The project being renamed inline in its sidebar heading, if any.
     pub renaming: Option<(ProjectId, Entity<Editor>)>,
 }
@@ -756,6 +757,7 @@ impl Shell {
             still: cx.reduce_motion(),
             order: self.sidebar_order(),
             icons: self.project_icons.shown(),
+            hide_chevrons: self.hide_project_chevrons,
             renaming: self
                 .renaming
                 .as_ref()
@@ -1133,6 +1135,7 @@ impl Rows {
             still: inputs.still,
             by_activity: inputs.order.sort == SidebarSort::Activity,
             icons: &inputs.icons,
+            hide_chevrons: inputs.hide_chevrons,
             renaming: inputs.renaming.as_ref(),
         };
         sidebar::item(
@@ -1322,6 +1325,7 @@ pub(super) mod tests {
                     idle_stop_secs: None,
                     outside_processes: Default::default(),
                     sidebar_sort: Default::default(),
+                    hide_project_chevrons: false,
                     notification_sounds: Default::default(),
                     default_modes: Default::default(),
                     hide_older_codex_models: false,
@@ -1433,6 +1437,7 @@ pub(super) mod tests {
                     idle_stop_secs: None,
                     outside_processes: Default::default(),
                     sidebar_sort: Default::default(),
+                    hide_project_chevrons: false,
                     notification_sounds: Default::default(),
                     default_modes: Default::default(),
                     hide_older_codex_models: false,

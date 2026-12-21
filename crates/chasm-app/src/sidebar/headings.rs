@@ -263,8 +263,9 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             .min(heading_room(cx.props.width) / 2.);
         // The chevron, the icon, the gaps between them, the name, the pips
         // and the summary, and a pixel spare for rounding.
+        let chevron = if cx.props.hide_chevrons { 0. } else { 14. + 8. };
         let heat = if heat.is_some() { 20. + 8. + 6. } else { 0. };
-        let room = heading_room(cx.props.width) - 14. - SIDE - name - heat - 4. * 8. - 1.;
+        let room = heading_room(cx.props.width) - chevron - SIDE - name - heat - 3. * 8. - 1.;
         let marker = |hidden: usize| {
             2. * MORE_PAD
                 + text_width(
@@ -386,29 +387,38 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         })
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
-        // The chevron folds it with a single click.
-        .child(
-            tic(icon(chevron, style::icon::I10).text_color(style::faint()))
+        .map(|d| {
+            let image = project_icon(project.group, cx.props.icons, project.empty && !current);
+            // A single click on it folds the project.
+            let folds = |d: Div| {
+                d.id(SharedString::from(format!("fold-{}", project.group.id.0)))
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        // With nothing to fold, it leaves the click to the
+                        // heading.
+                        if bare {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
+                    })
+            };
+            if cx.props.hide_chevrons {
+                // As far from the highlight's side as from its top, and
+                // over the line its cards hang from.
+                return d
+                    .mx(style::r(-3.))
+                    .pl(style::r(7.))
+                    .pr(style::r(11.))
+                    .child(folds(image));
+            }
+            let chevron = tic(icon(chevron, style::icon::I10).text_color(style::faint()))
                 .when(bare, |c| c.invisible())
-                .id(SharedString::from(format!("fold-{}", project.group.id.0)))
                 .size(style::r(20.))
                 .mx(style::r(-3.))
                 .rounded(style::radius::R6)
-                .hover(|s| s.bg(style::stripe()))
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    // Hidden, it leaves the click to the heading.
-                    if bare {
-                        return;
-                    }
-                    cx.stop_propagation();
-                    on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
-                }),
-        )
-        .child(project_icon(
-            project.group,
-            cx.props.icons,
-            project.empty && !current,
-        ));
+                .hover(|s| s.bg(style::stripe()));
+            d.child(folds(chevron)).child(image)
+        });
     frame = match editing {
         Some(editor) => frame.child(heading_editor(editor, cx)),
         None => frame

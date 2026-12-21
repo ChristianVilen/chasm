@@ -281,6 +281,15 @@ const APPEARANCE: &[Row] = &[
         "As you arranged projects and worktrees, or each project's most recently active worktrees and rows first, projects keeping your order: an agent moves up when its turn starts or ends, or when it starts waiting on you. The sidebar's sort button overrides this until it changes.",
         Control::Segments(&[("manual", "Manual"), ("activity", "By activity")]),
     ),
+    row(
+        "sidebar.hide_project_chevrons",
+        "Hide project chevrons",
+        "Leaves out the chevron before each project. Click the project's icon to fold it.",
+        Control::Toggle {
+            on: "true",
+            off: "false",
+        },
+    ),
 ];
 
 const TERMINAL: &[Row] = &[
@@ -2594,6 +2603,7 @@ mod tests {
             idle_stop_secs: cfg.agents.idle_stop.map(|d| d.as_secs()),
             outside_processes: cfg.sidebar.outside_processes,
             sidebar_sort: cfg.sidebar.sort,
+            hide_project_chevrons: cfg.sidebar.hide_project_chevrons,
             notification_sounds: cfg.notification_sounds,
             default_modes: cfg.agents.default_mode,
             hide_older_codex_models: cfg.agents.hide_older_codex_models,

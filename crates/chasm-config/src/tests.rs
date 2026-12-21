@@ -1555,6 +1555,13 @@ fn the_sidebar_lists_no_outside_processes_by_default() {
 }
 
 #[test]
+fn hiding_project_chevrons_is_opt_in() {
+    assert!(!config("").sidebar.hide_project_chevrons);
+    let hidden = config("sidebar: { hide_project_chevrons: true }\n");
+    assert!(hidden.sidebar.hide_project_chevrons);
+}
+
+#[test]
 fn the_sidebar_sorts_manually_by_default() {
     use crate::SidebarSort;
     assert_eq!(Config::default().sidebar.sort, SidebarSort::Manual);

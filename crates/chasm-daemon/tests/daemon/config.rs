@@ -35,7 +35,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
         &[],
         &[],
         "editor: zed\nui: { text_size: 16 }\nterminal: { cursor_blink: true }\n\
-         sidebar: { outside_processes: all }\n\
+         sidebar: { outside_processes: all, hide_project_chevrons: true }\n\
          notifications: { sound: { needs_you: glass.wav, finished: ping.wav, shell: pop.wav } }\n",
     );
     let mut app = App::new(&live);
@@ -50,6 +50,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert!(!first.hide_older_codex_models);
     assert!(!first.hide_older_claude_models);
     assert_eq!(first.outside_processes, chasm_config::OutsideProcesses::All);
+    assert!(first.hide_project_chevrons);
     assert_eq!(
         first.notification_sounds,
         chasm_config::NotificationSounds {
@@ -89,6 +90,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert_eq!(fixed.diagnostics.len(), 1, "{fixed:?}");
     assert!(!fixed.hide_older_codex_models);
     assert!(!fixed.hide_older_claude_models);
+    assert!(!fixed.hide_project_chevrons);
     assert_eq!(fixed.diagnostics[0].severity, Severity::Warning);
 
     // Removed: every default, no problems.

@@ -342,6 +342,10 @@ pub struct Sidebar {
     /// sidebar's sort button overrides it until it changes. Default
     /// `manual`.
     pub sort: SidebarSort,
+    /// `sidebar.hide_project_chevrons`: leaves out the chevron before each
+    /// project's icon; a click on the icon folds the project instead.
+    /// Default `false`.
+    pub hide_project_chevrons: bool,
 }
 
 /// `agents`: session defaults, model choices and agent lifecycle.
@@ -1546,6 +1550,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.sidebar.sort.as_str().to_owned()),
+        default: "",
+    },
+    Key {
+        path: "sidebar.hide_project_chevrons",
+        set: |c, n, _| {
+            c.sidebar.hide_project_chevrons = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.sidebar.hide_project_chevrons.to_string()),
         default: "",
     },
     Key {

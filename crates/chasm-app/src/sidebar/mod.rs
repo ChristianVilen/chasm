@@ -339,6 +339,8 @@ pub struct Props<'a> {
     pub by_activity: bool,
     /// The projects' icons.
     pub icons: &'a project_icon::Icons,
+    /// Projects have no chevrons and fold by their icons.
+    pub hide_chevrons: bool,
     /// The project being renamed inline in its sidebar heading, if any.
     pub renaming: Option<&'a (ProjectId, gpui::Entity<chasm_editor::Editor>)>,
 }

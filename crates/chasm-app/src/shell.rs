@@ -541,6 +541,8 @@ pub struct Shell {
     outside_processes: chasm_config::OutsideProcesses,
     /// `sidebar.sort`, as the config says.
     sidebar_sort_config: chasm_config::SidebarSort,
+    /// `sidebar.hide_project_chevrons`.
+    hide_project_chevrons: bool,
     /// The sidebar sort button's choice, from the `display` state.
     sort_choice: Option<sidebar::SortChoice>,
     /// The activity the sidebar's order holds at while the pointer is
@@ -1010,6 +1012,7 @@ impl Shell {
             stray_shape: Default::default(),
             outside_processes: Default::default(),
             sidebar_sort_config: Default::default(),
+            hide_project_chevrons: false,
             sort_choice: None,
             sort_held: None,
             worktree_hover,
@@ -1500,6 +1503,8 @@ impl Shell {
         let outside_processes = (view.config.as_ref())
             .map(|c| c.outside_processes)
             .unwrap_or_default();
+        self.hide_project_chevrons =
+            (view.config.as_ref()).is_some_and(|c| c.hide_project_chevrons);
         let sidebar_sort = view.config.as_ref().map(|c| c.sidebar_sort);
         let interaction = (view.config.as_ref())
             .map(|c| (*c.interaction).clone())
@@ -5362,6 +5367,7 @@ pub(crate) mod tests {
             idle_stop_secs: None,
             outside_processes: Default::default(),
             sidebar_sort: Default::default(),
+            hide_project_chevrons: false,
             notification_sounds: Default::default(),
             default_modes: Default::default(),
             hide_older_codex_models: false,
