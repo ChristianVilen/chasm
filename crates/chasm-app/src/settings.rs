@@ -381,30 +381,15 @@ const TERMINAL: &[Row] = &[
     ),
 ];
 
-const SYSTEM: &[Row] = &[
-    row(
-        "power.keep_awake",
-        "Keep the machine awake while agents work",
-        "While any agent's turn runs. The display may still sleep.",
-        Control::Toggle {
-            on: "while_working",
-            off: "off",
-        },
-    ),
-    row(
-        "retention.keep",
-        "Keep old records for",
-        "How old receipts and delivered prompts get before they are deleted. Transcripts and sessions are kept.",
-        Control::Select(&[
-            ("1d", "1 day"),
-            ("3d", "3 days"),
-            ("7d", "7 days"),
-            ("14d", "14 days"),
-            ("30d", "30 days"),
-            ("90d", "90 days"),
-        ]),
-    ),
-];
+const SYSTEM: &[Row] = &[row(
+    "power.keep_awake",
+    "Keep the machine awake while agents work",
+    "While any agent's turn runs. The display may still sleep.",
+    Control::Toggle {
+        on: "while_working",
+        off: "off",
+    },
+)];
 
 /// A section of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -459,7 +444,7 @@ impl Section {
             Self::Notifications => "Notifications",
             Self::Appearance => "Appearance",
             Self::Terminal => "Terminal",
-            Self::System => "Power and storage",
+            Self::System => "Power",
             Self::Profiles => "Profiles",
             Self::Keys => "Keys",
             Self::Commands => "Scripts and popups",
@@ -513,7 +498,7 @@ impl Section {
             Self::Projects => {
                 under(&["worktree.", "history."])
                     || ["editor", "agents.direnv"].contains(&key)
-                    || key == "retention.prune_every"
+                    || ["retention.keep", "retention.prune_every"].contains(&key)
             }
             Self::All => true,
             _ => false,
