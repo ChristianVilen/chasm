@@ -10,7 +10,7 @@ against a local feed.
 ## One-time setup
 
 The workflow runs only once `raine/chasm` is public (free macOS runners), and
-needs a release key and six secrets.
+needs a release key and seven secrets.
 
 ### The release key
 
@@ -64,10 +64,11 @@ Then add the secrets to the environment (`gh secret set NAME --env release
 | `ASC_ISSUER_ID` | The API key's issuer ID |
 | `ASC_KEY_P8` | The API key, the contents of `AuthKey_<ID>.p8` |
 | `CHASM_MANIFEST_KEY` | The contents of `chasm-release.key` |
+| `RELEASE_TOKEN` | GitHub token with Contents read and write access to `raine/homebrew-chasm` |
 
 The Apple values are the ones aven's release uses. The workflow's first job
-fails, naming the secret, when any of them is missing; `CHASM_MANIFEST_KEY`
-is needed only by a run that publishes.
+fails, naming the secret, when any of them is missing. Only publishing runs
+need `CHASM_MANIFEST_KEY` and `RELEASE_TOKEN`.
 
 ## Versions
 
@@ -128,7 +129,9 @@ Then merge the release into the local `main` in the main checkout with
 `git worktree remove`. On a `main` checkout nothing else is merging into,
 `just release` prints `git push --atomic origin main vX.Y.Z` instead.
 
-Follow the run with `gh run watch`. A failed run publishes nothing. If the
+Follow the run with `gh run watch`. If only `update-tap` fails, the release
+is already public. Fix the tap or token and rerun just the failed job with
+`gh run rerun RUN --failed`. For failures before publication, if the
 cause was transient (notarization timing out, say), rerun the failed jobs
 with `gh run rerun RUN --failed`. Otherwise fix it on `main` and release
 the next patch version.
@@ -213,6 +216,9 @@ it as `CHASM_UPDATE_PUBKEY` to an `update-test` build to install the assets.
    draft keeps `releases/latest` from pointing at a release without its
    manifest. Only one release job runs at a time in the repository, and it
    fails when it can't tell which release is latest.
+8. **update-tap** runs after publication and pushes the latest stable
+   macOS archive's version and SHA-256 digest to `raine/homebrew-chasm`.
+   Dry runs and prerelease tags skip this job.
 
 ### macOS signing
 

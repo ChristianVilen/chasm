@@ -78,11 +78,12 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           CHASM_MANIFEST_KEY: ${{ secrets.CHASM_MANIFEST_KEY }}
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           missing=0
           names=(APPLE_DEVELOPER_ID_CERT_BASE64 APPLE_DEVELOPER_ID_CERT_PASSWORD
             ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8)
-          [[ "$PUBLISH" != true ]] || names+=(CHASM_MANIFEST_KEY)
+          [[ "$PUBLISH" != true ]] || names+=(CHASM_MANIFEST_KEY RELEASE_TOKEN)
           for name in "${names[@]}"; do
             if [[ -z "${!name}" ]]; then
               echo "::error::$name is not set in the release environment"
@@ -490,3 +491,38 @@ jobs:
           [[ -z "$latest" || "$newest" == "$VERSION" ]] || make_latest=false
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$make_latest"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY"
+
+  update-tap:
+    needs: [preflight, release]
+    if: needs.preflight.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    concurrency: update-homebrew-tap
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: raine/homebrew-chasm
+          token: ${{ secrets.RELEASE_TOKEN }}
+      # Read latest even on a rerun of an older tag so the cask cannot
+      # regress when releases finish out of order.
+      - name: Update the Homebrew cask from the latest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          version=$(jq -er '.tag_name | capture("^v(?<v>[0-9]+[.][0-9]+[.][0-9]+)$").v' <<<"$release")
+          archive="chasm-$version-macos-aarch64.tar.gz"
+          sha=$(jq -er --arg archive "$archive" '
+            .assets[] | select(.name == $archive) | .digest
+            | capture("^sha256:(?<sha>[0-9a-f]{64})$").sha' <<<"$release")
+
+          sed -i -e "s/^  version .*/  version \"$version\"/" \
+                 -e "s/^  sha256 .*/  sha256 \"$sha\"/" Casks/chasm.rb
+          if git diff --quiet; then
+            exit 0
+          fi
+          ruby -c Casks/chasm.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "update chasm to $version" -- Casks/chasm.rb
+          git push
