@@ -199,6 +199,8 @@ pub struct ChatView {
     room: gpui::Pixels,
     /// Whether the pointer is on a header mark, which toggles the popover.
     heartbeat_mark_hovered: bool,
+    /// The heartbeats whose prompts the popover shows in full.
+    heartbeat_prompts_open: std::collections::HashSet<String>,
     /// The composer foot's room for its pills.
     foot_room: foot::Room,
     /// The mode or effort menu that is open.
@@ -725,6 +727,7 @@ impl ChatView {
             mcp: Default::default(),
             room: gpui::Pixels::MAX,
             heartbeat_mark_hovered: false,
+            heartbeat_prompts_open: Default::default(),
             foot_room: foot::Room::default(),
             setting_menu: None,
             confirm_speed: None,

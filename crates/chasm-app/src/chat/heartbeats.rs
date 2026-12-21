@@ -68,17 +68,65 @@ pub(crate) fn clock(ms: i64, now: i64) -> String {
     }
 }
 
-/// How far off `ms` is, when it is within a day: "in 20 min", "in 2 h 5 min".
-pub(crate) fn until(ms: i64, now: i64) -> Option<String> {
+/// How far off `ms` is, as the sidebar says it: "in 20m", "in 11h 24m",
+/// "in 2d 3h".
+pub(crate) fn until(ms: i64, now: i64) -> String {
     let minutes = (ms - now + 30_000).div_euclid(60_000);
+    let (days, hours, mins) = (minutes / 1440, minutes % 1440 / 60, minutes % 60);
     match minutes {
-        ..=0 => Some("now".into()),
-        1..60 => Some(format!("in {minutes} min")),
-        60..1440 => Some(match minutes % 60 {
-            0 => format!("in {} h", minutes / 60),
-            rest => format!("in {} h {rest} min", minutes / 60),
-        }),
-        _ => None,
+        ..=0 => "now".into(),
+        1..60 => format!("in {minutes}m"),
+        60..1440 if mins == 0 => format!("in {hours}h"),
+        60..1440 => format!("in {hours}h {mins}m"),
+        _ if hours == 0 => format!("in {days}d"),
+        _ => format!("in {days}d {hours}h"),
+    }
+}
+
+/// When `ms` is, briefly: the time of day while it is within a day, with
+/// how far off it is, else the date and time.
+fn when(ms: i64, now: i64) -> String {
+    if ms - now <= 86_400_000 {
+        let at = Local.timestamp_millis_opt(ms).single();
+        let time = at.map_or_else(String::new, |t| t.format("%H:%M").to_string());
+        format!("{time} ({})", until(ms, now))
+    } else {
+        clock(ms, now)
+    }
+}
+
+/// `ms` as a day, or the time of day when it is today: "Jan 5", "18:00".
+fn day(ms: i64, now: i64) -> String {
+    let at = |ms| Local.timestamp_millis_opt(ms).single();
+    match (at(ms), at(now)) {
+        (Some(t), Some(n)) if t.date_naive() == n.date_naive() => t.format("%H:%M").to_string(),
+        (Some(t), _) => t.format("%b %-d").to_string(),
+        _ => String::new(),
+    }
+}
+
+/// How often a heartbeat repeats: "Every day", "Every 2 hours",
+/// "Every 10 min".
+fn cadence(every_ms: u64) -> String {
+    let secs = every_ms / 1000;
+    let (n, one, many) = match secs {
+        s if s % 86_400 == 0 => (s / 86_400, "day", "days"),
+        s if s % 3600 == 0 => (s / 3600, "hour", "hours"),
+        s if s % 60 == 0 => (s / 60, "minute", "min"),
+        s => (s, "second", "s"),
+    };
+    match n {
+        1 => format!("Every {one}"),
+        n => format!("Every {n} {many}"),
+    }
+}
+
+/// How many times a heartbeat has run, of how many it may.
+fn runs(runs: u32, max: Option<u32>) -> String {
+    match (runs, max) {
+        (n, Some(max)) => format!("{n} of {max} runs"),
+        (1, None) => "1 run".into(),
+        (n, None) => format!("{n} runs"),
     }
 }
 
@@ -133,19 +181,26 @@ pub(super) fn button(id: impl Into<ElementId>, label: &'static str) -> gpui::Sta
         .child(label)
 }
 
-fn prompt(text: &str) -> Div {
-    let shown: Vec<&str> = text.lines().take(PROMPT_LINES + 1).collect();
-    let cut = shown.len() > PROMPT_LINES;
-    let mut text = shown[..shown.len().min(PROMPT_LINES)].join("\n");
-    if cut {
-        text.push('…');
-    }
+/// A prompt in the popover: its words on at most [`PROMPT_LINES`] lines,
+/// or all of it as written while `open`.
+fn prompt(text: &str, open: bool) -> Div {
+    let text = if open {
+        text.trim().to_owned()
+    } else {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
     div()
+        .w_full()
+        .min_w_0()
         .ty(style::ty::CAPTION)
-        .text_color(style::faint())
-        .overflow_hidden()
-        .max_h(style::r(34.))
+        .text_color(style::muted())
+        .when(!open, |d| d.line_clamp(PROMPT_LINES).text_ellipsis())
         .child(SharedString::from(text))
+}
+
+/// Whether a prompt may not fit [`PROMPT_LINES`] lines of the popover.
+fn long(text: &str) -> bool {
+    text.trim().lines().count() > PROMPT_LINES || text.chars().count() > 100
 }
 
 fn note(text: String, tone: gpui::Rgba, glyph: bool) -> Div {
@@ -197,6 +252,7 @@ impl ChatView {
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| {
                         this.heartbeat_menu = !this.heartbeat_menu;
+                        this.heartbeat_prompts_open.clear();
                         cx.notify();
                     })
                     .ok();
@@ -247,14 +303,16 @@ impl ChatView {
         if wakes.is_empty() && repeats.is_empty() {
             return None;
         }
+        // As a menu's section headings are.
         let heading = |text: &'static str| {
             div()
                 .px(style::r(8.))
-                .pt(style::r(6.))
+                .pt(style::r(5.))
                 .pb(style::r(2.))
                 .ty(style::ty::CAPTION)
-                .text_color(style::faint())
-                .child(text.to_uppercase())
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(style::muted())
+                .child(text)
         };
         let end = |id: String, label: &'static str, tip: &'static str| {
             let me = me.clone();
@@ -265,30 +323,67 @@ impl ChatView {
                     me.update(cx, |this, cx| this.end_heartbeat(&id, cx)).ok();
                 })
         };
+        // A long prompt opens in full on a click, and closes on another.
+        let text = |beat: &Heartbeat| {
+            let open = self.heartbeat_prompts_open.contains(&beat.id);
+            let body = prompt(&beat.prompt, open);
+            if !long(&beat.prompt) {
+                return body.into_any_element();
+            }
+            let me = me.clone();
+            let id = beat.id.clone();
+            body.id(SharedString::from(format!("hb-prompt-{id}")))
+                .cursor_pointer()
+                .hover(|s| s.text_color(style::text2()))
+                .on_click(move |_, _, cx| {
+                    me.update(cx, |this, cx| {
+                        if !this.heartbeat_prompts_open.remove(&id) {
+                            this.heartbeat_prompts_open.insert(id.clone());
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .into_any_element()
+        };
+        let line = |text: String, tone: gpui::Rgba| {
+            div()
+                .min_w_0()
+                .ty(style::ty::CAPTION)
+                .text_color(tone)
+                .truncate()
+                .child(SharedString::from(text))
+        };
         let mut rows: Vec<AnyElement> = Vec::new();
         let rule = || {
             div()
                 .h(style::border::HAIRLINE)
+                .mx(style::r(8.))
                 .my(style::r(4.))
                 .bg(style::border())
         };
-        let row = |top: Div, rest: Vec<Div>| {
+        // Each row is as wide as the popover, whatever its text: what
+        // doesn't fit wraps, clamps or ends in an ellipsis.
+        let row = |top: Div, rest: Vec<AnyElement>| {
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(style::r(3.))
+                .gap(style::r(2.))
                 .px(style::r(8.))
-                .py(style::r(4.))
+                .py(style::r(5.))
                 .child(top)
                 .children(rest)
         };
         let top = |lead: Div, button: gpui::Stateful<Div>| {
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(style::space::S8)
-                .child(lead)
-                .child(div().flex_1())
+                .child(lead.flex_1().min_w_0())
                 .child(button)
         };
         if !wakes.is_empty() {
@@ -302,24 +397,27 @@ impl ChatView {
                 let lead = div()
                     .flex()
                     .items_center()
-                    .gap(style::space::S8)
+                    .gap(style::space::S6)
                     .child(
                         div()
-                            .ty(style::ty::UI)
+                            .flex_none()
+                            .ty(style::ty::LABEL)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(style::strong())
                             .child(clock(at, now)),
                     )
-                    .children((!due).then(|| until(at, now)).flatten().map(|left| {
+                    .children((!due).then(|| {
                         div()
-                            .ty_beside(style::ty::CAPTION, style::ty::UI, cx)
+                            .min_w_0()
+                            .truncate()
+                            .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
                             .text_color(style::text2())
-                            .child(left)
+                            .child(until(at, now))
                     }));
-                let mut rest = vec![prompt(&beat.prompt)];
+                let mut rest = vec![text(beat)];
                 if due {
                     let why = waits_for(live_state, now);
-                    rest.push(note(format!("Due: {why}"), style::wait(), true));
+                    rest.push(note(format!("Due: {why}"), style::wait(), true).into_any_element());
                 }
                 rows.push(
                     row(
@@ -342,55 +440,47 @@ impl ChatView {
                 if n > 0 {
                     rows.push(rule().into_any_element());
                 }
-                let every = match beat.cadence {
-                    HeartbeatCadence::Every { every_ms } => {
-                        format!("Every {}", chasm_protocol::every_text(every_ms))
-                    }
-                    HeartbeatCadence::At { .. } => String::new(),
+                let mut schedule = match beat.cadence {
+                    HeartbeatCadence::Every { every_ms } => cadence(every_ms),
+                    HeartbeatCadence::At { at_ms } => clock(at_ms, now),
                 };
-                let mut facts = vec![format!(
-                    "{every} · next {}",
-                    beat.next_ms.map_or_else(String::new, |at| {
-                        match until(at, now) {
-                            Some(left) => format!("{} ({left})", clock(at, now)),
-                            None => clock(at, now),
-                        }
-                    })
-                )];
-                facts.push(match (beat.runs, beat.max_runs) {
-                    (1, None) => "1 run".into(),
-                    (n, None) => format!("{n} runs"),
-                    (1, Some(max)) => format!("1 run of at most {max}"),
-                    (n, Some(max)) => format!("{n} runs of at most {max}"),
-                });
+                if let Some(at) = beat.next_ms {
+                    schedule.push_str(&format!(" · next {}", when(at, now)));
+                }
+                let mut facts = runs(beat.runs, beat.max_runs);
                 if let Some(at) = beat.expires_ms {
-                    facts.push(format!("until {}", clock(at, now)));
+                    facts.push_str(&format!(" · ends {}", day(at, now)));
                 }
                 let name = beat.name.clone().unwrap_or_else(|| beat.id.clone());
                 let lead = div()
                     .ty(style::ty::LABEL.mono())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(style::strong())
+                    .truncate()
                     .child(SharedString::from(name));
                 let mut rest = vec![
-                    div()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::text2())
-                        .child(SharedString::from(facts.join(" · "))),
-                    prompt(&beat.prompt),
+                    line(schedule, style::text2()).into_any_element(),
+                    line(facts, style::faint()).into_any_element(),
+                    div().h(style::r(2.)).into_any_element(),
+                    text(beat),
                 ];
                 if beat.pending_ms.is_some() {
                     let why = waits_for(live_state, now);
-                    rest.push(note(format!("Pending: {why}"), style::wait(), true));
+                    rest.push(
+                        note(format!("Pending: {why}"), style::wait(), true).into_any_element(),
+                    );
                 } else if let Some(at) = beat.last_coalesced_ms {
-                    rest.push(note(
-                        format!(
-                            "Last coalesced at {}: a wake was already waiting",
-                            clock(at, now)
-                        ),
-                        style::muted(),
-                        false,
-                    ));
+                    rest.push(
+                        note(
+                            format!(
+                                "Last coalesced at {}: a wake was already waiting",
+                                clock(at, now)
+                            ),
+                            style::muted(),
+                            false,
+                        )
+                        .into_any_element(),
+                    );
                 }
                 rows.push(
                     row(
@@ -414,11 +504,14 @@ impl ChatView {
                 "heartbeat-popover-{}",
                 self.session
             )))
-            .w(style::r(352.))
+            .w(style::r(360.))
+            // The header it opens from keeps its text on one line; the
+            // popover's wraps.
+            .whitespace_normal()
             // A long list scrolls, its last Stop within reach, and the
             // popover stays in the window.
             .max_h(
-                style::r(360.)
+                style::r(480.)
                     .to_pixels(chasm_ui::theme::rem(cx))
                     .min(self.room),
             )
@@ -429,6 +522,7 @@ impl ChatView {
                     .update(cx, |this, cx| {
                         if !this.heartbeat_mark_hovered {
                             this.heartbeat_menu = false;
+                            this.heartbeat_prompts_open.clear();
                             cx.notify();
                         }
                     })
@@ -441,6 +535,7 @@ impl ChatView {
                 chasm_ui::scroll_edges::shaded(
                     div()
                         .id("heartbeat-rows")
+                        .w_full()
                         .flex()
                         .flex_col()
                         .min_h_0()
@@ -528,16 +623,12 @@ impl ChatView {
             Some((_, at)) => format!("Ended at {}", clock(at, now)),
             None => {
                 let at = beat.next_ms.unwrap_or(at_ms);
-                match until(at, now) {
+                match beat.pending_ms {
                     // Due, and held back until the session can take it.
-                    _ if beat.pending_ms.is_some() => format!(
-                        "Due at {} · waiting for the current turn",
-                        clock(beat.pending_ms.unwrap_or(at), now)
-                    ),
-                    Some(left) if beat.pending_ms.is_none() => {
-                        format!("Wakes the agent at {} · {left}", clock(at, now))
+                    Some(due) => {
+                        format!("Due at {} · waiting for the current turn", clock(due, now))
                     }
-                    _ => format!("Wakes the agent at {}", clock(at, now)),
+                    None => format!("Wakes the agent at {} · {}", clock(at, now), until(at, now)),
                 }
             }
         };
@@ -638,6 +729,32 @@ mod tests {
             None
         );
         assert_eq!(wake_up_set(&call(add, "error: that time has passed")), None);
+    }
+
+    #[test]
+    fn schedules_read_briefly() {
+        let min = 60_000;
+        assert_eq!(until(0, 0), "now");
+        assert_eq!(until(20 * min, 0), "in 20m");
+        assert_eq!(until(120 * min, 0), "in 2h");
+        assert_eq!(until(684 * min, 0), "in 11h 24m");
+        assert_eq!(until(1440 * min, 0), "in 1d");
+        assert_eq!(until(1800 * min, 0), "in 1d 6h");
+        assert_eq!(cadence(86_400_000), "Every day");
+        assert_eq!(cadence(2 * 3_600_000), "Every 2 hours");
+        assert_eq!(cadence(60_000), "Every minute");
+        assert_eq!(cadence(10 * 60_000), "Every 10 min");
+        assert_eq!(cadence(90_000), "Every 90 s");
+        assert_eq!(runs(0, None), "0 runs");
+        assert_eq!(runs(1, None), "1 run");
+        assert_eq!(runs(3, Some(12)), "3 of 12 runs");
+    }
+
+    #[test]
+    fn a_prompt_is_long_when_it_may_not_fit_two_lines() {
+        assert!(!long("Check CI."));
+        assert!(long("one\ntwo\nthree"));
+        assert!(long(&"word ".repeat(30)));
     }
 
     #[test]
