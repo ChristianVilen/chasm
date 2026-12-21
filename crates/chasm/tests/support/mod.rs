@@ -38,13 +38,15 @@ impl Chasm {
             std::fs::write(fake.path().join(format!("script-{n}")), "### respond\n").unwrap();
         }
         // Records each run's CHASM_SESSION before playing its script; a
-        // probe listing the commands and models is no run.
+        // probe listing the commands and models and chasmd's `claude auth`
+        // sign-in check are no runs.
         let claude = home.path().join("claude");
         std::fs::write(
             &claude,
             format!(
                 "#!/bin/sh\n\
-                 [ -n \"$CHASM_COMMAND_PROBE\" ] || echo \"$CHASM_SESSION\" >> '{fake}/sessions'\n\
+                 [ -n \"$CHASM_COMMAND_PROBE\" ] || [ \"$1\" = auth ] ||\n\
+                   echo \"$CHASM_SESSION\" >> '{fake}/sessions'\n\
                  FAKE_CLAUDE_DIR='{fake}' exec '{bin}' \"$@\"\n",
                 fake = fake.path().display(),
                 bin = claude::fake_claude().display(),
