@@ -456,6 +456,30 @@ fn back_skips_a_removed_profiles_visits(cx: &mut TestAppContext) {
     step_in(cx, FORWARD, 4, true, Some("home"));
 }
 
+fn switches_project(keys: &str, cx: &mut TestAppContext) {
+    let (shell, cx) = start(cx);
+    cx.simulate_keystrokes(keys);
+    assert!(
+        shell.read_with(cx, |shell, _| shell.chooser.is_some()),
+        "{keys}"
+    );
+}
+
+#[gpui::test]
+fn the_prefix_then_ctrl_j_switches_project(cx: &mut TestAppContext) {
+    switches_project(
+        chasm_editor::by_platform!("ctrl-f ctrl-j", "ctrl-shift-space ctrl-j"),
+        cx,
+    );
+}
+
+/// Ctrl+Shift+Space then Ctrl+J, with Shift still down from the prefix.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn a_modifier_still_held_from_the_prefix_is_ignored(cx: &mut TestAppContext) {
+    switches_project("ctrl-shift-space ctrl-shift-j", cx);
+}
+
 #[gpui::test]
 fn the_chooser_keeps_its_keys(cx: &mut TestAppContext) {
     let (shell, cx) = start(cx);

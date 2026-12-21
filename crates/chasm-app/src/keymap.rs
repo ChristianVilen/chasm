@@ -240,7 +240,49 @@ impl Keymap {
 
     /// What `keystroke` does after the prefix, or after `leader` when a
     /// sequence's first key was pressed.
+    ///
+    /// A key that runs nothing as pressed, with every modifier of the
+    /// prefix key still held, is tried again with only Control of them:
+    /// Ctrl+Shift+Space then Ctrl+J, typed without letting go, arrives as
+    /// Ctrl+Shift+J.
     pub fn step(&self, leader: Option<&Leader>, keystroke: &Keystroke) -> Step {
+        match self.step_as_pressed(leader, keystroke) {
+            Step::None => match self.without_held_prefix_modifiers(keystroke) {
+                Some(released) => self.step_as_pressed(leader, &released),
+                None => Step::None,
+            },
+            step => step,
+        }
+    }
+
+    /// `keystroke` without the modifiers of the prefix key other than
+    /// Control, if it holds all of the prefix key's and there are such.
+    fn without_held_prefix_modifiers(&self, keystroke: &Keystroke) -> Option<Keystroke> {
+        let prefix = Keystroke::parse_with_os(self.prefix_key.as_deref()?, KEY_OS).ok()?;
+        let all = prefix.modifiers;
+        let pressed = keystroke.modifiers;
+        let holds = |prefix: bool, pressed: bool| !prefix || pressed;
+        let all_held = holds(all.control, pressed.control)
+            && holds(all.shift, pressed.shift)
+            && holds(all.alt, pressed.alt)
+            && holds(all.platform, pressed.platform)
+            && holds(all.function, pressed.function);
+        let held = gpui::Modifiers {
+            control: false,
+            ..all
+        };
+        if !held.modified() || !all_held {
+            return None;
+        }
+        let mut released = keystroke.clone();
+        released.modifiers.shift &= !held.shift;
+        released.modifiers.alt &= !held.alt;
+        released.modifiers.platform &= !held.platform;
+        released.modifiers.function &= !held.function;
+        Some(released)
+    }
+
+    fn step_as_pressed(&self, leader: Option<&Leader>, keystroke: &Keystroke) -> Step {
         let matches = |stroke: &KeybindingKeystroke| keystroke.should_match(stroke);
         if let Some(leader) = leader {
             return (self.after(leader))
@@ -1021,6 +1063,37 @@ mod tests {
         let mut config = Interaction::default();
         config.keys.prefix.insert("f".into(), KeyBinding::None);
         assert_eq!(Keymap::new(&config).command(&ks("f")), None);
+    }
+
+    #[test]
+    fn modifiers_held_over_from_the_prefix_are_dropped_but_control() {
+        let keymap = configured(
+            "keys:\n  prefix_key: ctrl-shift-space\n  prefix:\n    shift-j: last-profile\n",
+        );
+        assert_eq!(
+            keymap.command(&ks("ctrl-shift-j")),
+            Some(Cmd::SwitchProject)
+        );
+        assert_eq!(
+            keymap.command(&ks("ctrl-shift-x")),
+            Some(Cmd::RemoveWorktree)
+        );
+        let Step::Leader(m) = keymap.step(None, &ks("m")) else {
+            panic!("m leads")
+        };
+        assert_eq!(
+            keymap.step(Some(&m), &ks("ctrl-shift-u")),
+            Step::None,
+            "only ctrl-u, which nothing binds after m"
+        );
+        // Only with the whole prefix chord still down.
+        assert_eq!(keymap.command(&ks("shift-c")), None);
+        // A key bound as pressed keeps its binding.
+        assert_eq!(keymap.command(&ks("shift-j")), Some(Cmd::LastProfile));
+        // Without the prefix's modifiers nothing is dropped.
+        assert_eq!(keymap.command(&ks("alt-j")), None);
+        let plain = configured("keys:\n  prefix_key: ctrl-g\n");
+        assert_eq!(plain.command(&ks("ctrl-shift-j")), None);
     }
 
     /// The keymap of a config file.

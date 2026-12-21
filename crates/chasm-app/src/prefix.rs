@@ -1416,12 +1416,17 @@ pub fn keys_card(
     let prefix = crate::keymap::prefix_label(keymap);
     let prefixed = groups(keymap, popups, here);
     let mut bands = vec![Band {
-        title: (!prefixed.is_empty()).then(|| band_title(None, "Shortcuts")),
+        title: (!prefixed.is_empty()).then(|| band_title("Shortcuts", None)),
         groups: direct_groups(keymap, popups, here),
     }];
     if !prefixed.is_empty() {
         bands.push(Band {
-            title: Some(band_title(Some(prefix), "then a key")),
+            title: Some(band_title(
+                "Prefix keys",
+                Some(format!(
+                    "tmux style: press {prefix}, release it, then a key"
+                )),
+            )),
             groups: prefixed,
         });
     }
@@ -1429,16 +1434,25 @@ pub fn keys_card(
     card_of(here.heading("Keys"), bands, n, scroll, cx)
 }
 
-/// A band's title: a keycap, if it has one, then words.
-fn band_title(key: Option<SharedString>, text: &'static str) -> Div {
+/// A band's title, and a muted note after it if it has one.
+fn band_title(text: &'static str, note: Option<String>) -> Div {
     div()
         .flex()
-        .items_center()
-        .gap(style::r(6.))
-        .text_color(style::text())
-        .font_weight(FontWeight::MEDIUM)
-        .children(key.map(card_kbd))
-        .child(text)
+        .items_baseline()
+        .gap(style::r(8.))
+        .child(
+            div()
+                .text_color(style::text())
+                .font_weight(FontWeight::MEDIUM)
+                .child(text),
+        )
+        .children(note.map(|note| {
+            div()
+                .min_w_0()
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(note)
+        }))
 }
 
 /// What the dimmed lines' keys need, as the card's foot says it: "Dimmed
