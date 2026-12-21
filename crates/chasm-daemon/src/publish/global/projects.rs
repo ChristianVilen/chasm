@@ -63,21 +63,6 @@ impl Actor {
                 path: key.1,
             }));
         }
-        // A reload reads no diff stats. The last one stands until the
-        // catalog reads the next, unless its worktree or base moved.
-        let main_head = |w: &WorktreeRow| (w.main && w.project == row.id).then(|| w.head.clone());
-        let same_main =
-            fresh.values().find_map(main_head) == self.index.worktrees.values().find_map(main_head);
-        let moved_bases: BTreeSet<_> = fresh
-            .iter()
-            .filter(|(key, w)| {
-                self.index
-                    .worktrees
-                    .get(*key)
-                    .is_none_or(|old| old.head != w.head || old.branch != w.branch)
-            })
-            .filter_map(|(_, w)| w.branch.clone())
-            .collect();
         for (key, mut worktree) in fresh {
             let old = self.index.worktrees.get(&key);
             // Nor pull requests: the last stands while the branch does.
@@ -93,21 +78,8 @@ impl Actor {
             {
                 worktree.base.clone_from(&old.base);
             }
-            if worktree.diff.is_none()
-                && let Some(old) = old
-                && old.branch == worktree.branch
-                && old.head == worktree.head
-                && old.prunable == worktree.prunable
-                && (worktree.main
-                    || match &worktree.base {
-                        Some(base) => !moved_bases.contains(base),
-                        None => same_main,
-                    })
-            {
-                worktree.diff = old.diff;
-                worktree.uncommitted = old.uncommitted;
-                worktree.commits = old.commits;
-                worktree.committed_ms = old.committed_ms;
+            if let Some(old) = old {
+                keep_stats(old, &mut worktree);
             }
             if old != Some(&worktree) {
                 self.index.worktrees.insert(key, worktree.clone());
@@ -274,5 +246,76 @@ impl Actor {
             project: w.project.clone(),
             path: w.path.clone(),
         })
+    }
+}
+
+/// A reload reads no diff stats: `fresh` keeps `old`'s until the catalog
+/// reads the next, which follows every reload. They stand while the
+/// worktree holds the same branch, even when its HEAD or base moved, so
+/// the line shows the last numbers rather than none while they're read.
+fn keep_stats(old: &WorktreeRow, fresh: &mut WorktreeRow) {
+    if fresh.diff.is_none() && old.branch == fresh.branch && old.prunable == fresh.prunable {
+        fresh.diff = old.diff;
+        fresh.uncommitted = old.uncommitted;
+        fresh.commits = old.commits;
+        fresh.committed_ms = old.committed_ms;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(branch: &str, head: &str) -> WorktreeRow {
+        WorktreeRow {
+            project: ProjectId("p".into()),
+            path: "/p/w".into(),
+            branch: Some(branch.into()),
+            head: Some(head.into()),
+            main: false,
+            base: Some("main".into()),
+            locked: false,
+            prunable: false,
+            diff: None,
+            uncommitted: None,
+            commits: 0,
+            committed_ms: None,
+            pr: None,
+        }
+    }
+
+    fn stat(added: u64) -> Option<DiffStat> {
+        Some(DiffStat {
+            files: 1,
+            added,
+            deleted: 0,
+        })
+    }
+
+    #[test]
+    fn a_reload_keeps_the_last_stats_while_the_branch_stands() {
+        let mut old = row("feature", "a");
+        old.diff = stat(5);
+        old.uncommitted = stat(2);
+        old.commits = 3;
+        old.committed_ms = Some(7);
+
+        // A commit in the worktree, or its base moving on, leaves the
+        // numbers up until the next read replaces them.
+        let mut moved = row("feature", "b");
+        keep_stats(&old, &mut moved);
+        assert_eq!((moved.diff, moved.uncommitted), (stat(5), stat(2)));
+        assert_eq!((moved.commits, moved.committed_ms), (3, Some(7)));
+
+        // Another branch's numbers say nothing of this one.
+        let mut switched = row("other", "a");
+        keep_stats(&old, &mut switched);
+        assert_eq!((switched.diff, switched.commits), (None, 0));
+
+        // A read stat is never overwritten.
+        let mut read = row("feature", "b");
+        read.diff = stat(9);
+        keep_stats(&old, &mut read);
+        assert_eq!(read.diff, stat(9));
     }
 }

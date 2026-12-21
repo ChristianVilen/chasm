@@ -327,6 +327,43 @@ fn changes_reject_a_clone_in_a_locked_checkout() {
     );
 }
 
+/// A commit on the main checkout reloads the project, which reads every
+/// worktree's stats again; meanwhile a worktree based on it keeps showing
+/// its last ones.
+#[test]
+fn a_commit_on_the_base_leaves_the_worktrees_stats_up_until_reread() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    created(&app.act(fx.create("worker", false)));
+    let worker = fx.worktree("worker");
+    let dir = fx.path("worker");
+    fs::write(dir.join("worker"), "edit\n").unwrap();
+    let row = |app: &App, path: &str| {
+        index_rows(app, index).into_iter().find_map(|r| match r {
+            Row::Worktree(w) if w.path == path => Some(w),
+            _ => None,
+        })
+    };
+    let root = fx.root.to_string_lossy().into_owned();
+    app.wait("worker stats", |app| {
+        row(app, &worker.path).is_some_and(|w| w.uncommitted.is_some_and(|s| s.files == 1))
+    });
+
+    fs::write(fx.root.join("README"), "moved\n").unwrap();
+    git(&fx.root, &["commit", "-qam", "main moves on"]);
+    let head = git(&fx.root, &["rev-parse", "HEAD"]);
+    let mut blank = false;
+    app.wait("main's stats at its new HEAD", |app| {
+        blank |= row(app, &worker.path).is_none_or(|w| w.diff.is_none());
+        row(app, &root)
+            .is_some_and(|m| m.head.as_deref() == Some(head.as_str()) && m.diff.is_some())
+    });
+    assert!(!blank, "the worker's stats went blank while read again");
+    let w = row(&app, &worker.path).unwrap();
+    assert_eq!(w.uncommitted.unwrap().files, 1);
+}
+
 #[test]
 fn nested_worktree_stats_and_branch_changes_exclude_the_base_branch() {
     let fx = Fixture::new(30_000);
