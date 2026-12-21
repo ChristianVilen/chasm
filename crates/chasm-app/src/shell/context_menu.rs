@@ -549,8 +549,10 @@ mod tests {
 
         let (shell, cx) = crate::shell::subagent_tests::shown(cx);
         shell.update(cx, |shell, cx| {
+            // macOS warns about a ctrl key without cmd, which a terminal keeps.
+            let rename = chasm_editor::by_platform!("alt-cmd-y", "ctrl-shift-y");
             let parsed = chasm_config::parse(
-                "keys:\n  direct:\n    ctrl-cmd-r: none\n    ctrl-shift-y: rename-session\n",
+                &format!("keys:\n  direct:\n    ctrl-cmd-r: none\n    {rename}: rename-session\n"),
                 "",
                 std::path::Path::new("/"),
             );
@@ -579,7 +581,7 @@ mod tests {
             let other = MenuTarget::Session(id(1));
             assert_eq!(
                 detail(shell, here.clone(), "Rename").as_deref(),
-                Some(crate::keymap::display_key("ctrl-shift-y").as_str())
+                Some(crate::keymap::display_key(rename).as_str())
             );
             assert_eq!(detail(shell, other.clone(), "Rename"), None);
             assert_eq!(detail(shell, here.clone(), "Copy session link"), None);
