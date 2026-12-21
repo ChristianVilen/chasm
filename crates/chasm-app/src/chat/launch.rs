@@ -991,9 +991,12 @@ pub(super) fn validate_attachment_origin(
 ) -> Result<(), LaunchProblem> {
     if source_host != dest_host && !attachments.is_empty() {
         let message = if dest_host.is_local() {
-            "Remove remote attachments before switching to This Mac."
+            format!(
+                "Remove remote attachments before switching to {}.",
+                crate::hosts::local_display_name()
+            )
         } else {
-            "Remove local attachments before launching on another host."
+            "Remove local attachments before launching on another host.".to_owned()
         };
         return Err(LaunchProblem::new(message));
     }
@@ -3080,7 +3083,10 @@ fn cross_host_location_rows(
                         Icon::Branch,
                         "Use current files",
                     )
-                    .detail("This Mac · optional file copy"),
+                    .detail(format!(
+                        "{} · optional file copy",
+                        crate::hosts::local_display_name()
+                    )),
                 );
             }
             if let Some(index) = index_rows {
@@ -3804,6 +3810,7 @@ mod tests {
                 harnesses: vec![chasm_protocol::HarnessRow {
                     harness: chasm_model::Harness::Claude,
                     availability: chasm_protocol::Availability::Ready {},
+                    sign_in: String::new(),
                 }],
                 usage: Vec::new(),
                 plugin_problem: None,

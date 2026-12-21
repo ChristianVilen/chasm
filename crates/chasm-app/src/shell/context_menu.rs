@@ -316,6 +316,25 @@ impl Shell {
                 let branch = (!group.detached).then_some(group.label.as_str())?;
                 Some(menu::base_menu(branches, branch, group.base.as_deref()))
             }
+            MenuTarget::RemoteHost(server_id) => {
+                let reg = crate::hosts::HostRegistry::try_global(cx)?;
+                let reg = reg.read(cx);
+                let entry = reg.entry(&crate::hosts::HostId::Remote(server_id.clone()))?;
+                let name = entry.display_name().to_owned();
+                let destination = entry
+                    .record()
+                    .map(|r| r.destination.clone())
+                    .unwrap_or_default();
+                let status = entry.status(cx);
+                let can_act = entry.hub().read(cx).state().can_act();
+                Some(menu::remote_host_menu(
+                    server_id,
+                    &name,
+                    &destination,
+                    &status,
+                    can_act,
+                ))
+            }
         }
     }
 
@@ -632,6 +651,23 @@ impl Shell {
                             start_us,
                             command,
                         } => this.stop_job(pid, start_us, command, cx),
+                        menu::Pick::OpenRemoteProject(server_id) => {
+                            cx.emit(super::WindowEvent::OpenRemoteProject(server_id));
+                        }
+                        menu::Pick::CopyFromLocal(server_id) => {
+                            cx.emit(super::WindowEvent::CopyFromLocal(server_id));
+                        }
+                        menu::Pick::DisconnectServer(server_id) => {
+                            cx.emit(super::WindowEvent::DisconnectServer(server_id));
+                        }
+                        menu::Pick::ReconnectServer(server_id) => {
+                            cx.emit(super::WindowEvent::ReconnectServer(server_id));
+                        }
+                        menu::Pick::ServerSettings(server_id) => {
+                            cx.emit(super::WindowEvent::OpenSettings(
+                                super::SettingsRequest::Server(server_id),
+                            ));
+                        }
                     }
                     cx.notify();
                 });

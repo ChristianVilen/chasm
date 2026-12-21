@@ -178,6 +178,16 @@ pub enum Pick {
     CopyImage(std::path::PathBuf),
     /// Acts on the menu's terminal.
     Terminal(TerminalPick),
+    /// Opens the project picker on a remote server.
+    OpenRemoteProject(crate::hosts::ServerId),
+    /// Copies a local Git repository to a remote server.
+    CopyFromLocal(crate::hosts::ServerId),
+    /// Explicitly disconnects a remote server.
+    DisconnectServer(crate::hosts::ServerId),
+    /// Reconnects a remote server.
+    ReconnectServer(crate::hosts::ServerId),
+    /// Opens Settings → Servers focused on a remote server.
+    ServerSettings(crate::hosts::ServerId),
 }
 
 /// What a terminal's menu does to its terminal.
@@ -304,6 +314,8 @@ pub enum MenuTarget {
     Sort,
     /// Something in the status bar.
     StatusBar(chasm_config::BarEntry),
+    /// A remote server's section header in the multi-host sidebar.
+    RemoteHost(crate::hosts::ServerId),
 }
 
 /// What the menu of something in the status bar does.
@@ -1819,6 +1831,84 @@ fn link_item(label: &'static str, path: &str) -> MenuItem<Pick> {
 /// it. A folder project's starts them in its folder, which it names, and
 /// has no worktrees to clean up but offers git; Home says it never gets
 /// git.
+/// Context menu for a remote server's section header in the sidebar.
+pub fn remote_host_menu(
+    server_id: &crate::hosts::ServerId,
+    name: &str,
+    destination: &str,
+    status: &crate::hosts::HostStatus,
+    can_act: bool,
+) -> Vec<MenuItem<Pick>> {
+    use crate::hosts::HostStatus;
+    let ready = can_act && status.is_ready();
+    let offline_detail: Option<String> = if ready {
+        None
+    } else {
+        Some(match status {
+            HostStatus::ExplicitlyDisconnected => "Disconnected".to_owned(),
+            HostStatus::Connecting | HostStatus::Synchronizing => "Connecting…".to_owned(),
+            HostStatus::IdentityMismatch(_) => "Identity changed".to_owned(),
+            HostStatus::Incompatible(_) => "Update needed".to_owned(),
+            HostStatus::CrashLoop { .. } => "Daemon error".to_owned(),
+            HostStatus::Unavailable | HostStatus::Ready => "Offline".to_owned(),
+        })
+    };
+    let entry = |label: String, pick: Pick| match ready {
+        true => item(label, None, pick),
+        false => disabled(label, offline_detail.clone(), pick),
+    };
+    let mut items = vec![
+        heading(name.to_owned()),
+        marked(
+            entry(
+                "Open project…".to_owned(),
+                Pick::OpenRemoteProject(server_id.clone()),
+            ),
+            Icon::FolderPlus,
+        ),
+        marked(
+            entry(
+                format!("Copy project from {}…", crate::hosts::local_display_name()),
+                Pick::CopyFromLocal(server_id.clone()),
+            ),
+            Icon::Laptop,
+        ),
+        separator(),
+    ];
+    if matches!(
+        status,
+        HostStatus::Ready | HostStatus::Connecting | HostStatus::Synchronizing
+    ) {
+        items.push(item(
+            "Disconnect",
+            Some("Agents keep working on the server".into()),
+            Pick::DisconnectServer(server_id.clone()),
+        ));
+    } else {
+        items.push(marked(
+            item("Reconnect", None, Pick::ReconnectServer(server_id.clone())),
+            Icon::Refresh,
+        ));
+    }
+    items.push(marked(
+        item(
+            "Server settings…",
+            None,
+            Pick::ServerSettings(server_id.clone()),
+        ),
+        Icon::Sliders,
+    ));
+    if !destination.is_empty() {
+        items.push(separator());
+        items.push(item(
+            "Copy SSH destination",
+            Some(destination.to_owned()),
+            Pick::Copy(destination.to_owned()),
+        ));
+    }
+    items
+}
+
 /// The sidebar's orders, `current` checked.
 pub fn sort_menu(current: chasm_model::config::SidebarSort) -> Vec<MenuItem<Pick>> {
     use chasm_model::config::SidebarSort;
@@ -3171,7 +3261,7 @@ pub(crate) mod tests {
     fn terminal_context_copy_is_independent_of_selection() {
         let to = AddTo::New(None);
         for selected in [false, true] {
-            let items = terminal_menu(None, selected.then_some(&to), true, true);
+            let items = terminal_menu(None, selected.then_some(&to), true, true, false);
             let has = |label: &str, pick| {
                 items.iter().any(|item| {
                     item.enabled && item.label == label && item.action == Some(Pick::Terminal(pick))
@@ -3909,5 +3999,51 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn remote_host_menu_adapts_actions_to_connection_status() {
+        use crate::hosts::{HostStatus, ServerId};
+        let sid = ServerId::parse("srv-build").unwrap();
+
+        let ready = remote_host_menu(&sid, "build", "dev@build.lan", &HostStatus::Ready, true);
+        assert!(ready.iter().any(|i| i.label.as_ref() == "Open project…"
+            && i.enabled
+            && i.action == Some(Pick::OpenRemoteProject(sid.clone()))));
+        assert!(ready.iter().any(|i| i.label.as_ref() == "Disconnect"
+            && i.enabled
+            && i.action == Some(Pick::DisconnectServer(sid.clone()))));
+        assert!(ready.iter().any(|i| i.label.as_ref() == "Server settings…"
+            && i.enabled
+            && i.action == Some(Pick::ServerSettings(sid.clone()))));
+        assert!(
+            ready
+                .iter()
+                .any(|i| i.label.as_ref() == "Copy SSH destination"
+                    && i.enabled
+                    && i.action == Some(Pick::Copy("dev@build.lan".to_owned())))
+        );
+
+        let disconnected = remote_host_menu(
+            &sid,
+            "build",
+            "dev@build.lan",
+            &HostStatus::ExplicitlyDisconnected,
+            false,
+        );
+        let open = disconnected
+            .iter()
+            .find(|i| i.label.as_ref() == "Open project…")
+            .unwrap();
+        assert!(!open.enabled);
+        assert_eq!(open.detail.as_deref(), Some("Disconnected"));
+        assert!(disconnected.iter().any(|i| i.label.as_ref() == "Reconnect"
+            && i.enabled
+            && i.action == Some(Pick::ReconnectServer(sid.clone()))));
+        assert!(
+            !disconnected
+                .iter()
+                .any(|i| i.label.as_ref() == "Disconnect")
+        );
     }
 }

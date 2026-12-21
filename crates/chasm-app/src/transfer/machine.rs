@@ -736,7 +736,10 @@ pub(crate) enum SeedStage {
 impl SeedStage {
     pub(crate) fn label(self, host: &str) -> String {
         match self {
-            Self::PreparingBundle => "Preparing history bundle on This Mac…".to_owned(),
+            Self::PreparingBundle => format!(
+                "Preparing history bundle on {}…",
+                crate::hosts::local_display_name()
+            ),
             Self::RegisteringDestination => {
                 format!("Registering destination folder on {host}…")
             }
@@ -744,7 +747,10 @@ impl SeedStage {
             Self::Uploading => format!("Uploading to {host}…"),
             Self::Importing => format!("Seeding repository on {host}…"),
             Self::Finalizing => format!("Finalizing repository on {host}…"),
-            Self::ConfirmingLocalPairing => "Saving repository pairing on This Mac…".to_owned(),
+            Self::ConfirmingLocalPairing => format!(
+                "Saving repository pairing on {}…",
+                crate::hosts::local_display_name()
+            ),
         }
     }
 }
@@ -1532,8 +1538,9 @@ impl SeedMachine {
                         pairing_id: None,
                         manifest,
                         error: format!(
-                            "Copied repository to {}, but saving the pairing on This Mac failed: {err}",
-                            self.ctx.host_name
+                            "Copied repository to {}, but saving the pairing on {} failed: {err}",
+                            self.ctx.host_name,
+                            crate::hosts::local_display_name()
                         ),
                     };
                     return Vec::new();
@@ -2711,7 +2718,9 @@ impl ReturnStage {
     pub(crate) fn label(self, host: &str) -> String {
         match self {
             Self::PreparingRemote => format!("Preparing return bundle on {host}…"),
-            Self::StagingLocal => "Reserving space on This Mac…".to_owned(),
+            Self::StagingLocal => {
+                format!("Reserving space on {}…", crate::hosts::local_display_name())
+            }
             Self::Downloading => format!("Downloading from {host}…"),
             Self::ImportingLocal => "Importing return bundle…".to_owned(),
             Self::CreatingWorktree => "Creating new review worktree…".to_owned(),
@@ -3411,7 +3420,10 @@ impl BringBackMachine {
                         worktree: local_worktree.clone(),
                         origin,
                     },
-                    Effect::Toast(format!("Created review worktree {branch} on This Mac.")),
+                    Effect::Toast(format!(
+                        "Created review worktree {branch} on {}.",
+                        crate::hosts::local_display_name()
+                    )),
                     Effect::OpenLocalWorktree(local_worktree),
                     Effect::Close,
                 ]

@@ -193,7 +193,7 @@ pub struct HostHeaderState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostAction {
     ToggleCollapse(HostId),
-    NewAgent(HostId),
+    OpenProject(HostId),
     ServerMenu(ServerId, Point<gpui::Pixels>),
     Reconnect(ServerId),
     Settings(ServerId),
@@ -434,19 +434,19 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
         );
     }
 
-    let add_label = format!("New agent on {}", state.name);
-    let can_add = state.can_act && !state.health.is_offline();
+    let open_label = format!("Open project on {}…", state.name);
+    let can_open = state.can_act && !state.health.is_offline();
     actions_row = actions_row.child(
         header_action_btn(
-            SharedString::from(format!("host-new-{}", state.host)),
-            Icon::Plus,
-            &add_label,
+            SharedString::from(format!("host-open-project-{}", state.host)),
+            Icon::FolderPlus,
+            &open_label,
         )
-        .when(!can_add, |d| d.opacity(0.45))
-        .when(can_add, |d| {
+        .when(!can_open, |d| d.opacity(0.45))
+        .when(can_open, |d| {
             d.on_click(move |_: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                on_new(HostAction::NewAgent(new_host.clone()), window, cx);
+                on_new(HostAction::OpenProject(new_host.clone()), window, cx);
             })
         }),
     );

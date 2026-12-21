@@ -506,12 +506,15 @@ impl TransferSheet {
                     .flex_col()
                     .gap(style::r(12.))
                     .child(sheet::title(
-                        &format!("Copy from This Mac to {host}"),
+                        &format!("Copy from {} to {host}", crate::hosts::local_display_name()),
                         "",
                         cx,
                     ))
                     .child(sheet::note(
-                        &format!("Choose a local Git project to copy to {host}. Local edits and chat history stay on This Mac."),
+                        &format!(
+                            "Choose a local Git project to copy to {host}. Local edits and chat history stay on {}.",
+                            crate::hosts::local_display_name()
+                        ),
                         style::muted(),
                     ))
                     .child(
@@ -590,7 +593,10 @@ impl TransferSheet {
                         cx,
                     ))
                     .child(sheet::note(
-                        "Copies the main branch and its history into a new folder on the server. Local edits and chat history remain on This Mac.",
+                        &format!(
+                            "Copies the main branch and its history into a new folder on the server. Local edits and chat history remain on {}.",
+                            crate::hosts::local_display_name()
+                        ),
                         style::muted(),
                     ))
                     .child(
@@ -1399,7 +1405,10 @@ impl TransferSheet {
                                 div()
                                     .ty(style::ty::CAPTION)
                                     .text_color(style::muted())
-                                    .child("New local review worktree branch (This Mac)"),
+                                    .child(format!(
+                                        "New local review worktree branch ({})",
+                                        crate::hosts::local_display_name()
+                                    )),
                             )
                             .child(
                                 text_field(self.primary_input.clone()),

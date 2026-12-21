@@ -5769,6 +5769,8 @@ pub(crate) enum WindowEvent {
     /// Switches to the server and opens a worktree of one of its projects.
     OpenRemoteWorktree(crate::hosts::ServerId, WorktreeRef),
     CopyFromLocal(crate::hosts::ServerId),
+    DisconnectServer(crate::hosts::ServerId),
+    ReconnectServer(crate::hosts::ServerId),
     OpenLocalSession(SessionId),
     OpenLocalWorktree(WorktreeRef),
     OpenSettings(SettingsRequest),
@@ -6092,6 +6094,33 @@ impl Root {
                     });
                 }
             }
+            WindowEvent::DisconnectServer(server_id) => {
+                if let Some(reg) = HostRegistry::try_global(cx) {
+                    match reg.update(cx, |r, cx| r.disconnect_remote(server_id, cx)) {
+                        Ok(()) => self.recovery.cancel(server_id),
+                        Err(err) => {
+                            let active = self.active_shell().clone();
+                            active.update(cx, |s, cx| {
+                                s.notice = Some(Notice::Failed(err));
+                                cx.notify();
+                            });
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            WindowEvent::ReconnectServer(server_id) => {
+                if let Some(reg) = HostRegistry::try_global(cx)
+                    && let Err(err) = reg.update(cx, |r, cx| r.reconnect_remote(server_id, cx))
+                {
+                    let active = self.active_shell().clone();
+                    active.update(cx, |s, cx| {
+                        s.notice = Some(Notice::Failed(err));
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            }
             WindowEvent::OpenLocalSession(session) => {
                 self.activate_host(HostId::Local, window, cx);
                 if let Some(local) = self.shell_for(&HostId::Local).cloned() {
@@ -6366,11 +6395,11 @@ impl Root {
                 }
                 cx.notify();
             }
-            HostAction::NewAgent(host) => {
+            HostAction::OpenProject(host) => {
                 self.collapsed_hosts.remove(&host);
                 self.activate_host(host.clone(), window, cx);
                 if let Some(shell) = self.shell_for(&host).cloned() {
-                    shell.update(cx, |s, cx| s.new_agent(cx));
+                    shell.update(cx, |s, cx| s.open_project(window, cx));
                 }
             }
             HostAction::Reconnect(server_id) => {
@@ -6388,18 +6417,10 @@ impl Root {
             HostAction::Settings(server_id) => {
                 self.open_settings_on_local(SettingsRequest::Server(server_id), window, cx);
             }
-            HostAction::ServerMenu(server_id, _at) => {
-                let name = HostRegistry::try_global(cx).map_or_else(
-                    || server_id.to_string(),
-                    |r| {
-                        r.read(cx)
-                            .host_display_name(&HostId::Remote(server_id.clone()))
-                            .to_owned()
-                    },
-                );
+            HostAction::ServerMenu(server_id, at) => {
                 let active = self.active_shell().clone();
                 active.update(cx, |s, cx| {
-                    s.hint(format!("Manage {name} in Settings → Servers"), cx);
+                    s.open_menu_at(menu::MenuTarget::RemoteHost(server_id), at, cx);
                 });
             }
             HostAction::OpenWhileAwayTarget { host, target } => {
@@ -6466,9 +6487,11 @@ impl Root {
                 event,
                 SidebarEvent::Select(_)
                     | SidebarEvent::Choose(_, _)
+                    | SidebarEvent::ChooseWorktree(_, _)
                     | SidebarEvent::SelectWorktree(_)
                     | SidebarEvent::SelectProject(_)
                     | SidebarEvent::FlipProject(_)
+                    | SidebarEvent::OpenProject
                     | SidebarEvent::OpenChanges(_, _)
                     | SidebarEvent::OpenSubagent(_)
                     | SidebarEvent::OpenMenu(_, _)
@@ -6480,7 +6503,10 @@ impl Root {
                 self.collapsed_hosts.remove(&host);
                 for (other_host, other_mounted) in &self.shells {
                     if other_host != &host {
-                        other_mounted.shell.update(cx, |s, _| s.chosen.clear());
+                        other_mounted.shell.update(cx, |s, _| {
+                            s.chosen.clear();
+                            s.chosen_worktrees.clear();
+                        });
                     }
                 }
                 self.activate_host(host.clone(), window, cx);
@@ -8509,6 +8535,112 @@ pub(crate) mod tests {
         .unwrap();
         win.read_with(cx, |root, _| {
             assert_eq!(root.active_host(), &remote2_id);
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn open_project_from_inactive_remote_host_switches_active_host_and_opens_chooser(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_ui::theme;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(
+            Channel::parse("test-open-remote-proj").unwrap(),
+            dir.path(),
+            0,
+        );
+        let reg = cx.update(|cx| {
+            theme::init(cx);
+            crate::init_window_appearance(cx);
+            chasm_editor::init(cx);
+            chasm_ui::menu::init(cx);
+            chasm_markup_view::init(cx);
+            super::init(cx);
+            let reg = HostRegistry::init_offline(cx);
+            crate::actions::Actions::init(cx);
+            reg
+        });
+        let sid = ServerId::parse("srv-remote").unwrap();
+        let remote_id = HostId::Remote(sid.clone());
+        let rec = ServerRecord::new(
+            sid,
+            "chasm-remote-test",
+            "chasm-remote-test",
+            "store-r",
+            "stable",
+        );
+        reg.update(cx, |r, cx| {
+            r.attach_remote_offline(rec, cx).unwrap();
+        });
+        let win = cx.add_window(|window, cx| super::Root::new(paths, window, cx));
+        cx.run_until_parked();
+
+        // Starting on HostId::Local, clicking Open project… under the remote
+        // host must activate that remote host and show its project chooser.
+        win.read_with(cx, |root, _| {
+            assert_eq!(root.active_host(), &HostId::Local);
+        })
+        .unwrap();
+        win.update(cx, |root, window, cx| {
+            root.handle_hosted_sidebar_event(
+                remote_id.clone(),
+                crate::sidebar::SidebarEvent::OpenProject,
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        win.read_with(cx, |root, cx| {
+            assert_eq!(root.active_host(), &remote_id);
+            let remote_shell = root.shell_for(&remote_id).unwrap();
+            assert!(
+                remote_shell.read(cx).chooser.is_some(),
+                "remote project chooser should open on the newly active remote shell"
+            );
+            assert!(root.shell().read(cx).chooser.is_none());
+        })
+        .unwrap();
+
+        // Right-clicking a remote host row (`HostAction::ServerMenu`) opens the
+        // native context menu on the active shell without switching hosts.
+        let sid_menu = ServerId::parse("srv-menu").unwrap();
+        let rec_menu = ServerRecord::new(
+            sid_menu.clone(),
+            "build-box",
+            "dev@build-box",
+            "store-m",
+            "stable",
+        );
+        reg.update(cx, |r, cx| {
+            r.attach_remote_offline(rec_menu, cx).unwrap();
+        });
+        cx.run_until_parked();
+        win.update(cx, |root, window, cx| {
+            root.handle_host_action(
+                crate::sidebar::hosts::HostAction::ServerMenu(
+                    sid_menu.clone(),
+                    gpui::point(gpui::px(40.), gpui::px(120.)),
+                ),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        win.read_with(cx, |root, cx| {
+            assert_eq!(root.active_host(), &remote_id);
+            let active = root.active_shell().read(cx);
+            let open = active.menu.as_ref().expect("context menu should open");
+            assert_eq!(
+                open.target,
+                crate::sidebar::menu::MenuTarget::RemoteHost(sid_menu)
+            );
         })
         .unwrap();
     }
