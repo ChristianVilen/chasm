@@ -1416,7 +1416,7 @@ pub fn keys_card(
     let prefix = crate::keymap::prefix_label(keymap);
     let prefixed = groups(keymap, popups, here);
     let mut bands = vec![Band {
-        title: (!prefixed.is_empty()).then(|| band_title("Shortcuts", None)),
+        title: (!prefixed.is_empty()).then(|| band_title("Shortcuts", None, cx)),
         groups: direct_groups(keymap, popups, here),
     }];
     if !prefixed.is_empty() {
@@ -1426,6 +1426,7 @@ pub fn keys_card(
                 Some(format!(
                     "tmux style: press {prefix}, release it, then a key"
                 )),
+                cx,
             )),
             groups: prefixed,
         });
@@ -1435,10 +1436,10 @@ pub fn keys_card(
 }
 
 /// A band's title, and a muted note after it if it has one.
-fn band_title(text: &'static str, note: Option<String>) -> Div {
+fn band_title(text: &'static str, note: Option<String>, cx: &gpui::App) -> Div {
     div()
         .flex()
-        .items_baseline()
+        .items_center()
         .gap(style::r(8.))
         .child(
             div()
@@ -1449,7 +1450,7 @@ fn band_title(text: &'static str, note: Option<String>) -> Div {
         .children(note.map(|note| {
             div()
                 .min_w_0()
-                .ty(style::ty::CAPTION)
+                .ty_beside(style::ty::CAPTION, CARD, cx)
                 .text_color(style::muted())
                 .child(note)
         }))
