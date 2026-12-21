@@ -523,10 +523,10 @@ pub fn phase_word(phase: SubagentPhase) -> &'static str {
     }
 }
 
-/// The colour a subagent's phase is told in.
+/// The colour a subagent's phase is told in, in words.
 pub fn phase_color(phase: SubagentPhase) -> gpui::Rgba {
     match phase {
-        SubagentPhase::Starting | SubagentPhase::Working => crate::style::working(),
+        SubagentPhase::Starting | SubagentPhase::Working => crate::style::working_text(),
         SubagentPhase::NeedsApproval | SubagentPhase::Stopped => crate::style::wait(),
         SubagentPhase::Finished => crate::style::muted(),
         SubagentPhase::Failed => crate::style::fail(),
@@ -541,7 +541,7 @@ pub fn phase_glyph(phase: SubagentPhase) -> AnyElement {
     let color = phase_color(phase);
     let glyph = match phase {
         SubagentPhase::Starting | SubagentPhase::Working => {
-            return status_icon(Icon::StatusRunning, I12, color);
+            return status_icon(Icon::StatusRunning, I12, crate::style::working());
         }
         SubagentPhase::NeedsApproval => Icon::StatusApproval,
         SubagentPhase::Finished => Icon::StatusDone,

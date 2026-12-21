@@ -25,7 +25,7 @@ pub(super) fn dock_counts(live: &[Subagent]) -> Vec<(String, Rgba)> {
             let needs = if asking == 1 { "needs" } else { "need" };
             (format!("{asking} {needs} approval"), style::wait())
         }),
-        (working > 0).then(|| (format!("{working} working"), style::working())),
+        (working > 0).then(|| (format!("{working} working"), style::working_text())),
     ]
     .into_iter()
     .flatten()

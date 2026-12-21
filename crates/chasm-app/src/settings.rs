@@ -258,7 +258,7 @@ const APPEARANCE: &[Row] = &[
     row(
         "ui.spinner_color",
         "Working indicator colour",
-        "Colour for working agents and their elapsed time. Named colours adapt to the active theme; config.yaml also accepts #rrggbb.",
+        "Colour of the working indicator: spinners and running status icons. Named colours adapt to the active theme; config.yaml also accepts #rrggbb.",
         Control::SpinnerColor,
     ),
     row(

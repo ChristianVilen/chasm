@@ -57,7 +57,7 @@ ui:
   dark_theme: default
   text_size: 14              # body text size in px (11–22)
   spinner: spinner           # working-agent animation style
-  spinner_color: green       # named theme colour or #rrggbb
+  spinner_color: green       # working indicator only: named theme colour or #rrggbb
   inactive_pane_opacity: 0.62 # 0 to 1 (default: 0.62); 1 disables dimming on split panes
   usage_meters: columns      # columns or stacked
   window_decorations: client # Linux only: client (default) or server

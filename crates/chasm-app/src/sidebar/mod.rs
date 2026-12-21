@@ -2477,10 +2477,10 @@ pub fn status_label(
             Some(cmd) => (format!("Idle · {cmd} running"), style::soft()),
             None => ("Idle".into(), style::soft()),
         },
-        SessionStatus::Working {} => ("Working".into(), style::working()),
+        SessionStatus::Working {} => ("Working".into(), style::working_text()),
         SessionStatus::Blocked {} => ("Waiting".into(), style::soft()),
         SessionStatus::Ended { starting: true, .. } => {
-            ("Starting the agent…".into(), style::working())
+            ("Starting the agent…".into(), style::working_text())
         }
         SessionStatus::Ended {
             outcome, stopped, ..
@@ -2498,7 +2498,7 @@ pub fn status_label(
     }
     if let Some(setup) = row.setup {
         let (label, color) = match setup {
-            Setup::Running => ("Setting up the worktree", style::working()),
+            Setup::Running => ("Setting up the worktree", style::working_text()),
             Setup::Failed => ("Setup failed", style::fail()),
             Setup::Interrupted => ("Setup interrupted", style::wait()),
         };
@@ -2516,13 +2516,17 @@ pub fn status_label(
         })
     });
     if let Some(crew) = crew {
-        let (glyph, color) = match crew.tone {
-            crate::subagents::status::Tone::Run => (Icon::StatusRunning, style::working()),
-            crate::subagents::status::Tone::Wait => (Icon::StatusApproval, style::wait()),
+        let (glyph, tone, color) = match crew.tone {
+            crate::subagents::status::Tone::Run => {
+                (Icon::StatusRunning, style::working(), style::working_text())
+            }
+            crate::subagents::status::Tone::Wait => {
+                (Icon::StatusApproval, style::wait(), style::wait())
+            }
         };
         return StatusLabel {
             glyph,
-            tone: color,
+            tone,
             text: crew.text,
             color,
             also: crew.also,

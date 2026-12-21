@@ -135,7 +135,7 @@ pub(super) fn folded_summary(
         *counts.entry(label).or_insert(0usize) += 1;
     }
     if working > 0 {
-        return HeadingSummary::Text(format!("{working} working"), style::working());
+        return HeadingSummary::Text(format!("{working} working"), style::working_text());
     }
 
     // Leave room for the project name and at least the "+N" marker.

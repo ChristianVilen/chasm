@@ -5679,6 +5679,14 @@ pub(crate) mod tests {
             assert_eq!(spin::spinner_style(), SpinnerStyle::PulseBars);
             assert_eq!(style::working(), scheme::DEFAULT.accent);
             assert_eq!(style::run(), scheme::DEFAULT.run);
+            // Only the indicator glyph takes the setting; words about work,
+            // such as the turn clock, stay in the run colour.
+            assert_eq!(style::working_text(), scheme::DEFAULT.run);
+            let working =
+                crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Working {});
+            let label = crate::sidebar::status_label(Some(&working), true, None);
+            assert_eq!(label.tone, scheme::DEFAULT.accent);
+            assert_eq!(label.color, scheme::DEFAULT.run);
             theme::color_revision(cx)
         });
 

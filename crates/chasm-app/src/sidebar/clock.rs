@@ -111,7 +111,7 @@ pub(super) fn slot(row: &AgentRow, now_ms: i64) -> Option<Slot> {
     Some(match phase(row, now_ms)? {
         Phase::Working { worked_ms } => Slot {
             text: run_time(worked_ms),
-            color: style::working(),
+            color: style::working_text(),
             tip: Some("How long this turn has worked".to_owned()),
         },
         Phase::Waiting {
@@ -228,7 +228,10 @@ mod tests {
         let now = 1_000_000;
         let row = working(now - 252 * SECOND, 75 * SECOND);
         let shown = slot(&row, now).unwrap();
-        assert_eq!((shown.text.as_str(), shown.color), ("5m", style::run()));
+        assert_eq!(
+            (shown.text.as_str(), shown.color),
+            ("5m", style::working_text())
+        );
         assert_eq!(words(&row, now).as_deref(), Some("working 5m 27s"));
         // Past a minute it changes on the minute of work.
         assert_eq!(next_change(&row, now), Some(now + 33 * SECOND));

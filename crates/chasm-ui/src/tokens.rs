@@ -51,11 +51,21 @@ pub mod color {
         static SPINNER_COLOR: Cell<SpinnerColor> = const { Cell::new(SpinnerColor::Green) };
     }
 
-    /// The configured working-agent indicator colour resolved against the
-    /// active [`ColorScheme`].
+    /// The configured working-indicator colour (`ui.spinner_color`)
+    /// resolved against the active [`ColorScheme`]. For glyphs only:
+    /// spinners, running status icons and current-step marks. Words about
+    /// work take [`working_text`].
     #[inline]
     pub fn working() -> Rgba {
         current().spinner_color(SPINNER_COLOR.get())
+    }
+
+    /// The colour of words about work ("Working", "2 working", an elapsed
+    /// turn clock): the scheme's run colour, whatever `ui.spinner_color`
+    /// says.
+    #[inline]
+    pub fn working_text() -> Rgba {
+        current().run
     }
 
     /// Resolves a specific `ui.spinner_color` against the active [`ColorScheme`].
