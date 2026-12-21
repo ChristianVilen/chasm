@@ -62,7 +62,7 @@ impl Merge<'_> {
         }
     }
 
-    fn error(&mut self, line: u32, key: &str, message: String) {
+    pub(crate) fn error(&mut self, line: u32, key: &str, message: String) {
         self.diagnostics
             .push(Diagnostic::error(Some(line), Some(key.to_owned()), message));
     }
@@ -504,12 +504,7 @@ impl Merge<'_> {
                 continue;
             };
             let Kind::Seq(items) = &node.kind else {
-                self.error(
-                    node.line,
-                    &label,
-                    format!("expected a list, not {}", node.kind_name()),
-                );
-                continue;
+                continue; // Only lists are kept.
             };
             let actions: Vec<_> = items
                 .iter()

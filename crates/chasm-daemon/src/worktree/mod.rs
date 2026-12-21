@@ -286,7 +286,7 @@ struct Request {
     effort: Option<String>,
     /// The issue the new worktree is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    issue: Option<u64>,
+    issue: Option<chasm_worktree::snapshot::IssueRef>,
     /// The inspection a removal is checked against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<RemoveToken>,

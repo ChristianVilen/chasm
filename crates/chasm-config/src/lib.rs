@@ -1823,8 +1823,15 @@ impl Merge<'_> {
                 continue;
             }
             if let Some(list) = sections::GITHUB_ACTIONS.iter().position(|a| *a == path) {
-                if !entry.value.is_null() {
+                if matches!(entry.value.kind, Kind::Seq(_)) {
                     self.github_actions[list] = Some((entry.value.clone(), shown, source));
+                } else if !entry.value.is_null() {
+                    let kind = entry.value.kind_name();
+                    self.error(
+                        entry.value.line,
+                        &shown,
+                        format!("expected a list, not {kind}"),
+                    );
                 }
                 continue;
             }

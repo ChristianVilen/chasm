@@ -174,7 +174,12 @@ pub(super) fn plan(
                 }
             }
             request.harness = Some(*harness);
-            request.issue = *issue;
+            // The number is one of the repository the project's row shows;
+            // without one it names no issue.
+            request.issue = issue.and_then(|number| {
+                let repo = shared.publisher.repo_url(project_id)?;
+                Some(chasm_worktree::snapshot::IssueRef { repo, number })
+            });
             if let Some(selector) = pr {
                 if !name.trim().is_empty() || base.is_some() {
                     return Err(fail(
@@ -281,7 +286,7 @@ pub(super) fn plan(
         Action::RestoreWorktree { snapshot, .. } => {
             let found =
                 chasm_worktree::snapshot::find(&tools, &project.root, snapshot).map_err(fail)?;
-            request.issue = found.issue;
+            request.issue.clone_from(&found.issue);
             Plan::Create(Box::new(
                 chasm_worktree::snapshot::restore_plan(&tools, &project, &found).map_err(fail)?,
             ))

@@ -9,9 +9,11 @@
 //! on the project's row. A failed read keeps the last answer and is retried
 //! with backoff. With no `gh`, or `gh` not signed in to a profile's account
 //! on a host, the answers it can't give are forgotten and the reads wait,
-//! which is not an error.
+//! which is not an error. An answer is also forgotten once what `gh` runs as
+//! for its project changes.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -56,10 +58,18 @@ pub struct Known {
     pub repo: Repo,
     /// The last answer; `None` before one, and while `gh` can't answer.
     pub found: Option<Inbox>,
+    /// `gh` is missing, or not signed in to the account its reads use.
+    pub unavailable: bool,
 }
 
 /// Written by the inbox thread, read by the global actor and fetches.
 pub type GithubState = Mutex<HashMap<ProjectId, Known>>;
+
+/// The web URL of `project`'s repository on GitHub, as last read.
+pub(crate) fn repo_url(state: &GithubState, project: &ProjectId) -> Option<String> {
+    let state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    state.get(project).map(|k| k.repo.url())
+}
 
 /// Between two reads of a repository.
 const EVERY: Duration = Duration::from_secs(5 * 60);
@@ -82,6 +92,13 @@ fn ms(d: Duration) -> i64 {
 /// A profile and a host.
 type Account = (String, String);
 
+/// What `gh` runs as for a project: its profile and environment.
+#[derive(PartialEq)]
+struct Credentials {
+    profile: String,
+    env: Vec<(OsString, OsString)>,
+}
+
 /// Wall-clock times, so that sleep counts towards the wait, read from the
 /// system clock even while a demo holds its own still.
 #[derive(Default)]
@@ -96,6 +113,8 @@ struct Entry {
     unlisted: bool,
     /// The account it waits for `gh` to be signed in to.
     waiting: Option<Account>,
+    /// What its last read ran as, or would have; its answer is of this.
+    used: Option<Credentials>,
 }
 
 struct Worker {
@@ -186,6 +205,26 @@ impl Worker {
         }
     }
 
+    /// Drops `project`'s answer as one `gh` can't give now, and publishes
+    /// that.
+    fn unavailable(&self, project: &ProjectId) {
+        let changed = self.state().get_mut(project).is_some_and(|k| {
+            let had = k.found.take().is_some();
+            !std::mem::replace(&mut k.unavailable, true) || had
+        });
+        if changed {
+            self.publish(project);
+        }
+    }
+
+    fn credentials(&self, project: &ProjectId) -> Option<Credentials> {
+        let config = self.settings.config();
+        let (profile, tools) = pr::tools_of(&self.db, &config, &self.tools, project).ok()?;
+        let mut env = tools.env;
+        env.sort();
+        Some(Credentials { profile, env })
+    }
+
     /// The level set for `project`, by itself or the config.
     fn set_level(&self, project: &ProjectId) -> Result<Option<GithubLevel>, String> {
         let choice = github_inbox::choice(&self.db, project).map_err(|e| e.to_string())?;
@@ -202,7 +241,12 @@ impl Worker {
                     let mut state = self.state();
                     let changed = state.get(&project).is_none_or(|k| k.repo != repo);
                     if changed {
-                        state.insert(project.clone(), Known { repo, found: None });
+                        let known = Known {
+                            repo,
+                            found: None,
+                            unavailable: self.missing_until > system_ms(),
+                        };
+                        state.insert(project.clone(), known);
                     }
                     changed
                 };
@@ -259,6 +303,7 @@ impl Worker {
             }
             InboxMsg::Focused => {}
             InboxMsg::Reconfigured => {
+                self.forget_other_accounts();
                 let changed: Vec<ProjectId> = (self.entries.iter())
                     .filter(|(id, e)| {
                         e.failures > 0 || self.set_level(id).is_ok_and(|set| set != e.set)
@@ -271,6 +316,28 @@ impl Worker {
                         e.failures = 0;
                     }
                 }
+            }
+        }
+    }
+
+    /// Drops the answers of projects whose `gh` now runs as something else,
+    /// and reads them at once.
+    fn forget_other_accounts(&mut self) {
+        let other: Vec<ProjectId> = (self.entries.iter())
+            .filter(|(id, e)| e.used.is_some() && self.credentials(id) != e.used)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in other {
+            self.drop_answer(&id);
+            // A sign-out found of the old one says nothing of the new one.
+            if let Some(account) = self.account(&id) {
+                self.signed_out.remove(&account);
+            }
+            if let Some(e) = self.entries.get_mut(&id) {
+                e.due_ms = 0;
+                e.failures = 0;
+                e.waiting = None;
+                e.used = None;
             }
         }
     }
@@ -350,26 +417,40 @@ impl Worker {
             }
         };
         let account = (profile, repo.host.clone());
+        let used = self.credentials(project);
         let entry = self.entries.entry(project.clone()).or_default();
+        entry.used = used;
         if let Some(&until) = self.signed_out.get(&account)
             && until > now
         {
             entry.due_ms = until;
             entry.waiting = Some(account);
-            self.drop_answer(project);
+            self.unavailable(project);
             return false;
         }
         entry.waiting = None;
         entry.tried_ms = now;
-        let answer = inbox::read(&tools, &self.gh, &repo, pr::GH_TIMEOUT);
+        let pace = pr::scaled(PACE);
+        let answer = inbox::read(&tools, &self.gh, &repo, pr::GH_TIMEOUT, pace);
         self.paced_until = system_ms() + ms(PACE);
+        // The config or the project's profile may have changed while `gh`
+        // ran: what it said is of another account then.
+        let used = self.credentials(project);
+        if let Some(e) = self.entries.get_mut(project)
+            && e.used != used
+        {
+            e.due_ms = 0;
+            e.used = None;
+            self.drop_answer(project);
+            return true;
+        }
         match answer {
             Ok(found) => self.answered(project, &repo, account, found),
             Err(GhError::Missing) => {
                 self.missing_until = system_ms() + ms(PAUSE);
                 let ids: Vec<ProjectId> = self.state().keys().cloned().collect();
                 for id in ids {
-                    self.drop_answer(&id);
+                    self.unavailable(&id);
                 }
             }
             Err(e @ GhError::Unauthenticated(_)) => {
@@ -386,7 +467,7 @@ impl Worker {
                         e.due_ms = until;
                         e.waiting = Some(account.clone());
                     }
-                    self.drop_answer(&id);
+                    self.unavailable(&id);
                 }
             }
             Err(e) => self.failed(project, &e.to_string()),
@@ -401,6 +482,9 @@ impl Worker {
             Err(e) => return self.failed(project, &e),
         };
         let level = github_inbox::level(None, set, &repo.owner, &found.viewer);
+        if let Some(known) = self.state().get_mut(project) {
+            known.unavailable = false;
+        }
         if level != GithubLevel::Off {
             if let Err(e) = github_inbox::record(&mut self.db, project, &repo.url(), &found, level)
             {

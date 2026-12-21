@@ -2917,3 +2917,18 @@ fn a_github_prompt_takes_the_items_url_and_number() {
         "7: https://github.com/o/r/pull/7 {title}"
     );
 }
+
+#[test]
+fn a_channels_github_actions_that_are_no_list_leave_the_files() {
+    let parsed = parse(
+        "github:\n  issue_actions: [{ name: a, prompt: a }]\n\
+         channels:\n  dev-x:\n    github:\n      issue_actions: nope\n",
+    );
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:6: channels.dev-x.github.issue_actions: expected a list, not a scalar"]
+    );
+    let github = parsed.config.unwrap().github;
+    assert_eq!(github.issue_actions.len(), 1);
+    assert_eq!(github.issue_actions[0].name, "a");
+}

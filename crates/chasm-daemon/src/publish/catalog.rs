@@ -34,6 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::{Catalog, DiffRead, DiffRequest, Tools, Worktree};
+use chasm_core::clock::system_ms;
 use chasm_protocol::{DiffStat, ProjectId, ProjectKind, ProjectRow, WorktreeRow};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -312,6 +313,8 @@ pub(crate) fn spawn(
                 continue;
             }
             let config = settings.config();
+            // Before git lists the worktrees.
+            let listed_ms = system_ms();
             let registered = register(&db, &tools, &path, open, project.as_ref(), &config)
                 .and_then(|(mut row, worktrees, catalog)| {
                     if let Some(rename) = &rename {
@@ -351,7 +354,7 @@ pub(crate) fn spawn(
                         .map(|w| w.path.as_path())
                         .collect();
                     if let Err(e) =
-                        crate::github_inbox::prune_issue_links(&db, &row.id, &registered)
+                        crate::github_inbox::prune_issue_links(&db, &row.id, &registered, listed_ms)
                     {
                         eprintln!("chasmd: forgetting removed worktrees' issues: {e}");
                     }

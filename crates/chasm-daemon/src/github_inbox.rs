@@ -10,8 +10,10 @@ use std::path::Path;
 use chasm_catalog::github::Repo;
 use chasm_catalog::inbox::{Inbox, Involves, Item, Kind};
 use chasm_config::Config;
+use chasm_core::clock::system_ms;
 use chasm_model::config::GithubLevel;
 use chasm_protocol::{FetchBody, FetchError, GithubItem, ProjectGithub, ProjectId};
+use chasm_worktree::snapshot::IssueRef;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::publish::inbox::GithubState;
@@ -158,7 +160,8 @@ pub(crate) fn see(
 
 /// `project` on GitHub as the user sees it: its summary, and its items at
 /// the level in force, new ones first. `None` for a project with no
-/// repository on GitHub. Counts and list come from here alone, so they
+/// repository on GitHub, and for one `gh` can't answer for unless it is Off,
+/// which only its row's menu can undo. Counts and list come from here alone, so they
 /// can't disagree.
 pub(crate) fn view(
     db: &Connection,
@@ -166,11 +169,11 @@ pub(crate) fn view(
     config: &Config,
     project: &ProjectId,
 ) -> rusqlite::Result<Option<(ProjectGithub, Vec<GithubItem>)>> {
-    let Some((repo, found)) = state
+    let Some((repo, found, unavailable)) = state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(project)
-        .map(|known| (known.repo.clone(), known.found.clone()))
+        .map(|known| (known.repo.clone(), known.found.clone(), known.unavailable))
     else {
         return Ok(None);
     };
@@ -180,6 +183,9 @@ pub(crate) fn view(
             .as_ref()
             .map(|f| level(None, None, &repo.owner, &f.viewer))
     });
+    if unavailable && in_force != Some(GithubLevel::Off) {
+        return Ok(None);
+    }
     let mut github = ProjectGithub {
         url: repo.url(),
         choice,
@@ -279,22 +285,29 @@ fn item(repo: &Repo, item: &Item, new: bool) -> GithubItem {
     }
 }
 
-/// Records that the worktree at `path` was made for issue `number`, or for
-/// none, in place of whatever was recorded of an earlier one there.
+/// Records that the worktree at `path` was made for `issue`, or for none, in
+/// place of whatever was recorded of an earlier one there.
 pub(crate) fn link_issue(
     db: &Connection,
     project: &ProjectId,
     path: &str,
-    number: Option<u64>,
+    issue: Option<&IssueRef>,
 ) -> rusqlite::Result<()> {
     db.execute(
         "DELETE FROM github_issue_worktrees WHERE project_id = ?1 AND path = ?2",
         params![project.0, path],
     )?;
-    if let Some(number) = number {
+    if let Some(issue) = issue {
         db.execute(
-            "INSERT INTO github_issue_worktrees (project_id, path, number) VALUES (?1, ?2, ?3)",
-            params![project.0, path, number as i64],
+            "INSERT INTO github_issue_worktrees (project_id, path, number, repo, linked_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                project.0,
+                path,
+                issue.number as i64,
+                issue.repo,
+                system_ms()
+            ],
         )?;
     }
     Ok(())
@@ -304,25 +317,37 @@ pub(crate) fn link_issue(
 pub(crate) fn issue_links(
     db: &Connection,
     project: &ProjectId,
-) -> rusqlite::Result<HashMap<String, u64>> {
-    db.prepare_cached("SELECT path, number FROM github_issue_worktrees WHERE project_id = ?1")?
-        .query_map([&project.0], |r| {
-            Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))
-        })?
-        .collect()
+) -> rusqlite::Result<HashMap<String, IssueRef>> {
+    db.prepare_cached(
+        "SELECT path, repo, number FROM github_issue_worktrees WHERE project_id = ?1",
+    )?
+    .query_map([&project.0], |r| {
+        let issue = IssueRef {
+            repo: r.get(1)?,
+            number: r.get::<_, i64>(2)? as u64,
+        };
+        Ok((r.get(0)?, issue))
+    })?
+    .collect()
 }
 
 /// Forgets the issues of the worktrees of `project` that git no longer
-/// registers, `registered` being those it does: one added later at the same
-/// path is another worktree.
+/// registers, `registered` being those it did at `listed_ms`: one added
+/// later at the same path is another worktree. A link made since then may be
+/// of a worktree the list is too old to have, so it stays.
 pub(crate) fn prune_issue_links(
     db: &Connection,
     project: &ProjectId,
     registered: &[&Path],
+    listed_ms: i64,
 ) -> rusqlite::Result<()> {
     for path in issue_links(db, project)?.into_keys() {
         if !registered.contains(&Path::new(&path)) {
-            link_issue(db, project, &path, None)?;
+            db.execute(
+                "DELETE FROM github_issue_worktrees \
+                 WHERE project_id = ?1 AND path = ?2 AND linked_ms < ?3",
+                params![project.0, path, listed_ms],
+            )?;
         }
     }
     Ok(())

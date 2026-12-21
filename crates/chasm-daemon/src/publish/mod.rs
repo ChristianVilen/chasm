@@ -696,6 +696,13 @@ pub struct Publisher {
     pub github: Arc<inbox::GithubState>,
 }
 
+impl Publisher {
+    /// The web URL of `project`'s repository on GitHub, as last read.
+    pub(crate) fn repo_url(&self, project: &chasm_protocol::ProjectId) -> Option<String> {
+        inbox::repo_url(&self.github, project)
+    }
+}
+
 impl Drop for Publisher {
     /// Gone with chasmd: the global actor, woken, sees that and ends.
     fn drop(&mut self) {

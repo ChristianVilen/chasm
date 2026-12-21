@@ -629,7 +629,7 @@ pub(super) fn store(
             // A create leaves the issue it was asked for, or none, in
             // place of whatever its path had; a removal leaves none.
             let link = match (&op.plan, &result) {
-                (Plan::Create(plan), _) => Some((&plan.path, op.request.issue)),
+                (Plan::Create(plan), _) => Some((&plan.path, op.request.issue.as_ref())),
                 (
                     Plan::Remove(plan),
                     ActResult::Done {

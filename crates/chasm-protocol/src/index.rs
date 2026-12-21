@@ -542,7 +542,8 @@ pub struct ProjectRow {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ProjectImage>,
     /// Its repository on GitHub, and what is new there; `None` without one,
-    /// or while nothing is known of it.
+    /// while nothing is known of it, and while `gh` is missing or signed out
+    /// unless the project is Off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<ProjectGithub>,
 }
@@ -649,7 +650,8 @@ pub struct WorktreeRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<PullRequest>,
     /// The number of the GitHub issue it was made for
-    /// ([`Action::CreateWorktree`](crate::Action::CreateWorktree)).
+    /// ([`Action::CreateWorktree`](crate::Action::CreateWorktree)), while
+    /// the project is of that issue's repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<u64>,
 }

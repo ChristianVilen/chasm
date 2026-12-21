@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::thread;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -104,10 +105,17 @@ fn join(newest: Vec<Item>, involving: Vec<Item>) -> Vec<Item> {
     items
 }
 
-/// Reads `repo`'s inbox, each `gh` run getting SIGTERM after `timeout`.
+/// Reads `repo`'s inbox, each `gh` run getting SIGTERM after `timeout` and
+/// each after the first starting `pace` after the one before ended.
 /// An error anywhere, in any page of any search, fails the whole read: a
 /// partial answer would make old items look new in a later one.
-pub fn read(tools: &Tools, gh: &Path, repo: &Repo, timeout: Duration) -> Result<Inbox, GhError> {
+pub fn read(
+    tools: &Tools,
+    gh: &Path,
+    repo: &Repo,
+    timeout: Duration,
+    pace: Duration,
+) -> Result<Inbox, GhError> {
     let run = |query: &str, vars: &[(String, String)]| {
         let query = format!("{query}{FRAGMENTS}");
         let out = github::graphql(tools, gh, &repo.host, &query, vars, timeout)?;
@@ -154,6 +162,7 @@ pub fn read(tools: &Tools, gh: &Path, repo: &Repo, timeout: Duration) -> Result<
                 GhError::Failed("GitHub named no cursor for a search's next page".into())
             })?;
             let vars = [var("q", search), var("c", &cursor)];
+            thread::sleep(pace);
             page = parse::<More>(&run(MORE, &vars)?)?.search;
         }
     }
@@ -339,6 +348,15 @@ mod tests {
     /// Reads an inbox from a `gh` that prints `first`, then `more[c]` when
     /// asked for the page after cursor `c`, and exits with `status`.
     fn read_stub(first: &Value, more: &[(&str, Value)], status: i32) -> Result<Inbox, GhError> {
+        read_paced(first, more, status, Duration::ZERO)
+    }
+
+    fn read_paced(
+        first: &Value,
+        more: &[(&str, Value)],
+        status: i32,
+        pace: Duration,
+    ) -> Result<Inbox, GhError> {
         let dir = tempfile::tempdir().unwrap();
         let mut script = "#!/bin/sh\ncase \"$*\" in\n".to_owned();
         for (i, (cursor, page)) in more.iter().enumerate() {
@@ -353,7 +371,7 @@ mod tests {
         std::fs::write(&gh, script).unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let repo = Repo::github("acme", "widget");
-        read(&Tools::inherit(), &gh, &repo, Duration::from_secs(10))
+        read(&Tools::inherit(), &gh, &repo, Duration::from_secs(10), pace)
     }
 
     fn involvement(inbox: &Inbox) -> Vec<(u64, Option<Involves>)> {
@@ -454,6 +472,25 @@ mod tests {
             let err = read_stub(&first, &[], status).unwrap_err();
             assert!(matches!(err, GhError::Failed(_)), "{err:?}");
         }
+    }
+
+    #[test]
+    fn each_further_page_waits_for_the_pace() {
+        let first = answer(
+            open(0, &[]),
+            open(0, &[]),
+            [
+                none(),
+                search(&[issue(1)], Some("a1")),
+                search(&[issue(2)], Some("m1")),
+            ],
+        );
+        let page = json!({"data": {"search": none()}});
+        let more = [("a1", page.clone()), ("m1", page)];
+        let pace = Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        read_paced(&first, &more, 0, pace).unwrap();
+        assert!(started.elapsed() >= 2 * pace);
     }
 
     #[test]

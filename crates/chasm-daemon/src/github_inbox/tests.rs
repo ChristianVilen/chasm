@@ -73,6 +73,7 @@ impl Fixture {
             Known {
                 repo,
                 found: Some(found),
+                unavailable: false,
             },
         );
     }
@@ -295,4 +296,22 @@ fn without_a_choice_the_config_then_the_owner_decides() {
     f.config.github.show_new = Some(Everything);
     assert_eq!(f.view().0.level, Some(Everything));
     assert_eq!(f.view().0.choice, None);
+}
+
+#[test]
+fn pruning_by_an_older_listing_keeps_a_link_made_since() {
+    let f = Fixture::new();
+    let issue = IssueRef {
+        repo: "https://github.com/acme/widget".into(),
+        number: 7,
+    };
+    let listed_ms = system_ms();
+    // The worktree is added and linked after git listed them.
+    link_issue(&f.db, &f.project, "/src/p-7", Some(&issue)).unwrap();
+    prune_issue_links(&f.db, &f.project, &[], listed_ms).unwrap();
+    assert_eq!(issue_links(&f.db, &f.project).unwrap().len(), 1);
+    // A later listing without it means it is gone.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    prune_issue_links(&f.db, &f.project, &[], system_ms()).unwrap();
+    assert!(issue_links(&f.db, &f.project).unwrap().is_empty());
 }

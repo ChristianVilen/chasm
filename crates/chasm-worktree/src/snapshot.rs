@@ -47,9 +47,9 @@ pub struct Snapshot {
     /// The pull request its removal went by.
     #[serde(default)]
     pub pr: Option<String>,
-    /// The number of the issue the worktree was made for.
+    /// The issue the worktree was made for.
     #[serde(default)]
-    pub issue: Option<u64>,
+    pub issue: Option<IssueRef>,
     pub index_tree: String,
     pub work_tree: String,
 }
@@ -61,8 +61,30 @@ pub struct Provenance {
     pub reason: Option<String>,
     /// The pull request the removal went by.
     pub pr: Option<String>,
-    /// The number of the issue the worktree was made for.
-    pub issue: Option<u64>,
+    /// The issue the worktree was made for.
+    pub issue: Option<IssueRef>,
+}
+
+/// A GitHub issue: its number means nothing outside its repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRef {
+    /// The repository's web URL.
+    pub repo: String,
+    pub number: u64,
+}
+
+impl IssueRef {
+    fn url(&self) -> String {
+        format!("{}/issues/{}", self.repo, self.number)
+    }
+
+    fn parse(url: &str) -> Option<Self> {
+        let (repo, number) = url.rsplit_once("/issues/")?;
+        Some(Self {
+            repo: repo.to_owned(),
+            number: number.parse().ok()?,
+        })
+    }
 }
 
 /// Commits what `inspection` found and points a new ref at it.
@@ -135,8 +157,8 @@ pub fn take(
     if let Some(pr) = &pr {
         trailers.push_str(&format!("Chasm-Pr: {pr}\n"));
     }
-    if let Some(issue) = why.issue {
-        trailers.push_str(&format!("Chasm-Issue: {issue}\n"));
+    if let Some(issue) = &why.issue {
+        trailers.push_str(&format!("Chasm-Issue: {}\n", issue.url()));
     }
     let message = format!(
         "chasm: removed worktree {}\n\n{trailers}",
@@ -180,7 +202,7 @@ pub fn take(
             head: token.head.clone(),
             reason,
             pr,
-            issue: why.issue,
+            issue: why.issue.clone(),
             index_tree: token.index_tree.clone(),
             work_tree: token.work_tree.clone(),
         });
@@ -246,7 +268,7 @@ pub fn list(tools: &Tools, root: &Path) -> Result<Vec<Snapshot>, String> {
                 head: trailer("Head"),
                 reason: trailer("Reason"),
                 pr: trailer("Pr"),
-                issue: trailer("Issue").and_then(|n| n.parse().ok()),
+                issue: trailer("Issue").and_then(|url| IssueRef::parse(&url)),
                 index_tree: trailer("Index-Tree")?,
                 work_tree,
             })

@@ -20,16 +20,16 @@ use support::app::App;
 use support::live::{Live, link_script};
 
 /// Logs each inbox query in `$DIR/inbox-calls` and prints `$DIR/inbox`,
-/// after `$DIR/hold` is gone; signed out with `$DIR/signed-out`. Another
+/// after `$DIR/hold` is gone, both suffixed with `$GH_WHO`; signed out with `$DIR/signed-out`. Another
 /// query, for worktrees' pull requests, gets `$DIR/pulls`.
 const STUB: &str = r#"#!/bin/sh
 DIR="$(dirname "$0")"
 case "$*" in
 *"viewer{login}"*)
   echo x >> "$DIR/inbox-calls"
-  while [ -e "$DIR/hold" ]; do sleep 0.1; done
+  while [ -e "$DIR/hold$GH_WHO" ]; do sleep 0.1; done
   [ -e "$DIR/signed-out" ] && { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
-  cat "$DIR/inbox" ;;
+  cat "$DIR/inbox$GH_WHO" ;;
 *)
   cat "$DIR/pulls" ;;
 esac
@@ -105,6 +105,11 @@ impl Fixture {
 
     /// [`Self::new`], chasmd started with `vars` as well.
     fn with_vars(items: &[It], vars: &[(&'static str, &'static str)]) -> Self {
+        Self::with_config(items, vars, "")
+    }
+
+    /// [`Self::with_vars`], chasmd's config file holding `config`.
+    fn with_config(items: &[It], vars: &[(&'static str, &'static str)], config: &str) -> Self {
         let stub = tempfile::tempdir().unwrap();
         let gh = stub.path().join("gh");
         link_script(&gh, STUB);
@@ -117,7 +122,7 @@ impl Fixture {
         let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
         let mut all = vec![(GH_BIN_ENV, gh)];
         all.extend_from_slice(vars);
-        let live = Live::with_vars(&[], &all);
+        let live = Live::with_config(&[], &all, config);
 
         let repo = live.env.home.path().join("repo");
         fs::create_dir(&repo).unwrap();
@@ -368,22 +373,95 @@ fn levels_apply_at_once_and_off_or_unlisted_projects_run_no_gh() {
     assert_eq!(f.github().choice, Some(GithubLevel::ForMe));
 }
 
-/// Signed out, nothing is counted and no total shown; signed in again, the
-/// counts come back.
+/// The row's word on GitHub once it says nothing, or once it says what
+/// `cond` accepts.
+fn row_github(f: &mut Fixture, what: &str, cond: impl Fn(Option<&ProjectGithub>) -> bool) {
+    let index = f.index;
+    f.app.wait(what, |app| {
+        project(app, index).is_some_and(|p| cond(p.github.as_ref()))
+    });
+}
+
+/// Signed out, the row says nothing of GitHub, unless the project is Off,
+/// which only its menu can undo; signed in again, the counts come back.
 #[test]
 fn signed_out_shows_nothing_until_it_recovers() {
     let mut f = Fixture::looked(&[issue(1)]);
     f.answer(&[issue(1), issue(2)]);
     f.wait("the new issue", |g| new(g) == (1, 0));
     write(f.stub.path(), "signed-out", "");
-    f.wait("nothing while signed out", |g| {
-        new(g) == (0, 0) && g.open_issues == 0
-    });
+    row_github(&mut f, "nothing while signed out", |g| g.is_none());
     assert!(f.fetch().is_empty());
-    fs::remove_file(f.stub.path().join("signed-out")).unwrap();
-    f.wait("the counts again", |g| {
-        new(g) == (1, 0) && g.open_issues == 2
+
+    f.set(Some(GithubLevel::Off));
+    row_github(&mut f, "the way to turn it on", |g| {
+        g.is_some_and(|g| g.level == Some(GithubLevel::Off))
     });
+    f.set(None);
+    row_github(&mut f, "nothing again", |g| g.is_none());
+
+    fs::remove_file(f.stub.path().join("signed-out")).unwrap();
+    f.wait("the counts again", |g| g.open_issues == 2);
+}
+
+/// With no `gh` the row says nothing of GitHub.
+#[test]
+fn without_gh_the_row_says_nothing_of_github() {
+    let mut f = Fixture::with_vars(&[issue(1)], &[UNIT, (GH_BIN_ENV, "/nonexistent/gh")]);
+    f.list();
+    row_github(&mut f, "nothing without gh", |g| g.is_none());
+}
+
+/// A profile running `gh` as the account `who`, which the stub answers for
+/// from files suffixed with it.
+fn profile_of(who: &str) -> String {
+    format!("profiles:\n  work:\n    default: true\n    env: {{ GH_WHO: '{who}' }}\n")
+}
+
+/// Changing what a profile's `gh` runs as drops the previous account's
+/// answer and reads at once, on chasmd's own schedule, where the next read
+/// is minutes away.
+#[test]
+fn another_account_in_the_config_is_read_at_once() {
+    let mut f = Fixture::with_config(&[issue(1)], &[], &profile_of("-a"));
+    write(f.stub.path(), "inbox-a", &inbox(&[issue(1)]));
+    f.list();
+    f.wait("the first account's answer", |g| g.open_issues == 1);
+
+    write(
+        f.stub.path(),
+        "inbox-b",
+        &inbox(&[issue(1), issue(2), issue(3)]),
+    );
+    write(f.stub.path(), "hold-b", "");
+    f.live.env.write_config(&profile_of("-b"));
+    f.wait("the first account's answer gone", |g| g.open_issues == 0);
+    fs::remove_file(f.stub.path().join("hold-b")).unwrap();
+    f.wait("the second account's answer", |g| g.open_issues == 3);
+}
+
+/// An answer still on its way for the previous account is dropped.
+#[test]
+fn an_answer_for_the_previous_account_does_not_land() {
+    let mut f = Fixture::with_config(&[issue(1)], &[], &profile_of("-a"));
+    write(f.stub.path(), "inbox-a", &inbox(&[issue(1)]));
+    write(f.stub.path(), "inbox-b", &inbox(&[issue(1), issue(2)]));
+    write(f.stub.path(), "hold-a", "");
+    write(f.stub.path(), "hold-b", "");
+    f.list();
+    let stub = f.stub.path().to_owned();
+    f.app
+        .wait("the held query", |_| stub.join("inbox-calls").exists());
+    f.live.env.write_config(&profile_of("-b"));
+    // Nothing published shows that chasmd read it.
+    std::thread::sleep(Duration::from_secs(2));
+    fs::remove_file(stub.join("hold-a")).unwrap();
+    f.app.wait("the second account's query", |_| {
+        fs::read_to_string(stub.join("inbox-calls")).is_ok_and(|c| c.lines().count() == 2)
+    });
+    assert_eq!(f.github().open_issues, 0);
+    fs::remove_file(stub.join("hold-b")).unwrap();
+    f.wait("the second account's answer", |g| g.open_issues == 2);
 }
 
 /// A pull request checked out in a worktree stops counting, and stays seen
@@ -471,4 +549,44 @@ fn a_slow_inbox_answer_does_not_delay_a_worktrees_pull_request() {
     assert_eq!(f.github().open_issues, 0, "still held");
     fs::remove_file(stub.join("hold")).unwrap();
     f.wait("the inbox", |g| g.open_issues == 1);
+}
+
+/// A pull request of a repository of the same name on another host is not
+/// the inbox's.
+#[test]
+fn a_checked_out_pull_request_of_another_host_stays_new() {
+    let host = ("GH_HOST", "ghe.example.com");
+    let mut f = Fixture::with_vars(&[issue(1)], &[UNIT, host]);
+    f.list();
+    f.wait("the first look", |g| g.open_issues == 1);
+    f.answer(&[issue(1), pull(7)]);
+    f.wait("the new pull request", |g| new(g) == (0, 1));
+    write(
+        f.stub.path(),
+        "pulls",
+        r#"{"data":{"r0":{"b0":{"nodes":[{"number":7,"url":"https://ghe.example.com/Acme/widget/pull/7","state":"OPEN","isDraft":false,"reviewDecision":null,"baseRefName":"main","baseRepository":{"nameWithOwner":"Acme/widget"},"headRepository":{"nameWithOwner":"Acme/widget"},"statusCheckRollup":null}]}}}}"#,
+    );
+    for args in [
+        &[
+            "remote",
+            "add",
+            "ent",
+            "git@ghe.example.com:Acme/widget.git",
+        ][..],
+        &["update-ref", "refs/remotes/ent/feature", "HEAD"],
+        &["worktree", "add", "-q", "../repo-wt", "-b", "feature"],
+        &["config", "branch.feature.remote", "ent"],
+        &["config", "branch.feature.merge", "refs/heads/feature"],
+    ] {
+        git(&f.repo, args);
+    }
+    let index = f.index;
+    f.app.wait("the worktree's pull request", |app| {
+        matches!(&app.store.get(index).unwrap().view, View::Index(rows)
+            if rows.values().any(|r| matches!(r, Row::Worktree(w) if w.pr.is_some())))
+    });
+    // A later answer, so that the row has caught up with the worktree's.
+    f.answer(&[issue(1), issue(2), pull(7)]);
+    let g = f.wait("the next answer", |g| g.new_issues == 1);
+    assert_eq!(new(&g), (1, 1));
 }

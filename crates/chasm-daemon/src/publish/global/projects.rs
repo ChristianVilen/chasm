@@ -70,7 +70,7 @@ impl Actor {
                 path: key.1,
             }));
         }
-        let issues = self.read_issue_links(&row.id);
+        let issues = self.read_issues(&row.id);
         for (key, mut worktree) in fresh {
             let old = self.index.worktrees.get(&key);
             worktree.issue = match &issues {
@@ -195,17 +195,24 @@ impl Actor {
         }
     }
 
-    /// The issue of each of `id`'s worktrees, by path. None if it can't be
-    /// read, to keep what is published.
-    fn read_issue_links(&self, id: &ProjectId) -> Option<HashMap<String, u64>> {
-        crate::github_inbox::issue_links(&self.setup.db, id)
+    /// The issue number of each of `id`'s worktrees, by path, for those
+    /// made for an issue of the repository the project is of now. None if it
+    /// can't be read, to keep what is published.
+    fn read_issues(&self, id: &ProjectId) -> Option<HashMap<String, u64>> {
+        let links = crate::github_inbox::issue_links(&self.setup.db, id)
             .inspect_err(|e| eprintln!("chasmd: cannot read project {}'s issues: {e}", id.0))
-            .ok()
+            .ok()?;
+        let repo = super::super::inbox::repo_url(&self.setup.github, id);
+        let current = links
+            .into_iter()
+            .filter(|(_, issue)| Some(&issue.repo) == repo.as_ref())
+            .map(|(path, issue)| (path, issue.number));
+        Some(current.collect())
     }
 
     /// [`GlobalMsg::IssueLinks`].
     pub(super) fn issue_links(&mut self, id: &ProjectId) {
-        let Some(issues) = self.read_issue_links(id) else {
+        let Some(issues) = self.read_issues(id) else {
             return;
         };
         let mut ops = Vec::new();
@@ -235,6 +242,8 @@ impl Actor {
     /// [`GlobalMsg::Github`].
     pub(super) fn github(&mut self, id: &ProjectId) {
         self.see_worktree_prs(id);
+        // The repository may be another one.
+        self.issue_links(id);
         match super::db::project_by_id(&self.setup.db, id) {
             Ok(Some(row)) => {
                 if let Some(ops) = self.reread_project(row) {
@@ -258,11 +267,10 @@ impl Actor {
         let checked_out = (self.index.worktrees.iter())
             .filter(|((project, _), _)| project == id)
             .filter_map(|(_, w)| w.pr.as_ref())
+            // By its URL: its base doesn't say the host.
             .filter(|pr| {
-                pr.base.as_ref().is_some_and(|base| {
-                    base.owner.eq_ignore_ascii_case(&repo.owner)
-                        && base.name.eq_ignore_ascii_case(&repo.name)
-                })
+                pr.url
+                    .eq_ignore_ascii_case(&format!("{}/pull/{}", repo.url(), pr.number))
             });
         for pr in checked_out {
             if let Err(e) = crate::github_inbox::see(&self.setup.db, id, pr.number, true) {

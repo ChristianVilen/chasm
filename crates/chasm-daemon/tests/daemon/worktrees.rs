@@ -94,6 +94,30 @@ impl Fixture {
 
     /// With `hooks` in place of [`HOOKS`].
     fn with_hooks(timeout_ms: u64, hooks: &str, extra: &str, scripts: &[&str]) -> Self {
+        Self::build(timeout_ms, hooks, extra, scripts, None)
+    }
+
+    /// A repository on GitHub, known to chasmd as such, on a machine with
+    /// no `gh`.
+    fn on_github(timeout_ms: u64) -> Self {
+        let fx = Self::build(timeout_ms, HOOKS, "", &[], Some(GITHUB_REMOTE));
+        let mut app = App::new(&fx.live);
+        let index = app.subscribe(Topic::Index {});
+        app.wait("its repository", |app| {
+            index_rows(app, index)
+                .iter()
+                .any(|r| matches!(r, Row::Project(p) if p.github.is_some()))
+        });
+        fx
+    }
+
+    fn build(
+        timeout_ms: u64,
+        hooks: &str,
+        extra: &str,
+        scripts: &[&str],
+        remote: Option<&str>,
+    ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = fs::canonicalize(tmp.path()).unwrap();
         let recorder = dir.join("recorder");
@@ -114,6 +138,9 @@ impl Fixture {
         fs::write(root.join("README"), "hello\n").unwrap();
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-q", "-m", "init"]);
+        if let Some(url) = remote {
+            git(&root, &["remote", "add", "origin", url]);
+        }
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
         let live = Live::with_config(
             scripts,
@@ -121,6 +148,9 @@ impl Fixture {
                 (NAMING_BIN_ENV, leak(namer.to_string_lossy().into_owned())),
                 // Codex can't start, whatever the machine has installed.
                 (chasm_codex::launch::BIN_ENV, "/nonexistent/codex"),
+                (chasm_daemon::publish::pr::GH_BIN_ENV, "/nonexistent/gh"),
+                // Refs are read again every 200 ms.
+                ("CHASM_TEST_PR_UNIT_MS", "10"),
             ],
             &format!(
                 "terminal: {{ shell: /bin/sh }}\nworktree: {{ hook_timeout: {timeout_ms}ms, hook_shell: ['{}', -c] }}\n",
@@ -3726,6 +3756,8 @@ fn create_uses_the_starting_directory_before_side_effects() {
     );
 }
 
+const GITHUB_REMOTE: &str = "git@github.com:acme/widget.git";
+
 /// `name`'s create, for issue `number`.
 fn create_for(fx: &Fixture, name: &str, number: u64) -> Action {
     let mut create = fx.create(name, false);
@@ -3782,7 +3814,7 @@ fn remove(app: &mut App, worktree: WorktreeRef) -> String {
 
 #[test]
 fn a_worktree_remembers_its_issue_until_removed_and_again_when_restored() {
-    let mut fx = Fixture::new(30_000);
+    let mut fx = Fixture::on_github(30_000);
     {
         let mut app = App::new(&fx.live);
         let index = app.subscribe(Topic::Index {});
@@ -3795,10 +3827,10 @@ fn a_worktree_remembers_its_issue_until_removed_and_again_when_restored() {
     let mut app = App::new(&fx.live);
     let index = app.subscribe(Topic::Index {});
     let path = fx.path("topic");
-    app.wait("the worktree indexed", |app| {
+    app.wait("the worktree and its issue", |app| {
         indexed(app, index, &path.to_string_lossy())
+            && issue_of(&fx, app, index, "topic") == Some(7)
     });
-    assert_eq!(issue_of(&fx, &app, index, "topic"), Some(7));
 
     let snapshot = remove(&mut app, fx.worktree("topic"));
     assert_eq!(issue_links(&fx), []);
@@ -3820,7 +3852,7 @@ fn a_worktree_remembers_its_issue_until_removed_and_again_when_restored() {
 
 #[test]
 fn a_create_links_its_issue_only_once_it_succeeds() {
-    let fx = Fixture::new(30_000);
+    let fx = Fixture::on_github(30_000);
     let mut app = App::new(&fx.live);
     let index = app.subscribe(Topic::Index {});
     let id = chasm_client::new_action_id();
@@ -3840,7 +3872,7 @@ fn a_create_links_its_issue_only_once_it_succeeds() {
 
 #[test]
 fn a_worktree_removed_with_git_forgets_its_issue() {
-    let fx = Fixture::new(30_000);
+    let fx = Fixture::on_github(30_000);
     let mut app = App::new(&fx.live);
     let index = app.subscribe(Topic::Index {});
     created(&app.act(create_for(&fx, "topic", 7)));
@@ -3852,4 +3884,40 @@ fn a_worktree_removed_with_git_forgets_its_issue() {
     git(&fx.root, &["worktree", "add", "-q", dir, "topic"]);
     app.wait("the new worktree", |app| indexed(app, index, dir));
     assert_eq!(issue_of(&fx, &app, index, "topic"), None);
+}
+
+#[test]
+fn a_worktrees_issue_shows_only_while_the_project_is_of_its_repository() {
+    let fx = Fixture::on_github(30_000);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    created(&app.act(create_for(&fx, "topic", 7)));
+    assert_eq!(issue_of(&fx, &app, index, "topic"), Some(7));
+
+    let set_url = |url: &str| git(&fx.root, &["remote", "set-url", "origin", url]);
+    set_url("git@github.com:other/widget.git");
+    app.wait("no issue of the other repository", |app| {
+        issue_of(&fx, app, index, "topic").is_none()
+    });
+    set_url(GITHUB_REMOTE);
+    app.wait("the issue again", |app| {
+        issue_of(&fx, app, index, "topic") == Some(7)
+    });
+
+    // A snapshot keeps the repository, whatever the project's is when it is
+    // restored.
+    set_url("git@github.com:other/widget.git");
+    app.wait("no issue of the other repository", |app| {
+        issue_of(&fx, app, index, "topic").is_none()
+    });
+    let snapshot = remove(&mut app, fx.worktree("topic"));
+    created(&app.act(Action::RestoreWorktree {
+        project: fx.project.clone(),
+        snapshot,
+    }));
+    assert_eq!(issue_of(&fx, &app, index, "topic"), None);
+    set_url(GITHUB_REMOTE);
+    app.wait("the restored worktree's issue", |app| {
+        issue_of(&fx, app, index, "topic") == Some(7)
+    });
 }
