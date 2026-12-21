@@ -262,3 +262,55 @@ fn a_video_card_shows_at_once_when_its_row_scrolls_back(cx: &mut TestAppContext)
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("markdown-video").is_some(), "kept");
 }
+
+/// An image keeps its pixels while its reply streams on past it,
+/// completes and its turn ends: its row changing around the file never
+/// reads the file again, which would leave its box empty until the read
+/// lands.
+#[gpui::test]
+fn markdown_images_are_read_once_as_their_reply_settles(cx: &mut TestAppContext) {
+    use super::super::attachments::{MediaReadQueue, images::local::Decoded};
+    use chasm_model::{ItemBody, RunSeq, TurnId};
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("shot.png");
+    image::RgbaImage::new(400, 300).save(&png).unwrap();
+    let (_chats, cx) = mount_split(cx);
+    serve_live(
+        cx,
+        vec![(1, running_live()), (2, live(1, "")), (3, live(1, ""))],
+        0,
+    );
+    let turn = Some(TurnId {
+        run: RunSeq(1),
+        n: 1,
+    });
+    let image = format!("Here:\n\n![shot]({})", png.display());
+    let mut row = reply(1, &image, ItemStatus::Streaming);
+    row.item.turn = turn;
+    serve_timeline(cx, 1, vec![row.clone()]);
+    find::tests::frames(cx);
+    let reads =
+        |cx: &mut VisualTestContext| cx.update(|_, cx| MediaReadQueue::<Decoded>::started(cx));
+    let shown = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| super::super::attachments::images::local::decoded_bytes(cx))
+    };
+    assert_eq!(reads(cx), 1);
+    assert!(shown(cx) > 0);
+    // The image's block settles as the next one starts, then the reply
+    // completes and its turn ends.
+    row.item.body = ItemBody::AssistantText {
+        text: format!("{image}\n\nMore."),
+        resume_at: None,
+    };
+    row.rev.n += 1;
+    timeline_delta(cx, 1, upsert(row.clone()));
+    find::tests::frames(cx);
+    row.item.status = ItemStatus::Complete;
+    row.rev.n += 1;
+    timeline_delta(cx, 2, upsert(row.clone()));
+    find::tests::frames(cx);
+    serve_live(cx, vec![(1, live(1, ""))], 1);
+    find::tests::frames(cx);
+    assert_eq!(reads(cx), 1);
+    assert!(shown(cx) > 0);
+}

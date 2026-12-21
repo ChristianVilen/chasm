@@ -43,6 +43,21 @@ struct MediaSlot<T> {
     read: Option<T>,
     failed: bool,
     size: Option<Size>,
+    /// The version of the row it was last drawn in.
+    ver: u64,
+    /// The file as it was when last read, to read again only if it
+    /// changed.
+    stamp: Option<Stamp>,
+    /// Counts the reads asked for, so that only the latest lands.
+    asked: u64,
+}
+
+/// What tells a file changed: its length and when it was last written.
+type Stamp = (u64, std::time::SystemTime);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 /// A local media preview as far as it has been read.
@@ -60,6 +75,8 @@ struct MediaJob {
     path: PathBuf,
     chat: gpui::WeakEntity<crate::chat::ChatView>,
     ix: usize,
+    /// The slot's [`MediaSlot::asked`] when asked.
+    asked: u64,
 }
 
 /// Bounded concurrent read queue for local media previews in chat rows.
@@ -67,6 +84,9 @@ pub(super) struct MediaReadQueue<T: MediaRead> {
     queue: VecDeque<(gpui::WeakEntity<MediaSlot<T>>, MediaJob)>,
     active: usize,
     bytes: usize,
+    /// Counts reads started, for tests.
+    #[cfg(test)]
+    started: usize,
 }
 
 impl<T: MediaRead> Default for MediaReadQueue<T> {
@@ -75,6 +95,8 @@ impl<T: MediaRead> Default for MediaReadQueue<T> {
             queue: VecDeque::new(),
             active: 0,
             bytes: 0,
+            #[cfg(test)]
+            started: 0,
         }
     }
 }
@@ -86,6 +108,16 @@ impl<T: MediaRead> MediaReadQueue<T> {
         cx.try_global::<Self>().map_or(0, |r| r.bytes)
     }
 
+    #[cfg(test)]
+    pub(super) fn started(cx: &App) -> usize {
+        cx.try_global::<Self>().map_or(0, |r| r.started)
+    }
+
+    /// The preview of the file at `path` in row `ix`, kept for as long as
+    /// the row draws it. A change to the row that leaves the file as it
+    /// was, such as its block settling as its reply streams, keeps the
+    /// pixels; a changed file is read again, its old pixels shown until
+    /// the new ones land.
     pub(super) fn load(
         path: PathBuf,
         chat: gpui::WeakEntity<crate::chat::ChatView>,
@@ -93,49 +125,55 @@ impl<T: MediaRead> MediaReadQueue<T> {
         window: &mut Window,
         cx: &mut App,
     ) -> Media<T> {
-        let version = chat
+        let (key, ver) = chat
             .read_with(cx, |chat, _| {
-                chat.rows
-                    .get(ix)
-                    .map(|row| crate::chat::model::rehash(row.ver, &row.key))
+                chat.rows.get(ix).map(|row| {
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    std::hash::Hash::hash(&row.key, &mut h);
+                    (std::hash::Hasher::finish(&h), row.ver)
+                })
             })
             .ok()
             .flatten()
             .unwrap_or_default();
-        let id = crate::chat::model::rehash(version, &path);
+        let id = crate::chat::model::rehash(key, &path);
         let state = window.use_keyed_state((T::KEY, id as usize), cx, |_, cx| {
             cx.on_release(|state: &mut MediaSlot<T>, cx| {
                 if let Some(value) = state.read.take() {
-                    if T::BUDGET.is_some() {
-                        cx.default_global::<Self>().bytes -= value.decoded_bytes();
-                    }
-                    value.drop_images(cx);
+                    Self::release(value, cx);
                 }
             })
             .detach();
-            let size = T::probe(&path);
+            let mut slot = MediaSlot {
+                read: None,
+                failed: false,
+                size: T::probe(&path),
+                ver,
+                stamp: stamp(&path),
+                asked: 0,
+            };
             if let Some(value) = T::kept(&path) {
                 if T::BUDGET.is_some() {
                     cx.default_global::<Self>().bytes += value.decoded_bytes();
                 }
-                return MediaSlot {
-                    read: Some(value),
-                    failed: false,
-                    size,
-                };
+                slot.read = Some(value);
+            } else {
+                Self::ask(&mut slot, path.clone(), chat.clone(), ix, cx);
             }
-            let state = cx.weak_entity();
-            let reads = cx.default_global::<Self>();
-            if reads.queue.len() < 1024 {
-                reads.queue.push_back((state, MediaJob { path, chat, ix }));
-                Self::start(cx);
-            }
-            MediaSlot {
-                read: None,
-                failed: false,
-                size,
-            }
+            slot
         });
+        let changed = state.read(cx).ver != ver;
+        if changed {
+            state.update(cx, |slot, cx| {
+                slot.ver = ver;
+                let now = stamp(&path);
+                if now != slot.stamp {
+                    slot.stamp = now;
+                    slot.size = T::probe(&path);
+                    Self::ask(slot, path.clone(), chat.clone(), ix, cx);
+                }
+            });
+        }
         let slot = state.read(cx);
         Media {
             id,
@@ -143,6 +181,37 @@ impl<T: MediaRead> MediaReadQueue<T> {
             failed: slot.failed,
             size: slot.size,
         }
+    }
+
+    /// Queues a read of `path` into `slot`, which lands in place of any
+    /// read before it.
+    fn ask(
+        slot: &mut MediaSlot<T>,
+        path: PathBuf,
+        chat: gpui::WeakEntity<crate::chat::ChatView>,
+        ix: usize,
+        cx: &mut gpui::Context<MediaSlot<T>>,
+    ) {
+        slot.asked += 1;
+        let job = MediaJob {
+            path,
+            chat,
+            ix,
+            asked: slot.asked,
+        };
+        let state = cx.weak_entity();
+        let reads = cx.default_global::<Self>();
+        if reads.queue.len() < 1024 {
+            reads.queue.push_back((state, job));
+            Self::start(cx);
+        }
+    }
+
+    fn release(value: T, cx: &mut App) {
+        if T::BUDGET.is_some() {
+            cx.default_global::<Self>().bytes -= value.decoded_bytes();
+        }
+        value.drop_images(cx);
     }
 
     fn start(cx: &mut App) {
@@ -155,31 +224,51 @@ impl<T: MediaRead> MediaReadQueue<T> {
                 continue;
             }
             reads.active += 1;
-            let MediaJob { path, chat, ix } = job;
+            #[cfg(test)]
+            {
+                reads.started += 1;
+            }
+            let MediaJob {
+                path,
+                chat,
+                ix,
+                asked,
+            } = job;
             let task = T::spawn(path, cx);
             cx.spawn(async move |cx| {
                 let value = task.await;
                 cx.update(|cx| {
                     cx.default_global::<Self>().active -= 1;
-                    let _ = state.update(cx, |state, cx| {
+                    let landed = state.update(cx, |state, cx| {
+                        if state.asked != asked {
+                            // A later read of a changed file lands instead.
+                            return Err(value);
+                        }
+                        let old = state.read.take();
+                        let freed = old.as_ref().map_or(0, T::decoded_bytes);
+                        state.failed = false;
                         match value {
                             Some(value) => {
-                                if let Some(budget) = T::BUDGET {
-                                    let bytes = value.decoded_bytes();
-                                    let reads = cx.default_global::<Self>();
-                                    if reads.bytes + bytes > budget {
-                                        // Over budget, it degrades to its
-                                        // link rather than a blank box.
+                                let bytes = value.decoded_bytes();
+                                let reads = cx.default_global::<Self>();
+                                match T::BUDGET {
+                                    // Over budget, it degrades to its link
+                                    // rather than a blank box.
+                                    Some(budget) if reads.bytes - freed + bytes > budget => {
                                         state.failed = true;
-                                    } else {
+                                        value.drop_images(cx);
+                                    }
+                                    Some(_) => {
                                         reads.bytes += bytes;
                                         state.read = Some(value);
                                     }
-                                } else {
-                                    state.read = Some(value);
+                                    None => state.read = Some(value),
                                 }
                             }
                             None => state.failed = true,
+                        }
+                        if let Some(old) = old {
+                            Self::release(old, cx);
                         }
                         let _ = chat.update(cx, |chat, cx| {
                             if ix < chat.rows.len() {
@@ -187,7 +276,11 @@ impl<T: MediaRead> MediaReadQueue<T> {
                                 cx.notify();
                             }
                         });
+                        Ok(())
                     });
+                    if let Ok(Err(Some(value))) = landed {
+                        value.drop_images(cx);
+                    }
                     Self::start(cx);
                 });
             })
