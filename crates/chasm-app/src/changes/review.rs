@@ -292,10 +292,74 @@ pub fn is_test(path: &str) -> bool {
             .any(|end| stem.ends_with(end) && stem.len() > end.len())
 }
 
+/// Changed lines a hunk of a modified file holds, as an estimate: the
+/// count that best fits typical edits to code.
+const LINES_PER_HUNK: u64 = 16;
+
+/// git's lines of context either side of a hunk's changes.
+const CONTEXT: u64 = 3;
+
+/// Rows a patch read is cut to; chasmd cuts at the same.
+const MOST_ROWS: u64 = 20_000;
+
+/// The rows a file's diff will likely have, from its status and its
+/// lines `(added, deleted)`, before its patch is read: stacked, or side
+/// by side, where a deleted line and an added one share a row. A new or
+/// deleted file is one hunk with no context; a modified one has
+/// [`CONTEXT`] either side of each hunk and a gap between hunks.
+pub fn estimated_rows(status: char, (added, deleted): (u64, u64), split: bool) -> usize {
+    let changed = match split {
+        true => added.max(deleted),
+        false => added + deleted,
+    };
+    let rows = match status {
+        'A' | 'D' => changed,
+        _ => {
+            let hunks = (added + deleted).div_ceil(LINES_PER_HUNK).max(1);
+            changed + hunks * 2 * CONTEXT + (hunks - 1)
+        }
+    };
+    rows.clamp(1, MOST_ROWS) as usize
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chat::diff::patch_hunks;
+
+    #[test]
+    fn rows_are_estimated_from_the_lines_counted() {
+        // A new file is its lines.
+        assert_eq!(estimated_rows('A', (40, 0), false), 40);
+        assert_eq!(estimated_rows('D', (0, 12), true), 12);
+        // A small change is one hunk with context either side.
+        assert_eq!(estimated_rows('M', (2, 0), false), 2 + 6);
+        assert_eq!(estimated_rows('M', (1, 1), false), 2 + 6);
+        // Side by side, a deleted line and its replacement share a row.
+        assert_eq!(estimated_rows('M', (1, 1), true), 1 + 6);
+        // A larger one is several hunks, with a gap between each.
+        assert_eq!(estimated_rows('M', (20, 12), false), 32 + 2 * 6 + 1);
+        // Never nothing, and never past what is read.
+        assert_eq!(estimated_rows('M', (0, 0), false), 6);
+        assert_eq!(estimated_rows('A', (0, 0), false), 1);
+        assert_eq!(estimated_rows('A', (90_000, 0), false), 20_000);
+    }
+
+    /// A modified file's estimate is the rows its patch prepares to when
+    /// its hunks hold [`LINES_PER_HUNK`] changed lines each.
+    #[test]
+    fn estimate_matches_a_patch_of_typical_hunks() {
+        let hunk: Vec<String> = (0..16)
+            .map(|i| match i {
+                3..8 => format!("-old {i}"),
+                8..13 => format!("+new {i}"),
+                _ => format!(" same {i}"),
+            })
+            .collect();
+        let hunk: Vec<&str> = hunk.iter().map(String::as_str).collect();
+        let patch = rows(&[((10, 10), &hunk), ((200, 200), &hunk)]);
+        assert_eq!(estimated_rows('M', (10, 10), false), patch.rows.len());
+    }
 
     /// A diff of hunks, each its old and new start and its lines as a
     /// patch prints them, read as chasmd's patches are.

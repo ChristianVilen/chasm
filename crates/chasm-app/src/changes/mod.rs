@@ -187,6 +187,26 @@ enum Patch {
     Note(String),
 }
 
+/// What the panel last showed of a worktree's scope, shown again at once
+/// when the panel comes back to it, while it is read again.
+struct Kept {
+    worktree: WorktreeRef,
+    scope: ChangeScope,
+    /// The scope is where the worktree's default scope landed.
+    default: bool,
+    /// The agent whose turns `changes` lists.
+    turns_of: Option<SessionId>,
+    changes: Changes,
+    patches: HashMap<String, Patch>,
+    compares: HashMap<String, picture::Compare>,
+    /// The selected file, by path.
+    selected: Option<String>,
+    top: ListOffset,
+}
+
+/// Scopes [`Kept`] at most, the last shown kept.
+const KEPT: usize = 4;
+
 /// A patch asked for and not answered yet.
 struct Asked {
     id: FetchId,
@@ -356,6 +376,11 @@ pub struct ChangesView {
     /// The scope is the default for the worktree, not one picked: it
     /// falls back to the branch's changes when nothing is uncommitted.
     scope_default: bool,
+    /// The scope shown is where the worktree's default scope landed: the
+    /// uncommitted changes, or the branch's when there were none.
+    scope_landed: bool,
+    /// The scopes shown before, the latest last.
+    kept: Vec<Kept>,
     listing: Listing,
     /// The list asked for and not answered yet: one at a time.
     listing_req: Option<(FetchId, FetchReq)>,
@@ -561,6 +586,8 @@ impl ChangesView {
             quote: Default::default(),
             scope: ChangeScope::Uncommitted {},
             scope_default: true,
+            scope_landed: true,
+            kept: Vec::new(),
             listing: Listing::Loading,
             listing_req: None,
             listing_dirty: false,
@@ -731,6 +758,9 @@ impl ChangesView {
         // that ended may have settled since chasmd last said they changed.
         let turn_moved = !other_agent
             && recipient.as_ref().map(|r| r.working) != self.recipient.as_ref().map(|r| r.working);
+        if moved || turn_gone {
+            self.keep();
+        }
         let left = std::mem::replace(&mut self.worktree, worktree);
         self.recipient = recipient;
         if other_agent {
@@ -749,7 +779,9 @@ impl ChangesView {
         if moved || turn_gone {
             self.scope = ChangeScope::Uncommitted {};
             self.scope_default = true;
+            self.scope_landed = true;
             self.clear();
+            self.restore();
         }
         cx.notify();
         if moved || turn_gone || other_agent {
@@ -869,6 +901,80 @@ impl ChangesView {
         self.relist();
     }
 
+    /// Keeps what the panel shows of its worktree's scope, to show at
+    /// once when it comes back to it.
+    fn keep(&mut self) {
+        let Some(worktree) = self.worktree.clone() else {
+            return;
+        };
+        if !matches!(self.listing, Listing::Ready(_)) {
+            return;
+        }
+        let selected = self.selected_file().map(|f| f.path.clone());
+        let Listing::Ready(changes) = std::mem::replace(&mut self.listing, Listing::Loading) else {
+            unreachable!("checked");
+        };
+        let scope = self.scope.clone();
+        self.kept
+            .retain(|k| !(k.worktree == worktree && k.scope == scope));
+        self.kept.push(Kept {
+            worktree,
+            scope,
+            default: self.scope_landed,
+            turns_of: self.recipient.as_ref().map(|r| r.id),
+            changes,
+            patches: std::mem::take(&mut self.patches),
+            compares: std::mem::take(&mut self.compares),
+            selected,
+            top: self.list.logical_scroll_top(),
+        });
+        if self.kept.len() > KEPT {
+            self.kept.remove(0);
+        }
+    }
+
+    /// Shows what was kept of the worktree's scope, as it was, until it
+    /// is read again: a worktree shown at its default scope comes back
+    /// to where that landed. True if something was kept.
+    fn restore(&mut self) -> bool {
+        let Some(worktree) = &self.worktree else {
+            return false;
+        };
+        let at = (self.kept.iter())
+            .rposition(|k| &k.worktree == worktree && self.scope_default && k.default)
+            .or_else(|| {
+                (self.kept.iter()).rposition(|k| &k.worktree == worktree && k.scope == self.scope)
+            });
+        let Some(at) = at else {
+            return false;
+        };
+        let kept = self.kept.remove(at);
+        if kept.scope != self.scope {
+            // The default landed on the branch's changes: the uncommitted
+            // ones were none.
+            self.scope = kept.scope;
+            self.scope_default = false;
+        }
+        if self.turns.is_empty() && kept.turns_of == self.recipient.as_ref().map(|r| r.id) {
+            self.turns = kept.changes.turns.clone();
+        }
+        // Read again before they show as current.
+        self.generation += 1;
+        self.patches = kept.patches;
+        for patch in self.patches.values_mut() {
+            if let Patch::Ready { stale, .. } = patch {
+                *stale = true;
+            }
+        }
+        self.compares = kept.compares;
+        self.listing = Listing::Ready(kept.changes);
+        self.selected = (kept.selected).and_then(|p| self.files().iter().position(|f| f.path == p));
+        self.retree();
+        self.relist();
+        self.list.scroll_to(kept.top);
+        true
+    }
+
     /// The list couldn't be read: nothing of the last one is drawn.
     fn failed(&mut self, why: String) {
         self.clear();
@@ -980,8 +1086,11 @@ impl ChangesView {
         if scope == self.scope {
             return self.refresh(cx);
         }
+        self.keep();
         self.scope = scope;
+        self.scope_landed = false;
         self.clear();
+        self.restore();
         self.refresh(cx);
     }
 
@@ -1053,7 +1162,12 @@ impl ChangesView {
             && changes.omitted == 0
             && changes.unavailable.is_none()
         {
-            return self.set_scope(ChangeScope::Branch {}, cx);
+            // Nothing of the uncommitted changes shown, if kept, is kept
+            // again: they are gone.
+            self.listing = Listing::Loading;
+            self.set_scope(ChangeScope::Branch {}, cx);
+            self.scope_landed = true;
+            return;
         }
         if changes.turn_gone {
             // A rewind discarded the turn shown: the latest left, else the
@@ -1142,6 +1256,7 @@ impl ChangesView {
             return;
         }
         self.ignore_whitespace = ignore;
+        self.kept.clear();
         self.patches.clear();
         self.wanted.clear();
         self.relist();
@@ -1487,6 +1602,11 @@ impl ChangesView {
         });
         if gone.is_empty() && changed.is_empty() {
             return;
+        }
+        if self.items.is_empty() {
+            // A list filling from empty starts at its top: the list would
+            // keep a scroll at its start after the items put there.
+            self.list.reset(0);
         }
         let focus = self.editor_focus.clone();
         self.list.splice_focusable(
@@ -2739,6 +2859,141 @@ mod tests {
         listed_files(&view, paths, cx);
         cx.run_until_parked();
         (view, cx)
+    }
+
+    fn other_worktree() -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/other".into(),
+        }
+    }
+
+    /// Every file of `paths` in one scroll, the first's patch read as
+    /// 200 lines.
+    fn long_scroll<'a>(
+        paths: &[&str],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
+        let (view, cx) = tree_panel(paths, cx);
+        view.update(cx, |view, cx| view.set_all_files(true, cx));
+        cx.run_until_parked();
+        let lines: Vec<String> = (0..200).map(|i| format!("+line {i}")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        patched_with(&view, &lines, cx);
+        (view, cx)
+    }
+
+    /// Another worktree's list starts at its top, however far down the
+    /// last one was scrolled.
+    #[gpui::test]
+    fn another_worktree_starts_at_the_top(cx: &mut TestAppContext) {
+        let (view, cx) = long_scroll(&["a.txt", "b.txt"], cx);
+        view.update(cx, |view, _| {
+            view.list.scroll_to(ListOffset {
+                item_ix: 120,
+                offset_in_item: px(4.),
+            })
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.set_target(Some(other_worktree()), Some(recipient(false)), cx);
+        });
+        // Longer than the view.
+        let paths: Vec<String> = (0..80).map(|i| format!("f{i:02}.txt")).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        listed_files(&view, &paths, cx);
+        cx.run_until_parked();
+        let top = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+        assert_eq!(top, ListOffset::default());
+    }
+
+    /// Back at a worktree, its list and patches show at once as they
+    /// were, scrolled where they were, while they are read again; the
+    /// list read replaces them without moving the view.
+    #[gpui::test]
+    fn a_worktree_comes_back_as_it_was_while_read_again(cx: &mut TestAppContext) {
+        let (view, cx) = long_scroll(&["a.txt", "b.txt"], cx);
+        let at = ListOffset {
+            item_ix: 120,
+            offset_in_item: px(4.),
+        };
+        view.update(cx, |view, _| view.list.scroll_to(at));
+        cx.run_until_parked();
+        let items = view.read_with(cx, |view, _| view.items.clone());
+        view.update(cx, |view, cx| {
+            view.set_target(Some(other_worktree()), Some(recipient(false)), cx);
+        });
+        listed_files(&view, &["c.txt"], cx);
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(matches!(view.listing, Listing::Ready(_)));
+            assert_eq!(view.items, items);
+            assert_eq!(view.list.logical_scroll_top(), at);
+            assert!(matches!(
+                view.patches.get("a.txt"),
+                Some(Patch::Ready { stale: true, .. })
+            ));
+            // It is read again.
+            assert!(view.listing_req.is_some());
+        });
+        listed_files(&view, &["a.txt", "b.txt"], cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.items, items);
+            assert_eq!(view.list.logical_scroll_top(), at);
+        });
+        // The other worktree was kept too, as its default landed.
+        view.update(cx, |view, cx| {
+            view.set_target(Some(other_worktree()), Some(recipient(false)), cx);
+        });
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.files().len(), 1);
+            assert_eq!(view.scope, ChangeScope::Uncommitted {});
+        });
+    }
+
+    /// Switching scopes keeps each one's list to show again at once.
+    #[gpui::test]
+    fn a_scope_comes_back_as_it_was(cx: &mut TestAppContext) {
+        let (view, cx) = long_scroll(&["a.txt", "b.txt"], cx);
+        view.update(cx, |view, cx| view.set_scope(ChangeScope::Branch {}, cx));
+        view.read_with(cx, |view, _| {
+            assert!(matches!(view.listing, Listing::Loading));
+        });
+        listed_files(&view, &["z.txt"], cx);
+        view.update(cx, |view, cx| {
+            view.set_scope(ChangeScope::Uncommitted {}, cx)
+        });
+        view.read_with(cx, |view, _| {
+            let paths: Vec<_> = view.files().iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(paths, ["a.txt", "b.txt"]);
+        });
+    }
+
+    /// A file whose patch isn't read yet is drawn as tall as its rows will
+    /// likely be.
+    #[gpui::test]
+    fn a_file_being_read_keeps_room_for_its_rows(cx: &mut TestAppContext) {
+        let (view, cx) = tree_panel(&["a.txt"], cx);
+        view.update(cx, |view, cx| {
+            let Listing::Ready(changes) = &mut view.listing else {
+                unreachable!()
+            };
+            changes.files[0].lines = Some((30, 10));
+            view.set_all_files(true, cx);
+        });
+        cx.run_until_parked();
+        let (list, at) = view.read_with(cx, |view, _| {
+            let at = view.items.iter().position(|i| *i == Item::Note(0));
+            (view.list.clone(), at.expect("its note"))
+        });
+        let row =
+            cx.update(|window, _| style::ty::CAPTION.code().line.to_pixels(window.rem_size()));
+        let rows = review::estimated_rows('M', (30, 10), false) as f32;
+        let height = list.bounds_for_item(at).unwrap().size.height;
+        assert!((height - row * rows).abs() <= px(1.), "{height:?}");
     }
 
     /// The line under the tree sizes it for every file shown, within a

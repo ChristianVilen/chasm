@@ -195,7 +195,31 @@ impl ChangesView {
                 }
                 let note = match self.patches.get(&path) {
                     Some(Patch::Note(note)) => note.as_str(),
-                    _ => "Reading the file's changes…",
+                    _ => {
+                        // As tall as its rows will likely be, so those
+                        // arriving move what is under them as little as
+                        // can be.
+                        let lines = self
+                            .files()
+                            .get(file)
+                            .and_then(|f| Some((f.status, f.lines?)));
+                        let rows = lines.map_or(1, |(status, lines)| {
+                            review::estimated_rows(status, lines, self.split_on)
+                        });
+                        let row = style::ty::CAPTION.code().line;
+                        return div()
+                            .h(gpui::rems(row.0 * rows as f32))
+                            .overflow_hidden()
+                            .child(chasm_ui::fade::after_loading_delay(
+                                ("changes-file-loading", file),
+                                div()
+                                    .px(style::space::S14)
+                                    .py(style::space::S10)
+                                    .ty(style::ty::LABEL)
+                                    .child(crate::chat::ui::shimmer("Reading the file's changes…")),
+                            ))
+                            .into_any_element();
+                    }
                 };
                 div()
                     .px(style::space::S14)

@@ -640,6 +640,9 @@ impl ChangesView {
 const BEFORE: &str = "Before";
 const AFTER: &str = "After";
 
+/// The height of a changed image's boxes before it is read.
+const PENDING_HEIGHT: Pixels = px(200.);
+
 /// One side of a changed image, as the image viewer goes through them.
 pub(super) struct DiffImage {
     /// The changed file's path.
@@ -816,8 +819,14 @@ impl ChangesView {
                         && compare.key == key
                     {
                         compare.sides = Some((side(before), side(after)));
-                        // Its height follows the images'.
-                        this.list.remeasure();
+                        // Its height follows the images'; the files' other
+                        // items keep theirs.
+                        let index = this.files().iter().position(|f| f.path == path);
+                        let at =
+                            (this.items.iter()).position(|i| Some(*i) == index.map(Item::Note));
+                        if let Some(at) = at {
+                            this.list.remeasure_items(at..at + 1);
+                        }
                         cx.notify();
                     }
                 });
@@ -844,14 +853,52 @@ impl ChangesView {
     /// The image at `path` before and after, side by side, each fitted
     /// to its half.
     fn compare_element(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let Some((before, after)) = self.compares.get(path).and_then(|c| c.sides.as_ref()) else {
-            return div()
-                .h(style::r(200.))
-                .child(message("Reading the image before and after…"))
-                .into_any_element();
-        };
+        let sides = self.compares.get(path).and_then(|c| c.sides.as_ref());
         let pad = px(14.);
         let half = ((self.width - pad * 3.) / 2.).max(px(40.));
+        let Some((before, after)) = sides else {
+            // Laid out as the images will be, so only the boxes' height
+            // moves once they are read.
+            let column = |label: &'static str| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(style::space::S4)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(style::space::S8)
+                            .ty(style::ty::CAPTION)
+                            .child(div().text_color(style::text2()).child(label))
+                            .child(chasm_ui::fade::after_loading_delay(
+                                SharedString::from(format!("changes-image-loading-{label}-{path}")),
+                                crate::chat::ui::shimmer("Reading…"),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .h(PENDING_HEIGHT)
+                            .w_full()
+                            .rounded(style::radius::R6)
+                            .bg(gpui::pattern_slash(
+                                style::alpha(style::text(), 0.03),
+                                1.5 * self.scale,
+                                7. * self.scale,
+                            )),
+                    )
+            };
+            return div()
+                .w_full()
+                .flex()
+                .gap(pad)
+                .px(pad)
+                .py(style::space::S10)
+                .child(column(BEFORE))
+                .child(column(AFTER))
+                .into_any_element();
+        };
         // As tall as the taller fitted image needs, within reason.
         let tall = |side: &Side| match side {
             Side::Shown(bitmap) => {
