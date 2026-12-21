@@ -1803,30 +1803,18 @@ fn profiles_all_in_error_are_none_not_the_implicit_one() {
 }
 
 #[test]
-fn a_directory_two_profiles_share_warns() {
-    let parsed = parse(
-        "profiles:\n  a: { default: true, gh_config_dir: ~/g }\n  b: { claude_dir: ~/c, gh_config_dir: ~/g }\n",
+fn profiles_can_share_default_and_explicit_directories_without_warnings() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir(home.path().join("shared")).unwrap();
+    let parsed = super::parse(
+        "profiles:
+  personal: { default: true, claude_dir: ~/shared }
+  client: { claude_dir: ~/shared }
+",
+        "dev-x",
+        home.path(),
     );
-    let shown = rendered(&parsed);
-    assert!(
-        shown.iter().any(|d| d.contains(&format!(
-            "profiles.b.pi_dir: {} is a's too",
-            Path::new(HOME).join(".pi/agent").display()
-        ))),
-        "{shown:?}"
-    );
-    assert!(
-        !shown
-            .iter()
-            .any(|d| d.contains("claude_dir:") && d.contains("is a's too")),
-        "{shown:?}"
-    );
-    assert!(
-        !shown
-            .iter()
-            .any(|d| d.contains("gh_config_dir:") && d.contains("is a's too")),
-        "{shown:?}"
-    );
+    assert!(parsed.diagnostics.is_empty(), "{:?}", rendered(&parsed));
 }
 
 #[test]

@@ -230,9 +230,8 @@ impl Merge<'_> {
         self.profile_lines = lines;
     }
 
-    /// Checks the profiles in force, once every layer is read: a missing
-    /// default, directories set that don't exist, and directories two
-    /// profiles share.
+    /// Checks for a missing default and nonexistent configured directories
+    /// once every layer is read.
     pub(crate) fn check_profiles(&mut self) {
         let Some(profiles) = self.config.profiles.as_mut() else {
             return;
@@ -254,33 +253,17 @@ impl Merge<'_> {
                 first.default = true;
             }
         }
-        let profiles = self.config.profiles.as_deref().unwrap_or_default();
-        let mut owners: BTreeMap<(&str, &Path), &str> = BTreeMap::new();
         for profile in profiles {
-            let (line, set) = &lines.profiles[&profile.id];
-            let at = |key: &str| set.get(key).copied().unwrap_or(*line);
-            let shown = |key: &str| format!("{}.{}.{key}", lines.label, profile.id);
+            let (_, set) = &lines.profiles[&profile.id];
             for (key, dir) in profile.dirs() {
-                // gh picks the login by host, so one gh config serves all.
-                if key != "gh_config_dir"
-                    && let Some(owner) = owners.insert((key, dir), &profile.id)
-                {
-                    owners.insert((key, dir), owner);
-                    found.push(Diagnostic::warning(
-                        at(key),
-                        &shown(key),
-                        format!(
-                            "{} is {owner}'s too; its sessions are listed in {owner}",
-                            dir.display()
-                        ),
-                    ));
-                }
                 // An unset directory that is missing is a harness not
                 // used; chasm says so only where it would start it.
-                if set.contains_key(key) && !dir.is_dir() {
+                if let Some(&line) = set.get(key)
+                    && !dir.is_dir()
+                {
                     found.push(Diagnostic::warning(
-                        at(key),
-                        &shown(key),
+                        line,
+                        &format!("{}.{}.{key}", lines.label, profile.id),
                         format!(
                             "{} doesn't exist; sign in there once, chasm doesn't create it",
                             dir.display()
