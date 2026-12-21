@@ -146,7 +146,12 @@ impl ChatView {
                                 _ => style::text(),
                             })
                             .icon_image(h == Harness::Agy)
-                            .when_some(default_why(facts, h, order.as_deref()), MenuItem::subtitle)
+                            .when_some(
+                                unavailable(h, &facts.availability(h))
+                                    .map(|(reason, _)| reason)
+                                    .or_else(|| default_why(facts, h, order.as_deref())),
+                                MenuItem::subtitle,
+                            )
                     })
                     .collect();
                 let this = cx.entity().downgrade();
@@ -192,6 +197,9 @@ impl ChatView {
                         .child(chip)
                         .children(menu.map(|m| div().absolute().bottom_0().left_0().child(m))),
                 )
+        } else if !CHOICES.into_iter().any(|h| facts.availability(h).ready()) {
+            // The setup note above lists every agent instead.
+            div()
         } else {
             div()
                 .flex_none()
@@ -447,6 +455,14 @@ impl ChatView {
                 .count()
                 > 1
         })
+    }
+
+    /// Whether the session never ran and its harness can't start it, so
+    /// its composer offers none of that harness's settings and doesn't
+    /// send.
+    pub(crate) fn harness_cant_start(&self, cx: &App) -> bool {
+        self.blank_facts(cx)
+            .is_some_and(|f| f.unavailable().is_some())
     }
 
     /// The session's facts while it never ran, shows nothing and holds no

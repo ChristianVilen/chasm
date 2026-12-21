@@ -732,6 +732,9 @@ impl ChatView {
         squeeze: Squeeze,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        if self.harness_cant_start(cx) {
+            return None;
+        }
         let shown = self.mode_state(cx)?;
         let modes = self.facts.as_ref()?.harness.modes();
         if squeeze >= Squeeze::NoMode && !self.bypasses(cx) {
@@ -870,6 +873,7 @@ impl ChatView {
         if self.mode != super::Mode::Active
             || !self.hub.read(cx).state().can_act()
             || self.launching()
+            || self.harness_cant_start(cx)
         {
             return;
         }
@@ -907,7 +911,7 @@ impl ChatView {
         squeeze: Squeeze,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if squeeze >= Squeeze::NoEffort {
+        if squeeze >= Squeeze::NoEffort || self.harness_cant_start(cx) {
             return None;
         }
         let text = self.effort_text(cx)?;
@@ -984,6 +988,9 @@ impl ChatView {
         squeeze: Squeeze,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        if self.harness_cant_start(cx) {
+            return None;
+        }
         let view = self.speed_view(cx)?;
         if squeeze >= Squeeze::NoEffort || (squeeze >= Squeeze::Standard && view.standard()) {
             return None;

@@ -648,3 +648,64 @@ fn a_prompt_sent_to_an_idle_session_keeps_its_row(cx: &mut TestAppContext) {
         })
     );
 }
+
+/// A never-run session whose agent can't run offers none of its model,
+/// mode or effort choices and doesn't send, until the agent can run.
+#[gpui::test]
+fn a_session_whose_agent_cant_run_offers_no_settings_and_doesnt_send(cx: &mut TestAppContext) {
+    use chasm_model::Harness;
+    use chasm_protocol::{Availability, HarnessRow};
+    let (chat, cx) = asked(cx, live(1, "fix the lexer"));
+    let rows = |claude: Availability| {
+        vec![
+            HarnessRow {
+                harness: Harness::Claude,
+                availability: claude,
+            },
+            HarnessRow {
+                harness: Harness::Codex,
+                availability: Availability::Ready {},
+            },
+        ]
+    };
+    let set = |claude: Availability, cx: &mut VisualTestContext| {
+        chat.update(cx, |chat, cx| {
+            let mut facts = facts(Harness::Claude, "/".into());
+            facts.blank = true;
+            facts.harnesses = rows(claude);
+            chat.facts = Some(facts);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let pills = |cx: &mut VisualTestContext| {
+        chat.update(cx, |chat, cx| {
+            let squeeze = super::super::foot::Squeeze::None;
+            [
+                chat.model_pill(true, false, cx).is_some(),
+                chat.mode_pill(true, squeeze, cx).is_some(),
+                chat.effort_pill(true, squeeze, cx).is_some(),
+            ]
+        })
+    };
+    set(
+        Availability::Missing {
+            path: "/usr/bin".into(),
+        },
+        cx,
+    );
+    assert!(chat.read_with(cx, |chat, cx| chat.harness_cant_start(cx)));
+    assert_eq!(pills(cx), [false; 3]);
+    let placeholder =
+        |cx: &mut VisualTestContext| chat.read_with(cx, |c, cx| c.idle_placeholder(cx));
+    assert_eq!(placeholder(cx), "Write the first prompt");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(sends(cx), Vec::<String>::new());
+
+    set(Availability::Ready {}, cx);
+    assert!(!chat.read_with(cx, |chat, cx| chat.harness_cant_start(cx)));
+    assert_eq!(pills(cx), [true; 3]);
+    assert_eq!(placeholder(cx), "Message Claude");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(sends(cx), ["fix the lexer"]);
+}

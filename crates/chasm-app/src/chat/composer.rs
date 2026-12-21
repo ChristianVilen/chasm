@@ -1790,7 +1790,7 @@ impl ChatView {
             return;
         }
         let turn = Turn::of(self.live_snapshot(cx).as_deref());
-        if self.checkout_missing || turn.unsupported {
+        if self.checkout_missing || turn.unsupported || self.harness_cant_start(cx) {
             return;
         }
         self.adopt_recalled(cx);
@@ -1993,6 +1993,7 @@ impl ChatView {
             }
         } else {
             let blocked = !sync.connected()
+                || self.harness_cant_start(cx)
                 || sending
                 || conflict
                 || turn.unsupported
@@ -2621,7 +2622,15 @@ impl ChatView {
     /// The session's model, with a menu to choose the one its next turns
     /// use if `enabled` and the harness has a choice; a choice the agent
     /// hasn't taken yet shows in it at once.
-    fn model_pill(&self, enabled: bool, inert: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn model_pill(
+        &self,
+        enabled: bool,
+        inert: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.harness_cant_start(cx) {
+            return None;
+        }
         let harness = self.harness();
         let (view, choosable) = self.model_view(cx)?;
         let state = self.live_ref(cx).map(|l| &l.state);
@@ -2712,6 +2721,9 @@ impl ChatView {
     /// session that has had subagents names its lead by model, as their
     /// cards do, after they have ended too.
     pub(super) fn idle_placeholder(&self, cx: &App) -> String {
+        if self.harness_cant_start(cx) {
+            return "Write the first prompt".to_owned();
+        }
         let all = self.session_subagents(cx);
         let working: Vec<String> = (all.iter())
             .filter(|a| a.is_live())
