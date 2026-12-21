@@ -421,12 +421,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use menu::TerminalPick;
-        let Some(pane) = self.terminals.get(&id).map(|m| m.pane.clone()) else {
+        let Some(mounted) = self.terminals.get(&id) else {
             return;
         };
+        let pane = mounted.pane.clone();
         window.focus(&gpui::Focusable::focus_handle(pane.read(cx), cx), cx);
         let cmd = match pick {
             TerminalPick::Copy => return pane.update(cx, |p, cx| p.copy(cx)),
+            TerminalPick::CopyRecentContext => {
+                return self.copy_terminal_context(id, mounted.run, cx);
+            }
             TerminalPick::Paste => return pane.update(cx, |p, cx| p.paste_clipboard(cx)),
             TerminalPick::SelectAll => return pane.update(cx, |p, cx| p.select_all(cx)),
             TerminalPick::Clear => return pane.update(cx, |p, cx| p.clear(cx)),
@@ -442,6 +446,26 @@ impl Shell {
             },
             None => self.run(cmd, window, cx),
         }
+    }
+
+    fn copy_terminal_context(&self, id: TerminalId, run: RunSeq, cx: &mut Context<Self>) {
+        const SCROLLBACK_ROWS: u64 = 800;
+        let paths = self.paths.clone();
+        let text = cx.background_spawn(async move {
+            chasm_client::terminal::read(paths, id, run, SCROLLBACK_ROWS)
+                .map(|snapshot| snapshot.plain_text())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = text.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(text) => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    this.hint("Copied recent terminal context", cx);
+                }
+                Err(error) => this.hint(format!("Could not copy terminal context: {error}"), cx),
+            });
+        })
+        .detach();
     }
 
     /// The toast undoing the last snooze or archive, while it can.

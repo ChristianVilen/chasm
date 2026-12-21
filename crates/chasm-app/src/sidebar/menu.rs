@@ -125,6 +125,7 @@ pub enum Pick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalPick {
     Copy,
+    CopyRecentContext,
     Paste,
     SelectAll,
     Clear,
@@ -1182,6 +1183,10 @@ pub fn terminal_menu(link: Option<&str>, selection: bool, in_pane: bool) -> Vec<
         items.push(term("Copy", TerminalPick::Copy));
     }
     items.extend([
+        term(
+            "Copy recent terminal context",
+            TerminalPick::CopyRecentContext,
+        ),
         term("Paste", TerminalPick::Paste),
         term("Select All", TerminalPick::SelectAll),
         term("Clear", TerminalPick::Clear),
@@ -2228,6 +2233,23 @@ pub(crate) mod tests {
         assert_eq!(checked[0].action, Some(Pick::SetBase("main".into())));
         let alone = base_menu(&branches[1..2], "fix/x", None);
         assert_eq!(shown(&alone), ["-No other branch"]);
+    }
+
+    #[test]
+    fn terminal_context_copy_is_independent_of_selection() {
+        for selected in [false, true] {
+            let items = terminal_menu(None, selected, true);
+            let has = |label: &str, pick| {
+                items.iter().any(|item| {
+                    item.enabled && item.label == label && item.action == Some(Pick::Terminal(pick))
+                })
+            };
+            assert!(has(
+                "Copy recent terminal context",
+                TerminalPick::CopyRecentContext
+            ));
+            assert_eq!(has("Copy", TerminalPick::Copy), selected);
+        }
     }
 
     #[test]

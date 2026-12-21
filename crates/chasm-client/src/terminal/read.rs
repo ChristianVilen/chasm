@@ -298,6 +298,19 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_joins_a_wrap_across_scrollback_and_screen() {
+        let snapshot = Snapshot {
+            size: (6, 2),
+            alt_screen: false,
+            title: "title".into(),
+            history_len: 1,
+            scrollback: vec![row("hello ", 6, true)],
+            screen: vec![row("world", 6, false), row("", 6, false)],
+        };
+        assert_eq!(snapshot.plain_text(), "hello world");
+    }
+
+    #[test]
     fn trims_trailing_spaces_and_trailing_blank_lines_but_keeps_internal_blanks() {
         let rows = [
             row("first", 10, false),
