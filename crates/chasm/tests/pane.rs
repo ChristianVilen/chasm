@@ -182,18 +182,21 @@ wait
         ],
     );
     let file = |s: &str| fs::read_to_string(g.repo.join(s)).unwrap_or_default();
-    for _ in 0..150 {
-        if !file("after").is_empty() {
-            break;
-        }
+    // The shell starts the CLI three times, which a loaded CI machine can
+    // take seconds over.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while file("after").is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
     let panes = rows(&g);
     assert!(
         !file("after").is_empty(),
-        "{} {} {panes:?}",
+        "before: {:?}, invalid: {:?}, missing: {:?}, reply: {:?}, error: {:?}, panes: {panes:?}",
+        file("before"),
+        file("invalid"),
+        file("missing"),
+        file("reply"),
         file("error"),
-        file("invalid")
     );
     assert_eq!(file("before"), file("after"));
     assert!(
