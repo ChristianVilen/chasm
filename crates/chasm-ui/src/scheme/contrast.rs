@@ -117,7 +117,8 @@ pub(crate) const fn composite_over(fg: Rgba, bg: Rgba) -> Rgba {
     }
 }
 
-pub(crate) const fn contrast(fg: Rgba, bg: Rgba) -> f64 {
+/// The WCAG contrast ratio of `fg` over the opaque `bg`.
+pub const fn contrast(fg: Rgba, bg: Rgba) -> f64 {
     let fg = if fg.a < 1.0 {
         composite_over(fg, bg)
     } else {

@@ -14,6 +14,7 @@ pub mod changes;
 mod diff;
 mod git;
 pub mod github;
+pub mod images;
 pub mod proc;
 pub mod pulls;
 

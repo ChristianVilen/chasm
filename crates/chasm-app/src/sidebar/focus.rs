@@ -1301,6 +1301,7 @@ mod tests {
                 common_git_dir: Some("/a/.git".into()),
                 kind: Default::default(),
                 last_harness: None,
+                images: Vec::new(),
             }),
             worktree("/a", Some("main"), true),
             worktree("/b", Some("feat"), false),
@@ -2021,6 +2022,7 @@ mod tests {
                 common_git_dir: Some("/z/.git".into()),
                 kind: Default::default(),
                 last_harness: None,
+                images: Vec::new(),
             }),
             Row::Worktree(WorktreeRow {
                 project: ProjectId("q".into()),
@@ -2380,6 +2382,7 @@ mod tests {
                 common_git_dir: Some("/z/.git".into()),
                 kind: Default::default(),
                 last_harness: None,
+                images: Vec::new(),
             }),
             Row::Worktree(WorktreeRow {
                 project: ProjectId("q".into()),

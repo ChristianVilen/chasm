@@ -2711,6 +2711,7 @@ mod tests {
                 common_git_dir: Some("/a/.git".into()),
                 kind: Default::default(),
                 last_harness: None,
+                images: Vec::new(),
             }),
             worktree("/a", "main", true),
             worktree("/b", "feat-login", false),

@@ -17,6 +17,7 @@ use chasm_config::{SpinnerColor, ThemeId};
 use gpui::Rgba;
 
 pub use catppuccin::{FRAPPE, LATTE, MACCHIATO, MOCHA};
+pub use contrast::contrast;
 pub use default::DEFAULT;
 pub use presets::{
     DRACULA, GITHUB_DARK, GITHUB_LIGHT, GRUVBOX_DARK, GRUVBOX_LIGHT, KANAGAWA, NORD, ONE_DARK,

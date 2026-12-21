@@ -270,6 +270,7 @@ pub(crate) fn spawn(
         };
         let tools = Tools::inherit();
         let diffs = spawn_diffs(tools.clone(), settings.clone(), watches, global.clone());
+        let images = super::images::spawn(tools.clone(), global.clone());
         let mut trees = super::trees::Trees::new(global.clone());
         // Each project as last listed, by common git dir.
         let mut listed: HashMap<PathBuf, Listed> = HashMap::new();
@@ -413,6 +414,15 @@ pub(crate) fn spawn(
                             .iter()
                             .map(|w| (w.path.clone(), w.branch.clone()))
                             .collect(),
+                    });
+                    let _ = images.send(super::images::Checkout {
+                        project: row.id.clone(),
+                        name: row.name.clone(),
+                        root: catalog.project.root.clone(),
+                        head: worktrees
+                            .iter()
+                            .find(|w| w.main)
+                            .and_then(|w| w.head.clone()),
                     });
                     let _ = diffs.send((row.id.clone(), generation, catalog));
                     Ok((row, worktrees))

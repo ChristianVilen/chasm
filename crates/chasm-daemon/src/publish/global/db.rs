@@ -56,6 +56,7 @@ pub(crate) fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow>
         common_git_dir: r.get(3)?,
         last_harness: last_harness(r, 4)?,
         profile: r.get(5)?,
+        images: Vec::new(),
     })
 }
 

@@ -66,6 +66,7 @@ icons! {
     Gauge => "gauge.svg",
     Globe => "globe.svg",
     Grip => "grip.svg",
+    Home => "home.svg",
     Highlighter => "highlighter.svg",
     Image => "image.svg",
     Info => "info.svg",

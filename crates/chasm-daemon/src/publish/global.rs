@@ -48,8 +48,8 @@ use chasm_model::{
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AppConfig, AttentionReason, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key,
-    Op, Preset, ProfileRow, ProjectId, ProjectKind, ProjectRow, PullRequest, Row, RunStop,
-    ServerMsg, SessionStatus, SessionSummary, StartDefaults, SubId, TerminalRow, Topic,
+    Op, Preset, ProfileRow, ProjectId, ProjectImage, ProjectKind, ProjectRow, PullRequest, Row,
+    RunStop, ServerMsg, SessionStatus, SessionSummary, StartDefaults, SubId, TerminalRow, Topic,
     TopicSnapshot, WorktreeMergeRow, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 use rusqlite::{Connection, OptionalExtension};
@@ -142,6 +142,11 @@ pub enum GlobalMsg {
     Projects,
     /// One project's stored row changed (e.g. its custom display name).
     RereadProject(ProjectId),
+    /// The images found in a project's repository.
+    Images {
+        project: ProjectId,
+        images: Vec<ProjectImage>,
+    },
     /// What the daemon row reports of chasmd itself may have changed.
     Daemon,
     /// Whether each harness's agents can start may have changed: the
@@ -1105,6 +1110,7 @@ impl Actor {
                 Ok(None) => {}
                 Err(e) => eprintln!("chasmd: cannot read project {}: {e}", id.0),
             },
+            GlobalMsg::Images { project, images } => self.images(&project, images),
             GlobalMsg::Diffs {
                 project,
                 generation,

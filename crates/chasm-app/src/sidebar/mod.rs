@@ -14,6 +14,7 @@ pub mod merge;
 pub mod model;
 pub mod peek;
 pub mod pr_card;
+pub mod project_icon;
 pub(crate) mod stats;
 pub mod traversal;
 mod workers;
@@ -336,6 +337,8 @@ pub struct Props<'a> {
     /// Sorted by activity, worktrees and tabs don't drag: their order
     /// isn't the user's.
     pub by_activity: bool,
+    /// The projects' icons.
+    pub icons: &'a project_icon::Icons,
     /// The project being renamed inline in its sidebar heading, if any.
     pub renaming: Option<&'a (ProjectId, gpui::Entity<chasm_editor::Editor>)>,
 }

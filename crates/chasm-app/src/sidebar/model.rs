@@ -183,6 +183,8 @@ pub struct ProjectGroup {
     /// The main worktree first, then by name.
     pub worktrees: Vec<WorktreeGroup>,
     pub former: Vec<chasm_protocol::FormerCheckout>,
+    /// The images in its repository that could be its icon.
+    pub images: Vec<chasm_protocol::ProjectImage>,
     /// The project's agents in no listed worktree, such as one whose
     /// worktree was removed.
     pub loose: Vec<AgentRow>,
@@ -601,6 +603,7 @@ impl SidebarModel {
                             profile: p.profile.clone(),
                             worktrees: Vec::new(),
                             former: p.former.clone(),
+                            images: p.images.clone(),
                             loose: Vec::new(),
                             loose_shells: Vec::new(),
                         },
@@ -1192,6 +1195,7 @@ pub(crate) mod tests {
             common_git_dir: Some(format!("{root}/.git")),
             kind: Default::default(),
             last_harness: None,
+            images: Vec::new(),
         })
     }
 

@@ -35,6 +35,10 @@ impl Actor {
             crate::merge_removal::listed(&shared, &row.id, listed);
         }
         let old_row = self.index.projects.get(&row.id).cloned();
+        // Read after the row, on a thread of their own.
+        if let Some(old) = &old_row {
+            row.images.clone_from(&old.images);
+        }
         let old_paths: BTreeSet<String> = (self.index.worktrees.keys())
             .filter(|(p, _)| *p == row.id)
             .map(|(_, path)| path.clone())
@@ -153,6 +157,7 @@ impl Actor {
     pub(super) fn reread_project(&mut self, mut row: ProjectRow) -> Option<Vec<Op>> {
         let known = self.index.projects.get_mut(&row.id)?;
         row.former.clone_from(&known.former);
+        row.images.clone_from(&known.images);
         if *known == row {
             return None;
         }
@@ -169,6 +174,16 @@ impl Actor {
             ops.extend(ids.into_iter().filter_map(|id| self.summarize(id)));
         }
         Some(ops)
+    }
+
+    pub(super) fn images(&mut self, project: &ProjectId, images: Vec<ProjectImage>) {
+        if let Some(row) = self.index.projects.get_mut(project)
+            && row.images != images
+        {
+            row.images = images;
+            let op = Op::Upsert(Box::new(Row::Project(row.clone())));
+            self.push(vec![op]);
+        }
     }
 
     pub(super) fn diffs(&mut self, project: ProjectId, diffs: Vec<WorktreeDiffs>) {

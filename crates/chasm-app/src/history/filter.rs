@@ -299,6 +299,7 @@ mod tests {
                 common_git_dir: Some(format!("{root}/.git")),
                 kind: Default::default(),
                 last_harness: None,
+                images: Vec::new(),
             })
         };
         let rows = [

@@ -226,7 +226,7 @@ pub fn parse_worktree_list(bytes: &[u8]) -> Result<Vec<Worktree>, CatalogError> 
     Ok(worktrees)
 }
 
-fn git(
+pub(crate) fn git(
     tools: &Tools,
     dir: &Path,
     args: &[&str],

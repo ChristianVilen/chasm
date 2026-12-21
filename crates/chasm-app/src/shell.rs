@@ -659,6 +659,7 @@ pub struct Shell {
     main_edge: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
     /// Counts the `Index` and `Workspace` views taken in.
     sidebar_rev: u64,
+    pub(crate) project_icons: sidebar::project_icon::ProjectIcons,
     /// The window's bottom bar, drawn only when what it shows changes.
     status_bar: Entity<StatusBar>,
     /// When a plan usage window next resets, and the wait for it.
@@ -1061,6 +1062,7 @@ impl Shell {
             sidebar_hidden: false,
             main_edge: Rc::default(),
             sidebar_rev: 0,
+            project_icons: Default::default(),
             status_bar,
             status_reset: None,
             index_seen: (false, 0),

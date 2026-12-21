@@ -1,6 +1,7 @@
 //! Project headings: the name, the pips and pills that summarise a
 //! project's agents, the fold line and the snoozed section.
 
+use super::project_icon::{SIDE, project_icon};
 use super::*;
 use chasm_ui::fade::Hover;
 
@@ -260,10 +261,10 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         let one_line = project.group.name.replace(['\n', '\r'], " ");
         let name = text_width(window, &one_line, style::ty::UI, weight)
             .min(heading_room(cx.props.width) / 2.);
-        // The chevron, the gaps between it, the name, the pips and the
-        // summary, and a pixel spare for rounding.
+        // The chevron, the icon, the gaps between them, the name, the pips
+        // and the summary, and a pixel spare for rounding.
         let heat = if heat.is_some() { 20. + 8. + 6. } else { 0. };
-        let room = heading_room(cx.props.width) - 14. - name - heat - 3. * 8. - 1.;
+        let room = heading_room(cx.props.width) - 14. - SIDE - name - heat - 4. * 8. - 1.;
         let marker = |hidden: usize| {
             2. * MORE_PAD
                 + text_width(
@@ -402,7 +403,12 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                     cx.stop_propagation();
                     on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
                 }),
-        );
+        )
+        .child(project_icon(
+            project.group,
+            cx.props.icons,
+            project.empty && !current,
+        ));
     frame = match editing {
         Some(editor) => frame.child(heading_editor(editor, cx)),
         None => frame
@@ -500,7 +506,8 @@ pub(super) fn focused_heading(
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
         .child(tic(
             icon(Icon::Target, style::icon::I13).text_color(style::accent())
-        ));
+        ))
+        .child(project_icon(project.group, cx.props.icons, false));
     match editing {
         Some(editor) => frame.child(heading_editor(editor, cx)),
         None => frame

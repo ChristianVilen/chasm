@@ -22,6 +22,7 @@
 pub mod catalog;
 pub mod ctl;
 pub mod global;
+mod images;
 pub mod out;
 mod peek;
 pub mod pr;

@@ -5,7 +5,7 @@
 use crate::support;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chasm_client::ctl::{Request as Ctl, Response};
@@ -1474,4 +1474,45 @@ fn custom_project_names_rename_persist_promote_and_stay_display_only() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_project_lists_the_images_its_repository_could_be_known_by() {
+    let live = Live::new(&[]);
+    let repo = fs::canonicalize(live.env.home.path()).unwrap().join("app");
+    fs::create_dir_all(repo.join("docs")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let commit = |file: &str| {
+        fs::write(repo.join(file), "<svg/>").unwrap();
+        git(&repo, &["add", "."]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                file,
+            ],
+        );
+    };
+    commit("docs/logo.svg");
+    let (mut app, index) = app_with_index(&live);
+    let id = open(&mut app, &repo);
+    let paths = |app: &App| -> Vec<(PathBuf, Option<PathBuf>)> {
+        (project(app, index, &id).images.into_iter())
+            .map(|image| (image.path.into(), image.dark.map(PathBuf::from)))
+            .collect()
+    };
+    let logo = (repo.join("docs/logo.svg"), None);
+    app.wait("the logo", |app| paths(app) == [logo.clone()]);
+
+    // A commit in the main checkout has them listed again.
+    commit("icon.svg");
+    commit("icon-dark.svg");
+    let icon = (repo.join("icon.svg"), Some(repo.join("icon-dark.svg")));
+    app.wait("the icon", |app| paths(app) == [icon.clone(), logo.clone()]);
 }

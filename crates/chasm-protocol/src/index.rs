@@ -533,6 +533,22 @@ pub struct ProjectRow {
     /// project outside every profile's roots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The images among the repository's files that could be its icon,
+    /// the likeliest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ProjectImage>,
+}
+
+/// An image file that could stand for a project.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProjectImage {
+    pub path: String,
+    /// Its counterpart for dark backgrounds, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark: Option<String>,
+    /// When either file last changed, so that a client reads them again.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub modified_ms: i64,
 }
 
 impl ProjectRow {

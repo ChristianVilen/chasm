@@ -229,6 +229,7 @@ mod tests {
                 common_git_dir: None,
                 kind: Default::default(),
                 last_harness: None,
+                images: Vec::new(),
             }),
             Row::Worktree(WorktreeRow {
                 project: ProjectId("p".into()),

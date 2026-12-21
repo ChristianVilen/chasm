@@ -93,6 +93,8 @@ pub(super) struct SidebarInputs {
     /// Motion is reduced.
     pub still: bool,
     pub order: SidebarOrder,
+    /// The projects' icons.
+    pub icons: sidebar::project_icon::Icons,
     /// The project being renamed inline in its sidebar heading, if any.
     pub renaming: Option<(ProjectId, Entity<Editor>)>,
 }
@@ -753,6 +755,7 @@ impl Shell {
             landed: sidebar::merge::landed(&self.model),
             still: cx.reduce_motion(),
             order: self.sidebar_order(),
+            icons: self.project_icons.shown(),
             renaming: self
                 .renaming
                 .as_ref()
@@ -788,6 +791,8 @@ impl Shell {
             self.worktree_drop = None;
             self.tab_drop = None;
         }
+        self.project_icons
+            .refresh(&self.model, self.sidebar_rev, window, cx);
         let inputs = self.sidebar_inputs(cx);
         let width = inputs.width;
         let element = if sidebar.update(cx, |sidebar, cx| sidebar.changed(inputs, cx)) {
@@ -1127,6 +1132,7 @@ impl Rows {
             landed: &inputs.landed,
             still: inputs.still,
             by_activity: inputs.order.sort == SidebarSort::Activity,
+            icons: &inputs.icons,
             renaming: inputs.renaming.as_ref(),
         };
         sidebar::item(
@@ -1784,6 +1790,7 @@ pub(super) mod tests {
             common_git_dir: Some("/w/0/.git".into()),
             kind: Default::default(),
             last_harness: None,
+            images: Vec::new(),
         })];
         let mut n = 0;
         for w in 0..worktrees {
@@ -2897,6 +2904,7 @@ pub(super) mod tests {
                 common_git_dir: Some(format!("{path}/.git")),
                 kind: Default::default(),
                 last_harness: None,
+                images: Vec::new(),
             }));
             all_rows.push(Row::Worktree(WorktreeRow {
                 project: pid.clone(),
