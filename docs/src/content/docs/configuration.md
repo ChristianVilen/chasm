@@ -239,7 +239,11 @@ Each action takes:
 | `send` | `true` sends the prompt at once. Default `false`. |
 | `agent` | A preset from `agents.presets` that chooses the agent, model, and effort. |
 
-The first action in a list is the row's button, and the rest are in its right-click menu. An action with an error is left out, and `chasm config check` says why. A `channels` entry's list replaces the whole list. Actions are read only from `config.yaml`, never from a project's `.chasm.yaml`, so a cloned repository can't decide what they run.
+Point at an issue or pull request in a project's list and click the agent button to run the first action. Right-click the row to choose from all of them; names of actions that don't send end in "…". Without any configured, issues offer **Look into** and pull requests **Review**.
+
+An action opens a new chat with its prompt, agent, model, and effort filled in, for you to edit and send. With `send: true` the prompt goes at once. If the agent can't start, the chat says why and keeps the prompt. In a new worktree, a pull request's own branch is checked out. A worktree made for an issue shows the issue's number in the sidebar, and the issue's row links to the worktree. Starting an action also marks the item as seen.
+
+An action with an error is left out, and `chasm config check` says why. A `channels` entry's list replaces the whole list. Actions are read only from `config.yaml`, never from a project's `.chasm.yaml`, so a cloned repository can't decide what they run.
 
 ## Worktree defaults
 

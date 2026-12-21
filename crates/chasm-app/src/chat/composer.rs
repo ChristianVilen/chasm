@@ -1771,7 +1771,7 @@ impl ChatView {
         self.send(mode, cx);
     }
 
-    fn send(&mut self, mode: SendMode, cx: &mut Context<Self>) {
+    pub(super) fn send(&mut self, mode: SendMode, cx: &mut Context<Self>) {
         if self.mode != Mode::Active || self.composer_importing(cx) {
             return;
         }
@@ -2724,14 +2724,13 @@ impl ChatView {
     }
 
     /// Asks chasmd to make the agent use `model` from its next turn on.
-    fn set_model(&mut self, model: &str, cx: &mut Context<Self>) {
+    pub(super) fn set_model(&mut self, model: &str, cx: &mut Context<Self>) {
         self.model_menu = false;
         let action = Action::SetModel {
             session: self.session,
             model: model.to_owned(),
         };
-        self.hub.update(cx, |hub, _| hub.act(action));
-        cx.notify();
+        self.send_choice(super::settings::Choice::Model(model.to_owned()), action, cx);
     }
 
     /// A conflict with the draft chasmd has, or why something failed.

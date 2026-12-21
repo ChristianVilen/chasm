@@ -15,9 +15,10 @@
 //! the agent on that pull request instead.
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
-use chasm_model::{ActionId, SessionId};
+use chasm_model::{ActionId, Harness, SessionId};
 use chasm_protocol::{
-    Action, CheckoutBranch, FetchBody, FetchError, FetchId, FetchReq, ProjectId, WorktreeRef,
+    Action, CheckoutBranch, FetchBody, FetchError, FetchId, FetchReq, ProjectId, SendMode,
+    WorktreeRef,
 };
 use chasm_ui::float::Floats as _;
 use chasm_ui::menu::MenuTrigger as _;
@@ -123,10 +124,38 @@ pub struct PickBranch {
 
 impl EventEmitter<PickBranch> for ChatView {}
 
+/// What a new chat is filled in with to start on an issue or pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prefill {
+    pub harness: Option<Harness>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub prompt: String,
+    /// Starts in a new worktree, not where the session is.
+    pub worktree: bool,
+    /// The issue it is about, kept with a worktree made for it.
+    pub issue: Option<u64>,
+    /// The pull request a new worktree checks out.
+    pub pull: Option<Pull>,
+    /// Sends the prompt at once.
+    pub send: bool,
+}
+
+/// A pull request to check out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pull {
+    pub url: String,
+    pub number: u64,
+    pub title: String,
+}
+
 /// What the chat keeps of where its blank session starts.
 #[derive(Default)]
 pub(super) struct Launch {
     new: Option<NewWorktree>,
+    /// The issue the session was started on. It outlasts the form, which
+    /// can close and open again.
+    issue: Option<u64>,
 }
 
 /// A one-shot answer from chasmd.
@@ -355,6 +384,55 @@ impl ChatView {
             || facts.project.is_none()
             || matches!(facts.place, Some(Place::Home | Place::Folder))
             || self.toggle_new_worktree(cx)
+    }
+
+    /// Fills in the composer of a blank session with `prefill`, and sends
+    /// it if it says so. Whether it is spent: it is too for a session that
+    /// ran meanwhile, but not while the session's facts or draft haven't
+    /// arrived or no action can go.
+    pub fn prefill(&mut self, prefill: &Prefill, cx: &mut Context<Self>) -> bool {
+        let Some(facts) = &self.facts else {
+            return false;
+        };
+        if !facts.blank {
+            return true;
+        }
+        // A draft made before chasmd's own arrives would conflict with it,
+        // and nothing can be sent until every view is current.
+        if self.mode != Mode::Active
+            || self.live_ref(cx).is_none()
+            || !self.hub.read(cx).state().can_act()
+        {
+            return false;
+        }
+        if prefill.worktree && !self.starts_worktree() && !self.toggle_new_worktree(cx) {
+            return false;
+        }
+        self.launch.issue = prefill.issue;
+        if let (Some(new), Some(pull)) = (&mut self.launch.new, &prefill.pull) {
+            new.pull = Some(Chosen {
+                arg: pull.url.clone(),
+                label: format!("#{}", pull.number),
+                title: pull.title.clone(),
+            });
+            new.existing = None;
+        }
+        // The model first: it decides which efforts there are.
+        if let Some(model) = &prefill.model {
+            self.set_model(model, cx);
+        }
+        if let Some(effort) = &prefill.effort {
+            self.set_effort(effort.clone(), cx);
+        }
+        let session = self.session;
+        self.actions
+            .update(cx, |a, cx| a.edited(session, &prefill.prompt, cx));
+        self.sync_editor(cx);
+        if prefill.send {
+            self.send(SendMode::Queue, cx);
+        }
+        cx.notify();
+        true
     }
 
     /// Turns starting in a new worktree on or off. `false` when the
@@ -1284,7 +1362,7 @@ impl ChatView {
             // The blank session's own choices carry over.
             model: facts.model.clone(),
             effort: facts.effort.clone(),
-            issue: None,
+            issue: self.launch.issue.filter(|_| !onto_pull),
         };
         let id = self
             .actions
@@ -1927,6 +2005,49 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The session's own state can come before its timeline, and nothing
+    /// is sent until both have.
+    #[gpui::test]
+    fn a_prefill_waits_until_actions_can_go(cx: &mut gpui::TestAppContext) {
+        use crate::chat::tests::{facts, live, mount_split, serve_live, serve_timeline};
+        let (chats, cx) = mount_split(cx);
+        let chat = chats[0].clone();
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let prefill = Prefill {
+            harness: Some(chasm_model::Harness::Claude),
+            model: None,
+            effort: None,
+            prompt: "Fix it".into(),
+            worktree: true,
+            issue: Some(7),
+            pull: None,
+            send: true,
+        };
+        let fill = |cx: &mut gpui::VisualTestContext| {
+            chat.update(cx, |chat, cx| {
+                let mut session = facts(chasm_model::Harness::Claude, "/repo".into());
+                session.blank = true;
+                session.project = Some(ProjectId("p".into()));
+                session.place = Some(Place::Main);
+                chat.facts = Some(session);
+                assert!(chat.live_ref(cx).is_some());
+                chat.prefill(&prefill, cx)
+            })
+        };
+        assert!(!fill(cx));
+        for n in 1..=3 {
+            serve_timeline(cx, n, Vec::new());
+        }
+        assert!(fill(cx));
+        let created = cx.update(|_, cx| {
+            let hub = crate::sync::SyncHub::global(cx).read(cx);
+            (hub.acted().iter())
+                .filter(|(_, a)| matches!(a, Action::CreateWorktree { issue: Some(7), .. }))
+                .count()
+        });
+        assert_eq!(created, 1);
     }
 
     #[gpui::test]

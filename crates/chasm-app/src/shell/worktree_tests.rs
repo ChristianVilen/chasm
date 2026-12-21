@@ -8,13 +8,28 @@ use super::*;
 use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Start {
+pub(super) enum Start {
     Placed,
     Loose,
 }
 
 fn agent(n: u8, status: SessionStatus) -> Row {
     of("work", session(n, "/repo", Some("p"), status))
+}
+
+fn on_github(mut row: Row) -> Row {
+    if let Row::Project(project) = &mut row {
+        project.github = Some(chasm_protocol::ProjectGithub {
+            url: "https://github.com/acme/app".into(),
+            choice: None,
+            level: None,
+            new_issues: 1,
+            new_prs: 1,
+            open_issues: 1,
+            open_prs: 1,
+        });
+    }
+    row
 }
 
 fn repo() -> WorktreeRef {
@@ -24,7 +39,10 @@ fn repo() -> WorktreeRef {
     }
 }
 
-fn shown(cx: &mut TestAppContext, start: Start) -> (Entity<Shell>, &mut VisualTestContext) {
+pub(super) fn shown(
+    cx: &mut TestAppContext,
+    start: Start,
+) -> (Entity<Shell>, &mut VisualTestContext) {
     let (shell, cx) = mount(cx);
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let rows = vec![
@@ -35,7 +53,7 @@ fn shown(cx: &mut TestAppContext, start: Start) -> (Entity<Shell>, &mut VisualTe
             usage: vec![],
             plugin_problem: None,
         }),
-        of("work", project("p", "Repo", "/repo")),
+        of("work", on_github(project("p", "Repo", "/repo"))),
         worktree("p", "/repo", Some("main"), true),
         agent(0, SessionStatus::Idle {}),
         agent(1, SessionStatus::New {}),
@@ -76,7 +94,7 @@ fn return_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, start: Start, n:
     }
 }
 
-fn sent(cx: &mut VisualTestContext, start: Start) -> ActionId {
+pub(super) fn sent(cx: &mut VisualTestContext, start: Start) -> ActionId {
     last_acted(cx, |action| match start {
         Start::Placed => matches!(
             action,
@@ -106,7 +124,7 @@ fn begin(
     (shell, cx, launch)
 }
 
-fn check_form(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8, open: bool) {
+pub(super) fn check_form(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8, open: bool) {
     shell.read_with(cx, |shell, cx| {
         let chat = shell.selected_chat().unwrap().read(cx);
         assert_eq!(chat.session(), id::<SessionId>(n));
@@ -167,7 +185,7 @@ fn placement(cx: &mut VisualTestContext) -> (Created, WorktreeLayout) {
     (placed, layout)
 }
 
-fn created(cx: &mut VisualTestContext, start: Start, action: ActionId) {
+pub(super) fn created(cx: &mut VisualTestContext, start: Start, action: ActionId) {
     let result = match start {
         Start::Placed => placement(cx).0,
         Start::Loose => Created::Session { session: id(2) },
@@ -185,7 +203,7 @@ fn index(cx: &mut VisualTestContext, snapshot: bool, rows: Vec<Row>) {
     serve_chats(cx);
 }
 
-fn facts(cx: &mut VisualTestContext) {
+pub(super) fn facts(cx: &mut VisualTestContext) {
     index(cx, false, vec![agent(2, SessionStatus::New {})]);
 }
 
@@ -692,7 +710,9 @@ fn settings_and_history_take_each_other_s_place_and_close(cx: &mut TestAppContex
 
 fn busy_retry(cx: &mut TestAppContext, intent: AgentIntent) {
     let (shell, cx) = shown(cx, Start::Loose);
-    shell.update(cx, |shell, cx| shell.new_agent_with_intent(intent, cx));
+    shell.update(cx, |shell, cx| {
+        shell.new_agent_with_intent(intent.clone(), cx)
+    });
     let launch = sent(cx, Start::Loose);
     let assign = ask_profile(&shell, cx, launch, "enter").unwrap();
     shell.update(cx, |shell, cx| shell.new_agent(cx));

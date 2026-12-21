@@ -235,6 +235,8 @@ pub struct WorktreeGroup {
     /// Commits from the base to HEAD.
     pub commits: u64,
     pub pr: Option<PullRequest>,
+    /// The GitHub issue it was made for.
+    pub issue: Option<Issue>,
     /// When its HEAD commit was made; see [`WorktreeRow::committed_ms`].
     pub committed_ms: Option<i64>,
     /// When it was checked out; see [`WorktreeRow::created_ms`].
@@ -247,6 +249,14 @@ pub struct WorktreeGroup {
     pub agents: Vec<AgentRow>,
     /// The shells created in it, wherever they `cd` to.
     pub shells: Vec<ShellRow>,
+}
+
+/// A GitHub issue by its number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Issue {
+    pub number: u64,
+    /// Its web page, while the project's repository is known.
+    pub url: Option<String>,
 }
 
 impl WorktreeGroup {
@@ -673,6 +683,11 @@ impl SidebarModel {
                     uncommitted: w.uncommitted,
                     commits: w.commits,
                     pr: w.pr.clone(),
+                    issue: w.issue.map(|number| Issue {
+                        number,
+                        url: (project.github.as_ref())
+                            .map(|g| format!("{}/issues/{number}", g.url.trim_end_matches('/'))),
+                    }),
                     committed_ms: w.committed_ms,
                     created_ms: w.created_ms,
                     sessions_ms: reuse.and_then(|archive| {

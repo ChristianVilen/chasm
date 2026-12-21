@@ -534,9 +534,7 @@ impl Shell {
                 self.start_agent(*action, intent, cx)
             }
             Retry::Act(action, AgentIntent::NewWorktree) => self.worktree_retry = Some(action),
-            Retry::Act(_, AgentIntent::Chat) => {
-                self.hint("The profile is chosen; start the agent again.", cx)
-            }
+            Retry::Act(..) => self.hint("The profile is chosen; start the agent again.", cx),
             Retry::Select(worktree) => {
                 let elsewhere = (unplaced.chosen).is_some_and(|chosen| {
                     self.jump_to(chosen, Jump::Worktree(worktree.clone(), None), cx)

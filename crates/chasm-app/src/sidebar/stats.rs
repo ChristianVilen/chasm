@@ -34,7 +34,8 @@ pub(super) struct Plan {
 /// in design px: card and row insets, the branch icon, and the gaps.
 const CHAR: f32 = 6.9;
 const CHROME: f32 = 48.;
-const PR_BADGE: f32 = 48.;
+/// A pull request's badge, or an issue's.
+const BADGE: f32 = 48.;
 const MARK: f32 = 9.;
 const GAP: f32 = 6.;
 /// The name keeps this many characters before the stats take room.
@@ -67,8 +68,11 @@ pub(super) fn plan(group: &WorktreeGroup, width: f32) -> Option<Plan> {
     let branch = changed(group.diff);
     let committed = branch.filter(|b| Some(*b) != uncommitted);
     let name = group.label.chars().count().min(NAME_KEPT) as f32 * CHAR;
-    let pr = if group.pr.is_some() { PR_BADGE } else { 0. };
-    let room = width - CHROME - pr - name;
+    let badge = match group.pr.is_some() || group.issue.is_some() {
+        true => BADGE,
+        false => 0.,
+    };
+    let room = width - CHROME - badge - name;
     let fit = match (&uncommitted, &committed) {
         (None, None) => return None,
         (Some(u), Some(c)) if width_of(u) + GAP + width_of(c) <= room => Fit::Both,
@@ -294,6 +298,7 @@ mod tests {
             uncommitted,
             commits,
             pr: None,
+            issue: None,
             committed_ms: None,
             created_ms: None,
             sessions_ms: None,

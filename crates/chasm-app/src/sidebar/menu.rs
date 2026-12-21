@@ -9,11 +9,11 @@
 
 use std::path::Path;
 
-use chasm_model::config::GithubLevel;
+use chasm_model::config::{GithubAction, GithubLevel};
 use chasm_model::{Harness, RunSeq, SessionId};
 use chasm_protocol::{
-    AttentionRank, HarnessRow, ProjectGithub, ProjectIcon, ProjectId, ProjectImage, ProjectKind,
-    RunStop, SessionStatus, SnoozeUntil, StopState, WorktreeRef,
+    AttentionRank, GithubItem, HarnessRow, ProjectGithub, ProjectIcon, ProjectId, ProjectImage,
+    ProjectKind, RunStop, SessionStatus, SnoozeUntil, StopState, WorktreeRef,
 };
 use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
@@ -85,6 +85,14 @@ pub enum Pick {
     /// Sets which of the project's issues and pull requests count as new;
     /// `None` follows the config.
     GithubLevel(ProjectId, Option<GithubLevel>),
+    /// Opens the listed issue or pull request of that number on GitHub.
+    OpenGithubItem(u64),
+    /// Starts an agent on it.
+    StartOnGithubItem(u64, Box<GithubAction>),
+    /// Marks it as seen.
+    SeeGithubItem(u64),
+    /// Shows this worktree.
+    GoToWorktree(WorktreeRef),
     /// Sets git up in the folder project's folder.
     SetUpGit(ProjectId),
     /// Starts an agent in the project's main worktree.
@@ -195,6 +203,9 @@ pub enum MenuTarget {
     /// Which issues and pull requests count as new, in the project's
     /// GitHub popover.
     GithubLevel(ProjectId),
+    /// An issue or pull request the project's GitHub popover lists, by its
+    /// number.
+    GithubItem(ProjectId, u64),
     /// A job, by the process that names it: a runaway's chip, or a
     /// line's ports of one job.
     Process {
@@ -1552,6 +1563,56 @@ pub fn github_levels(id: &ProjectId, github: &ProjectGithub, can_act: bool) -> V
         own(GithubLevel::ForMe),
         own(GithubLevel::Off),
     ]
+}
+
+/// What an action on an issue or pull request is called, with an ellipsis
+/// when it leaves the prompt for the user to send.
+pub fn github_action_label(action: &GithubAction) -> String {
+    match action.send {
+        true => action.name.clone(),
+        false => format!("{}…", action.name),
+    }
+}
+
+/// What a listed issue or pull request offers, `worktree` being the one it
+/// is in and that one's name, if it is in one.
+pub fn github_item_menu(
+    item: &GithubItem,
+    worktree: Option<(WorktreeRef, &str)>,
+    actions: Vec<GithubAction>,
+    can_act: bool,
+) -> Vec<MenuItem<Pick>> {
+    let number = item.number;
+    let act =
+        |label: String, pick, glyph| marked(MenuItem::action(label, pick).enabled(can_act), glyph);
+    let mut items = vec![marked(
+        MenuItem::action("Open on GitHub", Pick::OpenGithubItem(number)),
+        Icon::ArrowUpRight,
+    )];
+    items.extend(worktree.map(|(at, name)| {
+        marked(
+            MenuItem::action(format!("Go to {name}"), Pick::GoToWorktree(at)),
+            Icon::Branch,
+        )
+    }));
+    items.push(separator());
+    items.extend(actions.into_iter().map(|action| {
+        let label = github_action_label(&action);
+        act(
+            label,
+            Pick::StartOnGithubItem(number, Box::new(action)),
+            Icon::Agent,
+        )
+    }));
+    if item.new {
+        items.push(separator());
+        items.push(act(
+            "Mark as seen".into(),
+            Pick::SeeGithubItem(number),
+            Icon::Check,
+        ));
+    }
+    items
 }
 
 /// Adds the [`github_levels`] to a project's menu, before its close, if it

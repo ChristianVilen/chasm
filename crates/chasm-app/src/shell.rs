@@ -96,6 +96,7 @@ use gpui::{
 use crate::actions::Actions;
 use crate::actions::draft::describe;
 use crate::actions::focus::FocusOp;
+use crate::chat::launch::Prefill;
 use crate::chat::{self, ChatView};
 use crate::chooser::Opens;
 use crate::cleanup::{Cleanup, CleanupEvent};
@@ -436,6 +437,8 @@ pub struct Shell {
     worktree_retry: Option<Box<Action>>,
     /// Created sessions waiting for their blank Git composer to be active.
     pending_worktree_forms: HashSet<SessionId>,
+    /// What created sessions' chats are filled in with once they show.
+    pending_prefills: HashMap<SessionId, Rc<Prefill>>,
     /// A session's subagent to open once that session's chat is the
     /// selected one; showing anything else drops it.
     pending_subagent: Option<crate::subagents::OpenSubagent>,
@@ -976,6 +979,7 @@ impl Shell {
             new_agent: None,
             worktree_retry: None,
             pending_worktree_forms: HashSet::new(),
+            pending_prefills: HashMap::new(),
             pending_subagent: None,
             pending_turn: None,
             pending_cmd: None,
@@ -1177,14 +1181,16 @@ impl Shell {
         if current {
             // A session can disappear before its chat is shown. A result
             // can also arrive before the first Index row for its session.
-            self.pending_worktree_forms
-                .retain(|&id| match model.agent(id) {
-                    Some(agent) => {
-                        !agent.archived()
-                            && matches!(agent.status, chasm_protocol::SessionStatus::New {})
-                    }
-                    None => !fresh_snapshot && self.all.agent(id).is_none(),
-                });
+            let all = &self.all;
+            let waits = |id: SessionId| match model.agent(id) {
+                Some(agent) => {
+                    !agent.archived()
+                        && matches!(agent.status, chasm_protocol::SessionStatus::New {})
+                }
+                None => !fresh_snapshot && all.agent(id).is_none(),
+            };
+            self.pending_worktree_forms.retain(|&id| waits(id));
+            self.pending_prefills.retain(|&id, _| waits(id));
         }
         // Only a change in a view that carried on shows as one: not the
         // first load, nor a fresh snapshot after a reconnect.
@@ -2632,12 +2638,17 @@ impl Shell {
         }
         // A page or a loose session can cover even the selected worktree.
         let select = self.page_open() || self.shown_worktree() != Some(&worktree);
+        let harness = match &intent {
+            AgentIntent::Prefill(prefill) => prefill.harness,
+            _ => None,
+        }
+        .unwrap_or_else(|| self.new_harness(Some(&worktree.project), cx));
         self.layout_with_intent(
             LayoutAction::Place {
                 target: workspace::target(&worktree),
                 resource: PlaceResource::Agent {
                     cwd: None,
-                    harness: self.new_harness(Some(&worktree.project), cx),
+                    harness,
                     ask_approvals: false,
                 },
                 at: Placement::NewTab {
@@ -2672,7 +2683,7 @@ impl Shell {
                 .clone()
                 .filter(|w| self.listed_in_sidebar(w, cx))
                 .or_else(|| {
-                    let target = self.sidebar_agent_target(None, intent, cx)?;
+                    let target = self.sidebar_agent_target(None, &intent, cx)?;
                     let worktree = WorktreeRef {
                         project: target.project?,
                         path: target.cwd,
@@ -2684,7 +2695,7 @@ impl Shell {
             self.place_agent_with_intent(worktree, intent, cx);
             return;
         }
-        let Some(target) = self.sidebar_agent_target(self.selected(), intent, cx) else {
+        let Some(target) = self.sidebar_agent_target(self.selected(), &intent, cx) else {
             self.notice = Some(Notice::Failed("No project to start an agent in.".into()));
             cx.notify();
             return;
@@ -2707,13 +2718,13 @@ impl Shell {
     fn sidebar_agent_target(
         &self,
         selected: Option<Selection>,
-        intent: AgentIntent,
+        intent: &AgentIntent,
         cx: &App,
     ) -> Option<sidebar::model::Target> {
         let focus = self.all_projects(cx);
         let listed =
             |p: &sidebar::model::ProjectGroup| focus.projects.iter().any(|f| f.group.id == p.id);
-        if intent == AgentIntent::Chat {
+        if *intent == AgentIntent::Chat {
             return self.model.new_agent_target_in(selected, listed);
         }
         let git = self
@@ -2830,6 +2841,23 @@ impl Shell {
             && chat.update(cx, |chat, cx| chat.open_worktree_form(cx))
         {
             self.pending_worktree_forms.remove(&session);
+        }
+    }
+
+    /// Fills in the selected chat if it was created to start on an issue or
+    /// pull request.
+    fn fill_pending_prefill(&mut self, cx: &mut Context<Self>) {
+        if self.pending_prefills.is_empty() || self.panes_covered() {
+            return;
+        }
+        let Some(chat) = self.selected_chat().cloned() else {
+            return;
+        };
+        let session = chat.read(cx).session();
+        if let Some(prefill) = self.pending_prefills.get(&session).cloned()
+            && chat.update(cx, |chat, cx| chat.prefill(&prefill, cx))
+        {
+            self.pending_prefills.remove(&session);
         }
     }
 
@@ -3233,6 +3261,9 @@ impl Shell {
                     if dismissed.is_none_or(|sessions| !sessions.contains(&session)) {
                         self.pending_worktree_forms.insert(session);
                     }
+                }
+                Outcome::Prefill(session, prefill) => {
+                    self.pending_prefills.insert(session, prefill);
                 }
                 // A selection or a divider of something gone since, or
                 // moved on, isn't news.
@@ -4467,6 +4498,7 @@ impl Shell {
         self.settle_preview(cx.has_active_drag());
         self.reconcile_panes(window, cx);
         self.open_pending_worktree_form(cx);
+        self.fill_pending_prefill(cx);
         self.open_pending_subagent(cx);
         self.open_pending_turn(cx);
         self.open_queued(window, cx);
@@ -5105,7 +5137,7 @@ pub(crate) mod tests {
         shell.update(cx, |shell, cx| {
             shell.model = Rc::new(SidebarModel::build(&rows));
             let candidate = shell
-                .sidebar_agent_target(None, super::AgentIntent::Chat, cx)
+                .sidebar_agent_target(None, &super::AgentIntent::Chat, cx)
                 .unwrap();
             assert_eq!(candidate.project.as_ref(), Some(&target.project));
             shell.new_agent(cx);

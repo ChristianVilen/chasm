@@ -188,6 +188,7 @@ impl Shell {
                 let group = self.model.projects.iter().find(|p| p.id == *id)?;
                 Some(menu::github_levels(id, group.github.as_ref()?, can_act))
             }
+            MenuTarget::GithubItem(project, number) => self.github_item_menu(project, *number, cx),
             MenuTarget::Archived => {
                 let archive = &self.model.archived;
                 if archive.is_empty() {
@@ -427,6 +428,15 @@ impl Shell {
                             this.hub.update(cx, |hub, _| {
                                 hub.act(Action::SetGithubLevel { project, level })
                             });
+                        }
+                        menu::Pick::OpenGithubItem(number) => this.open_github_item(number, cx),
+                        menu::Pick::StartOnGithubItem(number, action) => {
+                            this.start_on_github_item(number, &action, cx)
+                        }
+                        menu::Pick::SeeGithubItem(number) => this.see_github(number, cx),
+                        menu::Pick::GoToWorktree(worktree) => {
+                            this.leave_github(cx);
+                            this.select_worktree(worktree, cx);
                         }
                         menu::Pick::SetUpGit(project) => this.set_up_git(&project, cx),
                         menu::Pick::NewAgent(project) => {

@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use chasm_model::config::GithubLevel;
+use chasm_model::config::{GithubAction, GithubLevel};
 use chasm_protocol::{
     Action, FetchBody, FetchError, FetchId, FetchReq, GithubItem, Involves, PrState, ProjectGithub,
     ProjectId, SeenItem, WorktreeRef,
@@ -15,18 +15,20 @@ use chasm_ui::float::Floats as _;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent,
-    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window, anchored, canvas,
-    deferred, div, point, prelude::*, px,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window,
+    anchored, canvas, deferred, div, point, prelude::*, px,
 };
 
 use super::Shell;
+use crate::chat::launch::{Prefill, Pull};
 use crate::fmt::plural;
 use crate::icons::{Icon, icon};
 use crate::resources::view as res;
 use crate::sidebar;
-use crate::sidebar::menu::{MenuTarget, github_level_label};
+use crate::sidebar::menu::{self, MenuTarget, github_action_label, github_level_label};
 use crate::sidebar::model::{ProjectGroup, WorktreeGroup};
 use crate::style::{self, Typed as _};
+use crate::workspace::AgentIntent;
 
 /// An element's bounds in the window, once drawn.
 type Placed = Rc<Cell<Option<Bounds<Pixels>>>>;
@@ -77,22 +79,61 @@ fn seen_item(item: &GithubItem) -> SeenItem {
     }
 }
 
-/// The worktree of `group` that has the pull request `item` of the
-/// repository at `url` checked out.
-fn checked_out<'a>(
+/// What a row offers when the config names no actions.
+fn default_action(pr: bool) -> GithubAction {
+    let (name, prompt) = match pr {
+        true => ("Review", "Review {url}"),
+        false => ("Look into", "Look into {url}"),
+    };
+    GithubAction {
+        name: name.into(),
+        prompt: prompt.into(),
+        main: false,
+        send: false,
+        harness: None,
+        model: None,
+        effort: None,
+    }
+}
+
+/// What a chat started by `action` on `item` is filled in with. Titles are
+/// other people's text, so the prompt never has them.
+fn prefill(item: &GithubItem, action: &GithubAction) -> Prefill {
+    Prefill {
+        harness: action.harness,
+        model: action.model.clone(),
+        effort: action.effort.clone(),
+        prompt: action.prompt_for(&item.url, item.number),
+        worktree: !action.main,
+        issue: (!item.pr).then_some(item.number),
+        pull: (item.pr && !action.main).then(|| Pull {
+            url: item.url.clone(),
+            number: item.number,
+            title: item.title.clone(),
+        }),
+        send: action.send,
+    }
+}
+
+/// The worktree of `group` that `item` of the repository at `url` is in:
+/// the one that has the pull request checked out, or was made for the
+/// issue.
+fn worktree_of<'a>(
     group: &'a ProjectGroup,
     url: &str,
     item: &GithubItem,
 ) -> Option<&'a WorktreeGroup> {
     let mut path = url.trim_end_matches('/').rsplit('/');
     let (name, owner) = (path.next()?, path.next()?);
-    group.worktrees.iter().filter(|_| item.pr).find(|w| {
-        w.pr.as_ref().is_some_and(|pr| {
+    group.worktrees.iter().find(|w| match (item.pr, &w.pr) {
+        (false, _) => w.issue.as_ref().is_some_and(|i| i.number == item.number),
+        (true, None) => false,
+        (true, Some(pr)) => {
             pr.number == item.number
                 && pr.base.as_ref().is_some_and(|base| {
                     base.owner.eq_ignore_ascii_case(owner) && base.name.eq_ignore_ascii_case(name)
                 })
-        })
+        }
     })
 }
 
@@ -170,7 +211,7 @@ impl Shell {
     }
 
     /// Marks one listed item as seen, leaving its row in place.
-    fn see_github(&mut self, number: u64, cx: &mut Context<Self>) {
+    pub(super) fn see_github(&mut self, number: u64, cx: &mut Context<Self>) {
         let Some(open) = &mut self.github else {
             return;
         };
@@ -181,6 +222,84 @@ impl Shell {
         let (project, seen) = (open.project.clone(), seen_item(item));
         self.act_seen(project, vec![seen], cx);
         cx.notify();
+    }
+
+    /// Closes the popover to show something else, which takes the keys.
+    pub(super) fn leave_github(&mut self, cx: &mut Context<Self>) {
+        self.close_github(cx);
+        self.refocus = None;
+    }
+
+    fn github_item(&self, number: u64) -> Option<&GithubItem> {
+        (self.github.as_ref()?.items.iter()).find(|i| i.number == number)
+    }
+
+    /// The configured actions for a pull request, or an issue, the row's
+    /// button's first.
+    fn github_actions(&self, pr: bool, cx: &App) -> Vec<GithubAction> {
+        let actions = self.app_config(cx).map(|c| match pr {
+            true => c.github_pr_actions,
+            false => c.github_issue_actions,
+        });
+        actions
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| vec![default_action(pr)])
+    }
+
+    /// The menu of a listed item.
+    pub(super) fn github_item_menu(
+        &self,
+        project: &ProjectId,
+        number: u64,
+        cx: &App,
+    ) -> Option<Vec<chasm_ui::menu::MenuItem<menu::Pick>>> {
+        let group = self.model.projects.iter().find(|p| p.id == *project)?;
+        self.github
+            .as_ref()
+            .filter(|open| open.project == *project)?;
+        let item = self.github_item(number)?;
+        let worktree = worktree_of(group, &group.github.as_ref()?.url, item).map(|w| {
+            let at = WorktreeRef {
+                project: project.clone(),
+                path: w.path.clone(),
+            };
+            (at, w.label.as_str())
+        });
+        let can_act = self.hub.read(cx).state().can_act();
+        let actions = self.github_actions(item.pr, cx);
+        Some(menu::github_item_menu(item, worktree, actions, can_act))
+    }
+
+    /// Opens a listed item on GitHub, which sees it.
+    pub(super) fn open_github_item(&mut self, number: u64, cx: &mut Context<Self>) {
+        let Some(url) = self.github_item(number).map(|i| i.url.clone()) else {
+            return;
+        };
+        self.see_github(number, cx);
+        crate::dev_control::open_url(&url, cx);
+    }
+
+    /// Starts an agent on a listed item, which sees it: a blank one in the
+    /// project's main checkout, whose chat `action` fills in once it shows.
+    pub(super) fn start_on_github_item(
+        &mut self,
+        number: u64,
+        action: &GithubAction,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(open), Some(item)) = (&self.github, self.github_item(number)) else {
+            return;
+        };
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; no agent can start now.", cx);
+        }
+        let Some(main) = self.main_worktree(&open.project) else {
+            return self.hint("The project has no main checkout to start an agent in.", cx);
+        };
+        let intent = AgentIntent::Prefill(Rc::new(prefill(item, action)));
+        self.see_github(number, cx);
+        self.leave_github(cx);
+        self.place_agent_with_intent(main, intent, cx);
     }
 
     fn fetch_github(&mut self, cx: &mut Context<Self>) {
@@ -250,6 +369,7 @@ impl Shell {
         let open = self.github.as_ref()?;
         let group = (self.model.projects.iter()).find(|p| p.id == open.project)?;
         let github = group.github.as_ref()?;
+        let actions = [false, true].map(|pr| self.github_actions(pr, cx));
         let rem = window.rem_size();
         let content = crate::titlebar::content_bounds(window);
         let me = cx.entity().downgrade();
@@ -292,7 +412,7 @@ impl Shell {
                     .max_h(style::r(ROWS_HEIGHT))
                     .overflow_y_scroll()
                     .track_scroll(&open.scroll)
-                    .children(sections(open, group, github, cx)),
+                    .children(sections(open, group, github, &actions, cx)),
             )
             .children(footer(github));
         // Its head lines up with the heading pressed.
@@ -369,11 +489,13 @@ fn github_head(
         )
 }
 
-/// The rows under their labels, or why there are none.
+/// The rows under their labels, or why there are none. `actions` are an
+/// issue's, then a pull request's.
 fn sections(
     open: &Open,
     group: &ProjectGroup,
     github: &ProjectGithub,
+    actions: &[Vec<GithubAction>; 2],
     cx: &mut Context<Shell>,
 ) -> Vec<AnyElement> {
     if let Some(error) = &open.error {
@@ -406,19 +528,22 @@ fn sections(
             out.push(label(text).into_any_element());
         }
         for item in items {
-            let worktree = checked_out(group, &github.url, item);
-            out.push(row(group, item, worktree, now, cx).into_any_element());
+            let worktree = worktree_of(group, &github.url, item);
+            let actions = &actions[usize::from(item.pr)];
+            out.push(row(group, item, worktree, actions, now, cx).into_any_element());
         }
     }
     out
 }
 
 /// An issue or pull request. A click opens it on GitHub, or goes to the
-/// worktree that has it checked out.
+/// worktree it is in. Its button runs the first of `actions`, and its
+/// menu lists them all.
 fn row(
     group: &ProjectGroup,
     item: &GithubItem,
     worktree: Option<&WorktreeGroup>,
+    actions: &[GithubAction],
     now_ms: i64,
     cx: &mut Context<Shell>,
 ) -> Stateful<Div> {
@@ -449,15 +574,28 @@ fn row(
     let hover = SharedString::from(format!("github-item-{number}"));
     let mut buttons = Vec::new();
     if worktree.is_some() {
-        let url = item.url.clone();
         buttons.push(
             button("github-open", number, Icon::ArrowUpRight, "Open on GitHub").on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
-                    this.see_github(number, cx);
-                    crate::dev_control::open_url(&url, cx);
+                    this.open_github_item(number, cx);
                 }),
             ),
+        );
+    } else if let Some(action) = actions.first() {
+        let more = match actions.len() {
+            1 => "",
+            _ => " (right-click the row for more)",
+        };
+        let tip = format!("{}{more}", github_action_label(action));
+        let action = action.clone();
+        buttons.push(
+            button("github-start", number, Icon::Agent, tip).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.start_on_github_item(number, &action, cx);
+                },
+            )),
         );
     }
     if item.new {
@@ -538,7 +676,7 @@ fn row(
         project: group.id.clone(),
         path: w.path.clone(),
     });
-    let url = item.url.clone();
+    let target_menu = MenuTarget::GithubItem(group.id.clone(), number);
     let name = SharedString::from(format!("github-row-{number}"));
     let target = name.clone();
     div()
@@ -570,9 +708,15 @@ fn row(
                 this.close_github(cx);
                 return this.select_worktree(worktree.clone(), cx);
             }
-            this.see_github(number, cx);
-            crate::dev_control::open_url(&url, cx);
+            this.open_github_item(number, cx);
         }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_menu_at(target_menu.clone(), e.position, cx);
+            }),
+        )
         .child(
             div()
                 .flex_none()
@@ -682,7 +826,13 @@ fn link(id: &'static str, text: SharedString, glyph: Icon) -> Stateful<Div> {
 }
 
 /// A row's button, over its number and age.
-fn button(id: &'static str, number: u64, glyph: Icon, tip: &'static str) -> Stateful<Div> {
+fn button(
+    id: &'static str,
+    number: u64,
+    glyph: Icon,
+    tip: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let tip = tip.into();
     let name = SharedString::from(format!("{id}-{number}"));
     let target = name.clone();
     div()
@@ -697,16 +847,20 @@ fn button(id: &'static str, number: u64, glyph: Icon, tip: &'static str) -> Stat
         .justify_center()
         .rounded(style::radius::R5)
         .hover(|s| s.bg(style::stripe()))
-        .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .child(icon(glyph, style::icon::I12).text_color(style::muted()))
 }
 
 #[cfg(test)]
 mod tests {
-    use chasm_protocol::{Checks, PrBase, PullRequest, Row};
+    use chasm_model::Harness;
+    use chasm_protocol::layout::{LayoutAction, PlaceResource};
+    use chasm_protocol::{ActResult, Checks, PrBase, PullRequest, Rejection, Row};
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{mount, rows};
+    use super::super::tests::{ack, acted, id, last_acted};
+    use super::super::worktree_tests::{Start, check_form, created, facts, sent, shown};
     use super::*;
     use crate::sidebar::{SidebarEvent, SidebarModel};
     use crate::sync::SyncHub;
@@ -1043,7 +1197,7 @@ mod tests {
             drop(last);
             let model = SidebarModel::build_placed(rows.iter());
             let url = "https://github.com/Acme/app";
-            checked_out(&model.projects[0], url, &listed).map(|w| w.path.clone())
+            worktree_of(&model.projects[0], url, &listed).map(|w| w.path.clone())
         };
         let pull = |number| GithubItem {
             pr: true,
@@ -1053,5 +1207,274 @@ mod tests {
         assert_eq!(found("acme", pull(13)), None);
         assert_eq!(found("fork", pull(12)), None);
         assert_eq!(found("acme", item(12, false, None)), None);
+    }
+
+    fn action(name: &str, main: bool, send: bool) -> GithubAction {
+        GithubAction {
+            name: name.into(),
+            prompt: "/fix {url} ({number})".into(),
+            main,
+            send,
+            harness: Some(Harness::Codex),
+            model: Some("gpt-5.6".into()),
+            effort: Some("high".into()),
+        }
+    }
+
+    fn pull(number: u64) -> GithubItem {
+        GithubItem {
+            pr: true,
+            url: format!("https://github.com/acme/app/pull/{number}"),
+            ..item(number, true, None)
+        }
+    }
+
+    /// The popover of project `p`, open over the chat of its main
+    /// checkout, listing issue 9 and pull request 12.
+    fn open_popover(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+        let (shell, cx) = shown(cx, Start::Placed);
+        cx.update(|_, cx| chasm_ui::menu::init(cx));
+        shell.update_in(cx, |shell, window, cx| {
+            let project = ProjectId("p".into());
+            shell.open_github(project, point(px(20.), px(100.)), window, cx);
+            let req = shell.github.as_ref().unwrap().req.unwrap();
+            let items = vec![item(9, true, None), pull(12)];
+            shell.github_fetched(req, Ok(FetchBody::GithubInbox { items }), cx);
+        });
+        cx.run_until_parked();
+        (shell, cx)
+    }
+
+    fn start(
+        shell: &Entity<Shell>,
+        cx: &mut VisualTestContext,
+        number: u64,
+        action: &GithubAction,
+    ) {
+        shell.update(cx, |shell, cx| {
+            shell.start_on_github_item(number, action, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    /// The new agent's chat shows.
+    fn show_chat(cx: &mut VisualTestContext) {
+        let launch = sent(cx, Start::Placed);
+        created(cx, Start::Placed, launch);
+        facts(cx);
+    }
+
+    fn draft(cx: &mut VisualTestContext) -> String {
+        let session: chasm_model::SessionId = id(2);
+        cx.update(|_, cx| {
+            let actions = crate::actions::Actions::global(cx);
+            (actions.read(cx).draft(session)).map_or(String::new(), |d| d.text().to_owned())
+        })
+    }
+
+    fn placed_harness(cx: &mut VisualTestContext) -> Harness {
+        let (_, action) = last_acted(cx, |a| {
+            matches!(a, Action::Layout(LayoutAction::Place { .. }))
+        })
+        .unwrap();
+        match action {
+            Action::Layout(LayoutAction::Place {
+                target,
+                resource: PlaceResource::Agent { harness, .. },
+                ..
+            }) => {
+                assert_eq!(target.worktree.path, "/repo", "not the main checkout");
+                harness
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The prompts and worktrees sent.
+    fn starts(cx: &mut VisualTestContext) -> Vec<Action> {
+        let is_start =
+            |a: &Action| matches!(a, Action::Send { .. } | Action::CreateWorktree { .. });
+        (acted(cx).into_iter())
+            .map(|(_, a)| a)
+            .filter(is_start)
+            .collect()
+    }
+
+    #[gpui::test]
+    fn the_button_fills_in_a_new_chat_and_sees_the_item(cx: &mut TestAppContext) {
+        let (shell, cx) = open_popover(cx);
+        let row = bounds(cx, "github-row-9").center();
+        cx.simulate_mouse_move(row, None, Modifiers::none());
+        cx.run_until_parked();
+        click(cx, "github-start-9");
+        assert!(!is_open(&shell, cx));
+        assert_eq!(marked(cx).first(), Some(&vec![(9, false)]));
+        assert_eq!(placed_harness(cx), Harness::Claude);
+        show_chat(cx);
+        check_form(&shell, cx, 2, true);
+        assert_eq!(draft(cx), "Look into https://github.com/acme/app/issues/9");
+        assert_eq!(starts(cx), []);
+        shell.read_with(cx, |shell, _| assert!(shell.pending_prefills.is_empty()));
+    }
+
+    #[gpui::test]
+    fn an_action_that_sends_does_once_and_a_refused_one_keeps_its_prompt(cx: &mut TestAppContext) {
+        let (shell, cx) = open_popover(cx);
+        start(&shell, cx, 9, &action("Fix it", false, true));
+        assert_eq!(placed_harness(cx), Harness::Codex);
+        show_chat(cx);
+        let prompt = "/fix https://github.com/acme/app/issues/9 (9)";
+        match &starts(cx)[..] {
+            [
+                Action::CreateWorktree {
+                    prompt: Some(sent),
+                    model: Some(model),
+                    effort: Some(effort),
+                    issue: Some(9),
+                    pr: None,
+                    agent: true,
+                    ..
+                },
+            ] => assert_eq!(
+                (sent.as_str(), model.as_str(), effort.as_str()),
+                (prompt, "gpt-5.6", "high")
+            ),
+            other => panic!("{other:?}"),
+        }
+
+        let (create, _) = last_acted(cx, |a| matches!(a, Action::CreateWorktree { .. })).unwrap();
+        let reason = Rejection::NotFound {};
+        ack(cx, create, ActResult::Rejected { reason });
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        check_form(&shell, cx, 2, true);
+        assert_eq!(draft(cx), prompt);
+        assert_eq!(starts(cx).len(), 1);
+    }
+
+    #[gpui::test]
+    fn an_action_in_the_main_checkout_makes_no_worktree(cx: &mut TestAppContext) {
+        let (shell, cx) = open_popover(cx);
+        start(&shell, cx, 12, &action("Ask", true, true));
+        show_chat(cx);
+        check_form(&shell, cx, 2, false);
+        let said = (acted(cx).into_iter())
+            .filter_map(|(_, a)| match a {
+                Action::SetModel { model, .. } => Some(model),
+                Action::SetEffort { effort, .. } => Some(effort),
+                Action::Send { text, .. } => Some(text),
+                Action::CreateWorktree { .. } => panic!("made a worktree"),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let prompt = "/fix https://github.com/acme/app/pull/12 (12)";
+        assert_eq!(said, ["gpt-5.6", "high", prompt]);
+    }
+
+    #[gpui::test]
+    fn a_pull_request_is_checked_out(cx: &mut TestAppContext) {
+        let (shell, cx) = open_popover(cx);
+        start(&shell, cx, 12, &action("Review", false, true));
+        show_chat(cx);
+        match &starts(cx)[..] {
+            [
+                Action::CreateWorktree {
+                    pr: Some(pr),
+                    issue: None,
+                    ..
+                },
+            ] => assert_eq!(pr, "https://github.com/acme/app/pull/12"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[gpui::test]
+    fn a_rejected_start_leaves_nothing_behind(cx: &mut TestAppContext) {
+        let (shell, cx) = open_popover(cx);
+        start(&shell, cx, 9, &action("Fix it", false, true));
+        let launch = sent(cx, Start::Placed);
+        let reason = Rejection::NotFound {};
+        ack(cx, launch, ActResult::Rejected { reason });
+        shell.update(cx, |shell, cx| {
+            assert!(shell.notice.is_some());
+            assert!(shell.pending_prefills.is_empty());
+            let main = shell.main_worktree(&ProjectId("p".into())).unwrap();
+            shell.place_agent(main, cx);
+        });
+        cx.run_until_parked();
+        show_chat(cx);
+        check_form(&shell, cx, 2, false);
+        assert_eq!(draft(cx), "");
+        assert_eq!(starts(cx), []);
+    }
+
+    #[gpui::test]
+    fn a_right_click_lists_what_the_config_names(cx: &mut TestAppContext) {
+        let (shell, cx) = open_popover(cx);
+        let row = bounds(cx, "github-row-9").center();
+        cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            let target = &shell.menu.as_ref().unwrap().target;
+            let project = ProjectId("p".into());
+            assert_eq!(*target, MenuTarget::GithubItem(project, 9));
+        });
+        assert!(is_open(&shell, cx));
+
+        let labels = |listed: &GithubItem, worktree| {
+            let actions = vec![
+                action("Triage", false, false),
+                action("Fix it", false, true),
+            ];
+            menu::github_item_menu(listed, worktree, actions, true)
+                .iter()
+                .map(|i| i.label.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&item(9, true, None), None),
+            [
+                "Open on GitHub",
+                "",
+                "Triage…",
+                "Fix it",
+                "",
+                "Mark as seen"
+            ]
+        );
+        let at = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w/1".into(),
+        };
+        assert_eq!(
+            labels(&item(9, false, None), Some((at, "issue-9"))),
+            ["Open on GitHub", "Go to issue-9", "", "Triage…", "Fix it"]
+        );
+    }
+
+    #[test]
+    fn an_issue_is_found_in_the_worktree_made_for_it() {
+        let mut rows = rows(2, 0);
+        for row in &mut rows {
+            match row {
+                Row::Project(p) => p.github = Some(summary(0, 0, GithubLevel::Everything)),
+                Row::Worktree(w) if !w.main => w.issue = Some(9),
+                _ => {}
+            }
+        }
+        let model = SidebarModel::build_placed(rows.iter());
+        let group = &model.projects[0];
+        let found = |listed: GithubItem| {
+            worktree_of(group, "https://github.com/acme/app", &listed).map(|w| w.path.clone())
+        };
+        assert_eq!(found(item(9, false, None)).as_deref(), Some("/w/1"));
+        assert_eq!(found(item(8, false, None)), None);
+        assert_eq!(found(pull(9)), None);
+        let issue = group.worktrees[1].issue.as_ref().unwrap();
+        assert_eq!(
+            issue.url.as_deref(),
+            Some("https://github.com/acme/app/issues/9")
+        );
     }
 }

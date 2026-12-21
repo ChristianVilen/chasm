@@ -8,6 +8,7 @@
 //! on screen, which shows picked while the pick is on its way.
 
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 
 use chasm_client::WorkspaceView;
 use chasm_model::{ActionId, PaneId, SessionId, TerminalId, WindowId};
@@ -17,6 +18,7 @@ use chasm_protocol::layout::{
 use chasm_protocol::{ActResult, Action, AttentionRank, Created, Rejection, WorktreeRef};
 
 use crate::actions::draft::Readiness;
+use crate::chat::launch::Prefill;
 use crate::sidebar::Mark;
 use crate::sidebar::model::{AgentRow, SidebarModel};
 
@@ -419,10 +421,12 @@ pub fn target(worktree: &WorktreeRef) -> LayoutTarget {
 }
 
 /// What to show in a newly created agent's composer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentIntent {
     Chat,
     NewWorktree,
+    /// Filled in to start on an issue or pull request.
+    Prefill(Rc<Prefill>),
 }
 
 struct Queued {
@@ -499,6 +503,7 @@ pub struct LayoutOps {
 pub enum Outcome {
     Done,
     OpenWorktreeForm(SessionId),
+    Prefill(SessionId, Rc<Prefill>),
     /// Rejected. A `quiet` one only moved a selection, or a divider as it
     /// was when the user saw it: its target going away or moving on since
     /// isn't news.
@@ -718,9 +723,10 @@ impl LayoutOps {
                         ..
                     }),
                 ..
-            } if sent.intent == AgentIntent::NewWorktree => {
-                Some(Outcome::OpenWorktreeForm(*session))
-            }
+            } if sent.intent != AgentIntent::Chat => Some(match sent.intent {
+                AgentIntent::Prefill(prefill) => Outcome::Prefill(*session, prefill),
+                _ => Outcome::OpenWorktreeForm(*session),
+            }),
             ActResult::Done { .. } => Some(Outcome::Done),
             ActResult::Rejected {
                 reason: Rejection::LayoutConflict { .. },

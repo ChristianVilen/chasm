@@ -1792,6 +1792,37 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
     pr_card::hook(badge, id, pr)
 }
 
+/// The badge of a worktree made for an issue, in the look of a sidebar
+/// card's [`pr_badge`], which opens the issue in the browser.
+fn issue_badge(id: SharedString, issue: &model::Issue) -> Stateful<Div> {
+    let tip = SharedString::from(format!("Started from issue #{}", issue.number));
+    div()
+        .id(id.clone())
+        .debug_selector({
+            let id = id.clone();
+            move || id.to_string()
+        })
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S4)
+        .ty(style::ty::CAPTION.mono())
+        .text_color(style::muted())
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .when_some(issue.url.clone(), |d, url| {
+            d.cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    crate::dev_control::open_url(&url, cx);
+                })
+        })
+        .child(icon(Icon::Issue, style::icon::I10).text_color(style::muted()))
+        .child(SharedString::from(format!("#{}", issue.number)))
+        .children(crate::dev_control::maybe_target(|| id))
+}
+
 /// A card's frame: the same padding above its header and below what it
 /// holds, so its header sits in one place however many rows follow it.
 fn card_frame(on: bool) -> Div {
@@ -1976,13 +2007,22 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 })),
         )
         // The badge's own card shows instead of the heading's.
-        .children(group.pr.as_ref().map(|pr| {
-            let badge = pr_badge(format!("pr-{}", group.path), pr, false);
-            worktree_hover::controls(
-                div().flex_none().flex().child(badge),
-                &cx.props.peek.worktree,
-            )
-        }))
+        .children(
+            // Its pull request says more than the issue it began with.
+            match (&group.pr, &group.issue) {
+                (Some(pr), _) => Some(pr_badge(format!("pr-{}", group.path), pr, false)),
+                (None, Some(issue)) => {
+                    Some(issue_badge(format!("issue-{}", group.path).into(), issue))
+                }
+                (None, None) => None,
+            }
+            .map(|badge| {
+                worktree_hover::controls(
+                    div().flex_none().flex().child(badge),
+                    &cx.props.peek.worktree,
+                )
+            }),
+        )
         .children(diff)
         .children(landed)
         .children(op.map(|op| op_tag(op, worktree, cx)))

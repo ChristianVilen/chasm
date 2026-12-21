@@ -1325,7 +1325,7 @@ impl ChatView {
     }
 
     /// Asks chasmd to give the agent `effort` from its next turn.
-    fn set_effort(&mut self, effort: String, cx: &mut Context<Self>) {
+    pub(super) fn set_effort(&mut self, effort: String, cx: &mut Context<Self>) {
         let action = Action::SetEffort {
             session: self.session,
             effort: effort.clone(),
@@ -1336,7 +1336,7 @@ impl ChatView {
     /// Sends `action` for `choice`, which the pills show, and step on
     /// from, until chasmd answers it: an `Index` update from before chasmd
     /// took it doesn't take it back.
-    fn send_choice(&mut self, choice: Choice, action: Action, cx: &mut Context<Self>) {
+    pub(super) fn send_choice(&mut self, choice: Choice, action: Action, cx: &mut Context<Self>) {
         self.setting_menu = None;
         if let Some(facts) = &mut self.facts {
             choice.apply(facts);
@@ -1400,6 +1400,7 @@ impl ChatView {
         if let chasm_protocol::ActResult::Rejected { reason } = &acked.result {
             let what = match choice {
                 Choice::Harness { .. } => "the agent",
+                Choice::Model(_) => "the model",
                 Choice::Effort(_) => "the effort",
                 Choice::Mode { .. } => "the mode",
             };
@@ -1471,6 +1472,7 @@ pub(super) enum Choice {
         defaults: StartDefaults,
         mode: Option<AgentMode>,
     },
+    Model(String),
     Effort(String),
     /// `running`: whether the agent ran when it was chosen.
     Mode {
@@ -1508,6 +1510,7 @@ impl Choice {
                     .apply(facts);
                 }
             }
+            Self::Model(model) => facts.model = Some(model.clone()),
             Self::Effort(effort) => facts.effort = Some(effort.clone()),
             Self::Mode { mode, running } => {
                 facts.mode = Some(*mode);
