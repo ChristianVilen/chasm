@@ -91,29 +91,74 @@ contains that feature's code.
 
 ## Cutting a release
 
-On an up-to-date `main`, first write the `## Unreleased` section of
-`CHANGELOG.md` from the commits since the last tag (`git log vX.Y.Z..main`),
-reading their `Changelog:` trailers, and commit it. Feature commits don't
-touch the changelog (see `AGENTS.md`). Then:
+Agents keep merging into the local `main` while a release's checks run, so
+cut a release in a detached checkout of the commit whose notes were
+reviewed. Commits that land on `main` meanwhile wait for the next release:
+
+```sh
+git worktree add --detach ../chasm__worktrees/release-vX.Y.Z COMMIT
+cd ../chasm__worktrees/release-vX.Y.Z
+```
+
+There, write the `## Unreleased` section of `CHANGELOG.md` from the commits
+since the last tag (`git log vX.Y.Z..HEAD`), reading their `Changelog:`
+trailers, and commit it. Feature commits don't touch the changelog (see
+`AGENTS.md`). Push it with `git push origin HEAD:main`, which fails if
+`origin/main` has commits this checkout lacks, and wait for CI on it (see
+[Checks before tagging](#checks-before-tagging)). Fixes for failures in
+tests go on top, in the same checkout. Then:
 
 ```sh
 just release X.Y.Z
 ```
 
-This checks that the checkout is clean, that `X.Y.Z` is newer than the latest
-`vX.Y.Z` tag and that Unreleased has entries. It sets the workspace version,
-renames `## Unreleased` to `## vX.Y.Z (YYYY-MM-DD)` under a new empty
-Unreleased, commits "release vX.Y.Z" and tags `vX.Y.Z`. It builds and pushes
-nothing. Publishing is pushing the tag, the command it prints:
+This checks that the checkout is on `main` or detached and clean, that
+`X.Y.Z` is newer than the latest `vX.Y.Z` tag and that Unreleased has
+entries. It sets the workspace version, renames `## Unreleased` to
+`## vX.Y.Z (YYYY-MM-DD)` under a new empty Unreleased, commits "release
+vX.Y.Z" and tags `vX.Y.Z`. It builds and pushes nothing. Publishing is
+pushing the tag, the command it prints:
 
 ```sh
-git push --atomic origin main vX.Y.Z
+git push --atomic origin HEAD:main vX.Y.Z
 ```
+
+Then merge the release into the local `main` in the main checkout with
+`git merge --no-edit vX.Y.Z` and remove the release checkout with
+`git worktree remove`. On a `main` checkout nothing else is merging into,
+`just release` prints `git push --atomic origin main vX.Y.Z` instead.
 
 Follow the run with `gh run watch`. A failed run publishes nothing. If the
 cause was transient (notarization timing out, say), rerun the failed jobs
 with `gh run rerun RUN --failed`. Otherwise fix it on `main` and release
 the next patch version.
+
+### Checks before tagging
+
+CI on the pushed commit gates the tag. Hosted runners can take a while to
+start, macOS ones especially, so when CI starts, also run the Linux jobs'
+equivalents on the Linux worker from the release checkout:
+
+| CI job | Local equivalent |
+| --- | --- |
+| Full checks | `RROUTE=1 just check-all` |
+| Desktop app (Linux) | `RROUTE=1 just check-app` |
+
+When a macOS job can't start (GitHub cancels it for want of a runner, or it
+waits in the queue for more than 15 minutes), run its steps on the Mac
+instead of waiting. The Mac's global Git config can hide files and set an
+identity CI lacks, so leave it out. The Linux worker's `clippy-darwin` checks
+already cover the job's lint step:
+
+| CI job | On the Mac |
+| --- | --- |
+| Desktop app | `GIT_CONFIG_GLOBAL=/dev/null RROUTE=0 scripts/with-gpui-packages scripts/nextest --target-dir target/test --all-targets --locked --no-fail-fast`, then the same without `scripts/with-gpui-packages` |
+| Public shell fixtures (macos-latest) | `just shellcheck && scripts/test-chasm-file-picker && scripts/test-install-sh && python3 -I scripts/test-linux-install` |
+
+A passing local run of the same commands on the same commit stands in for a
+hosted job that never ran. It doesn't override a job that ran and failed: rerun
+a failure that looks transient once with `gh run rerun RUN --failed`, and fix
+anything else. Windows workspace has no local equivalent; wait for it.
 
 ### Dry runs and test tags
 
