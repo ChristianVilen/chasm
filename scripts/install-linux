@@ -53,7 +53,7 @@ def desktop(app, channel, identity):
     return f"""[Desktop Entry]
 Type=Application
 Name={name}
-Comment=Manage coding agents and terminals
+Comment=Your coding agents and terminals, side by side
 Exec={prefix}"{quoted}" %U
 TryExec={plain}
 Icon={identity}
