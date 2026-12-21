@@ -6,8 +6,8 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/release X.Y.Z
 
-Prepares release X.Y.Z on a clean main without building or pushing
-anything:
+Prepares release X.Y.Z on a clean main, or on a clean detached checkout
+of the commit to release, without building or pushing anything:
 
 1. checks that X.Y.Z is newer than the latest vX.Y.Z tag and that
    CHANGELOG.md's `## Unreleased` section has entries;
@@ -38,7 +38,11 @@ tag="v$version"
 
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
-[[ "$(git symbolic-ref --short -q HEAD)" == main ]] || die "not on main"
+# A detached checkout releases a fixed commit while other work keeps
+# landing on the local main.
+branch="$(git symbolic-ref --short -q HEAD)" || branch=
+[[ "$branch" == main || -z "$branch" ]] ||
+  die "not on main or a detached checkout"
 [[ -z "$(git status --porcelain)" ]] || die "the checkout has uncommitted changes"
 ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || die "tag $tag exists"
 
@@ -82,4 +86,10 @@ git tag -a "$tag" -m "chasm $version"
 git --no-pager show --stat --format='%h %s' HEAD
 echo
 echo "tagged $tag. Publish it with:"
-echo "  git push --atomic origin main $tag"
+if [[ -n "$branch" ]]; then
+  echo "  git push --atomic origin main $tag"
+else
+  echo "  git push --atomic origin HEAD:main $tag"
+  echo "then bring it into the local main from its checkout:"
+  echo "  git merge --no-edit $tag"
+fi
