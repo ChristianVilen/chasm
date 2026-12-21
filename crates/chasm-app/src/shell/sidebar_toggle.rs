@@ -94,12 +94,14 @@ impl Shell {
     }
 
     /// The top row of a main area without a tab strip, while the sidebar
-    /// is hidden or the window's buttons sit at its right: the lead, room
-    /// to move the window by, then those buttons.
+    /// is hidden or the window draws its own title bar: the lead, room to
+    /// move the window by, then the window's buttons at its right. What is
+    /// under it never reaches the window's top corners, which the window
+    /// rounds when it draws its frame.
     pub(super) fn title_row(&self, cx: &mut Context<Self>) -> Option<Div> {
         let lead = self.title_lead(cx);
         let trail = self.main_trail();
-        if lead.is_none() && trail.is_none() {
+        if lead.is_none() && trail.is_none() && !self.draws_title_bar() {
             return None;
         }
         Some(
@@ -124,18 +126,26 @@ impl Shell {
     }
 
     /// The top row of the changes panel beside the main area, while the
-    /// window's buttons sit at the right: room to move the window by,
-    /// then those buttons.
+    /// window draws its own title bar: room to move the window by, then
+    /// the window's buttons at its right.
     pub(super) fn changes_title_row(&self) -> Option<Div> {
-        let trail = self.controls.render_trailing(Actions::close_window)?;
+        if !self.draws_title_bar() {
+            return None;
+        }
         Some(
             div()
                 .flex_none()
                 .h(px(titlebar::ROW_HEIGHT))
                 .flex()
                 .child(self.drag.area("changes-title-space").flex_1().h_full())
-                .child(trail),
+                .children(self.controls.render_trailing(Actions::close_window)),
         )
+    }
+
+    /// The window draws its own frame and title bar, on Linux, rather
+    /// than the desktop.
+    fn draws_title_bar(&self) -> bool {
+        matches!(self.controls, titlebar::Controls::Client { .. })
     }
 
     /// The tab strip is the window's top row while the sidebar is hidden,

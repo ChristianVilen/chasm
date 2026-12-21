@@ -1257,7 +1257,7 @@ impl Render for Browser {
             .as_deref()
             .filter(|status| live && *status != LOADING));
         let notice = (self.notice.as_deref()).filter(|_| status.is_none() && live);
-        div()
+        let pane = div()
             .size_full()
             .flex()
             .flex_col()
@@ -1285,7 +1285,7 @@ impl Render for Browser {
                 .absolute()
                 .inset_0(),
             )
-            .child(self.toolbar(window, cx))
+            .child(crate::titlebar::fit_corners(self.toolbar(window, cx)))
             .when(self.confirm_close && !self.notes.notes.is_empty(), |pane| {
                 pane.child(self.confirm_close_banner(cx))
             })
@@ -1315,7 +1315,8 @@ impl Render for Browser {
                     .children(maybe_target(|| "browser-notice"))
             }))
             .child(body)
-            .children(docked)
+            .children(docked);
+        crate::titlebar::fit_corners(pane)
     }
 }
 

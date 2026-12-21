@@ -289,8 +289,6 @@ pub fn next_reset(usage: &[HarnessUsage], now_ms: i64) -> Option<i64> {
 
 pub struct StatusBar {
     state: BarState,
-    /// The window's corners, for the bar's bottom ones.
-    corners: gpui::Corners<gpui::Pixels>,
 }
 
 impl gpui::EventEmitter<OpenProcesses> for StatusBar {}
@@ -301,16 +299,6 @@ impl StatusBar {
         style::observe_theme_colors(cx).detach();
         Self {
             state: BarState::default(),
-            corners: Default::default(),
-        }
-    }
-
-    /// Rounds the bar's bottom corners as the window's content is
-    /// rounded at `corners`, drawing the bar again only if they changed.
-    pub fn round(&mut self, corners: gpui::Corners<gpui::Pixels>, cx: &mut Context<Self>) {
-        if self.corners != corners {
-            self.corners = corners;
-            cx.notify();
         }
     }
 
@@ -389,8 +377,6 @@ impl Render for StatusBar {
             .border_t_1()
             .border_color(style::border())
             .bg(style::panel())
-            .rounded_bl(self.corners.bottom_left)
-            .rounded_br(self.corners.bottom_right)
             .text_color(style::faint())
             .ty(style::ty::CAPTION)
             .whitespace_nowrap()
@@ -452,7 +438,7 @@ impl Render for StatusBar {
                     .children(s.meters.iter().map(|m| meter_view(m, bars, cx))),
             );
         }
-        bar
+        crate::titlebar::fit_corners(bar)
     }
 }
 

@@ -631,9 +631,6 @@ pub struct Shell {
     /// some frames only, may replay their caches.
     pane_replay: replay::ReplayGuard,
     controls: titlebar::Controls,
-    /// The rounding of the window's content at its top left corner, which
-    /// the sidebar's background follows.
-    top_left: Pixels,
     /// The sidebar's width as last drawn, in design px: 0 while hidden.
     sidebar_width: f32,
     /// The sidebar is hidden, its width given to the main area; kept in
@@ -1030,7 +1027,6 @@ impl Shell {
             pane_drawn: None,
             pane_replay: replay::ReplayGuard::default(),
             controls: titlebar::Controls::default(),
-            top_left: Pixels::ZERO,
             sidebar_width: sidebar::WIDTH,
             sidebar_hidden: false,
             main_edge: Rc::default(),
@@ -3931,7 +3927,7 @@ impl Shell {
             .filter(|_| self.loose.is_none())
             .filter(|w| self.tab.is_some() || self.listed_in_sidebar(w, cx));
         let area = match &worktree {
-            Some(w) => area.child(self.tab_strip(w, window, cx)),
+            Some(w) => area.child(titlebar::fit_corners(self.tab_strip(w, window, cx))),
             None => area.children(self.title_row(cx)),
         };
         let area = area
@@ -4462,8 +4458,6 @@ impl Shell {
         let connection = state.connected().then(|| state.connection());
         self.controls = titlebar::Controls::for_window(window, cx);
         let corners = titlebar::content_corners(window);
-        self.top_left = corners.top_left;
-        self.status_bar.update(cx, |bar, cx| bar.round(corners, cx));
         self.sidebar_width = if self.sidebar_hidden {
             0.
         } else {

@@ -484,6 +484,134 @@ pub fn content_corners(window: &Window) -> gpui::Corners<Pixels> {
     client_tiling(window).map_or_else(Default::default, |t| free_corners(t, RADIUS - BORDER))
 }
 
+/// The rounding of whichever of `bounds`' corners lies on one of the
+/// content's, `content`, rounded by `radii`; none at the others.
+fn corners_at(
+    bounds: gpui::Bounds<Pixels>,
+    content: gpui::Bounds<Pixels>,
+    radii: gpui::Corners<Pixels>,
+) -> gpui::Corners<Pixels> {
+    let on = |a: Pixels, b: Pixels| (a - b).abs() < px(0.5);
+    let top = on(bounds.top(), content.top());
+    let bottom = on(bounds.bottom(), content.bottom());
+    let left = on(bounds.left(), content.left());
+    let right = on(bounds.right(), content.right());
+    let at = |here: bool, radius: Pixels| if here { radius } else { px(0.) };
+    gpui::Corners {
+        top_left: at(top && left, radii.top_left),
+        top_right: at(top && right, radii.top_right),
+        bottom_left: at(bottom && left, radii.bottom_left),
+        bottom_right: at(bottom && right, radii.bottom_right),
+    }
+}
+
+/// `el`, rounded like the window's content at whichever of its corners
+/// lies on a rounded corner of the content, as laid out in this frame.
+/// GPUI clips only to rectangles, so what paints a background where it
+/// may reach a corner of the window wears this, and needn't know the
+/// layout that puts it there.
+pub fn fit_corners<E: Element + Styled>(el: E) -> FitCorners<E> {
+    FitCorners(el)
+}
+
+/// See [`fit_corners`].
+pub struct FitCorners<E>(E);
+
+impl<E: Element + Styled> IntoElement for FitCorners<E> {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl<E: Element + Styled> Element for FitCorners<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.0.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.0.source_location()
+    }
+
+    fn a11y_role(&self) -> Option<gpui::accesskit::Role> {
+        self.0.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        self.0.write_a11y_info(node)
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut gpui::A11ySubtreeBuilder,
+    ) {
+        self.0.a11y_synthetic_children(prepaint, builder)
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        self.0.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Self::PrepaintState {
+        // A div reads its style again as it prepaints and paints, and its
+        // rounding doesn't change its layout.
+        let corners = corners_at(bounds, content_bounds(window), content_corners(window));
+        let radii = &mut self.0.style().corner_radii;
+        for (radius, set) in [
+            (corners.top_left, &mut radii.top_left),
+            (corners.top_right, &mut radii.top_right),
+            (corners.bottom_left, &mut radii.bottom_left),
+            (corners.bottom_right, &mut radii.bottom_right),
+        ] {
+            if radius > px(0.) {
+                *set = Some(radius.into());
+            }
+        }
+        self.0
+            .prepaint(id, inspector_id, bounds, request_layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        self.0.paint(
+            id,
+            inspector_id,
+            bounds,
+            request_layout,
+            prepaint,
+            window,
+            cx,
+        )
+    }
+}
+
 /// Where the window's content is, in window coordinates: inside the
 /// margin and border of the frame the window draws, or all of it while
 /// the desktop draws the frame. For what places itself by the window
@@ -835,6 +963,43 @@ mod tests {
             free_corners(gpui::Tiling::tiled(), px(10.)),
             gpui::Corners::default()
         );
+    }
+
+    #[test]
+    fn only_corners_on_the_contents_are_rounded() {
+        let content = gpui::Bounds::new(
+            gpui::point(px(11.), px(11.)),
+            gpui::size(px(800.), px(600.)),
+        );
+        let radii = free_corners(gpui::Tiling::default(), px(9.));
+        let at = |x: f32, y: f32, w: f32, h: f32| {
+            let bounds = gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)));
+            corners_at(bounds, content, radii)
+        };
+        // A full-width top row: both top corners.
+        let row = at(11., 11., 800., 44.);
+        assert_eq!(row.top_left, px(9.));
+        assert_eq!(row.top_right, px(9.));
+        assert_eq!(row.bottom_left, px(0.));
+        assert_eq!(row.bottom_right, px(0.));
+        // A row beside the sidebar: only the top right.
+        let row = at(271., 11., 540., 44.);
+        assert_eq!(row.top_left, px(0.));
+        assert_eq!(row.top_right, px(9.));
+        // A panel in the middle: none.
+        assert_eq!(at(100., 100., 100., 100.), gpui::Corners::default());
+        // Tiled corners stay square.
+        let left = gpui::Tiling {
+            left: true,
+            ..Default::default()
+        };
+        let row = corners_at(
+            gpui::Bounds::new(gpui::point(px(11.), px(11.)), gpui::size(px(800.), px(44.))),
+            content,
+            free_corners(left, px(9.)),
+        );
+        assert_eq!(row.top_left, px(0.));
+        assert_eq!(row.top_right, px(9.));
     }
 
     #[gpui::test]
