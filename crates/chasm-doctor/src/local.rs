@@ -429,7 +429,7 @@ pub fn notifications(paths: &ChannelPaths) -> Vec<Finding> {
             .reason(Reason::Disabled)
             .help(
                 "Desktop banners are off. Requests still appear in Chasm.",
-                "Use Turn on notification banners in the command palette if wanted.",
+                "Turn them on in Settings > Notifications or the command palette if wanted.",
                 Action::Recheck,
             ),
         Err(ref e) => row(

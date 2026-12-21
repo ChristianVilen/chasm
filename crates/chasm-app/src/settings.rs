@@ -2279,7 +2279,13 @@ fn banners_row(banners: Banners, cx: &Context<SettingsPage>) -> Div {
                         .max_w(style::r(460.))
                         .ty(style::ty::LABEL)
                         .text_color(style::muted())
-                        .child("Kept for this channel, not in config.yaml."),
+                        .child(if cfg!(target_os = "macos") {
+                            "Kept for this channel, not in config.yaml."
+                        } else {
+                            "A banner when an agent needs you or finishes while you aren't \
+                             looking at it. Your desktop controls delivery. Kept for this \
+                             channel, not in config.yaml."
+                        }),
                 )
                 .children(note.map(|(tone, text)| {
                     div()

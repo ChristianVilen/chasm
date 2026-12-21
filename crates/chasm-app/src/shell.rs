@@ -4853,10 +4853,11 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| Notifier::enabled(cx)), Some(false));
+        // The toggle is the user's intent: no prompt asks again.
         cx.cx.update(Notifier::toggle);
         cx.run_until_parked();
-        cx.cx.simulate_prompt_answer("Turn On");
-        cx.run_until_parked();
+        assert!(!cx.cx.has_pending_prompt());
+        assert_eq!(cx.update(|_, cx| Notifier::enabled(cx)), Some(true));
         assert!(cx.update(|_, cx| notify::opted_in(cx)));
         cx.deactivate_window();
         cx.run_until_parked();
@@ -4928,8 +4929,6 @@ pub(crate) mod tests {
         #[cfg(target_os = "linux")]
         {
             vcx.cx.update(Notifier::toggle);
-            vcx.run_until_parked();
-            vcx.cx.simulate_prompt_answer("Turn On");
             vcx.run_until_parked();
         }
 

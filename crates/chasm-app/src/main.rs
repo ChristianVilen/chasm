@@ -34,6 +34,7 @@ mod open_links;
 mod palette;
 mod paths;
 mod prefix;
+mod prompt;
 mod relaunch;
 mod remove_worktree;
 mod resources;
@@ -209,11 +210,9 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         init_window_appearance(cx);
         cx.set_global(chasm_ui::spin::WindowShown(crate::dev_control::shown));
         cx.set_global(chasm_ui::inline_text::UrlOpener(dev_control::open_url));
-        if controlled {
-            // Prompts drawn in the window, as no native sheet shows on a
-            // hidden one; dev control answers them as any view.
-            cx.set_prompt_builder(gpui::fallback_prompt_renderer);
-        }
+        // Prompts drawn in the window where no native sheet shows; dev
+        // control answers them as any view.
+        prompt::install(controlled, cx);
         chasm_markup_view::init(cx);
         // Every key binding: the editor's first, so the app's win in its
         // context.

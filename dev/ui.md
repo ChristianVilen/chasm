@@ -96,9 +96,10 @@ is built in `crates/chasm-app/src/notifications/content.rs`.
 
 ## Linux notification banners
 
-Open the command palette and choose **Turn on notification banners…**.
-Confirm with **Turn On**. The choice is saved per channel and starts off.
-Use **Turn off notification banners** in the same palette to stop them.
+Turn on **Notification banners** in Settings → Notifications, or choose
+**Turn on notification banners** in the command palette. The choice is
+saved per channel and starts off. Turn the setting off, or use **Turn off
+notification banners** in the same palette, to stop them.
 
 While Chasm is running, an agent that needs you or finishes an unread turn
 can send a banner. An agent visible in the focused window stays quiet, as

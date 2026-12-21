@@ -877,8 +877,11 @@ pub fn banner_toggle(enabled: bool) -> Item {
         name: "notification-banners".into(),
         title: if enabled {
             "Turn off notification banners"
-        } else {
+        } else if cfg!(target_os = "macos") {
+            // A prompt explains them before macOS asks for permission.
             "Turn on notification banners…"
+        } else {
+            "Turn on notification banners"
         }
         .into(),
         group: Group::App,

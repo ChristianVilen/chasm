@@ -664,9 +664,11 @@ impl Notifier {
         hub.state().can_act() && current(&self.index) && current(&self.workspace)
     }
 
-    /// Explains what turning banners on does, then does it.
+    /// Turns banners on. On macOS it first explains what they do, as the
+    /// system's permission request follows; elsewhere the toggle or
+    /// command that asked is intent enough.
     fn ask_to_enable(&mut self, cx: &mut Context<Self>) {
-        let Some(shell) = self.shell else {
+        let Some(shell) = self.shell.filter(|_| cfg!(target_os = "macos")) else {
             self.set_enabled(true, cx);
             return;
         };
@@ -676,13 +678,11 @@ impl Notifier {
                 window.prompt(
                     PromptLevel::Info,
                     "Turn on notification banners?",
-                    Some(if cfg!(target_os = "linux") {
-                        "Chasm shows a banner when an agent needs you or finishes while you aren't looking at it. Your desktop controls delivery."
-                    } else {
+                    Some(
                         "Chasm shows a banner when an agent needs you or finishes, or a \
                          program in a shell sends a notification, while you aren't \
-                         looking at it. macOS asks for permission the first time."
-                    }),
+                         looking at it. macOS asks for permission the first time.",
+                    ),
                     &["Turn On", "Cancel"],
                     cx,
                 )
