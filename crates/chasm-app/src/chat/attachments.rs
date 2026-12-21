@@ -309,10 +309,10 @@ use crate::style;
 use crate::style::Typed as _;
 
 /// A paste longer than this many characters becomes a chip rather than
-/// text in the composer: a log or a file's worth, about 150 lines. A
+/// text in the composer: a log or a file's worth, about 75 lines. A
 /// prompt written elsewhere stays text to edit, and ⇧⌘V pastes a longer
 /// one as text too.
-pub const LARGE_PASTE: usize = 10_000;
+pub const LARGE_PASTE: usize = 5_000;
 /// The most of a pasted text its open chip shows; Copy copies all of it.
 const SHOWN_BYTES: usize = 64 * 1024;
 /// Completed previews kept for reopening chips, counting their decoded text.
