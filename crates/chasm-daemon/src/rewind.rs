@@ -394,6 +394,7 @@ pub(crate) fn target(
         .ok_or(Rejection::NotFound {})?;
     let ItemBody::UserMessage {
         action: Some(prompt),
+        source,
         ..
     } = &items[at].body
     else {
@@ -424,8 +425,14 @@ pub(crate) fn target(
     };
     let (text, attachments) = crate::attach::editable(text, crate::attach::from_json(&attachments));
     // Pruning blanks only prompts without attachments; one of attachments
-    // alone was sent so.
-    if text.is_empty() && attachments.is_empty() {
+    // alone was sent so, as was chasm's prompt about watch findings.
+    let findings = matches!(
+        source,
+        Some(chasm_model::PromptSource::Chasm {
+            reason: chasm_model::ChasmSource::Watch {}
+        })
+    );
+    if text.is_empty() && attachments.is_empty() && !findings {
         return Err(cannot("the text of that prompt has been pruned"));
     }
     if status != "dispatched" {

@@ -1727,6 +1727,10 @@ impl ChatView {
                 .children(waiting.iter().enumerate().map(|(i, q)| {
                     let blocked = live.resume_blocked.is_some();
                     let prompt = q.action;
+                    // Only chasm's prompt about watch findings is queued
+                    // with nothing typed or attached: the findings are all
+                    // it carries, so it has nothing to edit.
+                    let findings = q.text.is_empty() && q.attachments.is_empty();
                     let enabled = can_act && !actions.is_busy(&Busy::Queued(session, prompt));
                     let act =
                         |name: &str, label, action: fn(SessionId, ActionId) -> Option<Action>| {
@@ -1776,14 +1780,20 @@ impl ChatView {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .text_color(style::text())
-                                .child(SharedString::from(attachments::with_summary(
-                                    &first_line(chasm_model::browser_note::shown_with(
-                                        &q.text,
+                                .text_color(match findings {
+                                    true => style::muted(),
+                                    false => style::text(),
+                                })
+                                .child(match findings {
+                                    true => SharedString::from("Watch findings"),
+                                    false => SharedString::from(attachments::with_summary(
+                                        &first_line(chasm_model::browser_note::shown_with(
+                                            &q.text,
+                                            &q.attachments,
+                                        )),
                                         &q.attachments,
                                     )),
-                                    &q.attachments,
-                                ))),
+                                }),
                         )
                         .when(q.mode == SendMode::Steer, |d| {
                             d.child(
@@ -1833,7 +1843,7 @@ impl ChatView {
                             d.child(mv("up", "Move up", Icon::ChevronUp, before))
                                 .child(mv("down", "Move down", Icon::ChevronDown, after))
                         })
-                        .child(act("edit", "Edit", |_, _| None))
+                        .when(!findings, |d| d.child(act("edit", "Edit", |_, _| None)))
                         // Sending again retries a resume that can't start,
                         // whichever way the prompt was queued.
                         // Nothing is sent while a setup holds the session;

@@ -1805,6 +1805,10 @@ fn prepare(
     let carries_findings = block.is_some();
     if let Some(text) = block {
         budget = budget.saturating_sub(text.len());
+        // chasm's prompt about new findings is the block alone.
+        if prompt.wake {
+            content.clear();
+        }
         content.insert(0, PromptContent::Text(text));
     }
     // Commands the user stopped go ahead of the prompt, steer or not.

@@ -1,5 +1,5 @@
 //! Wakes the agent of the session that owns a watch when a check finds
-//! something, so it tells the user.
+//! something, with the findings.
 //!
 //! In the transaction that commits a finding batch ([`found`]), chasm
 //! queues a prompt of its own ([`ChasmSource::Watch`]) to the session: it starts a turn of an idle
@@ -21,9 +21,9 @@ use rusqlite::{Connection, params};
 use super::carry;
 use crate::Shared;
 
-/// What the prompt asks of the agent, after the block of findings.
-pub(crate) const TEXT: &str = "This chat's background watches reported the findings listed above. \
-                               Tell the user about them briefly, with their links.";
+/// The prompt's own text: none, so the agent gets the block of findings
+/// alone.
+pub(crate) const TEXT: &str = "";
 
 /// The `prompts.source` of the prompts [`found`] queues.
 pub(crate) fn source() -> &'static str {

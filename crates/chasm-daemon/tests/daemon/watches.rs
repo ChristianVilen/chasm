@@ -23,8 +23,8 @@ use support::wait_until;
 
 const EVERY_MS: u64 = 900_000;
 const BLOCK: &str = "<chasm-watch-findings>";
-/// What chasm's prompt about new findings asks of the agent.
-const TELL: &str = "Tell the user about them briefly, with their links.";
+/// The end of the block, which is all of chasm's prompt about new findings.
+const BLOCK_END: &str = "</chasm-watch-findings>";
 /// The `prompts.source` of chasm's prompts about new findings.
 const WAKE: &str = r#"{"Chasm":{"reason":{"Watch":{}}}}"#;
 
@@ -351,7 +351,7 @@ fn watches_check_quietly_then_wake_the_agent_once_per_batch() {
     items.sort_unstable();
     assert_eq!(items, [("a", "issue a"), ("b", "issue b")]);
     wait_until("the agent hears of the batch", || {
-        received(&live).contains(TELL)
+        received(&live).contains(BLOCK_END)
     });
     app.wait("the card and the unread reply", |app| {
         app.live(chat)
@@ -361,7 +361,11 @@ fn watches_check_quietly_then_wake_the_agent_once_per_batch() {
     });
     let heard = received(&live);
     assert_eq!(heard.matches(BLOCK).count(), 1, "{heard}");
-    assert!(heard.find(BLOCK) < heard.find(TELL), "{heard}");
+    let wake = heard.lines().rfind(|l| l.contains(BLOCK)).unwrap();
+    let wake: serde_json::Value = serde_json::from_str(wake).unwrap();
+    let wake = wake["message"]["content"].as_str().expect("text content");
+    assert!(wake.starts_with(BLOCK), "{heard}");
+    assert!(wake.trim_end().ends_with(BLOCK_END), "{heard}");
     assert!(heard.contains("[issues:a] issue a"), "{heard}");
     assert!(heard.contains("[issues:b] issue b"), "{heard}");
     assert!(!heard.contains("[issues:q]"), "{heard}");
@@ -444,7 +448,9 @@ fn a_busy_agent_hears_of_its_findings_after_its_turn_in_one_prompt() {
     });
     assert!(matches!(approved, ActResult::Done { .. }), "{approved:?}");
 
-    wait_until("the agent hears of both", || received(&live).contains(TELL));
+    wait_until("the agent hears of both", || {
+        received(&live).contains(BLOCK_END)
+    });
     let heard = received(&live);
     assert!(heard.find("approval") < heard.find(BLOCK), "{heard}");
     assert_eq!(heard.matches(BLOCK).count(), 1, "{heard}");
