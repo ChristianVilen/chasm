@@ -17,6 +17,7 @@
 - Changed: `chasm docs` has new guides and page names. Run `chasm docs` to list them and update saved links, including `keys` → `keyboard-shortcuts` and `profiles` → `profiles-and-history`.
 - UX: Paste text, images or files directly into the composer while the chat transcript has focus.
 - UX: The agent picker explains why an agent can’t start. New sessions hide unavailable settings and keep your draft until the agent can run.
+- UX: Claude’s model picker shows the models, descriptions, effort levels and fast mode options reported by Claude Code.
 - UX: Shortcut help separates direct shortcuts from prefix keys and shows how to use your configured prefix.
 - UX: Hover over a usage meter to see the signed-in account and plan when available.
 - UX: See heartbeat schedules, run counts and end dates at a glance. Click a long prompt to expand it.
@@ -28,6 +29,7 @@
 - Fix: Stop warning at startup when profiles share agent directories. Shared sessions still appear under the first matching profile. ([#6](https://github.com/raine/chasm/issues/6))
 - Fix: Check a worktree for removal in the background without briefly opening a dialog or taking keyboard focus.
 - Fix: Keep worktree change counts visible in the sidebar while they refresh after a commit.
+- Fix: Open new diffs at the top, reduce jumps as files load and restore your scroll position when you return to a recent worktree or diff scope.
 - Fix: With Ctrl+Shift+Space as the prefix, shortcuts like Ctrl+J now work even if you’re still holding Shift.
 - Fix: Use the image viewer’s arrow keys to step through image paths cited in inline code or plain text in chat.
 - Fix: Apply `ui.spinner_color` only to working indicators, leaving timers, counts and status text in the theme’s color.
