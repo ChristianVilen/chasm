@@ -539,7 +539,7 @@ pub enum Action {
         /// The model and effort the session's first turn takes, as
         /// `SetModel` and `SetEffort` would choose them, checked against
         /// the harness before anything is created. Rejected as a plan
-        /// failure for an unknown one, or with `pr`.
+        /// failure for an unknown one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

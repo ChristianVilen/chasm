@@ -15,8 +15,10 @@ use chasm_protocol::{
     ActResult, Action, Checks, Created, FetchBody, FetchError, FetchReq, ProjectId, Rejection,
     WorktreeStage,
 };
+use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use support::app::App;
 use support::live::{Live, link_script};
+use support::wait_until;
 
 /// Answers `gh api graphql`: the list query with `list.json`, pull
 /// request N with `pr-N.json`, else as GitHub does a missing one. Signed
@@ -85,6 +87,11 @@ impl Fixture {
     /// its own (#3); the project a clone of acme's, with a local `stale`
     /// that has commits acme's doesn't.
     fn new() -> Self {
+        Self::with_scripts(&[])
+    }
+
+    /// [`Self::new`], whose agents play `scripts` (see [`Live::new`]).
+    fn with_scripts(scripts: &[&str]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = fs::canonicalize(tmp.path()).unwrap();
         let forge = dir.join("forge");
@@ -194,7 +201,7 @@ impl Fixture {
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let live = Live::with_vars(
-            &[],
+            scripts,
             &[
                 ("PATH", leak(path)),
                 (
@@ -593,4 +600,61 @@ fn a_forks_checkout_shows_its_pull_request() {
             _ => false,
         })
     });
+}
+
+/// A pull request's session runs the model and effort chosen with it, in a
+/// new worktree and in the one that already has it.
+#[test]
+fn a_pull_requests_agent_takes_the_chosen_model_and_effort() {
+    let fx = Fixture::with_scripts(&["### respond\n"; 2]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    app.wait("the index", |a| {
+        matches!(a.store.get(index).map(|t| &t.view), Some(chasm_client::View::Index(rows)) if !rows.is_empty())
+    });
+    for (model, effort, reopened) in [("sonnet", "high", false), ("haiku", "low", true)] {
+        let mut action = fx.create("1", Some("review it"));
+        if let Action::CreateWorktree {
+            model: m,
+            effort: e,
+            ..
+        } = &mut action
+        {
+            *m = Some(model.to_owned());
+            *e = Some(effort.to_owned());
+        }
+        let (path, session, existing) = created(&app.act(action));
+        assert_eq!((path, existing), (fx.path("feature"), reopened));
+        let session = session.expect("a session");
+        app.wait("the session's choices", |a| {
+            a.summary(index, session).is_some_and(|s| {
+                (s.model.as_deref(), s.effort.as_deref()) == (Some(model), Some(effort))
+            })
+        });
+        // Its agent is told both before the prompt.
+        let log = fx.live.dir(&session.to_string(), "1").join(IN_LOG);
+        let mut writes = String::new();
+        wait_until("the prompt to reach the agent", || {
+            writes = session_dir::scan_log::<InRecord>(&log).map_or_else(
+                |_| String::new(),
+                |log| {
+                    let accepted = log.records.into_iter().filter_map(|r| match r {
+                        InRecord::Accepted { payload, .. } => Some(payload),
+                        _ => None,
+                    });
+                    accepted
+                        .map(|p| String::from_utf8_lossy(&p).into_owned())
+                        .collect()
+                },
+            );
+            writes.contains("review it")
+        });
+        let before = &writes[..writes.find("review it").unwrap()];
+        for told in [
+            format!(r#""model":"{model}","subtype":"set_model""#),
+            format!(r#""effortLevel":"{effort}""#),
+        ] {
+            assert!(before.contains(&told), "{told}: {writes}");
+        }
+    }
 }

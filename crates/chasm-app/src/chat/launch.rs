@@ -1281,10 +1281,9 @@ impl ChatView {
             agent: true,
             harness,
             from: None,
-            // The blank session's own choices carry over, except onto a
-            // pull request, which chasmd takes none for.
-            model: facts.model.clone().filter(|_| !onto_pull),
-            effort: facts.effort.clone().filter(|_| !onto_pull),
+            // The blank session's own choices carry over.
+            model: facts.model.clone(),
+            effort: facts.effort.clone(),
         };
         let id = self
             .actions
@@ -1895,6 +1894,35 @@ mod tests {
                 assert_eq!(name, "origin/fix/search");
                 assert_eq!((base, pr, prompt), (&None, &None, &None));
                 assert!(agent);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[gpui::test]
+    fn a_pull_requests_worktree_takes_the_chosen_model_and_effort(cx: &mut gpui::TestAppContext) {
+        use crate::chat::tests::{asked, live};
+        let (chat, cx) = asked(cx, live(1, ""));
+        chat.update(cx, |chat, cx| {
+            blank(chat, cx);
+            let facts = chat.facts.as_mut().expect("set by blank");
+            facts.model = Some("sonnet".into());
+            facts.effort = Some("high".into());
+            let session = chat.session;
+            chat.actions
+                .update(cx, |a, cx| a.edited(session, "Review it", cx));
+            let new = chat.launch.new.as_ref().expect("starting");
+            new.branch.update(cx, |e, cx| e.set_text("#45", cx));
+            assert!(chat.start_worktree(cx));
+        });
+        let acted = cx.update(|_, cx| crate::sync::SyncHub::global(cx).read(cx).acted().to_vec());
+        match acted.last().map(|(_, a)| a) {
+            Some(Action::CreateWorktree {
+                pr, model, effort, ..
+            }) => {
+                assert!(pr.is_some());
+                assert_eq!(model.as_deref(), Some("sonnet"));
+                assert_eq!(effort.as_deref(), Some("high"));
             }
             other => panic!("{other:?}"),
         }
