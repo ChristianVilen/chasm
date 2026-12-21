@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.7 (2026-12-21)
+
 - New: Ask an agent to [watch something in the background](https://chasm.raine.dev/watches/) and tell you in the same chat when it finds a match. Review the command and schedule before starting the watch.
 - New: Check watch results with a Claude, Codex or Pi model, or skip the model for exact matches.
 - New: Schedule watches and heartbeats at local clock times, such as 9 am every weekday, with cron expressions.
