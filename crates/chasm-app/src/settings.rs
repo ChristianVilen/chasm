@@ -36,6 +36,8 @@ use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Fetched, Lease, SyncHub};
 
+mod agents;
+
 pub const KEY_CONTEXT: &str = "Settings";
 
 pub fn init(cx: &mut App) {
@@ -62,9 +64,6 @@ enum Control {
     /// One of several values, in a menu: each value and its label. A
     /// value in force that isn't among them is listed as it is written.
     Select(&'static [(&'static str, &'static str)]),
-    /// The mode new sessions of a harness start in: its modes, and the
-    /// harness's own default, which takes the key out of the file.
-    Mode(Harness),
     /// A notification sound: none or one of macOS's.
     Sound,
     /// `ui.theme`: Default Dark, Follow system, or any built-in theme.
@@ -104,48 +103,6 @@ const SWITCH: Control = Control::Toggle {
 };
 
 const AGENTS: &[Row] = &[
-    row(
-        "agents.default_harness",
-        "Default agent",
-        "What chasm agent new starts when nothing else chooses one.",
-        Control::Segments(&[
-            ("claude", "Claude Code"),
-            ("codex", "Codex"),
-            ("agy", "Antigravity"),
-            ("opencode", "OpenCode"),
-            ("pi", "Pi"),
-        ]),
-    ),
-    row(
-        "agents.order",
-        "Agent order",
-        "The agents a new session offers, in order, for its picker and ⇧⇥. Agents left out are hidden.",
-        Control::Fixed,
-    ),
-    row(
-        "agents.default_mode.claude",
-        "Claude Code starts in",
-        "The mode a new Claude Code session starts in.",
-        Control::Mode(Harness::Claude),
-    ),
-    row(
-        "agents.default_mode.codex",
-        "Codex starts in",
-        "The mode a new Codex session starts in.",
-        Control::Mode(Harness::Codex),
-    ),
-    row(
-        "agents.default_mode.opencode",
-        "OpenCode starts in",
-        "Default selects Build. Plan selects the planning agent.",
-        Control::Mode(Harness::OpenCode),
-    ),
-    row(
-        "agents.default_mode.agy",
-        "Antigravity starts in",
-        "The mode a new Antigravity session starts in.",
-        Control::Mode(Harness::Agy),
-    ),
     row(
         "agents.idle_stop",
         "Stop idle agents after",
@@ -949,6 +906,9 @@ impl SettingsPage {
             let on = self.section == section;
             let marked = (section.rows().iter())
                 .any(|row| problem(&config.diagnostics, row.key).is_some())
+                || (section == Section::Agents
+                    && (agents::KEYS.iter())
+                        .any(|key| problem(&config.diagnostics, key).is_some()))
                 || (section != Section::All
                     && (config.settings.iter()).any(|s| {
                         section.lists(s) && problem(&config.diagnostics, &s.key).is_some()
@@ -1081,6 +1041,9 @@ impl SettingsPage {
             })
             .when(section == Section::Notifications, |d| {
                 d.children(Notifier::banner_state(cx).map(|banners| banners_row(banners, cx)))
+            })
+            .when(section == Section::Agents, |d| {
+                d.children(self.agents(config, away, cx))
             })
             .children(rows)
             .when(in_file, |d| {
@@ -1390,83 +1353,16 @@ impl SettingsPage {
         cx: &Context<Self>,
     ) -> Div {
         let key = row.key;
-        let locked: Option<&'static str> = match (away, setting.lock) {
-            (Some(Away::Daemon), _) => Some("chasmd isn't connected."),
-            (Some(Away::File), _) => Some("config.yaml doesn't read. Fix the file first."),
-            (None, Some(Lock::Channel)) => Some(
-                "This channel's entry under channels sets it, so the top-level key wouldn't apply. Edit it in the file.",
-            ),
-            (None, Some(Lock::Form)) => {
-                Some("The file writes it in a form Chasm doesn't edit. Edit it in the file.")
-            }
-            (None, None) => None,
-        };
+        let locked = lock_reason(away, setting);
         let wrong = problem(&config.diagnostics, key);
-        let refused = (self.refused.as_ref())
-            .filter(|(refused, _)| refused == key)
-            .map(|(_, why)| why.clone());
-        // A wrong value keeps the key's default in force, and is still a
-        // line of the file to open or take out.
-        let wrong_line = wrong
-            .filter(|d| setting.source == Source::Default && d.key.as_deref() == Some(key))
-            .and_then(|d| d.line);
-        let source = match wrong_line {
-            Some(_) => Source::File,
-            None => setting.source,
-        };
-        let line = wrong_line.or(setting.line);
-        let resets =
-            locked.is_none() && source == Source::File && !matches!(row.control, Control::Fixed);
-        let place = match (source, line) {
-            (Source::File, Some(line)) => format!("{}:{line}", file_name(&config.path)),
-            (Source::File, None) => file_name(&config.path),
-            (Source::Channel, Some(line)) => format!("channel override, line {line}"),
-            (Source::Channel, None) => "channel override".to_owned(),
-            (Source::Ghostty, _) => "from Ghostty".to_owned(),
-            (Source::Alacritty, _) => "from Alacritty".to_owned(),
-            (Source::Default, _) => "default".to_owned(),
-        };
-        let meta = div()
-            .pt(style::r(3.))
-            .flex()
-            .items_center()
-            .gap(style::r(8.))
-            .ty(style::ty::CAPTION)
-            .text_color(style::faint())
-            .child(div().ty(style::ty::CAPTION.mono()).child(key))
-            .child(
-                div()
-                    .id(SharedString::from(format!("settings-place-{key}")))
-                    .text_color(source_tone(source))
-                    .when(line.is_some(), |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.text_color(style::text()))
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                cx.emit(SettingsEvent::OpenConfig(line))
-                            }))
-                    })
-                    .child(SharedString::from(place)),
-            )
-            .when(resets, |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("settings-reset-{key}")))
-                        .relative()
-                        .children(target(|| format!("settings-reset-{key}")))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(style::text()))
-                        .tooltip(|_, cx| {
-                            crate::tooltip::text(
-                                "Take the key out of the file, back to its default",
-                                cx,
-                            )
-                        })
-                        .on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| this.set(key, None, cx)),
-                        )
-                        .child("Reset"),
-                )
-            });
+        let refused = self.refused_for(key);
+        let meta = self.key_line(
+            key,
+            setting,
+            config,
+            locked.is_none() && !matches!(row.control, Control::Fixed),
+            cx,
+        );
         let note = |tone: gpui::Rgba, text: String| {
             div()
                 .pt(style::r(4.))
@@ -1552,6 +1448,100 @@ impl SettingsPage {
             )
     }
 
+    /// Why chasmd refused to write `key`, the last time it did.
+    fn refused_for(&self, key: &str) -> Option<String> {
+        (self.refused.as_ref())
+            .filter(|(refused, _)| refused == key)
+            .map(|(_, why)| why.clone())
+    }
+
+    /// The line under a setting: its key, where its value comes from, a
+    /// click away from its line in the file, and Reset when `resets` and
+    /// the file sets it.
+    fn key_line(
+        &self,
+        key: &'static str,
+        setting: &Setting,
+        config: &AppConfig,
+        resets: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let wrong = problem(&config.diagnostics, key);
+        // A wrong value keeps the key's default in force, and is still a
+        // line of the file to open or take out.
+        let wrong_line = wrong
+            .filter(|d| setting.source == Source::Default && d.key.as_deref() == Some(key))
+            .and_then(|d| d.line);
+        let source = match wrong_line {
+            Some(_) => Source::File,
+            None => setting.source,
+        };
+        let line = wrong_line.or(setting.line);
+        let resets = resets && source == Source::File;
+        let place = match (source, line) {
+            (Source::File, Some(line)) => format!("{}:{line}", file_name(&config.path)),
+            (Source::File, None) => file_name(&config.path),
+            (Source::Channel, Some(line)) => format!("channel override, line {line}"),
+            (Source::Channel, None) => "channel override".to_owned(),
+            (Source::Ghostty, _) => "from Ghostty".to_owned(),
+            (Source::Alacritty, _) => "from Alacritty".to_owned(),
+            (Source::Default, _) => "default".to_owned(),
+        };
+        div()
+            .pt(style::r(3.))
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child(div().ty(style::ty::CAPTION.mono()).child(key))
+            .child(
+                div()
+                    .id(SharedString::from(format!("settings-place-{key}")))
+                    .text_color(source_tone(source))
+                    .when(line.is_some(), |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.text_color(style::text()))
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(SettingsEvent::OpenConfig(line))
+                            }))
+                    })
+                    .child(SharedString::from(place)),
+            )
+            .when(resets, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("settings-reset-{key}")))
+                        .relative()
+                        .children(target(|| format!("settings-reset-{key}")))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(style::text()))
+                        .tooltip(|_, cx| {
+                            crate::tooltip::text(
+                                "Take the key out of the file, back to its default",
+                                cx,
+                            )
+                        })
+                        .on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.set(key, None, cx)),
+                        )
+                        .child("Reset"),
+                )
+            })
+    }
+
+    /// What a control shows as chosen: the value being written, else the
+    /// value in force, the default in words for a key with none of its
+    /// own.
+    fn shown<'a>(&'a self, key: &str, setting: &'a Setting) -> &'a str {
+        match self.pending.get(key) {
+            Some(PendingWrite {
+                value: Some(value), ..
+            }) => value.as_str(),
+            _ => setting.value.as_str(),
+        }
+    }
+
     fn control(
         &self,
         row: &'static Row,
@@ -1560,14 +1550,7 @@ impl SettingsPage {
         cx: &Context<Self>,
     ) -> AnyElement {
         let key = row.key;
-        // What a control shows as chosen: the value in force, the default
-        // in words for a key with none of its own.
-        let value = match self.pending.get(key) {
-            Some(PendingWrite {
-                value: Some(value), ..
-            }) => value.as_str(),
-            _ => setting.value.as_str(),
-        };
+        let value = self.shown(key, setting);
         match row.control {
             Control::Toggle { on, off } => {
                 let is_on = value == on;
@@ -1623,16 +1606,6 @@ impl SettingsPage {
                     items.push((Some(value.to_owned()), value.to_owned()));
                 }
                 self.select(key, items, Some(value), locked, cx)
-            }
-            Control::Mode(harness) => {
-                let own = format!("{} (default)", own_mode(harness));
-                let mut items = vec![(None, own)];
-                items.extend(harness.modes().iter().map(|mode| {
-                    let name = mode.as_str();
-                    (Some(name.to_owned()), mode_label(name).to_owned())
-                }));
-                let chosen = (!setting.unset).then_some(value);
-                self.select(key, items, chosen, locked, cx)
             }
             Control::Sound => {
                 let mut items = vec![(Some("none".to_owned()), "No sound".to_owned())];
@@ -2207,11 +2180,29 @@ fn number(value: f32) -> String {
 }
 
 /// A switch, on or off.
-fn toggle(key: &'static str, on: bool, locked: bool) -> Stateful<Div> {
+/// Why a setting can't be changed from the page, if it can't.
+fn lock_reason(away: Option<Away>, setting: &Setting) -> Option<&'static str> {
+    match (away, setting.lock) {
+        (Some(Away::Daemon), _) => Some("chasmd isn't connected."),
+        (Some(Away::File), _) => Some("config.yaml doesn't read. Fix the file first."),
+        (None, Some(Lock::Channel)) => Some(
+            "This channel's entry under channels sets it, so the top-level key wouldn't apply. Edit it in the file.",
+        ),
+        (None, Some(Lock::Form)) => {
+            Some("The file writes it in a form Chasm doesn't edit. Edit it in the file.")
+        }
+        (None, None) => None,
+    }
+}
+
+/// A switch, `settings-{name}`.
+fn toggle(name: &str, on: bool, locked: bool) -> Stateful<Div> {
+    let selector = format!("settings-{name}");
     div()
-        .id(SharedString::from(format!("settings-{key}")))
+        .id(SharedString::from(format!("settings-{name}")))
+        .debug_selector(move || selector.clone())
         .relative()
-        .children(target(|| format!("settings-{key}")))
+        .children(target(|| format!("settings-{name}")))
         .flex_none()
         .w(style::r(34.))
         .h(style::r(20.))
@@ -2404,6 +2395,7 @@ mod tests {
         let mut keys: Vec<_> = (Section::FORMS.iter())
             .flat_map(|s| s.rows())
             .map(|r| r.key)
+            .chain(agents::KEYS.iter().copied())
             .collect();
         let rows = keys.len();
         keys.sort();
@@ -2542,6 +2534,63 @@ mod tests {
         assert_eq!(shown(authorized, cx), (true, false));
         assert_eq!(shown(Status::Denied, cx), (true, true));
         assert_eq!(shown(Status::Unavailable, cx), (false, false));
+    }
+
+    /// Switching an agent off writes the order without it, and moves the
+    /// default to the first agent still shown; the last one shown can't
+    /// be switched off.
+    #[gpui::test]
+    fn the_agent_list_writes_the_order_and_keeps_one_shown(cx: &mut gpui::TestAppContext) {
+        use gpui::Modifiers;
+
+        cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            chasm_ui::menu::init(cx);
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let hub = cx.update(|cx| SyncHub::global(cx));
+        let (_page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
+        publish_config(
+            &hub,
+            "agents:\n  order: [codex]\n  default_harness: codex\n",
+            1,
+            cx,
+        );
+        let writes = |cx: &mut gpui::VisualTestContext| {
+            hub.read_with(cx, |hub, _| {
+                (hub.acted().iter())
+                    .filter_map(|(_, a)| match a {
+                        Action::SetConfig { key, value } => Some((key.clone(), value.clone())),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let click = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+            let at = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+        };
+        let order = |v: &str| ("agents.order".to_owned(), Some(v.to_owned()));
+        // The last one shown stays.
+        click("settings-agent-shown-codex", cx);
+        assert_eq!(writes(cx), []);
+        click("settings-agent-shown-pi", cx);
+        click("settings-agent-shown-claude", cx);
+        assert_eq!(
+            writes(cx),
+            [order("[codex, pi]"), order("[codex, pi, claude]")]
+        );
+        // Switching the default agent off moves the default.
+        click("settings-agent-shown-codex", cx);
+        assert_eq!(
+            writes(cx)[2..],
+            [
+                order("[pi, claude]"),
+                ("agents.default_harness".to_owned(), Some("pi".to_owned())),
+            ]
+        );
     }
 
     #[gpui::test]
