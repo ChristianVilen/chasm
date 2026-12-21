@@ -124,25 +124,13 @@ fn prefill(item: &GithubItem, action: &GithubAction) -> Prefill {
     }
 }
 
-/// The worktree of `group` that `item` of the repository at `url` is in:
-/// the one that has the pull request checked out, or was made for the
-/// issue.
-fn worktree_of<'a>(
-    group: &'a ProjectGroup,
-    url: &str,
-    item: &GithubItem,
-) -> Option<&'a WorktreeGroup> {
-    let mut path = url.trim_end_matches('/').rsplit('/');
-    let (name, owner) = (path.next()?, path.next()?);
-    group.worktrees.iter().find(|w| match (item.pr, &w.pr) {
-        (false, _) => w.issue.as_ref().is_some_and(|i| i.number == item.number),
-        (true, None) => false,
-        (true, Some(pr)) => {
-            pr.number == item.number
-                && pr.base.as_ref().is_some_and(|base| {
-                    base.owner.eq_ignore_ascii_case(owner) && base.name.eq_ignore_ascii_case(name)
-                })
-        }
+/// The worktree of `group` that `item` is in: the one that has the pull
+/// request checked out, or was made for the issue.
+fn worktree_of<'a>(group: &'a ProjectGroup, item: &GithubItem) -> Option<&'a WorktreeGroup> {
+    group.worktrees.iter().find(|w| match item.pr {
+        false => w.issue.as_ref().is_some_and(|i| i.number == item.number),
+        // By its URL: its base doesn't say the host.
+        true => (w.pr.as_ref()).is_some_and(|pr| pr.url.eq_ignore_ascii_case(&item.url)),
     })
 }
 
@@ -266,7 +254,7 @@ impl Shell {
             .as_ref()
             .filter(|open| open.project == *project)?;
         let item = self.github_item(number)?;
-        let worktree = worktree_of(group, &group.github.as_ref()?.url, item).map(|w| {
+        let worktree = worktree_of(group, item).map(|w| {
             let at = WorktreeRef {
                 project: project.clone(),
                 path: w.path.clone(),
@@ -549,7 +537,7 @@ fn sections(
             out.push(label(text).into_any_element());
         }
         for item in items {
-            let worktree = worktree_of(group, &github.url, item);
+            let worktree = worktree_of(group, item);
             let actions = &actions[usize::from(item.pr)];
             out.push(row(group, item, worktree, actions, now, cx).into_any_element());
         }
@@ -1247,17 +1235,17 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_request_is_found_by_its_number_and_repository() {
-        let pr = |owner: &str| PullRequest {
+    fn a_pull_request_is_found_by_its_url() {
+        let pr = |repo: &str| PullRequest {
             watch: None,
             number: 12,
-            url: "https://github.com/acme/app/pull/12".into(),
+            url: format!("https://{repo}/pull/12"),
             state: PrState::Open,
             checks: Some(Checks::Passing),
             review: None,
             head_sha: None,
             base: Some(PrBase {
-                owner: owner.into(),
+                owner: "acme".into(),
                 name: "app".into(),
                 branch: "main".into(),
             }),
@@ -1269,26 +1257,25 @@ mod tests {
             check_runs: Vec::new(),
             reviewers: Vec::new(),
         };
-        let found = |owner: &str, listed: GithubItem| {
+        let found = |repo: &str, listed: GithubItem| {
             let mut rows = rows(2, 0);
             let mut last = rows.iter_mut().rev().filter_map(|r| match r {
                 Row::Worktree(w) => Some(w),
                 _ => None,
             });
-            last.next().unwrap().pr = Some(pr(owner));
+            last.next().unwrap().pr = Some(pr(repo));
             drop(last);
             let model = SidebarModel::build_placed(rows.iter());
-            let url = "https://github.com/Acme/app";
-            worktree_of(&model.projects[0], url, &listed).map(|w| w.path.clone())
+            worktree_of(&model.projects[0], &listed).map(|w| w.path.clone())
         };
-        let pull = |number| GithubItem {
-            pr: true,
-            ..item(number, false, None)
-        };
-        assert_eq!(found("acme", pull(12)).as_deref(), Some("/w/1"));
-        assert_eq!(found("acme", pull(13)), None);
-        assert_eq!(found("fork", pull(12)), None);
-        assert_eq!(found("acme", item(12, false, None)), None);
+        assert_eq!(
+            found("github.com/Acme/app", pull(12)).as_deref(),
+            Some("/w/1")
+        );
+        assert_eq!(found("github.com/acme/app", pull(13)), None);
+        assert_eq!(found("github.com/fork/app", pull(12)), None);
+        assert_eq!(found("github.example.com/acme/app", pull(12)), None);
+        assert_eq!(found("github.com/acme/app", item(12, false, None)), None);
     }
 
     fn action(name: &str, main: bool, send: bool) -> GithubAction {
@@ -1649,9 +1636,7 @@ mod tests {
         }
         let model = SidebarModel::build_placed(rows.iter());
         let group = &model.projects[0];
-        let found = |listed: GithubItem| {
-            worktree_of(group, "https://github.com/acme/app", &listed).map(|w| w.path.clone())
-        };
+        let found = |listed: GithubItem| worktree_of(group, &listed).map(|w| w.path.clone());
         assert_eq!(found(item(9, false, None)).as_deref(), Some("/w/1"));
         assert_eq!(found(item(8, false, None)), None);
         assert_eq!(found(pull(9)), None);
