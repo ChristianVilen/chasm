@@ -29,8 +29,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chasm_protocol::{
-    FindingId, FindingItem, WatchEnd, WatchKey, WatchPause, WatchRunOutcome, WatchSpec, WatchStage,
-    WatchTrigger,
+    FindingId, FindingItem, Repeat, WatchEnd, WatchKey, WatchPause, WatchRunOutcome, WatchSpec,
+    WatchStage, WatchTrigger,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -752,9 +752,16 @@ fn trim_runs(tx: &Connection, watch: &str) -> rusqlite::Result<()> {
     .map(drop)
 }
 
-/// The next slot after the `count`th transient failure in a row: the
-/// second slot after the first failure, the fourth after the second, a
-/// pause after [`PAUSE_AFTER`].
+/// How long a cron watch waits to retry after its first, second and later
+/// transient failures in a row.
+const CRON_RETRY_MS: [i64; 3] = [60_000, 5 * 60_000, 15 * 60_000];
+
+/// When to check again after the `count`th transient failure in a row, or
+/// a pause after [`PAUSE_AFTER`]. An interval watch skips slots: the second
+/// after the first failure, the fourth after the second. A cron watch's
+/// slots can be weeks apart, so it retries after [`CRON_RETRY_MS`], never
+/// later than its next slot; a retry that succeeds leaves its clock times
+/// as they were.
 fn backoff(
     spec: &WatchSpec,
     anchor: i64,
@@ -766,8 +773,54 @@ fn backoff(
     if count >= PAUSE_AFTER {
         return Next::Pause(WatchPause::Failures { count, last });
     }
-    let skip = (1u32 << count.min(2)) - 1;
-    Next::Slot(next(spec, anchor, now, expires, skip))
+    Next::Slot(match spec.proposal.repeat {
+        Repeat::Every { .. } => next(spec, anchor, now, expires, (1u32 << count.min(2)) - 1),
+        Repeat::Cron { .. } => {
+            let step = (count as usize).saturating_sub(1);
+            let wait = CRON_RETRY_MS[step.min(CRON_RETRY_MS.len() - 1)];
+            next(spec, anchor, now, expires, 0).min(now + wait)
+        }
+    })
+}
+
+/// Recomputes, as of `now`, when each active cron watch next checks, for
+/// the local time zone in force: a zone change moves its clock times. A
+/// watch due already is left due, and one retrying a failure keeps its
+/// retry unless its next slot now comes sooner. The sessions of the
+/// watches that moved.
+pub(crate) fn rezone(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<String>> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Each cron watch whose next check moves: its ID, session and new time.
+    let moves: Vec<(String, String, i64)> = tx
+        .prepare(
+            "SELECT id, session, spec, anchor_ms, expires_ms, next_ms, failures FROM watches \
+             WHERE state = 'active' AND next_ms > ?1",
+        )?
+        .query_map([now], |r| {
+            let Ok(spec) = parse_spec(&r.get::<_, String>(2)?) else {
+                return Ok(None);
+            };
+            if !matches!(spec.proposal.repeat, Repeat::Cron { .. }) {
+                return Ok(None);
+            }
+            let (anchor, expires): (Option<i64>, Option<i64>) = (r.get(3)?, r.get(4)?);
+            let (at, failures): (i64, u32) = (r.get(5)?, r.get(6)?);
+            let slot = next(&spec, anchor.unwrap_or(now), now, expires, 0);
+            let new = if failures > 0 { slot.min(at) } else { slot };
+            Ok((new != at).then_some((r.get(0)?, r.get(1)?, new)))
+        })?
+        .filter_map(Result::transpose)
+        .collect::<rusqlite::Result<_>>()?;
+    let mut moved = Vec::new();
+    for (id, session, new) in moves {
+        tx.execute(
+            "UPDATE watches SET next_ms = ?2 WHERE id = ?1",
+            params![id, new],
+        )?;
+        moved.push(session);
+    }
+    tx.commit()?;
+    Ok(moved)
 }
 
 /// A scan's verdicts over its distinct, not ignored keys.
@@ -1339,12 +1392,70 @@ mod tests {
             reason: "exit 1".into(),
         };
         finish(&mut db, &c, fail(), late).unwrap();
-        // A failure skips a slot, the second skips three.
-        assert_eq!(state(&db, "w").2, Some(slot(late, 1)));
-        let at = slot(late, 1);
-        let c = take(&mut db, at);
-        finish(&mut db, &c, fail(), at + 5).unwrap();
-        assert_eq!(state(&db, "w").2, Some(slot(at + 5, 3)));
+        // A failure retries a minute on, never past the next slot.
+        assert_eq!(state(&db, "w").2, Some(late + MIN));
+        let c = take(&mut db, late + MIN);
+        let at = slot(late, 0) - 30_000;
+        finish(&mut db, &c, fail(), at).unwrap();
+        assert_eq!(state(&db, "w").2, Some(slot(late, 0)));
+    }
+
+    #[test]
+    fn a_failed_weekly_check_retries_within_minutes_and_keeps_its_slot() {
+        let (_dir, mut db) = open();
+        let cron = "0 9 * * 1";
+        let mut spec: serde_json::Value =
+            serde_json::from_str(&spec("New", "Ongoing", json!({ "cron": cron }))).unwrap();
+        spec["proposal"].as_object_mut().unwrap().remove("every_ms");
+        let spec = spec.to_string();
+        let repeat = chasm_protocol::Repeat::Cron { cron: cron.into() };
+        let slot = |after| next_slot(&repeat, 0, after, 0).unwrap();
+        let fail = || Outcome::Failed {
+            stage: WatchStage::Lookup {},
+            reason: "exit 1".into(),
+        };
+        start(&db, "w", &spec, T0);
+        let c = take(&mut db, T0);
+        finish(&mut db, &c, scan(&[]), T0).unwrap();
+        let week = slot(T0);
+        let next_week = slot(week);
+        assert!(next_week - week > 6 * 24 * 60 * MIN);
+
+        // Fails at its slot, retries a minute later, and recovers: the
+        // following check is still the next weekly slot.
+        let c = take(&mut db, week);
+        finish(&mut db, &c, fail(), week + 5).unwrap();
+        assert_eq!(state(&db, "w").2, Some(week + 5 + MIN));
+        assert!(claim(&mut db, week + MIN, &[]).unwrap().claim.is_none());
+        let c = take(&mut db, week + 5 + MIN);
+        finish(&mut db, &c, scan(&[]), week + 10 + MIN).unwrap();
+        assert_eq!(count(&db, "SELECT failures FROM watches"), 0);
+        assert_eq!(state(&db, "w").2, Some(next_week));
+
+        // Failing on: a minute, then five, then a pause.
+        let c = take(&mut db, next_week);
+        finish(&mut db, &c, fail(), next_week).unwrap();
+        assert_eq!(state(&db, "w").2, Some(next_week + MIN));
+        let c = take(&mut db, next_week + MIN);
+        finish(
+            &mut db,
+            &c,
+            Outcome::TimedOut(WatchStage::Model {}),
+            next_week + MIN,
+        )
+        .unwrap();
+        assert_eq!(state(&db, "w").2, Some(next_week + 6 * MIN));
+        let c = take(&mut db, next_week + 6 * MIN);
+        finish(&mut db, &c, fail(), next_week + 6 * MIN).unwrap();
+        let (st, reason, next) = state(&db, "w");
+        assert_eq!((st.as_str(), next), ("paused", None));
+        assert_eq!(
+            serde_json::from_str::<WatchPause>(&reason.unwrap()).unwrap(),
+            WatchPause::Failures {
+                count: 3,
+                last: "exit 1".into()
+            }
+        );
     }
 
     #[test]

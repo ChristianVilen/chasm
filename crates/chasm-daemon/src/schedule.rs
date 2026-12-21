@@ -76,6 +76,121 @@ pub fn next_slot(repeat: &Repeat, anchor_ms: i64, after_ms: i64, skip: u32) -> O
     Some(at)
 }
 
+/// What the local time zone is read from: the `TZ` variable, else
+/// `/etc/localtime`, its target and when it was replaced. It covers what
+/// chrono's `Local` checks, so it differs after the zone changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ZoneSource {
+    tz: Option<std::ffi::OsString>,
+    target: Option<std::path::PathBuf>,
+    replaced: Option<std::time::SystemTime>,
+}
+
+impl ZoneSource {
+    pub(crate) fn now() -> Self {
+        const LOCALTIME: &str = "/etc/localtime";
+        Self {
+            tz: std::env::var_os("TZ"),
+            target: std::fs::read_link(LOCALTIME).ok(),
+            replaced: std::fs::symlink_metadata(LOCALTIME)
+                .and_then(|m| m.modified())
+                .ok(),
+        }
+    }
+}
+
+/// How long a zone change stands before schedules move to it: chrono's
+/// `Local` reuses a zone it read for up to a second.
+const ZONE_SETTLE: Duration = Duration::from_millis(1_100);
+
+/// Notices time zone changes for [`rezone`].
+#[derive(Default)]
+pub(crate) struct Zone {
+    /// The zone schedules were last recomputed for.
+    applied: Option<ZoneSource>,
+    /// A different zone, and when it was first seen.
+    seen: Option<(ZoneSource, Instant)>,
+}
+
+/// What [`Zone::look`] makes of the zone.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ZoneLook {
+    /// Schedules are in it.
+    Same,
+    /// It changed; schedules may move to it this long from now.
+    Settling(Duration),
+    /// It changed and settled: move schedules to it.
+    Move,
+}
+
+impl Zone {
+    /// Looks at `source` at `mono`. A zone not yet applied counts as a
+    /// change, so a zone that changed while chasmd was down is caught too.
+    pub(crate) fn look(&mut self, source: &ZoneSource, mono: Instant) -> ZoneLook {
+        if self.applied.as_ref() == Some(source) {
+            self.seen = None;
+            return ZoneLook::Same;
+        }
+        match &self.seen {
+            Some((seen, since)) if seen == source => {
+                let settled = *since + ZONE_SETTLE;
+                if mono >= settled {
+                    ZoneLook::Move
+                } else {
+                    ZoneLook::Settling(settled - mono)
+                }
+            }
+            _ => {
+                self.seen = Some((source.clone(), mono));
+                ZoneLook::Settling(ZONE_SETTLE)
+            }
+        }
+    }
+
+    /// Notes that schedules were recomputed for `source`.
+    pub(crate) fn applied(&mut self, source: ZoneSource) {
+        self.applied = Some(source);
+        self.seen = None;
+    }
+}
+
+/// Recomputes, as of `now`, when each live cron heartbeat and cron watch
+/// next falls due, for the local time zone in force. A slot due already is
+/// left to fire. The sessions whose schedules moved.
+pub(crate) fn rezone(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<String>> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let rows: Vec<(String, String, String, i64, i64)> = tx
+        .prepare(
+            "SELECT id, session_id, cadence, anchor_ms, next_ms FROM schedules \
+             WHERE kind = 'heartbeat' AND ended IS NULL AND next_ms > ?1",
+        )?
+        .query_map([now], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut moved = Vec::new();
+    for (id, session, cadence, anchor, at) in rows {
+        let Some(repeat @ Repeat::Cron { .. }) =
+            parse_cadence(&cadence).ok().and_then(|c| c.repeat())
+        else {
+            continue;
+        };
+        let next = next_slot(&repeat, anchor, now, 0);
+        if next != Some(at) {
+            tx.execute(
+                "UPDATE schedules SET next_ms = ?2 WHERE id = ?1",
+                params![id, next],
+            )?;
+            moved.push(session);
+        }
+    }
+    tx.commit()?;
+    moved.extend(crate::watches::store::rezone(db, now)?);
+    moved.sort();
+    moved.dedup();
+    Ok(moved)
+}
+
 /// Checks the cron expression `cron` and writes it with single spaces:
 /// how it is stored, or why it can't be a schedule.
 pub(crate) fn normal_cron(cron: &str) -> Result<String, String> {
@@ -129,6 +244,7 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
         .name("chasmd-schedule".into())
         .spawn(move || {
             let mut clock = Clock::new(now_ms(), Instant::now());
+            let mut zone = Zone::default();
             let mut wait = Duration::ZERO;
             loop {
                 match rx.recv_timeout(wait) {
@@ -149,6 +265,24 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
                 if !shared.state().global_blockers().is_empty() {
                     continue;
                 }
+                let source = ZoneSource::now();
+                let mut settling = None;
+                match zone.look(&source, Instant::now()) {
+                    ZoneLook::Same => {}
+                    ZoneLook::Settling(left) => settling = Some(left),
+                    ZoneLook::Move => {
+                        let moved = rezone(&mut shared.db(), now);
+                        match moved {
+                            Ok(moved) => {
+                                zone.applied(source);
+                                for session in &moved {
+                                    shared.engine().control_changed(session);
+                                }
+                            }
+                            Err(e) => eprintln!("chasmd: cannot move schedules to the zone: {e}"),
+                        }
+                    }
+                }
                 if held {
                     wait = PENDING_TICK;
                     continue;
@@ -159,6 +293,9 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
                     crate::watches::sched::pass(&shared)
                         .inspect_err(|e| eprintln!("chasmd: cannot look at watches: {e}")),
                 );
+                if let Some(settling) = settling {
+                    wait = wait.min(settling);
+                }
             }
         });
 }
@@ -990,6 +1127,123 @@ mod tests {
         }
         // Four hours of elapsed time: 00:00 EDT to 03:00 EST.
         assert_eq!(local(at_ms, at_ms), "03:00");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_zone_change_moves_pending_cron_times_to_the_new_zone() {
+        in_new_york();
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let session = "01HZY3J9Q4K8M2N5P7R9T1V3W5";
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, created_at) \
+             VALUES (?1, 'default', '/w', 0)",
+            [session],
+        )
+        .unwrap();
+        let now = at("2026-06-01 12:00");
+        let cron = Repeat::Cron {
+            cron: "0 9 * * *".into(),
+        };
+        let new_york = next_slot(&cron, 0, now, 0).unwrap();
+        let beat = |id: &str, cadence: &HeartbeatCadence, next: i64| {
+            db.execute(
+                "INSERT INTO schedules (id, kind, session_id, prompt, cadence, created_ms, \
+                 anchor_ms, next_ms) VALUES (?1, 'heartbeat', ?2, 'p', ?3, 0, 0, ?4)",
+                params![id, session, serde_json::to_string(cadence).unwrap(), next],
+            )
+            .unwrap();
+        };
+        let daily = HeartbeatCadence::Cron {
+            cron: "0 9 * * *".into(),
+        };
+        beat("cron", &daily, new_york);
+        beat("due", &daily, now - 1);
+        beat(
+            "every",
+            &HeartbeatCadence::Every {
+                every_ms: 3_600_000,
+            },
+            now + 5,
+        );
+        let spec = serde_json::json!({
+            "rev": 1,
+            "profile": "default",
+            "proposal": {
+                "title": "Crash reports",
+                "brief": "Only crashes on startup.",
+                "matches": "new crash reports",
+                "trigger": { "New": {} },
+                "lifetime": { "Ongoing": {} },
+                "cron": "0 9 * * *",
+                "sources": [],
+            },
+            "executables": [],
+        })
+        .to_string();
+        for (id, failures, at) in [
+            ("w", 0, new_york),
+            ("retrying", 1, now + MIN_EVERY_MS as i64),
+            ("failed", 1, new_york),
+        ] {
+            crate::watches::store::insert_draft(&db, id, session, &spec, 0).unwrap();
+            assert!(crate::watches::store::activate(&db, id, 0).unwrap());
+            db.execute(
+                "UPDATE watches SET next_ms = ?2, failures = ?3 WHERE id = ?1",
+                params![id, at, failures],
+            )
+            .unwrap();
+        }
+        // The first look moves nothing while the zone stays.
+        let mut zone = Zone::default();
+        let start = Instant::now();
+        let source = ZoneSource::now();
+        assert_eq!(zone.look(&source, start), ZoneLook::Settling(ZONE_SETTLE));
+        assert_eq!(zone.look(&source, start + ZONE_SETTLE), ZoneLook::Move);
+        assert_eq!(rezone(&mut db, now).unwrap(), Vec::<String>::new());
+        zone.applied(source.clone());
+        assert_eq!(zone.look(&source, start + ZONE_SETTLE), ZoneLook::Same);
+        let next = |db: &Connection, table: &str, id: &str| -> Option<i64> {
+            db.query_row(
+                &format!("SELECT next_ms FROM {table} WHERE id = ?1"),
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(next(&db, "schedules", "cron"), Some(new_york));
+        assert_eq!(next(&db, "watches", "w"), Some(new_york));
+
+        // The zone changes while this thread's chrono still holds the old
+        // one; schedules move once the change has settled.
+        // SAFETY: nothing else in this process reads the environment
+        // concurrently.
+        unsafe { std::env::set_var("TZ", "Europe/Helsinki") };
+        let changed = ZoneSource::now();
+        assert_ne!(changed, source);
+        assert!(matches!(
+            zone.look(&changed, Instant::now()),
+            ZoneLook::Settling(_)
+        ));
+        std::thread::sleep(ZONE_SETTLE);
+        assert_eq!(zone.look(&changed, Instant::now()), ZoneLook::Move);
+        assert_eq!(rezone(&mut db, now).unwrap(), [session]);
+        zone.applied(changed);
+        let helsinki = next_slot(&cron, 0, now, 0).unwrap();
+        assert!(helsinki < new_york);
+        assert_eq!(local(helsinki, helsinki), "09:00");
+        assert_eq!(next(&db, "schedules", "cron"), Some(helsinki));
+        assert_eq!(next(&db, "watches", "w"), Some(helsinki));
+        // A slot due already fires as it is, an interval keeps its elapsed
+        // time, and a failed watch keeps a sooner retry but not a later slot.
+        assert_eq!(next(&db, "schedules", "due"), Some(now - 1));
+        assert_eq!(next(&db, "schedules", "every"), Some(now + 5));
+        assert_eq!(
+            next(&db, "watches", "retrying"),
+            Some(now + MIN_EVERY_MS as i64)
+        );
+        assert_eq!(next(&db, "watches", "failed"), Some(helsinki));
     }
 
     #[test]
