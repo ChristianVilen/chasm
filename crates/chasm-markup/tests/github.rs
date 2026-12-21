@@ -10,6 +10,40 @@ fn snapshot(markdown: &str) -> String {
 }
 
 #[test]
+fn fence_metadata_labels_only_the_header() {
+    for (meta, expected) in [
+        ("", None),
+        (" linenos {1,3} other=foo.ts", None),
+        (" filename=\"unfinished", None),
+        (" filename=''", None),
+        (" src/index.ts", Some("src/index.ts")),
+        (
+            " filename=\"src/my file.ts\" linenos",
+            Some("src/my file.ts"),
+        ),
+        (" file=index.ts", Some("index.ts")),
+        (" a.ts title='<b>plain text</b>'", Some("<b>plain text</b>")),
+        (" data='see hidden.ts here'", None),
+    ] {
+        let doc = github::parse(&format!("```ts{meta}\nlet a = 1;\n```"));
+        let [
+            Block::Code {
+                lang,
+                filename,
+                text,
+                ..
+            },
+        ] = doc.blocks.as_slice()
+        else {
+            panic!("expected code for {meta}");
+        };
+        assert_eq!(lang.as_deref(), Some("ts"));
+        assert_eq!(filename.as_deref(), expected, "{meta}");
+        assert_eq!(text, "let a = 1;");
+    }
+}
+
+#[test]
 fn headings() {
     insta::assert_snapshot!(snapshot(
         "# One\n## Two\n### Three\n#### Four\n##### Five\n###### Six\n\nSetext\n===\n"

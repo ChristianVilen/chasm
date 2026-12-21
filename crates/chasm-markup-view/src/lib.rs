@@ -89,12 +89,10 @@ pub struct MarkupStyle {
     /// The code's top, horizontal and bottom padding, in place of
     /// `code_padding` on every side.
     pub code_inset: Option<(Pixels, Pixels, Pixels)>,
-    /// A strip above a fenced block naming its language.
+    /// A strip above a fenced block naming its language and optional file.
     pub code_header: Option<CodeHeader>,
-    /// A Copy button on code blocks: at the right end of the header, or,
-    /// in a block without one, in a column of its own at the block's right
-    /// edge, which code never runs under, shown while the pointer is on
-    /// the block.
+    /// Wrap and Copy controls in the header or, for a headerless block,
+    /// revealed on hover in a reserved column at the right edge.
     pub code_copy: Option<CodeCopy>,
     /// A Copy button, in `code_copy`'s look, on each quote not inside
     /// another, that copies its markdown without the `>` markers. It sits
@@ -218,6 +216,7 @@ pub struct TableTools {
 /// [`CodeCopy::copied_for`].
 #[derive(Clone)]
 pub struct CodeCopy {
+    pub wrap_icon: SharedString,
     pub icon: SharedString,
     pub copied_icon: SharedString,
     pub icon_size: Pixels,
@@ -939,44 +938,17 @@ impl<'a> Renderer<'a> {
             }
             Block::Code {
                 lang,
+                filename,
                 text,
                 trailing_blank_lines,
             } => {
                 let code = self.code(lang.as_deref(), text);
-                let body = if style.code_wraps {
-                    self.code_inset(div())
-                        .font_family(style.mono_family.clone())
-                        .font_features(style.mono_features.clone())
-                        .text_size(style.code_text_size)
-                        .line_height(relative(style.code_line_height))
-                        .child(code)
-                        .into_any_element()
-                } else {
-                    chasm_ui::scroll_edges::shaded(
-                        self.code_inset(div())
-                            .id(self.id())
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .flex()
-                            .child(
-                                // Unshrunk so long lines widen the content and
-                                // scroll.
-                                div()
-                                    .flex_none()
-                                    .whitespace_nowrap()
-                                    .font_family(style.mono_family.clone())
-                                    .font_features(style.mono_features.clone())
-                                    .text_size(style.code_text_size)
-                                    .line_height(relative(style.code_line_height))
-                                    .child(code),
-                            ),
-                    )
-                    // The code fades out at its clipped edge; a shadow
-                    // there would cut the block in two beside the Copy
-                    // button's column.
-                    .fading_into(style.code_background)
-                    .into_any_element()
-                };
+                let content = div()
+                    .font_family(style.mono_family.clone())
+                    .font_features(style.mono_features.clone())
+                    .text_size(style.code_text_size)
+                    .line_height(relative(style.code_line_height))
+                    .child(code);
                 let header = style
                     .code_header
                     .as_ref()
@@ -1001,6 +973,17 @@ impl<'a> Renderer<'a> {
                                     .truncate()
                                     .child(SharedString::from(lang.to_owned())),
                             )
+                            .when_some(filename.as_ref(), |header, name| {
+                                // Keep the basename visible as the pane narrows.
+                                header.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis_start()
+                                        .child(SharedString::from(name.clone())),
+                                )
+                            })
                     });
                 CodeBlock {
                     id: self.id(),
@@ -1008,7 +991,10 @@ impl<'a> Renderer<'a> {
                     copy: style.code_copy.clone(),
                     frame: self.code_box().flex().flex_col().overflow_hidden(),
                     header,
-                    body,
+                    content,
+                    inset: self.code_inset(div()),
+                    background: style.code_background,
+                    default_wrap: style.code_wraps,
                 }
                 .into_any_element()
             }
@@ -1608,9 +1594,7 @@ fn is_openable(url: &str) -> bool {
     })
 }
 
-/// A fenced code block: its box, its language strip if any, and its code,
-/// with [`MarkupStyle::code_copy`]'s button, which keeps whether it just
-/// copied as the element's state.
+/// A code block defers layout until it can read its wrap override.
 #[derive(IntoElement)]
 struct CodeBlock {
     id: ElementId,
@@ -1618,13 +1602,44 @@ struct CodeBlock {
     copy: Option<CodeCopy>,
     frame: Div,
     header: Option<Div>,
-    body: AnyElement,
+    content: Div,
+    inset: Div,
+    background: Hsla,
+    default_wrap: bool,
 }
 
 impl RenderOnce for CodeBlock {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Some(look) = self.copy else {
-            return self.frame.children(self.header).child(self.body);
+        // The body scopes this id to the message part. Neither its text nor
+        // the presence of highlighting participates in the key.
+        let choice = self
+            .copy
+            .as_ref()
+            .map(|_| window.use_keyed_state(self.id.clone(), cx, |_, _| None::<bool>));
+        let wrapped = choice
+            .as_ref()
+            .and_then(|state| *state.read(cx))
+            .unwrap_or(self.default_wrap);
+        let body = if wrapped {
+            self.inset
+                .debug_selector(|| "wrapped-code".into())
+                .child(self.content)
+                .into_any_element()
+        } else {
+            chasm_ui::scroll_edges::shaded(
+                self.inset
+                    .debug_selector(|| "scrollable-code".into())
+                    .id(self.id.clone())
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .flex()
+                    .child(self.content.flex_none().whitespace_nowrap()),
+            )
+            .fading_into(self.background)
+            .into_any_element()
+        };
+        let (Some(look), Some(choice)) = (self.copy, choice) else {
+            return self.frame.children(self.header).child(body);
         };
         let copied = window.use_keyed_state(self.id, cx, |_, _| CopyState::default());
         // Unique on screen, as hover groups must be.
@@ -1634,26 +1649,31 @@ impl RenderOnce for CodeBlock {
             (state.at.is_some(), state.edge)
         };
         let one_line = !self.text.trim_end().contains('\n');
-        let button = copy_button(&look, "code", shown, since, copied, self.text, &group);
+        let buttons = div()
+            .id(group.clone())
+            .flex()
+            .flex_none()
+            .child(wrap_button(&look, wrapped, choice))
+            .child(copy_button(
+                &look, "code", shown, since, copied, self.text, &group,
+            ));
         match self.header {
-            Some(header) => self.frame.child(header.child(button)).child(self.body),
+            Some(header) => self.frame.child(header.child(buttons)).child(body),
             None => {
                 let block = SharedString::from(format!("{group}-block"));
-                let button = if shown {
-                    button
+                let buttons = if shown {
+                    buttons
                 } else {
-                    Hover::revealed(button, &block)
+                    Hover::revealed(buttons, &block)
                 };
-                // A column reserved for the button, centred on a one-line
-                // block and at the top of a taller one.
                 let column = div()
                     .flex_none()
-                    .w(look.height + look.inset)
+                    .w(look.height * 2. + look.inset)
                     .flex()
                     .justify_start()
                     .when(one_line, |d| d.items_center())
                     .when(!one_line, |d| d.items_start().pt(look.inset))
-                    .child(button);
+                    .child(buttons);
                 self.frame
                     .group(block.clone())
                     .child(Hover::probe(block))
@@ -1665,13 +1685,56 @@ impl RenderOnce for CodeBlock {
                                     .flex_1()
                                     .min_w_0()
                                     .debug_selector(|| "code-body".to_owned())
-                                    .child(self.body),
+                                    .child(body),
                             )
                             .child(column),
                     )
             }
         }
     }
+}
+
+fn wrap_button(
+    look: &CodeCopy,
+    wrapped: bool,
+    choice: Entity<Option<bool>>,
+) -> gpui::Stateful<Div> {
+    let label = if wrapped {
+        "Disable line wrap"
+    } else {
+        "Wrap lines"
+    };
+    let hover = look.hover_background;
+    div()
+        .id("wrap-code")
+        .debug_selector(move || if wrapped { "unwrap-code" } else { "wrap-code" }.to_owned())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(look.height)
+        .rounded(look.radius)
+        .cursor_pointer()
+        .when(wrapped, |d| d.bg(hover))
+        .hover(move |s| s.bg(hover))
+        .child(
+            svg()
+                .path(look.wrap_icon.clone())
+                .size(look.icon_size)
+                .text_color(if wrapped {
+                    look.hover_color
+                } else {
+                    look.color
+                }),
+        )
+        .tooltip_beside(move |_, cx| chasm_ui::tip::labelled(label, None::<SharedString>, cx))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            choice.update(cx, |choice, cx| {
+                *choice = Some(!wrapped);
+                cx.notify();
+            });
+        })
 }
 
 /// A quote not inside another, with [`MarkupStyle::quote_copy`]'s
@@ -2272,6 +2335,7 @@ mod tests {
             });
             style.code_copy = Some(super::CodeCopy {
                 icon: "copy.svg".into(),
+                wrap_icon: "wrap.svg".into(),
                 copied_icon: "check.svg".into(),
                 icon_size: gpui::px(12.),
                 height: gpui::px(20.),
@@ -2288,6 +2352,50 @@ mod tests {
                 .w(self.1)
                 .child(super::render(&self.0, &style, "body", None))
         }
+    }
+
+    #[gpui::test]
+    fn wrapping_is_local_and_survives_more_code(cx: &mut gpui::TestAppContext) {
+        let line = "let value = compute(first, second, third, fourth, fifth);";
+        let doc = |suffix: &str| {
+            markup::github::parse(&format!(
+                "```ts src/index.ts\n{line}\n```\n\n```ts filename=\"src/components/very-long-name/index.ts\"\n{line}{suffix}"
+            ))
+        };
+        let (body, cx) = cx.add_window_view(|_, _| Body(doc(""), gpui::px(200.)));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("wrap-code").unwrap();
+        let copy = cx.debug_bounds("copy-code").unwrap();
+        assert!(button.right() <= copy.left() && copy.right() <= gpui::px(200.));
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let wrapped = cx.debug_bounds("wrapped-code").unwrap();
+        let scrolling = cx.debug_bounds("scrollable-code").unwrap();
+        assert!(wrapped.size.height > scrolling.size.height);
+        assert_eq!(cx.debug_bounds("unwrap-code").unwrap().top(), button.top());
+        cx.update(|_, cx| {
+            body.update(cx, |body, cx| {
+                body.0 = doc(" // done\n```");
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("unwrap-code").unwrap().top(), button.top());
+        assert!(cx.debug_bounds("wrap-code").is_some());
+        cx.simulate_click(copy.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        assert_eq!(
+            text,
+            if wrapped.top() < scrolling.top() {
+                line.to_string()
+            } else {
+                format!("{line} // done")
+            }
+        );
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("wrapped-code").is_none());
     }
 
     #[gpui::test]
@@ -2639,6 +2747,7 @@ mod tests {
             spans: Vec::new(),
         };
         let code = markup::Block::Code {
+            filename: None,
             lang: None,
             text: String::new(),
             trailing_blank_lines: String::new(),

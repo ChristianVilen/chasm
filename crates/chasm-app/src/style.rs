@@ -82,6 +82,7 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
     });
     s.code_copy = Some(chasm_markup_view::CodeCopy {
         icon: crate::icons::Icon::Copy.path().into(),
+        wrap_icon: crate::icons::Icon::Wrap.path().into(),
         copied_icon: crate::icons::Icon::Check.path().into(),
         icon_size: design_px(icon::I12),
         height: design_px(height::H20),

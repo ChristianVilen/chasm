@@ -46,6 +46,52 @@ pub fn parse_prompt(markdown: &str) -> Document {
     Document { blocks }
 }
 
+/// Prefer explicit labels over bare paths. Skip quoted values as a unit so
+/// another attribute's contents can't supply a filename.
+fn fence_filename(mut meta: &str) -> Option<&str> {
+    let mut bare = None;
+    loop {
+        meta = meta.trim_start();
+        if meta.is_empty() {
+            break;
+        }
+        let (token, rest) = meta.split_once(char::is_whitespace).unwrap_or((meta, ""));
+        if let Some((key, value)) = token.split_once('=') {
+            let label = if let Some(quote @ ('"' | '\'')) = value.chars().next() {
+                let Some((label, tail)) = meta[key.len() + 2..].split_once(quote) else {
+                    break;
+                };
+                meta = tail;
+                label
+            } else {
+                meta = rest;
+                value
+            };
+            if !label.trim().is_empty()
+                && ["filename", "file", "title"]
+                    .iter()
+                    .any(|k| key.eq_ignore_ascii_case(k))
+            {
+                return Some(label);
+            }
+        } else {
+            meta = rest;
+            if bare.is_none()
+                && let Some((stem, ext)) = token.rsplit_once('.')
+                && stem.chars().any(|c| c.is_alphanumeric())
+                && stem
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "@_./-".contains(c))
+                && !ext.is_empty()
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                bare = Some(token);
+            }
+        }
+    }
+    bare
+}
+
 /// Code through its last nonblank line, including any spaces on that line.
 fn visible_prompt_code(text: &str) -> &str {
     let content_end = text.trim_end_matches([' ', '\t', '\r', '\n']).len();
@@ -368,8 +414,11 @@ impl<'s> Walk<'s> {
                 } else {
                     text
                 };
+                let info = code.info.trim();
+                let (lang, meta) = info.split_once(char::is_whitespace).unwrap_or((info, ""));
                 Block::Code {
-                    lang: code.info.split_whitespace().next().map(str::to_owned),
+                    lang: (!lang.is_empty()).then(|| lang.to_owned()),
+                    filename: fence_filename(meta).map(str::to_owned),
                     text: shown.to_owned(),
                     trailing_blank_lines: text[shown.len()..].to_owned(),
                 }
