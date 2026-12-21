@@ -232,7 +232,6 @@ pub(super) fn context_ring(state: &LiveState, harness: Harness, inert: bool) -> 
     } else {
         (None, None)
     };
-    let total_only = (!split).then_some(harness);
     let pct = (tokens as f32 / window as f32).min(1.);
     let percent = (pct * 100.).round() as u8;
     let tone = tone(pct);
@@ -254,7 +253,7 @@ pub(super) fn context_ring(state: &LiveState, harness: Harness, inert: bool) -> 
                         window,
                         system,
                         compacts_at,
-                        total_only,
+                        split,
                         pct,
                         tone,
                     })
@@ -366,8 +365,9 @@ struct ContextPop {
     system: Option<u64>,
     /// The size it compacts at, if it does.
     compacts_at: Option<u64>,
-    /// The harness, when it reports only the total.
-    total_only: Option<Harness>,
+    /// Whether the harness reports what the context is made of; without
+    /// that the popover shows the total alone.
+    split: bool,
     pct: f32,
     tone: Rgba,
 }
@@ -415,15 +415,12 @@ impl Render for ContextPop {
                 row("Tools and system", system.min(self.tokens)),
             ]
         });
-        let foot = match (self.total_only, self.compacts_at) {
-            (Some(h), _) => SharedString::from(format!(
-                "{} reports only the total, not what it is made of",
-                h.as_str()
-            )),
-            (None, Some(at)) => {
-                SharedString::from(format!("Compacts automatically at about {}", ktok(at)))
+        let foot: Option<SharedString> = match (self.split, self.compacts_at) {
+            (false, _) => None,
+            (true, Some(at)) => {
+                Some(format!("Compacts automatically at about {}", ktok(at)).into())
             }
-            (None, None) => "As of the agent's latest model call or compaction".into(),
+            (true, None) => Some("As of the agent's latest model call or compaction".into()),
         };
         div()
             .w(style::r(250.))
@@ -448,7 +445,7 @@ impl Render for ContextPop {
             )
             .child(bar)
             .children(split.into_iter().flatten())
-            .child(div().text_color(style::faint()).child(foot))
+            .children(foot.map(|foot| div().text_color(style::faint()).child(foot)))
     }
 }
 
