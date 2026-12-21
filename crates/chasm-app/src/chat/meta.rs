@@ -78,9 +78,17 @@ impl ModelView {
     }
 }
 
+/// A version number without leading zeros.
+fn version_number(s: &str) -> Option<u32> {
+    if !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 /// Only group unambiguous GPT IDs. The full suffix distinguishes variants,
 /// and a date or another version in it could identify a specific snapshot.
-fn gpt_family(id: &str) -> Option<(&str, (u32, u32))> {
+fn gpt_family(id: &str) -> Option<(String, (u32, u32))> {
     let (version, family) = id.strip_prefix("gpt-")?.split_once('-')?;
     if !family
         .split('-')
@@ -88,34 +96,88 @@ fn gpt_family(id: &str) -> Option<(&str, (u32, u32))> {
     {
         return None;
     }
-    let number = |s: &str| {
-        if !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
-            return None;
-        }
-        s.parse::<u32>().ok()
-    };
     let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
-    Some((family, (number(major)?, number(minor)?)))
+    Some((
+        family.to_owned(),
+        (version_number(major)?, version_number(minor)?),
+    ))
+}
+
+/// The family and version of a full Claude model ID, in a cloud
+/// provider's form or not: `claude-opus-5-5`, or `claude-3-5-sonnet` with
+/// the version first, either with a snapshot's date. A `[1m]` window makes
+/// a family of its own, `opus[1m]`. Any other word makes the ID another
+/// kind of model, which has no family here.
+fn claude_id_family(id: &str) -> Option<(String, (u32, u32))> {
+    let id = chasm_model::canonical_model_id(id);
+    let (base, window) = id.find('[').map_or((&*id, ""), |at| id.split_at(at));
+    let mut parts: Vec<&str> = base.strip_prefix("claude-")?.split('-').collect();
+    if parts
+        .last()
+        .is_some_and(|p| p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        parts.pop();
+    }
+    let is_family = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase());
+    let (family, version) = match parts.as_slice() {
+        [family, version @ ..] if is_family(family) => (family, version),
+        [version @ .., family] if is_family(family) => (family, version),
+        _ => return None,
+    };
+    // A longer number is part of a date, not a version.
+    let number = |p: &str| version_number(p).filter(|_| matches!(p.len(), 1 | 2));
+    let version = match version {
+        [major] => (number(major)?, 0),
+        [major, minor] => (number(major)?, number(minor)?),
+        _ => return None,
+    };
+    Some((format!("{family}{window}"), version))
+}
+
+/// The family and version of a model Claude Code lists. An alias such as
+/// `opus` has the version of the ID it resolves to. One that isn't named
+/// for that ID's family, such as `opusplan`, is another kind of model.
+fn claude_family(model: &ModelOption) -> Option<(String, (u32, u32))> {
+    if let Some(known) = claude_id_family(&model.id) {
+        return Some(known);
+    }
+    let (family, version) = claude_id_family(model.resolved.as_deref()?)?;
+    let base = family.split('[').next()?;
+    // The window may be named by the alias, the ID or both.
+    match model.id.strip_prefix(base)? {
+        "" => Some((family, version)),
+        window if window.starts_with('[') => Some((model.id.clone(), version)),
+        _ => None,
+    }
+}
+
+/// The family `model` of `harness` is a version of, and which one; `None`
+/// where that isn't certain.
+fn model_family(harness: Harness, model: &ModelOption) -> Option<(String, (u32, u32))> {
+    match harness {
+        Harness::Claude => claude_family(model),
+        Harness::Codex => gpt_family(&model.id),
+        _ => None,
+    }
 }
 
 /// Keep the agent's order and the checked row, even when its family has
 /// a newer version elsewhere in the list.
 pub(super) fn picker_models<'a>(
+    harness: Harness,
     listed: &'a [ModelOption],
     hide_older: bool,
     checked: Option<&'a str>,
 ) -> impl Iterator<Item = &'a ModelOption> {
+    let family = move |m| model_family(harness, m).filter(|_| hide_older);
     let mut newest = HashMap::new();
-    if hide_older {
-        for (family, version) in listed.iter().filter_map(|m| gpt_family(&m.id)) {
-            let latest = newest.entry(family).or_insert(version);
-            *latest = version.max(*latest);
-        }
+    for (family, version) in listed.iter().filter_map(family) {
+        let latest = newest.entry(family).or_insert(version);
+        *latest = version.max(*latest);
     }
     listed.iter().filter(move |m| {
-        !hide_older
-            || checked == Some(&m.id)
-            || gpt_family(&m.id).is_none_or(|(family, version)| newest[family] == version)
+        checked == Some(&m.id)
+            || family(m).is_none_or(|(family, version)| newest[&family] == version)
     })
 }
 

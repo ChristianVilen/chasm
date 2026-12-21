@@ -247,6 +247,9 @@ pub struct AppConfig {
     /// `agents.hide_older_models.codex`, for the composer's model picker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_older_codex_models: bool,
+    /// `agents.hide_older_models.claude`, likewise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_older_claude_models: bool,
     /// `agents.order`: the agents new sessions offer, in order; `None`
     /// offers every one in the default order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,6 +261,18 @@ pub struct AppConfig {
     /// settings page; those of the last reading that applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<chasm_model::config::Setting>,
+}
+
+impl AppConfig {
+    /// Whether `harness`'s model picker leaves out the older versions of
+    /// its models.
+    pub fn hides_older_models(&self, harness: chasm_model::Harness) -> bool {
+        match harness {
+            chasm_model::Harness::Claude => self.hide_older_claude_models,
+            chasm_model::Harness::Codex => self.hide_older_codex_models,
+            _ => false,
+        }
+    }
 }
 
 /// A change to a subscription's state.
@@ -424,6 +439,7 @@ mod tests {
     use chasm_model::config::{ThemeId, ThemeSetting};
 
     use super::*;
+    use chasm_model::Harness;
 
     fn sample_app_config() -> AppConfig {
         AppConfig {
@@ -450,10 +466,41 @@ mod tests {
             notification_sounds: Default::default(),
             default_modes: Default::default(),
             hide_older_codex_models: false,
+            hide_older_claude_models: false,
             agent_order: None,
             diagnostics: Vec::new(),
             settings: Vec::new(),
         }
+    }
+
+    #[test]
+    fn hiding_older_models_goes_by_harness_and_may_be_missing() {
+        let hiding = |config: &AppConfig| -> Vec<Harness> {
+            Harness::ALL
+                .iter()
+                .copied()
+                .filter(|h| config.hides_older_models(*h))
+                .collect()
+        };
+        let none = sample_app_config();
+        let value = serde_json::to_value(&none).unwrap();
+        assert!(value.get("hide_older_claude_models").is_none(), "{value}");
+        let decoded: AppConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(hiding(&decoded), []);
+
+        let claude = AppConfig {
+            hide_older_claude_models: true,
+            ..sample_app_config()
+        };
+        let value = serde_json::to_value(&claude).unwrap();
+        let decoded: AppConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(hiding(&decoded), [Harness::Claude]);
+
+        let codex = AppConfig {
+            hide_older_codex_models: true,
+            ..sample_app_config()
+        };
+        assert_eq!(hiding(&codex), [Harness::Codex]);
     }
 
     #[test]

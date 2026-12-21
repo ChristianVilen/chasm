@@ -145,6 +145,7 @@ agents:
   auto_continue: true        # resume automatically after a rate limit resets
   direnv: true               # load allowed .envrc files when starting agents
   hide_older_models:
+    claude: false            # true shows only the newest version per Claude family
     codex: false             # true shows only the newest version per GPT family
   presets:
     reviewer:

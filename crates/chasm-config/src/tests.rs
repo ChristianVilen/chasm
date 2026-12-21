@@ -583,6 +583,35 @@ fn hiding_older_codex_models_is_opt_in_and_overridable_per_channel() {
 }
 
 #[test]
+fn hiding_older_claude_models_is_opt_in_and_apart_from_codexs() {
+    let hidden = |yaml: &str| {
+        let agents = config(yaml).agents;
+        (
+            agents.hide_older_claude_models,
+            agents.hide_older_codex_models,
+        )
+    };
+    let enabled = "agents:\n  hide_older_models:\n    claude: true\n";
+    assert_eq!(hidden(""), (false, false));
+    assert_eq!(hidden(enabled), (true, false));
+    assert_eq!(
+        hidden("agents: { hide_older_models: { codex: true } }"),
+        (false, true)
+    );
+    let overridden = format!(
+        "{enabled}channels:\n  dev-x:\n    agents: {{ hide_older_models: {{ claude: false }} }}\n"
+    );
+    assert_eq!(hidden(&overridden), (false, false));
+    let bad = parse("agents: { hide_older_models: { claude: sometimes } }");
+    assert_eq!(
+        rendered(&bad),
+        [
+            "config.yaml:1: agents.hide_older_models.claude: expected true or false, not \"sometimes\"",
+        ]
+    );
+}
+
+#[test]
 fn agent_presets_are_checked_against_their_harness() {
     let parsed = parse(
         "agents:\n  presets:\n    fast: { model: opus, effort: low }\n    \

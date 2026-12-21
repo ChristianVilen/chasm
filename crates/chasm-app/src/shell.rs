@@ -5391,6 +5391,7 @@ pub(crate) mod tests {
             notification_sounds: Default::default(),
             default_modes: Default::default(),
             hide_older_codex_models: false,
+            hide_older_claude_models: false,
             agent_order: None,
             diagnostics: Vec::new(),
             settings: Vec::new(),

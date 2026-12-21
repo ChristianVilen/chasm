@@ -2592,6 +2592,7 @@ mod tests {
             notification_sounds: cfg.notification_sounds,
             default_modes: cfg.agents.default_mode,
             hide_older_codex_models: cfg.agents.hide_older_codex_models,
+            hide_older_claude_models: cfg.agents.hide_older_claude_models,
             agent_order: cfg.agents.order,
             diagnostics: parsed.diagnostics,
             settings,
@@ -2748,10 +2749,10 @@ mod tests {
         );
     }
 
-    /// Codex's line in the agent list carries the switch for hiding its
-    /// older models.
+    /// Claude's and Codex's lines in the agent list each carry the switch
+    /// for hiding that agent's older models.
     #[gpui::test]
-    fn codexs_line_switches_its_older_models_off(cx: &mut gpui::TestAppContext) {
+    fn an_agents_line_switches_its_older_models_off(cx: &mut gpui::TestAppContext) {
         use gpui::Modifiers;
 
         cx.update(|cx| {
@@ -2763,13 +2764,14 @@ mod tests {
         let hub = cx.update(|cx| SyncHub::global(cx));
         let (_page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
         publish_config(&hub, "", 1, cx);
-        let key = "agents.hide_older_models.codex";
-        let at = cx
-            .debug_bounds("settings-agents.hide_older_models.codex")
-            .unwrap()
-            .center();
-        cx.simulate_click(at, Modifiers::default());
-        cx.run_until_parked();
+        for id in [
+            "settings-agents.hide_older_models.claude",
+            "settings-agents.hide_older_models.codex",
+        ] {
+            let at = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+        }
         let writes = hub.read_with(cx, |hub, _| {
             (hub.acted().iter())
                 .filter_map(|(_, a)| match a {
@@ -2778,7 +2780,14 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         });
-        assert_eq!(writes, [(key.to_owned(), Some("true".to_owned()))]);
+        let on = |key: &str| (key.to_owned(), Some("true".to_owned()));
+        assert_eq!(
+            writes,
+            [
+                on("agents.hide_older_models.claude"),
+                on("agents.hide_older_models.codex"),
+            ]
+        );
     }
 
     #[gpui::test]

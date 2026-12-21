@@ -2585,11 +2585,10 @@ impl ChatView {
     fn model_choices(
         &self,
         checked: Option<&str>,
-        hide_older_codex_models: bool,
+        hide_older: bool,
         cx: &App,
     ) -> Vec<MenuItem<String>> {
         let harness = self.harness();
-        let hide_older = harness == Harness::Codex && hide_older_codex_models;
         let checked = if hide_older {
             self.next_model(cx).map(|m| m.id.as_str())
         } else {
@@ -2605,7 +2604,7 @@ impl ChatView {
         let listed = (self.live_ref(cx))
             .filter(|_| !self.harness_pending())
             .map_or(&[][..], |l| l.models());
-        meta::picker_models(listed, hide_older, checked)
+        meta::picker_models(harness, listed, hide_older, checked)
             .map(|m| {
                 let subtitle = m.description.clone().or_else(|| m.provider.clone());
                 choice(m.id.clone(), m.name.clone(), subtitle)
@@ -2663,7 +2662,7 @@ impl ChatView {
             let choices = self.model_choices(
                 view.checked.as_deref(),
                 self.app_config(cx)
-                    .is_some_and(|c| c.hide_older_codex_models),
+                    .is_some_and(|c| c.hides_older_models(harness)),
                 cx,
             );
             let items: Vec<_> = std::iter::once(heading).chain(choices).collect();
@@ -3586,11 +3585,151 @@ mod tests {
             "openai/gpt-6-iris",
         ]
         .map(model);
-        assert!(meta::picker_models(&listed, true, None).eq(&listed[3..]));
+        assert!(meta::picker_models(Harness::Codex, &listed, true, None).eq(&listed[3..]));
+    }
+
+    /// The model Claude Code lists as `id`, which resolves to `resolved`.
+    fn claude(id: &str, resolved: &str) -> ModelOption {
+        ModelOption {
+            resolved: Some(resolved.into()),
+            ..model(id)
+        }
+    }
+
+    /// Models as Claude Code 2.1.354 lists them.
+    fn claude_models() -> Vec<ModelOption> {
+        let aliases = [
+            ("opus", "claude-opus-5-6"),
+            ("fable", "claude-fable-5-2"),
+            ("sonnet", "claude-sonnet-5-6"),
+            ("haiku", "claude-haiku-5-5"),
+        ];
+        let older = [
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5-1",
+            "claude-haiku-4-5-20251001",
+            "claude-sonnet-5",
+            "claude-opus-5",
+            "claude-fable-5",
+            "claude-opus-4-8",
+            "claude-opus-4-7",
+            "claude-opus-4-6",
+        ];
+        (aliases.map(|(id, to)| claude(id, to)).into_iter())
+            .chain(older.map(|id| claude(id, id)))
+            .collect()
+    }
+
+    fn newest_claude(listed: &[ModelOption]) -> Vec<&str> {
+        meta::picker_models(Harness::Claude, listed, true, None)
+            .map(|m| m.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn claude_versions_compare_as_numbers_in_every_form_of_id() {
+        assert_eq!(
+            newest_claude(&claude_models()),
+            ["opus", "fable", "sonnet", "haiku"]
+        );
+        let older = [
+            "claude-opus-5-9",
+            "claude-opus-5",
+            "claude-opus-4-20250514",
+            "claude-3-opus-20240229",
+            "claude-3-5-opus-20241022",
+            "us.anthropic.claude-opus-4-5-20251101-v1:0",
+            "claude-opus-4-5@20251101",
+        ];
+        for id in older {
+            let listed = [model(id), model("claude-opus-5-10")];
+            assert_eq!(newest_claude(&listed), ["claude-opus-5-10"], "{id}");
+        }
+        // The newest version stays in each form it is listed in.
+        let same = [
+            claude("opus", "claude-opus-5-6"),
+            model("claude-opus-5-6"),
+            model("claude-opus-5-6-20261101"),
+        ];
+        assert_eq!(newest_claude(&same).len(), same.len());
+    }
+
+    #[test]
+    fn a_claude_model_is_hidden_only_by_its_own_kind() {
+        let kept = [
+            claude("opus", "claude-opus-5-6"),
+            // A window is a variant, by the alias, the ID or both.
+            claude("opus[1m]", "claude-opus-5-5"),
+            claude("sonnet[1m]", "claude-sonnet-5-5[1m]"),
+            claude("sonnet", "claude-sonnet-5-6"),
+            // An alias for another kind of model.
+            claude("opusplan", "claude-opus-5-5"),
+            claude("my-gateway-model", "claude-opus-5-5"),
+            // Not known to be a version of a family.
+            model("haiku"),
+            model("claude-opus-4-6-fast"),
+            model("claude-opus-latest"),
+            model("claude-opus-5-1-2"),
+            model("claude-opus-5-05"),
+            model("claude-opus-5-202611"),
+            model("claude-opus"),
+            model("gpt-5-opus"),
+        ];
+        let mut listed = kept.to_vec();
+        listed.push(model("claude-opus-5-4[1m]"));
+        listed.push(claude("claude-sonnet-5-4[1m]", "claude-sonnet-5-4[1m]"));
+        let kept: Vec<_> = kept.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(newest_claude(&listed), kept);
     }
 
     #[gpui::test]
-    fn only_the_codex_picker_hides_older_models_and_keeps_the_next_turn_checked(
+    fn the_claude_picker_hides_older_models_and_keeps_the_next_turn_checked(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut snapshot = live(1, "");
+        let mut models = claude_models();
+        models[0].default = true;
+        models[1].name = "Fable 5.2".into();
+        models[13].efforts = vec!["low".into(), "high".into()];
+        snapshot.state.models = models.clone();
+        let (chat, cx) = asked(cx, snapshot);
+        chat.update(cx, |chat, cx| {
+            // The rows' models, and the one checked.
+            let shown = |chat: &ChatView, hide| {
+                let (view, _) = chat.model_view(cx).unwrap();
+                let rows = chat.model_choices(view.checked.as_deref(), hide, cx);
+                let checked: Vec<_> = (rows.iter().filter(|m| m.checked))
+                    .map(|m| m.action.clone().unwrap())
+                    .collect();
+                let ids: Vec<_> = rows.iter().map(|m| m.action.clone().unwrap()).collect();
+                (ids, checked)
+            };
+            let newest = ["opus", "fable", "sonnet", "haiku"];
+            chat.facts = Some(facts(Harness::Claude, "/".into()));
+            assert_eq!(shown(chat, false).0.len(), models.len());
+            assert_eq!(shown(chat, true).0, newest);
+            let rows = chat.model_choices(None, true, cx);
+            assert_eq!(rows[1].label.as_ref(), "Fable 5.2");
+
+            // Claude Code reports the ID its alias resolves to.
+            chat.facts.as_mut().unwrap().model = Some("claude-fable-5-2".into());
+            let (ids, checked) = shown(chat, true);
+            assert_eq!(ids, newest);
+            assert_eq!(checked, ["fable"]);
+
+            chat.facts.as_mut().unwrap().model = Some("claude-opus-4-6".into());
+            let (ids, checked) = shown(chat, true);
+            assert_eq!(ids[..4], newest);
+            assert_eq!(ids[4..], ["claude-opus-4-6"]);
+            assert_eq!(checked, ["claude-opus-4-6"]);
+            assert_eq!(chat.efforts(cx).unwrap(), ["low", "high"]);
+            assert_eq!(chat.live_ref(cx).unwrap().models(), models);
+        });
+    }
+
+    #[gpui::test]
+    fn the_codex_picker_hides_older_models_and_keeps_the_next_turn_checked(
         cx: &mut gpui::TestAppContext,
     ) {
         let mut snapshot = live(1, "");

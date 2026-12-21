@@ -373,6 +373,25 @@ pub struct Agents {
     /// when it's an older default. Sessions, effort choices, presets and
     /// the CLI still use the full catalog.
     pub hide_older_codex_models: bool,
+    /// Set `agents.hide_older_models.claude` to show the newest version of
+    /// each Claude family (Opus, Sonnet and so on) in the Claude Code
+    /// model picker. It defaults to `false`. Saving `config.yaml` updates
+    /// open sessions too.
+    ///
+    /// ```yaml
+    /// agents:
+    ///   hide_older_models:
+    ///     claude: true
+    /// ```
+    ///
+    /// An alias such as `opus` counts as the version it resolves to, and
+    /// versions compare by number, so `claude-opus-5-6` supersedes
+    /// `claude-opus-5`. A model with a context window tag, such as
+    /// `opus[1m]`, is only superseded by one with the same tag. As with
+    /// Codex, the picker keeps the order and labels, leaves other IDs
+    /// alone and always shows the next turn's model checked. Sessions,
+    /// effort choices, presets and the CLI still use the full catalog.
+    pub hide_older_claude_models: bool,
     /// `agents.idle_stop`: how long an agent waits for a prompt before
     /// chasmd stops its process to free its memory, or `off`. The session
     /// stays open, and its next prompt resumes the agent's conversation in
@@ -461,6 +480,7 @@ impl Default for Agents {
         Self {
             default_mode: BTreeMap::new(),
             hide_older_codex_models: false,
+            hide_older_claude_models: false,
             idle_stop: Some(Duration::from_secs(3600)),
             auto_continue: true,
             direnv: true,
@@ -1383,6 +1403,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.agents.hide_older_codex_models.to_string()),
+        default: "",
+    },
+    Key {
+        path: "agents.hide_older_models.claude",
+        set: |c, n, _| {
+            c.agents.hide_older_claude_models = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.agents.hide_older_claude_models.to_string()),
         default: "",
     },
     Key {

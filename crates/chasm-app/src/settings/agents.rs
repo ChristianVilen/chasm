@@ -1,9 +1,9 @@
 //! The Agents section's list of agents: one line each for whether new
 //! sessions offer it and where in their order (`agents.order`), the mode
 //! it starts in (`agents.default_mode.<agent>`) and whether `chasm agent
-//! new` starts it (`agents.default_harness`). Codex's line has a second
-//! one under it for whether its picker lists only the newest models
-//! (`agents.hide_older_models.codex`).
+//! new` starts it (`agents.default_harness`). Claude's and Codex's lines
+//! have a second one under them for whether the agent's picker lists only
+//! the newest models (`agents.hide_older_models.<agent>`).
 //!
 //! `agents.order` lists only the agents offered, so the list shows those
 //! in its order, then the others, switched off, in the built-in order.
@@ -26,13 +26,13 @@ use chasm_ui::menu::MenuItem;
 
 pub(super) const ORDER: &str = "agents.order";
 pub(super) const DEFAULT: &str = "agents.default_harness";
-pub(super) const NEWEST: &str = "agents.hide_older_models.codex";
 
 /// The keys the list writes.
 pub(super) const KEYS: &[&str] = &[
     ORDER,
     DEFAULT,
-    NEWEST,
+    "agents.hide_older_models.claude",
+    "agents.hide_older_models.codex",
     "agents.default_mode.claude",
     "agents.default_mode.codex",
     "agents.default_mode.opencode",
@@ -48,6 +48,23 @@ fn mode_key(harness: Harness) -> Option<&'static str> {
         Harness::OpenCode => Some("agents.default_mode.opencode"),
         Harness::Agy => Some("agents.default_mode.agy"),
         Harness::Pi => None,
+    }
+}
+
+/// The key of whether `harness`'s model picker lists only the newest
+/// models, and what the switch for it says; `None` for one without the
+/// choice.
+fn newest_key(harness: Harness) -> Option<(&'static str, &'static str)> {
+    match harness {
+        Harness::Claude => Some((
+            "agents.hide_older_models.claude",
+            "The model picker lists only the newest version of each Claude family.",
+        )),
+        Harness::Codex => Some((
+            "agents.hide_older_models.codex",
+            "The model picker lists only the newest version of each GPT family.",
+        )),
+        Harness::Agy | Harness::OpenCode | Harness::Pi => None,
     }
 }
 
@@ -209,14 +226,14 @@ impl SettingsPage {
                 };
                 let line =
                     self.agent_line(line, &enabled, order_lock, default_lock, config, away, cx);
-                match harness {
-                    Harness::Codex => div()
+                match self.newest_line(harness, config, away, cx) {
+                    Some(newest) => div()
                         .flex()
                         .flex_col()
                         .child(line)
-                        .children(self.newest_line(config, away, cx))
+                        .child(newest)
                         .into_any_element(),
-                    _ => line,
+                    None => line,
                 }
             });
         let card = div()
@@ -514,21 +531,23 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    /// The line under Codex's for whether its model picker lists only the
-    /// newest version of each GPT family.
+    /// The line under `harness`'s for whether its model picker lists only
+    /// the newest version of each family.
     fn newest_line(
         &self,
+        harness: Harness,
         config: &AppConfig,
         away: Option<Away>,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let setting = config.settings.iter().find(|s| s.key == NEWEST)?;
+        let (key, hint) = newest_key(harness)?;
+        let setting = config.settings.iter().find(|s| s.key == key)?;
         let locked = lock_reason(away, setting);
-        let on = self.shown_or(NEWEST, setting, "false") == "true";
-        let switch = toggle(NEWEST, on, locked.is_some())
+        let on = self.shown_or(key, setting, "false") == "true";
+        let switch = toggle(key, on, locked.is_some())
             .when(locked.is_none(), |d| {
                 d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set(NEWEST, Some((!on).to_string()), cx)
+                    this.set(key, Some((!on).to_string()), cx)
                 }))
             })
             .when_some(locked, |d, why| {
@@ -550,7 +569,7 @@ impl SettingsPage {
                 div()
                     .ty(style::ty::CAPTION)
                     .text_color(style::faint())
-                    .child("The model picker lists only the newest version of each GPT family."),
+                    .child(hint),
             );
         Some(
             div()

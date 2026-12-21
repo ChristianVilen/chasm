@@ -48,6 +48,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert_eq!(first.text_size, 16);
     assert!(first.cursor_blink);
     assert!(!first.hide_older_codex_models);
+    assert!(!first.hide_older_claude_models);
     assert_eq!(first.outside_processes, chasm_config::OutsideProcesses::All);
     assert_eq!(
         first.notification_sounds,
@@ -60,13 +61,14 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
 
     // A save by rename with a bad value: the rest applies.
     live.env.write_config(
-        "editor: code\nretention: { keep: soon }\nagents: { hide_older_models: { codex: true } }\n",
+        "editor: code\nretention: { keep: soon }\nagents: { hide_older_models: { codex: true, claude: true } }\n",
     );
     let bad = wait_for(&mut app, handle, "the bad value", |c| {
         c.editor.command.as_deref() == Some("code")
     });
     assert_eq!(bad.diagnostics.len(), 1, "{bad:?}");
     assert!(bad.hide_older_codex_models);
+    assert!(bad.hide_older_claude_models);
     assert_eq!(bad.notification_sounds, Default::default());
     assert_eq!(bad.diagnostics[0].key.as_deref(), Some("retention.keep"));
     assert_eq!(bad.diagnostics[0].line, Some(2));
@@ -86,6 +88,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     });
     assert_eq!(fixed.diagnostics.len(), 1, "{fixed:?}");
     assert!(!fixed.hide_older_codex_models);
+    assert!(!fixed.hide_older_claude_models);
     assert_eq!(fixed.diagnostics[0].severity, Severity::Warning);
 
     // Removed: every default, no problems.
