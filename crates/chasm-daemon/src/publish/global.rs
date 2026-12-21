@@ -203,6 +203,13 @@ pub enum GlobalMsg {
         harness: Harness,
         usage: Option<chasm_model::PlanUsage>,
     },
+    /// The poller read who `profile` is signed in to `harness` as: `None`
+    /// when no account is named.
+    Account {
+        profile: String,
+        harness: Harness,
+        account: Option<chasm_protocol::Account>,
+    },
     /// The daemon phase may have changed, or chasmd is gone.
     Phase,
     /// Answers once every message sent before it is handled.
@@ -514,6 +521,8 @@ struct Actor {
     agy_usage_poll: Sender<crate::agy_usage::Poll>,
     /// The newest usage the poller read, by profile and harness.
     polled: BTreeMap<(String, Harness), chasm_model::PlanUsage>,
+    /// Who each profile is signed in to each harness as, where known.
+    accounts: BTreeMap<(String, Harness), chasm_protocol::Account>,
 }
 
 pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
@@ -545,6 +554,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         usage_poll: crate::claude_usage::spawn(global.clone()),
         agy_usage_poll: crate::agy_usage::spawn(global),
         polled: BTreeMap::new(),
+        accounts: BTreeMap::new(),
     };
     actor.index.phase = Some(actor.phase());
     actor.load();
@@ -616,7 +626,9 @@ impl Actor {
             let _ = (self.usage_poll).send(crate::claude_usage::Poll::Profile {
                 id: id.clone(),
                 claude_dir,
+                config_file: crate::account::claude_config_file(&profile.harness_env()),
             });
+            self.read_codex_account(&profile);
             let agy_env = profile
                 .unavailable(Harness::Agy)
                 .is_none()
@@ -635,6 +647,38 @@ impl Actor {
             }
             let _ =
                 (self.agy_usage_poll).send(crate::agy_usage::Poll::Profile { id, env: agy_env });
+        }
+    }
+
+    /// Reads who the active profile is signed in to Codex as; Codex has
+    /// no poller of its own, and its login file is small.
+    fn refresh_codex_account(&mut self) {
+        let config = self.setup.settings.config();
+        if let Ok(profile) = crate::profile::Profile::resolve(&config, &self.published.profile) {
+            self.read_codex_account(&profile);
+        }
+    }
+
+    fn read_codex_account(&mut self, profile: &crate::profile::Profile) {
+        let account = (profile.unavailable(Harness::Codex).is_none())
+            .then(|| crate::account::codex(&profile.harness_env()))
+            .flatten();
+        self.set_account(self.published.profile.clone(), Harness::Codex, account);
+    }
+
+    fn set_account(
+        &mut self,
+        profile: String,
+        harness: Harness,
+        account: Option<chasm_protocol::Account>,
+    ) {
+        let key = (profile, harness);
+        let changed = match account {
+            Some(account) => self.accounts.insert(key, account.clone()) != Some(account),
+            None => self.accounts.remove(&key).is_some(),
+        };
+        if changed {
+            self.update_usage();
         }
     }
 
@@ -978,6 +1022,10 @@ impl Actor {
                             // A turn reported: Claude's own figure has
                             // likely moved too.
                             let _ = self.usage_poll.send(crate::claude_usage::Poll::Now);
+                            if entry.harness == Harness::Codex {
+                                // Codex has no poller to notice a new login.
+                                self.refresh_codex_account();
+                            }
                             self.update_usage();
                         }
                         if agy_turn_ended {
@@ -1089,6 +1137,11 @@ impl Actor {
                 self.polled.insert((profile, harness), usage);
                 self.update_usage();
             }
+            GlobalMsg::Account {
+                profile,
+                harness,
+                account,
+            } => self.set_account(profile, harness, account),
             GlobalMsg::Phase => {}
             GlobalMsg::CatchUp => self.catch_up(),
             GlobalMsg::CaughtUp(session) => {
@@ -1774,6 +1827,7 @@ impl Actor {
             .map(|(harness, usage)| HarnessUsage {
                 harness,
                 usage: usage.clone(),
+                account: self.accounts.get(&(active.clone(), harness)).cloned(),
             })
             .collect();
         if usage != self.index.usage {

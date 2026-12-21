@@ -166,7 +166,8 @@ struct Target {
 
 #[derive(Debug, PartialEq, Eq)]
 enum FetchOutcome {
-    Windows(Vec<PlanWindow>),
+    /// The usage windows, and who the login names as its account.
+    Windows(Vec<PlanWindow>, Option<chasm_protocol::Account>),
     /// Account is confirmed signed out; any cached reading should be cleared.
     SignedOut,
     /// Transient failure, locked keyring, expired token or missing binary.
@@ -216,8 +217,26 @@ fn run_loop(
     let mut target: Option<Target> = None;
     let mut state = State::default();
     let mut last: Option<Instant> = None;
-    let mut last_usage: Option<(BTreeMap<String, String>, PlanUsage)> = None;
+    let mut last_usage: Option<(
+        BTreeMap<String, String>,
+        PlanUsage,
+        Option<chasm_protocol::Account>,
+    )> = None;
     let mut due = Instant::now();
+    // Sends `profile`'s account then its usage; false once chasmd is gone.
+    let send = |profile: &str, usage: Option<PlanUsage>, account| {
+        let account = GlobalMsg::Account {
+            profile: profile.to_owned(),
+            harness: Harness::Agy,
+            account,
+        };
+        let usage = GlobalMsg::PlanUsage {
+            profile: profile.to_owned(),
+            harness: Harness::Agy,
+            usage,
+        };
+        global.send(account).is_ok() && global.send(usage).is_ok()
+    };
     loop {
         let msg = if target.is_none() {
             match rx.recv() {
@@ -242,16 +261,11 @@ fn run_loop(
                     // out min_gap.
                     if switched
                         && let Some(t) = &target
-                        && let Some((prev_env, usage)) = &last_usage
+                        && let Some((prev_env, usage, account)) = &last_usage
                         && prev_env == &t.env
                         && last.is_some_and(|at| at.elapsed() < min_gap)
                     {
-                        let msg = GlobalMsg::PlanUsage {
-                            profile: t.profile.clone(),
-                            harness: Harness::Agy,
-                            usage: Some(usage.clone()),
-                        };
-                        if global.send(msg).is_err() {
+                        if !send(&t.profile, Some(usage.clone()), account.clone()) {
                             return;
                         }
                         continue;
@@ -276,31 +290,19 @@ fn run_loop(
             continue;
         };
         match do_fetch(&t.env, &mut state) {
-            FetchOutcome::Windows(windows) => {
+            FetchOutcome::Windows(windows, account) => {
                 let usage = PlanUsage {
                     at_ms: now_ms(),
                     windows,
                 };
-                last_usage = Some((t.env.clone(), usage.clone()));
-                let msg = GlobalMsg::PlanUsage {
-                    profile: t.profile.clone(),
-                    harness: Harness::Agy,
-                    usage: Some(usage),
-                };
-                if global.send(msg).is_err() {
+                last_usage = Some((t.env.clone(), usage.clone(), account.clone()));
+                if !send(&t.profile, Some(usage), account) {
                     return;
                 }
             }
             FetchOutcome::SignedOut => {
-                if last_usage.take().is_some() {
-                    let msg = GlobalMsg::PlanUsage {
-                        profile: t.profile.clone(),
-                        harness: Harness::Agy,
-                        usage: None,
-                    };
-                    if global.send(msg).is_err() {
-                        return;
-                    }
+                if last_usage.take().is_some() && !send(&t.profile, None, None) {
+                    return;
                 }
             }
             FetchOutcome::Skip => {}
@@ -344,6 +346,7 @@ fn fetch_with(
     let Some(login) = login_of(&stored, now_ms) else {
         return FetchOutcome::Skip;
     };
+    let account = decode_login(&stored).and_then(|v| crate::account::agy_of(&v));
     let Some(version) = cli_version(program, env, state) else {
         return FetchOutcome::Skip;
     };
@@ -371,7 +374,7 @@ fn fetch_with(
     };
     let quota = request("retrieveUserQuotaSummary", json!({"project": project}));
     match post(&quota).as_deref().and_then(parse) {
-        Some(windows) => FetchOutcome::Windows(windows),
+        Some(windows) => FetchOutcome::Windows(windows, account),
         None => {
             // The project may have changed; ask again next time.
             state.project = None;
@@ -465,18 +468,7 @@ fn post(request: &Request) -> Option<String> {
 /// The login in agy's stored credentials JSON `stored`, which the keyring
 /// may hold base64-encoded, unless its access token expires by `now_ms`.
 fn login_of(stored: &str, now_ms: i64) -> Option<Login> {
-    let stored = stored.trim();
-    let decoded;
-    let json = match stored.strip_prefix(KEYRING_BASE64_PREFIX) {
-        Some(encoded) => {
-            decoded = base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .ok()?;
-            std::str::from_utf8(&decoded).ok()?
-        }
-        None => stored,
-    };
-    let v: Value = serde_json::from_str(json).ok()?;
+    let v = decode_login(stored)?;
     let token = &v["token"];
     let expiry = token["expiry"]
         .as_str()
@@ -493,6 +485,21 @@ fn login_of(stored: &str, now_ms: i64) -> Option<Login> {
             .unwrap_or("consumer")
             .to_owned(),
     })
+}
+
+/// agy's stored credentials JSON `stored`, which the keyring may hold
+/// base64-encoded.
+fn decode_login(stored: &str) -> Option<Value> {
+    let stored = stored.trim();
+    match stored.strip_prefix(KEYRING_BASE64_PREFIX) {
+        Some(encoded) => {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .ok()?;
+            serde_json::from_slice(&decoded).ok()
+        }
+        None => serde_json::from_str(stored).ok(),
+    }
 }
 
 /// The Cloud Code project a `loadCodeAssist` response names.
@@ -808,6 +815,7 @@ mod tests {
         json!({
             "token": {"access_token": token, "token_type": "Bearer", "refresh_token": "r", "expiry": expiry},
             "auth_method": "consumer",
+            "id_token_email": "sam@example.com",
         })
         .to_string()
     }
@@ -905,8 +913,14 @@ mod tests {
             })
         };
         let login = || Stored::Login(stored("tok", "2026-12-11T00:00:00Z"));
-        let expected =
-            FetchOutcome::Windows(vec![win(PlanSpan::FiveHours, 10, None, "Gemini Models")]);
+        let account = chasm_protocol::Account {
+            email: "sam@example.com".into(),
+            plan: None,
+        };
+        let expected = FetchOutcome::Windows(
+            vec![win(PlanSpan::FiveHours, 10, None, "Gemini Models")],
+            Some(account),
+        );
 
         assert_eq!(
             fetch_with(&bin, API, &env, &mut state, login(), NOW, &mut post),
@@ -996,7 +1010,7 @@ mod tests {
         quota_ok.set(true);
         assert!(matches!(
             fetch_with(&bin, API, &env, &mut state, login(), NOW, &mut post),
-            FetchOutcome::Windows(_)
+            FetchOutcome::Windows(..)
         ));
         assert_eq!(loads.get(), 2);
     }
@@ -1024,9 +1038,9 @@ mod tests {
         let (poll_tx, poll_rx) = channel();
         let w = |pct| vec![win(PlanSpan::FiveHours, pct, None, "Gemini Models")];
         let outcomes = Arc::new(Mutex::new(VecDeque::from([
-            FetchOutcome::Windows(w(42)),
+            FetchOutcome::Windows(w(42), None),
             FetchOutcome::SignedOut,
-            FetchOutcome::Windows(w(55)),
+            FetchOutcome::Windows(w(55), None),
         ])));
         let calls = Arc::new(Mutex::new(0usize));
         let outcomes_bg = outcomes.clone();
@@ -1048,7 +1062,13 @@ mod tests {
             );
         });
 
-        let recv_usage = |timeout| match global_rx.recv_timeout(timeout).unwrap() {
+        let recv_usage = |timeout| match (global_rx.recv_timeout(timeout))
+            .and_then(|msg| match msg {
+                GlobalMsg::Account { .. } => global_rx.recv_timeout(timeout),
+                msg => Ok(msg),
+            })
+            .unwrap()
+        {
             GlobalMsg::PlanUsage {
                 profile,
                 harness,

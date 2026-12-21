@@ -6,7 +6,7 @@
 use chasm_client::ConnState;
 use chasm_config::UsageMeters;
 use chasm_model::{Harness, PlanSpan, PlanWindow};
-use chasm_protocol::{DaemonPhase, HarnessUsage, PullRequest, WorktreeRef};
+use chasm_protocol::{Account, DaemonPhase, HarnessUsage, PullRequest, WorktreeRef};
 use chasm_ui::tip::Beside as _;
 use gpui::{
     App, AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -135,6 +135,8 @@ pub struct Meter {
     /// The fullest window of each span the provider reports, shortest
     /// first: one bar each.
     pub levels: Vec<Level>,
+    /// Who the usage is of, where known.
+    pub account: Option<Account>,
 }
 
 /// How full a provider's windows of one span are: the fullest across its
@@ -268,6 +270,7 @@ fn meters(usage: &[HarnessUsage], now_ms: i64) -> Vec<Meter> {
                 tone: Pace::of(top, u.usage.at_ms),
                 levels,
                 windows,
+                account: u.account.clone(),
             })
         })
         .collect()
@@ -595,6 +598,7 @@ const PERCENT: style::ty::Type = style::ty::Type {
 fn meter_view(m: &Meter, bars: UsageMeters, cx: &App) -> impl IntoElement {
     let name = crate::harness::short_name(m.harness);
     let windows = m.windows.clone();
+    let account = m.account.clone();
     div()
         .id(SharedString::from(format!("usage-{name}")))
         .flex_none()
@@ -606,6 +610,7 @@ fn meter_view(m: &Meter, bars: UsageMeters, cx: &App) -> impl IntoElement {
             let tip = UsageTip {
                 name,
                 windows: windows.clone(),
+                account: account.clone(),
                 now: crate::sidebar::local_now(),
             };
             cx.new(|_| tip).into()
@@ -697,11 +702,13 @@ fn share(level: &Level) -> f32 {
     f32::from(level.used_pct.min(100)) / 100.
 }
 
-/// A provider's plan usage (`.utip`): each window's use, a bar whose tick
-/// marks how much of the window has passed, and how it ends at this pace.
+/// A provider's plan usage (`.utip`): who it is of, each window's use, a
+/// bar whose tick marks how much of the window has passed, and how it ends
+/// at this pace.
 struct UsageTip {
     name: &'static str,
     windows: Vec<PlanWindow>,
+    account: Option<Account>,
     now: chrono::DateTime<chrono::Local>,
 }
 
@@ -732,9 +739,16 @@ impl Render for UsageTip {
             .text_color(style::muted())
             .child(
                 div()
-                    .text_color(style::strong())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.name),
+                    .flex()
+                    .flex_col()
+                    .gap(style::space::S2)
+                    .child(
+                        div()
+                            .text_color(style::strong())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.name),
+                    )
+                    .children(self.account.as_ref().map(account_line)),
             );
         let tip = if grouped {
             let mut groups: Vec<(Option<&str>, Vec<&PlanWindow>)> = Vec::new();
@@ -785,6 +799,30 @@ impl Render for UsageTip {
             )
         })
     }
+}
+
+/// Who a [`UsageTip`]'s usage is of: the email, cut in its middle to keep
+/// the domain when long, then the plan.
+fn account_line(account: &Account) -> Div {
+    div()
+        .flex()
+        .gap(style::space::S6)
+        .ty(style::ty::CAPTION)
+        .text_color(style::text2())
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis_middle()
+                .child(SharedString::from(account.email.clone())),
+        )
+        .children(account.plan.as_ref().map(|plan| {
+            div()
+                .flex_none()
+                .text_color(style::faint())
+                .child(SharedString::from(plan.clone()))
+        }))
 }
 
 /// One window of a [`UsageTip`] at `now`.
@@ -929,6 +967,7 @@ pub(crate) mod tests {
         HarnessUsage {
             harness: Harness::Claude,
             usage: PlanUsage { at_ms, windows },
+            account: None,
         }
     }
 
@@ -1180,6 +1219,7 @@ pub(crate) mod tests {
                     grouped("Claude and GPT models", PlanSpan::SevenDays, 0, None),
                 ],
             },
+            account: None,
         }];
         let shown = meters(&agy, now);
         assert_eq!(shown.len(), 1);
@@ -1219,6 +1259,7 @@ pub(crate) mod tests {
                     ),
                 ],
             },
+            account: None,
         }];
         assert_eq!(meters(&tie, now)[0].tone, Pace::Ahead);
     }

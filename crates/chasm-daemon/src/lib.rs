@@ -23,6 +23,7 @@
 // Children start through chasm_core::spawn (see clippy.toml), except in tests.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+pub mod account;
 pub mod agy_usage;
 pub mod attach;
 pub mod auto_continue;

@@ -827,6 +827,20 @@ pub struct ProfileRow {
 pub struct HarnessUsage {
     pub harness: Harness,
     pub usage: PlanUsage,
+    /// The account signed in to the harness in the active profile, as
+    /// the harness's own files name it; `None` when they name none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Account>,
+}
+
+/// Who a harness is signed in as.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    /// The account's email address.
+    pub email: String,
+    /// The subscription's name, such as `Max` or `Plus`, where known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
 
 /// Whether chasmd can start `harness`'s agents.

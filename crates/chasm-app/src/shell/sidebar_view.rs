@@ -1219,6 +1219,7 @@ pub(super) mod tests {
                             group: None,
                         }],
                     },
+                    account: None,
                 }],
                 plugin_problem: None,
             })

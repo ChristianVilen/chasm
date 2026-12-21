@@ -18,6 +18,7 @@ times relative to now and lets the clock run on. Everything is written
 from fixed content, so two fixtures differ only in their paths.
 """
 
+import base64
 import calendar
 import json
 import os
@@ -1126,12 +1127,28 @@ def profiles():
         "    codex_dir: ~/work/.codex\n    pi_dir: ~/work/.pi\n"))
 
 
+def accounts():
+    """Signs the Personal profile in to Claude and Codex as an invented
+    account, which the usage meters' tooltips name."""
+    email = "sam.rivera@example.com"
+    claude = HOME / ".claude.json"
+    config = json.loads(claude.read_text()) if claude.exists() else {}
+    config["oauthAccount"] = {"accountUuid": "demo", "emailAddress": email, "planDisplayName": "Max"}
+    claude.write_text(json.dumps(config))
+    b64 = lambda v: base64.urlsafe_b64encode(json.dumps(v).encode()).decode().rstrip("=")
+    claims = {"email": email, "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"}}
+    token = f"{b64({'alg': 'none'})}.{b64(claims)}.demo"
+    (HOME / ".codex/auth.json").write_text(json.dumps(
+        {"auth_mode": "chatgpt", "tokens": {"id_token": token, "access_token": "demo", "refresh_token": "demo"}}))
+
+
 def main():
     for d in DIRS.values():
         d.mkdir(parents=True, exist_ok=True)
     set_clock(NOW - 90 * DAY)
     home_config(HOME, SHELL)
     profiles()
+    accounts()
     terminals()
     lumen, ferrite, handbook, w = repositories()
     fake_gh()

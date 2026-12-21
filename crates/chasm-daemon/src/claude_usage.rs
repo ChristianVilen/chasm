@@ -9,6 +9,9 @@
 //! token when it renews the access token, and a second client doing so
 //! would sign it out. A login whose access token has expired is skipped
 //! until Claude renews it, and the runs' reports stand in meanwhile.
+//!
+//! Each read also names who the profile is signed in as, from Claude's
+//! config file, whether or not its usage could be read.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -33,8 +36,13 @@ const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// What the poller is told.
 pub enum Poll {
     /// Read the usage of the account logged in at this profile's Claude
-    /// configuration directory, from now on.
-    Profile { id: String, claude_dir: PathBuf },
+    /// configuration directory, from now on, and its account from Claude's
+    /// config file at `config_file`.
+    Profile {
+        id: String,
+        claude_dir: PathBuf,
+        config_file: PathBuf,
+    },
     /// A turn ran: read now.
     Now,
 }
@@ -49,13 +57,21 @@ pub fn spawn(global: Sender<GlobalMsg>) -> Sender<Poll> {
 }
 
 fn run(global: &Sender<GlobalMsg>, rx: &Receiver<Poll>) {
-    let mut target: Option<(String, PathBuf)> = None;
+    let mut target: Option<(String, PathBuf, PathBuf)> = None;
+    // The account last sent for the target, so an unchanged one isn't sent
+    // again.
+    let mut account: Option<Option<chasm_protocol::Account>> = None;
     let mut last: Option<Instant> = None;
     let mut due = Instant::now();
     loop {
         match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
-            Ok(Poll::Profile { id, claude_dir }) => {
-                target = Some((id, claude_dir));
+            Ok(Poll::Profile {
+                id,
+                claude_dir,
+                config_file,
+            }) => {
+                target = Some((id, claude_dir, config_file));
+                account = None;
                 due = Instant::now();
             }
             Ok(Poll::Now) => due = due.min(Instant::now()),
@@ -73,9 +89,21 @@ fn run(global: &Sender<GlobalMsg>, rx: &Receiver<Poll>) {
         }
         last = Some(Instant::now());
         due = Instant::now() + INTERVAL;
-        let Some((profile, dir)) = &target else {
+        let Some((profile, dir, config_file)) = &target else {
             continue;
         };
+        let read = crate::account::claude(config_file);
+        if account.as_ref() != Some(&read) {
+            let msg = GlobalMsg::Account {
+                profile: profile.clone(),
+                harness: Harness::Claude,
+                account: read.clone(),
+            };
+            if global.send(msg).is_err() {
+                return;
+            }
+            account = Some(read);
+        }
         if let Some(windows) = fetch(dir) {
             let usage = PlanUsage {
                 at_ms: now_ms(),
