@@ -12,6 +12,7 @@ fn a_slash_lists_commands_and_enter_chooses_then_sends(cx: &mut TestAppContext) 
             "/commit",
             "/side",
             "/btw",
+            "/login",
             "Explore",
             "/merge",
             "/rebase",

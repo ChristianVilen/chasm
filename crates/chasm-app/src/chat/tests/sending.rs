@@ -661,10 +661,12 @@ fn a_session_whose_agent_cant_run_offers_no_settings_and_doesnt_send(cx: &mut Te
             HarnessRow {
                 harness: Harness::Claude,
                 availability: claude,
+                sign_in: String::new(),
             },
             HarnessRow {
                 harness: Harness::Codex,
                 availability: Availability::Ready {},
+                sign_in: String::new(),
             },
         ]
     };
@@ -708,4 +710,54 @@ fn a_session_whose_agent_cant_run_offers_no_settings_and_doesnt_send(cx: &mut Te
     assert_eq!(placeholder(cx), "Message Claude");
     cx.simulate_keystrokes("enter");
     assert_eq!(sends(cx), ["fix the lexer"]);
+}
+
+/// `/login` signs in to the session's agent in a terminal instead of going
+/// to the agent, whose own `/login` needs its terminal interface; it does
+/// so while the agent can't run, which is when it is needed.
+#[gpui::test]
+fn login_signs_in_to_the_agent_instead_of_sending(cx: &mut TestAppContext) {
+    use chasm_model::Harness;
+    use chasm_protocol::{Availability, HarnessRow};
+    let (chat, cx) = asked(cx, live(1, "/login"));
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    chat.update(cx, |chat, cx| {
+        let mut facts = facts(Harness::Claude, "/repo/sub".into());
+        facts.blank = true;
+        facts.worktree = Some((
+            chasm_protocol::WorktreeRef {
+                project: chasm_protocol::ProjectId("p".into()),
+                path: "/repo".into(),
+            },
+            None,
+        ));
+        facts.harnesses = vec![HarnessRow {
+            harness: Harness::Claude,
+            availability: Availability::SignedOut {},
+            sign_in: "/opt/claude auth login".into(),
+        }];
+        chat.facts = Some(facts);
+        let asked = asked.clone();
+        cx.subscribe_self(move |_, e: &super::super::SignIn, _| {
+            asked
+                .borrow_mut()
+                .push((e.harness, e.command.clone(), e.cwd.clone()));
+        })
+        .detach();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(chat.read_with(cx, |chat, cx| chat.harness_cant_start(cx)));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sends(cx), Vec::<String>::new());
+    assert_eq!(
+        *asked.borrow(),
+        [(
+            Harness::Claude,
+            "/opt/claude auth login".to_owned(),
+            "/repo/sub".to_owned()
+        )]
+    );
+    assert_eq!(chat.read_with(cx, |chat, cx| chat.draft_text(cx)), "");
 }

@@ -407,6 +407,9 @@ fn settings() -> Option<Value> {
 }
 
 /// Runs the loop for process `n` of its directory.
+/// The file in fake-claude's directory whose presence signs it out.
+pub const SIGNED_OUT: &str = "signed-out";
+
 pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Write) -> ! {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| {
@@ -682,6 +685,9 @@ impl<W: Write> Agent<'_, W> {
         }
         self.init();
         self.emit(replay);
+        if self.signed_out() {
+            return self.not_logged_in();
+        }
         self.talked = true;
         self.prompt = frame.get("uuid").cloned();
         let word = text.split_whitespace().next().unwrap_or_default();
@@ -2103,6 +2109,33 @@ impl<W: Write> Agent<'_, W> {
         self.context = (context + 900).min(WINDOW);
         json!({"input_tokens": 3, "cache_creation_input_tokens": 900,
             "cache_read_input_tokens": context.saturating_sub(903), "output_tokens": 60})
+    }
+
+    /// Whether the directory says claude is signed out.
+    fn signed_out(&self) -> bool {
+        std::env::var_os("FAKE_CLAUDE_DIR")
+            .is_some_and(|dir| std::path::Path::new(&dir).join(SIGNED_OUT).exists())
+    }
+
+    /// What claude 2.1.325 answers any prompt with no login: a synthetic
+    /// message, then a failed result.
+    fn not_logged_in(&mut self) {
+        let n = self.next();
+        let text = "Not logged in · Please run /login";
+        self.emit(json!({"type": "assistant", "message": {
+            "model": "<synthetic>", "id": format!("msg_{n}"), "type": "message",
+            "role": "assistant", "content": [{"type": "text", "text": text}],
+            "stop_reason": "stop_sequence",
+            "usage": {"input_tokens": 0, "output_tokens": 0,
+                "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
+        }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("msg_{n}-u"),
+            "error": "authentication_failed", "is_api_error_message": true}));
+        self.open = None;
+        self.emit(
+            json!({"type": "result", "subtype": "success", "is_error": true,
+            "result": text, "terminal_reason": "api_error", "num_turns": 1,
+            "session_id": self.sid, "modelUsage": {}}),
+        );
     }
 
     fn success(&mut self) {

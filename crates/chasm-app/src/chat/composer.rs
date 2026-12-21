@@ -583,10 +583,12 @@ impl ChatView {
                 // A file search still under way answers another word.
                 menu.searching = None;
                 let draft = self.editor.read(cx).text();
+                let reported: Vec<_> = self.prompt_commands(cx).cloned().collect();
                 let own = side_chat::commands(self.harness(), self.is_side_chat(), draft)
                     .into_iter()
-                    .chain(super::goal::command(self.harness(), draft));
-                let list: Vec<_> = self.prompt_commands(cx).cloned().chain(own).collect();
+                    .chain(super::goal::command(self.harness(), draft))
+                    .chain(super::sign_in::commands(self.harness(), &reported, draft));
+                let list: Vec<_> = reported.iter().cloned().chain(own).collect();
                 let choices = completion::commands(&list, &query);
                 self.show_choices((kind, query), choices, cx);
             }
@@ -1789,6 +1791,10 @@ impl ChatView {
             self.answer_own(cx);
             return;
         }
+        // Signing in is what lets an agent that can't start run.
+        if self.send_login(cx) {
+            return;
+        }
         let turn = Turn::of(self.live_snapshot(cx).as_deref());
         if self.checkout_missing || turn.unsupported || self.harness_cant_start(cx) {
             return;
@@ -1992,20 +1998,24 @@ impl ChatView {
                     .into_any_element()
             }
         } else {
+            let login = self.login_typed(text, cx);
             let blocked = !sync.connected()
-                || self.harness_cant_start(cx)
+                || (self.harness_cant_start(cx) && !login)
                 || sending
                 || conflict
                 || turn.unsupported
                 || idle_goal
                 || compact_hint.is_some();
             let enabled = can_act && !empty && !blocked;
-            let label = own.unwrap_or(match (turn.running, mode) {
-                (None, _) if follow_up => "Queue",
-                (None, _) => "Send",
-                (Some(_), SendMode::Steer) => "Steer",
-                (Some(_), SendMode::Queue) => "Queue",
-            });
+            let label =
+                (login.then_some("Sign in"))
+                    .or(own)
+                    .unwrap_or(match (turn.running, mode) {
+                        (None, _) if follow_up => "Queue",
+                        (None, _) => "Send",
+                        (Some(_), SendMode::Steer) => "Steer",
+                        (Some(_), SendMode::Queue) => "Queue",
+                    });
             // An empty composer's button is plain rather than dimmed.
             let press = if enabled {
                 Press::Live
@@ -3508,6 +3518,7 @@ fn known_command(
             mentions::has_command(commands, typed, harness)
                 || super::goal::is_command(typed, harness)
                 || super::side_chat::is_command(typed, harness, side_chat)
+                || super::sign_in::is_command(typed, commands)
         }
         mentions::Token::Agent(name) => mentions::has_agent(commands, name),
         mentions::Token::Path(_) | mentions::Token::Session(_) | mentions::Token::Worktree(_) => {

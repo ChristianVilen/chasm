@@ -47,10 +47,10 @@ use chasm_model::{
 };
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
-    AppConfig, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key, Op, Preset,
-    ProfileRow, ProjectId, ProjectKind, ProjectRow, PullRequest, Row, RunStop, ServerMsg,
-    SessionStatus, SessionSummary, StartDefaults, SubId, TerminalRow, Topic, TopicSnapshot,
-    WorktreeMergeRow, WorktreeOpRow, WorktreeRef, WorktreeRow,
+    AppConfig, AttentionReason, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key,
+    Op, Preset, ProfileRow, ProjectId, ProjectKind, ProjectRow, PullRequest, Row, RunStop,
+    ServerMsg, SessionStatus, SessionSummary, StartDefaults, SubId, TerminalRow, Topic,
+    TopicSnapshot, WorktreeMergeRow, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 use rusqlite::{Connection, OptionalExtension};
 
@@ -294,6 +294,8 @@ pub struct Setup {
     pub catalog: Sender<super::catalog::Load>,
     pub meta: Arc<MetaInbox>,
     pub settings: Arc<crate::config::Settings>,
+    /// Whether each profile's harnesses are signed in.
+    pub logins: Arc<crate::signin::Logins>,
     /// This actor's own inbox, for what its poller reports.
     pub global: Sender<GlobalMsg>,
 }
@@ -375,6 +377,8 @@ struct Index {
     known: BTreeSet<String>,
     /// The config in force, for the profiles and harnesses it sets.
     settings: Arc<crate::config::Settings>,
+    /// Whether each profile's harnesses are signed in.
+    logins: Arc<crate::signin::Logins>,
 }
 
 impl Index {
@@ -382,10 +386,10 @@ impl Index {
         let config = self.settings.config();
         Some(DaemonRow {
             phase: self.phase.clone()?,
-            harnesses: harnesses(&config),
+            harnesses: harnesses(&config, &self.logins),
             usage: self.usage.clone(),
             plugin_problem: self.plugin_problem.clone(),
-            profiles: profiles(&config),
+            profiles: profiles(&config, &self.logins),
         })
     }
 
@@ -525,8 +529,16 @@ struct Actor {
     accounts: BTreeMap<(String, Harness), chasm_protocol::Account>,
 }
 
+/// The ID of the cause that says `facts`' session ended a turn signed out.
+fn signed_out_cause(facts: &SessionFacts) -> Option<&str> {
+    (facts.causes.iter())
+        .find(|c| matches!(c.attention.reason, AttentionReason::SignedOut {}))
+        .map(|c| c.attention.cause_id.as_str())
+}
+
 pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
     let settings = setup.settings.clone();
+    let logins = setup.logins.clone();
     let global = setup.global.clone();
     let mut actor = Actor {
         setup,
@@ -540,6 +552,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         terminals: Terminals::default(),
         index: Index {
             settings,
+            logins,
             ..Index::default()
         },
         published: WorkspaceState::default(),
@@ -1017,6 +1030,9 @@ impl Actor {
                         let agy_turn_ended = entry.harness == Harness::Agy
                             && entry.facts.turn_since_ms.is_some()
                             && facts.turn_since_ms.is_none();
+                        let signed_out = (signed_out_cause(&facts))
+                            .is_some_and(|id| signed_out_cause(&entry.facts) != Some(id))
+                            .then(|| (entry.profile.clone(), entry.harness));
                         entry.facts = facts;
                         if usage {
                             // A turn reported: Claude's own figure has
@@ -1031,6 +1047,12 @@ impl Actor {
                         if agy_turn_ended {
                             // An agy turn ended: its quota has likely moved.
                             let _ = self.agy_usage_poll.send(crate::agy_usage::Poll::Now);
+                        }
+                        if let Some((profile, harness)) = signed_out {
+                            // A turn ended for want of a login: what was
+                            // known of it is stale, so it is checked again.
+                            self.index.logins.forget(&profile, harness);
+                            self.push_daemon();
                         }
                     }
                     None => {

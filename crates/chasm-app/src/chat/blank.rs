@@ -268,11 +268,16 @@ impl ChatView {
             div()
                 .flex()
                 .flex_col()
-                .children(
-                    self.setup_note(facts, can_act, cx)
-                        .or_else(|| own_note(facts))
-                        .or_else(|| fallback_note(facts, order.as_deref())),
-                )
+                .children(self.setup_note(facts, can_act, cx).or_else(|| {
+                    let (note, harness) = own_note(facts)
+                        .map(|n| (n, facts.harness))
+                        .or_else(|| fallback_note(facts, order.as_deref()))?;
+                    let signed_out =
+                        matches!(facts.availability(harness), Availability::SignedOut { .. });
+                    Some(note.when(signed_out, |n| {
+                        n.child(self.sign_in_button("note-sign-in", harness, None, cx))
+                    }))
+                }))
                 .child(
                     div()
                         .flex()
@@ -306,7 +311,10 @@ impl ChatView {
             return None;
         }
         let rows = FALLBACKS.into_iter().filter_map(|h| {
-            let (reason, _) = unavailable(h, &facts.availability(h))?;
+            let availability = facts.availability(h);
+            let (reason, _) = unavailable(h, &availability)?;
+            let sign_in = matches!(availability, Availability::SignedOut { .. })
+                .then(|| self.sign_in_button(format!("blank-sign-in-{}", h.as_str()), h, None, cx));
             Some(
                 div()
                     .flex()
@@ -320,7 +328,8 @@ impl ChatView {
                             .min_w_0()
                             .text_color(style::faint())
                             .child(format!("· {reason}")),
-                    ),
+                    )
+                    .children(sign_in),
             )
         });
         // The PATH chasmd looked in, for when the agent is installed
@@ -412,12 +421,20 @@ impl ChatView {
         } else {
             format!(" {fix}, then send a message.")
         };
+        let harness = self.harness();
+        let signed_out = matches!(
+            self.facts.as_ref()?.availability(harness),
+            Availability::SignedOut { .. }
+        );
         Some(
             note_row()
                 .border_b_1()
                 .child(div().flex_1().min_w_0().child(SharedString::from(format!(
                     "{reason}, so this session can't continue.{then}"
                 ))))
+                .when(signed_out, |row| {
+                    row.child(self.sign_in_button("banner-sign-in", harness, None, cx))
+                })
                 .into_any_element(),
         )
     }
@@ -582,8 +599,8 @@ fn own_note(facts: &Facts) -> Option<Div> {
 }
 
 /// The project's last harness can't run, so the session starts the first
-/// that can.
-fn fallback_note(facts: &Facts, order: Option<&[Harness]>) -> Option<Div> {
+/// that can; with the harness that can't.
+fn fallback_note(facts: &Facts, order: Option<&[Harness]>) -> Option<(Div, Harness)> {
     let (first, last) = pick(&facts.harnesses, facts.last_harness, order);
     let last = last.filter(|_| facts.harness == first)?;
     let (reason, fix) = unavailable(last, &facts.availability(last))?;
@@ -593,10 +610,11 @@ fn fallback_note(facts: &Facts, order: Option<&[Harness]>) -> Option<Div> {
     } else {
         format!(" {fix} to use {name}.")
     };
-    Some(launch_note(format!(
+    let note = launch_note(format!(
         "{name} was last used here, but {reason}, so this starts {}.{fix}",
         first.display_name()
-    )))
+    ));
+    Some((note, last))
 }
 
 /// A warning at the top of the composer.

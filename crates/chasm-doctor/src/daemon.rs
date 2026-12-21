@@ -484,6 +484,15 @@ fn harnesses(profile: Option<(&str, &str)>, number: usize, items: Vec<HarnessRow
                         Action::Recheck,
                     )
             }
+            Availability::SignedOut {} => row(Harnesses, key, name, Info, "Not signed in")
+                .reason(Reason::Unavailable)
+                .evidence(h.sign_in)
+                .help(
+                    "This harness's own status command says no account is signed in.",
+                    "Sign in from a session's composer with /login, or run the command shown \
+                         in a terminal, then recheck.",
+                    Action::Recheck,
+                ),
             Availability::Unavailable { reason } => {
                 row(Harnesses, key, name, Info, "Unavailable in profile")
                     .reason(Reason::Unavailable)
@@ -514,6 +523,7 @@ fn missing_without_search_path_does_not_diagnose_path() {
             availability: Availability::Missing {
                 path: String::new(),
             },
+            sign_in: String::new(),
         }],
     );
     assert_eq!(rows[1].reason, Some(Reason::Unavailable));

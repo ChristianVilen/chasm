@@ -42,6 +42,42 @@ pub struct Dialect {
     pub is_reply: fn(&Value) -> bool,
     /// Answers a probe's stdin and stdout, then returns to exit.
     pub probe: fn(),
+    /// What the agent's status command says when signed out.
+    pub signed_out: &'static str,
+}
+
+/// The file in a fake's directory whose presence signs it out.
+pub const SIGNED_OUT: &str = "signed-out";
+
+/// Answers the agent's sign-in status check (run with
+/// `CHASM_SIGN_IN_CHECK`) and its `login` and `auth login` commands, which
+/// sign it in; `None` for anything else. Neither claims a script.
+fn auth(dialect: &Dialect, dir: &Path) -> Option<i32> {
+    let marker = dir.join(SIGNED_OUT);
+    if std::env::var_os("CHASM_SIGN_IN_CHECK").is_some() {
+        if marker.exists() {
+            eprintln!("{}", dialect.signed_out);
+            return Some(1);
+        }
+        println!("Signed in");
+        return Some(0);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["login", ..] | ["auth", "login", ..] => {
+            println!("Opening browser to sign in…");
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = std::fs::remove_file(&marker);
+            println!("Signed in.");
+            Some(0)
+        }
+        _ => None,
+    }
 }
 
 /// Plays the process's script as `dialect`'s agent, and exits.
@@ -49,6 +85,9 @@ pub fn main(dialect: &Dialect) -> ! {
     let dir = PathBuf::from(
         std::env::var_os(dialect.dir_env).unwrap_or_else(|| fail(dialect, "no directory set")),
     );
+    if let Some(code) = auth(dialect, &dir) {
+        std::process::exit(code);
+    }
     if std::env::var_os("CHASM_COMMAND_PROBE").is_some() {
         let k = claim(&dir, "probe-claimed").unwrap_or_else(|e| fail(dialect, &e));
         write_record(&dir, &format!("probe-record-{k}"), &record(false));

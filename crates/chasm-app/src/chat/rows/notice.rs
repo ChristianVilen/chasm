@@ -205,39 +205,35 @@ impl ChatView {
     }
 
     /// The turn the harness refused to start because it is signed out:
-    /// what to do about it, and Try again once it is.
+    /// Sign in, which runs the harness's own sign-in, and Try again once
+    /// it is.
     pub(in crate::chat::rows) fn signed_out(
         &self,
         notice: &chasm_model::ItemId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let harness = self.harness();
-        let name = harness.as_str();
+        let name = harness.display_name();
         let can_act = self.mode == crate::chat::Mode::Active && self.hub.read(cx).state().can_act();
-        let where_ = self
-            .facts
-            .as_ref()
-            .and_then(|f| f.worktree.clone().map(|(w, _)| (w, f.cwd.clone())));
         let retry = self.retry_prompt(notice, cx).filter(|_| can_act);
+        // Once chasmd finds it signed in, Try again is what's left to do.
+        let signed_in = self.facts.as_ref().is_some_and(|f| {
+            !matches!(
+                f.availability(harness),
+                chasm_protocol::Availability::SignedOut { .. }
+            )
+        });
         // Shown, as Try again is, in a chat that can't act on it too: the
         // notice is as tall whichever pane has focus.
-        let open = where_.map(|(worktree, cwd)| {
-            ui::button(
-                "open-agy",
-                format!("Open a terminal running {name}"),
-                ui::Tone::Secondary,
-                can_act,
-            )
-            .when(can_act, |b| {
-                b.on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(crate::chat::OpenCommand {
-                        worktree: worktree.clone(),
-                        cwd: cwd.clone(),
-                        command: Some(harness.as_str().to_owned()),
-                    })
-                }))
-            })
-        });
+        let sign_in = self.sign_in_button(
+            "sign-in",
+            harness,
+            Some(match signed_in {
+                true => ui::Tone::Secondary,
+                false => ui::Tone::Primary,
+            }),
+            cx,
+        );
         let again = ui::text_button("retry", "Try again", retry.is_some()).when_some(
             retry,
             |b, (text, attachments)| {
@@ -246,6 +242,10 @@ impl ChatView {
                 )
             },
         );
+        let how = match harness {
+            chasm_model::Harness::Pi => "type /login in Pi to sign in to a provider",
+            _ => "sign in",
+        };
         div()
             .flex()
             .flex_col()
@@ -266,7 +266,7 @@ impl ChatView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::strong())
                     .child(icon(Icon::Warn, style::icon::I13).text_color(style::fail()))
-                    .child(format!("{name} is signed out")),
+                    .child(format!("Not signed in to {name}")),
             )
             .child(
                 div()
@@ -274,8 +274,8 @@ impl ChatView {
                     .ty(style::ty::LABEL)
                     .text_color(style::text2())
                     .child(format!(
-                        "The turn didn't start. Run {name} in a terminal once to sign in, then \
-                         try again."
+                        "{name} has no account to send the prompt with, so the turn didn't \
+                         start. Sign in opens a terminal where you {how}; then try again."
                     )),
             )
             .child(
@@ -284,7 +284,7 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(style::space::S8)
-                    .children(open)
+                    .child(sign_in)
                     .child(again),
             )
             .into_any_element()
@@ -556,7 +556,7 @@ pub(in crate::chat::rows) fn notice_text(notice: &Notice) -> (String, Rgba) {
         Notice::RunEnded { outcome } => (run_ended(outcome), style::faint()),
         Notice::Restarted { .. } => ("Started the agent again".to_owned(), style::faint()),
         Notice::Error { message } => (format!("Error · {message}"), style::fail()),
-        Notice::SignedOut {} => ("Signed out".to_owned(), style::fail()),
+        Notice::SignedOut {} => ("Not signed in".to_owned(), style::fail()),
         Notice::Forked { title, .. } => (
             match title {
                 Some(title) => format!("Forked from “{title}”"),

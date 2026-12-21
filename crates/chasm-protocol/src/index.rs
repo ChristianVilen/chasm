@@ -848,6 +848,11 @@ pub struct Account {
 pub struct HarnessRow {
     pub harness: Harness,
     pub availability: Availability,
+    /// The shell command that signs in to it interactively in a terminal,
+    /// with the profile's environment: its own login command, run by the
+    /// path chasmd starts it from. Empty where chasmd can't start it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sign_in: String,
 }
 
 /// The model, permission mode and reasoning effort a session's agent
@@ -906,6 +911,9 @@ pub enum Availability {
     Unavailable {
         reason: String,
     },
+    /// It is installed, but its own status command says no account is
+    /// signed in to it in the profile; the row's `sign_in` signs in.
+    SignedOut {},
 }
 
 impl Availability {

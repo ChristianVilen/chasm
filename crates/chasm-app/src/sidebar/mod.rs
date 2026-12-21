@@ -2552,7 +2552,13 @@ pub fn status_label(
             AttentionReason::TurnFailed { .. } => fixed("Last turn failed", style::fail()),
             AttentionReason::SpawnFailed { .. } => fixed("Couldn't start the agent", style::fail()),
             AttentionReason::RunLost { .. } => fixed("Stopped unexpectedly", style::fail()),
-            AttentionReason::SignedOut {} => fixed("agy is signed out", style::fail()),
+            AttentionReason::SignedOut {} => {
+                let label = format!(
+                    "Not signed in to {}",
+                    crate::harness::short_name(row.harness)
+                );
+                return StatusLabel::plain(glyph, label, style::fail());
+            }
             AttentionReason::SetupStopped { message: Some(_) } => {
                 fixed("Setup failed", style::fail())
             }
@@ -2605,7 +2611,10 @@ pub(crate) fn detail(row: &AgentRow) -> Option<String> {
             .find(|l| !l.is_empty())
             .unwrap_or("Failed")
             .to_owned(),
-        AttentionReason::SignedOut {} => "agy is signed out".into(),
+        AttentionReason::SignedOut {} => format!(
+            "Not signed in to {}",
+            crate::harness::short_name(row.harness)
+        ),
         AttentionReason::RunLost { .. } => "The agent stopped unexpectedly".into(),
         AttentionReason::TurnCompleted {} => return None,
     };

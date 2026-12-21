@@ -128,6 +128,10 @@ still; live dates the sessions relative to now and lets time run.
           (atlas-auth). CHASM_DEMO_AGY=missing makes chasmd find no agy
           install when it starts; setting one up takes ready (the
           default), and missing applies when a set-up DIR starts again.
+          CHASM_DEMO_CLAUDE=signed-out signs fake-claude out once the
+          fixture is set up: its status check says so and its prompts
+          fail as Claude Code's do, until `claude auth login` (Sign in in
+          the app) signs it in.
 
 A lab session's generated title (titles.generate) comes from a fake
 `claude -p` that reads the first line of DIR/fake/title. Write it before
@@ -908,7 +912,7 @@ host_fonts() {
 
 # What of the caller's environment reaches the demo, and a routed demo's
 # worker.
-demo_vars=(CHASM_DEMO_AGY CHASM_DEMO_DECORATIONS CHASM_DEMO_IDLE_SECS CHASM_STREAM_REVEAL)
+demo_vars=(CHASM_DEMO_AGY CHASM_DEMO_CLAUDE CHASM_DEMO_DECORATIONS CHASM_DEMO_IDLE_SECS CHASM_STREAM_REVEAL)
 
 # Sets iso to the environment of fixture $1's demo, on channel
 # $CHASM_CHANNEL. Nothing of the user's environment reaches it: its own
@@ -2219,6 +2223,17 @@ case "$CHASM_DEMO_AGY" in
   *) die "CHASM_DEMO_AGY=$CHASM_DEMO_AGY: ready or missing" ;;
 esac
 fake_agy="$fixture/fake-agy"
+# fake-claude signed in, or signed out until the app signs it in.
+export CHASM_DEMO_CLAUDE="${CHASM_DEMO_CLAUDE:-ready}"
+case "$CHASM_DEMO_CLAUDE" in
+  ready | signed-out) ;;
+  *) die "CHASM_DEMO_CLAUDE=$CHASM_DEMO_CLAUDE: ready or signed-out" ;;
+esac
+claude_login() {
+  if [[ $CHASM_DEMO_CLAUDE == signed-out ]]; then
+    : >|"$fake/signed-out"
+  fi
+}
 # Where fake-claude would keep transcripts, away from the real ones.
 export CLAUDE_CONFIG_DIR="$fake"
 # History reads the other harnesses' stores from the fixture too.
@@ -2806,6 +2821,7 @@ start_agent() {
 
 if [[ -f "$fixture/demo.env" ]]; then
   load "$fixture"
+  claude_login
   "$bin/chasm" ctl start 9<&-
 else
   # Undone if it fails: a partial fixture can't be reattached.
@@ -2815,6 +2831,8 @@ else
   setup
   trap - EXIT INT TERM
   load "$fixture"
+  # Its agents ran signed in; chasmd learns otherwise from the next turn.
+  claude_login
 fi
 setup_done
 

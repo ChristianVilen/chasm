@@ -329,6 +329,7 @@ mod tests {
             availability: Availability::Unavailable {
                 reason: "turned off".into(),
             },
+            sign_in: String::new(),
         }];
         let rows = || vec![of("work", session(1, "/a", None, SessionStatus::Idle {}))];
         let f = facts(rows(), vec![profile_row("home", "Home"), work.clone()]);

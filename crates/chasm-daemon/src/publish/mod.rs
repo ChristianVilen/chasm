@@ -752,8 +752,13 @@ impl Inboxes {
             catalog: publisher.catalog.clone(),
             meta: publisher.meta.clone(),
             settings: shared.settings.clone(),
+            logins: shared.logins.clone(),
             global: publisher.global.clone(),
         };
+        let changed = publisher.global.clone();
+        shared.logins.on_change(move || {
+            let _ = changed.send(GlobalMsg::Harnesses);
+        });
         let rx = self.global;
         thread::Builder::new()
             .name("chasmd-global".into())

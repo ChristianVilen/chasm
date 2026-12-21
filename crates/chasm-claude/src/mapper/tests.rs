@@ -996,6 +996,50 @@ fn a_run_that_fails_before_a_turn_reports_it_in_one() {
 }
 
 #[test]
+fn a_prompt_refused_for_want_of_a_login_ends_signed_out() {
+    // Recorded from 2.1.325 with an empty CLAUDE_CONFIG_DIR.
+    let events = decode(&[
+        init("claude-opus-5-5"),
+        prompt("u-1", "Ping"),
+        json!({"type": "assistant", "message": {"id": "dc2bea7f", "model": "<synthetic>",
+            "role": "assistant", "stop_reason": "stop_sequence", "type": "message",
+            "usage": {"input_tokens": 0, "output_tokens": 0,
+                "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
+            "content": [{"type": "text", "text": "Not logged in · Please run /login"}]},
+            "parent_tool_use_id": null, "session_id": SESSION, "uuid": "1285963d",
+            "error": "authentication_failed", "is_api_error_message": true}),
+        json!({"type": "result", "subtype": "success", "is_error": true, "num_turns": 1,
+            "result": "Not logged in · Please run /login", "terminal_reason": "api_error",
+            "modelUsage": {}, "session_id": SESSION}),
+    ]);
+    // Neither the stand-in reply nor its model shows.
+    assert!(!format!("{events:?}").contains("Not logged in"));
+    assert!(!events.contains(&model("<synthetic>")));
+    assert!(events.contains(&model("claude-opus-5-5")));
+    assert!(matches!(
+        events.last(),
+        Some(CanonicalEvent::TurnEnded {
+            outcome: TurnOutcome::SignedOut {},
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_synthetic_reply_doesnt_change_the_model() {
+    // As an interrupt's stand-in reply is.
+    let events = decode(&[
+        init("claude-opus-5-5"),
+        prompt("u-1", "Ping"),
+        json!({"type": "assistant", "message": {"id": "m-1", "model": "<synthetic>",
+            "role": "assistant", "content": [{"type": "text", "text": "[Request interrupted]"}],
+            "usage": {"input_tokens": 0}}, "parent_tool_use_id": null, "uuid": "a-1",
+            "session_id": SESSION}),
+    ]);
+    assert!(!events.contains(&model("<synthetic>")));
+}
+
+#[test]
 fn usage_follows_the_model_and_costs_the_turn() {
     let events = decode(&[
         init("claude-haiku-5-5"),

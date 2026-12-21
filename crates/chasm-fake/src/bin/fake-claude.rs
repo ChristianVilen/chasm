@@ -88,10 +88,47 @@ fn is_probe(line: &str) -> bool {
     .any(|s| line.contains(&format!(r#""subtype":"{s}""#)))
 }
 
+/// Answers `claude auth status` and `claude auth login` as claude does,
+/// signed out while the directory holds a `signed-out` file, which signing
+/// in removes; `None` for any other command line. Neither claims a script.
+fn auth(dir: &Path) -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let marker = dir.join(respond::SIGNED_OUT);
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["auth", "status", ..] => {
+            let out = marker.exists();
+            let status = match out {
+                true => json!({"loggedIn": false, "authMethod": "none",
+                    "apiProvider": "firstParty"}),
+                false => json!({"loggedIn": true, "authMethod": "claude.ai",
+                    "apiProvider": "firstParty"}),
+            };
+            println!("{}", serde_json::to_string_pretty(&status).unwrap());
+            Some(i32::from(out))
+        }
+        ["auth", "login", ..] => {
+            println!("Opening browser to sign in…");
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = std::fs::remove_file(&marker);
+            println!("Login successful.");
+            Some(0)
+        }
+        _ => None,
+    }
+}
+
 fn main() {
     let dir = PathBuf::from(std::env::var_os("FAKE_CLAUDE_DIR").unwrap());
     if std::env::var_os("CHASM_COMMAND_PROBE").is_some() {
         probe(&dir);
+    }
+    if let Some(code) = auth(&dir) {
+        std::process::exit(code);
     }
     let n = claim(&dir, "claimed").unwrap_or_else(|e| fail(&e));
     let record = json!({

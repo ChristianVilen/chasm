@@ -218,6 +218,7 @@ fn fixture() {
                                     availability: Availability::Unavailable {
                                         reason: "private-error".into(),
                                     },
+                                    sign_in: String::new(),
                                 }],
                             }],
                         })],

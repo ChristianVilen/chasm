@@ -380,6 +380,30 @@ impl Shell {
             this.show(Selection::Agent(show.0), cx);
         })
         .detach();
+        cx.subscribe(&chat, |this, _, sign_in: &chat::SignIn, cx| {
+            // Opened over the window once it is at hand, as an editor is.
+            let name = match sign_in.harness {
+                // Pi signs in to a provider from its own prompt.
+                chasm_model::Harness::Pi => "Pi · type /login to sign in".to_owned(),
+                h => format!("Sign in to {}", h.display_name()),
+            };
+            this.edit_popup = Some(super::edit::EditPopup {
+                worktree: sign_in.worktree.clone(),
+                run: super::command_popup::PopupCommand {
+                    name,
+                    command: sign_in.command.clone(),
+                    dir: Some(chasm_config::Dir::Path(sign_in.cwd.clone())),
+                    env: Vec::new(),
+                    size: chasm_config::SizeSpec::Preset(
+                        chasm_config::POPUP_SHELL_PRESET.to_owned(),
+                    ),
+                    paste: chasm_config::Paste::Paste,
+                    recheck: true,
+                },
+            });
+            cx.notify();
+        })
+        .detach();
         cx.subscribe(&chat, |this, _, open: &chat::OpenCommand, cx| {
             this.layout(
                 LayoutAction::Place {

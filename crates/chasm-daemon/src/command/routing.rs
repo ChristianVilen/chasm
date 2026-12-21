@@ -178,6 +178,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
             })
         }
         Action::RecheckHarnesses {} => Route::Detached(|shared, _, _| {
+            crate::harness::recheck_logins(shared);
             shared.publish(GlobalMsg::Harnesses);
             Ok(None)
         }),

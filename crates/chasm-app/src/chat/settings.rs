@@ -1822,6 +1822,7 @@ mod tests {
                 .map(|harness| HarnessRow {
                     harness,
                     availability: Availability::Ready {},
+                    sign_in: String::new(),
                 })
                 .to_vec(),
             usage: Vec::new(),
@@ -1958,6 +1959,7 @@ mod tests {
                 .map(|harness| HarnessRow {
                     harness,
                     availability: Availability::Ready {},
+                    sign_in: String::new(),
                 })
                 .to_vec(),
             usage: Vec::new(),

@@ -63,6 +63,13 @@
                           "reason": "turned off in this profile"
                         }
                       }
+                    },
+                    {
+                      "harness": "Agy",
+                      "availability": {
+                        "SignedOut": {}
+                      },
+                      "sign_in": "/usr/local/bin/agy login"
                     }
                   ]
                 }

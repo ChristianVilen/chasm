@@ -119,6 +119,7 @@ pub const DIALECT: Dialect = Dialect {
     is_request: |msg| msg.get("method").is_some(),
     is_reply: |msg| msg.get("method").is_none(),
     probe,
+    signed_out: "Not logged in",
 };
 
 /// Answers as a process started only to list commands does.

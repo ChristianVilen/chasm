@@ -65,8 +65,14 @@ fn tip(p: &ProfileRow) -> String {
         }
     };
     for h in &p.harnesses {
-        if let Availability::Unavailable { reason } = &h.availability {
-            tip.push_str(&format!(" {}: {reason}.", h.harness.display_name()));
+        match &h.availability {
+            Availability::Unavailable { reason } => {
+                tip.push_str(&format!(" {}: {reason}.", h.harness.display_name()));
+            }
+            Availability::SignedOut { .. } => {
+                tip.push_str(&format!(" {}: not signed in.", h.harness.display_name()));
+            }
+            Availability::Ready {} | Availability::Missing { .. } => {}
         }
     }
     tip

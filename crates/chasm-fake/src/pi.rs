@@ -124,6 +124,7 @@ pub const DIALECT: Dialect = Dialect {
     is_request: |msg| msg["type"] != "extension_ui_response",
     is_reply: |msg| msg["type"] == "response",
     probe,
+    signed_out: "Not logged in",
 };
 
 /// Answers as a process started only to list commands does.

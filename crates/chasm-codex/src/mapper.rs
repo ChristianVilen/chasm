@@ -79,6 +79,9 @@ pub struct CodexMapper {
     failure: Option<String>,
     /// Codex announced a retry during this native turn.
     saw_retry: bool,
+    /// The turn's model calls were refused as unauthorized (HTTP 401):
+    /// Codex has no login to send.
+    unauthorized: bool,
     /// A manual request or automatic compaction item awaits completion.
     compacting: bool,
     /// Assistant messages, reasoning and plans being streamed, in the order
@@ -309,6 +312,7 @@ impl CodexMapper {
             window: None,
             failure: None,
             saw_retry: false,
+            unauthorized: false,
             compacting: false,
             texts: Vec::new(),
             done_texts: HashSet::new(),
@@ -892,6 +896,16 @@ impl CodexMapper {
                 }
             }
             "error" => {
+                // A call refused for want of a login is retried as any
+                // other until Codex gives up, though no retry can succeed:
+                // the turn ends signed out, which says so itself.
+                if unauthorized(&params["error"]) {
+                    self.unauthorized = true;
+                    if params["willRetry"] != true {
+                        self.failure = params["error"]["message"].as_str().map(str::to_owned);
+                    }
+                    return true;
+                }
                 // Codex retries some failures itself; the turn's end says
                 // how one it gave up on ended it.
                 if params["willRetry"] == true {
@@ -906,6 +920,9 @@ impl CodexMapper {
                     self.failure = params["error"]["message"].as_str().map(str::to_owned);
                 }
             }
+            // Codex trying HTTPS after a refused WebSocket says nothing
+            // the signed-out turn doesn't.
+            "warning" if self.unauthorized => {}
             "warning" | "guardianWarning" => {
                 if let Some(message) = params["message"].as_str().filter(|m| !m.trim().is_empty()) {
                     self.notice(message.to_owned(), out);
@@ -974,8 +991,13 @@ impl CodexMapper {
             _ => None,
         };
         self.settle_reply(fork_at, out);
+        let unauthorized = std::mem::take(&mut self.unauthorized) || unauthorized(&turn["error"]);
         let outcome = match turn["status"].as_str() {
             Some("interrupted") => TurnOutcome::Interrupted {},
+            Some("failed") if unauthorized => {
+                self.failure = None;
+                TurnOutcome::SignedOut {}
+            }
             Some("failed") => TurnOutcome::Error {
                 message: error
                     .or_else(|| self.failure.take())
@@ -1837,6 +1859,18 @@ impl CodexMapper {
 
 /// Codex includes progress in messages such as "Reconnecting... 2/5".
 /// When waiting for the network it can omit the count altogether.
+/// Whether Codex's `error` is a model call refused as unauthorized: its
+/// `codexErrorInfo` is `unauthorized`, or names HTTP status 401.
+fn unauthorized(error: &Value) -> bool {
+    let info = &error["codexErrorInfo"];
+    info == "unauthorized"
+        || (info.as_object()).is_some_and(|variants| {
+            variants
+                .values()
+                .any(|v| v["httpStatusCode"].as_u64() == Some(401))
+        })
+}
+
 fn provider_retry(error: &Value) -> chasm_model::ProviderRetry {
     let message = error["message"].as_str().unwrap_or_default().trim();
     let progress = message.match_indices('/').find_map(|(slash, _)| {

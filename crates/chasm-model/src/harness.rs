@@ -114,6 +114,35 @@ impl Harness {
         }
     }
 
+    /// The arguments after the harness's own command that sign in to it
+    /// interactively in a terminal. Pi signs in to each model provider from
+    /// its own interface (`/login`), so it is started with none.
+    pub fn sign_in_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude | Self::OpenCode => &["auth", "login"],
+            Self::Codex | Self::Agy => &["login"],
+            Self::Pi => &[],
+        }
+    }
+
+    /// The shell command that signs in to the harness, running `program`
+    /// (the harness's own executable, quoted for a POSIX shell as needed).
+    pub fn sign_in_command(self, program: &str) -> String {
+        let program = if program
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%,".contains(c))
+            && !program.is_empty()
+        {
+            program.to_owned()
+        } else {
+            format!("'{}'", program.replace('\'', r"'\''"))
+        };
+        std::iter::once(program.as_str())
+            .chain(self.sign_in_args().iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// Whether a subagent can be stopped on its own, as a background
     /// command can where [`HarnessCaps::stop_task`] says so. Codex stops
     /// its commands that way, but not its subagents.
@@ -557,6 +586,27 @@ mod tests {
         assert_eq!(
             Harness::Claude.resolve_config_dir(Some("/override"), None),
             Some(PathBuf::from("/override"))
+        );
+    }
+
+    #[test]
+    fn sign_in_commands_quote_their_program() {
+        assert_eq!(
+            Harness::Claude.sign_in_command("claude"),
+            "claude auth login"
+        );
+        assert_eq!(
+            Harness::Codex.sign_in_command("/opt/bin/codex"),
+            "/opt/bin/codex login"
+        );
+        assert_eq!(
+            Harness::Agy.sign_in_command("/Users/a b/it's/agy"),
+            r"'/Users/a b/it'\''s/agy' login"
+        );
+        assert_eq!(Harness::Pi.sign_in_command("pi"), "pi");
+        assert_eq!(
+            Harness::OpenCode.sign_in_command("opencode"),
+            "opencode auth login"
         );
     }
 }

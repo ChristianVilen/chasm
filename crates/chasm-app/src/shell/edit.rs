@@ -27,8 +27,8 @@ use crate::workspace;
 
 /// An editor waiting for the window to open in a popup.
 pub(super) struct EditPopup {
-    worktree: WorktreeRef,
-    run: PopupCommand,
+    pub worktree: WorktreeRef,
+    pub run: PopupCommand,
 }
 
 /// How a path a link or a view names opens.
@@ -298,6 +298,7 @@ impl Shell {
                             )
                         }),
                         paste: chasm_config::Paste::Paste,
+                        recheck: false,
                     },
                 });
                 return cx.notify();

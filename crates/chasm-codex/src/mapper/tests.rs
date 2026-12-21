@@ -910,6 +910,54 @@ fn a_failed_turn_carries_the_error_codex_gave_up_on() {
     );
 }
 
+/// Recorded from codex-cli 0.178.0 with an empty CODEX_HOME: five
+/// refused WebSocket calls, a fall back to HTTPS, five more, then the end.
+#[test]
+fn a_turn_refused_as_unauthorized_ends_signed_out_without_its_retries() {
+    let refused = |n: u32, will_retry: bool, url: &str| {
+        let info = match will_retry {
+            true => json!({"responseStreamDisconnected": {"httpStatusCode": 401}}),
+            false => json!({"httpConnectionFailed": {"httpStatusCode": 401}}),
+        };
+        let detail = format!(
+            "unexpected status 401 Unauthorized: Missing bearer or basic authentication in \
+             header, url: {url}, cf-ray: a6d761bd3fdaa2e2-HEL"
+        );
+        let message = match will_retry {
+            true => format!("Reconnecting... {n}/5"),
+            false => detail.clone(),
+        };
+        (
+            false,
+            json!({"method": "error", "params": {"error": {"message": message,
+                "codexErrorInfo": info, "additionalDetails": detail},
+                "willRetry": will_retry, "threadId": "T", "turnId": "t"}}),
+        )
+    };
+    let mut steps = vec![turn_start("a")];
+    steps.extend((2..=5).map(|n| refused(n, true, "wss://api.openai.com/v1/responses")));
+    steps.push((
+        false,
+        json!({"method": "warning", "params": {"threadId": "T", "message":
+            "Falling back from WebSockets to HTTPS transport. unexpected status 401 \
+             Unauthorized: Missing bearer or basic authentication in header"}}),
+    ));
+    steps.extend((1..=5).map(|n| refused(n, true, "https://api.openai.com/v1/responses")));
+    steps.push(refused(0, false, "https://api.openai.com/v1/responses"));
+    steps.push((
+        false,
+        json!({"method": "turn/completed", "params": {"threadId": "T", "turn": {"id": "t",
+            "status": "failed", "error": {"message": "unexpected status 401 Unauthorized",
+            "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 401}}}}}}),
+    ));
+    let events = feed(&steps);
+    assert_eq!(ends(&events), [TurnOutcome::SignedOut {}]);
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ProviderRetry { .. } | CanonicalEvent::AgentError { .. }
+    )));
+}
+
 /// Accepting for the session allows calls like it from then on;
 /// accepting once doesn't.
 #[test]

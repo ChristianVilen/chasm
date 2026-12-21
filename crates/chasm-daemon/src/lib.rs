@@ -92,6 +92,7 @@ mod session_info;
 pub mod shell_env;
 pub(crate) mod side_chat;
 pub(crate) mod sidebar;
+mod signin;
 pub mod singleton;
 pub mod sink;
 
@@ -260,6 +261,8 @@ pub struct Shared {
     pub(crate) watches: Arc<watch::Watches>,
     /// The merges whose reports wait for their worktrees' removals.
     pub(crate) merges: report::Merges,
+    /// Whether each profile's harnesses are signed in.
+    pub(crate) logins: Arc<signin::Logins>,
 }
 
 #[derive(Default)]
@@ -440,6 +443,7 @@ impl Daemon {
             merge_removals: merge_removal::State::default(),
             watches: Arc::default(),
             merges: Default::default(),
+            logins: Arc::default(),
         });
         shared.engine.secrets.start(Arc::downgrade(&shared));
         inboxes

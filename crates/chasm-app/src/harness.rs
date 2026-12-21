@@ -152,7 +152,20 @@ pub fn unavailable(harness: Harness, availability: &Availability) -> Option<(Str
             (format!("{name} isn't on chasmd's PATH"), install.to_owned())
         }
         Availability::Unavailable { reason } => (reason.clone(), String::new()),
+        Availability::SignedOut { .. } => (
+            format!("{name} isn't signed in"),
+            "Sign in to it".to_owned(),
+        ),
     })
+}
+
+/// The command that signs in to `harness` in a terminal, as chasmd names
+/// it in `rows`, else its plain command on `PATH`.
+pub fn sign_in_command(rows: &[HarnessRow], harness: Harness) -> String {
+    (rows.iter())
+        .find(|r| r.harness == harness && !r.sign_in.is_empty())
+        .map(|r| r.sign_in.clone())
+        .unwrap_or_else(|| harness.sign_in_command(harness.as_str()))
 }
 
 #[cfg(test)]
@@ -171,6 +184,7 @@ mod tests {
                             path: String::new(),
                         },
                     },
+                    sign_in: String::new(),
                 })
                 .collect()
         };
@@ -241,6 +255,7 @@ mod tests {
                             path: String::new(),
                         },
                     },
+                    sign_in: String::new(),
                 })
                 .collect()
         };

@@ -68,6 +68,7 @@ mod session_mention;
 mod settings;
 mod setup;
 mod side_chat;
+mod sign_in;
 mod skill;
 mod stash;
 mod subagent_cards;
@@ -430,6 +431,18 @@ pub struct OpenCommand {
 }
 
 impl EventEmitter<OpenCommand> for ChatView {}
+
+/// The chat asks its host to sign in to `harness`: `command`, its own
+/// interactive sign-in, run in `cwd` in a popup over `worktree`, after
+/// which chasmd checks again which harnesses can run.
+pub struct SignIn {
+    pub worktree: chasm_protocol::WorktreeRef,
+    pub cwd: String,
+    pub harness: chasm_model::Harness,
+    pub command: String,
+}
+
+impl EventEmitter<SignIn> for ChatView {}
 
 /// The chat asks its host to show another agent's session: the sender of
 /// a prompt that came from that agent.

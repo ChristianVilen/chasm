@@ -48,6 +48,9 @@ enum ToolResultState {
 /// IDs. State that crosses lines (open turn, block counters, tool calls,
 /// tasks, open requests) lives here, so a run is always decoded from its
 /// start.
+/// The model Claude names on the messages it makes itself, not a model's.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
 #[derive(Debug)]
 pub struct Mapper {
     run: RunTracker,
@@ -62,6 +65,8 @@ pub struct Mapper {
     /// A task whose completion was reported while no turn was open: Claude
     /// starts a turn of its own to report it.
     woken_by: Option<TaskId>,
+    /// The turn's model call was refused for want of a login.
+    signed_out: bool,
     /// Background subagents that ended, in order, whose turns Claude has
     /// yet to start: it starts one for each, once no turn is open.
     relays: VecDeque<TaskId>,
@@ -237,6 +242,7 @@ impl Mapper {
             turn: None,
             turns: 0,
             woken_by: None,
+            signed_out: false,
             relays: VecDeque::new(),
             prompts: HashSet::new(),
             finals: HashSet::new(),
@@ -801,6 +807,14 @@ impl Mapper {
             return true;
         }
         let (scope, parent) = self.scope(frame);
+        // Claude's own stand-in reply to a prompt it couldn't send for
+        // want of a login, "Not logged in · Please run /login": the turn
+        // ends signed out, which says so itself.
+        if parent.is_none() && frame["error"] == "authentication_failed" {
+            self.ensure_turn(out);
+            self.signed_out = true;
+            return true;
+        }
         if parent.is_none() {
             self.ensure_turn(out);
             self.measure(message, message_id, out);
@@ -1048,8 +1062,11 @@ impl Mapper {
                 },
             });
         }
+        let signed_out = std::mem::take(&mut self.signed_out);
         let outcome = if result_aborted(frame) {
             TurnOutcome::Interrupted {}
+        } else if signed_out && result_error(frame).is_some() {
+            TurnOutcome::SignedOut {}
         } else if let Some(message) = result_error(frame) {
             TurnOutcome::Error { message }
         } else {
@@ -1456,7 +1473,9 @@ impl Mapper {
     /// with its window if a result has reported it. `system/init` names
     /// the configured model; a call can use another, as plan mode does.
     fn set_model(&mut self, model: &str, out: &mut Vec<CanonicalEvent>) {
-        if self.model.as_deref() == Some(model) {
+        // `<synthetic>` names no model: Claude's own messages, such as an
+        // error it reports as a reply, carry it.
+        if self.model.as_deref() == Some(model) || model == SYNTHETIC_MODEL {
             return;
         }
         self.model = Some(model.to_owned());

@@ -26,7 +26,7 @@ use chasm_model::{
     ActionId, AgentMode, AlwaysOffer, Harness, LiveState, Question, Request, RunMapper, RunSeq,
     TaskId, TurnCause,
 };
-use chasm_protocol::{Availability, QuestionAnswer, Rejection};
+use chasm_protocol::{Availability, HarnessRow, QuestionAnswer, Rejection};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
@@ -604,17 +604,85 @@ pub(crate) fn start_models(
     Ok(chasm_protocol::FetchBody::StartModels { models, default })
 }
 
-/// Whether chasmd can start `harness`'s agents in `profile`, for clients
-/// to say.
-pub(crate) fn availability(harness: Harness, profile: &Profile) -> Availability {
+/// Whether chasmd can start `harness`'s agents in `profile`, and how to
+/// sign in to it there.
+pub(crate) fn row(
+    harness: Harness,
+    profile: &Profile,
+    logins: &Arc<crate::signin::Logins>,
+) -> HarnessRow {
+    let row = |availability, sign_in| HarnessRow {
+        harness,
+        availability,
+        sign_in,
+    };
     if let Some(reason) = profile.unavailable(harness) {
-        return Availability::Unavailable { reason };
+        return row(Availability::Unavailable { reason }, String::new());
     }
-    match startable(harness, profile) {
-        Ok(_) => Availability::Ready {},
-        Err(_) => Availability::Missing {
-            path: searched_path(harness, profile),
-        },
+    if startable(harness, profile).is_err() {
+        let path = searched_path(harness, profile);
+        return row(Availability::Missing { path }, String::new());
+    }
+    let Some(check) = located(harness, profile) else {
+        return row(Availability::Ready {}, String::new());
+    };
+    let sign_in = harness.sign_in_command(&check.program);
+    match crate::signin::checks(harness) && logins.signed_out(check) {
+        true => row(Availability::SignedOut {}, sign_in),
+        false => row(Availability::Ready {}, sign_in),
+    }
+}
+
+/// `harness`'s command in `profile`, with the environment it runs in
+/// there, if it is installed.
+fn located(harness: Harness, profile: &Profile) -> Option<crate::signin::Check> {
+    let driver = driver(harness);
+    let env = crate::launch::child_env(profile, None, std::env::vars_os(), |k| driver.inherits(k))
+        .ok()?;
+    let program = find_bin(
+        harness.as_str(),
+        std::env::var_os(bin_env(harness)).as_deref(),
+        &env,
+    )
+    .ok()?;
+    Some(crate::signin::Check {
+        profile: profile.id.clone(),
+        harness,
+        program,
+        env,
+    })
+}
+
+/// Checks again whether each harness is signed in, in every profile, and
+/// waits for the answers.
+pub(crate) fn recheck_logins(shared: &Shared) {
+    let config = shared.settings.config();
+    let mut profiles: Vec<Profile> = crate::profile::Profile::default_of(&config)
+        .into_iter()
+        .collect();
+    for p in config.profiles.iter().flatten() {
+        if let Ok(profile) = Profile::resolve(&config, &p.id)
+            && !profiles.contains(&profile)
+        {
+            profiles.push(profile);
+        }
+    }
+    let checks = (profiles.iter())
+        .flat_map(|p| Harness::ALL.into_iter().map(move |h| (h, p)))
+        .filter(|(h, p)| crate::signin::checks(*h) && p.unavailable(*h).is_none())
+        .filter_map(|(h, p)| located(h, p))
+        .collect();
+    shared.logins.recheck(checks);
+}
+
+/// The variable naming `harness`'s command in place of the one on `PATH`.
+fn bin_env(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => claude::CLAUDE_BIN_ENV,
+        Harness::Codex => chasm_codex::launch::BIN_ENV,
+        Harness::Pi => chasm_pi::launch::BIN_ENV,
+        Harness::OpenCode => opencode::BIN_ENV,
+        Harness::Agy => chasm_agy::launch::BIN_ENV,
     }
 }
 
@@ -622,14 +690,7 @@ pub(crate) fn availability(harness: Harness, profile: &Profile) -> Availability 
 /// empty if a variable names the command instead, or its environment
 /// can't be made.
 fn searched_path(harness: Harness, profile: &Profile) -> String {
-    let bin_env = match harness {
-        Harness::Claude => claude::CLAUDE_BIN_ENV,
-        Harness::Codex => chasm_codex::launch::BIN_ENV,
-        Harness::Pi => chasm_pi::launch::BIN_ENV,
-        Harness::OpenCode => opencode::BIN_ENV,
-        Harness::Agy => chasm_agy::launch::BIN_ENV,
-    };
-    if std::env::var_os(bin_env).is_some() {
+    if std::env::var_os(bin_env(harness)).is_some() {
         return String::new();
     }
     let driver = driver(harness);

@@ -63,6 +63,8 @@ pub(super) struct CommandRun {
     pub failed: Option<String>,
     /// Its size, in cells.
     pub size: (u16, u16),
+    /// Whether chasmd checks again which harnesses can run once it ends.
+    pub recheck: bool,
 }
 
 /// A command to run in a popup.
@@ -77,6 +79,9 @@ pub(super) struct PopupCommand {
     pub env: Vec<(String, String)>,
     pub size: chasm_config::SizeSpec,
     pub paste: Paste,
+    /// Whether chasmd checks again which harnesses can run once it ends,
+    /// however it ends: it signs in to one.
+    pub recheck: bool,
 }
 
 /// A result waiting for its composer to take input again.
@@ -146,6 +151,7 @@ impl Shell {
             env: Vec::new(),
             size: def.size,
             paste: def.paste,
+            recheck: false,
         };
         self.open_command_popup(worktree, run, window, cx);
     }
@@ -169,6 +175,7 @@ impl Shell {
             env: extra,
             size,
             paste,
+            recheck,
         } = run;
         let focused = window.focused(cx);
         let (target, pane_dir, fg, harness) = self.popup_target(&worktree, focused.as_ref(), cx);
@@ -227,6 +234,7 @@ impl Shell {
                 terminal: None,
                 failed: None,
                 size,
+                recheck,
             })),
             start_grace: Some(self.popup_start_grace(cx)),
         });
@@ -336,6 +344,10 @@ impl Shell {
     /// up and its result file removed.
     pub(super) fn end_command(&mut self, command: &CommandRun, cx: &mut Context<Self>) {
         let _ = fs::remove_file(&command.output);
+        if command.recheck {
+            self.hub
+                .update(cx, |hub, _| hub.act(Action::RecheckHarnesses {}));
+        }
         match command.terminal {
             Some(terminal) => self.close_popup_terminal(terminal, cx),
             // Its terminal is closed once chasmd names it.

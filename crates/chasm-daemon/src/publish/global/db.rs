@@ -142,7 +142,10 @@ pub(super) fn run_approvals(
 
 /// The profiles config.yaml sets, with whether each can start each
 /// harness's agents.
-pub(super) fn profiles(config: &chasm_config::Config) -> Vec<ProfileRow> {
+pub(super) fn profiles(
+    config: &chasm_config::Config,
+    logins: &Arc<crate::signin::Logins>,
+) -> Vec<ProfileRow> {
     let Some(profiles) = &config.profiles else {
         return Vec::new();
     };
@@ -155,27 +158,34 @@ pub(super) fn profiles(config: &chasm_config::Config) -> Vec<ProfileRow> {
                 .map(|r| r.to_string_lossy().into_owned())
                 .collect(),
             default: p.default,
-            harnesses: harness_rows(crate::profile::Profile::resolve(config, &p.id)),
+            harnesses: harness_rows(crate::profile::Profile::resolve(config, &p.id), logins),
         })
         .collect()
 }
 
 /// Whether chasmd can start each harness's agents in the default profile.
-pub(super) fn harnesses(config: &chasm_config::Config) -> Vec<HarnessRow> {
-    harness_rows(crate::profile::Profile::default_of(config))
+pub(super) fn harnesses(
+    config: &chasm_config::Config,
+    logins: &Arc<crate::signin::Logins>,
+) -> Vec<HarnessRow> {
+    harness_rows(crate::profile::Profile::default_of(config), logins)
 }
 
 /// Whether chasmd can start each harness's agents in `profile`.
-pub(super) fn harness_rows(profile: Result<crate::profile::Profile, String>) -> Vec<HarnessRow> {
+pub(super) fn harness_rows(
+    profile: Result<crate::profile::Profile, String>,
+    logins: &Arc<crate::signin::Logins>,
+) -> Vec<HarnessRow> {
     Harness::ALL
         .into_iter()
-        .map(|harness| HarnessRow {
-            harness,
-            availability: match &profile {
-                Ok(profile) => crate::harness::availability(harness, profile),
-                Err(_) => chasm_protocol::Availability::Missing {
+        .map(|harness| match &profile {
+            Ok(profile) => crate::harness::row(harness, profile, logins),
+            Err(_) => HarnessRow {
+                harness,
+                availability: chasm_protocol::Availability::Missing {
                     path: String::new(),
                 },
+                sign_in: String::new(),
             },
         })
         .collect()
