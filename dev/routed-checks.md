@@ -148,8 +148,8 @@ Routing follows the merge gate's choice: when no worker answers,
 default routing and `--remote` fall back to the Mac and say so.
 `RROUTE=1` fails instead, and `--local` or `RROUTE=0` never routes.
 
-Linux key bindings differ: press `ctrl` where macOS has `cmd`, and
-`ctrl-shift-space` for the `ctrl-f` prefix. `front --visible` is refused
+Linux key bindings differ: press `ctrl` where macOS has `cmd`; the
+prefix is `ctrl-f` on both. `front --visible` is refused
 on Linux. Names of files you paste, drop or pick must be distinct and free
 of spaces.
 

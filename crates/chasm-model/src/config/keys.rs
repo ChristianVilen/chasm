@@ -84,11 +84,7 @@ pub const RESTART_KEY: &str = if cfg!(not(target_os = "macos")) {
     "cmd-r"
 };
 
-pub const DEFAULT_PREFIX_KEY: &str = if cfg!(not(target_os = "macos")) {
-    "ctrl-shift-space"
-} else {
-    "ctrl-f"
-};
+pub const DEFAULT_PREFIX_KEY: &str = "ctrl-f";
 
 impl Default for Keys {
     fn default() -> Self {

@@ -19,10 +19,7 @@ You never have to memorize everything up front:
 
 ## How the prefix key works
 
-The default prefix key is:
-
-- **macOS:** `⌃F` (`Ctrl+F`)
-- **Linux & Windows:** `Ctrl+Shift+Space`
+The default prefix key is `Ctrl+F` (`⌃F` on macOS) on every platform.
 
 Press and release the prefix key, then press the command key. Press the prefix key **twice** to send it through to the active terminal or editor (for example, `⌃F ⌃F` moves forward a character in an editor or sends `Ctrl+F` to a terminal app).
 

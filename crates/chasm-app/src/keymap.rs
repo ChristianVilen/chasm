@@ -1135,11 +1135,11 @@ mod tests {
         let keymap = Keymap::default();
         assert_eq!(
             keymap.shortcut(Cmd::TogglePopup).as_deref(),
-            Some(by_platform!("⌃F p", "Ctrl+Shift+Space p"))
+            Some(by_platform!("⌃F p", "Ctrl+F p"))
         );
         assert_eq!(
             keymap.shortcut(Cmd::LastTab).as_deref(),
-            Some(by_platform!("⌃F ⇥", "Ctrl+Shift+Space Tab"))
+            Some(by_platform!("⌃F ⇥", "Ctrl+F Tab"))
         );
         let keymap = configured("keys:\n  prefix_key: ctrl-space\n");
         assert_eq!(
@@ -1434,12 +1434,12 @@ mod tests {
         // macOS binds ⇧⌘I directly; Linux has only the prefix chord.
         assert_eq!(
             keymap.shortcut(Cmd::NewShellIn).as_deref(),
-            Some(by_platform!("⇧⌘I", "Ctrl+Shift+Space Ctrl+I"))
+            Some(by_platform!("⇧⌘I", "Ctrl+F Ctrl+I"))
         );
         // A command with only a prefix key shows the chord everywhere.
         assert_eq!(
             keymap.shortcut(Cmd::LastProject).as_deref(),
-            Some(by_platform!("⌃F ⌃L", "Ctrl+Shift+Space Ctrl+L"))
+            Some(by_platform!("⌃F ⌃L", "Ctrl+F Ctrl+L"))
         );
         // A direct key bound in the config wins over the chord.
         let keymap = configured(by_platform!(

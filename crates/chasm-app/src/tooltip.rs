@@ -73,7 +73,7 @@ mod tests {
                 "Focus on this project".to_owned(),
                 chasm_editor::by_platform!(
                     vec!["⌥⌘F".to_owned()],
-                    vec!["Ctrl+Shift+Space".to_owned(), "Ctrl+O".to_owned()]
+                    vec!["Ctrl+F".to_owned(), "Ctrl+O".to_owned()]
                 )
             )
         );
@@ -91,7 +91,7 @@ mod tests {
         cx.update(|cx| keymap::apply(&configured(prefix_only), cx));
         assert_eq!(
             shown(cx, focus).1,
-            chasm_editor::by_platform!(vec!["⌃F", "⌃O"], vec!["Ctrl+Shift+Space", "Ctrl+O"])
+            chasm_editor::by_platform!(vec!["⌃F", "⌃O"], vec!["Ctrl+F", "Ctrl+O"])
         );
 
         // Unbound everywhere: the label alone.

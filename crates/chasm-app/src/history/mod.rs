@@ -2961,7 +2961,7 @@ mod tests {
 
         cx.simulate_keystrokes(chasm_editor::by_platform!(
             "cmd-1 alt-cmd-2 cmd-t alt-cmd-] ctrl-f",
-            "ctrl-tab ctrl-shift-y ctrl-shift-t ctrl-shift-pagedown ctrl-shift-space"
+            "ctrl-tab ctrl-shift-y ctrl-shift-t ctrl-shift-pagedown ctrl-f"
         ));
         let seen = host.read_with(cx, |host, _| host.seen.clone());
         assert_eq!(

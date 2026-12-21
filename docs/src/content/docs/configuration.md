@@ -99,7 +99,7 @@ See [Terminals](/terminals/) for more on splits, popup shells, and terminal beha
 
 ## Keyboard shortcuts and prefix key
 
-Chasm supports both direct shortcuts and a tmux-style **prefix key** (`ctrl-f` on macOS, `ctrl-shift-space` on Linux). You can change the prefix key, disable it with `none`, or override individual bindings:
+Chasm supports both direct shortcuts and a tmux-style **prefix key** (`ctrl-f` by default). You can change the prefix key, disable it with `none`, or override individual bindings:
 
 ```yaml
 keys:

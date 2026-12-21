@@ -60,7 +60,7 @@ DIR. Without a worker that answers, default routing and --remote fall back
 to this Mac (RROUTE=1 fails instead, --local and RROUTE=0 never route).
 `reap` also reaps this checkout's routed demos, and those of checkouts that
 are gone. Keys follow Linux's bindings on the worker: ctrl where macOS has
-cmd, ctrl-shift-space for the ctrl-f prefix.
+cmd; the prefix is ctrl-f on both.
 
 Every demo runs isolated from the user: chasmd, the app, agents and
 terminals get only an environment of the fixture's own (HOME in DIR/home,
@@ -375,7 +375,6 @@ prefix_key=ctrl-f
 palette_key=shift-cmd-p
 search_key='cmd-k'
 if $linux; then
-  prefix_key=ctrl-shift-space
   palette_key=ctrl-shift-p
   search_key=ctrl-shift-s
 fi

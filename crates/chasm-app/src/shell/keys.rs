@@ -1601,7 +1601,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    const PREFIX_SPACE: &str = chasm_editor::by_platform!("ctrl-f space", "ctrl-shift-space space");
+    const PREFIX_SPACE: &str = "ctrl-f space";
     use chasm_protocol::{
         AttentionRank, AttentionReason, DaemonPhase, DaemonRow, EffectiveAttention, Row, Topic,
     };
