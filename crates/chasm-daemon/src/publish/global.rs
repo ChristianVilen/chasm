@@ -187,6 +187,9 @@ pub enum GlobalMsg {
         project: ProjectId,
         prs: Vec<(String, Option<String>, Option<PullRequest>)>,
     },
+    /// What a project's row says of its repository on GitHub may have
+    /// changed.
+    Github(ProjectId),
     /// Reload every project's worktrees.
     Refresh,
     /// The profiles in config.yaml, or a project's profile, changed.
@@ -306,6 +309,8 @@ pub struct Setup {
     pub logins: Arc<crate::signin::Logins>,
     /// This actor's own inbox, for what its poller reports.
     pub global: Sender<GlobalMsg>,
+    /// What the inbox thread read of each project's repository.
+    pub github: Arc<super::inbox::GithubState>,
 }
 
 struct SessionEntry {
@@ -755,7 +760,8 @@ impl Actor {
         }
         match projects(&self.setup.db) {
             Ok(rows) => {
-                for row in rows {
+                for mut row in rows {
+                    self.set_github(&mut row);
                     let (id, root) = (row.id.clone(), row.root.clone());
                     self.index.projects.insert(row.id.clone(), row);
                     // A registered project is read whatever else is listed;
@@ -1136,6 +1142,7 @@ impl Actor {
                 self.push(ops);
             }
             GlobalMsg::Prs { project, prs } => self.prs(project, prs),
+            GlobalMsg::Github(project) => self.github(&project),
             GlobalMsg::Refresh => {
                 let projects: Vec<(ProjectId, String)> = (self.index.projects.values())
                     .map(|p| (p.id.clone(), p.root.clone()))

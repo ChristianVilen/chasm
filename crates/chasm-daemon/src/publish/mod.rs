@@ -23,6 +23,7 @@ pub mod catalog;
 pub mod ctl;
 pub mod global;
 mod images;
+pub mod inbox;
 pub mod out;
 mod peek;
 pub mod pr;
@@ -690,6 +691,9 @@ pub struct Publisher {
     pub meta: Arc<global::MetaInbox>,
     /// Where `gh` can't answer, as the pull request poller found.
     pub gh: Arc<pr::Gh>,
+    pub inbox: Sender<inbox::InboxMsg>,
+    /// Each project's repository on GitHub, as the inbox thread read it.
+    pub github: Arc<inbox::GithubState>,
 }
 
 impl Drop for Publisher {
@@ -706,6 +710,7 @@ pub struct Inboxes {
     catalog: Receiver<catalog::Load>,
     prs: Receiver<pr::PrMsg>,
     jobs: Receiver<crate::jobs::JobsMsg>,
+    inbox: Receiver<inbox::InboxMsg>,
 }
 
 impl Publisher {
@@ -715,6 +720,7 @@ impl Publisher {
         let (catalog, catalog_rx) = mpsc::channel();
         let (prs, prs_rx) = mpsc::channel();
         let (jobs, jobs_rx) = mpsc::channel();
+        let (inbox, inbox_rx) = mpsc::channel();
         (
             Self {
                 global,
@@ -723,12 +729,15 @@ impl Publisher {
                 jobs,
                 meta: Arc::default(),
                 gh: Arc::default(),
+                inbox,
+                github: Arc::default(),
             },
             Inboxes {
                 global: global_rx,
                 catalog: catalog_rx,
                 prs: prs_rx,
                 jobs: jobs_rx,
+                inbox: inbox_rx,
             },
         )
     }
@@ -745,9 +754,17 @@ impl Inboxes {
             Arc::downgrade(shared),
             db_path.clone(),
             publisher.global.clone(),
+            publisher.inbox.clone(),
             shared.settings.clone(),
             publisher.gh.clone(),
             self.prs,
+        );
+        inbox::spawn(
+            db_path.clone(),
+            publisher.global.clone(),
+            shared.settings.clone(),
+            publisher.github.clone(),
+            self.inbox,
         );
         catalog::spawn(
             db_path,
@@ -768,6 +785,7 @@ impl Inboxes {
             settings: shared.settings.clone(),
             logins: shared.logins.clone(),
             global: publisher.global.clone(),
+            github: publisher.github.clone(),
         };
         let changed = publisher.global.clone();
         shared.logins.on_change(move || {
@@ -1338,10 +1356,17 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 move || crate::worktree::fetch(&job_shared, &what, None),
             );
         }
-        FetchReq::GithubInbox { .. } => {
-            submit_fetch(&shared.pools.fetches, conn, req, Disconnect::Skip, || {
-                Ok(FetchBody::GithubInbox { items: Vec::new() })
-            });
+        FetchReq::GithubInbox { project } => {
+            // Read again for the next one; this answers with what is known.
+            let _ = (shared.publisher.inbox).send(inbox::InboxMsg::Opened(project.clone()));
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || crate::github_inbox::fetch(&job_shared, &project),
+            );
         }
         FetchReq::StartModels { harness, cwd } => {
             let job_shared = shared.clone();

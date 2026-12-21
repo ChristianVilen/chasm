@@ -50,6 +50,7 @@ pub(crate) mod fork;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod freedesktop_trash;
 mod git_lease;
+mod github_inbox;
 pub(crate) mod handover;
 mod harness;
 mod history;
@@ -686,10 +687,13 @@ impl Shared {
     /// requests are read again with that profile's accounts.
     pub(crate) fn project_moved(&self, project: chasm_protocol::ProjectId) {
         self.publish(GlobalMsg::Profiles);
-        let _ = self
-            .publisher
-            .prs
-            .send(publish::pr::PrMsg::Moved { project });
+        let _ = self.publisher.prs.send(publish::pr::PrMsg::Moved {
+            project: project.clone(),
+        });
+        self.inbox(publish::inbox::InboxMsg::Changed {
+            project,
+            forget: true,
+        });
     }
 
     /// The profiles changed: the rows of profiles config.yaml no longer
@@ -699,11 +703,18 @@ impl Shared {
         self.publish(GlobalMsg::Profiles);
         self.publish(GlobalMsg::Workspace);
         let _ = self.publisher.prs.send(publish::pr::PrMsg::Reconfigured);
+        self.inbox(publish::inbox::InboxMsg::Reconfigured);
     }
 
     /// An app window became active: stale pull requests are read again.
     pub fn focused(&self) {
         let _ = self.publisher.prs.send(publish::pr::PrMsg::Focused);
+        self.inbox(publish::inbox::InboxMsg::Focused);
+    }
+
+    /// Tells the inbox thread `msg`.
+    pub(crate) fn inbox(&self, msg: publish::inbox::InboxMsg) {
+        let _ = self.publisher.inbox.send(msg);
     }
 
     /// Whether any session is being resumed.

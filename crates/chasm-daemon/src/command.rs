@@ -1618,7 +1618,21 @@ fn decide(
                 }
             }
         }
-        Action::SetGithubLevel { .. } | Action::MarkGithubSeen { .. } => done(),
+        Action::SetGithubLevel { project, level } => {
+            if !crate::github_inbox::set_level(tx, project, *level)? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            done()
+        }
+        Action::MarkGithubSeen { project, items } => {
+            if !crate::github_inbox::is_project(tx, project)? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            for item in items {
+                crate::github_inbox::see(tx, project, item.number, item.involved)?;
+            }
+            done()
+        }
         Action::RemoveSidebarProject { project } => {
             let Prep::ProjectWork(owners) = prepared.kind else {
                 unreachable!("project ownership prepared before deciding")

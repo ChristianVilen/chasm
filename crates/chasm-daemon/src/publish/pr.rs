@@ -38,6 +38,7 @@ use chasm_protocol::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::global::GlobalMsg;
+use super::inbox::InboxMsg;
 
 /// Overrides the `gh` chasmd runs; by default it is the first on `PATH`.
 pub const GH_BIN_ENV: &str = "CHASM_GH_BIN";
@@ -354,6 +355,8 @@ struct Project {
     probed: Instant,
     /// Reads of the refs that failed since the last that didn't.
     failures: u32,
+    /// The repository last sent to the inbox thread.
+    inbox_repo: Option<github::Repo>,
 }
 
 impl Project {
@@ -381,6 +384,7 @@ struct Worker {
     gh: PathBuf,
     db: Connection,
     global: Sender<GlobalMsg>,
+    inbox: Sender<InboxMsg>,
     schedule: Schedule<Key>,
     projects: HashMap<ProjectId, Project>,
     /// The last failure logged, so a repeated one isn't.
@@ -430,12 +434,30 @@ fn answers_unavailable(gh: &Gh, db: &Connection, project: &ProjectId, host: &str
             && account(db, project).is_some_and(|a| signed_out.contains(&(a, host.to_owned()))))
 }
 
+/// The account and tools `gh` and git run with for `project`: its
+/// profile's, or without profiles chasmd's `own`, its tokens included.
+pub(crate) fn tools_of(
+    db: &Connection,
+    config: &chasm_config::Config,
+    own: &Tools,
+    project: &ProjectId,
+) -> Result<(String, Tools), String> {
+    let profile = crate::profile::of_project_in(db, config, project);
+    let account = profile.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+    let tools = profile.and_then(|profile| match profile.is_configured() {
+        true => crate::worktree::profile_tools(&profile),
+        false => Ok(own.clone()),
+    })?;
+    Ok((account, tools))
+}
+
 /// Starts the PR thread, which reads and writes `chasm.sqlite` at `db_path`
 /// and takes the messages sent to `rx`.
 pub fn spawn(
     shared: std::sync::Weak<crate::Shared>,
     db_path: PathBuf,
     global: Sender<GlobalMsg>,
+    inbox: Sender<InboxMsg>,
     settings: Arc<crate::config::Settings>,
     gh_state: Arc<Gh>,
     rx: Receiver<PrMsg>,
@@ -462,6 +484,7 @@ pub fn spawn(
             gh: gh_bin(),
             db,
             global,
+            inbox,
             schedule: Schedule::default(),
             projects: HashMap::new(),
             logged: None,
@@ -520,6 +543,7 @@ impl Worker {
                     on_github: false,
                     probed: now,
                     failures: 0,
+                    inbox_repo: None,
                 });
                 entry.root = root;
                 entry.worktrees = worktrees;
@@ -621,6 +645,14 @@ impl Worker {
         };
         project.failures = 0;
         project.on_github = refs.on_github();
+        let repo = refs.base().map(|(_, repo)| repo.clone());
+        if project.inbox_repo != repo {
+            project.inbox_repo.clone_from(&repo);
+            let _ = self.inbox.send(InboxMsg::Repo {
+                project: id.clone(),
+                repo,
+            });
+        }
         let mut targets = HashMap::new();
         for (path, branch) in &project.worktrees {
             if let Some(branch) = branch
@@ -740,17 +772,9 @@ impl Worker {
         project.oids.get(&target.tracking).cloned().flatten()
     }
 
-    /// The account and tools `gh` and git run with for `project`: its
-    /// profile's, or without profiles chasmd's own, its tokens included.
+    /// [`tools_of`] for `project`.
     fn tools_of(&self, project: &ProjectId) -> Result<(String, Tools), String> {
-        let config = self.settings.config();
-        let profile = crate::profile::of_project_in(&self.db, &config, project);
-        let account = profile.as_ref().map(|p| p.id.clone()).unwrap_or_default();
-        let tools = profile.and_then(|profile| match profile.is_configured() {
-            true => crate::worktree::profile_tools(&profile),
-            false => Ok(self.tools.clone()),
-        })?;
-        Ok((account, tools))
+        tools_of(&self.db, &self.settings.config(), &self.tools, project)
     }
 
     /// Reads the due lookups, one `gh` run per project and batch.
@@ -1101,6 +1125,7 @@ mod tests {
             on_github: false,
             probed: t0,
             failures: 0,
+            inbox_repo: None,
         };
         // Known not to be on GitHub: never read on a timer.
         assert_eq!(p.next_probe(), None);

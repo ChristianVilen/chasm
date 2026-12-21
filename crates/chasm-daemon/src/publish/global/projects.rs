@@ -25,6 +25,7 @@ impl Actor {
                 }
             }
         }
+        self.set_github(&mut row);
         if let Some(shared) = self.setup.shared.upgrade()
             && row.kind.is_git()
         {
@@ -157,6 +158,7 @@ impl Actor {
     /// held by another project if what its worktrees hold, or whose Home
     /// it is, changed. None if it is unchanged or unknown.
     pub(super) fn reread_project(&mut self, mut row: ProjectRow) -> Option<Vec<Op>> {
+        self.set_github(&mut row);
         let known = self.index.projects.get_mut(&row.id)?;
         row.former.clone_from(&known.former);
         row.images.clone_from(&known.images);
@@ -185,6 +187,58 @@ impl Actor {
             row.images = images;
             let op = Op::Upsert(Box::new(Row::Project(row.clone())));
             self.push(vec![op]);
+        }
+    }
+
+    /// Sets what `row` says of its repository on GitHub. A failed read
+    /// keeps what is published.
+    pub(super) fn set_github(&self, row: &mut ProjectRow) {
+        let config = self.setup.settings.config();
+        match crate::github_inbox::view(&self.setup.db, &self.setup.github, &config, &row.id) {
+            Ok(view) => row.github = view.map(|(github, _)| github),
+            Err(e) => {
+                eprintln!("chasmd: cannot read project {}'s inbox: {e}", row.id.0);
+                row.github = (self.index.projects.get(&row.id)).and_then(|p| p.github.clone());
+            }
+        }
+    }
+
+    /// [`GlobalMsg::Github`].
+    pub(super) fn github(&mut self, id: &ProjectId) {
+        self.see_worktree_prs(id);
+        match super::db::project_by_id(&self.setup.db, id) {
+            Ok(Some(row)) => {
+                if let Some(ops) = self.reread_project(row) {
+                    self.push(ops);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("chasmd: cannot read project {}: {e}", id.0),
+        }
+    }
+
+    /// Marks seen the pull requests of its repository that `id`'s worktrees
+    /// have checked out: they are never new, nor again once the worktree is
+    /// gone.
+    fn see_worktree_prs(&self, id: &ProjectId) {
+        let state = (self.setup.github.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(repo) = state.get(id).map(|k| k.repo.clone()) else {
+            return;
+        };
+        drop(state);
+        let checked_out = (self.index.worktrees.iter())
+            .filter(|((project, _), _)| project == id)
+            .filter_map(|(_, w)| w.pr.as_ref())
+            .filter(|pr| {
+                pr.base.as_ref().is_some_and(|base| {
+                    base.owner.eq_ignore_ascii_case(&repo.owner)
+                        && base.name.eq_ignore_ascii_case(&repo.name)
+                })
+            });
+        for pr in checked_out {
+            if let Err(e) = crate::github_inbox::see(&self.setup.db, id, pr.number, true) {
+                eprintln!("chasmd: cannot mark a checked out pull request seen: {e}");
+            }
         }
     }
 
@@ -236,6 +290,7 @@ impl Actor {
             }
         }
         self.push(ops);
+        self.github(&project);
     }
 
     /// Has merge removal see the open pull requests of `worktree.remove_on_merge`'s

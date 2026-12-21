@@ -1,4 +1,5 @@
 use super::*;
+use crate::publish::inbox::InboxMsg;
 
 /// Runs a connection's actions in order, each to its `Ack`.
 pub struct Worker {
@@ -176,6 +177,16 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     {
         shared.publish(GlobalMsg::RereadProject(project.clone()));
     }
+    if let Action::SetGithubLevel { project, .. } | Action::MarkGithubSeen { project, .. } = action
+    {
+        shared.publish(GlobalMsg::Github(project.clone()));
+    }
+    if let Action::SetGithubLevel { project, .. } = action {
+        shared.inbox(InboxMsg::Changed {
+            project: project.clone(),
+            forget: false,
+        });
+    }
     if fx.schedule {
         shared.wake_schedule();
         // Its live snapshot lists the session's heartbeats, and a handover
@@ -223,6 +234,8 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::DiscardUntouched {}
     ) {
         shared.publish(GlobalMsg::Workspace);
+        // Some of these list a project.
+        shared.inbox(InboxMsg::Listed);
     }
     let (done, queued) = mpsc::channel();
     let ack = Ack {

@@ -44,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0026_watches.sql"),
     include_str!("../migrations/0027_told_notes.sql"),
     include_str!("../migrations/0028_project_icon.sql"),
+    include_str!("../migrations/0029_github_inbox.sql"),
 ];
 
 #[derive(Debug)]
@@ -237,6 +238,8 @@ mod tests {
                 "draft_stash",
                 "drafts",
                 "dropped_refs",
+                "github_inbox",
+                "github_seen",
                 "merge_removals",
                 "outbox",
                 "place_profiles",
@@ -539,6 +542,37 @@ mod tests {
             Some("work")
         );
         assert_eq!(profile("01JPROJECTNONE000000000000"), None);
+    }
+
+    /// A database from before the GitHub inbox upgrades with its projects,
+    /// none of which has a level of its own.
+    #[test]
+    fn the_github_inbox_is_added_beside_existing_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..26] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 26).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (project_id, common_git_dir, root, name, created_at) \
+             VALUES ('p', '/src/p/.git', '/src/p', 'p', 1);",
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open(&path).unwrap();
+        assert_eq!(version(&path), MIGRATIONS.len() as u32);
+        let level: Option<String> = conn
+            .query_row("SELECT github_level FROM projects", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(level, None);
+        for table in ["github_inbox", "github_seen"] {
+            let rows: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
     }
 
     /// The sizes the migration stores are those chasmd computes.
