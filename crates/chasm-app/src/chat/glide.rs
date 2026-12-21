@@ -7,6 +7,9 @@
 //! eases back to nothing. A row's top is only known once the list has laid
 //! it out, so a layout that finds growth is discarded and redone taller,
 //! within the same frame.
+//!
+//! A pinned row, the status line under everything, stays at the pane's foot
+//! meanwhile, and the rows gliding up show from behind it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,7 +20,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
     GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, ListState,
-    Pixels, ScrollEvent, Style, Window, list, prelude::*, px, relative, size,
+    Pixels, ScrollEvent, Style, Window, list, point, prelude::*, px, relative, size,
 };
 
 /// How long growth takes to glide into view.
@@ -34,8 +37,14 @@ pub(super) struct Glide<K> {
     started: Option<Instant>,
     /// Rows' tops, above the foot of the list as laid out.
     tops: HashMap<K, Pixels>,
-    /// The list's foot, while it is laid out.
+    /// The list's foot, and how much taller than the pane it is, while it
+    /// is laid out.
     foot: Pixels,
+    extra: Pixels,
+    /// The row that stays at the pane's foot, and its top above the list's
+    /// foot in the last layout that stood.
+    pinned: Option<K>,
+    pinned_top: Option<Pixels>,
     /// The width laid out last frame, and whether the list followed its end.
     width: Option<Pixels>,
     following: bool,
@@ -50,6 +59,9 @@ impl<K> Default for Glide<K> {
             started: None,
             tops: HashMap::new(),
             foot: px(0.),
+            extra: px(0.),
+            pinned: None,
+            pinned_top: None,
             width: None,
             following: false,
             enabled: !cfg!(test),
@@ -75,7 +87,11 @@ impl<K: Hash + Eq> Glide<K> {
     /// Where the row `key` was last drawn, if it was.
     #[cfg(test)]
     pub(super) fn top(&self, key: &K) -> Option<Pixels> {
-        Some(self.foot + *self.tops.get(key)?)
+        let top = self.foot + *self.tops.get(key)?;
+        Some(match self.pinned.as_ref() == Some(key) {
+            true => top - self.extra,
+            false => top,
+        })
     }
 
     /// Glides from `offset` below the end, from `now`.
@@ -115,6 +131,7 @@ pub(super) struct GlideList<K> {
     state: Rc<RefCell<Glide<K>>>,
     list: ListState,
     rows: Rc<Rows<K>>,
+    pinned: Option<K>,
     bottom_padding: Pixels,
     laid_out: Option<AnyElement>,
 }
@@ -129,9 +146,16 @@ impl<K: Hash + Eq + Clone + 'static> GlideList<K> {
             state,
             list,
             rows: Rc::new(rows),
+            pinned: None,
             bottom_padding: px(0.),
             laid_out: None,
         }
+    }
+
+    /// Keeps the row `key` at the pane's foot while rows glide.
+    pub(super) fn pinned(mut self, key: K) -> Self {
+        self.pinned = Some(key);
+        self
     }
 
     pub(super) fn bottom_padding(mut self, padding: Pixels) -> Self {
@@ -147,8 +171,16 @@ impl<K: Hash + Eq + Clone + 'static> GlideList<K> {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let height = bounds.size.height + px(extra);
-        self.state.borrow_mut().foot = bounds.top() + height;
+        // In whole device pixels, as layout rounds the list's height, so
+        // the pinned row moves back by exactly as much.
+        let scale = window.scale_factor();
+        let extra = px((extra * scale).round() / scale);
+        let height = bounds.size.height + extra;
+        {
+            let mut state = self.state.borrow_mut();
+            state.foot = bounds.top() + height;
+            state.extra = extra;
+        }
         let rows = self.rows.clone();
         let state = self.state.clone();
         let mut element = list(self.list.clone(), move |ix, window, cx| {
@@ -158,6 +190,7 @@ impl<K: Hash + Eq + Clone + 'static> GlideList<K> {
                     key,
                     state: state.clone(),
                     child: row,
+                    clip: None,
                 }
                 .into_any_element(),
                 None => row,
@@ -235,6 +268,8 @@ impl<K: Hash + Eq + Clone + 'static> Element for GlideList<K> {
                 state.stop();
             }
             let before = std::mem::take(&mut state.tops);
+            state.pinned = self.pinned.clone();
+            state.pinned_top = (state.pinned.as_ref()).and_then(|key| before.get(key).copied());
             (state.offset(now), before, glides && state.following)
         };
         let pane = f32::from(bounds.size.height);
@@ -317,6 +352,8 @@ struct Tracked<K> {
     key: K,
     state: Rc<RefCell<Glide<K>>>,
     child: AnyElement,
+    /// Where a row gliding up goes behind the pinned row.
+    clip: Option<ContentMask<Pixels>>,
 }
 
 impl<K: Hash + Eq + Clone + 'static> IntoElement for Tracked<K> {
@@ -358,12 +395,30 @@ impl<K: Hash + Eq + Clone + 'static> Element for Tracked<K> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        {
+        let (pinned, extra) = {
             let mut state = self.state.borrow_mut();
             let top = bounds.top() - state.foot;
             state.tops.insert(self.key.clone(), top);
+            let pinned = state.pinned.as_ref() == Some(&self.key);
+            let pane_foot = state.foot - state.extra;
+            self.clip = state
+                .pinned_top
+                .filter(|_| !pinned && state.extra > px(0.))
+                .map(|pinned_top| ContentMask {
+                    bounds: Bounds::from_corners(
+                        point(px(-1e6), px(-1e6)),
+                        point(px(1e6), pane_foot + pinned_top),
+                    ),
+                });
+            (pinned, state.extra)
+        };
+        if pinned {
+            window.with_element_offset(point(px(0.), -extra), |window| {
+                self.child.prepaint(window, cx)
+            });
+        } else {
+            window.with_content_mask(self.clip, |window| self.child.prepaint(window, cx));
         }
-        self.child.prepaint(window, cx);
     }
 
     fn paint(
@@ -376,6 +431,6 @@ impl<K: Hash + Eq + Clone + 'static> Element for Tracked<K> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.child.paint(window, cx);
+        window.with_content_mask(self.clip, |window| self.child.paint(window, cx));
     }
 }

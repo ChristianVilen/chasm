@@ -2523,6 +2523,7 @@ impl Render for ChatView {
                     (key, this.noting_shown(ix, row))
                 }),
             )
+            .pinned(RowKey::Status)
             .bottom_padding(end.to_pixels(window.rem_size())),
         )
         .padding(end.to_pixels(window.rem_size()));

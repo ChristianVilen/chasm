@@ -603,10 +603,11 @@ fn images_read_in_view_leave_a_scrolling_reader_in_place(cx: &mut TestAppContext
     assert!(read(cx) > 0, "the images were not read again");
 }
 
-/// A chat following the end of a 30-turn transcript, with the glide on.
+/// A chat following the end of a 30-turn transcript whose turn runs, with
+/// the glide on.
 fn following(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
     let (chats, cx) = mount_split(cx);
-    serve_live(cx, vec![(1, live(0, ""))], 0);
+    serve_live(cx, vec![(1, running_live())], 0);
     let chat = chats[0].clone();
     chat.read_with(cx, |c, _| c.glide.borrow_mut().enabled = true);
     serve(cx, turns(0, 30), None);
@@ -656,7 +657,13 @@ fn growth_at_the_end_glides_into_view(cx: &mut TestAppContext) {
     let (chat, cx) = following(cx);
     let (_, _, pane) = gliding(&chat, cx);
     let before = row_top(&chat, cx, 58);
+    let status = |cx: &mut VisualTestContext| {
+        chat.read_with(cx, |c, _| c.glide.borrow().top(&RowKey::Status).unwrap())
+    };
+    let foot = status(cx);
     upsert(cx, vec![grown(2, 1)], 60, 1);
+    // The status line under everything stays at the pane's foot.
+    assert_eq!(status(cx), foot);
     let (offset, follows, height) = gliding(&chat, cx);
     assert!(offset > 0., "{offset}");
     assert!(follows);
@@ -666,6 +673,7 @@ fn growth_at_the_end_glides_into_view(cx: &mut TestAppContext) {
     advance(cx, 40);
     frames(cx);
     let midway = row_top(&chat, cx, 58);
+    assert_eq!(status(cx), foot);
     assert!(
         midway < before && midway > before - px(offset),
         "{midway:?}"
@@ -675,6 +683,7 @@ fn growth_at_the_end_glides_into_view(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(gliding(&chat, cx), (0., true, pane));
     assert_eq!(row_top(&chat, cx, 58), before - px(offset));
+    assert_eq!(status(cx), foot);
     // Settled, it asks for no more frames.
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
