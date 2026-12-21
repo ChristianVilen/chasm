@@ -773,7 +773,7 @@ impl ChatView {
     }
 
     /// The setup card of the draft `id`: what it checks, how often and
-    /// with which model, the commands it runs and what they send that
+    /// with which model, the sources it runs and what they send that
     /// model, with Start for the revision shown.
     pub(super) fn watch_setup_card(&self, id: &WatchId, cx: &mut Context<Self>) -> AnyElement {
         let Some(watch) = (self.watch_list(cx).iter()).find(|w| &w.id == id) else {
@@ -916,12 +916,14 @@ impl ChatView {
         for caveat in &proposal.caveats {
             body = body.child(warning(caveat.clone(), style::wait()));
         }
-        // Every command it runs, as it runs, and what each sends the model.
-        let mut commands = div()
+        // Every source: its command as it runs, what a scan of it covers
+        // and what it sends the model. Names tell several apart.
+        let named_sources = proposal.sources.len() > 1;
+        let mut sources = div()
             .flex()
             .flex_col()
-            .gap(style::space::S8)
-            .child(heading("Commands"));
+            .gap(style::space::S10)
+            .child(heading("Sources"));
         for (at, source) in proposal.sources.iter().enumerate() {
             let note = match judged {
                 true => format!(
@@ -934,25 +936,15 @@ impl ChatView {
                 .flex()
                 .flex_col()
                 .gap(style::r(3.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_baseline()
-                        .gap_x(style::space::S8)
-                        .ty(style::ty::CAPTION)
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(style::text())
-                                .child(source.source.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_color(style::faint())
-                                .child(source.coverage.clone()),
-                        ),
-                )
+                .when(named_sources, |b| {
+                    b.child(
+                        div()
+                            .ty(style::ty::CAPTION)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(style::text())
+                            .child(source.source.clone()),
+                    )
+                })
                 .child(
                     div()
                         .px(style::space::S8)
@@ -967,10 +959,11 @@ impl ChatView {
                         })
                         .child(command_line(spec, at)),
                 )
+                .child(line(format!("Covers {}", source.coverage.trim())))
                 .child(line(note));
-            commands = commands.child(block);
+            sources = sources.child(block);
         }
-        body = body.child(commands);
+        body = body.child(sources);
         for problem in &spec.problems {
             body = body.child(warning(problem.clone(), style::fail()));
         }
