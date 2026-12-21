@@ -25,7 +25,7 @@ impl ChatView {
                     .min_w_0()
                     .flex()
                     .flex_wrap()
-                    .items_baseline()
+                    .items_center()
                     .gap_x(style::space::S8)
                     .child(
                         div()
@@ -37,7 +37,8 @@ impl ChatView {
                     .child(
                         div()
                             .flex_none()
-                            .ty(style::ty::LABEL)
+                            // The card head's text is BODY.
+                            .ty_beside(style::ty::LABEL, style::ty::BODY, cx)
                             .text_color(style::muted())
                             .child(matches_label(card)),
                     ),

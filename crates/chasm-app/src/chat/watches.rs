@@ -579,15 +579,22 @@ fn marked(mark: Icon, text: impl Into<SharedString>, tone: gpui::Rgba) -> Div {
         .child(div().min_w_0().child(text.into()))
 }
 
+/// The text role of a setup card's body.
+const SETUP: style::ty::Type = style::ty::LABEL;
+
+/// The text role of a watch's facts in its popover.
+const POPOVER: style::ty::Type = style::ty::CAPTION;
+
 /// The width of the label column of a group of facts.
 const LABEL_W: f32 = 60.;
 
 /// A fact's row: `label` in a narrow column, its `value` wrapping beside
-/// it in the text style of what holds the row.
+/// it in the text style of what holds the row. Both share that role, so
+/// their first lines share a baseline when their tops line up.
 fn fact(label: &'static str, value: impl IntoElement) -> Div {
     div()
         .flex()
-        .items_baseline()
+        .items_start()
         .gap(style::space::S8)
         .child(
             div()
@@ -599,17 +606,23 @@ fn fact(label: &'static str, value: impl IntoElement) -> Div {
         .child(div().flex_1().min_w_0().child(value))
 }
 
-/// A fact's `value` with a quieter `note` after it.
-fn noted(value: impl Into<SharedString>, note: Option<String>) -> Div {
+/// A fact's `value` with a quieter `note` after it, on the baseline of
+/// `base`, the text role of what holds the row.
+fn noted(
+    value: impl Into<SharedString>,
+    note: Option<String>,
+    base: style::ty::Type,
+    cx: &App,
+) -> Div {
     div()
         .flex()
         .flex_wrap()
-        .items_baseline()
+        .items_center()
         .gap_x(style::space::S8)
         .child(value.into())
         .children(note.map(|note| {
             div()
-                .ty(style::ty::CAPTION)
+                .ty_beside(style::ty::CAPTION, base, cx)
                 .text_color(style::faint())
                 .child(note)
         }))
@@ -810,12 +823,12 @@ impl ChatView {
             .gap(style::space::S10)
             .px(style::space::S14)
             .pb(style::space::S10)
-            .ty(style::ty::LABEL)
+            .ty(SETUP)
             .text_color(style::text());
         let model = watch.model.as_ref();
         let options = model.map_or(&[][..], |m| self.watch_models(m.harness, cx));
         let (every, next) = checks_text(&watch.repeat, crate::sidebar::now_ms());
-        let checks = fact("Checks", noted(every, next));
+        let checks = fact("Checks", noted(every, next, SETUP, cx));
         let can = self.can_act_on(id, cx);
         let session = self.session;
         let cancel = {
@@ -886,6 +899,8 @@ impl ChatView {
             noted(
                 model_name(m, options),
                 Some(m.harness.display_name().to_owned()),
+                SETUP,
+                cx,
             )
         });
         let to_model = model.map_or_else(
@@ -910,7 +925,7 @@ impl ChatView {
             });
         } else {
             let note = Some("Sends nothing to a model".to_owned());
-            facts = facts.child(fact("Model", noted("None", note)));
+            facts = facts.child(fact("Model", noted("None", note, SETUP, cx)));
         }
         if let Some(known) = known_text(proposal) {
             facts = facts.child(fact("Known", known).debug_selector({
@@ -1517,11 +1532,11 @@ impl ChatView {
             .flex_col()
             .gap(style::r(2.))
             .py(style::r(2.))
-            .ty(style::ty::CAPTION)
+            .ty(POPOVER)
             .text_color(style::text());
         if !paused && let Some(next) = times.next_ms {
             let (when, left) = next_text(next, now, self.watches.checking(&watch.id));
-            facts = facts.child(fact("Next", noted(when, left)));
+            facts = facts.child(fact("Next", noted(when, left, POPOVER, cx)));
         }
         let judged = watch.model.is_some();
         facts = facts.child(fact("Reports", reports_text(watch.trigger, judged)));
@@ -1534,7 +1549,10 @@ impl ChatView {
             (n, None) => Some(format!("{n} so far")),
             (n, Some(max)) => Some(format!("{n} of {max}")),
         };
-        facts = facts.child(fact("Checks", noted(watch.repeat.words(), done)));
+        facts = facts.child(fact(
+            "Checks",
+            noted(watch.repeat.words(), done, POPOVER, cx),
+        ));
         let name = watch.model.as_ref().map_or_else(
             || "None".to_owned(),
             |m| model_name(m, self.watch_models(m.harness, cx)),
