@@ -48,7 +48,7 @@ pub fn with_setting(
     }
     let (edited, expected_node) = match value {
         Some(value) => {
-            let (written, node) = scalar_value(value)
+            let (written, node) = (scalar_value(value).or_else(|| flow_list(value)))
                 .ok_or_else(|| format!("{key} can't be written as {value:?}"))?;
             (spec.set)(&mut config.clone(), &node, home).map_err(|e| format!("{key}: {e}"))?;
             (set_scalar(text, &path, &written)?, Some(node))
@@ -273,6 +273,37 @@ fn scalar_value(value: &str) -> Option<(String, Node)> {
     reads.then_some((written, node))
 }
 
+/// `value`, a list of plain scalars such as `[codex, claude]`, written
+/// on one line as `[a, b]`, and the node it reads back as.
+fn flow_list(value: &str) -> Option<(String, Node)> {
+    let inner = value.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let items: Vec<&str> = inner.split(',').map(str::trim).collect();
+    let plain_item = |item: &&str| plain(item).is_some() && !item.contains(['[', ']', '{', '}']);
+    if !items.iter().all(plain_item) {
+        return None;
+    }
+    let written = format!("[{}]", items.join(", "));
+    let (root, _) = yaml::parse(&format!("k: {written}\n")).ok()?;
+    let Kind::Map(mut entries) = root?.kind else {
+        return None;
+    };
+    let node = match entries.len() {
+        1 => entries.pop()?.value,
+        _ => return None,
+    };
+    let reads = matches!(&node.kind, Kind::Seq(read) if read.len() == items.len()
+    && read.iter().zip(&items).all(|(n, item)| {
+        matches!(&n.kind, Kind::Scalar { text, plain: true } if text == item)
+    }));
+    reads.then_some((written, node))
+}
+
+/// Whether `inline`, what follows a key on its line, is a whole flow
+/// list, which the line editor replaces as it does a scalar.
+fn one_line_list(inline: &str) -> bool {
+    inline.starts_with('[') && inline.ends_with(']')
+}
+
 /// The line ending `text` uses.
 fn ending(text: &str) -> &'static str {
     match text.contains("\r\n") {
@@ -324,7 +355,8 @@ fn find_key(lines: &[String], lo: usize, hi: usize, key: &str) -> (Option<usize>
 const FORMS: [char; 9] = ['{', '[', '|', '>', '&', '*', '!', '"', '\''];
 
 /// `text` with the scalar at the dotted `path` set to `value`, a plain
-/// YAML scalar.
+/// YAML scalar or a flow list on one line, replacing a scalar or such a
+/// list.
 pub(crate) fn set_scalar(text: &str, path: &[&str], value: &str) -> Result<String, String> {
     let mut lines = split(text);
     let nl = ending(text);
@@ -359,7 +391,7 @@ pub(crate) fn set_scalar(text: &str, path: &[&str], value: &str) -> Result<Strin
         if depth + 1 == path.len() {
             // A list or mapping written under the key isn't a scalar.
             let nested = content(&lines[at + 1..end]).next().is_some();
-            if nested || inline.starts_with(FORMS) {
+            if nested || (inline.starts_with(FORMS) && !one_line_list(inline)) {
                 return Err(format!("{label} is written in a form chasm doesn't edit"));
             }
             // The comment keeps the gap the file gave it.
@@ -413,7 +445,7 @@ pub(crate) fn unset_scalar(text: &str, path: &[&str]) -> Result<Option<String>, 
         let end = section_end(&lines, at, hi);
         if depth + 1 == path.len() {
             let nested = content(&lines[at + 1..end]).next().is_some();
-            if nested || inline.starts_with(FORMS) {
+            if nested || (inline.starts_with(FORMS) && !one_line_list(inline)) {
                 return refused();
             }
             lines.remove(at);
@@ -1021,6 +1053,52 @@ mod tests {
         assert_eq!(unset("ui:\n  text_size: 14").unwrap(), None);
         assert!(unset("agents: {default_mode: {claude: plan}}\n").is_err());
         assert!(unset("agents:\n  default_mode:\n    claude: \"plan\"\n").is_err());
+    }
+
+    #[test]
+    fn the_agent_order_is_written_as_a_list_on_one_line() {
+        let home = Path::new("/home/u");
+        let with = |text: &str, value| with_setting(text, "stable", home, "agents.order", value);
+        assert_eq!(
+            with("", Some("[codex, claude]")).unwrap(),
+            "agents:\n  order: [codex, claude]\n"
+        );
+        // A list on the key's line is replaced, its comment kept.
+        let text = "agents:\n  order: [claude,pi]  # mine\n  idle_stop: 1h\n";
+        assert_eq!(
+            with(text, Some("[pi]")).unwrap(),
+            "agents:\n  order: [pi]  # mine\n  idle_stop: 1h\n"
+        );
+        assert_eq!(with(text, None).unwrap(), "agents:\n  idle_stop: 1h\n");
+        // Checked as the file would be read.
+        assert!(with("", Some("[]")).is_err());
+        assert!(with("", Some("[claude, claude]")).is_err());
+        assert!(with("", Some("[claude, nope]")).is_err());
+        assert!(with("", Some("[claude, [pi]]")).is_err());
+        // A block list, or a flow list over lines, is the file's to edit.
+        assert!(with("agents:\n  order:\n    - claude\n", Some("[pi]")).is_err());
+        assert!(with("agents:\n  order: [claude,\n    pi]\n", Some("[pi]")).is_err());
+        // A list isn't a scalar setting's value.
+        assert!(with_setting("", "stable", home, "ui.text_size", Some("[14]")).is_err());
+    }
+
+    #[test]
+    fn a_one_line_agent_order_is_writable() {
+        let home = Path::new("/home/u");
+        let lock = |text: &str| {
+            let parsed = crate::parse(text, "stable", home);
+            let settings = crate::settings(parsed.config.as_ref().unwrap(), &parsed);
+            settings
+                .into_iter()
+                .find(|s| s.key == "agents.order")
+                .unwrap()
+                .lock
+        };
+        assert_eq!(lock("agents:\n  order: [codex, claude]\n"), None);
+        assert_eq!(
+            lock("agents:\n  order:\n    - codex\n"),
+            Some(crate::Lock::Form)
+        );
     }
 
     #[test]
