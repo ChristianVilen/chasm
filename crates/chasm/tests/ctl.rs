@@ -528,7 +528,7 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     std::fs::write(
         &claude,
         format!(
-            "#!/bin/sh\n'{}' ctl channel > \"$HOME/child-paths\"\nexec sleep 600\n",
+            "#!/bin/sh\n[ -z \"$CHASM_SIGN_IN_CHECK\" ] || exit 0\n'{}' ctl channel > \"$HOME/child-paths\"\nexec sleep 600\n",
             chasm_bin().display()
         ),
     )

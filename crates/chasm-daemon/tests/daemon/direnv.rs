@@ -68,7 +68,11 @@ fn live(config: &str, path: &'static str) -> Live {
     let live = Live::with_config(&[&script()], &[("PATH", path)], config);
     let fake = live.fake.path().display();
     live.replace_claude(&format!(
-        "#!/bin/sh\nenv | sort > '{fake}/env.part' && mv '{fake}/env.part' '{fake}/env'\nFAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
+        "#!/bin/sh\n\
+         if [ -z \"$CHASM_SIGN_IN_CHECK\" ]; then\n\
+             env | sort > '{fake}/env.part' && mv '{fake}/env.part' '{fake}/env'\n\
+         fi\n\
+         FAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
         claude::fake_claude().display()
     ));
     live
