@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.6 (2026-12-21)
+
 - New: Run OpenCode 2.x agents in Chasm with Build and Plan modes.
 - New: Find and resume OpenCode conversations from History, including sessions started in the CLI.
 - New: Fork an idle OpenCode session from the sidebar or command palette.
