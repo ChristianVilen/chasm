@@ -20,6 +20,7 @@ Look over the command Chasm will run on each check. It runs as you, with access 
 Check how often the watch will run and what it will report. Ask the agent to adjust the proposal if needed.
 
 ![Setup card showing the GitHub CLI command, a 15-minute schedule, and Haiku 5.5](../../assets/screenshots/watch-setup.png)
+![Setup card showing the GitHub CLI command, a 15-minute schedule, and Haiku 5.5](../../assets/screenshots/watch-setup-light.png)
 
 <p class="media-caption">This watch skips existing issues and reports new ones that describe a startup crash.</p>
 
@@ -32,6 +33,7 @@ Checks run only while Chasm is running and your computer is awake.
 Chasm posts a card in the chat and wakes the agent to tell you what it found. Matches from the same check appear together on one card.
 
 ![Finding card for issue #482, a crash on first launch after upgrading to 2.4](../../assets/screenshots/watch-finding.png)
+![Finding card for issue #482, a crash on first launch after upgrading to 2.4](../../assets/screenshots/watch-finding-light.png)
 
 <p class="media-caption">The card shows why the issue matched. Use Stop watch to end the checks.</p>
 
@@ -42,6 +44,7 @@ You can follow up in the same chat. For example, ask "Does this look like the cr
 Click the magnifying glass next to the watch count in the chat header to see recent checks and when the next one is due.
 
 ![Watch popover with five recent checks and Pause and Stop controls](../../assets/screenshots/watch-status.png)
+![Watch popover with five recent checks and Pause and Stop controls](../../assets/screenshots/watch-status-light.png)
 
 <p class="media-caption">The watch reported issue #482 at 15:15. It saw the same issue at 15:30 and stayed quiet.</p>
 

@@ -74,6 +74,28 @@ h1#_top,
   border: 1px solid var(--sl-color-hairline);
 }
 
+/*
+ * Theme pairs: an image directly followed by its light-mode twin, a file of
+ * the same name ending in `-light`, shows only in the dark theme, and the
+ * twin only in the light theme. In markdown, put both on adjacent lines with
+ * no blank line between, and keep `-light` as the last suffix:
+ *
+ *   ![Alt](../../assets/screenshots/name.png)
+ *   ![Alt](../../assets/screenshots/name-light.png)
+ *
+ * Starlight sets data-theme before the page paints, so the wrong image
+ * never flashes. Both keep their alt text; the hidden one is skipped by
+ * screen readers. The rules stay separate so a browser without :has()
+ * still hides the twin in the dark theme.
+ */
+:root:not([data-theme='light']) .sl-markdown-content img + img[src*='-light.'] {
+  display: none;
+}
+
+:root[data-theme='light'] .sl-markdown-content img:has(+ img[src*='-light.']) {
+  display: none;
+}
+
 .sl-markdown-content img[src*='-narrow'] {
   max-width: 340px;
   margin-inline: auto;
