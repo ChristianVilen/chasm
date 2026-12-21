@@ -1461,7 +1461,7 @@ mod tests {
     fn right_clicking_a_file_link_asks_for_its_menu(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("repo");
-        std::fs::create_dir_all(root.join("history")).unwrap();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
         assert!(
             std::process::Command::new("git")
                 .args(["init", "-q"])
@@ -1470,7 +1470,7 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        std::fs::write(root.join("history/plan.md"), "plan\n").unwrap();
+        std::fs::write(root.join("notes/plan.md"), "plan\n").unwrap();
         let outside = dir.path().join("notes.txt");
         std::fs::write(&outside, "notes\n").unwrap();
         let (chats, cx) = mount_split(cx);
@@ -1501,7 +1501,7 @@ mod tests {
             (chat.markup.file_links.clone().unwrap(), chat.markup.clone())
         });
 
-        let Some(Link::Action(link)) = files("history/plan.md:3", false) else {
+        let Some(Link::Action(link)) = files("notes/plan.md:3", false) else {
             panic!("the citation isn't linked");
         };
         let menu = link.menu.as_ref().expect("a citation has a menu");
@@ -1509,7 +1509,7 @@ mod tests {
         cx.run_until_parked();
         let cited = FileTarget {
             root: root.display().to_string(),
-            path: "history/plan.md".into(),
+            path: "notes/plan.md".into(),
             diff: None,
             changed: false,
             line: Some(3),
