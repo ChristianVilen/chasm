@@ -609,7 +609,13 @@ mod tests {
                 Some(cp)
             ),
             Err(Unavailable::Failed { message, .. }) => {
-                assert_eq!(message, SLOW);
+                // Any of its git commands can report the shared deadline
+                // before the caller does.
+                assert!(
+                    message == SLOW
+                        || (message.starts_with("git ") && message.ends_with(" took too long")),
+                    "{message}"
+                );
                 // It never published, or deleted its ref as it noticed.
                 for _ in 0..100 {
                     if checkpoint::list(&tools, dir, checkpoint::PREFIX)
