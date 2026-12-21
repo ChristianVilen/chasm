@@ -5,6 +5,23 @@ use super::*;
 use crate::actions::focus::{Undo, UndoOffer};
 use crate::prefix::Cmd;
 
+fn session_command(pick: &menu::Pick) -> Option<Cmd> {
+    use menu::Pick;
+    Some(match pick {
+        Pick::Rename(_) => Cmd::RenameSession,
+        Pick::CopySessionLink(_) => Cmd::CopySessionLink,
+        Pick::CopyDebugInfo(_) => Cmd::CopyDebugInfo,
+        Pick::Fork(_) => Cmd::ForkSession,
+        Pick::HandOverMenu(_) => Cmd::HandOver,
+        Pick::StopTurn(_) => Cmd::StopTurn,
+        Pick::Act(_, FocusOp::Archive) => Cmd::ArchiveSession,
+        Pick::Act(_, FocusOp::Wake) => Cmd::WakeSession,
+        Pick::Act(_, FocusOp::MarkRead | FocusOp::MarkUnread) => Cmd::ToggleRead,
+        Pick::Act(_, FocusOp::StopAgent(_)) => Cmd::StopAgent,
+        _ => return None,
+    })
+}
+
 impl Shell {
     /// The open menu's items, while its target is there to act on.
     pub(super) fn menu_items(
@@ -32,13 +49,23 @@ impl Shell {
                     split_blocked: self.split_blocked(*id, cx),
                     forking: self.forking.is_some(),
                 };
-                Some(menu::session_menu(
-                    row,
-                    ctx(*id),
-                    &process,
-                    &place,
-                    &menu.opened,
-                ))
+                let mut items = menu::session_menu(row, ctx(*id), &process, &place, &menu.opened);
+                // Opening a row's menu doesn't select it. Session commands
+                // still act on the agent selected behind the menu.
+                if self.selected() == Some(Selection::Agent(*id)) && !self.overlays_panes() {
+                    for item in items.iter_mut().filter(|item| item.enabled) {
+                        if let Some(cmd) = item.action.as_ref().and_then(session_command)
+                            && let Some(key) = self.keymap.shortcut(cmd)
+                            && self.blocked(cmd, cx).is_none()
+                        {
+                            item.detail = Some(match &item.detail {
+                                Some(detail) => format!("{detail} · {key}").into(),
+                                None => key.into(),
+                            });
+                        }
+                    }
+                }
+                Some(items)
             }
             MenuTarget::Sessions(ids) => {
                 let rows: Vec<&sidebar::model::AgentRow> = (ids.iter())
@@ -503,6 +530,79 @@ mod tests {
     use crate::sidebar::model::tests::{project, worktree};
     use chasm_protocol::layout::WorkspaceSelection;
     use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn session_shortcuts_follow_the_selected_agent_and_active_keys(cx: &mut TestAppContext) {
+        use crate::shell::tests::id;
+
+        let (shell, cx) = crate::shell::subagent_tests::shown(cx);
+        shell.update(cx, |shell, cx| {
+            let parsed = chasm_config::parse(
+                "keys:\n  direct:\n    ctrl-cmd-r: none\n    ctrl-shift-y: rename-session\n",
+                "",
+                std::path::Path::new("/"),
+            );
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            shell.keymap = Keymap::new(&chasm_protocol::Interaction {
+                keys: parsed.config.unwrap().keys,
+                ..Default::default()
+            });
+            let detail = |shell: &Shell, target, label: &str| {
+                let menu = OpenMenu {
+                    target,
+                    at: Point::default(),
+                    opened: sidebar::local_now(),
+                    key: 0,
+                    picks: None,
+                };
+                shell
+                    .menu_items(&menu, cx)
+                    .unwrap()
+                    .into_iter()
+                    .find(|i| i.label == label)
+                    .unwrap()
+                    .detail
+            };
+            let here = MenuTarget::Session(id(0));
+            let other = MenuTarget::Session(id(1));
+            assert_eq!(
+                detail(shell, here.clone(), "Rename").as_deref(),
+                Some(crate::keymap::display_key("ctrl-shift-y").as_str())
+            );
+            assert_eq!(detail(shell, other.clone(), "Rename"), None);
+            assert_eq!(detail(shell, here.clone(), "Copy session link"), None);
+            let warning = detail(shell, other, "Archive").unwrap();
+            let key = shell.keymap.shortcut(Cmd::ArchiveSession).unwrap();
+            assert_eq!(
+                detail(shell, here.clone(), "Archive").unwrap().as_ref(),
+                format!("{warning} · {key}")
+            );
+            assert_eq!(
+                detail(
+                    shell,
+                    MenuTarget::Sessions(vec![id(0), id(1)]),
+                    "Archive 2 sessions"
+                ),
+                None
+            );
+            let mut row = shell.model.agent(id(0)).unwrap().clone();
+            row.queued = 2;
+            shell.model = Rc::new(SidebarModel {
+                other: vec![row],
+                ..Default::default()
+            });
+            assert_eq!(
+                detail(shell, here.clone(), "Archive").unwrap().as_ref(),
+                format!("stashes its 2 queued prompts · {key}")
+            );
+            Rc::make_mut(&mut shell.model).other[0].status =
+                chasm_protocol::SessionStatus::Working {};
+            assert_eq!(
+                detail(shell, here, "Archive").as_deref(),
+                Some("turn running")
+            );
+        });
+    }
 
     #[gpui::test]
     fn quiet_worktree_clicks_only_select_until_new_agent(cx: &mut TestAppContext) {
