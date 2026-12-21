@@ -333,8 +333,12 @@ impl Shell {
         .detach();
         cx.subscribe(
             &chat,
-            |this, _, asked: &crate::file_actions::FileMenuRequested, cx| {
+            |this, chat, asked: &crate::file_actions::FileMenuRequested, cx| {
+                let before = this.menus_opened;
                 this.open_file_menu(asked, cx);
+                if before != this.menus_opened && !asked.file.changed {
+                    this.find_link_diff(chat.read(cx).session(), &asked.file, cx);
+                }
             },
         )
         .detach();

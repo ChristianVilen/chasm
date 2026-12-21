@@ -115,6 +115,7 @@ pub enum Pick {
     Copy(String),
     /// Puts a diff on the clipboard.
     CopyDiff(String),
+    OpenDiff,
     /// Puts the pixels of the image file at the path on the clipboard.
     CopyImage(std::path::PathBuf),
     /// Acts on the menu's terminal.
@@ -1243,6 +1244,10 @@ pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> 
         there("Open in editor", OpenIn::Editor),
         there(crate::open_in::REVEAL, OpenIn::FileManager),
     ]);
+    // The lookup finishes after the menu opens. Keep earlier items in order.
+    if file.turn.is_some() {
+        items.push(item("Open diff", None, Pick::OpenDiff));
+    }
     items
 }
 
@@ -1596,6 +1601,7 @@ pub(crate) mod tests {
             path: "src/a.rs".into(),
             diff: Some("--- a/src/a.rs\n".into()),
             changed: true,
+            turn: None,
             line: None,
             exists: true,
         };
@@ -1626,7 +1632,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_linked_files_menu_has_no_diff_and_copies_a_whole_path_once() {
+    fn a_linked_files_menu_offers_only_a_verified_turn_and_copies_a_whole_path_once() {
         let labels = |file| -> Vec<String> {
             (file_menu(&file).iter())
                 .filter(|i| i.action.is_some())
@@ -1649,6 +1655,17 @@ pub(crate) mod tests {
             labels(linked("/home/me/notes.md")),
             ["Copy path", "Open in editor", crate::open_in::REVEAL]
         );
+        let mut file = linked("/w/src/lib.rs");
+        let original = labels(file.clone());
+        file.turn = Some((
+            format!("{:026}", 1).parse().unwrap(),
+            format!("{:026}", 2).parse().unwrap(),
+        ));
+        assert_eq!(
+            file_menu(&file).last().unwrap().action,
+            Some(Pick::OpenDiff)
+        );
+        assert_eq!(labels(file), [original, vec!["Open diff".into()]].concat());
     }
 
     fn ctx() -> MenuCtx {

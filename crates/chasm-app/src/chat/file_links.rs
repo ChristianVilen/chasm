@@ -1512,6 +1512,7 @@ mod tests {
             path: "notes/plan.md".into(),
             diff: None,
             changed: false,
+            turn: None,
             line: Some(3),
             exists: true,
         };

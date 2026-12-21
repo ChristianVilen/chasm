@@ -276,6 +276,8 @@ struct FileItems {
 /// Where in a file [`ChangesView::arrive`] brings the diff.
 #[derive(Clone, Debug)]
 enum Goal {
+    /// Select a file in this turn only, once its listing arrives.
+    TurnFile,
     /// A comment's lines.
     Comment(Anchor),
     /// A line by its number in the file now, or the file's top.
@@ -888,6 +890,9 @@ impl ChangesView {
 
     /// Forgets what was listed and shown, which was of another target.
     fn clear(&mut self) {
+        if matches!(self.going, Some((_, Goal::TurnFile))) {
+            self.going = None;
+        }
         self.listing = Listing::Loading;
         self.rows.clear();
         self.tree_shown.clear();
@@ -1057,6 +1062,16 @@ impl ChangesView {
     pub fn show_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
         self.show_changes(cx);
         self.set_scope(scope, cx);
+    }
+
+    /// A chat citation targets the turn just opened, even if its file
+    /// list is still loading. Unlike a line jump it never changes scope.
+    pub fn show_turn_file(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.hide_tests && review::is_test(&path) {
+            self.set_tests(false, cx);
+        }
+        self.going = Some((path, Goal::TurnFile));
+        self.arrive(cx);
     }
 
     /// The worktree shown and the scope of its changes.
@@ -1799,6 +1814,7 @@ impl ChangesView {
             return None;
         };
         match goal {
+            Goal::TurnFile => None,
             Goal::Comment(anchor) => review::place(prepared, anchor),
             Goal::Line(line) => {
                 let row = match line {
@@ -1817,7 +1833,7 @@ impl ChangesView {
     /// Goes where [`Self::go_to`] was asked to, if its file is listed;
     /// when its rows are read, scrolls them into view.
     fn arrive(&mut self, cx: &mut Context<Self>) {
-        let Some((path, _)) = &self.going else {
+        let Some((path, goal)) = &self.going else {
             return;
         };
         let Some(index) = self.files().iter().position(|f| f.path == *path) else {
@@ -1827,6 +1843,10 @@ impl ChangesView {
             }
             return;
         };
+        if matches!(goal, Goal::TurnFile) {
+            self.going = None;
+            return self.select(index, cx);
+        }
         let path = path.clone();
         if self.one_scroll() {
             if self.folded.remove(&path) {
@@ -2497,6 +2517,31 @@ mod tests {
             Ok(FetchBody::ChangedFile { patch }),
             cx,
         );
+    }
+
+    #[gpui::test]
+    fn a_link_selects_its_turn_file_after_the_listing_arrives(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        let scope = ChangeScope::Turn {
+            session: recipient(false).id,
+            prompt: format!("{:026}", 2).parse().unwrap(),
+        };
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+            view.show_scope(scope.clone(), cx);
+            view.show_turn_file("src/b.rs".into(), cx);
+        });
+        listed(&view, cx);
+        listed_files(&view, &["a.txt", "src/b.rs"], cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.scope, scope);
+            assert_eq!(view.current(), Some(1));
+        });
     }
 
     /// The seen count the panel waits past, if it waits.

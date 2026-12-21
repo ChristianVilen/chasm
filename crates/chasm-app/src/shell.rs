@@ -20,6 +20,7 @@ mod debug_info;
 mod desktop;
 mod diagnostics;
 mod edit;
+mod link_diff;
 #[cfg(target_os = "linux")]
 pub(crate) use desktop::open_url;
 mod former;

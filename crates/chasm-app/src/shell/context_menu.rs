@@ -395,6 +395,18 @@ impl Shell {
                         menu::Pick::Processes(scope) => this.open_processes(scope, window, cx),
                         menu::Pick::OpenUrl(url) => crate::dev_control::open_url(&url, cx),
                         menu::Pick::Copy(text) => this.copy(text, cx),
+                        menu::Pick::OpenDiff => {
+                            if let Some(MenuTarget::File(file)) = target
+                                && let Some((session, prompt)) = file.turn
+                                && let Some(worktree) = this.link_worktree(session, &file)
+                            {
+                                let scope = chasm_protocol::ChangeScope::Turn { session, prompt };
+                                this.open_changes_at(worktree, scope, window, cx);
+                                if let Some(view) = this.shown_changes().cloned() {
+                                    view.update(cx, |view, cx| view.show_turn_file(file.path, cx));
+                                }
+                            }
+                        }
                         menu::Pick::CopyDiff(diff) => {
                             cx.write_to_clipboard(ClipboardItem::new_string(diff));
                             this.hint("Copied diff", cx);

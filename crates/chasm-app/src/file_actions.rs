@@ -3,8 +3,8 @@
 //! its diff. A button shown on the row's hover copies the file's path; a
 //! right-click opens the file's menu ([`crate::sidebar::menu::file_menu`]),
 //! which the shell draws. A right-click on a file a chat links to opens
-//! the same menu, without the diff. A right-click on an image in a chat
-//! opens a menu copying the image, with its file's items where it is one.
+//! the same menu with a jump to its latest turn when available. An image
+//! in a chat has a menu copying it, with its file's items where it is one.
 
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
@@ -28,6 +28,8 @@ pub struct FileTarget {
     pub diff: Option<String>,
     /// It is a changed file, whose menu offers its diff.
     pub changed: bool,
+    /// The latest turn with a verified change to this linked path.
+    pub turn: Option<(chasm_model::SessionId, chasm_model::ActionId)>,
     /// The line it opens in the editor at, counted from 1.
     pub line: Option<u32>,
     /// It was there when the menu opened, so it can be opened or revealed.
@@ -53,6 +55,7 @@ impl FileTarget {
             path,
             diff,
             changed: true,
+            turn: None,
             line: None,
         }
     }
@@ -73,6 +76,7 @@ impl FileTarget {
             path: shown,
             diff: None,
             changed: false,
+            turn: None,
             line,
             exists: path.exists(),
         }
