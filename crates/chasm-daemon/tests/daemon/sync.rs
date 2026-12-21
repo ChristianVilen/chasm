@@ -505,6 +505,19 @@ impl Raw {
     fn recv(&mut self) -> Option<ServerMsg> {
         wire::read(&mut self.read).unwrap()
     }
+
+    /// Whether chasmd closed the connection after what it already sent. A
+    /// `try_send` that reached chasmd's socket before it closed leaves
+    /// unread data there, so Linux resets the connection instead of ending
+    /// it.
+    fn closed(&mut self) -> bool {
+        match wire::read::<ServerMsg>(&mut self.read) {
+            Ok(None) => true,
+            Err(wire::Error::Io(e)) if e.kind() == std::io::ErrorKind::ConnectionReset => true,
+            Ok(Some(msg)) => panic!("expected the connection closed, got {msg:?}"),
+            Err(e) => panic!("expected the connection closed: {e:?}"),
+        }
+    }
 }
 
 #[test]
@@ -664,7 +677,7 @@ fn skew_ui_lock_and_actions() {
         sub: chasm_protocol::SubId(1),
         topic: chasm_protocol::Topic::Index {},
     });
-    assert_eq!(v1.recv(), None, "closed without a snapshot");
+    assert!(v1.closed(), "closed without a snapshot");
 
     // Another channel's client can't stop this chasmd.
     let mut stranger = Raw::connect(paths);
@@ -685,7 +698,7 @@ fn skew_ui_lock_and_actions() {
     stranger.try_send(&ClientMsg::ShutdownForUpgrade {
         build_seq: u64::MAX,
     });
-    assert_eq!(stranger.recv(), None);
+    assert!(stranger.closed());
 
     // One app per channel, and a second can't stop chasmd under the first.
     let mut app = Raw::hello(paths, ClientKind::App, PROTOCOL, ours);
@@ -700,7 +713,7 @@ fn skew_ui_lock_and_actions() {
     second.try_send(&ClientMsg::ShutdownForUpgrade {
         build_seq: u64::MAX,
     });
-    assert_eq!(second.recv(), None);
+    assert!(second.closed());
     assert!(live.env.status().is_some(), "chasmd still serves");
 
     // An action on an unknown target is rejected, and one chasmd can't
