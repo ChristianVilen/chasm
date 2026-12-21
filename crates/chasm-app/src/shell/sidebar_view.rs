@@ -2288,6 +2288,85 @@ pub(super) mod tests {
         assert!(inside(heading.unwrap(), view), "{heading:?} {view:?}");
     }
 
+    /// Where a second worktree's card, its header and its lines are
+    /// drawn while it holds `agents` agents, beside a first that keeps
+    /// the project listed.
+    fn card_drawn(
+        shell: &Entity<Shell>,
+        cx: &mut VisualTestContext,
+        agents: u16,
+    ) -> (
+        gpui::Bounds<gpui::Pixels>,
+        gpui::Bounds<gpui::Pixels>,
+        Vec<gpui::Bounds<gpui::Pixels>>,
+    ) {
+        // Agents 3 to 5 are the second worktree's.
+        let kept = |n: u16| n < 3 + agents;
+        let rows: Vec<_> = (rows_of(2, 3, 0).into_iter())
+            .filter(|row| match row {
+                chasm_protocol::Row::Session(s) => kept(s.created_ms as u16),
+                _ => true,
+            })
+            .collect();
+        shell.update(cx, |shell, cx| {
+            shell.model = Rc::new(SidebarModel::build_placed(rows.iter()));
+            shell.sidebar_rev += 1;
+            cx.notify();
+        });
+        draw_frames(cx);
+        let card = cx
+            .debug_bounds("worktree-card-/w/1")
+            .expect("the card is drawn");
+        let header = cx
+            .debug_bounds("worktree-/w/1")
+            .expect("the header is drawn");
+        let mut lines: Vec<_> = (3..3 + agents)
+            .map(|n| {
+                let id = format!("agent-01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").leak();
+                cx.debug_bounds(id).expect("the line is drawn")
+            })
+            .collect();
+        lines.sort_by(|a, b| a.top().partial_cmp(&b.top()).unwrap());
+        (card, header, lines)
+    }
+
+    #[gpui::test]
+    fn a_card_pads_its_header_and_lines_alike_however_many_follow(cx: &mut TestAppContext) {
+        let (shell, cx, _) = mount_listing(cx, rows_of(2, 3, 0));
+        let (card, header, _) = card_drawn(&shell, cx, 0);
+        let above = header.top() - card.top();
+        // Alone, the header sits in the middle of its card.
+        assert_eq!(
+            card.bottom() - header.bottom(),
+            above,
+            "{card:?} {header:?}"
+        );
+
+        let (card, header, lines) = card_drawn(&shell, cx, 1);
+        assert_eq!(header.top() - card.top(), above, "{card:?} {header:?}");
+        let first = lines[0].top() - card.top();
+        // As far from the card's bottom as from its sides.
+        let side = lines[0].left() - card.left();
+        assert_eq!(
+            card.bottom() - lines[0].bottom(),
+            side,
+            "{card:?} {lines:?}"
+        );
+        let under_header = lines[0].top() - header.bottom();
+
+        for agents in [2, 3] {
+            let (card, header, lines) = card_drawn(&shell, cx, agents);
+            assert_eq!(header.top() - card.top(), above, "{card:?} {header:?}");
+            assert_eq!(lines[0].top() - card.top(), first, "{card:?} {lines:?}");
+            let last = lines.last().unwrap();
+            assert_eq!(card.bottom() - last.bottom(), side, "{card:?} {lines:?}");
+            // As far from the header as from each other.
+            for pair in lines.windows(2) {
+                assert_eq!(pair[1].top() - pair[0].bottom(), under_header, "{lines:?}");
+            }
+        }
+    }
+
     #[gpui::test]
     fn a_switch_to_a_worktree_shows_its_card_under_the_heading(cx: &mut TestAppContext) {
         let (shell, cx, _) = mount_listing(cx, projects(12, 3));

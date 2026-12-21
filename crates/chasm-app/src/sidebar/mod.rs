@@ -1768,14 +1768,14 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
     pr_card::hook(badge, id, pr)
 }
 
-fn card_frame(on: bool, quiet: bool) -> Div {
+/// A card's frame: the same padding above its header and below what it
+/// holds, so its header sits in one place however many rows follow it.
+fn card_frame(on: bool) -> Div {
     div()
         .flex_none()
         .flex()
         .flex_col()
-        // With the lines' side margins, a highlighted line sits 4px in
-        // from the card's sides and bottom.
-        .when(!quiet, |d| d.pt(style::space::S2).pb(style::space::S4))
+        .py(style::space::S2)
         .rounded(style::radius::R8)
         .border_1()
         .border_color(if on {
@@ -2004,7 +2004,9 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let header = worktree_hover::hook(header, &cx.props.peek.worktree, worktree);
     let badge = header_badge.map(|w| folded_badge(w, cx));
     let lead_badges = header_badge.is_none();
-    card_frame(on, quiet)
+    let card_id = format!("worktree-card-{}", group.path);
+    card_frame(on)
+        .debug_selector(move || card_id)
         .child(match badge {
             Some(badge) => div()
                 .flex()
@@ -2014,27 +2016,20 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .into_any_element(),
             None => header.into_any_element(),
         })
-        .child(
-            line_stack()
-                .children(
-                    card.lines
-                        .iter()
-                        .enumerate()
-                        .zip(tab_ends(&card.lines))
-                        .map(|((k, l), ends)| {
-                            let element = match card.workers_at(k) {
-                                Some(w) => {
-                                    lead_group(l, w, worktree, lead_badges, cx).into_any_element()
-                                }
-                                None => line_styled(l, cx, |f| tab_drag_source(f, l, worktree, cx)),
-                            };
-                            tab_target(element, l, ends, worktree, windows.clone(), cx)
-                        }),
-                )
-                .children(
-                    (cx.props.strays.of_worktree(worktree).iter()).map(|s| stray_line(s, cx)),
+        .children(card_rows(
+            (card.lines.iter().enumerate().zip(tab_ends(&card.lines)))
+                .map(|((k, l), ends)| {
+                    let element = match card.workers_at(k) {
+                        Some(w) => lead_group(l, w, worktree, lead_badges, cx).into_any_element(),
+                        None => line_styled(l, cx, |f| tab_drag_source(f, l, worktree, cx)),
+                    };
+                    tab_target(element, l, ends, worktree, windows.clone(), cx).into_any_element()
+                })
+                .chain(
+                    (cx.props.strays.of_worktree(worktree).iter())
+                        .map(|s| stray_line(s, cx).into_any_element()),
                 ),
-        )
+        ))
 }
 
 /// The glyph a worktree's line leads with while `state`.
@@ -2093,7 +2088,7 @@ fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
 
 /// Lines outside every listed worktree, under `label`.
 fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
-    card_frame(false, false)
+    card_frame(false)
         .child(
             div()
                 .flex()
@@ -2104,7 +2099,7 @@ fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
                 .text_color(style::faint())
                 .child(SharedString::from(label.to_owned())),
         )
-        .child(line_stack().children(lines.iter().map(|l| line(l, cx))))
+        .children(card_rows(lines.iter().map(|l| line(l, cx))))
 }
 
 /// The glyph and semantic colour role of an agent's state: what it waits on,

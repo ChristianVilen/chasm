@@ -6,8 +6,10 @@ use super::*;
 use chasm_ui::fade::Hover;
 
 pub(super) fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
+    let selector = id.clone();
     div()
         .id(id)
+        .debug_selector(move || selector.to_string())
         .flex_none()
         .flex()
         .flex_col()
@@ -28,6 +30,15 @@ pub(super) fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
 /// as a lead's worker rows are.
 pub(super) fn line_stack() -> Div {
     div().flex().flex_col().gap(px(2.))
+}
+
+/// A card's rows under its header, none when there are none: as far from
+/// the header as from each other, and with the card's own padding, as far
+/// from its bottom as from its sides. No row's place depends on the rows
+/// after it, and a card without rows is its header alone.
+pub(super) fn card_rows(rows: impl IntoIterator<Item = AnyElement>) -> Option<Div> {
+    let rows: Vec<AnyElement> = rows.into_iter().collect();
+    (!rows.is_empty()).then(|| line_stack().pt(px(2.)).pb(style::space::S2).children(rows))
 }
 
 pub(super) fn l1() -> Div {
@@ -795,7 +806,7 @@ pub(super) fn former_card(card: &focus::FormerCard, cx: &Ctx) -> Div {
         .props
         .selected
         .is_some_and(|s| card.lines.iter().any(|l| l.shows(s)));
-    card_frame(selected, false)
+    card_frame(selected)
         .child(
             div()
                 .flex()
@@ -828,16 +839,14 @@ pub(super) fn former_card(card: &focus::FormerCard, cx: &Ctx) -> Div {
                 )))
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
         )
-        .child(
-            line_stack()
-                .children(card.lines.iter().map(|l| line(l, cx)))
-                .children(
-                    card.removed
-                        .iter()
-                        .flat_map(|gone| cx.props.strays.of_removed(gone))
-                        .map(|s| stray_line(s, cx)),
-                ),
-        )
+        .children(card_rows(
+            (card.lines.iter().map(|l| line(l, cx))).chain(
+                card.removed
+                    .iter()
+                    .flat_map(|gone| cx.props.strays.of_removed(gone))
+                    .map(|s| stray_line(s, cx).into_any_element()),
+            ),
+        ))
 }
 
 /// The strip of buttons over the end of a line's first row, shown while
