@@ -1586,6 +1586,8 @@ mod tests {
         let (chats, cx) = mount_split(cx);
         let chat = &chats[0];
         let mut model = chasm_model::ModelOption {
+            description: None,
+            resolved: None,
             id: "custom".into(),
             name: "Custom".into(),
             provider: None,
@@ -1636,6 +1638,8 @@ mod tests {
             ..Default::default()
         });
         snapshot.state.models.push(chasm_model::ModelOption {
+            description: None,
+            resolved: None,
             id: "custom".into(),
             name: "Custom".into(),
             provider: None,
@@ -1682,6 +1686,8 @@ mod tests {
     fn effort_keys_step_from_the_model_default_and_keep_the_selection(cx: &mut TestAppContext) {
         let mut snapshot = live(1, "keep this draft");
         snapshot.state.models.push(chasm_model::ModelOption {
+            description: None,
+            resolved: None,
             id: "custom".into(),
             name: "Custom".into(),
             provider: None,
@@ -1914,6 +1920,8 @@ mod tests {
             source: None,
         });
         claude.state.models.push(ModelOption {
+            description: None,
+            resolved: None,
             id: "opus".into(),
             name: "Opus".into(),
             provider: None,
@@ -2035,6 +2043,8 @@ mod tests {
 
         // Its list names the model.
         let sol = ModelOption {
+            description: None,
+            resolved: None,
             id: "openai/gpt-6.2-sol".into(),
             name: "GPT-6.2 Sol".into(),
             provider: Some("openai".into()),
@@ -2065,6 +2075,8 @@ mod tests {
             catalog: Some(chasm_protocol::CommandCatalog {
                 commands: Vec::new(),
                 models: vec![chasm_model::ModelOption {
+                    description: None,
+                    resolved: None,
                     id: "local/tiny".into(),
                     name: "Tiny".into(),
                     provider: None,
@@ -2273,6 +2285,8 @@ mod tests {
         snapshot.state.model = Some("plain".into());
         snapshot.state.effort = Some(Harness::Pi.efforts()[0].into());
         snapshot.state.models.push(chasm_model::ModelOption {
+            description: None,
+            resolved: None,
             id: "plain".into(),
             name: "Plain".into(),
             provider: None,

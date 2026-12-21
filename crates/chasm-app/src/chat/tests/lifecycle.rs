@@ -23,6 +23,10 @@ fn an_unselected_panes_chat_recedes_to_the_configured_opacity(cx: &mut TestAppCo
 fn a_new_model_name_is_told_once(cx: &mut TestAppContext) {
     let (host, cx) = mount(cx);
     let chat = cx.update(|_, cx| host.read(cx).left.clone());
+    // The models Claude lists, which name the one it runs.
+    let mut snapshot = live(0, "");
+    snapshot.state = crate::subagents::fixtures::claude_live();
+    serve_live(cx, vec![(1, snapshot)], 0);
     let told = Rc::new(std::cell::Cell::new(0));
     let _sub = cx.update(|_, cx| {
         let told = told.clone();

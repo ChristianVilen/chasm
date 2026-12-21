@@ -1601,7 +1601,8 @@ fn an_agent_preset_sets_the_start_and_flags_override_it() {
     let config = chasm.home.path().join("config.yaml");
     std::fs::write(
         &config,
-        "agents:\n  presets:\n    quick: { model: opus, effort: low }\n    bad: { model: gpt }\n",
+        "agents:\n  presets:\n    quick: { model: opus, effort: low }\n    \
+         bad: { harness: pi, model: gpt }\n    odd: { model: gpt }\n",
     )
     .unwrap();
     let run = |args: &[&str]| {
@@ -1614,6 +1615,11 @@ fn an_agent_preset_sets_the_start_and_flags_override_it() {
     for (preset, wants) in [
         ("nope", "no agent preset \"nope\""),
         ("bad", "agents.presets.bad.model"),
+        // Claude's models are those it lists.
+        (
+            "odd",
+            "unknown model \"gpt\" for claude; one of opus, fable",
+        ),
     ] {
         let out = run(&["agent", "new", "-a", preset, "done x"]);
         assert!(!out.status.success(), "{}", text(&out));

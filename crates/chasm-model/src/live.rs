@@ -108,8 +108,7 @@ pub struct LiveState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<AgentCommand>,
     /// The models the agent last listed as ones a session can switch to,
-    /// kept across runs; empty for a harness whose models chasm knows
-    /// itself ([`Harness::models`](crate::Harness::models)).
+    /// kept across runs; empty until it lists them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelOption>,
     /// Speed the provider reported, independent of any pending user choice.
@@ -337,7 +336,7 @@ impl SpeedReport {
 }
 
 /// A model the agent listed as one a session can switch to.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
     /// What the agent takes to switch to it.
     pub id: String,
@@ -360,6 +359,14 @@ pub struct ModelOption {
     pub default_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub speeds: Vec<SpeedTier>,
+    /// What it is for, as the agent's own picker says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The model ID it stands for, where `id` is an alias the agent
+    /// resolves, as Claude Code's `opus` is `claude-opus-5-5`: the agent
+    /// reports the model it runs by this ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
 }
 
 impl ModelOption {
@@ -367,21 +374,22 @@ impl ModelOption {
         self.speeds.iter().any(|t| t.id == tier)
     }
 
-    /// Claude lists several aliases for the same resolved model.
+    /// The model `id` is among `models` ([`find`](Self::find)), else the
+    /// one the agent marks its default.
     pub fn speed_model<'a>(models: &'a [Self], id: Option<&str>) -> Option<&'a Self> {
         match id {
-            Some(id) => models
-                .iter()
-                .find(|m| m.id == id)
-                .or_else(|| models.iter().find(|m| m.name == id)),
+            Some(id) => Self::find(models, id),
             None => models.iter().find(|m| m.default),
         }
     }
 
-    /// The model of this ID among `models`; else the only one whose ID
-    /// ends in `/` and `id`, a model named without its provider, as Pi's
-    /// settings may; else the only one named `id`, as agy's settings name
-    /// a model.
+    /// The model of this ID among `models`; else the first that resolves
+    /// to `id` ([`resolved`](Self::resolved)), in a cloud provider's form
+    /// or not ([`canonical_model_id`](crate::canonical_model_id)), with a
+    /// `[1m]` window or without; else the
+    /// only one whose ID ends in `/` and `id`, a model named without its
+    /// provider, as Pi's settings may; else the only one named `id`, as
+    /// agy's settings name a model.
     pub fn find<'a>(models: &'a [Self], id: &str) -> Option<&'a Self> {
         if id.is_empty() {
             return None;
@@ -393,6 +401,15 @@ impl ModelOption {
             .iter()
             .find(|m| m.id == id)
             .or_else(|| {
+                let canonical = crate::canonical_model_id(id);
+                // `claude-opus-5-5[1m]` is `opus` unless `opus[1m]` is listed.
+                let base = canonical.split_once('[').map(|(base, _)| base);
+                let resolves = |to: &dyn Fn(&str) -> bool| {
+                    (models.iter()).find(|m| m.resolved.as_deref().is_some_and(to))
+                };
+                resolves(&|r| r == id || r == canonical).or_else(|| resolves(&|r| Some(r) == base))
+            })
+            .or_else(|| {
                 only(
                     (models.iter())
                         .filter(|m| m.id.strip_suffix(id).is_some_and(|p| p.ends_with('/'))),
@@ -403,9 +420,9 @@ impl ModelOption {
 }
 
 impl LiveState {
-    /// The listed model whose ID is `model`.
+    /// The listed model `model` is, as [`ModelOption::find`] has it.
     pub fn model_option(&self, model: &str) -> Option<&ModelOption> {
-        self.models.iter().find(|m| m.id == model)
+        ModelOption::find(&self.models, model)
     }
 }
 
@@ -1365,6 +1382,8 @@ mod model_option_tests {
 
     fn option(id: &str) -> ModelOption {
         ModelOption {
+            description: None,
+            resolved: None,
             id: id.into(),
             name: id.into(),
             provider: None,

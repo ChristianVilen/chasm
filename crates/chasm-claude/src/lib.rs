@@ -88,24 +88,44 @@ pub use commands::initialize_commands;
 pub use mapper::{Mapper, command_prompt};
 pub use tools::{content_text, tool_kind};
 
-/// Model aliases and resolved IDs from Claude's initialize response. Only
-/// explicit support enables Fast. The default alias resolves to its exact ID.
-pub fn speed_models(answer: &serde_json::Value) -> Vec<chasm_model::ModelOption> {
-    answer["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
+/// The models Claude's `initialize` answer lists, in its order, as its
+/// `/model` picker offers them: each by what Claude takes (an alias such as
+/// `opus`, or a model ID), named and described as Claude names them, with
+/// the model ID it resolves to and the efforts it takes. Its `default`
+/// entry isn't one: chasm shows what a session starts on otherwise, and
+/// marks the model it resolves to the default instead. Only explicit
+/// support enables Fast.
+pub fn listed_models(answer: &serde_json::Value) -> Vec<chasm_model::ModelOption> {
+    let listed = answer["models"].as_array().map_or(&[][..], Vec::as_slice);
+    let default = (listed.iter())
+        .find(|m| m["value"] == "default")
+        .and_then(|m| m["resolvedModel"].as_str());
+    let mut models: Vec<_> = listed
+        .iter()
         .filter_map(|m| {
-            let id = m["value"].as_str()?;
-            let resolved = m["resolvedModel"].as_str().unwrap_or(id);
+            let id = m["value"]
+                .as_str()
+                .filter(|id| !id.is_empty() && *id != "default")?;
+            let resolved = m["resolvedModel"].as_str().filter(|r| !r.is_empty());
+            let name = (m["displayName"].as_str().filter(|n| !n.is_empty())).map_or_else(
+                || chasm_model::model_short_name(resolved.unwrap_or(id)),
+                str::to_owned,
+            );
             let fast = m["supportsFastMode"] == true && m["disabled"] != true;
+            let efforts = match m["supportsEffort"] == true {
+                true => (m["supportedEffortLevels"].as_array().into_iter().flatten())
+                    .filter_map(|e| e.as_str().filter(|e| !e.is_empty()))
+                    .map(str::to_owned)
+                    .collect(),
+                false => Vec::new(),
+            };
             Some(chasm_model::ModelOption {
                 id: id.into(),
-                name: resolved.into(),
+                name,
                 provider: None,
-                default: id == "default",
+                default: false,
                 default_effort: None,
-                efforts: Vec::new(),
+                efforts,
                 speeds: if fast {
                     vec![chasm_model::SpeedTier {
                         id: "fast".into(),
@@ -115,9 +135,19 @@ pub fn speed_models(answer: &serde_json::Value) -> Vec<chasm_model::ModelOption>
                 } else {
                     Vec::new()
                 },
+                description: (m["description"].as_str())
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_owned),
+                resolved: resolved.map(str::to_owned),
             })
         })
-        .collect()
+        .collect();
+    if let Some(default) = default
+        && let Some(model) = (models.iter_mut()).find(|m| m.resolved.as_deref() == Some(default))
+    {
+        model.default = true;
+    }
+    models
 }
 
 /// What a `get_settings` answer says of the effort Claude's next turn

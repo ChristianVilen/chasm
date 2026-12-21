@@ -1200,7 +1200,7 @@ impl Mapper {
                     self.set_model(model, out);
                 }
                 report_speed(answer, out);
-                let models = crate::speed_models(answer);
+                let models = crate::listed_models(answer);
                 if !models.is_empty() {
                     out.push(CanonicalEvent::Models { models });
                     let unsupported: Vec<_> = answer["models"]

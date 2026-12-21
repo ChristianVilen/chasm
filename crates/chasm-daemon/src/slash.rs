@@ -520,7 +520,7 @@ impl Slash {
             None => entry.models.iter().find(|m| m.default),
         };
         let started = match model {
-            Some(m) => entry.started.iter().find(|s| same_model(m, &s.model)),
+            Some(m) => (entry.started.iter()).find(|s| same_model(&entry.models, m, &s.model)),
             None => entry.started.first(),
         };
         let effort = match started {
@@ -599,9 +599,15 @@ fn seed(
 }
 
 /// Whether models `a` and `b` are one: by ID, or an alias such as `opus`
-/// and the ID of the version it stands for.
-pub(crate) fn same_model(a: &str, b: &str) -> bool {
-    a == b || chasm_model::model_short_name(a) == chasm_model::model_short_name(b)
+/// and the ID of the version it stands for among `models`, as listed.
+pub(crate) fn same_model(models: &[ModelOption], a: &str, b: &str) -> bool {
+    let resolved = |m| {
+        ModelOption::find(models, m)
+            .and_then(|o| o.resolved.as_deref())
+            .unwrap_or(m)
+    };
+    a == b
+        || chasm_model::model_short_name(resolved(a)) == chasm_model::model_short_name(resolved(b))
 }
 
 /// The most commands a list keeps.
@@ -1148,6 +1154,8 @@ mod warm_tests {
 
     fn model(id: &str, name: &str) -> ModelOption {
         ModelOption {
+            description: None,
+            resolved: None,
             id: id.into(),
             name: name.into(),
             provider: None,

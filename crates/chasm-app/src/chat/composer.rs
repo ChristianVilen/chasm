@@ -2558,13 +2558,7 @@ impl ChatView {
         let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
         let listed = self.display_models(cx);
         let default = self.facts.as_ref().and_then(|f| f.defaults.model.as_ref());
-        let mut view = meta::ModelView::of(
-            harness,
-            listed,
-            reported.as_deref(),
-            chosen.as_deref(),
-            default,
-        );
+        let mut view = meta::ModelView::of(listed, reported.as_deref(), chosen.as_deref(), default);
         let listing = self.model_listing(cx);
         if listing {
             view.now = None;
@@ -2596,27 +2590,16 @@ impl ChatView {
                 .checked(is_checked)
                 .when_some(subtitle, MenuItem::subtitle)
         };
-        if harness.caps().reported_models {
-            // Not another harness's, while a change of harness is on its way.
-            let listed = (self.live_ref(cx))
-                .filter(|_| !self.harness_pending())
-                .map_or(&[][..], |l| l.models());
-            meta::picker_models(listed, hide_older, checked)
-                .map(|m| choice(m.id.clone(), m.name.clone(), m.provider.clone()))
-                .collect()
-        } else {
-            harness
-                .models()
-                .iter()
-                .map(|m| {
-                    choice(
-                        m.id.to_owned(),
-                        m.name.to_owned(),
-                        Some(m.description.to_owned()),
-                    )
-                })
-                .collect()
-        }
+        // Not another harness's, while a change of harness is on its way.
+        let listed = (self.live_ref(cx))
+            .filter(|_| !self.harness_pending())
+            .map_or(&[][..], |l| l.models());
+        meta::picker_models(listed, hide_older, checked)
+            .map(|m| {
+                let subtitle = m.description.clone().or_else(|| m.provider.clone());
+                choice(m.id.clone(), m.name.clone(), subtitle)
+            })
+            .collect()
     }
 
     /// The session's model, with a menu to choose the one its next turns
@@ -3560,6 +3543,8 @@ mod tests {
 
     fn model(id: &str) -> ModelOption {
         ModelOption {
+            description: None,
+            resolved: None,
             id: id.into(),
             name: "Same label".into(),
             provider: None,

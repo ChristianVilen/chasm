@@ -37,11 +37,10 @@ pub(super) struct ModelView {
 
 impl ModelView {
     /// From the model the agent `reported` and the one `chosen` for the
-    /// session's next turns: one of `harness`'s models, or of those the
-    /// agent `listed` if it lists its own. With neither, the model the
-    /// agent starts with, by `default`, if that is known.
+    /// session's next turns, named as the agent `listed` them. With
+    /// neither, the model the agent starts with, by `default`, if that is
+    /// known.
     pub fn of(
-        harness: Harness,
         listed: &[ModelOption],
         reported: Option<&str>,
         chosen: Option<&str>,
@@ -49,9 +48,9 @@ impl ModelView {
     ) -> Self {
         if reported.is_none() && chosen.is_none() {
             return match default {
-                Some(Preset::Set { value }) => Self::of(harness, listed, Some(value), None, None),
+                Some(Preset::Set { value }) => Self::of(listed, Some(value), None, None),
                 Some(Preset::Fallback { value }) => Self {
-                    now: (Self::of(harness, listed, Some(value), None, None).now)
+                    now: (Self::of(listed, Some(value), None, None).now)
                         .map(|name| format!("Default ({name})")),
                     next: None,
                     checked: None,
@@ -63,30 +62,18 @@ impl ModelView {
                 },
             };
         }
-        if harness.caps().reported_models {
-            let name = |m: &str| {
-                ModelOption::find(listed, m).map_or_else(|| model_short_name(m), |o| o.name.clone())
-            };
-            let next = chosen.filter(|c| reported.is_some_and(|r| r != *c));
-            return Self {
-                now: next.or(reported).or(chosen).map(name),
-                next: next.map(name),
-                checked: chosen
-                    .or(reported)
-                    .and_then(|m| ModelOption::find(listed, m))
-                    .map(|o| o.id.clone()),
-            };
-        }
-        let reported_choice = reported.and_then(|m| harness.model_choice(m));
-        let next =
-            chosen.filter(|c| reported.is_some() && reported_choice.is_none_or(|r| r.id != *c));
+        let name = |m: &str| {
+            ModelOption::find(listed, m).map_or_else(|| model_short_name(m), |o| o.name.clone())
+        };
+        // A choice the agent reports by the ID it resolves to is taken.
+        let found = |m: &str| ModelOption::find(listed, m).map(|o| &o.id);
+        let next = chosen.filter(|c| {
+            reported.is_some_and(|r| r != *c && found(r).is_none_or(|r| Some(r) != found(c)))
+        });
         Self {
-            now: next.or(reported).or(chosen).map(model_short_name),
-            next: next.map(model_short_name),
-            checked: chosen
-                .and_then(|c| harness.model_choice(c))
-                .or(reported_choice)
-                .map(|c| c.id.to_owned()),
+            now: next.or(reported).or(chosen).map(name),
+            next: next.map(name),
+            checked: chosen.or(reported).and_then(found).cloned(),
         }
     }
 }
@@ -515,47 +502,67 @@ pub(super) mod tests {
         }
     }
 
+    /// Claude Code's models, as its `initialize` answer lists them.
+    fn claude_listed() -> Vec<ModelOption> {
+        let option = |id: &str, name: &str, resolved: &str| ModelOption {
+            id: id.into(),
+            name: name.into(),
+            resolved: Some(resolved.into()),
+            ..Default::default()
+        };
+        vec![
+            option("opus", "Opus 5.5", "claude-opus-5-5"),
+            option("sonnet", "Sonnet 5.5", "claude-sonnet-5-5"),
+            option("haiku", "Haiku 5.5", "claude-haiku-5-5"),
+            option("claude-opus-4-6", "Opus 4.6", "claude-opus-4-6"),
+        ]
+    }
+
     #[test]
     fn before_its_first_run_the_pill_names_the_model_it_starts_with() {
+        let claude = claude_listed();
         let set = |v: &str| Preset::Set { value: v.into() };
         let fallback = |v: &str| Preset::Fallback { value: v.into() };
-        let view = |harness, chosen, default: Option<&Preset>| {
-            let v = ModelView::of(harness, &[], None, chosen, default);
+        let view = |listed, chosen, default: Option<&Preset>| {
+            let v = ModelView::of(listed, None, chosen, default);
             (v.now, v.next, v.checked)
         };
         let s = |s: &str| Some(s.to_owned());
         // Its settings name it: as if the agent had reported it.
         let opus = set("opus");
         assert_eq!(
-            view(Harness::Claude, None, Some(&opus)),
+            view(&claude, None, Some(&opus)),
             (s("Opus 5.5"), None, s("opus"))
         );
         let id = set("claude-sonnet-5-5[1m]");
         assert_eq!(
-            view(Harness::Claude, None, Some(&id)),
-            (s("Sonnet 5.5 1M"), None, s("sonnet"))
+            view(&claude, None, Some(&id)),
+            (s("Sonnet 5.5"), None, s("sonnet"))
         );
         // A choice stands over it.
         assert_eq!(
-            view(Harness::Claude, Some("haiku"), Some(&opus)),
+            view(&claude, Some("haiku"), Some(&opus)),
             (s("Haiku 5.5"), None, s("haiku"))
         );
         // The harness's own default, said to be one and checking nothing.
         let fb = fallback("claude-opus-5-5");
         assert_eq!(
-            view(Harness::Claude, None, Some(&fb)),
+            view(&claude, None, Some(&fb)),
             (s("Default (Opus 5.5)"), None, None)
         );
+        // Before the models are listed, a Claude ID still reads as a name.
+        assert_eq!(view(&[], None, Some(&fb)).0, s("Default (Opus 5.5)"));
         let codex = set("gpt-6-astra");
-        assert_eq!(view(Harness::Codex, None, Some(&codex)).0, s("gpt-6-astra"));
+        assert_eq!(view(&[], None, Some(&codex)).0, s("gpt-6-astra"));
         // Unknown: the pill says so in words.
-        assert_eq!(view(Harness::Codex, None, None), (None, None, None));
+        assert_eq!(view(&[], None, None), (None, None, None));
         assert_eq!(DEFAULT_MODEL, "Default model");
     }
 
     #[test]
     fn the_pill_shows_the_model_now_and_the_next_turns() {
-        let view = |reported, chosen| ModelView::of(Harness::Claude, &[], reported, chosen, None);
+        let claude = claude_listed();
+        let view = |reported, chosen| ModelView::of(&claude, reported, chosen, None);
         let names = |v: ModelView| (v.now, v.next, v.checked);
         let s = |s: &str| Some(s.to_owned());
         // Nothing known yet; then a choice before the first turn.
@@ -591,15 +598,20 @@ pub(super) mod tests {
             )),
             (s("Opus 5.5"), None, s("opus"))
         );
-        // An alias names a family, whichever version it resolved to.
+        // Its 1M window is the alias's model.
         assert_eq!(
             names(view(Some("claude-opus-5-5[1m]"), Some("opus"))),
-            (s("Opus 5.5 1M"), None, s("opus"))
+            (s("Opus 5.5"), None, s("opus"))
         );
-        // A model that isn't a choice checks nothing.
+        // A pinned version is a choice of its own.
         assert_eq!(
-            names(view(Some("claude-3-5-sonnet-20241022"), None)),
-            (s("claude-3-5-sonnet-20241022"), None, None)
+            names(view(Some("claude-opus-5-5"), Some("claude-opus-4-6"))),
+            (s("Opus 4.6"), s("Opus 4.6"), s("claude-opus-4-6"))
+        );
+        // A model that isn't listed checks nothing.
+        assert_eq!(
+            names(view(Some("claude-fable-5-2"), None)),
+            (s("Fable 5.2"), None, None)
         );
     }
 
@@ -607,6 +619,8 @@ pub(super) mod tests {
     fn an_agent_that_lists_its_models_names_them_its_way() {
         let listed = [
             ModelOption {
+                description: None,
+                resolved: None,
                 id: "openai-codex/gpt-6.2-astra".into(),
                 name: "GPT-6.2 Astra".into(),
                 provider: Some("openai-codex".into()),
@@ -616,6 +630,8 @@ pub(super) mod tests {
                 speeds: Vec::new(),
             },
             ModelOption {
+                description: None,
+                resolved: None,
                 id: "openai/gpt-6.2-astra".into(),
                 name: "GPT-6.2 Astra".into(),
                 provider: Some("openai".into()),
@@ -625,6 +641,8 @@ pub(super) mod tests {
                 speeds: Vec::new(),
             },
             ModelOption {
+                description: None,
+                resolved: None,
                 id: "deepseek/deepseek-flash".into(),
                 name: "DeepSeek Flash".into(),
                 provider: Some("deepseek".into()),
@@ -634,7 +652,7 @@ pub(super) mod tests {
                 speeds: Vec::new(),
             },
         ];
-        let view = |reported, chosen| ModelView::of(Harness::Pi, &listed, reported, chosen, None);
+        let view = |reported, chosen| ModelView::of(&listed, reported, chosen, None);
         let names = |v: ModelView| (v.now, v.next, v.checked);
         let s = |s: &str| Some(s.to_owned());
         assert_eq!(

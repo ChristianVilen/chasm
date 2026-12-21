@@ -136,7 +136,7 @@ impl Harness {
                 stop_task: true,
                 subagent_items: true,
                 context_split: true,
-                reported_models: false,
+                reported_models: true,
                 approvals_mode: false,
                 goals: false,
                 side_chats: true,

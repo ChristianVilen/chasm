@@ -5857,9 +5857,9 @@ fn a_model_choice_applies_from_the_next_turn() {
         app.act(send(session, "second", SendMode::Queue)),
         done(None)
     );
-    // Only listed models are taken, and a replay is answered as before.
+    // Only a name Claude can take is, and a replay is answered as before.
     assert_eq!(
-        app.act(set_model(session, "claude-opus-5-5")),
+        app.act(set_model(session, " ")),
         rejected(Rejection::Unsupported {})
     );
     let id = chasm_client::new_action_id();

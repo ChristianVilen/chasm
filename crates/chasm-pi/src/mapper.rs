@@ -1248,6 +1248,8 @@ pub fn model_list(models: &Value) -> Vec<ModelOption> {
         .filter_map(|m| {
             let (provider, id) = (m["provider"].as_str()?, m["id"].as_str()?);
             Some(ModelOption {
+                description: None,
+                resolved: None,
                 name: m["name"]
                     .as_str()
                     .filter(|n| !n.trim().is_empty())

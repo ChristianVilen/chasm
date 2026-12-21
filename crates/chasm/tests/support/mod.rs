@@ -37,13 +37,14 @@ impl Chasm {
         for n in 0..agents {
             std::fs::write(fake.path().join(format!("script-{n}")), "### respond\n").unwrap();
         }
-        // Records each run's CHASM_SESSION before playing its script.
+        // Records each run's CHASM_SESSION before playing its script; a
+        // probe listing the commands and models is no run.
         let claude = home.path().join("claude");
         std::fs::write(
             &claude,
             format!(
                 "#!/bin/sh\n\
-                 echo \"$CHASM_SESSION\" >> '{fake}/sessions'\n\
+                 [ -n \"$CHASM_COMMAND_PROBE\" ] || echo \"$CHASM_SESSION\" >> '{fake}/sessions'\n\
                  FAKE_CLAUDE_DIR='{fake}' exec '{bin}' \"$@\"\n",
                 fake = fake.path().display(),
                 bin = claude::fake_claude().display(),

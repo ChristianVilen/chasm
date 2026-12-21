@@ -2450,8 +2450,10 @@ fn a_worktree_takes_a_model_and_effort_the_harness_offers() {
         }
         action
     };
-    let failed = failure(app.act(with("bad-model", Some("gpt"), None)));
-    assert!(failed.message.contains("unknown model"), "{failed:?}");
+    // Claude's models are those it lists; until it has, a name it can't
+    // take is refused.
+    let failed = failure(app.act(with("bad-model", Some(" "), None)));
+    assert!(failed.message.contains("isn't a model name"), "{failed:?}");
     let failed = failure(app.act(with("bad-effort", None, Some("huge"))));
     assert!(failed.message.contains("unknown effort"), "{failed:?}");
     assert!(!fx.path("bad-model").exists());

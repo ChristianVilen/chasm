@@ -65,6 +65,8 @@ pub fn group<'a>(variants: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<
             Some(ix) => ix,
             None => {
                 models.push(ModelOption {
+                    description: None,
+                    resolved: None,
                     id: base,
                     name: base_name,
                     provider: None,
@@ -111,6 +113,8 @@ mod tests {
 
     fn option(id: &str, name: &str, efforts: &[&str]) -> ModelOption {
         ModelOption {
+            description: None,
+            resolved: None,
             id: id.into(),
             name: name.into(),
             provider: None,

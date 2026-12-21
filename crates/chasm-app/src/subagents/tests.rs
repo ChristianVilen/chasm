@@ -557,6 +557,8 @@ fn a_report_claims_a_launch_not_yet_told_its_task() {
 #[test]
 fn an_agy_subagent_is_named_by_the_model_its_variant_is_of() {
     let neon = chasm_model::ModelOption {
+        description: None,
+        resolved: None,
         id: "gemini-4-neon".to_owned(),
         name: "Gemini 4 Neon".to_owned(),
         efforts: vec!["medium".to_owned(), "high".to_owned()],
@@ -594,6 +596,8 @@ fn an_agy_subagent_is_named_by_the_model_its_variant_is_of() {
 #[test]
 fn a_listed_name_is_kept_whole_as_the_leads_is() {
     let opus = chasm_model::ModelOption {
+        description: None,
+        resolved: None,
         id: "claude-opus-5-5".to_owned(),
         name: "Claude Opus 5.5".to_owned(),
         efforts: vec!["low".to_owned(), "high".to_owned()],
@@ -621,6 +625,8 @@ fn a_listed_name_is_kept_whole_as_the_leads_is() {
 #[test]
 fn an_exact_model_outranks_an_effort_of_an_earlier_one() {
     let option = |id: &str, name: &str, efforts: &[&str]| chasm_model::ModelOption {
+        description: None,
+        resolved: None,
         id: id.to_owned(),
         name: name.to_owned(),
         efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
@@ -658,6 +664,8 @@ fn its_clock_runs_on_from_its_launch_once_its_task_arrives() {
 #[test]
 fn a_subagent_runs_at_the_effort_its_launch_names() {
     let option = |id: &str, efforts: &[&str]| chasm_model::ModelOption {
+        description: None,
+        resolved: None,
         id: id.to_owned(),
         name: id.to_owned(),
         efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
@@ -690,12 +698,18 @@ fn a_subagent_runs_at_the_effort_its_launch_names() {
     );
     assert_eq!(named(Harness::Codex, "gpt-6-astra", None).effort, None);
     // A model the session doesn't list keeps what its launch named, with
-    // no scale to draw it on. Claude lists no model's efforts, and its
-    // scale is its harness's.
+    // no scale to draw it on.
     let unlisted = named(Harness::Codex, "gpt-6-nova", Some("low"));
     assert_eq!(unlisted.effort.as_deref(), Some("low"));
     assert!(unlisted.efforts.is_empty());
-    let claude = named(Harness::Claude, "claude-opus-5-5", Some("max"));
-    assert_eq!(claude.effort.as_deref(), Some("max"));
-    assert_eq!(claude.efforts, Harness::Claude.efforts());
+    // Claude's are the efforts of the model it lists, by alias or by the
+    // ID that resolves from it.
+    let claude = one(State::Working).live.models;
+    let mut agent = all(&one(State::Working)).remove(0);
+    agent.model = Some("claude-sonnet-5-5".into());
+    agent.effort = Some("max".into());
+    agent.name_model(Harness::Claude, &claude);
+    assert_eq!(agent.name(), "Sonnet 5.5");
+    assert_eq!(agent.effort.as_deref(), Some("max"));
+    assert_eq!(agent.efforts, Harness::Claude.efforts());
 }

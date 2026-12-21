@@ -340,9 +340,9 @@ fn read_tip(mut reader: impl std::io::BufRead) -> std::io::Result<Option<Past>> 
         if let Some(choice) = entry["message"]["model"]
             .as_str()
             .filter(|m| chasm_model::canonical_model_id(m) == *m)
-            .and_then(|m| Harness::Claude.model_choice(m))
+            .and_then(chasm_model::claude_alias)
         {
-            now.model = Some(choice.id.to_owned());
+            now.model = Some(choice);
         }
         let calls_tool = entry["message"]["content"]
             .as_array()

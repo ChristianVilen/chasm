@@ -370,16 +370,12 @@ pub(super) fn decide(
                 return Ok(rejected(Rejection::NotFound {}));
             };
             let harness = crate::harness::session_harness(tx, &id)?;
-            let caps = harness.caps();
             // Before its agent lists them, a model of the form it takes:
             // the choice is checked against the list the app offers it
             // from, and the agent when it runs.
-            let offered = if caps.reported_models && !live.models.is_empty() {
-                live.models.iter().any(|m| m.id == *model)
-            } else if caps.reported_models {
-                harness.check_model(model).is_ok()
-            } else {
-                harness.models().iter().any(|m| m.id == model)
+            let offered = match live.models.is_empty() {
+                false => live.models.iter().any(|m| m.id == *model),
+                true => harness.check_model(model).is_ok(),
             };
             if !offered {
                 return Ok(rejected(Rejection::Unsupported {}));

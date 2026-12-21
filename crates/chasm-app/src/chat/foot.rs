@@ -240,6 +240,8 @@ mod tests {
         let mut snapshot = live(1, "");
         snapshot.speed.tier = tier.map(Into::into);
         snapshot.state.models.push(ModelOption {
+            description: None,
+            resolved: None,
             id: "astra".into(),
             name: "GPT-6.3-Astra".into(),
             provider: None,

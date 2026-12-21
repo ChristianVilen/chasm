@@ -168,6 +168,26 @@ fn a_new_claude_session_lists_commands_before_its_agent_runs() {
     assert_eq!(snapshot.model_option("opus").unwrap().speeds[0].id, "fast");
     assert!(snapshot.model_option("haiku").unwrap().speeds.is_empty());
     assert!(snapshot.state.speed.is_none());
+    // Its models are those Claude lists, named and described its way;
+    // `default` is the model it resolves to.
+    let models: Vec<_> = (snapshot.models().iter())
+        .map(|m| (m.id.as_str(), m.name.as_str(), m.default))
+        .collect();
+    assert_eq!(
+        models,
+        [
+            ("opus", "Opus 5.5", true),
+            ("fable", "Fable 5.2", false),
+            ("sonnet", "Sonnet 5.5", false),
+            ("haiku", "Haiku 5.5", false),
+        ]
+    );
+    let haiku = snapshot.model_option("claude-haiku-5-5").unwrap();
+    assert_eq!(haiku.id, "haiku");
+    assert_eq!(
+        haiku.description.as_deref(),
+        Some("Fastest for quick answers")
+    );
 
     // Claude was started in the session's directory only to list them: no
     // session kept, no hooks or MCP servers, and no run of chasm's.
@@ -542,7 +562,9 @@ fn a_list_read_before_a_restart_is_shown_at_once_in_another_folder() {
     let shown = app.live(handle).unwrap();
     assert!(shown.commands_pending());
     assert_eq!(shown.commands(), read.commands());
+    // Claude's models, as it named them, before its probe here answers.
     assert_eq!(shown.models(), read.models());
+    assert_eq!(shown.model_option("fable").unwrap().name, "Fable 5.2");
     fs::write(live.fake.path().join("go"), "").unwrap();
     let after = listed(&mut app, session);
     assert_eq!(after.commands(), read.commands());

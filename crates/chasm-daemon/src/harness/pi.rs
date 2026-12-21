@@ -979,6 +979,8 @@ mod tests {
     #[test]
     fn the_scope_narrows_the_models_as_pi_s_picker_does() {
         let model = |id: &str| ModelOption {
+            description: None,
+            resolved: None,
             id: id.into(),
             name: id.rsplit('/').next().unwrap().to_uppercase(),
             provider: None,

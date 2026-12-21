@@ -2267,14 +2267,23 @@ fn slash_commands() -> Vec<Value> {
 /// agents: built-ins say so, the user's and the project's end in `(user)`
 /// or `(project)`, and a plugin's are named and marked with it.
 pub(super) fn commands() -> Value {
+    // As Claude Code lists a model: `default` stands for opus.
+    let model = |value: &str, name: &str, description: &str, fast: bool| {
+        let alias = if value == "default" { "opus" } else { value };
+        json!({"value": value, "resolvedModel": resolve(alias), "displayName": name,
+            "description": description, "supportsEffort": true,
+            "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"],
+            "supportsFastMode": fast})
+    };
     let command = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint});
     let builtin = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint, "builtin": true});
     json!({
         "models": [
-            {"value":"opus","resolvedModel":resolve("opus"),"supportsFastMode":true},
-            {"value":"fable","resolvedModel":resolve("fable"),"supportsFastMode":true},
-            {"value":"haiku","resolvedModel":resolve("haiku")},
-            {"value":"sonnet","resolvedModel":resolve("sonnet")}
+            model("default", "Default (recommended)", "Opus 5.5 · Best for everyday, complex tasks", true),
+            model("opus", "Opus 5.5", "For complex work and everyday tasks", true),
+            model("fable", "Fable 5.2", "For your toughest challenges", true),
+            model("sonnet", "Sonnet 5.5", "Most efficient for simpler tasks", false),
+            model("haiku", "Haiku 5.5", "Fastest for quick answers", false),
         ],
         "fast_mode_state":"off",
         "fast_mode_disabled_reason":"sdk_opt_in_required",

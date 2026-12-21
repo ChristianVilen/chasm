@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use chasm_model::{Harness, model_short_name};
+use chasm_model::{Harness, claude_alias, model_short_name};
 use chasm_protocol::{Preset, StartDefaults};
 use serde_json::Value;
 
@@ -174,12 +174,27 @@ fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
         let alias = format!("ANTHROPIC_DEFAULT_{}_MODEL", m.to_uppercase());
         src.var(&alias).unwrap_or(m).to_owned()
     });
-    // Settings per model are keyed by model ID or alias: an alias and the
-    // ID it stands for are one model when they name the same version.
+    // Settings per model are keyed by model ID or alias: two forms of one
+    // version are one model, and an alias is the newest version of its
+    // family the settings name, as it resolves to its family's latest.
     let target = chosen.or(model.as_deref());
+    let keys: Vec<&str> = (layers.iter())
+        .filter_map(|l| l.get("modelSettings")?.as_object())
+        .flat_map(|m| m.keys().map(String::as_str))
+        .chain(target)
+        .collect();
+    let newest = |alias: &str| {
+        (keys.iter().copied())
+            .filter(|k| claude_alias(k).as_deref() == Some(alias))
+            .max_by_key(|k| claude_version(k))
+    };
+    let one = |a: &str, b: &str| a == b || model_short_name(a) == model_short_name(b);
     let same = |key: &str| {
-        target.is_some_and(|t| key == t || model_short_name(key) == model_short_name(t))
-            || (chosen.is_none() && named == Some(key))
+        target.is_some_and(|t| {
+            one(key, t)
+                || newest(t).is_some_and(|id| one(key, id))
+                || newest(key).is_some_and(|id| one(id, t))
+        }) || (chosen.is_none() && named == Some(key))
     };
     fn level(v: &Value) -> Option<&str> {
         v.get("effortLevel")?.as_str().filter(|e| !e.is_empty())
@@ -219,6 +234,19 @@ fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
         effort: effort.as_deref().and_then(set),
         others: Vec::new(),
     }
+}
+
+/// A Claude model ID's version, such as `[5, 5]` for `claude-opus-5-5`.
+fn claude_version(id: &str) -> Option<Vec<u32>> {
+    let id = chasm_model::canonical_model_id(id);
+    let base = id.split_once('[').map_or(&*id, |(base, _)| base);
+    let parts = base.strip_prefix("claude-")?.split('-').skip(1);
+    Some(
+        parts
+            .filter(|p| p.len() < 8)
+            .map_while(|p| p.parse().ok())
+            .collect(),
+    )
 }
 
 /// Codex: `model` and `model_reasoning_effort` of `config.toml` in

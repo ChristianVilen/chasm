@@ -79,6 +79,8 @@ pub fn model_list(data: &Value) -> Vec<ModelOption> {
         .filter_map(|m| {
             let id = m["model"].as_str().or(m["id"].as_str())?;
             Some(ModelOption {
+                description: None,
+                resolved: None,
                 id: id.to_owned(),
                 name: m["displayName"]
                     .as_str()

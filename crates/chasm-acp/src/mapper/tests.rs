@@ -1318,6 +1318,8 @@ struct Listing;
 impl Dialect for Listing {
     fn models(&self, _models: &Value) -> Vec<chasm_model::ModelOption> {
         vec![chasm_model::ModelOption {
+            description: None,
+            resolved: None,
             id: "m".into(),
             name: "Model".into(),
             provider: None,

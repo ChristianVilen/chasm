@@ -186,7 +186,7 @@ impl HarnessDriver for Claude {
     /// asked only `initialize`, which lists the commands, skills and
     /// agents without a turn, then `get_settings`, which tells the model
     /// and effort a session starts on, then switched to each other model
-    /// its picker offers and asked again, as a session started on one runs
+    /// `initialize` lists and asked again, as a session started on one runs
     /// at an effort of its own; it exits once its input ends. Without an
     /// answer, the commands and skills of its directories.
     fn command_probe(
@@ -205,9 +205,8 @@ impl HarnessDriver for Claude {
         let mut listed: Option<Vec<chasm_model::AgentCommand>> = None;
         let mut models = Vec::new();
         let mut started: Vec<Started> = Vec::new();
-        let mut unasked: Vec<&str> = (chasm_model::Harness::Claude.models().iter().rev())
-            .map(|m| m.id)
-            .collect();
+        // The models still to ask about, last first.
+        let mut unasked: Vec<String> = Vec::new();
         fn done(
             listed: &mut Option<Vec<chasm_model::AgentCommand>>,
             started: &mut Vec<Started>,
@@ -252,14 +251,15 @@ impl HarnessDriver for Claude {
                     }))
                 };
                 if response["request_id"] == ID {
-                    models = chasm_claude::speed_models(answer);
+                    models = chasm_claude::listed_models(answer);
+                    unasked = models.iter().rev().map(|m| m.id.clone()).collect();
                 }
                 // The next model the picker offers that no answer covers.
                 let mut next = |listed: &mut Option<_>, started: &mut Vec<Started>| {
                     while let Some(model) = unasked.pop() {
                         if !started
                             .iter()
-                            .any(|s| crate::slash::same_model(model, &s.model))
+                            .any(|s| crate::slash::same_model(&models, &model, &s.model))
                         {
                             return Read::Write(line(json!({
                                 "type": "control_request",

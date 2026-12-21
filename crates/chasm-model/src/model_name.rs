@@ -1,89 +1,32 @@
-//! The models a session can be switched to, and models' names as people
-//! say them: the vendor dropped and the version kept, as t3code and Orca
-//! show them ("Opus 5.5", not `opus` or "Claude Opus 5.5").
+//! Checking the models a session can start on, and models' names as
+//! people say them: the vendor dropped and the version kept, as t3code and
+//! Orca show them ("Opus 5.5", not `claude-opus-5-5` or "Claude Opus 5.5").
 
 use crate::Harness;
 
-/// A model a harness's sessions can be switched to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModelChoice {
-    /// What the agent takes: Claude Code's alias, such as `opus`.
-    pub id: &'static str,
-    /// Its short name.
-    pub name: &'static str,
-    /// What it is for, as the agent's own picker says.
-    pub description: &'static str,
-}
-
-/// Claude Code's models, as its `/model` picker lists them.
-const CLAUDE: &[ModelChoice] = &[
-    ModelChoice {
-        id: "fable",
-        name: "Fable 5.2",
-        description: "For the hardest, longest tasks",
-    },
-    ModelChoice {
-        id: "opus",
-        name: "Opus 5.5",
-        description: "Best for everyday, complex tasks",
-    },
-    ModelChoice {
-        id: "sonnet",
-        name: "Sonnet 5.5",
-        description: "Efficient for routine tasks",
-    },
-    ModelChoice {
-        id: "haiku",
-        name: "Haiku 5.5",
-        description: "Fastest for quick answers",
-    },
-];
-
 impl Harness {
-    /// The models a session of this harness can be switched to, in menu
-    /// order, as known without an agent running; none for a harness with
-    /// [`reported_models`](crate::HarnessCaps::reported_models), whose
-    /// agent lists them.
-    pub fn models(self) -> &'static [ModelChoice] {
-        match self {
-            Self::Claude => CLAUDE,
-            Self::Pi | Self::Agy | Self::Codex | Self::OpenCode => &[],
-        }
-    }
-
-    /// Whether `model` can be what a session of this harness starts on:
-    /// one of its [`models`](Self::models); for a harness that lists its
-    /// models only once an agent runs, a name of the form it takes, which
-    /// the list, once read, decides.
+    /// Whether `model` can be what a session of this harness starts on: a
+    /// name of the form it takes, which the list its agent reports, once
+    /// read, decides ([`check_listed`](Self::check_listed)).
     pub fn check_model(self, model: &str) -> Result<(), String> {
-        if self.caps().reported_models {
-            let named = match self {
-                // `<provider>/<model ID>`, as Pi's `set_model` takes it.
-                Self::Pi | Self::OpenCode => model.split_once('/').is_some_and(|(provider, id)| {
-                    !provider.trim().is_empty() && !id.trim().is_empty()
-                }),
-                _ => !model.trim().is_empty(),
-            };
-            return match named {
-                true => Ok(()),
-                false => Err(format!(
-                    "{model:?} isn't a model name {self} takes{}",
-                    if matches!(self, Self::Pi | Self::OpenCode) {
-                        "; use <provider>/<model>"
-                    } else {
-                        ""
-                    }
-                )),
-            };
+        let named = match self {
+            // `<provider>/<model ID>`, as Pi's `set_model` takes it.
+            Self::Pi | Self::OpenCode => model
+                .split_once('/')
+                .is_some_and(|(provider, id)| !provider.trim().is_empty() && !id.trim().is_empty()),
+            _ => !model.trim().is_empty(),
+        };
+        match named {
+            true => Ok(()),
+            false => Err(format!(
+                "{model:?} isn't a model name {self} takes{}",
+                if matches!(self, Self::Pi | Self::OpenCode) {
+                    "; use <provider>/<model>"
+                } else {
+                    ""
+                }
+            )),
         }
-        if self.models().iter().any(|m| m.id == model) {
-            return Ok(());
-        }
-        let ids: Vec<_> = self.models().iter().map(|m| m.id).collect();
-        Err(format!(
-            "unknown model {model:?} for {self}; one of {}",
-            ids.join(", ")
-        ))
     }
 
     /// Whether `effort` can be what a session of this harness starts at:
@@ -153,18 +96,39 @@ impl Harness {
         }
         Ok(())
     }
+}
 
-    /// The choice that is `model`, by its ID or by a model the agent
-    /// resolves it to: Claude Code's aliases name a family, so
-    /// `claude-opus-5-5`, `claude-opus-5-6` and `claude-opus-5-5[1m]` are
-    /// all `opus`, and so is a provider's form such as
-    /// `us.anthropic.claude-opus-5-5-v1:0`.
-    pub fn model_choice(self, model: &str) -> Option<&'static ModelChoice> {
-        let family = claude_family(model);
-        self.models()
-            .iter()
-            .find(|c| c.id == model || family.as_deref() == Some(c.id))
+/// The names agents gave their aliases in the models they listed, by
+/// alias ([`learn_model_names`]).
+static ALIAS_NAMES: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
+
+/// Keeps the names `models` give the aliases among them, such as Claude
+/// Code's "Opus 5.5" for `opus`, for [`model_short_name`] to name an alias
+/// by where no list is at hand, as a subagent's model or a chosen one in
+/// a session's row. An alias is a model that
+/// [`resolves`](crate::ModelOption::resolved) to another ID. A later list
+/// names an alias over an earlier one.
+pub fn learn_model_names(models: &[crate::ModelOption]) {
+    let aliases = models
+        .iter()
+        .filter(|m| m.resolved.as_deref().is_some_and(|r| r != m.id) && !m.name.is_empty());
+    let mut known = ALIAS_NAMES.write().unwrap_or_else(|e| e.into_inner());
+    for m in aliases {
+        match known.iter_mut().find(|(id, _)| *id == m.id) {
+            Some((_, name)) if *name == m.name => {}
+            Some((_, name)) => *name = m.name.clone(),
+            None => known.push((m.id.clone(), m.name.clone())),
+        }
     }
+}
+
+/// The name an agent last gave alias `model`, if one did.
+fn learned_name(model: &str) -> Option<String> {
+    let known = ALIAS_NAMES.read().unwrap_or_else(|e| e.into_inner());
+    known
+        .iter()
+        .find(|(id, _)| id == model)
+        .map(|(_, n)| n.clone())
 }
 
 /// The most choices an error lists.
@@ -181,8 +145,9 @@ fn choices<'a>(ids: impl ExactSizeIterator<Item = &'a str>) -> String {
     out
 }
 
-/// `model` as people say it. A model choice's ID is its name; a Claude
-/// model ID such as `claude-opus-5-5` is `Opus 5.5`, with a dated
+/// `model` as people say it. An alias is named as its agent last listed
+/// it ([`learn_model_names`]); a Claude model ID such as
+/// `claude-opus-5-5` is `Opus 5.5`, with a dated
 /// snapshot's date left out and a `[1m]` window kept as `1M`, and so is
 /// one in a cloud provider's or gateway's form ([`canonical_model_id`]);
 /// a listed
@@ -191,12 +156,8 @@ fn choices<'a>(ids: impl ExactSizeIterator<Item = &'a str>) -> String {
 /// "Opus 5.5 (High)"). Anything else shows as it is, such as agy's
 /// "Gemini 4 Neon (High)".
 pub fn model_short_name(model: &str) -> String {
-    if let Some(choice) = Harness::ALL
-        .iter()
-        .flat_map(|h| h.models())
-        .find(|c| c.id == model)
-    {
-        return choice.name.to_owned();
+    if let Some(name) = learned_name(model) {
+        return name;
     }
     if let Some(name) = claude_id_name(model) {
         return name;
@@ -251,8 +212,10 @@ pub fn canonical_model_id(id: &str) -> std::borrow::Cow<'_, str> {
     format!("{rest}{tag}").into()
 }
 
-/// A Claude model ID's family, such as `opus`, if `id` is one.
-fn claude_family(id: &str) -> Option<String> {
+/// The Claude Code alias of a Claude model ID's family, such as `opus`
+/// for `claude-opus-5-5` or `us.anthropic.claude-opus-5-5-v1:0`, if `id`
+/// is one: what continues a conversation on the family's latest model.
+pub fn claude_alias(id: &str) -> Option<String> {
     claude_id_name(id)?;
     let id = canonical_model_id(id);
     let base = id.split_once('[').map_or(&*id, |(base, _)| base);
@@ -416,18 +379,36 @@ mod tests {
             "Opus 5.5"
         );
         assert_eq!(model_short_name("claude-sonnet-5-5@20261101"), "Sonnet 5.5");
-        let choice = |id| Harness::Claude.model_choice(id).map(|c| c.id);
-        assert_eq!(choice("anthropic.claude-opus-5-5"), Some("opus"));
-        assert_eq!(choice("eu.anthropic.claude-haiku-5-5-v1:0"), Some("haiku"));
-        assert_eq!(choice("claude-fable-5-2@20261101"), Some("fable"));
+        let alias = |id| claude_alias(id);
+        assert_eq!(alias("anthropic.claude-opus-5-5").as_deref(), Some("opus"));
+        assert_eq!(
+            alias("eu.anthropic.claude-haiku-5-5-v1:0").as_deref(),
+            Some("haiku")
+        );
+        assert_eq!(alias("claude-fable-5-2@20261101").as_deref(), Some("fable"));
     }
 
     #[test]
-    fn choices_are_named_by_their_short_name() {
-        assert_eq!(model_short_name("fable"), "Fable 5.2");
-        assert_eq!(model_short_name("opus"), "Opus 5.5");
+    fn an_alias_is_named_as_its_agent_last_listed_it() {
+        assert_eq!(model_short_name("sonnet"), "sonnet");
+        let alias = |name: &str| crate::ModelOption {
+            id: "sonnet".into(),
+            name: name.into(),
+            resolved: Some("claude-sonnet-5-5".into()),
+            ..Default::default()
+        };
+        // A model that is its own ID names no alias.
+        let pinned = crate::ModelOption {
+            id: "claude-opus-4-6".into(),
+            name: "Pinned".into(),
+            resolved: Some("claude-opus-4-6".into()),
+            ..Default::default()
+        };
+        learn_model_names(&[alias("Sonnet 5.5"), pinned]);
         assert_eq!(model_short_name("sonnet"), "Sonnet 5.5");
-        assert_eq!(model_short_name("haiku"), "Haiku 5.5");
+        assert_eq!(model_short_name("claude-opus-4-6"), "Opus 4.6");
+        learn_model_names(&[alias("Sonnet 5.6")]);
+        assert_eq!(model_short_name("sonnet"), "Sonnet 5.6");
     }
 
     #[test]
@@ -463,17 +444,77 @@ mod tests {
     }
 
     #[test]
-    fn a_reported_model_is_found_among_the_choices() {
-        let id = |m| Harness::Claude.model_choice(m).map(|c| c.id);
-        assert_eq!(id("opus"), Some("opus"));
-        assert_eq!(id("claude-opus-5-5"), Some("opus"));
-        assert_eq!(id("claude-haiku-5-5-20260101"), Some("haiku"));
+    fn a_claude_model_id_has_its_familys_alias() {
+        let id = |m| claude_alias(m);
+        assert_eq!(id("opus"), None);
+        assert_eq!(id("claude-opus-5-5").as_deref(), Some("opus"));
+        assert_eq!(id("claude-haiku-5-5-20260101").as_deref(), Some("haiku"));
         // An alias names a family, whichever version it resolves to.
-        assert_eq!(id("claude-opus-5-6"), Some("opus"));
-        assert_eq!(id("claude-opus-5-5[1m]"), Some("opus"));
+        assert_eq!(id("claude-opus-5-6").as_deref(), Some("opus"));
+        assert_eq!(id("claude-opus-5-5[1m]").as_deref(), Some("opus"));
         assert_eq!(id("claude-3-5-sonnet-20241022"), None);
         assert_eq!(id("gpt-5.2"), None);
-        assert_eq!(Harness::Agy.model_choice("Gemini 4 Neon (High)"), None);
+        assert_eq!(id("Gemini 4 Neon (High)"), None);
+    }
+
+    /// Claude Code's models as its `initialize` answer lists them, read
+    /// by `chasm_claude::listed_models`.
+    fn claude_models() -> Vec<crate::ModelOption> {
+        let option = |id: &str, resolved: &str, efforts: &[&str], default| crate::ModelOption {
+            id: id.to_owned(),
+            name: model_short_name(resolved),
+            efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+            default,
+            resolved: Some(resolved.to_owned()),
+            ..Default::default()
+        };
+        let all = ["low", "medium", "high", "xhigh", "max"];
+        vec![
+            option("opus", "claude-opus-5-5", &all, true),
+            option("fable", "claude-fable-5-2", &all, false),
+            option("haiku", "claude-haiku-5-5", &all, false),
+            option("claude-opus-4-6", "claude-opus-4-6", &all[..3], false),
+            option(
+                "claude-haiku-4-5-20251001",
+                "claude-haiku-4-5-20251001",
+                &[],
+                false,
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_reported_claude_model_is_found_by_the_alias_it_resolves_from() {
+        let models = claude_models();
+        let id = |m| crate::ModelOption::find(&models, m).map(|o| o.id.as_str());
+        assert_eq!(id("opus"), Some("opus"));
+        assert_eq!(id("claude-opus-5-5"), Some("opus"));
+        assert_eq!(id("us.anthropic.claude-opus-5-5-v1:0"), Some("opus"));
+        assert_eq!(id("claude-opus-5-5[1m]"), Some("opus"));
+        assert_eq!(id("claude-opus-4-6"), Some("claude-opus-4-6"));
+        assert_eq!(id("Haiku 5.5"), Some("haiku"));
+        assert_eq!(id("claude-sonnet-5-5"), None);
+    }
+
+    #[test]
+    fn a_claude_start_choice_is_checked_against_its_reported_models() {
+        let models = claude_models();
+        let check = |model, effort| Harness::Claude.check_listed(&models, model, effort, None);
+        // Aliases, and the IDs they resolve to, are accepted.
+        assert!(check(Some("haiku"), Some("max")).is_ok());
+        assert!(check(Some("claude-fable-5-2"), None).is_ok());
+        assert!(check(Some("claude-opus-4-6"), Some("high")).is_ok());
+        // A model Claude doesn't list is not, nor an effort its model lacks.
+        let err = check(Some("sonnet"), None).unwrap_err();
+        assert!(
+            err.starts_with("unknown model \"sonnet\" for claude; one of opus, fable, haiku"),
+            "{err}"
+        );
+        assert!(check(Some("claude-opus-4-6"), Some("max")).is_err());
+        // Without a model, the effort is the default's.
+        assert!(check(None, Some("xhigh")).is_ok());
+        // A model without efforts leaves the effort to the harness's.
+        assert!(check(Some("claude-haiku-4-5-20251001"), Some("low")).is_ok());
     }
 
     #[test]
@@ -481,11 +522,9 @@ mod tests {
         let option = |id: &str, efforts: &[&str], default| crate::ModelOption {
             id: id.to_owned(),
             name: id.to_uppercase(),
-            provider: None,
             efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
             default,
-            default_effort: None,
-            speeds: Vec::new(),
+            ..Default::default()
         };
         let codex = [
             option("gpt-6.2-sol", &["low", "high"], true),
@@ -546,9 +585,10 @@ mod tests {
 
     #[test]
     fn a_start_choice_is_checked_against_what_the_harness_offers() {
+        // Claude's models are those it lists, which `check_listed` checks.
         assert!(Harness::Claude.check_model("opus").is_ok());
-        let err = Harness::Claude.check_model("gpt").unwrap_err();
-        assert!(err.contains("one of fable, opus, sonnet, haiku"), "{err}");
+        assert!(Harness::Claude.check_model("claude-opus-5-5").is_ok());
+        assert!(Harness::Claude.check_model(" ").is_err());
         assert!(Harness::Agy.check_model("gemini-4-neon").is_ok());
         assert!(Harness::Agy.check_model(" ").is_err());
         assert!(Harness::Pi.check_model("x").is_err());

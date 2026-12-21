@@ -468,7 +468,10 @@ fn an_initialize_answer_lists_commands_and_agents() {
                 {"description": "no name"},
             ],
             "agents": [{"name": "Explore", "description": "Search agent", "model": "inherit"}],
-            "models": [{"value": "default"}],
+            "models": [
+                {"value": "default", "resolvedModel": "claude-opus-5-5"},
+                {"value": "opus", "resolvedModel": "claude-opus-5-5"},
+            ],
             "output_style": "default",
         }}}),
         // Only chasm's requests are read so.
@@ -485,7 +488,9 @@ fn an_initialize_answer_lists_commands_and_agents() {
     let plugin = CommandSource::Plugin {
         name: "chasm".into(),
     };
-    assert!(matches!(&events[2], CanonicalEvent::Models { models } if models[0].default));
+    assert!(
+        matches!(&events[2], CanonicalEvent::Models { models } if models[0].id == "opus" && models[0].default)
+    );
     assert_eq!(
         &events[3..],
         [CanonicalEvent::Commands {
@@ -702,6 +707,75 @@ fn an_empty_initialize_answer_does_not_replace_the_catalog() {
             .iter()
             .any(|e| matches!(e, CanonicalEvent::Models { .. }))
     );
+}
+
+#[test]
+fn initialize_lists_the_models_as_claude_names_them() {
+    // As Claude Code 2.1 answers, trimmed.
+    let events = decode(&[json!({"type":"control_response","response":{
+        "request_id":"chasm-init","subtype":"success","response":{"models":[
+        {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)",
+         "description":"Opus 5.5 · Best for everyday, complex tasks","supportsEffort":true,
+         "supportedEffortLevels":["low","medium","high","xhigh","max"],"supportsFastMode":true},
+        {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5",
+         "description":"For complex work and everyday tasks","supportsEffort":true,
+         "supportedEffortLevels":["low","medium","high","xhigh","max"],"supportsFastMode":true},
+        {"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5",
+         "description":"Fastest for quick answers","supportsEffort":true,
+         "supportedEffortLevels":["low","medium","high"]},
+        {"value":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001",
+         "displayName":"Haiku 4.5","description":"Fastest for quick answers"},
+        {"value":"claude-mythos-6","resolvedModel":"claude-mythos-6"}
+    ]}}})]);
+    let models = events
+        .iter()
+        .find_map(|e| match e {
+            CanonicalEvent::Models { models } => Some(models),
+            _ => None,
+        })
+        .unwrap();
+    let shown: Vec<_> = (models.iter())
+        .map(|m| {
+            (
+                m.id.as_str(),
+                m.name.as_str(),
+                m.description.as_deref(),
+                m.default,
+            )
+        })
+        .collect();
+    // `default` isn't a model: the one it resolves to is the default.
+    assert_eq!(
+        shown,
+        [
+            (
+                "opus",
+                "Opus 5.5",
+                Some("For complex work and everyday tasks"),
+                true
+            ),
+            (
+                "haiku",
+                "Haiku 5.5",
+                Some("Fastest for quick answers"),
+                false
+            ),
+            (
+                "claude-haiku-4-5-20251001",
+                "Haiku 4.5",
+                Some("Fastest for quick answers"),
+                false
+            ),
+            // Unnamed, it is named from its ID.
+            ("claude-mythos-6", "Mythos 6", None, false),
+        ]
+    );
+    assert_eq!(models[0].resolved.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(models[1].efforts, ["low", "medium", "high"]);
+    // A model without efforts takes none.
+    assert!(models[2].efforts.is_empty());
+    assert_eq!(models[0].speeds[0].id, "fast");
+    assert!(models[1].speeds.is_empty());
 }
 
 #[test]

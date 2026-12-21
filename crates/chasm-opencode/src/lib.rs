@@ -420,6 +420,8 @@ pub fn models(options: &Value) -> Vec<ModelOption> {
             let selected = model["currentValue"] == id;
             let variants = effort.filter(|_| selected);
             Some(ModelOption {
+                description: None,
+                resolved: None,
                 id: id.into(),
                 name: m["name"].as_str().unwrap_or(id).into(),
                 provider: id.split_once('/').map(|(p, _)| p.into()),

@@ -570,10 +570,13 @@ fn agent_presets_are_checked_against_their_harness() {
     let parsed = parse(
         "agents:\n  presets:\n    fast: { model: opus, effort: low }\n    \
          rev: { harness: codex }\n    bad: { harness: agy, effort: max }\n    \
-         odd: { model: nope }\n    \"a b\": {}\n",
+         odd: { harness: pi, model: nope }\n    \"a b\": {}\n    \
+         new: { model: claude-mythos-6 }\n",
     );
     let presets = &parsed.config.as_ref().unwrap().agents.presets;
-    assert_eq!(presets.keys().collect::<Vec<_>>(), ["fast", "rev"]);
+    // Claude's models are checked against those it lists when a preset
+    // starts an agent; a name of the form it takes passes here.
+    assert_eq!(presets.keys().collect::<Vec<_>>(), ["fast", "new", "rev"]);
     assert_eq!(presets["rev"].harness, Some(Harness::Codex));
     assert_eq!(presets["fast"].model.as_deref(), Some("opus"));
     assert_eq!(rendered(&parsed).len(), 3, "{:?}", rendered(&parsed));

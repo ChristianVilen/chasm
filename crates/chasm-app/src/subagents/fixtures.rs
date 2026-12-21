@@ -28,6 +28,31 @@ pub(crate) const RUN: RunSeq = RunSeq(1);
 pub(crate) const STARTED_MS: i64 = 1_000_000;
 pub(crate) const NOW_MS: i64 = STARTED_MS + 150_000;
 
+/// The live state of a Claude session before anything happens: the
+/// models Claude lists, whose names chasm learns as a client does.
+pub(crate) fn claude_live() -> LiveState {
+    let model = |id: &str, name: &str, resolved: &str| chasm_model::ModelOption {
+        id: id.into(),
+        name: name.into(),
+        resolved: Some(resolved.into()),
+        efforts: ["low", "medium", "high", "xhigh", "max"]
+            .map(str::to_owned)
+            .to_vec(),
+        ..Default::default()
+    };
+    let models = vec![
+        model("opus", "Opus 5.5", "claude-opus-5-5"),
+        model(LEAD_MODEL, LEAD, "claude-fable-5-2"),
+        model("sonnet", "Sonnet 5.5", "claude-sonnet-5-5"),
+        model("haiku", "Haiku 5.5", "claude-haiku-5-5"),
+    ];
+    chasm_model::learn_model_names(&models);
+    LiveState {
+        models,
+        ..LiveState::default()
+    }
+}
+
 /// Where a scene's one subagent is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
@@ -303,7 +328,7 @@ fn running(live: &mut LiveState) {
 /// Sonnet, in `state`, with the lead idle.
 pub(crate) fn one(state: State) -> Scene {
     let (n, title, model) = ("a", "Implement redesigned question cards", Some("sonnet"));
-    let mut live = LiveState::default();
+    let mut live = claude_live();
     running(&mut live);
     let mut rows = vec![prompt(), row(1, launch(n, title, model, state))];
     if state != State::Starting {
@@ -409,7 +434,7 @@ pub(crate) fn three() -> Scene {
         ),
         ("c", "Profile the sidebar", None, State::Working),
     ];
-    let mut live = LiveState::default();
+    let mut live = claude_live();
     running(&mut live);
     let mut rows = vec![prompt()];
     for (ix, (n, title, model, state)) in agents.into_iter().enumerate() {

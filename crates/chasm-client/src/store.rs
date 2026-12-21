@@ -487,7 +487,10 @@ fn snapshot_view(
             }
             Ok(View::Index(view))
         }
-        (Topic::Live { .. }, TopicSnapshot::Live { live }) => Ok(View::Live(Some(live))),
+        (Topic::Live { .. }, TopicSnapshot::Live { live }) => {
+            chasm_model::learn_model_names(live.models());
+            Ok(View::Live(Some(live)))
+        }
         (Topic::Jobs {}, TopicSnapshot::Jobs { snapshot }) => Ok(View::Jobs(snapshot)),
         (
             Topic::Workspace {},
@@ -561,6 +564,11 @@ fn upsert_index(rows: &mut HashMap<Key, Row>, row: Row) -> Result<(Key, Option<R
             | Row::Daemon(_)
     ) {
         return Err(DesyncKind::WrongShape);
+    }
+    if let Row::Session(session) = &row
+        && let Some(listed) = (session.defaults.as_ref()).and_then(|d| d.listed_model.as_deref())
+    {
+        chasm_model::learn_model_names(std::slice::from_ref(listed));
     }
     let key = row.key();
     let old = rows.insert(key.clone(), row);
@@ -658,6 +666,7 @@ fn apply_op(
             let Row::Live(snapshot) = *row else {
                 return Err(DesyncKind::WrongShape);
             };
+            chasm_model::learn_model_names(snapshot.models());
             let old = live.replace(snapshot);
             record(Undo::Live(old));
         }

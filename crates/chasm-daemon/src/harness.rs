@@ -491,7 +491,7 @@ pub(crate) enum Next {
 /// What the user chose for a session's next turns, as a run is given it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Choice<'a> {
-    /// One of the harness's [`models`](chasm_model::Harness::models).
+    /// One of the models the harness's agent lists.
     Model(&'a str),
     /// One of its [`modes`](chasm_model::Harness::modes).
     Mode(chasm_model::AgentMode),

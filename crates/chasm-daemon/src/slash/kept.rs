@@ -20,8 +20,10 @@ use crate::profile::Profile;
 
 /// The file the records are kept in.
 pub(crate) const FILE: &str = "command-catalogs.json";
-/// The records' format.
-const VERSION: u32 = 1;
+/// The records' format. Format 1 lists Claude's models by the IDs they
+/// resolve to, not as Claude names them; its Claude records are read
+/// without their models.
+const VERSION: u32 = 2;
 /// The most records kept.
 pub(crate) const MAX_RECORDS: usize = 48;
 
@@ -225,6 +227,14 @@ fn read(path: &Path) -> Vec<Record> {
     };
     match serde_json::from_slice::<Stored>(&bytes) {
         Ok(stored) if stored.version == VERSION => stored.records,
+        Ok(mut stored) if stored.version == 1 => {
+            for record in &mut stored.records {
+                if record.harness == Harness::Claude {
+                    record.models.clear();
+                }
+            }
+            stored.records
+        }
         Ok(_) => Vec::new(),
         Err(e) => {
             eprintln!("chasmd: ignoring {}: {e}", path.display());
@@ -256,4 +266,39 @@ pub(crate) fn fingerprint(profile: &Profile) -> u64 {
 /// Milliseconds since the Unix epoch.
 pub(crate) fn now_ms() -> u64 {
     chasm_core::clock::now_ms().max(0) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_1_claude_records_lose_their_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let record = |harness| Record {
+            harness,
+            cwd: "/p".into(),
+            profile: "default".into(),
+            fingerprint: 1,
+            project: None,
+            read_at: 1,
+            commands: Vec::new(),
+            models: vec![ModelOption {
+                id: "opus".into(),
+                name: "claude-opus-5-5".into(),
+                ..Default::default()
+            }],
+            started: Vec::new(),
+        };
+        let stored = Stored {
+            version: 1,
+            records: vec![record(Harness::Claude), record(Harness::Codex)],
+        };
+        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let read = read(&path);
+        let models = |h| read.iter().find(|r| r.harness == h).unwrap().models.len();
+        assert_eq!(models(Harness::Claude), 0);
+        assert_eq!(models(Harness::Codex), 1);
+    }
 }

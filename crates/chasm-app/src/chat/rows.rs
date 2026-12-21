@@ -585,6 +585,8 @@ mod tests {
     fn a_model_variant_reads_as_its_model_and_effort() {
         use crate::subagents::model_variant;
         let neon = chasm_model::ModelOption {
+            description: None,
+            resolved: None,
             id: "gemini-4-neon".to_owned(),
             name: "Gemini 4 Neon".to_owned(),
             efforts: vec!["low".to_owned(), "medium".to_owned()],
