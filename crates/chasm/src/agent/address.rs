@@ -440,6 +440,7 @@ mod tests {
             profile: None,
             icon: None,
             images: Vec::new(),
+            github: None,
         })
     }
 

@@ -1618,6 +1618,7 @@ fn decide(
                 }
             }
         }
+        Action::SetGithubLevel { .. } | Action::MarkGithubSeen { .. } => done(),
         Action::RemoveSidebarProject { project } => {
             let Prep::ProjectWork(owners) = prepared.kind else {
                 unreachable!("project ownership prepared before deciding")

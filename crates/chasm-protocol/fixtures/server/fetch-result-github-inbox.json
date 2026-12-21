@@ -1,0 +1,49 @@
+{
+  "FetchResult": {
+    "req": 13,
+    "body": {
+      "Ok": {
+        "GithubInbox": {
+          "items": [
+            {
+              "number": 44,
+              "url": "https://github.com/acme/chasm/pull/44",
+              "title": "Fix the sidebar",
+              "author": "ann",
+              "created_ms": 1797800000000,
+              "pr": true,
+              "draft": true,
+              "checks": "Failing",
+              "involves": "Review",
+              "new": true
+            },
+            {
+              "number": 43,
+              "url": "https://github.com/acme/chasm/issues/43",
+              "title": "Fix the sidebar",
+              "author": "ann",
+              "created_ms": 1797800000000,
+              "involves": "Assigned",
+              "new": true
+            },
+            {
+              "number": 42,
+              "url": "https://github.com/acme/chasm/issues/42",
+              "title": "Fix the sidebar",
+              "author": "ann",
+              "created_ms": 1797800000000,
+              "involves": "Mentioned"
+            },
+            {
+              "number": 41,
+              "url": "https://github.com/acme/chasm/issues/41",
+              "title": "Fix the sidebar",
+              "author": "ann",
+              "created_ms": 1797800000000
+            }
+          ]
+        }
+      }
+    }
+  }
+}

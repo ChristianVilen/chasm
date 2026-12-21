@@ -4,7 +4,9 @@
 use crate::keys::{self, KeyBinding};
 use crate::popups::{Dim, Dims, Dir, Paste, Popup, SizeSpec};
 use crate::yaml::{Entry, Kind, Node};
-use crate::{AgentPreset, Diagnostic, Merge, Severity, Source, Written, scalar};
+use crate::{
+    AgentPreset, Diagnostic, GithubAction, Merge, Severity, Source, Written, boolean, scalar,
+};
 use chasm_model::Harness;
 
 /// A table of `keys`.
@@ -28,6 +30,9 @@ impl Table {
 }
 
 pub(crate) const SECTIONS: [&str; 5] = ["keys", "scripts", "popups", "popup_sizes", "profiles"];
+
+/// The lists of actions under `github`.
+pub(crate) const GITHUB_ACTIONS: [&str; 2] = ["github.issue_actions", "github.pr_actions"];
 
 impl Merge<'_> {
     /// Applies a top-level `keys`, `popups`, `popup_sizes` or `profiles`.
@@ -488,6 +493,104 @@ impl Merge<'_> {
             ok = false;
         }
         ok.then_some(preset)
+    }
+
+    /// Applies the lists of [`GITHUB_ACTIONS`] in force. An entry with an
+    /// error is left out; the others stay.
+    pub(crate) fn resolve_github_actions(&mut self) {
+        let lists = std::mem::take(&mut self.github_actions);
+        for (path, list) in GITHUB_ACTIONS.into_iter().zip(lists) {
+            let Some((node, label, source)) = list else {
+                continue;
+            };
+            let Kind::Seq(items) = &node.kind else {
+                self.error(
+                    node.line,
+                    &label,
+                    format!("expected a list, not {}", node.kind_name()),
+                );
+                continue;
+            };
+            let actions: Vec<_> = items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| self.github_action(item, &format!("{label}.{}", i + 1)))
+                .collect();
+            if path == "github.issue_actions" {
+                self.config.github.issue_actions = actions;
+            } else {
+                self.config.github.pr_actions = actions;
+            }
+            self.entries.insert(path.to_owned(), source);
+        }
+    }
+
+    fn github_action(&mut self, node: &Node, label: &str) -> Option<GithubAction> {
+        let Kind::Map(fields) = &node.kind else {
+            self.error(
+                node.line,
+                label,
+                format!("expected a mapping, not {}", node.kind_name()),
+            );
+            return None;
+        };
+        let text = |node: &Node, expected: &str| {
+            let text = scalar(node, expected)?;
+            if text.trim().is_empty() {
+                return Err(format!("expected {expected}, not an empty string"));
+            }
+            Ok(text)
+        };
+        let mut action = GithubAction {
+            name: String::new(),
+            prompt: String::new(),
+            main: false,
+            send: false,
+            harness: None,
+            model: None,
+            effort: None,
+        };
+        let mut ok = true;
+        for field in fields.iter().filter(|f| !f.value.is_null()) {
+            let shown = format!("{label}.{}", field.key);
+            let value = &field.value;
+            let result = match field.key.as_str() {
+                "name" => text(value, "a name").map(|t| action.name = t.trim().to_owned()),
+                "prompt" => text(value, "a prompt").map(|t| action.prompt = t),
+                "where" => text(value, "worktree or main").and_then(|t| {
+                    action.main = match t.trim() {
+                        "worktree" => false,
+                        "main" => true,
+                        _ => return Err(format!("expected worktree or main, not {t:?}")),
+                    };
+                    Ok(())
+                }),
+                "send" => boolean(value).map(|send| action.send = send),
+                "agent" => text(value, "a preset of agents.presets").and_then(|t| {
+                    let preset = (self.config.agents.presets.get(t.trim()))
+                        .ok_or_else(|| format!("no preset {:?} in agents.presets", t.trim()))?;
+                    action.harness = preset.harness;
+                    action.model = preset.model.clone();
+                    action.effort = preset.effort.clone();
+                    Ok(())
+                }),
+                _ => {
+                    self.warning(field.line, &shown, "unknown key".to_owned());
+                    continue;
+                }
+            };
+            if let Err(message) = result {
+                self.error(value.line, &shown, message);
+                ok = false;
+            }
+        }
+        for key in ["name", "prompt"] {
+            if !fields.iter().any(|f| f.key == key && !f.value.is_null()) {
+                self.error(node.line, label, format!("an action needs a {key}"));
+                ok = false;
+            }
+        }
+        ok.then_some(action)
     }
 
     fn commands(&mut self, entries: &[Entry], label: &str, source: Source, scripts: bool) {

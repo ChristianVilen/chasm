@@ -6,6 +6,8 @@ pub mod popups;
 
 use serde::{Deserialize, Serialize};
 
+use crate::Harness;
+
 pub use editor::{Editor, Fill, Place, Template};
 pub use keys::{KeyBinding, Keys};
 pub use popups::{Dim, Dims, Dir, POPUP_SHELL_PRESET, Paste, Popup, SizeSpec};
@@ -892,6 +894,63 @@ impl SidebarSort {
 
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// The values of `github.show_new` other than `auto`: which of a project's
+/// open issues and pull requests count as new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GithubLevel {
+    /// `everything`: those opened since last looked, and those that involve
+    /// the user.
+    Everything,
+    /// `for_me`: those that involve the user.
+    ForMe,
+    /// `off`: none, and GitHub isn't asked.
+    Off,
+}
+
+impl GithubLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Everything => "everything",
+            Self::ForMe => "for_me",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Everything, Self::ForMe, Self::Off]
+            .into_iter()
+            .find(|l| l.as_str() == text)
+    }
+}
+
+/// One of `github.issue_actions` or `github.pr_actions`: an agent to start
+/// on an issue or pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubAction {
+    pub name: String,
+    /// `{url}` and `{number}` stand for the item's.
+    pub prompt: String,
+    /// Runs in the main checkout instead of a new worktree.
+    pub main: bool,
+    /// Sends the prompt at once.
+    pub send: bool,
+    /// From the preset `agent` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl GithubAction {
+    pub fn prompt_for(&self, url: &str, number: u64) -> String {
+        self.prompt
+            .replace("{url}", url)
+            .replace("{number}", &number.to_string())
     }
 }
 

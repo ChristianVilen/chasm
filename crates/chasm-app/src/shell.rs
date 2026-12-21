@@ -5414,6 +5414,8 @@ pub(crate) mod tests {
             interaction: Box::default(),
             idle_stop_secs: None,
             outside_processes: Default::default(),
+            github_issue_actions: Default::default(),
+            github_pr_actions: Default::default(),
             sidebar_sort: Default::default(),
             hide_project_chevrons: false,
             notification_sounds: Default::default(),

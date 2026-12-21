@@ -1,5 +1,5 @@
-//! The rows `chasm config show` lists for `agents.presets`, `keys`,
-//! `popups`, `popup_sizes` and `profiles`: one per setting, under the path
+//! The rows `chasm config show` lists for `agents.presets`, the actions of
+//! `github`, `keys`, `popups`, `popup_sizes` and `profiles`: one per setting, under the path
 //! the file would set it at.
 
 use std::path::Path;
@@ -23,6 +23,33 @@ pub(crate) fn sections(config: &Config, parsed: &Parsed, rows: &mut Vec<Shown>) 
         let or_default = |v: &Option<String>| v.clone().unwrap_or("(the harness's)".to_owned());
         row(key("model"), or_default(&preset.model), source);
         row(key("effort"), or_default(&preset.effort), source);
+    }
+
+    let github = [
+        ("github.issue_actions", &config.github.issue_actions),
+        ("github.pr_actions", &config.github.pr_actions),
+    ];
+    for (list, actions) in github {
+        let source = entry(list);
+        for (i, action) in actions.iter().enumerate() {
+            let key = |field: &str| format!("{list}.{}.{field}", i + 1);
+            row(key("name"), action.name.clone(), source);
+            row(key("prompt"), action.prompt.clone(), source);
+            let place = if action.main { "main" } else { "worktree" };
+            row(key("where"), place.to_owned(), source);
+            row(key("send"), action.send.to_string(), source);
+            // What `agent` chose; the file names the preset.
+            let preset = [
+                ("harness", action.harness.map(|h| h.as_str())),
+                ("model", action.model.as_deref()),
+                ("effort", action.effort.as_deref()),
+            ];
+            for (field, value) in preset {
+                if let Some(value) = value {
+                    row(key(field), value.to_owned(), source);
+                }
+            }
+        }
     }
 
     let keys = &config.keys;

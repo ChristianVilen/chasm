@@ -58,6 +58,7 @@ pub(crate) fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow>
         profile: r.get(5)?,
         icon: icon(r, 8)?,
         images: Vec::new(),
+        github: None,
     })
 }
 

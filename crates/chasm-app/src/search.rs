@@ -746,6 +746,7 @@ mod tests {
                 last_harness: None,
                 icon: None,
                 images: Vec::new(),
+                github: None,
             }),
             worktree("/code/acme", "main", true),
             worktree("/code/acme/.worktrees/login", "feat-login", false),
@@ -813,6 +814,7 @@ mod tests {
                 last_harness: None,
                 icon: None,
                 images: Vec::new(),
+                github: None,
             }),
             IndexRow::Worktree(WorktreeRow {
                 project: ProjectId("p".into()),

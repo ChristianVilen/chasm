@@ -301,6 +301,7 @@ mod tests {
                 last_harness: None,
                 icon: None,
                 images: Vec::new(),
+                github: None,
             })
         };
         let rows = [

@@ -1,5 +1,6 @@
 //! `Index` topic rows: the sidebar.
 
+use chasm_model::config::GithubLevel;
 use chasm_model::{
     ActionId, ApprovalMode, Harness, InterruptReason, ItemId, LiveState, PlanUsage, RequestId,
     RunSeq, SessionId, SubagentPhase, TaskId, TaskState, TerminalId,
@@ -540,6 +541,10 @@ pub struct ProjectRow {
     /// the likeliest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ProjectImage>,
+    /// Its repository on GitHub, and what is new there; `None` without one,
+    /// or while nothing is known of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<ProjectGithub>,
 }
 
 /// An icon the user chose for a project.
@@ -563,6 +568,23 @@ pub struct ProjectImage {
     /// When either file last changed, so that a client reads them again.
     #[serde(default, skip_serializing_if = "is_default")]
     pub modified_ms: i64,
+}
+
+/// A project's repository on GitHub, and what is new there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectGithub {
+    /// The repository's web URL.
+    pub url: String,
+    /// The project's own level; `None` follows the config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<GithubLevel>,
+    /// The level in force, once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<GithubLevel>,
+    pub new_issues: u32,
+    pub new_prs: u32,
+    pub open_issues: u32,
+    pub open_prs: u32,
 }
 
 impl ProjectRow {

@@ -701,6 +701,7 @@ mod tests {
                 profile: None,
                 icon: None,
                 images: Vec::new(),
+                github: None,
             }),
             Row::Worktree(WorktreeRow {
                 project,

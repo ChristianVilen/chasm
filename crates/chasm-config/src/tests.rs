@@ -2807,3 +2807,113 @@ fn ui_spinner_and_color_parse_override_and_edit() {
     assert!(with_setting(&text, "stable", home, "ui.spinner", Some("bogus")).is_err());
     assert!(with_setting(&text, "stable", home, "ui.spinner_color", Some("#12345")).is_err());
 }
+
+#[test]
+fn github_defaults_to_auto_with_no_actions() {
+    let parsed = parse("");
+    let config = parsed.config.as_ref().unwrap();
+    assert_eq!(config.github, crate::Github::default());
+    let shown = show(config, &parsed);
+    let level = shown.iter().find(|s| s.key == "github.show_new").unwrap();
+    assert_eq!(
+        (level.value.as_str(), level.source),
+        ("auto", Source::Default)
+    );
+}
+
+#[test]
+fn github_takes_each_level() {
+    for (text, level) in [
+        ("auto", None),
+        ("everything", Some(GithubLevel::Everything)),
+        ("for_me", Some(GithubLevel::ForMe)),
+        ("off", Some(GithubLevel::Off)),
+    ] {
+        let parsed = parse(&format!("github: {{ show_new: {text} }}"));
+        assert_eq!(parsed.diagnostics, [], "{text}");
+        assert_eq!(parsed.config.unwrap().github.show_new, level, "{text}");
+    }
+    let bad = parse("github: { show_new: mine }");
+    assert_eq!(
+        rendered(&bad),
+        ["config.yaml:1: github.show_new: expected auto, everything, for_me or off, not \"mine\""]
+    );
+}
+
+#[test]
+fn github_actions_keep_their_order_and_take_a_later_preset() {
+    let parsed = parse(
+        "github:\n  issue_actions:\n    - name: Triage\n      prompt: /triage {url}\n    \
+         - name: Fix it\n      prompt: Fix {url}\n      agent: deep\n      send: true\n    \
+         - name: Ask\n      prompt: Explain {url}\n      where: main\n  \
+         pr_actions:\n    - { name: Review, prompt: 'Review {url}' }\n\
+         agents:\n  presets:\n    deep: { harness: codex, model: gpt-5.4, effort: high }\n",
+    );
+    assert_eq!(parsed.diagnostics, []);
+    let github = &parsed.config.as_ref().unwrap().github;
+    let names: Vec<_> = github.issue_actions.iter().map(|a| &a.name).collect();
+    assert_eq!(names, ["Triage", "Fix it", "Ask"]);
+    let fix = &github.issue_actions[1];
+    assert_eq!(fix.harness, Some(Harness::Codex));
+    assert_eq!(fix.model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(fix.effort.as_deref(), Some("high"));
+    assert!(fix.send && !fix.main);
+    assert!(github.issue_actions[2].main);
+    assert_eq!(github.pr_actions.len(), 1);
+
+    let shown = show(parsed.config.as_ref().unwrap(), &parsed);
+    let line = |key: &str| {
+        let s = shown.iter().find(|s| s.key == key).unwrap();
+        (s.value.as_str(), s.source)
+    };
+    assert_eq!(
+        line("github.issue_actions.2.model"),
+        ("gpt-5.4", Source::File)
+    );
+    assert_eq!(line("github.issue_actions.3.where"), ("main", Source::File));
+    assert_eq!(line("github.pr_actions.1.name"), ("Review", Source::File));
+}
+
+#[test]
+fn a_bad_github_action_is_dropped_alone() {
+    let parsed = parse(
+        "github:\n  issue_actions:\n    - name: a\n      prompt: a\n      agent: nope\n    \
+         - name: b\n      prompt: b\n      where: here\n    \
+         - prompt: c\n    - name: d\n    - name: e\n      prompt: e\n",
+    );
+    let actions = &parsed.config.as_ref().unwrap().github.issue_actions;
+    assert_eq!(actions.iter().map(|a| &a.name).collect::<Vec<_>>(), ["e"]);
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:5: github.issue_actions.1.agent: no preset \"nope\" in agents.presets",
+            "config.yaml:8: github.issue_actions.2.where: expected worktree or main, not \"here\"",
+            "config.yaml:9: github.issue_actions.3: an action needs a name",
+            "config.yaml:10: github.issue_actions.4: an action needs a prompt",
+        ]
+    );
+}
+
+#[test]
+fn a_channels_github_actions_replace_the_files() {
+    let parsed = parse(
+        "github:\n  issue_actions: [{ name: a, prompt: a }]\n  \
+         pr_actions: [{ name: p, prompt: p }]\n\
+         channels:\n  dev-x:\n    github:\n      issue_actions: [{ name: b, prompt: b }]\n",
+    );
+    assert_eq!(parsed.diagnostics, []);
+    let github = parsed.config.unwrap().github;
+    assert_eq!(github.issue_actions.len(), 1);
+    assert_eq!(github.issue_actions[0].name, "b");
+    assert_eq!(github.pr_actions[0].name, "p");
+}
+
+#[test]
+fn a_github_prompt_takes_the_items_url_and_number() {
+    let parsed = parse("github: { pr_actions: [{ name: r, prompt: '{number}: {url} {title}' }] }");
+    let action = &parsed.config.unwrap().github.pr_actions[0];
+    assert_eq!(
+        action.prompt_for("https://github.com/o/r/pull/7", 7),
+        "7: https://github.com/o/r/pull/7 {title}"
+    );
+}

@@ -1338,6 +1338,11 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 move || crate::worktree::fetch(&job_shared, &what, None),
             );
         }
+        FetchReq::GithubInbox { .. } => {
+            submit_fetch(&shared.pools.fetches, conn, req, Disconnect::Skip, || {
+                Ok(FetchBody::GithubInbox { items: Vec::new() })
+            });
+        }
         FetchReq::StartModels { harness, cwd } => {
             let job_shared = shared.clone();
             submit_fetch(&shared.pools.mcp, conn, req, Disconnect::Skip, move || {

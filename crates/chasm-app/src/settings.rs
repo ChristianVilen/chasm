@@ -2609,6 +2609,8 @@ mod tests {
             interaction: Box::default(),
             idle_stop_secs: cfg.agents.idle_stop.map(|d| d.as_secs()),
             outside_processes: cfg.sidebar.outside_processes,
+            github_issue_actions: Default::default(),
+            github_pr_actions: Default::default(),
             sidebar_sort: cfg.sidebar.sort,
             hide_project_chevrons: cfg.sidebar.hide_project_chevrons,
             notification_sounds: cfg.notification_sounds,

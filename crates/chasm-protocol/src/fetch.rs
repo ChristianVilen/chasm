@@ -177,6 +177,9 @@ pub enum FetchReq {
     /// most recently updated. `Internal` with why when `gh` is missing, not
     /// signed in, or the project has no GitHub remote.
     PullRequests { project: ProjectId },
+    /// The project's open issues and pull requests as chasmd last read them,
+    /// without asking GitHub again.
+    GithubInbox { project: ProjectId },
     /// The names of the project's local branches, the checked-out ones
     /// too, for choosing what a new worktree starts from.
     Branches { project: ProjectId },
@@ -361,6 +364,11 @@ pub enum FetchBody {
         /// fetched.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unreachable: Vec<String>,
+    },
+    /// Answers [`FetchReq::GithubInbox`]: those the project's level counts,
+    /// the new ones first.
+    GithubInbox {
+        items: Vec<GithubItem>,
     },
     PullRequests {
         /// `owner/name`.
@@ -667,6 +675,40 @@ impl OpenPullRequest {
             format!("pr-{}-{}", self.number, self.branch)
         }
     }
+}
+
+/// An open issue or pull request of a project's repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubItem {
+    /// A pull request, else an issue.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pr: bool,
+    pub number: u64,
+    /// Its web URL.
+    pub url: String,
+    pub title: String,
+    /// The author's login; empty for a deleted account.
+    pub author: String,
+    pub created_ms: i64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<crate::Checks>,
+    /// How it involves the user, if it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub involves: Option<Involves>,
+    /// Not seen yet.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub new: bool,
+}
+
+/// How an issue or pull request involves the user; the first that applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Involves {
+    /// Their review is requested.
+    Review,
+    Assigned,
+    Mentioned,
 }
 
 /// A worktree as removing it would find it.

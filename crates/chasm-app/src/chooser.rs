@@ -2713,6 +2713,7 @@ mod tests {
                 last_harness: None,
                 icon: None,
                 images: Vec::new(),
+                github: None,
             }),
             worktree("/a", "main", true),
             worktree("/b", "feat-login", false),

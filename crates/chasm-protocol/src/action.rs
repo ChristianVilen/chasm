@@ -15,6 +15,14 @@ use crate::layout::{Binding, LayoutAction, LayoutRev, Placed};
 #[serde(transparent)]
 pub struct DraftRev(pub u64);
 
+/// An issue or pull request as the user saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenItem {
+    pub number: u64,
+    /// It involved them then.
+    pub involved: bool,
+}
+
 /// Where [`Action::MoveSidebarProject`] puts a project: next to another
 /// the sidebar lists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -878,6 +886,19 @@ pub enum Action {
         project: ProjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<ProjectIcon>,
+    },
+    /// Sets which of the project's issues and pull requests count as new;
+    /// `None` follows `github.show_new`.
+    SetGithubLevel {
+        project: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<chasm_model::config::GithubLevel>,
+    },
+    /// Marks items seen, each as the user saw it: one that involves them only
+    /// later is new again.
+    MarkGithubSeen {
+        project: ProjectId,
+        items: Vec<SeenItem>,
     },
     /// Makes a session that never ran run `harness`'s agent instead, and
     /// the harness of its project's next new session. Rejected as `Busy`

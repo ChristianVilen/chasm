@@ -82,7 +82,16 @@
               "name": "chasm",
               "root": "/Users/me/code/chasm",
               "common_git_dir": "/Users/me/code/chasm/.git",
-              "profile": "personal"
+              "profile": "personal",
+              "github": {
+                "url": "https://github.com/acme/chasm",
+                "choice": "Everything",
+                "level": "Everything",
+                "new_issues": 2,
+                "new_prs": 1,
+                "open_issues": 12,
+                "open_prs": 3
+              }
             }
           },
           {

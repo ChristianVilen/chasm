@@ -12,6 +12,25 @@
             "place": "split-right"
           },
           "text_size": 14,
+          "github_issue_actions": [
+            {
+              "name": "Triage",
+              "prompt": "/triage {url}",
+              "main": false,
+              "send": false
+            }
+          ],
+          "github_pr_actions": [
+            {
+              "name": "Review",
+              "prompt": "Review {url}",
+              "main": true,
+              "send": true,
+              "harness": "Codex",
+              "model": "gpt-5.4",
+              "effort": "high"
+            }
+          ],
           "terminal_font": {
             "family": ["Iosevka", "Menlo"],
             "size": 13.5,

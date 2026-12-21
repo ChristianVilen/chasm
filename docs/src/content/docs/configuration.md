@@ -200,6 +200,47 @@ A sound from another platform, such as `Glass` on Linux, is reported as an error
 
 If you need separate accounts or credentials for work and personal repositories, configure `profiles` in `config.yaml`. See [Profiles and history](/profiles-and-history/) for details.
 
+## GitHub issues and pull requests
+
+The `github` section sets which of a project's open issues and pull requests count as new, and the agents you can start on them:
+
+```yaml
+github:
+  show_new: auto             # auto, everything, for_me, or off
+  issue_actions:
+    - name: Triage
+      prompt: /maintainer-review {url}
+    - name: Fix it
+      prompt: /implement Fix {url}
+      agent: deep            # a preset from agents.presets
+      send: true
+    - name: Ask about it
+      prompt: Explain what {url} is asking for.
+      where: main
+  pr_actions:
+    - name: Review
+      prompt: /review-panel {url}
+```
+
+`show_new` applies to projects that have no level of their own:
+
+- `everything`: items opened since you last looked, and items that involve you (your review is requested, you are assigned, or you are mentioned).
+- `for_me`: only items that involve you.
+- `off`: GitHub isn't checked.
+- `auto` (default): `everything` for repositories your account owns, `for_me` for all others.
+
+Each action takes:
+
+| Key | Meaning |
+| --- | --- |
+| `name` | What the action is called. Required. |
+| `prompt` | The agent's prompt. `{url}` and `{number}` become the item's. Required. |
+| `where` | `worktree` (default) starts in a new worktree, `main` in the main checkout. |
+| `send` | `true` sends the prompt at once. Default `false`. |
+| `agent` | A preset from `agents.presets` that chooses the agent, model, and effort. |
+
+The first action in a list is the row's button, and the rest are in its right-click menu. An action with an error is left out, and `chasm config check` says why. A `channels` entry's list replaces the whole list. Actions are read only from `config.yaml`, never from a project's `.chasm.yaml`, so a cloned repository can't decide what they run.
+
 ## Worktree defaults
 
 `config.yaml` can set defaults that apply across all repositories (individual repos can override branch, file, hook, and pane settings in `.chasm.yaml`):

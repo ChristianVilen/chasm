@@ -72,10 +72,10 @@ pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile
 pub mod worktree;
 use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
-    Diagnostic, GhosttyTerminal, Lock, NotificationSound, NotificationSounds, OutsideProcesses,
-    PaddingColor, PopupScope, Script, Setting, Severity, SidebarSort, SoundPlatform, Source,
-    SpinnerColor, SpinnerStyle, TerminalColors, TerminalFont, TerminalThemeSetting, ThemeId,
-    ThemeSetting, UsageMeters,
+    Diagnostic, GhosttyTerminal, GithubAction, GithubLevel, Lock, NotificationSound,
+    NotificationSounds, OutsideProcesses, PaddingColor, PopupScope, Script, Setting, Severity,
+    SidebarSort, SoundPlatform, Source, SpinnerColor, SpinnerStyle, TerminalColors, TerminalFont,
+    TerminalThemeSetting, ThemeId, ThemeSetting, UsageMeters,
 };
 
 /// Names the config file instead of the default location.
@@ -102,6 +102,7 @@ pub struct Config {
     pub worktree: Worktree,
     pub ui: Ui,
     pub sidebar: Sidebar,
+    pub github: Github,
     pub notification_sounds: NotificationSounds,
     pub agents: Agents,
     pub power: Power,
@@ -351,6 +352,22 @@ pub struct Sidebar {
     /// effect while `ui.project_icons` is off.
     /// Default `false`.
     pub hide_project_chevrons: bool,
+}
+
+/// `github`: each project's new issues and pull requests in the sidebar, and
+/// the agents to start on them. Only the config file sets it, never a
+/// project's `.chasm.yaml`, so a cloned repository can't decide what runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Github {
+    /// `github.show_new`: `everything`, `for_me` or `off`, for projects
+    /// without their own choice. Default `auto`, as `None`: `everything` for
+    /// repositories your account owns, `for_me` for others.
+    pub show_new: Option<GithubLevel>,
+    /// `github.issue_actions`: what an issue's row offers, the first on its
+    /// button.
+    pub issue_actions: Vec<GithubAction>,
+    /// `github.pr_actions`: the same for a pull request's row.
+    pub pr_actions: Vec<GithubAction>,
 }
 
 /// `agents`: session defaults, model choices and agent lifecycle.
@@ -688,6 +705,7 @@ impl Default for Config {
                 window_decorations: WindowDecorations::default(),
             },
             sidebar: Sidebar::default(),
+            github: Github::default(),
             notification_sounds: NotificationSounds::default(),
             agents: Agents::default(),
             power: Power::default(),
@@ -870,6 +888,7 @@ fn parse_inner(
         diagnostics: Vec::new(),
         binding_lines: BTreeMap::new(),
         font_lines: None,
+        github_actions: Default::default(),
         profile_lines: Default::default(),
         fonts,
         home,
@@ -886,6 +905,7 @@ fn parse_inner(
     if let Some(channels) = entries.iter().rfind(|e| e.key == CHANNELS) {
         merge.channels(&channels.value, channel);
     }
+    merge.resolve_github_actions();
     merge.check_bindings();
     let follow = merge.config.terminal.theme == TerminalThemeSetting::Ghostty;
     let ghostty = env.and_then(ghostty::read);
@@ -1577,6 +1597,24 @@ const KEYS: &[Key] = &[
         default: "",
     },
     Key {
+        path: "github.show_new",
+        set: |c, n, _| {
+            let text = scalar(n, "auto, everything, for_me or off")?;
+            c.github.show_new = match text.trim() {
+                "auto" => None,
+                other => Some(GithubLevel::parse(other).ok_or_else(|| {
+                    format!("expected auto, everything, for_me or off, not {text:?}")
+                })?),
+            };
+            Ok(())
+        },
+        get: |c| {
+            let level = c.github.show_new;
+            Some(level.map_or("auto", GithubLevel::as_str).to_owned())
+        },
+        default: "",
+    },
+    Key {
         path: "notifications.sound.needs_you",
         set: |c, n, _| {
             c.notification_sounds.needs_you = notification_sound(n)?;
@@ -1749,6 +1787,9 @@ struct Merge<'a> {
     binding_lines: BTreeMap<(Table, String), Written>,
     /// The label and item lines of the `terminal.font_family` in force.
     font_lines: Option<(String, Vec<u32>)>,
+    /// The lists of [`sections::GITHUB_ACTIONS`] in force, each with its
+    /// label and layer, read once every layer's `agents.presets` is in.
+    github_actions: [Option<(Node, String, Source)>; 2],
     profile_lines: profiles::ProfileLines,
     fonts: &'a dyn Fonts,
     home: &'a Path,
@@ -1779,6 +1820,12 @@ impl Merge<'_> {
             }
             if path == "agents.presets" {
                 self.presets(entry, &shown, source);
+                continue;
+            }
+            if let Some(list) = sections::GITHUB_ACTIONS.iter().position(|a| *a == path) {
+                if !entry.value.is_null() {
+                    self.github_actions[list] = Some((entry.value.clone(), shown, source));
+                }
                 continue;
             }
             if prefix.is_empty() && sections::SECTIONS.contains(&entry.key.as_str()) {

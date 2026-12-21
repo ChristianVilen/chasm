@@ -1325,6 +1325,8 @@ pub(super) mod tests {
                     interaction: Default::default(),
                     idle_stop_secs: None,
                     outside_processes: Default::default(),
+                    github_issue_actions: Default::default(),
+                    github_pr_actions: Default::default(),
                     sidebar_sort: Default::default(),
                     hide_project_chevrons: false,
                     notification_sounds: Default::default(),
@@ -1438,6 +1440,8 @@ pub(super) mod tests {
                     interaction: Default::default(),
                     idle_stop_secs: None,
                     outside_processes: Default::default(),
+                    github_issue_actions: Default::default(),
+                    github_pr_actions: Default::default(),
                     sidebar_sort: Default::default(),
                     hide_project_chevrons: false,
                     notification_sounds: Default::default(),
@@ -1799,6 +1803,7 @@ pub(super) mod tests {
             last_harness: None,
             icon: None,
             images: Vec::new(),
+            github: None,
         })];
         let mut n = 0;
         for w in 0..worktrees {
@@ -2914,6 +2919,7 @@ pub(super) mod tests {
                 last_harness: None,
                 icon: None,
                 images: Vec::new(),
+                github: None,
             }));
             all_rows.push(Row::Worktree(WorktreeRow {
                 project: pid.clone(),

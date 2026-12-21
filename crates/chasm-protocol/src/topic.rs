@@ -235,6 +235,12 @@ pub struct AppConfig {
         skip_serializing_if = "chasm_model::config::OutsideProcesses::is_default"
     )]
     pub outside_processes: chasm_model::config::OutsideProcesses,
+    /// `github.issue_actions`, what an issue's row offers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub github_issue_actions: Vec<chasm_model::config::GithubAction>,
+    /// `github.pr_actions`, what a pull request's row offers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub github_pr_actions: Vec<chasm_model::config::GithubAction>,
     /// `sidebar.sort`, the sidebar's order unless the user overrides it.
     #[serde(
         default,
@@ -469,6 +475,8 @@ mod tests {
             interaction: Default::default(),
             idle_stop_secs: None,
             outside_processes: Default::default(),
+            github_issue_actions: Default::default(),
+            github_pr_actions: Default::default(),
             sidebar_sort: Default::default(),
             hide_project_chevrons: false,
             notification_sounds: Default::default(),

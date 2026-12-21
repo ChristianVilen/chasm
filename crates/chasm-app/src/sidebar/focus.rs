@@ -1340,6 +1340,7 @@ mod tests {
                 last_harness: None,
                 icon: None,
                 images: Vec::new(),
+                github: None,
             }),
             worktree("/a", Some("main"), true),
             worktree("/b", Some("feat"), false),
@@ -2062,6 +2063,7 @@ mod tests {
                 last_harness: None,
                 icon: None,
                 images: Vec::new(),
+                github: None,
             }),
             Row::Worktree(WorktreeRow {
                 project: ProjectId("q".into()),
@@ -2627,6 +2629,7 @@ mod tests {
                 last_harness: None,
                 icon: None,
                 images: Vec::new(),
+                github: None,
             }),
             Row::Worktree(WorktreeRow {
                 project: ProjectId("q".into()),
