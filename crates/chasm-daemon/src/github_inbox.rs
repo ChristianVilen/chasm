@@ -5,6 +5,7 @@
 //! (`github_inbox`) and what the user has seen (`github_seen`).
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use chasm_catalog::github::Repo;
 use chasm_catalog::inbox::{Inbox, Involves, Item, Kind};
@@ -276,6 +277,55 @@ fn item(repo: &Repo, item: &Item, new: bool) -> GithubItem {
         }),
         new,
     }
+}
+
+/// Records that the worktree at `path` was made for issue `number`, or for
+/// none, in place of whatever was recorded of an earlier one there.
+pub(crate) fn link_issue(
+    db: &Connection,
+    project: &ProjectId,
+    path: &str,
+    number: Option<u64>,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM github_issue_worktrees WHERE project_id = ?1 AND path = ?2",
+        params![project.0, path],
+    )?;
+    if let Some(number) = number {
+        db.execute(
+            "INSERT INTO github_issue_worktrees (project_id, path, number) VALUES (?1, ?2, ?3)",
+            params![project.0, path, number as i64],
+        )?;
+    }
+    Ok(())
+}
+
+/// The issue each of `project`'s worktrees was made for, by path.
+pub(crate) fn issue_links(
+    db: &Connection,
+    project: &ProjectId,
+) -> rusqlite::Result<HashMap<String, u64>> {
+    db.prepare_cached("SELECT path, number FROM github_issue_worktrees WHERE project_id = ?1")?
+        .query_map([&project.0], |r| {
+            Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))
+        })?
+        .collect()
+}
+
+/// Forgets the issues of the worktrees of `project` that git no longer
+/// registers, `registered` being those it does: one added later at the same
+/// path is another worktree.
+pub(crate) fn prune_issue_links(
+    db: &Connection,
+    project: &ProjectId,
+    registered: &[&Path],
+) -> rusqlite::Result<()> {
+    for path in issue_links(db, project)?.into_keys() {
+        if !registered.contains(&Path::new(&path)) {
+            link_issue(db, project, &path, None)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

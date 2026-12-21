@@ -1360,6 +1360,7 @@ fn custom_project_names_rename_persist_promote_and_stay_display_only() {
         from: None,
         model: None,
         effort: None,
+        issue: None,
     }) {
         ActResult::Rejected {
             reason: Rejection::WorktreeFailed(f),

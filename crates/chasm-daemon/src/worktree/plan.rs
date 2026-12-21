@@ -87,6 +87,7 @@ pub(super) fn plan(
             from,
             model,
             effort,
+            issue,
             ..
         } => {
             let requested = start.as_ref().map(|path| project.root.join(path));
@@ -173,6 +174,7 @@ pub(super) fn plan(
                 }
             }
             request.harness = Some(*harness);
+            request.issue = *issue;
             if let Some(selector) = pr {
                 if !name.trim().is_empty() || base.is_some() {
                     return Err(fail(
@@ -279,6 +281,7 @@ pub(super) fn plan(
         Action::RestoreWorktree { snapshot, .. } => {
             let found =
                 chasm_worktree::snapshot::find(&tools, &project.root, snapshot).map_err(fail)?;
+            request.issue = found.issue;
             Plan::Create(Box::new(
                 chasm_worktree::snapshot::restore_plan(&tools, &project, &found).map_err(fail)?,
             ))

@@ -2698,6 +2698,7 @@ mod tests {
                     base: None,
                     ..Default::default()
                 }),
+                issue: None,
             })
         };
         vec![

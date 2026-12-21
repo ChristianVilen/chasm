@@ -731,6 +731,7 @@ mod tests {
                 committed_ms: None,
                 created_ms: None,
                 pr: None,
+                issue: None,
             })
         };
         let rows = [
@@ -831,6 +832,7 @@ mod tests {
                 committed_ms: None,
                 created_ms: None,
                 pr: None,
+                issue: None,
             }),
         ];
         let m = SidebarModel::build(&rows);

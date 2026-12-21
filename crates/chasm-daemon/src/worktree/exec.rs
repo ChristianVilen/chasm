@@ -86,6 +86,9 @@ pub(super) fn run(
     let waiters = running.remove(&op.id);
     let held = row.as_ref().and_then(|row| row.session);
     publish(shared, op.id, row);
+    if matches!(op.plan, Plan::Create(_)) {
+        shared.publish(GlobalMsg::IssueLinks(op.project.clone()));
+    }
     let mut launches = Vec::with_capacity(terminals.len());
     for (terminal, effect) in terminals {
         shared.publish(GlobalMsg::Terminal(terminal));
@@ -300,6 +303,12 @@ pub(super) fn steps(
                     .as_ref()
                     .and_then(|m| m.pr.as_ref())
                     .map(|pr| pr.url.clone()),
+                issue: shared
+                    .with_db(|db| crate::github_inbox::issue_links(db, &op.project))
+                    // Without it, a restore of the snapshot has none.
+                    .inspect_err(|e| eprintln!("chasmd: cannot read the worktree's issue: {e}"))
+                    .ok()
+                    .and_then(|mut links| links.remove(plan.path.to_string_lossy().as_ref())),
             };
             plan.protected = protected(shared, tools, &op.project, &plan.main_root);
             if let Policy::OnMerge { intent } = policy {

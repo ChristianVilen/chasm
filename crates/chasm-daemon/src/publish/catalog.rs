@@ -347,6 +347,14 @@ pub(crate) fn spawn(
                     if let Err(e) = remember_branches(&db, &row.id, &worktrees) {
                         eprintln!("chasmd: recording checkout branches: {e}");
                     }
+                    let registered: Vec<&Path> = (catalog.worktrees.iter())
+                        .map(|w| w.path.as_path())
+                        .collect();
+                    if let Err(e) =
+                        crate::github_inbox::prune_issue_links(&db, &row.id, &registered)
+                    {
+                        eprintln!("chasmd: forgetting removed worktrees' issues: {e}");
+                    }
                     let present: Vec<&Worktree> = catalog
                         .worktrees
                         .iter()
@@ -1062,6 +1070,7 @@ fn registered(
             committed_ms: None,
             created_ms: checked_out_ms(&w.path),
             pr: None,
+            issue: None,
         })
         .collect();
     Ok((row, worktrees, Some(catalog)))
@@ -1149,6 +1158,7 @@ fn folder_worktree(row: &ProjectRow) -> WorktreeRow {
         committed_ms: None,
         created_ms: None,
         pr: None,
+        issue: None,
     }
 }
 

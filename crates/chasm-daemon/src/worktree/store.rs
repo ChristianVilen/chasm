@@ -626,6 +626,23 @@ pub(super) fn store(
                 )
                 .map_err(|e| e.to_string())?;
             }
+            // A create leaves the issue it was asked for, or none, in
+            // place of whatever its path had; a removal leaves none.
+            let link = match (&op.plan, &result) {
+                (Plan::Create(plan), _) => Some((&plan.path, op.request.issue)),
+                (
+                    Plan::Remove(plan),
+                    ActResult::Done {
+                        created: Some(Created::Removed { .. }),
+                        ..
+                    },
+                ) => Some((&plan.path, None)),
+                (Plan::Remove(_), _) => None,
+            };
+            if let Some((path, issue)) = link {
+                crate::github_inbox::link_issue(&tx, &op.project, &path.to_string_lossy(), issue)
+                    .map_err(|e| e.to_string())?;
+            }
             tx.execute(
                 "DELETE FROM worktree_ops WHERE op_id = ?1",
                 [op.id.to_string()],

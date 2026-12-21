@@ -1823,6 +1823,7 @@ pub(super) mod tests {
                 committed_ms: None,
                 created_ms: None,
                 pr: None,
+                issue: None,
             }));
             for _ in 0..agents {
                 let status = if n < working {
@@ -2936,6 +2937,7 @@ pub(super) mod tests {
                 committed_ms: None,
                 created_ms: None,
                 pr: None,
+                issue: None,
             }));
             all_rows.push(Row::Session(chasm_protocol::SessionSummary {
                 id: format!("000000000000000000000000{:02}", i + 1)

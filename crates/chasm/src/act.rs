@@ -759,6 +759,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 from: None,
                 model: None,
                 effort: None,
+                issue: None,
             }
         }
         Command::RemoveWorktree {

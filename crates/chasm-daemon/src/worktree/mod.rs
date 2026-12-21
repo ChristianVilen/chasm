@@ -284,6 +284,9 @@ struct Request {
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
+    /// The issue the new worktree is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issue: Option<u64>,
     /// The inspection a removal is checked against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<RemoveToken>,

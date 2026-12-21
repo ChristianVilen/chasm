@@ -173,6 +173,7 @@ impl Shell {
             attachments: Vec::new(),
             agent,
             from: None,
+            issue: None,
             model: None,
             effort: None,
         };

@@ -157,6 +157,7 @@ impl Fixture {
             from: None,
             model: None,
             effort: None,
+            issue: None,
         }
     }
 
@@ -1402,6 +1403,7 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
         from: None,
         model: None,
         effort: None,
+        issue: None,
     }
 }
 
@@ -1770,6 +1772,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         from: None,
         model: None,
         effort: None,
+        issue: None,
     });
     let (path, session) = created(&made);
     let session = session.expect("an agent");
@@ -2033,6 +2036,7 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
         from: None,
         model: None,
         effort: None,
+        issue: None,
     });
     let (path, session) = created(&made);
     let session = session.expect("an agent");
@@ -3720,4 +3724,132 @@ fn create_uses_the_starting_directory_before_side_effects() {
         fx.calls()[0][1],
         fx.path("scoped").join("pkg").display().to_string()
     );
+}
+
+/// `name`'s create, for issue `number`.
+fn create_for(fx: &Fixture, name: &str, number: u64) -> Action {
+    let mut create = fx.create(name, false);
+    if let Action::CreateWorktree { issue, .. } = &mut create {
+        *issue = Some(number);
+    }
+    create
+}
+
+/// The issue the index says the worktree `handle` is for.
+fn issue_of(fx: &Fixture, app: &App, index: TopicHandle, handle: &str) -> Option<u64> {
+    let path = fx.path(handle);
+    index_rows(app, index)
+        .into_iter()
+        .find_map(|r| match r {
+            Row::Worktree(w) if Path::new(&w.path) == path => Some(w.issue),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{handle} isn't listed"))
+}
+
+/// The worktree and issue of each stored link.
+fn issue_links(fx: &Fixture) -> Vec<(PathBuf, i64)> {
+    let db = fx.live.env.db();
+    let mut stmt = db
+        .prepare("SELECT path, number FROM github_issue_worktrees ORDER BY path")
+        .unwrap();
+    stmt.query_map([], |r| {
+        Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+fn remove(app: &mut App, worktree: WorktreeRef) -> String {
+    let shown = inspect(app, worktree.clone());
+    let result = app.act(Action::RemoveWorktree {
+        worktree,
+        token: shown.token.unwrap(),
+        delete_branch: true,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
+    });
+    match result {
+        ActResult::Done {
+            created: Some(Created::Removed { snapshot, .. }),
+            ..
+        } => snapshot,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_worktree_remembers_its_issue_until_removed_and_again_when_restored() {
+    let mut fx = Fixture::new(30_000);
+    {
+        let mut app = App::new(&fx.live);
+        let index = app.subscribe(Topic::Index {});
+        created(&app.act(create_for(&fx, "topic", 7)));
+        assert_eq!(issue_of(&fx, &app, index, "topic"), Some(7));
+        assert_eq!(issue_links(&fx), [(fx.path("topic"), 7)]);
+    }
+    fx.live.kill9();
+    fx.live.start();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let path = fx.path("topic");
+    app.wait("the worktree indexed", |app| {
+        indexed(app, index, &path.to_string_lossy())
+    });
+    assert_eq!(issue_of(&fx, &app, index, "topic"), Some(7));
+
+    let snapshot = remove(&mut app, fx.worktree("topic"));
+    assert_eq!(issue_links(&fx), []);
+    // Another worktree at the same path is for nothing.
+    created(&app.act(fx.create("topic", false)));
+    assert_eq!(issue_of(&fx, &app, index, "topic"), None);
+    assert_eq!(issue_links(&fx), []);
+    remove(&mut app, fx.worktree("topic"));
+
+    // The removed one brought back is the same work.
+    let (back, _) = created(&app.act(Action::RestoreWorktree {
+        project: fx.project.clone(),
+        snapshot,
+    }));
+    assert_eq!(Path::new(&back), path);
+    assert_eq!(issue_of(&fx, &app, index, "topic"), Some(7));
+    assert_eq!(issue_links(&fx), [(path, 7)]);
+}
+
+#[test]
+fn a_create_links_its_issue_only_once_it_succeeds() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = chasm_client::new_action_id();
+    failure(app.act_as(id, create_for(&fx, "fail-a", 7)));
+    assert_eq!(issue_of(&fx, &app, index, "fail-a"), None);
+    assert_eq!(issue_links(&fx), []);
+
+    fs::write(fx.root.join("ok"), "").unwrap();
+    app.wait("the failed operation", |app| {
+        op_row(app, index, id).is_some()
+    });
+    let attempt = op_row(&app, index, id).unwrap().attempt;
+    created(&app.act(Action::RetryWorktreeOp { op: id, attempt }));
+    assert_eq!(issue_of(&fx, &app, index, "fail-a"), Some(7));
+    assert_eq!(issue_links(&fx), [(fx.path("fail-a"), 7)]);
+}
+
+#[test]
+fn a_worktree_removed_with_git_forgets_its_issue() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    created(&app.act(create_for(&fx, "topic", 7)));
+    let path = fx.path("topic");
+    let dir = path.to_str().unwrap();
+    git(&fx.root, &["worktree", "remove", dir]);
+    app.wait("the worktree gone", |app| !indexed(app, index, dir));
+    wait_until("its issue forgotten", || issue_links(&fx).is_empty());
+    git(&fx.root, &["worktree", "add", "-q", dir, "topic"]);
+    app.wait("the new worktree", |app| indexed(app, index, dir));
+    assert_eq!(issue_of(&fx, &app, index, "topic"), None);
 }

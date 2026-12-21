@@ -354,6 +354,7 @@ mod tests {
                 committed_ms: None,
                 created_ms: None,
                 pr: None,
+                issue: None,
             })
         }
 

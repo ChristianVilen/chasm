@@ -45,6 +45,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0027_told_notes.sql"),
     include_str!("../migrations/0028_project_icon.sql"),
     include_str!("../migrations/0029_github_inbox.sql"),
+    include_str!("../migrations/0030_github_issue_worktrees.sql"),
 ];
 
 #[derive(Debug)]
@@ -239,6 +240,7 @@ mod tests {
                 "drafts",
                 "dropped_refs",
                 "github_inbox",
+                "github_issue_worktrees",
                 "github_seen",
                 "merge_removals",
                 "outbox",
@@ -834,5 +836,32 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 0, "{table}");
         }
+    }
+
+    #[test]
+    fn a_v27_database_upgrades_with_its_inbox_and_no_issue_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let mut conn = Connection::open(&path).unwrap();
+        for (version, migration) in MIGRATIONS.iter().enumerate().take(27) {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(migration).unwrap();
+            tx.pragma_update(None, "user_version", version + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute(
+            "INSERT INTO github_seen (project_id, number, involved) VALUES ('p', 7, 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open(&path).unwrap();
+        assert_eq!(version(&path), MIGRATIONS.len() as u32);
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count("github_seen"), 1);
+        assert_eq!(count("github_issue_worktrees"), 0);
     }
 }

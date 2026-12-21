@@ -286,6 +286,7 @@ mod tests {
                     base: None,
                     ..Default::default()
                 }),
+                issue: None,
             })
         };
         let project = |id: &str, root: &str| {

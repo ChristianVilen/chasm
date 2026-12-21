@@ -552,6 +552,11 @@ pub enum Action {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        /// The GitHub issue the worktree is for, kept with it once it is
+        /// made ([`WorktreeRow::issue`](crate::WorktreeRow::issue)).
+        /// Ignored when `pr`'s branch already has a worktree.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<u64>,
     },
     /// Removes `worktree` if it still matches `token`, the token of an
     /// [`InspectWorktree`](crate::FetchReq::InspectWorktree) shown to the

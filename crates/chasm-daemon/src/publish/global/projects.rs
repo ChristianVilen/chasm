@@ -70,8 +70,13 @@ impl Actor {
                 path: key.1,
             }));
         }
+        let issues = self.read_issue_links(&row.id);
         for (key, mut worktree) in fresh {
             let old = self.index.worktrees.get(&key);
+            worktree.issue = match &issues {
+                Some(issues) => issues.get(&key.1).copied(),
+                None => old.and_then(|w| w.issue),
+            };
             // Nor pull requests: the last stands while the branch does.
             if let Some(old) = old
                 && old.branch == worktree.branch
@@ -188,6 +193,30 @@ impl Actor {
             let op = Op::Upsert(Box::new(Row::Project(row.clone())));
             self.push(vec![op]);
         }
+    }
+
+    /// The issue of each of `id`'s worktrees, by path. None if it can't be
+    /// read, to keep what is published.
+    fn read_issue_links(&self, id: &ProjectId) -> Option<HashMap<String, u64>> {
+        crate::github_inbox::issue_links(&self.setup.db, id)
+            .inspect_err(|e| eprintln!("chasmd: cannot read project {}'s issues: {e}", id.0))
+            .ok()
+    }
+
+    /// [`GlobalMsg::IssueLinks`].
+    pub(super) fn issue_links(&mut self, id: &ProjectId) {
+        let Some(issues) = self.read_issue_links(id) else {
+            return;
+        };
+        let mut ops = Vec::new();
+        for ((project, path), worktree) in &mut self.index.worktrees {
+            let issue = issues.get(path).copied();
+            if project == id && worktree.issue != issue {
+                worktree.issue = issue;
+                ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
+            }
+        }
+        self.push(ops);
     }
 
     /// Sets what `row` says of its repository on GitHub. A failed read
@@ -354,6 +383,7 @@ mod tests {
             committed_ms: None,
             created_ms: None,
             pr: None,
+            issue: None,
         }
     }
 

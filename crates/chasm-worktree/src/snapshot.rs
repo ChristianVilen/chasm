@@ -47,6 +47,9 @@ pub struct Snapshot {
     /// The pull request its removal went by.
     #[serde(default)]
     pub pr: Option<String>,
+    /// The number of the issue the worktree was made for.
+    #[serde(default)]
+    pub issue: Option<u64>,
     pub index_tree: String,
     pub work_tree: String,
 }
@@ -58,6 +61,8 @@ pub struct Provenance {
     pub reason: Option<String>,
     /// The pull request the removal went by.
     pub pr: Option<String>,
+    /// The number of the issue the worktree was made for.
+    pub issue: Option<u64>,
 }
 
 /// Commits what `inspection` found and points a new ref at it.
@@ -130,6 +135,9 @@ pub fn take(
     if let Some(pr) = &pr {
         trailers.push_str(&format!("Chasm-Pr: {pr}\n"));
     }
+    if let Some(issue) = why.issue {
+        trailers.push_str(&format!("Chasm-Issue: {issue}\n"));
+    }
     let message = format!(
         "chasm: removed worktree {}\n\n{trailers}",
         inspection.handle
@@ -172,6 +180,7 @@ pub fn take(
             head: token.head.clone(),
             reason,
             pr,
+            issue: why.issue,
             index_tree: token.index_tree.clone(),
             work_tree: token.work_tree.clone(),
         });
@@ -237,6 +246,7 @@ pub fn list(tools: &Tools, root: &Path) -> Result<Vec<Snapshot>, String> {
                 head: trailer("Head"),
                 reason: trailer("Reason"),
                 pr: trailer("Pr"),
+                issue: trailer("Issue").and_then(|n| n.parse().ok()),
                 index_tree: trailer("Index-Tree")?,
                 work_tree,
             })

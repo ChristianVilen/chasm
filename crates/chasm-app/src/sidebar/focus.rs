@@ -1363,6 +1363,7 @@ mod tests {
             committed_ms: None,
             created_ms: None,
             pr: None,
+            issue: None,
         })
     }
 
@@ -2080,6 +2081,7 @@ mod tests {
                 committed_ms: None,
                 created_ms: None,
                 pr: None,
+                issue: None,
             }),
         ]
     }
@@ -2646,6 +2648,7 @@ mod tests {
                 committed_ms: None,
                 created_ms: None,
                 pr: None,
+                issue: None,
             }),
             session(1, "/a", SessionStatus::Idle {}),
             session(2, "/b", SessionStatus::Blocked {}),

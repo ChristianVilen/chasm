@@ -648,6 +648,10 @@ pub struct WorktreeRow {
     /// chasmd can't tell (no GitHub remote, no `gh`, not signed in).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<PullRequest>,
+    /// The number of the GitHub issue it was made for
+    /// ([`Action::CreateWorktree`](crate::Action::CreateWorktree)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
 }
 
 /// A merge of a worktree's branch, keyed by the action that asked for it:

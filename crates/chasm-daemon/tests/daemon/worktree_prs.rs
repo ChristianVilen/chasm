@@ -240,6 +240,7 @@ impl Fixture {
             from: None,
             model: None,
             effort: None,
+            issue: None,
         }
     }
 

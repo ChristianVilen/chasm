@@ -1284,6 +1284,7 @@ impl ChatView {
             // The blank session's own choices carry over.
             model: facts.model.clone(),
             effort: facts.effort.clone(),
+            issue: None,
         };
         let id = self
             .actions
