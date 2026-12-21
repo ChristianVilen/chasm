@@ -28,7 +28,13 @@ It's built to replace tmux without breaking muscle memory. There are prefix-base
 
 ## Install
 
-**macOS (Apple silicon) and Linux (x86-64)**
+**Homebrew on macOS (Apple silicon)**
+
+```sh
+brew install --cask raine/chasm/chasm
+```
+
+**Shell installer for macOS (Apple silicon) and Linux (x86-64)**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash

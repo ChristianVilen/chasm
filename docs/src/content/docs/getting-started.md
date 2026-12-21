@@ -13,11 +13,19 @@ Chasm is a native coding agent workspace with a built-in terminal multiplexer. I
 
 ### macOS (Apple silicon)
 
+Install Chasm with Homebrew or the shell installer. Both include the `chasm` CLI and support automatic updates.
+
+**Homebrew** installs `Chasm.app` in `/Applications` by default and links `chasm` into Homebrew's `bin` directory.
+
+```sh
+brew install --cask raine/chasm/chasm
+```
+
+**The shell installer** installs `Chasm.app` in `~/Applications` and links `chasm` into `~/.local/bin`.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 ```
-
-This installs `Chasm.app` into `~/Applications` and links `chasm` into `~/.local/bin`. From there, Chasm updates itself automatically.
 
 ### Linux (x86-64)
 
