@@ -47,6 +47,8 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 @property BOOL focusWhenShown;
 // Keep the keys, and the page's focus, but pass what is typed to GPUI.
 @property BOOL holdingKeys;
+// Whether the last press asked for a menu and none opened.
+@property BOOL menuless;
 // Where GPUI's floating layers are over the page, from its top left: the
 // page is cut away there, and clicks there go through to GPUI.
 @property(copy) NSArray<NSValue *> *holes;
@@ -230,8 +232,55 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
         [super keyUp:event];
 }
 
-// The page's native menu includes actions that open URLs in other apps.
+// AppKit gives a view the keys on a left press alone; a menu the page draws
+// for a right press needs them too.
 - (void)rightMouseDown:(NSEvent *)event {
+    [self.window makeFirstResponder:self];
+    [super rightMouseDown:event];
+}
+
+// Of WebKit's own menu, which shows unless the page prevents it, only what
+// uses the clipboard stays: the rest includes actions that open URLs in
+// other apps, download them or search the web.
+static void keepClipboardItems(NSMenu *menu) {
+    NSSet *kept = [NSSet setWithObjects:@"WKMenuItemIdentifierCopy", @"WKMenuItemIdentifierCopyLink",
+                                        @"WKMenuItemIdentifierPaste", nil];
+    for (NSMenuItem *item in menu.itemArray)
+        if (!item.identifier || ![kept containsObject:item.identifier])
+            [menu removeItem:item];
+    // Nor does AppKit add other apps' items.
+    menu.allowsContextMenuPlugIns = NO;
+}
+
+// WebKit's private delegate method, the one place to open no menu: AppKit
+// tracks even an empty one, which takes the next click.
+- (void)_webView:(WKWebView *)web
+    getContextMenuFromProposedMenu:(NSMenu *)menu
+                        forElement:(id)element
+                          userInfo:(id<NSSecureCoding>)info
+                 completionHandler:(void (^)(NSMenu *))done {
+    keepClipboardItems(menu);
+    self.menuless = !menu.numberOfItems;
+    done(menu.numberOfItems ? menu : nil);
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    self.menuless = NO;
+    [super mouseDown:event];
+}
+
+// A menu takes the release of the control-click that opens it. With none to,
+// the page would take it for a click, as on a button.
+- (void)mouseUp:(NSEvent *)event {
+    if (!self.menuless)
+        [super mouseUp:event];
+    self.menuless = NO;
+}
+
+// Holds the menu to the same items should WebKit not ask the method above.
+- (void)willOpenMenu:(NSMenu *)menu withEvent:(NSEvent *)event {
+    [super willOpenMenu:menu withEvent:event];
+    keepClipboardItems(menu);
 }
 
 // A hole from the top left, in the view's own coordinates.

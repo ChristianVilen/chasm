@@ -822,8 +822,12 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
             h.wait_status(Some("Only local web pages can open here."));
             assert_eq!(h.engine.url().as_deref(), Some(url.as_str()));
         }
-        // The page's native menus and a middle click open nothing either.
+        // The page's native menus and a middle click open nothing either,
+        // while the page hears the right click.
         let none = Modifiers::default();
+        let listen = "window.menus = 0; addEventListener('contextmenu', () => menus++); return ''";
+        let listening = futures_lite::future::block_on(h.engine.run(listen, true).recv());
+        assert!(listening.unwrap().is_ok());
         for button in [Button::Right, Button::Middle] {
             h.engine.pointer(Pointer::Down(button), 360., 40., none);
             h.engine.pointer(Pointer::Up(button), 360., 40., none);
@@ -832,6 +836,8 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
         h.click(100., 50.);
         assert!(h.freeze().is_some(), "the page still answers");
         assert_eq!(h.engine.url().as_deref(), Some(url.as_str()));
+        let menus = futures_lite::future::block_on(h.engine.run("return `${menus}`", true).recv());
+        assert_eq!(menus.unwrap().as_deref(), Ok("1"));
 
         // Annotate cancelled and tried again at once: the second freeze
         // waits for the first instead of failing.

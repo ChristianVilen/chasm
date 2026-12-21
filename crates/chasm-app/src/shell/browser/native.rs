@@ -427,4 +427,27 @@ mod tests {
             assert!(address(url).is_none(), "{url}");
         }
     }
+
+    /// `WebViewTest.m` checks right clicks on a real page, in a process of
+    /// its own for AppKit's sake.
+    #[test]
+    fn the_page_hears_right_clicks_and_webkits_menu_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let test = dir.path().join("web-view-test");
+        let source = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/shell/browser/WebViewTest.m"
+        );
+        let built = std::process::Command::new("xcrun")
+            .args(["clang", "-fobjc-arc", "-fblocks", source, "-o"])
+            .arg(&test)
+            .args(["-framework", "AppKit", "-framework", "WebKit"])
+            .args(["-framework", "QuartzCore"])
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let ran = std::process::Command::new(&test).output().unwrap();
+        let errors = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{}\n{errors}", ran.status);
+    }
 }
