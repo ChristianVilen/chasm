@@ -3,15 +3,24 @@
 # checkout's; see usage below.
 set -euo pipefail
 
-# The commit immediately before the latest chasm-protocol bump.
-default_old=5f38d8bd794b52f8ce6a105cb03f7ce76fbbeb4b
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# The parent of the latest commit that changed chasm_protocol::PROTOCOL,
+# looked up in this checkout's history so it stays valid across rebases.
+default_old() {
+  local bump
+  bump="$(git -C "$root" log -1 --format=%H \
+    -G '^pub const PROTOCOL: u16 = ' HEAD -- crates/chasm-protocol/src/lib.rs)"
+  [[ -n "$bump" ]] || die "no commit changes chasm_protocol::PROTOCOL; pass --old"
+  git -C "$root" rev-parse --verify "$bump^"
+}
 
 usage() {
   cat <<USAGE
 Usage: scripts/upgrade-test [--old REV] [--keep] | --dry-run-cleanup DIR
 
-Builds chasm, chasmd and chasm-shim at REV (default $default_old,
-the commit before the last chasm-protocol bump) in a temporary git worktree, and at
+Builds chasm, chasmd and chasm-shim at REV (by default the parent of the
+latest commit that changed chasm_protocol::PROTOCOL) in a temporary git worktree, and at
 this checkout. On a throwaway channel it starts an agent session (fake-claude)
 and a terminal with the old binaries, swaps the new ones into their place in
 one rename, and runs the new \`chasm ctl start\`, which asks the old chasmd to
@@ -38,7 +47,7 @@ die() {
   exit 1
 }
 
-old_rev=$default_old
+old_rev=
 explicit_old=false
 keep=false
 dry_run=false
@@ -64,7 +73,6 @@ while (($#)); do
   shift
 done
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib/test-procs.sh
 source "$root/scripts/lib/test-procs.sh"
 # Most processes a run has: two chasmds, three shims and their children.
@@ -75,6 +83,7 @@ if $dry_run; then
   exit 0
 fi
 
+[[ -n "$old_rev" ]] || old_rev="$(default_old)"
 old_rev="$(git -C "$root" rev-parse --verify "$old_rev^{commit}")"
 # Unset so nothing points outside the swapped directory.
 unset CHASMD_BIN CHASM_SHIM_BIN CHASM_CLI_BIN
@@ -145,7 +154,7 @@ echo "protocols: old app=$old_app shim=$old_shim, new app=$new_app shim=$new_shi
 [[ "$old_app" != "$new_app" ]] ||
   die "both builds speak chasm-protocol $new_app; pass an --old from before the last bump"
 $explicit_old || ((old_app + 1 == new_app)) ||
-  die "the default --old speaks chasm-protocol $old_app, not the one before $new_app; point default_old at the commit before the last bump"
+  die "the default --old speaks chasm-protocol $old_app, not the one before $new_app; pass an --old that speaks $((new_app - 1))"
 # One target directory per side: Cargo names a workspace's crates by their
 # path inside it, so the two checkouts' crates would collide in one.
 target="$root/target/upgrade-test"
