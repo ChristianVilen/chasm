@@ -1864,6 +1864,8 @@ impl SettingsPage {
             Control::Fixed => {
                 let line = setting.line;
                 let shown = match setting.unset {
+                    // The family in use, not the stack it was picked from.
+                    true if setting.key == "terminal.font_family" => style::code_mono().to_string(),
                     true => capitalised(value),
                     false => value.to_owned(),
                 };
