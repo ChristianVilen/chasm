@@ -379,12 +379,52 @@ PULLS = {
     },
 }
 
+# Open issues and pull requests by repository, for the sidebar's inbox:
+# number, whether it is a pull request, title, author, age in minutes and
+# what else applies: how it involves the user, a draft, its checks, and
+# "later", which the inbox reports only after `demo-app trigger inbox`.
+# The signed-in user is the repositories' owner, so everything counts.
+DAYS = 24 * 60
+INBOX = {
+    "fernhill/lumen": [
+        (214, True, "Sign in with passkeys", "mira", 2 * DAYS, {"checks": "FAILURE"}),
+        (219, True, "Round invoice totals to whole cents", "mira", 40, {"draft": True, "checks": "SUCCESS"}),
+        (203, False, "Invoices show the wrong currency for Swiss accounts", "jun", 9 * DAYS, {}),
+        (198, False, "Session expires while a payment is being confirmed", "sol", 12 * DAYS, {}),
+        (226, False, "Export invoices as CSV", "sol", 6, {"later": True}),
+        (225, False, "Rate limit headers are missing on 429 responses", "jun", 9,
+         {"later": True, "involves": "mentioned"}),
+        (224, False, "Passkey prompt opens twice on Safari", "sol", 14,
+         {"later": True, "involves": "assigned"}),
+        (223, True, "Retry webhooks that fail with a 5xx", "jun", 18, {"later": True, "checks": "FAILURE"}),
+        (222, True, "Move billing emails to the new templates", "sol", 25,
+         {"later": True, "draft": True, "checks": "PENDING"}),
+        (221, True, "Cache the pricing table", "jun", 31,
+         {"later": True, "involves": "review", "checks": "SUCCESS"}),
+    ],
+    "fernhill/ferrite": [
+        (88, True, "Add --json output", "sol", 4 * DAYS, {"checks": "SUCCESS"}),
+        (91, True, "Find files whose names aren't UTF-8", "mira", DAYS, {"checks": "PENDING"}),
+        (87, False, "Panics on a file name that isn't UTF-8", "jun", 3 * DAYS, {}),
+        (79, False, "Respect .gitignore in parent directories", "sol", 15 * DAYS, {}),
+    ],
+    "fernhill/handbook": [
+        (41, True, "Quickstart: create a project, invite your team, connect the billing provider and "
+                   "publish the first release from the dashboard", "sol", 6 * DAYS, {"checks": "SUCCESS"}),
+        (38, False, "Search finds nothing for two-letter words", "jun", 8 * DAYS, {}),
+        (35, False, "Document the deploy previews", "mira", 20 * DAYS, {}),
+    ],
+}
+
 GH = r'''#!/usr/bin/python3 -I
-# The demo's gh: answers chasmd's pull request queries from a fixed table,
-# and nothing else.
+# The demo's gh: answers chasmd's pull request and inbox queries from fixed
+# tables, and nothing else.
 import json, re, sys, time
+from pathlib import Path
 PULLS = json.loads(%r)
+INBOX = json.loads(%r)
 NOW = %d
+FAKE = Path(__file__).resolve().parent.parent / "fake"
 args = sys.argv[1:]
 if args[:2] != ["api", "graphql"]:
     sys.exit("gh (demo): only api graphql")
@@ -412,6 +452,34 @@ def node(repo, branch, n, title, state, draft, checks, author, days, more):
             "headRepository": {"nameWithOwner": repo},
             "statusCheckRollup": {"state": checks, "contexts": {"nodes": contexts}},
             "latestOpinionatedReviews": {"nodes": done}, "reviewRequests": {"nodes": asked}}
+def inbox():
+    repo = f"{vars.get('o', '')}/{vars.get('n', '')}".lower()
+    later = (FAKE / "inbox-new").exists()
+    items = [i for i in INBOX.get(repo, []) if later or not i[5].get("later")]
+    def item(i):
+        number, pr, title, author, age, more = i
+        node = {"__typename": "PullRequest" if pr else "Issue", "number": number, "title": title,
+                "createdAt": at(age * 60), "author": {"login": author}}
+        if pr:
+            checks = more.get("checks")
+            node |= {"isDraft": more.get("draft", False),
+                     "statusCheckRollup": {"state": checks} if checks else None}
+        return node
+    def listed(pr):
+        nodes = [item(i) for i in items if i[1] == pr]
+        return {"totalCount": len(nodes), "nodes": nodes}
+    def search(involves):
+        return {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [item(i) for i in items if i[5].get("involves") == involves]}
+    # Tells `trigger inbox` that the first look, which is silent, is over.
+    if not later:
+        (FAKE / f"inbox-read-{repo.split('/')[-1]}").touch()
+    return {"viewer": {"login": "fernhill"},
+            "repository": {"issues": listed(False), "pullRequests": listed(True)},
+            "review": search("review"), "assigned": search("assigned"), "mentioned": search("mentioned")}
+if "viewer{login}" in query:
+    print(json.dumps({"data": inbox()}))
+    sys.exit()
 data = {}
 for m in re.finditer(r"(r\d+):repository\(owner:\$(o\d+),name:\$(n\d+)\)\{(.*?)\}(?=r\d+:|$)", query):
     alias, o, n, body = m.groups()
@@ -427,7 +495,7 @@ print(json.dumps({"data": data}))
 
 
 def fake_gh():
-    write(BIN / "gh", GH % (json.dumps(PULLS), NOW), 0o755)
+    write(BIN / "gh", GH % (json.dumps(PULLS), json.dumps(INBOX), NOW), 0o755)
 
 
 # --- terminals ---------------------------------------------------------

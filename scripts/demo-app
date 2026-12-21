@@ -17,6 +17,7 @@ Usage:
   scripts/demo-app scan-shots SHOTS_DIR
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
   scripts/demo-app trigger --state DIR MOMENT
+  scripts/demo-app trigger --state DIR inbox
   scripts/demo-app front --state DIR [--size WxH] [--visible]
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y [cmd|shift|alt]
@@ -85,6 +86,14 @@ History. Sessions whose turns are over are recorded runs; only those
 waiting or working keep a fake agent. The streaming reply moves only
 while playing (up plays it unless --paused; see pause and play). Its
 DIR must be outside the user's home.
+
+Its fake gh also lists each project's open issues and pull requests,
+silently at first, as the sidebar's inbox takes a first look. `trigger
+--state DIR inbox` adds new ones to lumen (review requested, assigned,
+mentioned, draft, and passing, failing and pending checks) and the
+project scratch, which has no GitHub remote. ferrite and handbook keep
+open ones with nothing new; lumen's and ferrite's pull requests checked
+out in worktrees are never new.
 
 The agents scenario plays the native subagents prototype
 (scripts/demo_agents.py): a project chasm whose ui-dialog-redesign
@@ -962,6 +971,34 @@ ictl() {
   icli ctl "$@"
 }
 
+# Gives the showcase's inboxes new issues and pull requests: once lumen has
+# had its silent first look, its gh reports more of them. Naming the level
+# already in force in the config has chasmd read them again at once. Also
+# adds scratch, a project with no GitHub remote.
+trigger_inbox() {
+  local i
+  for ((i = 0; i < 300; i++)); do
+    [[ -e "$state/fake/inbox-read-lumen" ]] && break
+    sleep 0.1
+  done
+  [[ -e "$state/fake/inbox-read-lumen" ]] || die "trigger inbox: chasmd hasn't looked at lumen yet"
+  : >"$state/fake/inbox-new"
+  # shellcheck disable=SC2016
+  env -i "${iso[@]}" /bin/bash -c '
+    set -euo pipefail
+    config="$HOME/.config/chasm/config.yaml"
+    grep -q "^github:" "$config" || printf "github:\n  show_new: everything\n" >>"$config"
+    scratch="$HOME/code/scratch"
+    [[ -d "$scratch" ]] && exit
+    git init -q -b main "$scratch"
+    git -C "$scratch" commit -q --allow-empty -m "initial commit"
+    echo "$scratch"
+  ' >"$state/fake/inbox-scratch"
+  local scratch
+  scratch="$(<"$state/fake/inbox-scratch")"
+  [[ -z "$scratch" ]] || ictl act create-shell "$scratch" >/dev/null
+}
+
 # Sends request $1 to the app's control socket and prints the fields of
 # its answer.
 control() {
@@ -1393,6 +1430,13 @@ case "$command" in
     cause=${args[0]}
     target=${args[1]:-}
     state="$(cd "$state" && pwd -P)"
+    if [[ "$cause" == inbox ]]; then
+      [[ ${#args[@]} -eq 1 ]] || die "trigger: inbox takes no session"
+      grep -qx 'scenario=showcase' "$state/demo.env" || die "trigger inbox requires a showcase"
+      isolation "$state"
+      trigger_inbox
+      exit
+    fi
     if [[ -n "${story:-}" ]]; then
       [[ ${#args[@]} -eq 1 ]] || die "trigger: an agents demo takes a moment only"
       isolation "$state"
@@ -2364,6 +2408,7 @@ pr() {
     "$n" "$n" "$s" "$d" "$head" "$c"
 }
 [[ "$1 $2" == "api graphql" ]] || { echo "fake gh: only api graphql" >&2; exit 1; }
+[[ "$*" != *"viewer{login}"* ]] || { echo "fake gh: no inbox" >&2; exit 1; }
 out='' sep=''
 for arg; do
   [[ $arg =~ ^(b[0-9]+)=(.*)$ ]] || continue
