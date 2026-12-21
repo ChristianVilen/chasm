@@ -7,6 +7,7 @@
 //! those, each selected and checked unless something holds it.
 
 use crate::style::Pressable;
+use chasm_ui::float::Floats as _;
 use std::collections::{HashMap, HashSet};
 
 use chasm_client::View;
@@ -906,6 +907,7 @@ impl Cleanup {
                 .occlude()
                 .py(style::r(4.))
                 .rounded(style::radius::R8)
+                .floats()
                 .border_1()
                 .border_color(style::edge())
                 .bg(style::panel2())

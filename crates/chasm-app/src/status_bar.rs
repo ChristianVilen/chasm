@@ -7,6 +7,7 @@ use chasm_client::ConnState;
 use chasm_config::UsageMeters;
 use chasm_model::{Harness, PlanSpan, PlanWindow};
 use chasm_protocol::{Account, DaemonPhase, HarnessUsage, PullRequest, WorktreeRef};
+use chasm_ui::float::Floats as _;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     App, AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -731,6 +732,7 @@ impl Render for UsageTip {
             .px(style::space::S12)
             .pb(style::r(11.))
             .rounded(style::radius::R8)
+            .floats()
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())

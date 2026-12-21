@@ -789,7 +789,7 @@ impl Shell {
         let element = if sidebar.update(cx, |sidebar, cx| sidebar.changed(inputs, cx)) {
             sidebar.into_any_element()
         } else {
-            sidebar.cached(SidebarView::style(width)).into_any_element()
+            chasm_ui::float::cached(sidebar, SidebarView::style(width), window, cx)
         };
         (element, layer)
     }

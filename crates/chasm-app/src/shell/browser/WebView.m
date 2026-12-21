@@ -1,3 +1,4 @@
+#import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <arpa/inet.h>
 
@@ -46,6 +47,11 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 @property BOOL focusWhenShown;
 // Keep the keys, and the page's focus, but pass what is typed to GPUI.
 @property BOOL holdingKeys;
+// Where GPUI's floating layers are over the page, from its top left: the
+// page is cut away there, and clicks there go through to GPUI.
+@property(copy) NSArray<NSValue *> *holes;
+// The holes, their radii and the page's bounds the mask was drawn for.
+@property(copy) NSArray *holeShape;
 @end
 
 @implementation ChasmBrowser
@@ -227,6 +233,24 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
 // The page's native menu includes actions that open URLs in other apps.
 - (void)rightMouseDown:(NSEvent *)event {
 }
+
+// A hole from the top left, in the view's own coordinates.
+- (NSRect)viewRect:(NSRect)hole {
+    if (!self.isFlipped)
+        hole.origin.y = NSHeight(self.bounds) - NSMaxY(hole);
+    return hole;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    NSView *hit = [super hitTest:point];
+    if (!hit || !self.holes.count)
+        return hit;
+    NSPoint at = [self convertPoint:point fromView:self.superview];
+    for (NSValue *hole in self.holes)
+        if (NSPointInRect(at, [self viewRect:hole.rectValue]))
+            return nil;
+    return hit;
+}
 @end
 
 // Rust owns one retained view. Delegates and the status callback are detached
@@ -345,6 +369,68 @@ void chasm_browser_show(ChasmBrowser *web, NSView *view, float x, float y, float
         web.focusWhenShown = NO;
         [web.window makeFirstResponder:web];
     }
+}
+
+// Cuts the page away under `count` of GPUI's floating layers, five floats
+// each (x, y, width, height from its top left, and corner radius), so they
+// show over it and take its clicks there.
+void chasm_browser_holes(ChasmBrowser *web, const float *holes, size_t count) {
+    NSMutableArray<NSValue *> *rects = [NSMutableArray arrayWithCapacity:count];
+    NSMutableArray<NSNumber *> *radii = [NSMutableArray arrayWithCapacity:count];
+    for (size_t i = 0; i < count; i++) {
+        const float *h = holes + 5 * i;
+        [rects addObject:[NSValue valueWithRect:NSMakeRect(h[0], h[1], h[2], h[3])]];
+        [radii addObject:@(h[4])];
+    }
+    if (count)
+        web.wantsLayer = YES;
+    CALayer *layer = web.layer;
+    NSArray *shape = @[ rects, radii, [NSValue valueWithRect:NSRectFromCGRect(layer.bounds)] ];
+    if ([shape isEqualToArray:web.holeShape ?: @[]] || (!count && !layer.mask))
+        return;
+    web.holeShape = shape;
+    web.holes = rects;
+    // Nothing animates: a layer appears and goes with GPUI's frame.
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!count || !layer) {
+        layer.mask = nil;
+    } else {
+        // Overlapping, rounded holes: an alpha mask drawn whole, the
+        // page's rect filled and each hole cleared.
+        CGFloat scale = web.window.backingScaleFactor ?: 2;
+        CGSize size = layer.bounds.size;
+        size_t w = (size_t)ceil(size.width * scale), h = (size_t)ceil(size.height * scale);
+        CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
+        if (!ctx) {
+            [CATransaction commit];
+            return;
+        }
+        CGContextScaleCTM(ctx, scale, scale);
+        // From the top left, as the holes are.
+        CGContextTranslateCTM(ctx, 0, size.height);
+        CGContextScaleCTM(ctx, 1, -1);
+        CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);
+        CGContextFillRect(ctx, CGRectMake(0, 0, size.width, size.height));
+        CGContextSetBlendMode(ctx, kCGBlendModeClear);
+        for (size_t i = 0; i < count; i++) {
+            CGRect r = NSRectToCGRect(rects[i].rectValue);
+            CGFloat radius = MIN(radii[i].doubleValue, MIN(r.size.width, r.size.height) / 2);
+            CGPathRef path = CGPathCreateWithRoundedRect(r, radius, radius, NULL);
+            CGContextAddPath(ctx, path);
+            CGContextFillPath(ctx);
+            CGPathRelease(path);
+        }
+        CGImageRef image = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        CALayer *mask = [CALayer layer];
+        mask.frame = layer.bounds;
+        mask.contentsScale = scale;
+        mask.contents = (__bridge id)image;
+        CGImageRelease(image);
+        layer.mask = mask;
+    }
+    [CATransaction commit];
 }
 
 // The committed page's address, copied into buf with its NUL. False when no

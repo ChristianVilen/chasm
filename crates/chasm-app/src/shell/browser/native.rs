@@ -31,6 +31,7 @@ unsafe extern "C" {
     fn chasm_browser_url(web: *mut c_void, buf: *mut c_char, len: usize) -> bool;
     fn chasm_browser_show(web: *mut c_void, view: *const c_void, x: f32, y: f32, w: f32, h: f32);
     fn chasm_browser_hide(web: *mut c_void);
+    fn chasm_browser_holes(web: *mut c_void, rects: *const f32, count: usize);
     fn chasm_browser_focus(web: *mut c_void);
     fn chasm_browser_has_focus(web: *mut c_void) -> bool;
     fn chasm_browser_focus_when_shown(web: *mut c_void);
@@ -236,12 +237,30 @@ impl Host {
         Some(url.to_string_lossy().into_owned())
     }
 
+    /// Shows the page at `r`, cut away under GPUI's floating layers over
+    /// it, which would be drawn under it: called in a paint, once the
+    /// frame's layers are placed.
     pub fn show(&self, r: Rect, window: &gpui::Window) {
         let Some(&web) = self.web.get() else { return };
         let Ok(view) = crate::macos::ns_view(window) else {
             return;
         };
-        // SAFETY: the live GPUI parent and its child are on the main thread.
+        let holes: Vec<f32> = chasm_ui::float::holes(r, window)
+            .iter()
+            .flat_map(|h| {
+                let b = h.bounds;
+                [
+                    b.origin.x,
+                    b.origin.y,
+                    b.size.width,
+                    b.size.height,
+                    h.radius,
+                ]
+            })
+            .map(f32::from)
+            .collect();
+        // SAFETY: the live GPUI parent and its child are on the main
+        // thread, and the holes are copied before the call returns.
         unsafe {
             chasm_browser_show(
                 web,
@@ -250,7 +269,8 @@ impl Host {
                 r.origin.y.into(),
                 r.size.width.into(),
                 r.size.height.into(),
-            )
+            );
+            chasm_browser_holes(web, holes.as_ptr(), holes.len() / 5);
         }
     }
 

@@ -376,6 +376,7 @@ impl Shell {
             div()
                 .id("popup-backdrop")
                 .occlude()
+                .child(chasm_ui::float::mark())
                 .absolute()
                 .inset_0()
                 .flex()

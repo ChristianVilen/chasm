@@ -1288,6 +1288,7 @@ fn bar() -> Div {
         .ty(style::ty::CAPTION)
         .whitespace_nowrap()
         .overflow_hidden()
+        .child(chasm_ui::float::mark())
 }
 
 fn kbd(label: SharedString) -> Div {

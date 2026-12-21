@@ -1039,6 +1039,7 @@ pub(super) fn over_window(
     let content = crate::titlebar::content_bounds(window);
     let overlay = overlay
         .occlude()
+        .child(chasm_ui::float::mark())
         .w(content.size.width)
         .h(content.size.height)
         .px(MARGIN)

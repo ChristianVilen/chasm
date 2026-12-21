@@ -4,6 +4,7 @@
 //! off, never over it. Nor over a menu on screen, unless the element is
 //! in that menu: a menu its element's click opens stays clear of it.
 
+use crate::float::Floats as _;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
@@ -50,7 +51,8 @@ impl Drop for Registered {
 }
 
 /// Marks where a menu is, so a tooltip of an element outside it isn't
-/// drawn over it. It fills its parent, which is the menu.
+/// drawn over it, and a native view keeps clear of it (see
+/// [`crate::float`]). It fills its parent, which is the menu.
 pub fn menu_mark() -> MenuMark {
     MenuMark
 }
@@ -104,6 +106,8 @@ impl Element for MenuMark {
         window: &mut Window,
         _: &mut App,
     ) {
+        // A menu's panel, which `menu::panel` rounds.
+        crate::float::note(bounds, crate::tokens::radius::R8, window);
         let Some(id) = id else { return };
         let at = window.window_handle().window_id();
         window.with_element_state::<Registered, _>(id, |mark, _| {
@@ -337,6 +341,7 @@ impl Render for Tip {
             .bg(color::panel2())
             .ty(ty::CAPTION)
             .text_color(color::text2())
+            .floats()
             .child(self.label.clone())
             .children(self.key.as_ref().map(|key| key_caps(key)))
     }

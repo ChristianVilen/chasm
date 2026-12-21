@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::keymap::{Leader, Step};
+use chasm_ui::float::Floats as _;
 use gpui::Keystroke;
 
 impl Shell {
@@ -130,6 +131,7 @@ impl Shell {
             .w(width)
             .max_h((bottom - gap - top).max(px(0.)))
             .occlude()
+            .floats()
             .capture_any_mouse_down(cancel)
             .into_any_element();
             let space = gpui::size(width.into(), gpui::AvailableSpace::MinContent);

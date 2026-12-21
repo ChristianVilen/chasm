@@ -3,6 +3,7 @@
 //! Processes popover. While a card or the popover shows, chasmd samples
 //! what it shows every 2 s.
 
+use chasm_ui::float::Floats as _;
 use std::rc::Rc;
 
 use chasm_client::View;
@@ -649,7 +650,7 @@ impl Shell {
                     anchored()
                         .position(point(beside, at.y - style::r(14.).to_pixels(rem)))
                         .snap_to_window_with_margin(px(8.))
-                        .child(card.occlude()),
+                        .child(card.occlude().floats()),
                 )
                 .with_priority(1)
                 .into_any_element(),
@@ -719,6 +720,7 @@ impl Shell {
             .max_w(content.size.width - px(16.))
             .gap(style::r(6.))
             .occlude()
+            .floats()
             .children(body)
             .child(
                 div()

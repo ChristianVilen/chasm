@@ -11,6 +11,7 @@ fn main() {
                 .flag("-fblocks")
                 .compile("browser");
             println!("cargo:rustc-link-lib=framework=WebKit");
+            println!("cargo:rustc-link-lib=framework=QuartzCore");
         }
         #[cfg(target_os = "linux")]
         Ok("linux") => linux_page_helper(),

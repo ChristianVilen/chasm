@@ -357,6 +357,7 @@ pub(crate) fn modal_shell(
         .key_context(spec.key_context)
         .track_focus(spec.focus)
         .occlude()
+        .child(chasm_ui::float::mark())
         .absolute()
         .inset_0()
         .flex()

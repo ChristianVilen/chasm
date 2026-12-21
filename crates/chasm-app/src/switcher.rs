@@ -323,6 +323,7 @@ impl Render for Switcher {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .occlude()
+            .child(chasm_ui::float::mark())
             .absolute()
             .inset_0()
             .on_mouse_down(

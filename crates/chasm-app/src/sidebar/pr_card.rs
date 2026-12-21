@@ -10,6 +10,7 @@
 //! thread, as GPUI keeps windows on the main thread, keyed by window and
 //! badge.
 
+use chasm_ui::float::Floats as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -294,6 +295,7 @@ impl RenderOnce for Gate {
         let mut panel = card(&self.pr, now, cx)
             .id(SharedString::from(format!("{}-card", self.id)))
             .occlude()
+            .floats()
             .on_hover(move |on, window, cx| {
                 moved(hovered.clone(), Spot::Card(*on), window, cx);
             });

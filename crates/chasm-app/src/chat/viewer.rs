@@ -1568,6 +1568,7 @@ pub(crate) trait ImageHost: Sized + 'static {
                     this.magnify_image(1. + event.delta, event.position, window, cx)
                 }))
                 .occlude()
+                .child(chasm_ui::float::mark())
                 .relative()
                 .w(viewport.width)
                 .h(viewport.height)

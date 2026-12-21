@@ -11,6 +11,7 @@ use chasm_model::{
 use chasm_protocol::{
     Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode, WorktreeOpState,
 };
+use chasm_ui::float::Floats as _;
 use chasm_ui::tip::Beside as _;
 use chasm_ui::tokens::motion;
 use std::time::{Duration, Instant};
@@ -2324,6 +2325,7 @@ impl Render for TaskTip {
             .px(style::space::S8)
             .py(style::space::S6)
             .rounded(style::radius::R6)
+            .floats()
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())

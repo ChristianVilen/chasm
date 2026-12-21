@@ -610,9 +610,10 @@ impl RenderOnce for AnchoredMenu {
         if let Some(y) = self.offset_y {
             placed = placed.offset(point(px(0.), y.to_pixels(window.rem_size())));
         }
+        let child = div().child(crate::float::mark()).child(self.child);
         let child = match self.id {
-            Some(id) => div().id(id).child(self.child).into_any_element(),
-            None => self.child,
+            Some(id) => child.id(id).into_any_element(),
+            None => child.into_any_element(),
         };
         deferred(placed.child(child)).with_priority(self.priority)
     }

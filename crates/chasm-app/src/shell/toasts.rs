@@ -259,6 +259,7 @@ impl Shell {
                         .items_end()
                         .gap(style::r(6.))
                         .occlude()
+                        .child(chasm_ui::float::mark())
                         .on_hover(
                             cx.listener(|this, hovered: &bool, _, cx| {
                                 this.hold_toasts(*hovered, cx)

@@ -1340,6 +1340,7 @@ impl gpui::Render for Markup {
                 this.magnify(1. + event.delta, event.position, window, cx)
             }))
             .occlude()
+            .child(chasm_ui::float::mark())
             .relative()
             .w(viewport.width)
             .h(viewport.height)

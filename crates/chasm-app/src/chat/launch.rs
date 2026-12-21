@@ -18,6 +18,7 @@ use chasm_protocol::{
     Action, Checks, FetchBody, FetchError, FetchId, FetchReq, OpenPullRequest, ProjectId,
     WorktreeRef,
 };
+use chasm_ui::float::Floats as _;
 use chasm_ui::menu::MenuTrigger as _;
 use chasm_ui::tip::Beside as _;
 use gpui::{
@@ -1019,6 +1020,7 @@ impl ChatView {
             .flex()
             .flex_col()
             .rounded(style::radius::R7)
+            .floats()
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())

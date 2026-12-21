@@ -24,11 +24,12 @@ pub(super) struct ReplayGuard {
 }
 
 impl ReplayGuard {
-    /// Begins a frame that draws the view `cached` or not.
-    pub fn frame(&mut self, cached: bool) {
+    /// Begins a frame that draws the view `cached` or not, and the views
+    /// cached inside it afresh while `fresh`.
+    pub fn frame(&mut self, cached: bool, fresh: bool) {
         let rendered = std::mem::take(&mut self.rendered);
         let replayed = self.cached && !rendered;
-        self.fresh = !cached && replayed;
+        self.fresh = fresh || !cached && replayed;
         self.cached = cached;
     }
 
@@ -111,7 +112,7 @@ mod tests {
 
     impl Render for Root {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.guard.borrow_mut().frame(self.cached);
+            self.guard.borrow_mut().frame(self.cached, false);
             let lines = self.lines;
             let pane = if self.cached {
                 (self.pane.clone())

@@ -4350,6 +4350,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Before anything lays out: the tokens, in rems, follow it.
         window.set_rem_size(chasm_ui::theme::rem(cx));
+        chasm_ui::float::begin_frame(window);
         let content = self.shell.update(cx, |shell, cx| shell.frame(window, cx));
         titlebar::frame(content.into_any_element(), window)
     }
@@ -4519,8 +4520,12 @@ impl Shell {
         // terminal, would draw the others again. They keep their own
         // caches. A pane not yet rendered has no cache to replay.
         let leaves = self.visible_terminals().len() + chats.len();
-        let cached = leaves < 2 && self.pane_drawn.as_ref().is_none_or(|drawn| *drawn == stamp);
-        self.pane_replay.frame(cached);
+        // A floating layer over the page lays out every frame: see
+        // `chasm_ui::float`.
+        let floating = !chasm_ui::float::may_cache(window);
+        let cached =
+            leaves < 2 && !floating && self.pane_drawn.as_ref().is_none_or(|drawn| *drawn == stamp);
+        self.pane_replay.frame(cached, floating);
         let pane = if cached {
             let mut style = div().flex_1().min_w_0().h_full();
             cx.entity().cached(style.style().clone()).into_any_element()
@@ -4690,7 +4695,12 @@ impl Shell {
                     .child(pane)
                     .children(toasts),
             )
-            .child(self.status_bar.clone().cached(StatusBar::frame()))
+            .child(chasm_ui::float::cached(
+                self.status_bar.clone(),
+                StatusBar::frame(),
+                window,
+                cx,
+            ))
             .child(spinners)
             .children(menu)
             .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))

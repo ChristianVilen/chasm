@@ -2,6 +2,7 @@
 //! status bar's resources tooltip and the popover.
 
 use crate::style::Pressable;
+use chasm_ui::float::Floats as _;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -1252,6 +1253,7 @@ impl Render for StatusTip {
             blocks.push(self.machine(cx));
         }
         shell(TIP_WIDTH)
+            .floats()
             .children(blocks.into_iter().enumerate().map(|(i, block)| {
                 div()
                     .px(style::space::S12)
