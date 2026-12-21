@@ -461,7 +461,7 @@ fn the_chooser_keeps_its_keys(cx: &mut TestAppContext) {
     let (shell, cx) = start(cx);
     cx.simulate_keystrokes(chasm_editor::by_platform!(
         "cmd-p cmd-[",
-        "ctrl-shift-o ctrl-pageup"
+        "ctrl-shift-space ctrl-pageup"
     ));
     shell.read_with(cx, |shell, _| {
         assert!(shell.chooser.is_some());
@@ -553,7 +553,7 @@ fn placed(to: Destination) -> crate::workspace::Place {
     }
 }
 
-const CHOOSE_WINDOW: &str = chasm_editor::by_platform!("cmd-p", "ctrl-shift-o");
+const CHOOSE_WINDOW: &str = chasm_editor::by_platform!("cmd-p", "ctrl-shift-space");
 
 /// What the open window chooser lists, and whether it is every
 /// profile's list.

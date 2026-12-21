@@ -1123,6 +1123,18 @@ mod tests {
             Some(by_platform!("⌘T", "Ctrl+Shift+T"))
         );
         assert_eq!(
+            keymap.shortcut(Cmd::OpenProject).as_deref(),
+            Some(by_platform!("⌘O", "Ctrl+Shift+O"))
+        );
+        assert_eq!(
+            keymap.shortcut(Cmd::OpenInEditor).as_deref(),
+            by_platform!(Some("⇧⌘O"), None)
+        );
+        assert_eq!(
+            keymap.shortcut(Cmd::ChooseWindow).as_deref(),
+            Some(by_platform!("⌘P", "Ctrl+Shift+Space"))
+        );
+        assert_eq!(
             keymap.shortcut(Cmd::NewWorktree).as_deref(),
             by_platform!(Some("⌘N"), None)
         );

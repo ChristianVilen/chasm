@@ -66,7 +66,7 @@ Each worktree has its own strip of tabs (called windows in tmux terminology) tha
 | Next / previous tab | `n` / `b` | `⇧⌘]` / `⇧⌘[` (or `⌃⌘N` / `⌃⌘P`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Jump to tab 1–9 | `1`–`9` | `⌘1`–`9` | - |
 | Last active tab | `Tab` | - | - |
-| Choose window (switcher) | `w` | `⌘P` | `Ctrl+Shift+O` |
+| Choose window (switcher) | `w` | `⌘P` | `Ctrl+Shift+Space` |
 | Rename tab | `,` | `⇧⌘R` | - |
 | Close tab | `q` (or `&`) | `⇧⌘W` | - |
 | Navigate back / forward | - | `⌘[` / `⌘]` | `Ctrl+PgUp` / `Ctrl+PgDn` |
@@ -89,7 +89,8 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Show / hide sidebar | `⌃S` | `⌃⌘S` | `Ctrl+Shift+X` |
 | Show / hide changes (diff) panel | `d` | `⌘B` | `Ctrl+Shift+B` |
 | Maximise changes panel | `⌃E` | `⇧⌘B` | - |
-| Open worktree in editor | `e` | `⌘O` | - |
+| Open project | - | `⌘O` | `Ctrl+Shift+O` |
+| Open worktree in editor | `e` | `⇧⌘O` | - |
 | Rename session | `$` | `⌃⌘R` | - |
 | Archive session | `⌃A` | `⌃⌘A` | - |
 | Merge and remove worktree | `⌃M` | - | - |

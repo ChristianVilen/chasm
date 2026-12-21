@@ -93,7 +93,7 @@ fn quote_rendered_markdown_into_the_selected_chat(cx: &mut TestAppContext) {
     );
 }
 
-/// ⌘O and the viewer's Edit button open the viewed file at its marked
+/// ⇧⌘O and the viewer's Edit button open the viewed file at its marked
 /// line, and ⌘-click on a chat's link opens the file it names.
 #[gpui::test]
 fn the_viewed_or_linked_file_opens_in_the_editor_at_its_line(cx: &mut TestAppContext) {

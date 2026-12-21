@@ -2228,7 +2228,7 @@ mod tests {
 
     #[test]
     fn the_file_s_keys_show_with_their_lines_and_what_they_took() {
-        let choose_key = chasm_editor::by_platform!("cmd-p", "ctrl-shift-o");
+        let choose_key = chasm_editor::by_platform!("cmd-p", "ctrl-shift-space");
         let split_key = chasm_editor::by_platform!("cmd-d", "ctrl-shift-d");
         let parsed = chasm_config::parse(
             &"popups: { files: { command: x } }\nkeys:\n  prefix:\n    y: choose-window\n    w: none\n    g: popup files\n  direct:\n    cmd-e: toggle-changes\n    cmd-d: toggle-zoom\n".replace("cmd-d",split_key),
