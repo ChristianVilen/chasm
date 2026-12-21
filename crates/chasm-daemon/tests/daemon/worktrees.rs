@@ -188,6 +188,7 @@ impl Fixture {
             model: None,
             effort: None,
             issue: None,
+            issue_title: None,
         }
     }
 
@@ -1434,6 +1435,7 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
         model: None,
         effort: None,
         issue: None,
+        issue_title: None,
     }
 }
 
@@ -1458,6 +1460,35 @@ fn an_unnamed_worktree_takes_its_generated_name_for_branch_and_directory() {
     fs::write(fx.path("fix-login-page-3").join("left"), "").unwrap();
     let (path, _) = created(&app.act(create_unnamed(&fx, Some("And again"))));
     assert_eq!(Path::new(&path), fx.path("fix-login-page-4"));
+}
+
+#[test]
+fn an_unnamed_worktree_for_an_issue_is_named_after_it() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let mut create = |typed: &str| {
+        let mut create = create_unnamed(&fx, Some("Fix https://github.com/acme/app/issues/203"));
+        if let Action::CreateWorktree {
+            name,
+            issue,
+            issue_title,
+            ..
+        } = &mut create
+        {
+            *name = typed.into();
+            *issue = Some(203);
+            *issue_title = Some("Crash: ../panes don't resize".into());
+        }
+        let (path, _) = created(&app.act(create));
+        let branch = git(Path::new(&path), &["branch", "--show-current"]);
+        assert_eq!(Path::new(&path), fx.path(&branch));
+        branch
+    };
+    let name = "issue-203-crash-panes-don-t-resize";
+    assert_eq!(create(""), name);
+    assert_eq!(create(""), format!("{name}-2"));
+    assert_eq!(create("mine"), "mine");
+    assert!(!fx.dir.join("named").exists(), "a model was asked");
 }
 
 #[test]
@@ -1803,6 +1834,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         model: None,
         effort: None,
         issue: None,
+        issue_title: None,
     });
     let (path, session) = created(&made);
     let session = session.expect("an agent");
@@ -2067,6 +2099,7 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
         model: None,
         effort: None,
         issue: None,
+        issue_title: None,
     });
     let (path, session) = created(&made);
     let session = session.expect("an agent");

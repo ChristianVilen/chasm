@@ -554,9 +554,13 @@ pub enum Action {
         effort: Option<String>,
         /// The GitHub issue the worktree is for, kept with it once it is
         /// made ([`WorktreeRow::issue`](crate::WorktreeRow::issue)).
-        /// Ignored when `pr`'s branch already has a worktree.
+        /// Ignored when `pr`'s branch already has a worktree. Without a
+        /// `name`, its number and `issue_title` name the branch in place of
+        /// `prompt`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue_title: Option<String>,
     },
     /// Removes `worktree` if it still matches `token`, the token of an
     /// [`InspectWorktree`](crate::FetchReq::InspectWorktree) shown to the

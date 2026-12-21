@@ -88,6 +88,7 @@ pub(super) fn plan(
             model,
             effort,
             issue,
+            issue_title,
             ..
         } => {
             let requested = start.as_ref().map(|path| project.root.join(path));
@@ -234,7 +235,14 @@ pub(super) fn plan(
                 if name.is_empty()
                     && let Some(prompt) = &request.prompt
                 {
-                    match name_first(shared, action_id, &profile, prompt) {
+                    let named = match issue {
+                        Some(number) => Named::Name(chasm_worktree::naming::for_issue(
+                            *number,
+                            issue_title.as_deref().unwrap_or_default(),
+                        )),
+                        None => name_first(shared, action_id, &profile, prompt),
+                    };
+                    match named {
                         Named::Stopped => {
                             return Err(store_rejection(
                                 shared,

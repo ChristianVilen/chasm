@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use chasm_model::Harness;
 use chasm_model::config::{GithubAction, GithubLevel};
 use chasm_protocol::{
     Action, FetchBody, FetchError, FetchId, FetchReq, GithubItem, Involves, PrState, ProjectGithub,
@@ -20,7 +21,7 @@ use gpui::{
 };
 
 use super::Shell;
-use crate::chat::launch::{Prefill, Pull};
+use crate::chat::launch::{Issue, Prefill, Pull};
 use crate::fmt::plural;
 use crate::icons::{Icon, icon};
 use crate::resources::view as res;
@@ -54,6 +55,8 @@ pub(super) struct Open {
     items: Vec<GithubItem>,
     /// How many of the first `items` were new when fetched.
     fresh: usize,
+    /// New items listed before another level's took their place.
+    replaced: Vec<SeenItem>,
     /// Why the items couldn't be had.
     error: Option<String>,
     /// The project's summary at the last fetch or change since.
@@ -99,13 +102,19 @@ fn default_action(pr: bool) -> GithubAction {
 /// What a chat started by `action` on `item` is filled in with. Titles are
 /// other people's text, so the prompt never has them.
 fn prefill(item: &GithubItem, action: &GithubAction) -> Prefill {
+    // The config checks a preset's model and effort as Claude's when it
+    // names no harness.
+    let chosen = action.model.is_some() || action.effort.is_some();
     Prefill {
-        harness: action.harness,
+        harness: (action.harness).or(chosen.then_some(Harness::Claude)),
         model: action.model.clone(),
         effort: action.effort.clone(),
         prompt: action.prompt_for(&item.url, item.number),
         worktree: !action.main,
-        issue: (!item.pr).then_some(item.number),
+        issue: (!item.pr).then(|| Issue {
+            number: item.number,
+            title: item.title.clone(),
+        }),
         pull: (item.pr && !action.main).then(|| Pull {
             url: item.url.clone(),
             number: item.number,
@@ -170,6 +179,7 @@ impl Shell {
             req: None,
             items: Vec::new(),
             fresh: 0,
+            replaced: Vec::new(),
             error: None,
         });
         self.fetch_github(cx);
@@ -186,10 +196,8 @@ impl Shell {
         let Some(open) = self.github.take() else {
             return;
         };
-        let items: Vec<_> = (open.items.iter())
-            .filter(|i| i.new)
-            .map(seen_item)
-            .collect();
+        let mut items = open.replaced;
+        items.extend(open.items.iter().filter(|i| i.new).map(seen_item));
         self.act_seen(open.project, items, cx);
         self.focus_selected = true;
         cx.notify();
@@ -279,8 +287,9 @@ impl Shell {
         crate::dev_control::open_url(&url, cx);
     }
 
-    /// Starts an agent on a listed item, which sees it: a blank one in the
-    /// project's main checkout, whose chat `action` fills in once it shows.
+    /// Starts an agent on a listed item, closing the popover, which sees
+    /// it: a blank one in the project's main checkout, whose chat `action`
+    /// fills in once it shows.
     pub(super) fn start_on_github_item(
         &mut self,
         number: u64,
@@ -297,7 +306,6 @@ impl Shell {
             return self.hint("The project has no main checkout to start an agent in.", cx);
         };
         let intent = AgentIntent::Prefill(Rc::new(prefill(item, action)));
-        self.see_github(number, cx);
         self.leave_github(cx);
         self.place_agent_with_intent(main, intent, cx);
     }
@@ -330,7 +338,10 @@ impl Shell {
             Ok(FetchBody::GithubInbox { mut items }) => {
                 items.sort_by_key(|i| !i.new);
                 open.fresh = items.iter().filter(|i| i.new).count();
-                open.items = items;
+                let before = std::mem::replace(&mut open.items, items);
+                (open.replaced).extend(before.iter().filter(|i| i.new).map(seen_item));
+                let items = &open.items;
+                (open.replaced).retain(|s| items.iter().all(|i| i.number != s.number));
             }
             Ok(_) => open.error = Some("chasmd answered something else".into()),
             Err(e) => open.error = Some(crate::sheet::fetch_error(&e)),
@@ -340,10 +351,20 @@ impl Shell {
 
     /// Closes the popover when its project or the sidebar goes or an
     /// overlay opens, and lists its items again once a changed level or an
-    /// empty list may have others to show.
+    /// empty list may have others to show. Items of a repository that is no
+    /// longer the project's aren't marked: their numbers would be taken for
+    /// the new one's.
     pub(super) fn reconcile_github(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.github else { return };
         let now = self.github_of(&open.project).cloned();
+        let url = |g: &Option<ProjectGithub>| g.as_ref().map(|g| g.url.clone());
+        if url(&open.summary) != url(&now) {
+            if let Some(open) = &mut self.github {
+                open.items.clear();
+                open.replaced.clear();
+            }
+            return self.close_github(cx);
+        }
         if now.is_none() || self.sidebar_hidden || self.overlays_panes() {
             return self.close_github(cx);
         }
@@ -614,7 +635,7 @@ fn row(
     let end = div()
         .relative()
         .flex_none()
-        .min_w(style::r(if worktree.is_some() {
+        .min_w(style::r(if worktree.is_some() && !item.new {
             BUTTON
         } else {
             2. * BUTTON
@@ -662,6 +683,7 @@ fn row(
         .children(involves.map(|(text, color)| div().text_color(color).child(text)))
         .children(worktree.map(|w| {
             div()
+                .debug_selector(move || format!("github-worktree-{number}"))
                 .max_w(style::r(112.))
                 .flex()
                 .items_center()
@@ -853,7 +875,6 @@ fn button(
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::Harness;
     use chasm_protocol::layout::{LayoutAction, PlaceResource};
     use chasm_protocol::{ActResult, Checks, PrBase, PullRequest, Rejection, Row};
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
@@ -1111,6 +1132,67 @@ mod tests {
     }
 
     #[gpui::test]
+    fn another_repository_drops_it_and_marks_nothing(cx: &mut TestAppContext) {
+        let (shell, cx) = mount_with(cx, summary(1, 0, GithubLevel::Everything));
+        click(cx, "github-p");
+        let req = *fetches(cx).last().unwrap();
+        answer(cx, req, vec![item(9, true, None)]);
+        let moved = ProjectGithub {
+            url: "https://github.com/acme/other".into(),
+            ..summary(1, 0, GithubLevel::Everything)
+        };
+        list(&shell, cx, "acme", Some(moved));
+        assert!(!is_open(&shell, cx));
+        assert_eq!(marked(cx), Vec::<Vec<_>>::new());
+    }
+
+    #[gpui::test]
+    fn closing_marks_what_a_level_before_listed(cx: &mut TestAppContext) {
+        let (shell, cx) = mount_with(cx, summary(3, 0, GithubLevel::Everything));
+        click(cx, "github-p");
+        let req = *fetches(cx).last().unwrap();
+        let mine = || item(8, true, Some(Involves::Assigned));
+        let listed = vec![item(9, true, None), mine(), item(7, false, None)];
+        answer(cx, req, listed);
+        list(&shell, cx, "acme", Some(summary(1, 0, GithubLevel::ForMe)));
+        let req = *fetches(cx).last().unwrap();
+        answer(cx, req, vec![mine()]);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(marked(cx), [vec![(9, false), (8, true)]]);
+    }
+
+    #[gpui::test]
+    fn a_new_item_in_a_worktree_has_room_for_both_buttons(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        let mut rows = rows(6, 1);
+        for row in &mut rows {
+            match row {
+                Row::Project(p) => p.github = Some(summary(1, 0, GithubLevel::Everything)),
+                Row::Worktree(w) if !w.main => w.issue = Some(7),
+                _ => {}
+            }
+        }
+        shell.update(cx, |shell, cx| {
+            shell.model = Rc::new(SidebarModel::build_placed(rows.iter()));
+            shell.loaded = true;
+            shell.sidebar_rev += 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "github-p");
+        let req = *fetches(cx).last().unwrap();
+        answer(cx, req, vec![item(7, true, None)]);
+        let row = bounds(cx, "github-row-7").center();
+        cx.simulate_mouse_move(row, None, Modifiers::none());
+        cx.run_until_parked();
+        let worktree = bounds(cx, "github-worktree-7");
+        let open = bounds(cx, "github-open-7");
+        assert!(bounds(cx, "github-seen-7").left() >= open.right());
+        assert!(open.left() >= worktree.right(), "{open:?} {worktree:?}");
+    }
+
+    #[gpui::test]
     fn counts_fit_the_heading_and_totals_dont_shift_it(cx: &mut TestAppContext) {
         let (shell, cx) = mount(cx);
         let long = "a-project-with-a-name-much-longer-than-its-heading";
@@ -1272,6 +1354,17 @@ mod tests {
         })
     }
 
+    /// What the new chat says above its composer.
+    fn notice(cx: &mut VisualTestContext) -> String {
+        let session: chasm_model::SessionId = id(2);
+        cx.update(|_, cx| {
+            let actions = crate::actions::Actions::global(cx);
+            (actions.read(cx).notice(session))
+                .unwrap_or_default()
+                .to_owned()
+        })
+    }
+
     fn placed_harness(cx: &mut VisualTestContext) -> Harness {
         let (_, action) = last_acted(cx, |a| {
             matches!(a, Action::Layout(LayoutAction::Place { .. }))
@@ -1308,7 +1401,7 @@ mod tests {
         cx.run_until_parked();
         click(cx, "github-start-9");
         assert!(!is_open(&shell, cx));
-        assert_eq!(marked(cx).first(), Some(&vec![(9, false)]));
+        assert_eq!(marked(cx), [vec![(9, false), (12, false)]]);
         assert_eq!(placed_harness(cx), Harness::Claude);
         show_chat(cx);
         check_form(&shell, cx, 2, true);
@@ -1331,14 +1424,20 @@ mod tests {
                     model: Some(model),
                     effort: Some(effort),
                     issue: Some(9),
+                    issue_title: Some(title),
+                    name,
                     pr: None,
                     agent: true,
                     ..
                 },
-            ] => assert_eq!(
-                (sent.as_str(), model.as_str(), effort.as_str()),
-                (prompt, "gpt-5.6", "high")
-            ),
+            ] => {
+                assert_eq!(
+                    (sent.as_str(), model.as_str(), effort.as_str()),
+                    (prompt, "gpt-5.6", "high")
+                );
+                // chasmd makes the title a branch name.
+                assert_eq!((name.as_str(), title), ("", &item(9, true, None).title));
+            }
             other => panic!("{other:?}"),
         }
 
@@ -1352,23 +1451,108 @@ mod tests {
         assert_eq!(starts(cx).len(), 1);
     }
 
-    #[gpui::test]
-    fn an_action_in_the_main_checkout_makes_no_worktree(cx: &mut TestAppContext) {
+    /// Starts an action that sends in the main checkout, and answers its
+    /// model and effort with `model` and `effort`.
+    fn start_in_main(
+        cx: &mut TestAppContext,
+        model: ActResult,
+        effort: ActResult,
+    ) -> (Entity<Shell>, &mut VisualTestContext) {
         let (shell, cx) = open_popover(cx);
         start(&shell, cx, 12, &action("Ask", true, true));
         show_chat(cx);
         check_form(&shell, cx, 2, false);
-        let said = (acted(cx).into_iter())
-            .filter_map(|(_, a)| match a {
-                Action::SetModel { model, .. } => Some(model),
-                Action::SetEffort { effort, .. } => Some(effort),
-                Action::Send { text, .. } => Some(text),
-                Action::CreateWorktree { .. } => panic!("made a worktree"),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let prompt = "/fix https://github.com/acme/app/pull/12 (12)";
-        assert_eq!(said, ["gpt-5.6", "high", prompt]);
+        let chosen = |a: &Action| match a {
+            Action::SetModel { model, .. } => Some(model.clone()),
+            Action::SetEffort { effort, .. } => Some(effort.clone()),
+            _ => None,
+        };
+        let asked: Vec<_> = (acted(cx).into_iter())
+            .filter_map(|(id, a)| Some((id, chosen(&a)?)))
+            .collect();
+        let [(set_model, m), (set_effort, e)] = &asked[..] else {
+            panic!("{asked:?}")
+        };
+        assert_eq!((m.as_str(), e.as_str()), ("gpt-5.6", "high"));
+        assert_eq!(starts(cx), [], "sent before its model was taken");
+        ack(cx, *set_model, model);
+        assert_eq!(starts(cx), [], "sent before its effort was taken");
+        ack(cx, *set_effort, effort);
+        (shell, cx)
+    }
+
+    const ASKED: &str = "/fix https://github.com/acme/app/pull/12 (12)";
+
+    fn taken() -> ActResult {
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        }
+    }
+
+    fn refused() -> ActResult {
+        let reason = Rejection::Unsupported {};
+        ActResult::Rejected { reason }
+    }
+
+    #[gpui::test]
+    fn an_action_in_the_main_checkout_sends_once_its_choices_are_taken(cx: &mut TestAppContext) {
+        let (_, cx) = start_in_main(cx, taken(), taken());
+        match &starts(cx)[..] {
+            [Action::Send { text, .. }] => assert_eq!(text, ASKED),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[gpui::test]
+    fn a_refused_model_keeps_the_prompt_and_says_why(cx: &mut TestAppContext) {
+        let (_, cx) = start_in_main(cx, refused(), taken());
+        assert_eq!(starts(cx), []);
+        assert_eq!(draft(cx), ASKED);
+        assert!(notice(cx).contains("the model"), "{}", notice(cx));
+    }
+
+    #[gpui::test]
+    fn a_refused_effort_doesnt_hide_a_refused_model(cx: &mut TestAppContext) {
+        let (_, cx) = start_in_main(cx, refused(), refused());
+        assert_eq!(starts(cx), []);
+        assert_eq!(draft(cx), ASKED);
+        let said = notice(cx);
+        assert!(
+            said.contains("the model") && said.contains("the effort"),
+            "{said}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_prompt_edited_before_its_choices_are_taken_stays(cx: &mut TestAppContext) {
+        let (shell, cx) = open_popover(cx);
+        start(&shell, cx, 12, &action("Ask", true, true));
+        show_chat(cx);
+        let session: chasm_model::SessionId = id(2);
+        cx.update(|_, cx| {
+            let actions = crate::actions::Actions::global(cx);
+            actions.update(cx, |a, cx| a.edited(session, "Wait", cx));
+        });
+        for (id, a) in acted(cx) {
+            if matches!(a, Action::SetModel { .. } | Action::SetEffort { .. }) {
+                ack(cx, id, taken());
+            }
+        }
+        assert_eq!(starts(cx), []);
+        assert_eq!(draft(cx), "Wait");
+    }
+
+    /// The config checks a preset without a harness as Claude's.
+    #[test]
+    fn a_model_without_a_harness_starts_claude() {
+        let preset = GithubAction {
+            harness: None,
+            ..action("Fix it", true, true)
+        };
+        let harness = |action: &GithubAction| prefill(&item(9, true, None), action).harness;
+        assert_eq!(harness(&preset), Some(Harness::Claude));
+        assert_eq!(harness(&default_action(false)), None);
     }
 
     #[gpui::test]

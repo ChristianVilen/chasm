@@ -145,8 +145,10 @@ pub enum Readiness {
     Blocked(&'static str),
 }
 
-/// What the machine asks of its owner.
+/// What the machine asks of its owner. One is made at a time and acted on
+/// at once, so its size costs nothing.
 #[derive(Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Effect {
     /// Submit this action under this ID.
     Act(ActionId, Action),

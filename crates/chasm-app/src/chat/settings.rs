@@ -1408,11 +1408,13 @@ impl ChatView {
                 "Couldn't change {what}: {}",
                 crate::actions::draft::describe(reason)
             );
+            let text = self.choice_refused(text);
             let session = self.session;
             self.actions
                 .update(cx, |a, cx| a.set_notice(session, text, cx));
         }
         self.index_changed(cx);
+        self.send_held(self.unanswered.is_empty(), cx);
     }
 }
 

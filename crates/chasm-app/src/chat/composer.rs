@@ -1775,6 +1775,7 @@ impl ChatView {
         if self.mode != Mode::Active || self.composer_importing(cx) {
             return;
         }
+        self.release_held();
         if self.answering.is_some() {
             self.answer_own(cx);
             return;

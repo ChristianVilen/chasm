@@ -314,6 +314,7 @@ pub(super) fn new_worktree(
         model,
         effort,
         issue: None,
+        issue_title: None,
     };
     let session = match (ctx.chasmd).act_worktree(id, action, |op| told.warn(op))? {
         ActResult::Done {

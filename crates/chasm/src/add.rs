@@ -101,6 +101,7 @@ pub fn run(paths: &ChannelPaths, args: Args) -> Result<()> {
         model: (chosen.as_ref()).and_then(|c| Some(c.model.as_ref()?.value.clone())),
         effort: (chosen.as_ref()).and_then(|c| Some(c.effort.as_ref()?.value.clone())),
         issue: None,
+        issue_title: None,
     };
     let show = |path: &str| {
         let worktree = WorktreeRef {

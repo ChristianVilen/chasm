@@ -134,11 +134,18 @@ pub struct Prefill {
     /// Starts in a new worktree, not where the session is.
     pub worktree: bool,
     /// The issue it is about, kept with a worktree made for it.
-    pub issue: Option<u64>,
+    pub issue: Option<Issue>,
     /// The pull request a new worktree checks out.
     pub pull: Option<Pull>,
     /// Sends the prompt at once.
     pub send: bool,
+}
+
+/// An issue to make a worktree for, whose branch is named after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issue {
+    pub number: u64,
+    pub title: String,
 }
 
 /// A pull request to check out.
@@ -155,7 +162,16 @@ pub(super) struct Launch {
     new: Option<NewWorktree>,
     /// The issue the session was started on. It outlasts the form, which
     /// can close and open again.
-    issue: Option<u64>,
+    issue: Option<Issue>,
+    /// A prompt to send once chasmd has taken the choices made for it.
+    held: Option<Held>,
+}
+
+/// A prompt that goes only on the model and effort chosen for it.
+struct Held {
+    prompt: String,
+    /// Why chasmd refused any of them.
+    refused: Vec<String>,
 }
 
 /// A one-shot answer from chasmd.
@@ -408,7 +424,7 @@ impl ChatView {
         if prefill.worktree && !self.starts_worktree() && !self.toggle_new_worktree(cx) {
             return false;
         }
-        self.launch.issue = prefill.issue;
+        self.launch.issue = prefill.issue.clone();
         if let (Some(new), Some(pull)) = (&mut self.launch.new, &prefill.pull) {
             new.pull = Some(Chosen {
                 arg: pull.url.clone(),
@@ -428,11 +444,48 @@ impl ChatView {
         self.actions
             .update(cx, |a, cx| a.edited(session, &prefill.prompt, cx));
         self.sync_editor(cx);
-        if prefill.send {
+        // A new worktree's create carries the choices, and is refused with
+        // them.
+        let chosen = prefill.model.is_some() || prefill.effort.is_some();
+        if prefill.send && chosen && !prefill.worktree {
+            self.launch.held = Some(Held {
+                prompt: prefill.prompt.clone(),
+                refused: Vec::new(),
+            });
+        } else if prefill.send {
             self.send(SendMode::Queue, cx);
         }
         cx.notify();
         true
+    }
+
+    /// Lets go of a held prompt, as the user sends one.
+    pub(super) fn release_held(&mut self) {
+        self.launch.held = None;
+    }
+
+    /// Notes that chasmd refused a choice, for `why`, and returns all it
+    /// has refused of those a held prompt waits on.
+    pub(super) fn choice_refused(&mut self, why: String) -> String {
+        let Some(held) = &mut self.launch.held else {
+            return why;
+        };
+        held.refused.push(why);
+        held.refused.join(". ")
+    }
+
+    /// Sends a held prompt once chasmd has `answered` every choice, unless
+    /// it refused one or the user changed the prompt since.
+    pub(super) fn send_held(&mut self, answered: bool, cx: &mut Context<Self>) {
+        if !answered {
+            return;
+        }
+        if let Some(held) = self.launch.held.take()
+            && held.refused.is_empty()
+            && self.draft_text(cx) == held.prompt
+        {
+            self.send(SendMode::Queue, cx);
+        }
     }
 
     /// Turns starting in a new worktree on or off. `false` when the
@@ -1347,7 +1400,8 @@ impl ChatView {
             return true;
         }
         let onto_pull = pull.is_some();
-        let naming = name.is_empty() && !onto_pull && !prompt.is_empty();
+        let issue = self.launch.issue.clone().filter(|_| !onto_pull);
+        let naming = name.is_empty() && !onto_pull && !prompt.is_empty() && issue.is_none();
         let action = Action::CreateWorktree {
             start: None,
             project,
@@ -1362,7 +1416,8 @@ impl ChatView {
             // The blank session's own choices carry over.
             model: facts.model.clone(),
             effort: facts.effort.clone(),
-            issue: self.launch.issue.filter(|_| !onto_pull),
+            issue: issue.as_ref().map(|i| i.number),
+            issue_title: issue.map(|i| i.title),
         };
         let id = self
             .actions
@@ -1649,22 +1704,25 @@ impl ChatView {
             };
             let default = self.default_branch().unwrap_or_else(|| "main".into());
             let bad = self.problem(cx).is_some();
+            let (placeholder, tip) = match &self.launch.issue {
+                Some(issue) => (
+                    format!("named after #{}", issue.number),
+                    "The new branch's name. Left empty, it is named after the issue.",
+                ),
+                None => (
+                    "named on send".to_owned(),
+                    "The new branch's name. Left empty, a model names it from your prompt when you send.",
+                ),
+            };
             let row = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S6)
-                    .key_context(CONTEXT)
-                    .on_action(cx.listener(Self::launch_done))
-                    .child(field(
-                        &new.branch,
-                        200.,
-                        "named on send".into(),
-                        "The new branch's name. Left empty, a model names it from your prompt when you send.",
-                        None,
-                        bad,
-                    ));
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(style::space::S6)
+                .key_context(CONTEXT)
+                .on_action(cx.listener(Self::launch_done))
+                .child(field(&new.branch, 200., placeholder.into(), tip, None, bad));
             if let Some(chosen) = typed {
                 row.child(
                     div()
@@ -2021,7 +2079,10 @@ mod tests {
             effort: None,
             prompt: "Fix it".into(),
             worktree: true,
-            issue: Some(7),
+            issue: Some(Issue {
+                number: 7,
+                title: "It breaks".into(),
+            }),
             pull: None,
             send: true,
         };

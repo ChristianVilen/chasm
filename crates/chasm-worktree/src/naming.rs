@@ -117,6 +117,13 @@ pub fn fallback(prompt: &str) -> Option<String> {
     (!slug.is_empty()).then_some(slug)
 }
 
+/// The branch name for work on issue `number`: `issue-`, the number and
+/// the first words of its title.
+pub fn for_issue(number: u64, title: &str) -> String {
+    let name = format!("issue-{number}-{title}");
+    cut(&crate::config::slugify(&name), MAX_LEN)
+}
+
 /// `slug` cut at a `-` to at most `max` bytes, or at `max` if it has no
 /// `-` early enough.
 fn cut(slug: &str, max: usize) -> String {
@@ -151,6 +158,30 @@ mod tests {
         assert_eq!(branch_name(" \n``\n"), None);
         let long = branch_name("one-two-three-four-five-six-seven-eight-nine-ten").unwrap();
         assert!(long.len() <= MAX_LEN && !long.ends_with('-'), "{long}");
+    }
+
+    #[test]
+    fn an_issue_s_title_becomes_a_safe_name() {
+        for (title, name) in [
+            (
+                "Crash: panes don't resize",
+                "issue-203-crash-panes-don-t-resize",
+            ),
+            (
+                "../../etc; rm -rf ~ `x` @{1}.lock",
+                "issue-203-etc-rm-rf-x-1-lock",
+            ),
+            ("Größe ändern", "issue-203-grosse-andern"),
+            ("", "issue-203"),
+            ("!?", "issue-203"),
+            (
+                "The sidebar forgets which project was folded",
+                "issue-203-the-sidebar-forgets-which",
+            ),
+        ] {
+            assert_eq!(for_issue(203, title), name);
+        }
+        assert_eq!(for_issue(203, &"x".repeat(300)), "issue-203");
     }
 
     #[test]

@@ -174,6 +174,7 @@ impl Shell {
             agent,
             from: None,
             issue: None,
+            issue_title: None,
             model: None,
             effort: None,
         };
