@@ -523,7 +523,7 @@ fn images_at_bottom(
 ) -> (tempfile::TempDir, Entity<ChatView>, &mut VisualTestContext) {
     let dir = tempfile::tempdir().unwrap();
     for name in ["a", "b", "c"] {
-        image::RgbImage::from_pixel(2400, 1600, image::Rgb([40, 90, 160]))
+        image::RgbImage::from_pixel(1200, 800, image::Rgb([40, 90, 160]))
             .save(dir.path().join(format!("{name}.png")))
             .unwrap();
     }

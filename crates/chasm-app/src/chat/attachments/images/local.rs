@@ -692,12 +692,12 @@ mod tests {
             image.save(&path).unwrap();
             read(&path, Some(BOUNDS), &svg()).unwrap().translucent
         };
-        let rgb = image::RgbImage::from_pixel(2400, 900, image::Rgb([20, 21, 24]));
+        let rgb = image::RgbImage::from_pixel(1400, 90, image::Rgb([20, 21, 24]));
         assert!(!save("rgb.png", rgb.clone().into()));
         assert!(!save("rgb.jpg", rgb.into()));
-        let mut rgba = image::RgbaImage::from_pixel(1200, 800, image::Rgba([20, 21, 24, 255]));
+        let mut rgba = image::RgbaImage::from_pixel(40, 30, image::Rgba([20, 21, 24, 255]));
         assert!(!save("opaque.png", rgba.clone().into()));
-        rgba.put_pixel(600, 400, image::Rgba([0, 0, 0, 0]));
+        rgba.put_pixel(20, 15, image::Rgba([0, 0, 0, 0]));
         assert!(save("clear.png", rgba.into()));
     }
 }

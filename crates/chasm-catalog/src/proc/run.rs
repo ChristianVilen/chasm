@@ -615,7 +615,7 @@ mod tests {
             // SAFETY: as above.
             unsafe {
                 cmd.pre_exec(|| {
-                    nap(2_000_000_000);
+                    nap(1_000_000_000);
                     Ok(())
                 })
             };

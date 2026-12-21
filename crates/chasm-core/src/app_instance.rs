@@ -570,6 +570,7 @@ mod tests {
         let send = |text: &[u8]| {
             let mut stream = connect(&paths).unwrap();
             stream.write_all(text).unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
             let mut answer = String::new();
             let _ = BufReader::new(stream).read_line(&mut answer);
             answer

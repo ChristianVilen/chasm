@@ -1162,8 +1162,8 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let quiet = wait_in_thread(&watches, &top, first, Duration::from_millis(1500), (1, 2));
-        std::thread::sleep(Duration::from_millis(300));
+        let quiet = wait_in_thread(&watches, &top, first, Duration::from_millis(800), (1, 2));
+        std::thread::sleep(Duration::from_millis(50));
         fs::write(top.join(".git/objects/ab"), "x").unwrap();
         for n in 0..20 {
             fs::write(top.join(format!("target/debug/out{n}")), "x").unwrap();
@@ -1177,19 +1177,19 @@ mod tests {
         );
 
         let waiting = wait_in_thread(&watches, &top, first, long, (1, 3));
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(50));
         fs::write(top.join("a.txt"), "a").unwrap();
         let moved = waiting.join().unwrap().unwrap();
         assert_ne!(moved, first);
 
         // An ignore file changing counts, and what it ignores is asked again.
         let waiting = wait_in_thread(&watches, &top, moved, long, (1, 4));
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(50));
         fs::write(top.join(".gitignore"), "").unwrap();
         let after = waiting.join().unwrap().unwrap();
         assert_ne!(after, moved);
         let waiting = wait_in_thread(&watches, &top, after, long, (1, 5));
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(50));
         fs::write(top.join("target/debug/out0"), "y").unwrap();
         assert_ne!(
             waiting.join().unwrap().unwrap(),
@@ -1213,14 +1213,14 @@ mod tests {
         let started = std::time::Instant::now();
         let waiting = wait_in_thread(&watches, &top, first, long, (1, 2));
         // Another client's wait isn't ended with it.
-        let other = wait_in_thread(&watches, &top, first, Duration::from_secs(2), (2, 2));
-        std::thread::sleep(Duration::from_millis(300));
+        let other = wait_in_thread(&watches, &top, first, Duration::from_secs(1), (2, 2));
+        std::thread::sleep(Duration::from_millis(100));
         watches.end((1, 2));
         assert_eq!(waiting.join().unwrap().unwrap(), first);
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(other.join().unwrap().unwrap(), first);
         assert!(
-            started.elapsed() >= Duration::from_secs(2),
+            started.elapsed() >= Duration::from_secs(1),
             "the other wait ended early"
         );
 

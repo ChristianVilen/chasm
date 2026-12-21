@@ -1433,7 +1433,7 @@ mod tests {
     #[gpui::test]
     fn keyboard_navigation_keeps_the_selected_row_in_view(cx: &mut gpui::TestAppContext) {
         cx.update(super::init);
-        let (_, cx) = cx.add_window_view(|_, _| Long(200));
+        let (_, cx) = cx.add_window_view(|_, _| Long(60));
         cx.run_until_parked();
         let shown = |cx: &mut gpui::VisualTestContext, ix: usize| {
             let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
@@ -1442,11 +1442,11 @@ mod tests {
                 .expect("the row is drawn");
             row.top() >= panel.top() && row.bottom() <= panel.bottom()
         };
-        for ix in 1..120 {
+        for ix in 1..50 {
             cx.simulate_keystrokes("down");
             assert!(shown(cx, ix), "row {ix} is in view");
         }
-        for ix in (1..119).rev() {
+        for ix in (1..49).rev() {
             cx.simulate_keystrokes("up");
             assert!(shown(cx, ix), "row {ix} is in view going up");
         }

@@ -1735,7 +1735,7 @@ mod tests {
     }
 
     /// A chat whose latest reply is `source`, in a directory holding a
-    /// 4800 × 3000 `shot.png`, with the composer focused.
+    /// 2400 × 1500 `shot.png`, with the composer focused.
     fn reply_with_image<'a>(
         source: &str,
         cx: &'a mut gpui::TestAppContext,
@@ -1745,7 +1745,7 @@ mod tests {
         &'a mut VisualTestContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        image::RgbImage::from_pixel(4800, 3000, image::Rgb([40, 90, 160]))
+        image::RgbImage::from_pixel(2400, 1500, image::Rgb([40, 90, 160]))
             .save(dir.path().join("shot.png"))
             .unwrap();
         let (chats, cx) = mount_split(cx);
@@ -1815,7 +1815,7 @@ mod tests {
         let full = chat
             .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
             .expect("the file at its own size");
-        assert_eq!(full.size(0), gpui::size(4800.into(), 3000.into()));
+        assert_eq!(full.size(0), gpui::size(2400.into(), 1500.into()));
 
         // Fitted: whole, in shape, inside the window, which it covers.
         let viewport = cx.update(|window, _| window.viewport_size());
@@ -1833,7 +1833,7 @@ mod tests {
         frames(cx);
         assert_eq!(level(&chat, cx), Some(1.));
         let actual = cx.debug_bounds("image-picture").unwrap();
-        assert_eq!(actual.size, size(px(4800.), px(3000.)));
+        assert_eq!(actual.size, size(px(2400.), px(1500.)));
         let under = actual.origin + point(actual.size.width * 0.25, actual.size.height * 0.75);
         assert!((under.x - at.x).abs() <= px(1.) && (under.y - at.y).abs() <= px(1.));
 
@@ -1949,7 +1949,7 @@ mod tests {
         cx.simulate_keystrokes(chasm_editor::secondary!("c"));
         cx.run_until_parked();
         frames(cx);
-        assert_eq!(copied_png(cx), Some((4800, 3000)));
+        assert_eq!(copied_png(cx), Some((2400, 1500)));
         assert!(cx.debug_bounds("image-copied").is_some());
 
         // Its own menu opens over it, and the viewer stays.
@@ -1964,7 +1964,7 @@ mod tests {
         cx.simulate_click(copy.center(), none);
         cx.run_until_parked();
         frames(cx);
-        assert_eq!(copied_png(cx), Some((4800, 3000)));
+        assert_eq!(copied_png(cx), Some((2400, 1500)));
         assert_eq!(menu(cx), Some(false));
     }
 
@@ -2134,7 +2134,7 @@ mod tests {
             ("b", [40, 200, 40]),
             ("c", [40, 40, 200]),
         ] {
-            image::RgbImage::from_pixel(4800, 3000, image::Rgb(color))
+            image::RgbImage::from_pixel(2400, 1500, image::Rgb(color))
                 .save(dir.path().join(format!("{name}.png")))
                 .unwrap();
         }
@@ -2326,10 +2326,10 @@ mod tests {
         // Read at its own size, as the image the arrow went to.
         let full = chat
             .read_with(cx, |c, cx| {
-                c.viewer.as_ref().and_then(|v| v.bitmap(9600., cx))
+                c.viewer.as_ref().and_then(|v| v.bitmap(4800., cx))
             })
             .expect("the file at its own size");
-        assert_eq!(full.size(0), gpui::size(4800.into(), 3000.into()));
+        assert_eq!(full.size(0), gpui::size(2400.into(), 1500.into()));
         assert!(cx.update(|window, _| window.has_image_atlas_entry(&full)));
         let b = std::sync::Arc::downgrade(&full);
         drop(full);

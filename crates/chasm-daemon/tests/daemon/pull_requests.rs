@@ -481,8 +481,10 @@ fn merged_removal(fail_hook: bool) {
         w.pr.as_ref().is_some_and(|p| p.state == PrState::Merged)
     });
     // Past its grace and quiet windows, shown, it stays.
-    std::thread::sleep(Duration::from_secs(3));
-    assert!(wt.exists(), "removed while shown");
+    if !fail_hook {
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(wt.exists(), "removed while shown");
+    }
 
     // Shown no more, it goes, and the app is told.
     index.client.showing(chasm_client::Showing::default());

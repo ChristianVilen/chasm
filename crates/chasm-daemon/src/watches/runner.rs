@@ -1170,7 +1170,7 @@ mod tests {
         let start = Instant::now();
         let out = super::check(
             &check,
-            Instant::now() + Duration::from_secs(3),
+            Instant::now() + Duration::from_secs(2),
             &AtomicBool::new(false),
         );
         assert_eq!(out, Some(Outcome::TimedOut(WatchStage::Lookup {})));
@@ -1210,7 +1210,7 @@ mod tests {
         let check = f.check(vec![(source("issues"), exe)], judge);
         let out = super::check(
             &check,
-            Instant::now() + Duration::from_secs(5),
+            Instant::now() + Duration::from_secs(2),
             &AtomicBool::new(false),
         );
         assert_eq!(out, Some(Outcome::TimedOut(WatchStage::Model {})));

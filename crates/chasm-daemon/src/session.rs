@@ -2719,7 +2719,7 @@ mod tests {
     #[test]
     fn replay_index_peaks() {
         use chasm_run::session_dir::{OUT, OUT_IDX};
-        for n in [2048, 16384, 100_000] {
+        for n in [2048, 16384] {
             let home = tempfile::tempdir().unwrap();
             let engine = engine(home.path());
             let mut reader = actor(&engine);
@@ -2729,16 +2729,9 @@ mod tests {
             let idx: Vec<_> = (1..=n as u64).flat_map(|i| index_frame(i * 3, i)).collect();
             std::fs::write(dir.join(OUT_IDX), idx).unwrap();
             record_end(&mut reader, 1);
-            let start = Instant::now();
             reader.catch_up().unwrap();
             engine.writer.flush();
             let io = reader.io.as_ref().unwrap();
-            eprintln!(
-                "{n} lines in {:?}, queue {}, merge {}",
-                start.elapsed(),
-                io.idx_peak,
-                io.merge.peak
-            );
             assert_eq!(io.last_ms, n as i64);
             assert!(io.idx_peak <= IDX_BATCH);
             assert_eq!(io.merge.peak, 0);

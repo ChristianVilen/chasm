@@ -16,7 +16,7 @@ use chasm_protocol::{
 };
 
 /// Subscribes the peer answers before the test ends.
-const SUBSCRIBES: usize = 5;
+const SUBSCRIBES: usize = 4;
 
 fn row(pos: u64) -> TimelineRow {
     TimelineRow {

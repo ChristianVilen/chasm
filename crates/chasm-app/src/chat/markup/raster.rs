@@ -14,10 +14,27 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
     FONTS
         .get_or_init(|| {
             let mut db = usvg::fontdb::Database::new();
+            #[cfg(test)]
+            if load_one_font(&mut db) {
+                return Arc::new(db);
+            }
             db.load_system_fonts();
             Arc::new(db)
         })
         .clone()
+}
+
+/// Loads one common system font. Each test runs in a process of its own, and
+/// reading every installed font takes seconds on a machine with many.
+#[cfg(test)]
+fn load_one_font(db: &mut usvg::fontdb::Database) -> bool {
+    [
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ]
+    .iter()
+    .any(|path| db.load_font_file(path).is_ok())
 }
 
 /// Reads the system's fonts ahead of the first callout.

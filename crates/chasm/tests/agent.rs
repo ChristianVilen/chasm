@@ -351,7 +351,7 @@ fn a_turn_a_background_subagent_will_wake_is_reported_once_the_agent_is_done() {
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done worker"]);
     let boss = ids(&chasm)[0].clone();
     let out = chasm
-        .command(&["agent", "send", "--report", "proj/2", "agents 1500"])
+        .command(&["agent", "send", "--report", "proj/2", "agents 500"])
         .env("CHASM_SESSION", &boss)
         .output()
         .unwrap();

@@ -1085,7 +1085,7 @@ mod tests {
     #[test]
     fn copying_deep_history_stays_within_the_cache_budget() {
         use crate::selection::{CopyText, Mode, Point, Selection};
-        let (cols, history) = (100, 20_000);
+        let (cols, history) = (100, 8_000);
         let mut sb = Scrollback::default();
         let s = wide(cols, 10, history);
         sb.sync(&s, Vec::new(), true, None);

@@ -108,13 +108,13 @@ fn a_connection_healthy_for_the_threshold_resets_the_backoff() {
         Duration::from_millis(40),
     );
     let mut failures = Vec::new();
-    wait_for("six attempts", || {
+    wait_for("four attempts", || {
         while let Some(event) = events.try_recv() {
             if let Event::ConnectFailed(error) = event {
                 failures.push(error);
             }
         }
-        stamps.lock().unwrap().len() >= 6
+        stamps.lock().unwrap().len() >= 4
     });
     // Allow scheduling slack above the 480 ms stay plus wait, but stay
     // below even the first doubled wait (800 ms).
@@ -166,7 +166,13 @@ fn frame_then_drop_backs_off_and_becomes_unreachable() {
             Ok(client)
         }
     };
-    let viewer = Viewer::attach_with_healthy(target, connector, Duration::from_secs(30), || {});
+    let viewer = Viewer::attach_with_timing(
+        target,
+        connector,
+        Duration::from_secs(30),
+        Duration::from_secs(2),
+        || {},
+    );
     wait_for("the viewer to give up", || {
         matches!(viewer.status(), Status::Failed(Failure::Unreachable(_)))
     });

@@ -375,7 +375,14 @@ impl Viewer {
     ) -> Self {
         let state = self.shared.lock().successor();
         let target = Target::new(&paths, terminal, run);
-        Self::start(state, target, ShimSocket(paths), HEALTHY, wake)
+        Self::start(
+            state,
+            target,
+            ShimSocket(paths),
+            HEALTHY,
+            OUTAGE_LIMIT,
+            wake,
+        )
     }
 
     /// Attaches to `target` through `connector`. Returns at once; the
@@ -385,18 +392,20 @@ impl Viewer {
         connector: impl ShimConnector,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        Self::start(State::new(), target, connector, HEALTHY, wake)
+        Self::start(State::new(), target, connector, HEALTHY, OUTAGE_LIMIT, wake)
     }
 
     /// Like [`Self::attach`], resetting the backoff and the outage clock
-    /// only after a connection served frames for `healthy`.
-    pub fn attach_with_healthy(
+    /// only after a connection served frames for `healthy`, and giving up
+    /// after an outage of `outage`.
+    pub fn attach_with_timing(
         target: Target,
         connector: impl ShimConnector,
         healthy: Duration,
+        outage: Duration,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        Self::start(State::new(), target, connector, healthy, wake)
+        Self::start(State::new(), target, connector, healthy, outage, wake)
     }
 
     fn start(
@@ -404,6 +413,7 @@ impl Viewer {
         target: Target,
         connector: impl ShimConnector,
         healthy: Duration,
+        outage: Duration,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -416,7 +426,7 @@ impl Viewer {
         let run = shared.clone();
         thread::Builder::new()
             .name("chasm-terminal-viewer".into())
-            .spawn(move || run.supervise(&target, connector, healthy))
+            .spawn(move || run.supervise(&target, connector, healthy, outage))
             .expect("spawn the terminal viewer thread");
         Self { shared }
     }
@@ -622,9 +632,15 @@ impl Shared {
 
     /// Connects, serves and reconnects until the run exits, the viewer
     /// fails or it closes.
-    fn supervise(&self, target: &Target, mut connector: impl ShimConnector, healthy: Duration) {
+    fn supervise(
+        &self,
+        target: &Target,
+        mut connector: impl ShimConnector,
+        healthy: Duration,
+        outage: Duration,
+    ) {
         let mut backoff = BACKOFF_MIN;
-        let mut deadline = Instant::now() + OUTAGE_LIMIT;
+        let mut deadline = Instant::now() + outage;
         loop {
             if self.lock().finished() {
                 return;
@@ -634,7 +650,7 @@ impl Shared {
                     Served::Done => return,
                     Served::Dropped { synced, error } => {
                         if synced.is_some_and(|uptime| uptime >= healthy) {
-                            deadline = Instant::now() + OUTAGE_LIMIT;
+                            deadline = Instant::now() + outage;
                             backoff = BACKOFF_MIN;
                         }
                         error

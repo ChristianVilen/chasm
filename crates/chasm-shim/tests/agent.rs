@@ -209,6 +209,17 @@ impl Session {
         std::iter::from_fn(|| client.next()).collect()
     }
 
+    /// Like [`Self::wait_exit`], closing `client` once the exit is recorded.
+    /// A client still connected that never attaches holds the shim open for
+    /// its client grace.
+    fn wait_exit_closing(&mut self, client: Client) -> ExitInfo {
+        wait_until("exit.json", || {
+            session_dir::read_json::<ExitInfo>(&self.dir(), EXIT).is_ok_and(|e| e.is_some())
+        });
+        drop(client);
+        self.wait_exit()
+    }
+
     /// Waits for the shim to exit and returns `exit.json`.
     fn wait_exit(&mut self) -> ExitInfo {
         let deadline = Instant::now() + TIMEOUT;
@@ -762,7 +773,7 @@ exec /bin/sleep 600"#;
 
     let (mut c, _) = s.connect(Role::Controller, 1);
     c.send(&Request::Signal { sig: libc::SIGTERM });
-    let exit = s.wait_exit();
+    let exit = s.wait_exit_closing(c);
     assert_eq!(exit.signal, Some(libc::SIGTERM));
     wait_until("leftovers to end", || !alive(leftover) && !alive(groupmate));
     assert!(s.stderr().contains("leftover"), "{}", s.stderr());
@@ -800,7 +811,7 @@ exec /bin/sleep 600"#;
 
     let (mut c, _) = s.connect(Role::Controller, 1);
     c.send(&Request::Signal { sig: libc::SIGTERM });
-    let exit = s.wait_exit();
+    let exit = s.wait_exit_closing(c);
     assert_eq!(exit.signal, Some(libc::SIGTERM));
     wait_until("the stray to end", || !alive(stray));
 }
@@ -872,7 +883,7 @@ fn broken_spool_refuses_writes_and_records_the_gap() {
 
     // SAFETY: no preconditions.
     unsafe { libc::kill(s.child().pid, libc::SIGKILL) };
-    let exit = s.wait_exit();
+    let exit = s.wait_exit_closing(c);
     assert_eq!(exit.spool_broken_at, Some(broken.out_offset));
 }
 
@@ -954,7 +965,7 @@ fn a_write_whose_outcome_cant_be_logged_stays_accepted() {
     );
     // SAFETY: no preconditions.
     unsafe { libc::kill(s.child().pid, libc::SIGKILL) };
-    s.wait_exit();
+    s.wait_exit_closing(c);
 }
 
 // Writes to an agent that stops reading its stdin queue up only to a
@@ -997,7 +1008,7 @@ fn writes_to_an_agent_that_doesnt_read_are_bounded() {
 
     // SAFETY: no preconditions.
     unsafe { libc::kill(s.child().pid, libc::SIGKILL) };
-    s.wait_exit();
+    s.wait_exit_closing(c);
 }
 
 // A signal mask the shim inherits doesn't reach the child: blocked SIGTERM
@@ -1308,7 +1319,7 @@ printf '%s\n' "$reply" > received"#,
     client.write(2, "sentinel\n");
     while !matches!(client.next().unwrap(), Event::WriteAck { req_id: 2, .. }) {}
     fs::write(s.tmp.path().join("drain"), "").unwrap();
-    s.wait_exit();
+    s.wait_exit_closing(client);
     assert_eq!(
         fs::read_to_string(s.tmp.path().join("received")).unwrap(),
         "sentinel\n"
@@ -1352,7 +1363,7 @@ cat > received"#,
     );
     // SAFETY: no preconditions.
     unsafe { libc::kill(s.child().pid, libc::SIGKILL) };
-    s.wait_exit();
+    s.wait_exit_closing(client);
 }
 
 #[test]
@@ -1367,7 +1378,7 @@ read -r second"#,
         1,
         "{\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"t\",\"turnId\":\"u\"}}\n",
     );
-    s.wait_exit();
+    s.wait_exit_closing(client);
     let out = String::from_utf8(s.out()).unwrap();
     assert!(
         out.find("open").unwrap() < out.find("cancel").unwrap(),
@@ -1528,7 +1539,7 @@ printf 'connection closed' >&2"#,
     client.send(&Request::Private(PrivateLine(
         format!("{callback}\n").into_bytes(),
     )));
-    s.wait_exit();
+    s.wait_exit_closing(client);
     if codex {
         assert!(
             fs::read_to_string(s.dir().join("err.bin"))
@@ -1594,7 +1605,7 @@ read -r end"#,
     let valid = send(&mut client, grant, u64::MAX);
     assert_eq!((expired, invalid, valid), (false, false, true));
     client.write(1, "end\n");
-    s.wait_exit();
+    s.wait_exit_closing(client);
     let out = String::from_utf8(s.out()).unwrap();
     assert!(
         out.find("accept").unwrap() < out.find("received").unwrap(),

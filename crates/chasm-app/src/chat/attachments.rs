@@ -1449,7 +1449,7 @@ mod tests {
         assert_eq!(stored, small);
 
         let path = home.path().join("big.png");
-        std::fs::write(&path, png(3000, 1500)).unwrap();
+        std::fs::write(&path, png(1600, 800)).unwrap();
         let big = import(&paths, Pending::ImageFile(path)).unwrap();
         assert!(matches!(
             big,
