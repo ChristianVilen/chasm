@@ -1,10 +1,12 @@
 //! The Linux kernel's answers, read from `/proc`.
 //!
 //! A process's start time is its `starttime` in clock ticks after boot, plus
-//! the boot time `/proc/stat` gives in whole seconds. Both are the same in
-//! every process until the wall clock is stepped, so start times read by
-//! different processes compare equal, as recorded ones must. Rounding down
-//! both fields can put them almost a second plus a tick early.
+//! the boot time in whole seconds. `/proc/stat` derives its boot time from
+//! the wall clock, so it moves whenever that is stepped: by NTP, or on every
+//! resume from suspend. Start times read by different processes must
+//! compare equal, as recorded ones must, so the first chasm process to read
+//! the boot time on a boot pins it for every later one ([`boot_secs`]).
+//! Rounding down both fields can put them almost a second plus a tick early.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -29,15 +31,70 @@ pub fn boot_time_us() -> Option<u64> {
     boot_secs().map(|s| s * 1_000_000)
 }
 
-/// `btime` of `/proc/stat`, read once.
+/// The boot time this boot's chasm processes share, read once: the `btime`
+/// of `/proc/stat` as the first of them to ask read it, pinned in the
+/// user's private directory under `/tmp`, else this process's own reading.
 fn boot_secs() -> Option<u64> {
     static BOOT: OnceLock<Option<u64>> = OnceLock::new();
     *BOOT.get_or_init(|| {
-        let stat = std::fs::read_to_string("/proc/stat").ok()?;
-        stat.lines()
-            .find_map(|line| line.strip_prefix("btime "))
-            .and_then(|s| s.trim().parse().ok())
+        let kernel = kernel_boot_secs()?;
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let dir = PathBuf::from(format!("/tmp/chasm-{uid}"));
+        Some(
+            boot_session_uuid()
+                .ok()
+                .and_then(|boot| pinned_boot_secs(&dir, uid, &boot, kernel))
+                .unwrap_or(kernel),
+        )
     })
+}
+
+/// `btime` of `/proc/stat`.
+fn kernel_boot_secs() -> Option<u64> {
+    let stat = std::fs::read_to_string("/proc/stat").ok()?;
+    stat.lines()
+        .find_map(|line| line.strip_prefix("btime "))
+        .and_then(|s| s.trim().parse().ok())
+}
+
+/// The boot time pinned in `dir` for boot `boot`, pinning `kernel` if none
+/// is: whichever process pins first wins, and every one reads its value.
+/// `None` if `dir` isn't `uid`'s alone or can't be written.
+fn pinned_boot_secs(dir: &std::path::Path, uid: u32, boot: &str, kernel: u64) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let _ = chasm_core::os::private_dir().create(dir);
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return None;
+    }
+    let name = format!("boot-time-{boot}");
+    let path = dir.join(&name);
+    let read = || -> Option<u64> { std::fs::read_to_string(&path).ok()?.trim().parse().ok() };
+    if let Some(secs) = read() {
+        return Some(secs);
+    }
+    // Written whole before it is linked into place, so no reader sees it
+    // half written; a link fails where another process pinned first.
+    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, format!("{kernel}\n")).ok()?;
+    let linked = std::fs::hard_link(&tmp, &path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => {
+            // Earlier boots' pins are no use now.
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let other = entry.file_name();
+                let other = other.to_string_lossy();
+                if other.starts_with("boot-time-") && other != name && !other.ends_with(".tmp") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            Some(kernel)
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => read(),
+        Err(_) => None,
+    }
 }
 
 /// Clock ticks per second, as `/proc` counts times.
@@ -444,6 +501,39 @@ fn hex_addr(hex: &str) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_boot_time_read_on_a_boot_stands_for_later_readers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("chasm");
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        assert_eq!(pinned_boot_secs(&dir, uid, "a", 100), Some(100));
+        // The wall clock was stepped since: the kernel's boot time moved.
+        assert_eq!(pinned_boot_secs(&dir, uid, "a", 101), Some(100));
+        assert_eq!(pinned_boot_secs(&dir, uid, "a", 99), Some(100));
+        // A new boot pins its own and forgets the old one's.
+        assert_eq!(pinned_boot_secs(&dir, uid, "b", 200), Some(200));
+        assert_eq!(pinned_boot_secs(&dir, uid, "b", 201), Some(200));
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["boot-time-b"]);
+    }
+
+    #[test]
+    fn a_boot_time_is_not_pinned_in_a_directory_others_can_reach() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("chasm");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        assert_eq!(pinned_boot_secs(&dir, uid, "a", 100), None);
+        assert_eq!(pinned_boot_secs(&dir, uid + 1, "a", 100), None);
+    }
 
     #[test]
     fn a_name_with_spaces_and_parentheses_is_read_whole() {

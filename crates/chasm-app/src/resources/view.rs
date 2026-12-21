@@ -360,13 +360,7 @@ impl Table<'_> {
                     continue;
                 }
             }
-            let status = if running {
-                "starting"
-            } else if self.group.folder {
-                "new"
-            } else {
-                "not running"
-            };
+            let status = unsampled_status(a, self.group.folder);
             let (glyph, color) = sidebar::agent_glyph(Some(a));
             rows.push(
                 row()
@@ -1373,6 +1367,18 @@ pub fn idle_line(
     )
 }
 
+/// What an agent's row says in place of numbers when no job of the
+/// worktree's sample is its own: a run that is starting has no process to
+/// measure yet, and a live one may have started since the sample.
+fn unsampled_status(a: &AgentRow, folder: bool) -> &'static str {
+    match a.status {
+        SessionStatus::Ended { starting: true, .. } => "starting",
+        _ if sidebar::has_process(a) => "not measured",
+        _ if folder => "new",
+        _ => "not running",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1538,6 +1544,28 @@ mod tests {
         let r = t.rows();
         assert_eq!(r.stopped, 1);
         assert_eq!(r.rows.len(), 2);
+    }
+
+    #[test]
+    fn only_a_starting_run_without_a_job_is_called_starting() {
+        let mut restarting = ended_status();
+        let SessionStatus::Ended {
+            ref mut starting, ..
+        } = restarting
+        else {
+            unreachable!()
+        };
+        *starting = true;
+        let m = model(
+            ProjectKind::Git,
+            &[restarting, SessionStatus::Idle {}, ended_status()],
+        );
+        let said: Vec<_> = m.projects[0].worktrees[0]
+            .agents
+            .iter()
+            .map(|a| unsampled_status(a, false))
+            .collect();
+        assert_eq!(said, ["starting", "not measured", "not running"]);
     }
 
     #[test]
