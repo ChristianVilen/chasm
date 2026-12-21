@@ -37,6 +37,7 @@ pub mod file_mention;
 pub mod find;
 mod follow;
 mod foot;
+mod glide;
 mod goal;
 mod heartbeats;
 mod interaction;
@@ -101,7 +102,7 @@ use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
     App, Context, Div, Entity, EventEmitter, ExternalPaths, Focusable, FollowMode, ListAlignment,
     ListOffset, ListState, MouseButton, MouseDownEvent, Render, ScrollHandle, Subscription, Window,
-    div, list, prelude::*, px,
+    div, prelude::*, px,
 };
 
 use crate::actions::prompts::{Gate, Pending};
@@ -372,6 +373,8 @@ pub struct ChatView {
     latch: latch::Latch,
     /// The transcript's stretch past its ends.
     bounce: Rc<RefCell<Bounce>>,
+    /// Growth at the end gliding into view.
+    glide: Rc<RefCell<glide::Glide<RowKey>>>,
     /// The transcript's selected text. Its paragraphs are keyed by row,
     /// so rows moving forget it.
     selection: Entity<TextSelection>,
@@ -826,6 +829,7 @@ impl ChatView {
             fresh_paste: false,
             latch: latch::Latch::default(),
             bounce: Rc::default(),
+            glide: Rc::default(),
             selection,
             find: None,
             viewer: None,
@@ -2367,18 +2371,19 @@ impl Render for ChatView {
             "transcript-bounce",
             self.bounce.clone(),
             self.list.clone(),
-            list(
+            glide::GlideList::new(
+                self.glide.clone(),
                 self.list.clone(),
                 cx.processor(move |this, ix: usize, window, cx| {
                     this.tables.set_room(room);
+                    let key = this.rows.get(ix).map(|row| row.key.clone());
                     let row = this.render_row(ix, window, cx);
                     let row = this.linkable_row(ix, row, cx);
                     let row = this.rewinding_row(ix, row);
-                    this.noting_shown(ix, row)
+                    (key, this.noting_shown(ix, row))
                 }),
             )
-            .size_full()
-            .pb(end),
+            .bottom_padding(end.to_pixels(window.rem_size())),
         )
         .padding(end.to_pixels(window.rem_size()));
         // The transcript fades out above the composer instead of being cut

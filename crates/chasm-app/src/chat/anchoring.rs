@@ -602,3 +602,153 @@ fn images_read_in_view_leave_a_scrolling_reader_in_place(cx: &mut TestAppContext
     }
     assert!(read(cx) > 0, "the images were not read again");
 }
+
+/// A chat following the end of a 30-turn transcript, with the glide on.
+fn following(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, vec![(1, live(0, ""))], 0);
+    let chat = chats[0].clone();
+    chat.read_with(cx, |c, _| c.glide.borrow_mut().enabled = true);
+    serve(cx, turns(0, 30), None);
+    assert!(chat.read_with(cx, |c, _| c.list.is_following_tail()));
+    (chat, cx)
+}
+
+/// How far the glide still has to go, whether the list follows its end,
+/// and the height the list is laid out at.
+fn gliding(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> (f32, bool, Pixels) {
+    let now = cx.executor().now();
+    chat.read_with(cx, |c, _| {
+        (
+            c.glide.borrow().offset(now),
+            c.list.is_following_tail(),
+            c.list.viewport_bounds().size.height,
+        )
+    })
+}
+
+/// Where the row at transcript position `pos` is drawn.
+fn row_top(chat: &Entity<ChatView>, cx: &mut VisualTestContext, pos: u64) -> Pixels {
+    chat.read_with(cx, |c, _| {
+        let key = RowKey::Item(ScopeId::Main {}, ItemId::user(&format!("i{pos}")));
+        c.glide.borrow().top(&key).unwrap()
+    })
+}
+
+/// Revision `rev` of the last reply, grown by `lines` paragraphs of a line
+/// each.
+fn grown(lines: usize, rev: u64) -> TimelineRow {
+    let lead = "One more line.\n\n".repeat(lines);
+    let mut row = reply(59, &rich(29, &lead), ItemStatus::Complete);
+    row.rev.n = rev + 1;
+    row
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    advance(cx, super::glide::DURATION.as_millis() as u64);
+    frames(cx);
+}
+
+/// Growth at the end leaves the rows where they were, then eases them up
+/// until the list ends exactly at the pane's foot, following throughout.
+#[gpui::test]
+fn growth_at_the_end_glides_into_view(cx: &mut TestAppContext) {
+    let (chat, cx) = following(cx);
+    let (_, _, pane) = gliding(&chat, cx);
+    let before = row_top(&chat, cx, 58);
+    upsert(cx, vec![grown(2, 1)], 60, 1);
+    let (offset, follows, height) = gliding(&chat, cx);
+    assert!(offset > 0., "{offset}");
+    assert!(follows);
+    assert_eq!(height, pane + px(offset));
+    assert_eq!(row_top(&chat, cx, 58), before);
+
+    advance(cx, 40);
+    frames(cx);
+    let midway = row_top(&chat, cx, 58);
+    assert!(
+        midway < before && midway > before - px(offset),
+        "{midway:?}"
+    );
+    assert!(gliding(&chat, cx).1);
+
+    settle(cx);
+    assert_eq!(gliding(&chat, cx), (0., true, pane));
+    assert_eq!(row_top(&chat, cx, 58), before - px(offset));
+    // Settled, it asks for no more frames.
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+/// More growth mid-glide carries on from where the rows are, to the new
+/// end, instead of queueing behind the first.
+#[gpui::test]
+fn growth_mid_glide_retargets_from_where_the_rows_are(cx: &mut TestAppContext) {
+    let (chat, cx) = following(cx);
+    let (_, _, pane) = gliding(&chat, cx);
+    let start = row_top(&chat, cx, 58);
+    upsert(cx, vec![grown(1, 1)], 60, 1);
+    let first = gliding(&chat, cx).0;
+    advance(cx, 70);
+    frames(cx);
+    let (left, ..) = gliding(&chat, cx);
+    let shown = row_top(&chat, cx, 58);
+    assert!(left > 0. && left < first, "{left}");
+
+    upsert(cx, vec![grown(3, 2)], 60, 2);
+    let (offset, follows, _) = gliding(&chat, cx);
+    assert!(follows);
+    assert_eq!(row_top(&chat, cx, 58), shown);
+    assert!(offset > left, "{offset} {left}");
+
+    settle(cx);
+    assert_eq!(gliding(&chat, cx), (0., true, pane));
+    let total = start - row_top(&chat, cx, 58);
+    assert_eq!(f32::from(total), offset - left + first);
+}
+
+/// Scrolling up mid-glide ends it and leaves the end where the rows are;
+/// the list stops following as for any scroll up.
+#[gpui::test]
+fn scrolling_mid_glide_stops_it_where_the_rows_are(cx: &mut TestAppContext) {
+    let (chat, cx) = following(cx);
+    let (_, _, pane) = gliding(&chat, cx);
+    upsert(cx, vec![grown(2, 1)], 60, 1);
+    let before = row_top(&chat, cx, 58);
+    let over = chat.read_with(cx, |c, _| c.list.viewport_bounds().center());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: over,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(30.))),
+        ..Default::default()
+    });
+    frames(cx);
+    assert_eq!(gliding(&chat, cx), (0., false, pane));
+    assert_eq!(row_top(&chat, cx, 58), before + px(30.));
+}
+
+/// A jump to the end, growth past most of the pane and Reduce Motion all
+/// show the end at once.
+#[gpui::test]
+fn jumps_large_growth_and_reduce_motion_show_the_end_at_once(cx: &mut TestAppContext) {
+    let (chat, cx) = following(cx);
+    let (_, _, pane) = gliding(&chat, cx);
+
+    upsert(cx, vec![grown(60, 1)], 60, 1);
+    assert_eq!(gliding(&chat, cx), (0., true, pane));
+
+    chat.read_with(cx, |c, _| {
+        c.list.scroll_to(ListOffset {
+            item_ix: 10,
+            offset_in_item: px(0.),
+        })
+    });
+    cx.update(|window, _| window.refresh());
+    frames(cx);
+    upsert(cx, vec![grown(62, 2)], 60, 2);
+    chat.update(cx, |c, cx| c.jump_to_bottom(cx));
+    frames(cx);
+    assert_eq!(gliding(&chat, cx), (0., true, pane));
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    upsert(cx, vec![grown(63, 3)], 60, 3);
+    assert_eq!(gliding(&chat, cx), (0., true, pane));
+}
