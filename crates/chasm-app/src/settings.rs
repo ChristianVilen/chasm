@@ -125,12 +125,6 @@ const AGENTS: &[Row] = &[
         SWITCH,
     ),
     row(
-        "agents.hide_older_models.codex",
-        "Hide older Codex models",
-        "The Codex model picker lists only the newest version of each GPT family.",
-        SWITCH,
-    ),
-    row(
         "titles.generate",
         "Name sessions with a model",
         "Ask a model for a short title once a session has its first prompt. Without it the prompt is the title.",
@@ -2717,6 +2711,39 @@ mod tests {
                 ("agents.default_harness".to_owned(), Some("pi".to_owned())),
             ]
         );
+    }
+
+    /// Codex's line in the agent list carries the switch for hiding its
+    /// older models.
+    #[gpui::test]
+    fn codexs_line_switches_its_older_models_off(cx: &mut gpui::TestAppContext) {
+        use gpui::Modifiers;
+
+        cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            chasm_ui::menu::init(cx);
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let hub = cx.update(|cx| SyncHub::global(cx));
+        let (_page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
+        publish_config(&hub, "", 1, cx);
+        let key = "agents.hide_older_models.codex";
+        let at = cx
+            .debug_bounds("settings-agents.hide_older_models.codex")
+            .unwrap()
+            .center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        let writes = hub.read_with(cx, |hub, _| {
+            (hub.acted().iter())
+                .filter_map(|(_, a)| match a {
+                    Action::SetConfig { key, value } => Some((key.clone(), value.clone())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(writes, [(key.to_owned(), Some("true".to_owned()))]);
     }
 
     #[gpui::test]

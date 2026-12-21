@@ -1,7 +1,9 @@
 //! The Agents section's list of agents: one line each for whether new
 //! sessions offer it and where in their order (`agents.order`), the mode
 //! it starts in (`agents.default_mode.<agent>`) and whether `chasm agent
-//! new` starts it (`agents.default_harness`).
+//! new` starts it (`agents.default_harness`). Codex's line has a second
+//! one under it for whether its picker lists only the newest models
+//! (`agents.hide_older_models.codex`).
 //!
 //! `agents.order` lists only the agents offered, so the list shows those
 //! in its order, then the others, switched off, in the built-in order.
@@ -24,11 +26,13 @@ use chasm_ui::menu::MenuItem;
 
 pub(super) const ORDER: &str = "agents.order";
 pub(super) const DEFAULT: &str = "agents.default_harness";
+pub(super) const NEWEST: &str = "agents.hide_older_models.codex";
 
 /// The keys the list writes.
 pub(super) const KEYS: &[&str] = &[
     ORDER,
     DEFAULT,
+    NEWEST,
     "agents.default_mode.claude",
     "agents.default_mode.codex",
     "agents.default_mode.opencode",
@@ -203,7 +207,17 @@ impl SettingsPage {
                     default: chosen == Some(harness),
                     why,
                 };
-                self.agent_line(line, &enabled, order_lock, default_lock, config, away, cx)
+                let line =
+                    self.agent_line(line, &enabled, order_lock, default_lock, config, away, cx);
+                match harness {
+                    Harness::Codex => div()
+                        .flex()
+                        .flex_col()
+                        .child(line)
+                        .children(self.newest_line(config, away, cx))
+                        .into_any_element(),
+                    _ => line,
+                }
             });
         let card = div()
             .flex()
@@ -498,6 +512,58 @@ impl SettingsPage {
                     }))
             })
             .into_any_element()
+    }
+
+    /// The line under Codex's for whether its model picker lists only the
+    /// newest version of each GPT family.
+    fn newest_line(
+        &self,
+        config: &AppConfig,
+        away: Option<Away>,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let setting = config.settings.iter().find(|s| s.key == NEWEST)?;
+        let locked = lock_reason(away, setting);
+        let on = self.shown_or(NEWEST, setting, "false") == "true";
+        let switch = toggle(NEWEST, on, locked.is_some())
+            .when(locked.is_none(), |d| {
+                d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set(NEWEST, Some((!on).to_string()), cx)
+                }))
+            })
+            .when_some(locked, |d, why| {
+                d.tooltip(move |_, cx| crate::tooltip::text(why, cx))
+            });
+        // Indented to the agent's name, past the grip and the mark.
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .ty(style::ty::LABEL)
+                    .text_color(style::text())
+                    .child("Newest models only"),
+            )
+            .child(
+                div()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child("The model picker lists only the newest version of each GPT family."),
+            );
+        Some(
+            div()
+                .pl(style::r(52.))
+                .pr(style::r(10.))
+                .pb(style::r(8.))
+                .flex()
+                .items_center()
+                .gap(style::r(8.))
+                .child(text)
+                .child(div().w(style::r(40.)).flex().justify_end().child(switch))
+                .into_any_element(),
+        )
     }
 
     /// The menu of modes `harness` starts in, room for one where it has
