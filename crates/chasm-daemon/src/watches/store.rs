@@ -61,11 +61,11 @@ pub(crate) fn parse_spec(text: &str) -> Result<WatchSpec, String> {
     serde_json::from_str(text).map_err(|e| format!("unreadable watch spec: {e}"))
 }
 
-/// The next slot of `spec` after `after`, `skip` slots on, never past the
-/// watch's expiry, so an expiring watch falls due to end. A cron
-/// expression with no slot left leaves only the expiry, if any.
-fn next(spec: &WatchSpec, anchor: i64, after: i64, expires: Option<i64>, skip: u32) -> i64 {
-    let slot = next_slot(&spec.proposal.repeat, anchor, after, skip).unwrap_or(i64::MAX);
+/// The next slot of `spec` after `after`, never past the watch's expiry,
+/// so an expiring watch falls due to end. A cron expression with no slot
+/// left leaves only the expiry, if any.
+fn next(spec: &WatchSpec, anchor: i64, after: i64, expires: Option<i64>) -> i64 {
+    let slot = next_slot(&spec.proposal.repeat, anchor, after).unwrap_or(i64::MAX);
     expires.map_or(slot, |e| slot.min(e))
 }
 
@@ -308,10 +308,8 @@ pub(crate) fn delete_session(tx: &Connection, session: &str) -> rusqlite::Result
 }
 
 /// Closes the open claims of runs `runs` as interrupted by a clean stop of
-/// chasmd; how many. Without penalty: nothing counts as failed and the
-/// watch stays due. The attempt stays counted, as its model call may have
-/// cost already, so stops never let a watch run more than its `max_runs`:
-/// when chasmd is back it checks once, unless that was its last run.
+/// chasmd; how many. Without penalty: nothing counts as failed, the
+/// check doesn't count toward `max_runs`, and the watch stays due.
 pub(crate) fn interrupt(db: &mut Connection, runs: &[i64], now: i64) -> rusqlite::Result<usize> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let watches: Vec<String> = tx
@@ -333,9 +331,8 @@ pub(crate) fn interrupt(db: &mut Connection, runs: &[i64], now: i64) -> rusqlite
 
 /// Closes the claims a previous chasmd left open as interrupted; how many.
 /// Call before claiming anything. A clean stop closes its claims
-/// ([`interrupt`]), so these are a crash's: their attempts stay counted,
-/// and each counts as a failed check, so a check that keeps taking chasmd
-/// down pauses its watch.
+/// ([`interrupt`]), so these are a crash's: each counts as a failed check,
+/// so a check that keeps taking chasmd down pauses its watch.
 pub(crate) fn recover(db: &mut Connection, now: i64) -> rusqlite::Result<usize> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let open: Vec<(String, u32)> = tx
@@ -441,10 +438,6 @@ pub(crate) fn claim(db: &mut Connection, now: i64, busy: &[String]) -> rusqlite:
             params![id, generation, now],
         )?;
         let run = tx.last_insert_rowid();
-        tx.execute(
-            "UPDATE watches SET attempts = attempts + 1 WHERE id = ?1",
-            [&id],
-        )?;
         out.claim = Some(Claim {
             watch: id,
             run,
@@ -562,7 +555,7 @@ pub(crate) fn finish_with(
     };
     let spec = &*claim.spec;
     let anchor = anchor.unwrap_or(now);
-    let slot = next(spec, anchor, now, expires, 0);
+    let slot = next(spec, anchor, now, expires);
 
     let mut applied = None;
     let (mut result, next) = match outcome {
@@ -607,11 +600,11 @@ pub(crate) fn finish_with(
                 stage,
                 reason: reason.clone(),
             },
-            backoff(spec, anchor, now, expires, failures + 1, reason),
+            backoff(slot, now, failures + 1, reason),
         ),
         Outcome::TimedOut(stage) => (
             WatchRunOutcome::TimedOut { stage },
-            backoff(spec, anchor, now, expires, failures + 1, "timed out".into()),
+            backoff(slot, now, failures + 1, "timed out".into()),
         ),
         Outcome::Halt {
             stage,
@@ -623,19 +616,20 @@ pub(crate) fn finish_with(
         ),
     };
     let ok = matches!(result, WatchRunOutcome::Ok { .. });
-    // A complete scan clears the failures; only a conclusive one clears the
-    // inconclusive scans.
-    let (failures, inconclusive) = match result {
-        WatchRunOutcome::Ok { .. } => (0, 0),
-        WatchRunOutcome::Inconclusive { .. } => (0, inconclusive + 1),
+    // A complete scan uses up a run and clears the failures; only a
+    // conclusive one clears the inconclusive scans. A failed check uses up
+    // no run: failures pause the watch soon enough.
+    let (attempts, failures, inconclusive) = match result {
+        WatchRunOutcome::Ok { .. } => (attempts + 1, 0, 0),
+        WatchRunOutcome::Inconclusive { .. } => (attempts + 1, 0, inconclusive + 1),
         WatchRunOutcome::Blocked { .. }
         | WatchRunOutcome::Failed { .. }
         | WatchRunOutcome::TimedOut { .. }
         | WatchRunOutcome::Cancelled {}
-        | WatchRunOutcome::Interrupted {} => (failures + 1, inconclusive),
+        | WatchRunOutcome::Interrupted {} => (attempts, failures + 1, inconclusive),
     };
     let matched = applied.as_ref().is_some_and(|a| a.matched);
-    // The last run allowed ends the watch however it went.
+    // The last run allowed ends the watch, whatever it found.
     let out_of_runs = spec.proposal.max_runs.is_some_and(|max| attempts >= max);
 
     let closed = tx.execute(
@@ -684,9 +678,9 @@ pub(crate) fn finish_with(
         }
     }
     tx.execute(
-        "UPDATE watches SET failures = ?2, inconclusive = ?3, \
+        "UPDATE watches SET failures = ?2, inconclusive = ?3, attempts = ?6, \
          last_ok_ms = CASE WHEN ?4 THEN ?5 ELSE last_ok_ms END WHERE id = ?1",
-        params![claim.watch, failures, inconclusive, ok, now],
+        params![claim.watch, failures, inconclusive, ok, now, attempts],
     )?;
     if let Some(finding) = batch_id.filter(|_| matched) {
         end(
@@ -752,35 +746,21 @@ fn trim_runs(tx: &Connection, watch: &str) -> rusqlite::Result<()> {
     .map(drop)
 }
 
-/// How long a cron watch waits to retry after its first, second and later
-/// transient failures in a row.
-const CRON_RETRY_MS: [i64; 3] = [60_000, 5 * 60_000, 15 * 60_000];
+/// How long a watch waits to retry after each transient failure in a row
+/// before the one that pauses it ([`PAUSE_AFTER`]).
+const RETRY_MS: [i64; PAUSE_AFTER as usize - 1] = [60_000, 5 * 60_000];
 
 /// When to check again after the `count`th transient failure in a row, or
-/// a pause after [`PAUSE_AFTER`]. An interval watch skips slots: the second
-/// after the first failure, the fourth after the second. A cron watch's
-/// slots can be weeks apart, so it retries after [`CRON_RETRY_MS`], never
-/// later than its next slot; a retry that succeeds leaves its clock times
-/// as they were.
-fn backoff(
-    spec: &WatchSpec,
-    anchor: i64,
-    now: i64,
-    expires: Option<i64>,
-    count: u32,
-    last: String,
-) -> Next {
+/// a pause after [`PAUSE_AFTER`]: after [`RETRY_MS`], never later than
+/// `slot`, the next slot, so a daily or weekly watch loses minutes to a
+/// failure rather than days. Slots stay on the anchor or the clock times,
+/// so a retry that succeeds leaves the schedule as it was.
+fn backoff(slot: i64, now: i64, count: u32, last: String) -> Next {
     if count >= PAUSE_AFTER {
         return Next::Pause(WatchPause::Failures { count, last });
     }
-    Next::Slot(match spec.proposal.repeat {
-        Repeat::Every { .. } => next(spec, anchor, now, expires, (1u32 << count.min(2)) - 1),
-        Repeat::Cron { .. } => {
-            let step = (count as usize).saturating_sub(1);
-            let wait = CRON_RETRY_MS[step.min(CRON_RETRY_MS.len() - 1)];
-            next(spec, anchor, now, expires, 0).min(now + wait)
-        }
-    })
+    let wait = RETRY_MS[count.saturating_sub(1) as usize];
+    Next::Slot(slot.min(now + wait))
 }
 
 /// Recomputes, as of `now`, when each active cron watch next checks, for
@@ -805,7 +785,7 @@ pub(crate) fn rezone(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<Stri
             }
             let (anchor, expires): (Option<i64>, Option<i64>) = (r.get(3)?, r.get(4)?);
             let (at, failures): (i64, u32) = (r.get(5)?, r.get(6)?);
-            let slot = next(&spec, anchor.unwrap_or(now), now, expires, 0);
+            let slot = next(&spec, anchor.unwrap_or(now), now, expires);
             let new = if failures > 0 { slot.min(at) } else { slot };
             Ok((new != at).then_some((r.get(0)?, r.get(1)?, new)))
         })?
@@ -1036,7 +1016,7 @@ mod tests {
     const NO: Option<bool> = Some(false);
 
     #[test]
-    fn a_claim_takes_a_due_watch_once_and_counts_the_attempt() {
+    fn a_claim_takes_a_due_watch_once() {
         let (_dir, mut db) = open();
         insert_draft(&db, "w", S, &spec("New", "Ongoing", json!({})), T0).unwrap();
         assert!(
@@ -1051,7 +1031,8 @@ mod tests {
         assert_eq!(c.generation, 1);
         assert!(claim(&mut db, T0 + 10 * MIN, &[]).unwrap().claim.is_none());
         assert_eq!(next_due(&db, &[]).unwrap(), None);
-        assert_eq!(count(&db, "SELECT attempts FROM watches"), 1);
+        // Only a complete check counts toward `max_runs`, once it finishes.
+        assert_eq!(count(&db, "SELECT attempts FROM watches"), 0);
         // The open run keeps a second claim out even at the database.
         assert!(
             db.execute(
@@ -1194,7 +1175,7 @@ mod tests {
         let c = take(&mut db, T0 + 2);
         assert_eq!(c.generation, late.generation + 2);
         assert!(committed(finish(&mut db, &c, scan(&[("a", YES)]), T0 + 4).unwrap()).is_some());
-        assert_eq!(count(&db, "SELECT attempts FROM watches"), 2);
+        assert_eq!(count(&db, "SELECT attempts FROM watches"), 1);
     }
 
     #[test]
@@ -1236,9 +1217,9 @@ mod tests {
             finish(&mut db, &lost, scan(&[("a", YES)]), T0 + 6).unwrap(),
             Finished::Stale
         );
-        // The missed slot runs once, its attempt counted with the lost one.
+        // The missed slot runs once; the lost check used up no run.
         let c = take(&mut db, T0 + 5);
-        assert_eq!(count(&db, "SELECT attempts FROM watches"), 2);
+        assert_eq!(count(&db, "SELECT attempts FROM watches"), 0);
         let batch = committed(finish(&mut db, &c, scan(&[("a", YES)]), T0 + 6).unwrap());
         // chasmd dies right after the commit.
         drop(db);
@@ -1377,15 +1358,15 @@ mod tests {
         spec["proposal"].as_object_mut().unwrap().remove("every_ms");
         let spec = spec.to_string();
         let repeat = chasm_protocol::Repeat::Cron { cron: cron.into() };
-        let slot = |after, skip| next_slot(&repeat, 0, after, skip).unwrap();
+        let slot = |after| next_slot(&repeat, 0, after).unwrap();
         start(&db, "w", &spec, T0);
         let c = take(&mut db, T0);
         finish(&mut db, &c, scan(&[]), T0 + 5).unwrap();
-        let first = slot(T0 + 5, 0);
+        let first = slot(T0 + 5);
         assert_eq!(state(&db, "w").2, Some(first));
         // Asleep through a week of slots: one check, then the next slot
         // after it.
-        let late = slot(first, 7) + 1_000;
+        let late = (0..7).fold(first, |at, _| slot(at)) + 1_000;
         let c = take(&mut db, late);
         let fail = || Outcome::Failed {
             stage: WatchStage::Lookup {},
@@ -1395,9 +1376,9 @@ mod tests {
         // A failure retries a minute on, never past the next slot.
         assert_eq!(state(&db, "w").2, Some(late + MIN));
         let c = take(&mut db, late + MIN);
-        let at = slot(late, 0) - 30_000;
+        let at = slot(late) - 30_000;
         finish(&mut db, &c, fail(), at).unwrap();
-        assert_eq!(state(&db, "w").2, Some(slot(late, 0)));
+        assert_eq!(state(&db, "w").2, Some(slot(late)));
     }
 
     #[test]
@@ -1409,7 +1390,7 @@ mod tests {
         spec["proposal"].as_object_mut().unwrap().remove("every_ms");
         let spec = spec.to_string();
         let repeat = chasm_protocol::Repeat::Cron { cron: cron.into() };
-        let slot = |after| next_slot(&repeat, 0, after, 0).unwrap();
+        let slot = |after| next_slot(&repeat, 0, after).unwrap();
         let fail = || Outcome::Failed {
             stage: WatchStage::Lookup {},
             reason: "exit 1".into(),
@@ -1459,27 +1440,49 @@ mod tests {
     }
 
     #[test]
-    fn failures_back_off_twice_then_four_times_then_pause() {
+    fn a_failed_daily_check_retries_within_minutes_and_keeps_its_schedule() {
+        const DAY: i64 = 24 * 60 * MIN;
         let (_dir, mut db) = open();
-        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
+        start(
+            &db,
+            "w",
+            &spec("New", "Ongoing", json!({ "every_ms": DAY })),
+            T0,
+        );
         let fail = || Outcome::Failed {
             stage: WatchStage::Lookup {},
             reason: "exit 1".into(),
         };
         let c = take(&mut db, T0);
-        finish(&mut db, &c, fail(), T0 + 5).unwrap();
-        assert_eq!(state(&db, "w").2, Some(T0 + 2 * MIN));
-        let c = take(&mut db, T0 + 2 * MIN);
+        finish(&mut db, &c, scan(&[]), T0 + 5).unwrap();
+        assert_eq!(state(&db, "w").2, Some(T0 + DAY));
+
+        // Fails at its slot, retries a minute later, and recovers: the
+        // following check is still on the daily anchor.
+        let c = take(&mut db, T0 + DAY);
+        finish(&mut db, &c, fail(), T0 + DAY + 5).unwrap();
+        assert_eq!(state(&db, "w").2, Some(T0 + DAY + 5 + MIN));
+        let c = take(&mut db, T0 + DAY + 5 + MIN);
+        finish(&mut db, &c, scan(&[]), T0 + DAY + 10 + MIN).unwrap();
+        assert_eq!(count(&db, "SELECT failures FROM watches"), 0);
+        assert_eq!(state(&db, "w").2, Some(T0 + 2 * DAY));
+
+        // Failing on: a minute, then five, then a pause.
+        let at = T0 + 2 * DAY;
+        let c = take(&mut db, at);
+        finish(&mut db, &c, fail(), at).unwrap();
+        assert_eq!(state(&db, "w").2, Some(at + MIN));
+        let c = take(&mut db, at + MIN);
         finish(
             &mut db,
             &c,
             Outcome::TimedOut(WatchStage::Model {}),
-            T0 + 2 * MIN + 5,
+            at + MIN,
         )
         .unwrap();
-        assert_eq!(state(&db, "w").2, Some(T0 + 6 * MIN));
-        let c = take(&mut db, T0 + 6 * MIN);
-        finish(&mut db, &c, fail(), T0 + 6 * MIN + 5).unwrap();
+        assert_eq!(state(&db, "w").2, Some(at + 6 * MIN));
+        let c = take(&mut db, at + 6 * MIN);
+        finish(&mut db, &c, fail(), at + 6 * MIN).unwrap();
         let (st, reason, next) = state(&db, "w");
         assert_eq!((st.as_str(), next), ("paused", None));
         assert_eq!(
@@ -1489,17 +1492,35 @@ mod tests {
                 last: "exit 1".into()
             }
         );
-        // Nothing failed changed the baseline.
-        assert_eq!(count(&db, "SELECT baseline_done FROM watches"), 0);
+        // Only the two complete checks count as runs.
+        assert_eq!(count(&db, "SELECT attempts FROM watches"), 2);
 
         // Resumed, it starts the count over, and a success clears it.
-        assert!(resume(&db, "w", T0 + 10 * MIN).unwrap());
-        let c = take(&mut db, T0 + 10 * MIN);
-        finish(&mut db, &c, fail(), T0 + 10 * MIN).unwrap();
-        let c = take(&mut db, T0 + 12 * MIN);
-        finish(&mut db, &c, scan(&[]), T0 + 12 * MIN).unwrap();
+        assert!(resume(&db, "w", at + 10 * MIN).unwrap());
+        let c = take(&mut db, at + 10 * MIN);
+        finish(&mut db, &c, fail(), at + 10 * MIN).unwrap();
+        assert_eq!(state(&db, "w").2, Some(at + 11 * MIN));
+        let c = take(&mut db, at + 11 * MIN);
+        finish(&mut db, &c, scan(&[]), at + 11 * MIN).unwrap();
         assert_eq!(count(&db, "SELECT failures FROM watches"), 0);
-        assert_eq!(state(&db, "w").2, Some(T0 + 13 * MIN));
+        // Resuming anchors it afresh.
+        assert_eq!(state(&db, "w").2, Some(at + 10 * MIN + DAY));
+    }
+
+    #[test]
+    fn a_retry_never_comes_later_than_the_next_slot() {
+        let (_dir, mut db) = open();
+        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
+        let fail = || Outcome::Failed {
+            stage: WatchStage::Lookup {},
+            reason: "exit 1".into(),
+        };
+        let c = take(&mut db, T0);
+        finish(&mut db, &c, fail(), T0 + 5).unwrap();
+        assert_eq!(state(&db, "w").2, Some(T0 + MIN));
+        let c = take(&mut db, T0 + MIN);
+        finish(&mut db, &c, fail(), T0 + MIN + 5).unwrap();
+        assert_eq!(state(&db, "w").2, Some(T0 + 2 * MIN));
     }
 
     #[test]
@@ -1589,12 +1610,16 @@ mod tests {
         assert_eq!(c.watch, "exp");
         finish(&mut db, &c, scan(&[]), T0 + MIN).unwrap();
         assert_eq!(state(&db, "exp").2, Some(T0 + 90_000));
-        // The second run of `runs` is claimed, then chasmd restarts.
+        // The second run of `runs` is claimed, then chasmd crashes: the
+        // lost check used up no run, so it runs again after the restart.
         let c = take(&mut db, T0 + MIN);
         assert_eq!(c.watch, "runs");
         drop(db);
         let mut db = reopen(&dir);
         recover(&mut db, T0 + MIN).unwrap();
+        let c = take(&mut db, T0 + 2 * MIN);
+        assert_eq!(c.watch, "runs");
+        finish(&mut db, &c, scan(&[]), T0 + 2 * MIN).unwrap();
         let got = claim(&mut db, T0 + 2 * MIN, &[]).unwrap();
         assert!(got.claim.is_none());
         assert_eq!(got.changed, [S]);
@@ -1635,7 +1660,7 @@ mod tests {
     }
 
     #[test]
-    fn clean_stops_count_toward_max_runs() {
+    fn only_complete_checks_use_up_runs() {
         let (_dir, mut db) = open();
         start(
             &db,
@@ -1643,14 +1668,35 @@ mod tests {
             &spec("New", "Ongoing", json!({ "max_runs": 2 })),
             T0,
         );
-        for _ in 0..2 {
-            let c = take(&mut db, T0);
-            assert_eq!(interrupt(&mut db, &[c.run], T0).unwrap(), 1);
+        let runs = |db: &Connection| count(db, "SELECT attempts FROM watches");
+        // Clean stops, failures and timeouts don't count.
+        for n in 0..3 {
+            let c = take(&mut db, T0 + n);
+            assert_eq!(interrupt(&mut db, &[c.run], T0 + n).unwrap(), 1);
         }
-        assert_eq!(count(&db, "SELECT attempts FROM watches"), 2);
-        assert_eq!(count(&db, "SELECT failures FROM watches"), 0);
-        let claimed = claim(&mut db, T0, &[]).unwrap();
-        assert!(claimed.claim.is_none());
+        let c = take(&mut db, T0);
+        let fail = Outcome::Failed {
+            stage: WatchStage::Lookup {},
+            reason: "exit 1".into(),
+        };
+        finish(&mut db, &c, fail, T0).unwrap();
+        let c = take(&mut db, T0 + MIN);
+        finish(
+            &mut db,
+            &c,
+            Outcome::TimedOut(WatchStage::Model {}),
+            T0 + MIN,
+        )
+        .unwrap();
+        assert_eq!(runs(&db), 0);
+        // An inconclusive scan is complete, and counts.
+        let c = take(&mut db, T0 + 2 * MIN);
+        finish(&mut db, &c, scan(&[("a", None)]), T0 + 2 * MIN).unwrap();
+        assert_eq!(runs(&db), 1);
+        assert_eq!(state(&db, "w").0, "active");
+        let c = take(&mut db, T0 + 3 * MIN);
+        finish(&mut db, &c, scan(&[]), T0 + 3 * MIN).unwrap();
+        assert_eq!(runs(&db), 2);
         let (st, reason, _) = state(&db, "w");
         assert_eq!(st, "ended");
         assert_eq!(
@@ -1884,17 +1930,25 @@ mod tests {
         start(
             &db,
             "b",
-            &spec("New", "Ongoing", json!({ "max_runs": 1 })),
+            &spec("FirstQualifying", "Ongoing", json!({ "max_runs": 1 })),
             T0,
         );
         let c = take(&mut db, T0);
+        // A blocked check isn't complete, so it uses up no run.
         finish(&mut db, &c, Outcome::Blocked("sign in".into()), T0).unwrap();
         let (st, reason, _) = state(&db, "b");
-        assert_eq!(st, "ended");
+        assert_eq!(st, "paused");
         assert_eq!(
-            serde_json::from_str::<WatchEnd>(&reason.unwrap()).unwrap(),
-            WatchEnd::MaxRuns {}
+            serde_json::from_str::<WatchPause>(&reason.unwrap()).unwrap(),
+            WatchPause::Blocked {
+                detail: "sign in".into()
+            }
         );
+        assert!(resume(&db, "b", T0 + MIN).unwrap());
+        let c = take(&mut db, T0 + MIN);
+        finish(&mut db, &c, scan(&[]), T0 + MIN).unwrap();
+        assert_eq!(state(&db, "b").0, "ended");
+        assert_eq!(count(&db, "SELECT attempts FROM watches WHERE id = 'b'"), 1);
     }
 
     #[test]
@@ -1929,7 +1983,7 @@ mod tests {
             }]
         );
         assert_eq!(count(&db, "SELECT failures FROM watches"), 1);
-        assert_eq!(state(&db, "w"), ("active".into(), None, Some(T0 + 2 * MIN)));
+        assert_eq!(state(&db, "w"), ("active".into(), None, Some(T0 + MIN)));
         assert_eq!(
             abandon(&mut db, &c, "again".into(), T0 + 6).unwrap(),
             Finished::Stale
@@ -1962,7 +2016,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(next_due(&db, &[]).unwrap(), Some(T0 + 2 * MIN));
+        assert_eq!(next_due(&db, &[]).unwrap(), Some(T0 + MIN));
     }
 
     fn seeds(ids: impl Iterator<Item = u32>) -> serde_json::Value {

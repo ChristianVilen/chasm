@@ -631,14 +631,14 @@ mod tests {
         let after = Fake::new(&dir);
         let later = T0 + 5 * MIN + 1_000;
         assert_eq!(store::recover(&mut after.db(), later).unwrap(), 1);
-        // A crash counts as a failed check, and its attempt stays counted.
+        // A crash counts as a failed check, and uses up no run.
         let counts: (i64, i64) = after
             .db()
             .query_row("SELECT failures, attempts FROM watches", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .unwrap();
-        assert_eq!(counts, (1, 1));
+        assert_eq!(counts, (1, 0));
         run_due(&after, later).unwrap();
         assert_eq!(after.started(), ["w"]);
         assert_eq!(next_ms(&after, "w"), Some(T0 + 6 * MIN));
@@ -665,8 +665,8 @@ mod tests {
                     Ok((r.get(0)?, r.get(1)?))
                 })
                 .unwrap();
-            // The attempt stays counted: its model call may have cost.
-            assert_eq!((failures, attempts), (0, i64::from(n) + 1), "stop {n}");
+            // It used up no run.
+            assert_eq!((failures, attempts), (0, 0), "stop {n}");
             // Still due at its slot: nothing backed it off.
             assert!(next_ms(&fake, "w").is_some_and(|due| due <= later));
             fake.hold(false);
@@ -801,9 +801,10 @@ mod tests {
         run_due(&fake, T0).unwrap();
         assert_eq!(results(&fake, "a"), ["Failed"]);
         assert!(fake.running.lock().by_run.is_empty());
-        // Backed off, not stuck: it runs again two intervals on.
+        // Retried, not stuck: it runs again at its next slot.
+        assert_eq!(next_ms(&fake, "a"), Some(T0 + MIN));
         *fake.panics.lock().unwrap() = None;
-        run_due(&fake, T0 + 2 * MIN).unwrap();
+        run_due(&fake, T0 + MIN).unwrap();
         assert_eq!(results(&fake, "a"), ["Failed", "Ok"]);
     }
 }

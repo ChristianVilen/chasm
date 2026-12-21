@@ -63,17 +63,13 @@ const AFTER_SLEEP: Duration = Duration::from_secs(120);
 const MAX_PROMPT: usize = 16 * 1024;
 const MAX_NAME: usize = 40;
 
-/// The first slot of `repeat` after `after_ms`, then `skip` slots on: an
-/// interval's slots are anchored at `anchor_ms`, a cron expression's are
-/// clock times in the machine's local time zone. `None` when a cron
-/// expression has no slot left. Slots missed before `after_ms` are not
+/// The first slot of `repeat` after `after_ms`: an interval's slots are
+/// anchored at `anchor_ms`, a cron expression's are clock times in the
+/// machine's local time zone. `None` when a cron expression has no slot
+/// left. Slots missed before `after_ms` are not
 /// counted: they collapse into this one.
-pub fn next_slot(repeat: &Repeat, anchor_ms: i64, after_ms: i64, skip: u32) -> Option<i64> {
-    let mut at = after_ms;
-    for _ in 0..=skip {
-        at = repeat.next_after(anchor_ms, at, &Local)?;
-    }
-    Some(at)
+pub fn next_slot(repeat: &Repeat, anchor_ms: i64, after_ms: i64) -> Option<i64> {
+    repeat.next_after(anchor_ms, after_ms, &Local)
 }
 
 /// What the local time zone is read from: the `TZ` variable, else
@@ -175,7 +171,7 @@ pub(crate) fn rezone(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<Stri
         else {
             continue;
         };
-        let next = next_slot(&repeat, anchor, now, 0);
+        let next = next_slot(&repeat, anchor, now);
         if next != Some(at) {
             tx.execute(
                 "UPDATE schedules SET next_ms = ?2 WHERE id = ?1",
@@ -412,7 +408,7 @@ fn fall_due(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<String>> {
         touched.push(session);
         let next = parse_cadence(&cadence)?
             .repeat()
-            .and_then(|repeat| next_slot(&repeat, anchor, now, 0));
+            .and_then(|repeat| next_slot(&repeat, anchor, now));
         // A slot due while a wake is pending joins it.
         let (pending, coalesced) = match pending {
             Some(_) => (pending, Some(now)),
@@ -912,7 +908,7 @@ pub(crate) fn add(
                 Err(e) => return Ok(Err(e)),
             };
             let repeat = Repeat::Cron { cron: cron.clone() };
-            let Some(next) = next_slot(&repeat, now, now, 0) else {
+            let Some(next) = next_slot(&repeat, now, now) else {
                 return Ok(Err("the cron expression never matches".into()));
             };
             (HeartbeatCadence::Cron { cron }, next)
@@ -1034,7 +1030,7 @@ mod tests {
     use super::*;
 
     fn interval(anchor_ms: i64, every_ms: u64, after_ms: i64) -> i64 {
-        next_slot(&Repeat::Every { every_ms }, anchor_ms, after_ms, 0).unwrap()
+        next_slot(&Repeat::Every { every_ms }, anchor_ms, after_ms).unwrap()
     }
 
     fn shown(id: usize, prompt: &str, ended: bool) -> Heartbeat {
@@ -1146,7 +1142,7 @@ mod tests {
         let cron = Repeat::Cron {
             cron: "0 9 * * *".into(),
         };
-        let new_york = next_slot(&cron, 0, now, 0).unwrap();
+        let new_york = next_slot(&cron, 0, now).unwrap();
         let beat = |id: &str, cadence: &HeartbeatCadence, next: i64| {
             db.execute(
                 "INSERT INTO schedules (id, kind, session_id, prompt, cadence, created_ms, \
@@ -1230,7 +1226,7 @@ mod tests {
         assert_eq!(zone.look(&changed, Instant::now()), ZoneLook::Move);
         assert_eq!(rezone(&mut db, now).unwrap(), [session]);
         zone.applied(changed);
-        let helsinki = next_slot(&cron, 0, now, 0).unwrap();
+        let helsinki = next_slot(&cron, 0, now).unwrap();
         assert!(helsinki < new_york);
         assert_eq!(local(helsinki, helsinki), "09:00");
         assert_eq!(next(&db, "schedules", "cron"), Some(helsinki));

@@ -530,8 +530,8 @@ fn watches_rerun_a_check_a_restart_interrupted_once() {
     assert_eq!(found.len(), 1, "{found:?}");
     let watch = summary(&mut app, session);
     assert!(matches!(watch.state, WatchState::Active {}), "{watch:?}");
-    // The interrupted check counted, and the rerun succeeded.
-    assert_eq!((watch.attempts, watch.failures), (2, 0), "{watch:?}");
+    // The interrupted check used up no run, and the rerun succeeded.
+    assert_eq!((watch.attempts, watch.failures), (1, 0), "{watch:?}");
     assert_eq!(fakes.calls(), 2);
     // The rerun reported it; later checks never again.
     next_check(&live, &mut app, session);
@@ -564,7 +564,8 @@ fn watches_pause_when_a_source_needs_a_sign_in() {
     // Paused, it doesn't run, and the session gets no prompt.
     let far = watch.last_attempt_ms.unwrap() + 10 * EVERY_MS as i64;
     pass(&live, far);
-    assert_eq!(summary(&mut app, session).attempts, 2);
+    // Only the first, complete check used up a run.
+    assert_eq!(summary(&mut app, session).attempts, 1);
     assert_eq!(fakes.calls(), 1);
     assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 0);
     assert!(findings(&mut app, session).is_empty());

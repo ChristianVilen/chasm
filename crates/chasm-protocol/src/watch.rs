@@ -224,6 +224,7 @@ pub struct WatchProposal {
     /// the first scan: what the first check finds beyond them is new.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub seeds_complete: bool,
+    /// It ends after this many complete checks; failed ones don't count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<u32>,
     /// It ends this long after it starts.
@@ -299,7 +300,7 @@ pub enum WatchEnd {
     Matched { finding: FindingId },
     /// Its `expires_in_ms` passed.
     Expired {},
-    /// It ran `max_runs` checks.
+    /// It completed `max_runs` checks.
     MaxRuns {},
     /// Its session was archived.
     Archived {},
@@ -419,7 +420,8 @@ pub struct WatchSummary {
     /// The latest complete scan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_ok_ms: Option<i64>,
-    /// Checks started, failed ones too.
+    /// Complete scans so far, inconclusive ones too: what `max_runs` counts.
+    /// Failed checks don't count.
     #[serde(default)]
     pub attempts: u32,
     /// Checks in a row that failed.
