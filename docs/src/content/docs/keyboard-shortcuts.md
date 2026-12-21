@@ -143,6 +143,6 @@ On macOS, you can also open the composer pickers directly: `⌥⌘A` (agent), `�
 | Annotate local browser preview | - | `⇧⌘M` | `Ctrl+Shift+M` |
 | Larger / smaller / reset text size | - | `⌘+` / `⌘-` / `⌘0` | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
 | All shortcuts card | `?` | `⌘/` | `Ctrl+Shift+I` |
-| Settings | - | `⌘,` | - |
+| Settings | - | `⌘,` | `Ctrl+,` |
 
 See [Configuration](/configuration/) to rebind any prefix, direct, or composer shortcut, or to add custom popups and scripts.

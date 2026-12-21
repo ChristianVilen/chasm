@@ -511,6 +511,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-+", "text-larger"),
     ("ctrl--", "text-smaller"),
     ("ctrl-0", "text-reset"),
+    ("ctrl-,", "show-settings"),
     ("ctrl-shift-i", "show-keys"),
 ];
 
