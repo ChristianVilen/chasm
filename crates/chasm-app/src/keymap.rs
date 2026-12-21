@@ -1210,7 +1210,11 @@ mod tests {
         );
         assert_eq!(
             keymap.shortcut(Cmd::NewWorktree).as_deref(),
-            by_platform!(Some("⌘N"), None)
+            if cfg!(windows) {
+                None
+            } else {
+                Some(by_platform!("⌘N", "Ctrl+Alt+N"))
+            }
         );
         // No key runs it: the hint is left out.
         assert_eq!(keymap.shortcut(Cmd::RotatePanes), None);

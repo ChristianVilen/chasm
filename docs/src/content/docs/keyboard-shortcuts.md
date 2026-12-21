@@ -37,7 +37,7 @@ A few prefix keys lead a two-key sequence:
 
 If you prefer direct shortcuts only, you can disable the prefix key by setting `keys.prefix_key: none` in [Configuration](/configuration/).
 
-> **Terminal passthrough:** On macOS, all direct shortcuts use `⌘` so they never conflict with terminal programs. On Linux and Windows, direct shortcuts use `Ctrl+Shift+…` (plus `Ctrl+Tab`, `Ctrl+PgUp/PgDn`, and `Ctrl+±/0`) so plain `Ctrl` and `Alt` chords go straight to your shell or editor.
+> **Terminal passthrough:** On macOS, all direct shortcuts use `⌘` so they never conflict with terminal programs. On Linux and Windows, direct shortcuts use `Ctrl+Shift+…` (plus `Ctrl+Tab`, `Ctrl+PgUp/PgDn`, `Ctrl+±/0`, and `Ctrl+Alt+N` on Linux) so plain `Ctrl` and `Alt` chords go straight to your shell or editor.
 
 ## Panes and splits
 
@@ -81,7 +81,7 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Jump to sidebar row 1–9 | - | `⌥⌘1`–`9` | *(bind in config)* |
 | Next / previous sidebar row | `)` / `(` | `⌥⌘J` / `⌥⌘K` | - |
 | Next agent needing attention | `Space` | `⇧⌘A` | `Ctrl+Shift+A` |
-| New worktree (with agent) | `a n` | `⌘N` | - |
+| New worktree (with agent) | `a n` | `⌘N` | `Ctrl+Alt+N` (Linux only) |
 | Switch project | `⌃J` | `⌘J` | - |
 | Last project | `⌃L` | - | - |
 | Focus on current project | `⌃O` | `⌥⌘F` | - |

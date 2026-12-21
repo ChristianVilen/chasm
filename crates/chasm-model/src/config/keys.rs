@@ -496,6 +496,11 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-shift-o", "open-project"),
     ("ctrl-shift-t", "new-agent-tab"),
     ("ctrl-shift-n", "new-shell-tab"),
+    // Every Ctrl+Shift letter is taken or reserved (IBus has Ctrl+Shift+U),
+    // so the one Ctrl+Alt default lives here. Windows reads Ctrl+Alt as
+    // AltGr, which types letters on many layouts, so it has none.
+    #[cfg(not(windows))]
+    ("ctrl-alt-n", "new-worktree"),
     ("ctrl-shift-w", "close-pane"),
     ("ctrl-shift-b", "toggle-changes"),
     ("ctrl-shift-x", "toggle-sidebar"),
