@@ -1544,21 +1544,26 @@ pub fn github_level_label(level: GithubLevel) -> (&'static str, &'static str) {
 /// Which of project `id`'s issues and pull requests count as new, its own
 /// choice checked.
 pub fn github_levels(id: &ProjectId, github: &ProjectGithub, can_act: bool) -> Vec<MenuItem<Pick>> {
-    let choice = |label: &'static str, detail: &str, level| {
+    let choice = |label: &'static str, detail: Option<&str>, level| {
         let pick = Pick::GithubLevel(id.clone(), level);
+        let detail = detail.map(str::to_owned);
         let entry = match can_act {
-            true => item(label, Some(detail.to_owned()), pick),
-            false => disabled(label, Some(detail.to_owned()), pick),
+            true => item(label, detail, pick),
+            false => disabled(label, detail, pick),
         };
         entry.checked(github.choice == level)
     };
     let own = |level| {
         let (label, detail) = github_level_label(level);
-        choice(label, detail, Some(level))
+        choice(label, Some(detail), Some(level))
     };
+    // Under a choice of the project's own, the level in force is that one.
+    let default = (github.level)
+        .filter(|_| github.choice.is_none())
+        .map(|level| github_level_label(level).0);
     vec![
-        heading("New issues and PRs"),
-        choice("Use default", "github.show_new", None),
+        heading("New on GitHub"),
+        choice("Use default", default, None),
         own(GithubLevel::Everything),
         own(GithubLevel::ForMe),
         own(GithubLevel::Off),
@@ -1815,6 +1820,20 @@ pub(crate) mod tests {
             let pick = Pick::GithubLevel(id.clone(), choice);
             assert_eq!(checked, [(ticked.to_owned(), Some(pick))]);
             assert_eq!(items.last().unwrap().label, "Close project");
+        }
+        // What the default gives shows where it is known.
+        for (choice, level, shown) in [
+            (None, Some(GithubLevel::ForMe), Some("For me")),
+            (None, None, None),
+            (Some(GithubLevel::Off), Some(GithubLevel::Off), None),
+        ] {
+            let github = ProjectGithub {
+                level,
+                ..github(choice)
+            };
+            let items = github_levels(&id, &github, true);
+            assert_eq!(items[1].label, "Use default");
+            assert_eq!(items[1].detail.as_ref().map(|d| d.as_ref()), shown);
         }
         let away = with_github(base(), &id, Some(&github(None)), false);
         let levels = |i: &&MenuItem<Pick>| matches!(i.action, Some(Pick::GithubLevel(..)));

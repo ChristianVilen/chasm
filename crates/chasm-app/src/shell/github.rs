@@ -38,6 +38,9 @@ const WIDTH: f32 = 376.;
 /// The height its rows scroll past.
 const ROWS_HEIGHT: f32 = 392.;
 const BUTTON: f32 = 20.;
+/// The column of ages, as wide as those up to `999d`, so the numbers
+/// before them line up.
+const AGE: f32 = 32.;
 
 /// The open popover.
 pub(super) struct Open {
@@ -415,13 +418,24 @@ impl Shell {
             .child(github_head(group, github, &open.level, cx))
             .child(
                 div()
-                    .id("github-rows")
+                    .relative()
+                    .flex()
+                    .flex_col()
                     .min_h_0()
                     .flex_shrink(1.)
-                    .max_h(style::r(ROWS_HEIGHT))
-                    .overflow_y_scroll()
-                    .track_scroll(&open.scroll)
-                    .children(sections(open, group, github, &actions, cx)),
+                    .child(
+                        div()
+                            .id("github-rows")
+                            .min_h_0()
+                            .max_h(style::r(ROWS_HEIGHT))
+                            .overflow_y_scroll()
+                            .track_scroll(&open.scroll)
+                            .children(sections(open, group, github, &actions, cx)),
+                    )
+                    .child(
+                        chasm_ui::scroll_edges::scroll_edges("github-edges", &open.scroll)
+                            .vertical(),
+                    ),
             )
             .children(footer(github));
         // Its head lines up with the heading pressed.
@@ -643,7 +657,7 @@ fn row(
                 .when(worktree.is_none(), |d| {
                     d.child(
                         div()
-                            .min_w(style::r(22.))
+                            .min_w(style::r(AGE))
                             .flex()
                             .justify_end()
                             .child(SharedString::from(sidebar::ago(item.created_ms, now_ms))),
@@ -1134,6 +1148,28 @@ mod tests {
         assert_eq!(marked(cx), Vec::<Vec<_>>::new());
     }
 
+    /// chasmd says nothing of GitHub as it starts, or while `gh` can't
+    /// answer.
+    #[gpui::test]
+    fn a_summary_that_goes_and_comes_back_marks_nothing(cx: &mut TestAppContext) {
+        let github = || Some(summary(1, 0, GithubLevel::Everything));
+        let (shell, cx) = mount_with(cx, github().unwrap());
+        click(cx, "github-p");
+        let req = *fetches(cx).last().unwrap();
+        answer(cx, req, vec![item(9, true, None)]);
+        list(&shell, cx, "acme", None);
+        list(&shell, cx, "acme", github());
+        assert!(!is_open(&shell, cx));
+        assert_eq!(marked(cx), Vec::<Vec<_>>::new());
+
+        click(cx, "github-p");
+        let req = *fetches(cx).last().unwrap();
+        answer(cx, req, vec![item(9, true, None)]);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(marked(cx), [vec![(9, false)]]);
+    }
+
     #[gpui::test]
     fn closing_marks_what_a_level_before_listed(cx: &mut TestAppContext) {
         let (shell, cx) = mount_with(cx, summary(3, 0, GithubLevel::Everything));
@@ -1232,6 +1268,126 @@ mod tests {
         assert_eq!(bounds(cx, "summary-p"), rest);
         click(cx, "github-p");
         assert!(is_open(&shell, cx));
+    }
+
+    /// Both show on hover, at the same end.
+    #[gpui::test]
+    fn totals_show_beside_the_button_that_opens_a_branch(cx: &mut TestAppContext) {
+        use super::super::sidebar_view::tests::index_events;
+        use chasm_client::Event;
+        use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
+        let (shell, cx) = mount(cx);
+        // The button needs chasmd, with every view current.
+        let hub = cx.update(|_, cx| crate::sync::SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            let mut events = index_events(index, true, 0, Vec::new());
+            let (handle, sub) = (hub.handle(&Topic::Workspace {}).unwrap(), SubId(2));
+            let body = TopicSnapshot::Workspace {
+                ui_state: None,
+                display: None,
+                config: None,
+                profile: None,
+                sidebar_projects: Vec::new(),
+                rows: Vec::new(),
+            };
+            let msg = ServerMsg::Snapshot { sub, seq: 0, body };
+            events.extend([
+                Event::Resubscribed { handle, sub },
+                Event::Topic { handle, msg },
+            ]);
+            hub.apply_events(events, cx);
+            assert!(hub.state().can_act());
+        });
+        cx.run_until_parked();
+        let none_new = Some(summary(0, 0, GithubLevel::Everything));
+        list(&shell, cx, "acme", none_new);
+        for folded in [false, true] {
+            if folded {
+                shell.update(cx, |shell, cx| {
+                    shell.sidebar_event(SidebarEvent::ToggleFold(ProjectId("p".into())), cx)
+                });
+                cx.run_until_parked();
+            }
+            let at = bounds(cx, "github-p").center();
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.run_until_parked();
+            let (totals, branch) = (bounds(cx, "github-p"), bounds(cx, "open-branch-p"));
+            assert!(totals.right() <= branch.left(), "{totals:?} {branch:?}");
+            click(cx, "github-p");
+            assert!(is_open(&shell, cx));
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_focused_heading_shows_its_name_beside_agents_waiting_elsewhere(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        let mut listed = rows(1, 0);
+        let waiting = chasm_protocol::SessionStatus::Blocked {};
+        listed.extend(rows(1, 0).into_iter().filter_map(|row| match row {
+            Row::Project(mut p) => {
+                (p.id, p.name) = (ProjectId("q".into()), "zeta".into());
+                p.root = "/v/0".into();
+                Some(Row::Project(p))
+            }
+            Row::Session(mut s) => {
+                let end = &s.id.to_string()[24..];
+                s.id = format!("01JEB6Q8Z3M4N5P6Q7R8S9T9{end}").parse().unwrap();
+                (s.project, s.cwd) = (Some(ProjectId("q".into())), "/v/0".into());
+                s.status = waiting.clone();
+                s.effective_attention = Some(chasm_protocol::EffectiveAttention {
+                    rank: chasm_protocol::AttentionRank::NeedsYou,
+                    reason: chasm_protocol::AttentionReason::Approval {
+                        tool: "Bash".into(),
+                    },
+                    cause_id: "ask".into(),
+                    cause_ms: 0,
+                });
+                Some(Row::Session(s))
+            }
+            Row::Worktree(mut w) => {
+                (w.project, w.path) = (ProjectId("q".into()), "/v/0".into());
+                Some(Row::Worktree(w))
+            }
+            _ => None,
+        }));
+        for (zoom, size) in [(1., 1100.), (20. / 13., 700.)] {
+            for (new, name) in [
+                (2, "lumen"),
+                (0, "lumen"),
+                (2, "a-much-longer-project-name"),
+            ] {
+                let Some(Row::Project(p)) = listed.first_mut() else {
+                    unreachable!()
+                };
+                p.name = name.into();
+                p.github = Some(summary(new, new, GithubLevel::Everything));
+                cx.update(|_, cx| chasm_ui::theme::set_zoom(zoom, cx));
+                cx.simulate_resize(gpui::size(px(size), px(860.)));
+                shell.update(cx, |shell, cx| {
+                    shell.model = Rc::new(SidebarModel::build_placed(listed.iter()));
+                    shell.loaded = true;
+                    shell.folds.focused = true;
+                    shell.worktree = Some(WorktreeRef {
+                        project: ProjectId("p".into()),
+                        path: "/w/0".into(),
+                    });
+                    shell.sidebar_rev += 1;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let width = shell.read_with(cx, |shell, _| shell.sidebar_width);
+                let shown = bounds(cx, "focused-name");
+                let least = if name == "lumen" { 28. } else { 70. };
+                assert!(shown.size.width >= px(least), "{name}: {shown:?}");
+                let elsewhere = bounds(cx, "elsewhere");
+                assert!(shown.right() <= elsewhere.left());
+                let all = bounds(cx, "all-projects");
+                assert!(all.right() <= px(width), "{all:?} in {width}");
+            }
+        }
     }
 
     #[test]

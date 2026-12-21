@@ -79,11 +79,16 @@ pub(super) fn tic(child: impl IntoElement) -> Div {
 pub(super) fn heading_room(width: f32) -> f32 {
     width - 1. - 16. - 6. - 8.
 }
+/// What a hovered heading's end makes for the button that opens a branch.
+const BRANCH_ROOM: f32 = 20.;
 /// A pip's side, and the gap between pips.
 pub(super) const PIP: f32 = 20.;
 pub(super) const PIP_GAP: f32 = 3.;
 /// The least of a folded project's name that its counts leave.
 const MIN_NAME: f32 = 24.;
+/// The most of a focused project's name that what is beside it gives way
+/// to.
+const FOCUSED_NAME: f32 = 72.;
 /// The "+N" marker's sides.
 pub(super) const MORE_PAD: f32 = 3.;
 
@@ -345,6 +350,48 @@ pub(super) fn make_room(
     }
 }
 
+/// The widths of what a focused heading holds, all but the name's with the
+/// gap before them.
+pub(super) struct Focused {
+    /// The project's name at its full width.
+    pub name: f32,
+    /// The counts, and whether they are of new items.
+    pub counts: Option<(f32, bool)>,
+    /// The agents waiting elsewhere, said in full and as a number alone.
+    pub waiting: Option<(f32, f32)>,
+}
+
+/// How a focused heading fits its room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FocusedFit {
+    pub counts: bool,
+    /// The agents waiting elsewhere are a number alone.
+    pub brief: bool,
+}
+
+/// What of `parts` shows in `room` px. For the name to keep
+/// [`FOCUSED_NAME`], the agents waiting lose their word first, then the new
+/// counts go. Totals, hidden until the pointer comes, change nothing: they
+/// show only where the rest leaves room.
+pub(super) fn fit_focused(parts: &Focused, room: f32) -> FocusedFit {
+    let least = parts.name.min(FOCUSED_NAME);
+    let (full, brief) = parts.waiting.unwrap_or_default();
+    match parts.counts {
+        Some((new, true)) if least + new + full <= room => FocusedFit {
+            counts: true,
+            brief: false,
+        },
+        Some((new, true)) if least + new + brief <= room => FocusedFit {
+            counts: true,
+            brief: true,
+        },
+        counts => FocusedFit {
+            counts: counts.is_some_and(|(open, new)| !new && parts.name + open + full <= room),
+            brief: least + full > room,
+        },
+    }
+}
+
 /// The tooltip of a project's heading: its path, and that it has no
 /// sessions if so.
 fn heading_tip(project: &FocusProject) -> SharedString {
@@ -446,6 +493,9 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         Some(GithubCounts::New { .. }) => (counts, None),
         _ => (None, counts),
     };
+    let git = project.group.kind.is_git() && cx.props.can_act;
+    // What the button that shows on hover takes of the end.
+    let branch = if git { BRANCH_ROOM } else { 0. };
     let heat = folded
         .then(|| cx.props.chips.project(&project.group.id))
         .flatten()
@@ -490,18 +540,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         );
         let summary = summary.map(|summary| {
             let width = match &summary {
-                HeadingSummary::NeedsYou(n) => {
-                    // The pill's sides, glyph and gap.
-                    7. + 11.
-                        + 5.
-                        + 8.
-                        + text_width(
-                            window,
-                            &needs_text(*n),
-                            style::ty::CAPTION,
-                            FontWeight::SEMIBOLD,
-                        )
-                }
+                HeadingSummary::NeedsYou(n) => wait_pill_width(window, &needs_text(*n)),
                 HeadingSummary::Text(text, _) => caption(text),
             };
             (summary, width)
@@ -527,7 +566,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         };
         // Totals that replace the summary never cover a pip.
         let end = match totals {
-            Some(_) if keeps.is_none() => summary_width.max(counts_width),
+            Some(_) if keeps.is_none() => summary_width.max(counts_width + branch),
             _ => summary_width,
         };
         let shown = fit_pips(&required, room - end, marker);
@@ -541,7 +580,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             };
             n as f32 * (PIP + PIP_GAP) + more
         };
-        let place = place_totals(counts_width, room + heat - pips_width, keeps);
+        let place = place_totals(counts_width, room + heat - pips_width - branch, keeps);
         let mut shown = shown.into_iter();
         let agent_pips: Vec<_> = agents
             .iter()
@@ -582,7 +621,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         button
             .absolute()
             .top(style::r(6.))
-            .right(style::r(8. - COUNTS_REACH + place.from_end))
+            .right(style::r(8. + branch - COUNTS_REACH + place.from_end))
     });
     let new = new.map(|counts| {
         counts
@@ -632,11 +671,10 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .map(|(_, editor)| editor.clone());
     let tip = heading_tip(project);
     let heading_id = project.group.id.0.clone();
-    let git = project.group.kind.is_git() && cx.props.can_act;
     let mut frame = heading_frame()
         .relative()
         .group(group.clone())
-        .child(Hover::probe(group))
+        .child(Hover::probe(group.clone()))
         .id(SharedString::from(format!(
             "project-{}",
             project.group.id.0
@@ -651,7 +689,11 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                 // Hovered, it makes room for its button.
                 .hover(move |s| {
                     let s = s.bg(style::hover());
-                    if git { s.pr(style::r(28.)) } else { s }
+                    if git {
+                        s.pr(style::r(8. + BRANCH_ROOM))
+                    } else {
+                        s
+                    }
                 })
                 // A click goes to the project; a double click folds or unfolds it,
                 // the project having been gone to by its first click.
@@ -705,7 +747,6 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             d.child(folds(chevron)).children(image)
         });
     if git && editing.is_none() {
-        let group = SharedString::from(format!("project-hover-{}", project.group.id.0));
         let id = SharedString::from(format!("open-branch-{}", project.group.id.0));
         let on_open = cx.on_event.clone();
         let project = project.group.id.clone();
@@ -715,16 +756,13 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                 cx.stop_propagation();
                 on_open(SidebarEvent::OpenBranch(project.clone()), window, cx)
             });
-        frame = frame
-            .group(group.clone())
-            .child(Hover::probe(group.clone()))
-            .child(
-                Hover::revealed(
-                    div().absolute().top(style::r(7.)).right(style::r(4.)),
-                    &group,
-                )
-                .child(button),
-            );
+        frame = frame.child(
+            Hover::revealed(
+                div().absolute().top(style::r(7.)).right(style::r(4.)),
+                &group,
+            )
+            .child(button),
+        );
     }
     frame = match editing {
         Some(editor) => frame.child(heading_editor(editor, cx)),
@@ -755,6 +793,9 @@ pub(super) fn project_menu_opener(
     }
 }
 
+/// What the way out of focus mode says.
+const ALL_PROJECTS: &str = "All projects";
+
 /// The one project's heading in focus mode: the accent target where the
 /// chevron goes, as it doesn't fold; then what waits on the user in the
 /// other projects, and a way back to all of them.
@@ -762,15 +803,43 @@ pub(super) fn focused_heading(
     focus: &FocusModel,
     project: &FocusProject,
     cx: &Ctx,
+    window: &Window,
 ) -> Stateful<Div> {
     let waiting: usize = focus.waiting_elsewhere.iter().map(|w| w.agents.len()).sum();
+    let counts = GithubCounts::of(project.group.github.as_ref());
+    // Shaped as one line, as the name shows.
+    let one_line = project.group.name.replace(['\n', '\r'], " ");
+    let name = text_width(window, &one_line, style::ty::UI, FontWeight::SEMIBOLD);
+    let waiting_text = format!("{waiting} elsewhere");
+    let parts = Focused {
+        name,
+        counts: counts.map(|c| {
+            let width =
+                c.width(|text, weight| text_width(window, text, style::ty::CAPTION, weight));
+            (width + 8., matches!(c, GithubCounts::New { .. }))
+        }),
+        waiting: (waiting > 0).then(|| {
+            let pill = |text: &str| wait_pill_width(window, text) + 8.;
+            (pill(&waiting_text), pill(&waiting.to_string()))
+        }),
+    };
+    // Less the target, the icon, the way back and their gaps, and a pixel
+    // spare for rounding.
+    let back = 16. + text_width(window, ALL_PROJECTS, style::ty::CAPTION, FontWeight::NORMAL);
+    let image = cx.props.icons.map_or(0., |_| SIDE + 8.);
+    let room = heading_room(cx.props.width) - 14. - 8. - image - back - 8. - 1.;
+    let fit = fit_focused(&parts, room);
     let elsewhere = (waiting > 0).then(|| {
         let on_open = cx.on_event.clone();
         let target = project.group.id.clone();
         wait_pill(
             SharedString::from(format!("elsewhere-{}", project.group.id.0)),
-            format!("{waiting} elsewhere"),
+            match fit.brief {
+                true => waiting.to_string(),
+                false => waiting_text,
+            },
         )
+        .debug_selector(|| "elsewhere".into())
         .tooltip_beside(|_, cx| crate::tooltip::text("Agents waiting on you in other projects", cx))
         .on_click(move |event: &ClickEvent, window, cx| {
             let target = menu::MenuTarget::Elsewhere(target.clone());
@@ -784,6 +853,7 @@ pub(super) fn focused_heading(
     let on_all = cx.on_event.clone();
     let all = div()
         .id("all-projects")
+        .debug_selector(|| "all-projects".into())
         .children(crate::dev_control::maybe_target(|| "all-projects"))
         .flex_none()
         .when(waiting == 0, |d| d.ml_auto())
@@ -802,7 +872,7 @@ pub(super) fn focused_heading(
         .on_click(move |_: &ClickEvent, window, cx| {
             on_all(SidebarEvent::ShowAllProjects, window, cx)
         })
-        .child("All projects");
+        .child(ALL_PROJECTS);
     let editing = cx
         .props
         .renaming
@@ -829,15 +899,23 @@ pub(super) fn focused_heading(
             icon(Icon::Target, style::icon::I13).text_color(style::accent())
         ))
         .children((cx.props.icons).map(|icons| project_icon(project.group, icons, false)));
-    // In its place beside the name, hidden or not: the end holds buttons.
-    let counts = GithubCounts::of(project.group.github.as_ref()).map(|counts| {
-        let button = counts
-            .element(&project.group.id, cx)
-            .mx(style::r(-COUNTS_REACH));
+    let counts = counts.filter(|_| fit.counts).map(|counts| {
+        let button = counts.element(&project.group.id, cx);
         let open = cx.props.github_open == Some(&project.group.id);
         match counts {
-            GithubCounts::Open { .. } if !open => Hover::revealed(button, &group),
-            _ => button,
+            GithubCounts::New { .. } => button.mx(style::r(-COUNTS_REACH)),
+            // Over the room after the name, which they fit: the end holds
+            // buttons.
+            GithubCounts::Open { .. } => {
+                let button = match open {
+                    true => button,
+                    false => Hover::revealed(button, &group),
+                };
+                button
+                    .absolute()
+                    .top(style::r(6.))
+                    .left(style::r(6. + 14. + 8. + image + name + 8. - COUNTS_REACH))
+            }
         }
     });
     match editing {
@@ -845,6 +923,7 @@ pub(super) fn focused_heading(
         None => frame
             .child(
                 heading_name(&project.group.name, style::text(), FontWeight::SEMIBOLD)
+                    .debug_selector(|| "focused-name".into())
                     .flex_shrink_1()
                     .min_w_0()
                     .max_w_full(),
@@ -976,6 +1055,12 @@ pub(super) fn needs_pill(project: &FocusProject, n: usize, cx: &Ctx) -> Stateful
         };
         on_open(event, window, cx)
     })
+}
+
+/// The width of a [`wait_pill`] that says `text`.
+fn wait_pill_width(window: &Window, text: &str) -> f32 {
+    // Its sides, glyph and gap.
+    7. + 11. + 5. + 8. + text_width(window, text, style::ty::CAPTION, FontWeight::SEMIBOLD)
 }
 
 /// A count of agents waiting on the user, a button at a heading's end.

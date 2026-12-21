@@ -1275,7 +1275,7 @@ pub fn item(
     let row = div().w_full().flex().flex_col();
     let row = match item {
         Item::Heading(p) if focus.focused => {
-            row.child(focused_heading(focus, &focus.projects[p], cx))
+            row.child(focused_heading(focus, &focus.projects[p], cx, window))
         }
         Item::Heading(p) => {
             let project = &focus.projects[p];
@@ -3255,6 +3255,33 @@ mod tests {
         let beside = place_totals(60., 168., Some(100.)).unwrap();
         assert!(!beside.over_summary && beside.from_end == 108.);
         assert_eq!(place_totals(60., 167., Some(100.)), None);
+    }
+
+    #[test]
+    fn a_focused_heading_keeps_its_name() {
+        use super::{Focused, fit_focused};
+        let fit = |name, counts, waiting: bool, room| {
+            let parts = Focused {
+                name,
+                counts,
+                waiting: waiting.then_some((100., 45.)),
+            };
+            let fit = fit_focused(&parts, room);
+            (fit.counts, fit.brief)
+        };
+        let new = Some((60., true));
+        assert_eq!(fit(40., new, true, 200.), (true, false));
+        assert_eq!(fit(40., new, true, 199.), (true, true));
+        assert_eq!(fit(40., new, true, 144.), (false, false));
+        assert_eq!(fit(40., new, true, 139.), (false, true));
+        // Of a long name, enough to tell it by.
+        assert_eq!(fit(300., new, true, 232.), (true, false));
+        assert_eq!(fit(300., new, false, 131.), (false, false));
+        // Totals only take what is left over.
+        let open = Some((60., false));
+        assert_eq!(fit(40., open, true, 200.), (true, false));
+        assert_eq!(fit(40., open, true, 199.), (false, false));
+        assert_eq!(fit(40., None, false, 40.), (false, false));
     }
 
     #[test]
