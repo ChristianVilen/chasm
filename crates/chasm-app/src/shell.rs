@@ -75,6 +75,7 @@ use chasm_protocol::{
     Refusal, Rejection, Row, TerminalLifecycle, Topic, WorktreeRef,
 };
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent};
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EntityId, FocusHandle,
     Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton,
@@ -4084,13 +4085,10 @@ impl Shell {
                     .flex()
                     .gap_2()
                     .child(
-                        button(
-                            "empty-open-project",
-                            match self.keymap.shortcut(prefix::Cmd::OpenProject) {
-                                Some(key) => format!("Open project… {key}"),
-                                None => "Open project…".to_owned(),
-                            },
-                        )
+                        button("empty-open-project", "Open project…")
+                        .tooltip_beside(|_, cx| {
+                            crate::tooltip::command("Open project…", prefix::Cmd::OpenProject, cx)
+                        })
                         .when(can_act, |b| {
                             b.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.open_project(window, cx)
