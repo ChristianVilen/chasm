@@ -103,7 +103,7 @@ pub(super) fn mention_actions(
 ) -> (chasm_ui::inline_text::OpenLink, LinkMenu) {
     let target: SharedString = path.display().to_string().into();
     let link = if video::is_video_path(&path) {
-        video_link(target, path.clone())
+        video_link(target, path.clone(), None)
     } else if is_image(&path) {
         image_link(target, path.clone(), None, chat.clone())
     } else if is_document(&path) {
@@ -175,7 +175,7 @@ fn local_document_link(
     chat: Option<&WeakEntity<ChatView>>,
 ) -> Option<Link> {
     if let Some(path) = local_video(target, workspace) {
-        return Some(video_link(target.to_owned().into(), path));
+        return Some(video_link(target.to_owned().into(), path, chat.cloned()));
     }
     if let Some((path, fallback)) = image_target(target, workspace) {
         return Some(image_link(
@@ -267,7 +267,8 @@ pub(crate) fn local_video_cards(
     Rc::new(move |target, text, body| {
         let path = local_video(target, workspace.as_ref())?;
         let card = video::local::card(path.clone(), text, chat.clone(), body? / 2);
-        Some((card, video_link(target.to_owned().into(), path)))
+        let link = video_link(target.to_owned().into(), path, Some(chat.clone()));
+        Some((card, link))
     })
 }
 
@@ -299,14 +300,16 @@ fn readable(path: &Path) -> bool {
     unsafe { libc::access(path.as_ptr(), libc::R_OK) == 0 }
 }
 
-/// Plays the video at `path` in the system's default app.
-fn video_link(target: SharedString, path: PathBuf) -> Link {
+/// Plays the video at `path` in the system's default app, with the file's
+/// menu on a right-click given the `chat` whose host shows it.
+fn video_link(target: SharedString, path: PathBuf, chat: Option<WeakEntity<ChatView>>) -> Link {
     let tip: SharedString = path.display().to_string().into();
+    let menu = chat.map(|chat| file_menu(chat, vec![path.clone()], None));
     Link::Action(Rc::new(LinkAction {
         target,
         open: Box::new(move |_, cx| video::open(&path, cx)),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
-        menu: None,
+        menu,
     }))
 }
 
@@ -850,7 +853,7 @@ fn cited_links(
         Cite::Found { path, line } => {
             let target: SharedString = text.to_owned().into();
             Some(if video::is_video_path(&path) {
-                video_link(target, path)
+                video_link(target, path, Some(chat.clone()))
             } else if line.is_none() && is_image(&path) {
                 image_link(target, path, None, chat.clone())
             } else if line.is_none() && is_document(&path) {
@@ -871,7 +874,7 @@ fn indexed_link(
 ) -> Option<Link> {
     let absolute = Path::new(&worktree.path).join(&path);
     if video::is_video_path(Path::new(&path)) {
-        return Some(video_link(path.into(), absolute));
+        return Some(video_link(path.into(), absolute, Some(me.clone())));
     }
     if line.is_none() && is_image(Path::new(&path)) {
         return Some(image_link(path.into(), absolute, None, me.clone()));
@@ -1533,6 +1536,52 @@ mod tests {
         assert_eq!(file.path, outside.display().to_string());
         assert_eq!(file.absolute(), outside.display().to_string());
         assert_eq!((file.changed, file.line, file.exists), (false, None, true));
+    }
+
+    /// A right-click on inline code or an explicit link naming a video
+    /// outside the worktree, under the home directory or by its whole path,
+    /// asks for the video file's menu, as for any other linked file.
+    #[gpui::test]
+    fn right_clicking_a_video_link_asks_for_its_menu(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join("Movies")).unwrap();
+        let video = home.join("Movies/glide.mp4");
+        std::fs::write(&video, b"video").unwrap();
+        let (chats, cx) = mount_split(cx);
+        let chat = chats[0].clone();
+        let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let probe = cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&chat, move |_, menu: &FileMenuRequested, _| {
+                asked.borrow_mut().push(menu.file.clone());
+            })
+            .detach();
+            PathProbe::global(cx).read(cx).probe()
+        });
+        let locator = Locator {
+            root: dir.path().join("repo"),
+            cwd: dir.path().join("repo"),
+            home: Some(home.clone()),
+            probe,
+        };
+        let files = cited_links(cites(None, Some(locator)).unwrap(), None, chat.downgrade());
+        assert!(files("~/Movies/glide.mp4", false).is_none());
+        cx.run_until_parked();
+        let explicit = local_document_links(None, Some(chat.downgrade()));
+        let absolute = markdown_path(&video);
+        for link in [files("~/Movies/glide.mp4", false), explicit(&absolute)] {
+            let Some(Link::Action(link)) = link else {
+                panic!("the video isn't linked");
+            };
+            let menu = link.menu.as_ref().expect("a video link has a menu");
+            cx.update(|window, cx| menu(point(px(5.), px(6.)), window, cx));
+            cx.run_until_parked();
+            let asked = asked.take();
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].absolute(), video.display().to_string());
+            assert!(asked[0].is_absolute() && asked[0].exists);
+        }
     }
 
     /// An image the viewer can't read, and a file that isn't an image,
