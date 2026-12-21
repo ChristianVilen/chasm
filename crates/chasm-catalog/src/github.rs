@@ -152,6 +152,11 @@ impl Repo {
         }
     }
 
+    /// The web URL of the repository, on its own host.
+    pub fn url(&self) -> String {
+        format!("https://{}/{}/{}", self.host, self.owner, self.name)
+    }
+
     /// The web URL of `branch`'s tree, on the repository's own host.
     pub fn branch_url(&self, branch: &str) -> String {
         let mut path = String::new();
@@ -162,18 +167,12 @@ impl Repo {
                 path.push_str(&format!("%{b:02X}"))
             }
         }
-        format!(
-            "https://{}/{}/{}/tree/{path}",
-            self.host, self.owner, self.name
-        )
+        format!("{}/tree/{path}", self.url())
     }
 
     /// The web URL of pull request `number`, on the repository's own host.
     pub fn pull_url(&self, number: u64) -> String {
-        format!(
-            "https://{}/{}/{}/pull/{number}",
-            self.host, self.owner, self.name
-        )
+        format!("{}/pull/{number}", self.url())
     }
 
     /// The GitHub repository a remote URL names: HTTPS, `ssh://` or
@@ -1388,7 +1387,7 @@ fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
 }
 
 /// `at`, GitHub's `YYYY-MM-DDTHH:MM:SSZ`, in Unix milliseconds.
-fn unix_ms(at: &str) -> Option<i64> {
+pub(crate) fn unix_ms(at: &str) -> Option<i64> {
     let b = at.as_bytes();
     if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || !at.ends_with('Z') {
         return None;

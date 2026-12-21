@@ -3,8 +3,8 @@
 //! A project is a git repository identified by its canonical common git dir,
 //! so every path inside it, including paths in linked worktrees, resolves to
 //! the same project. Worktrees are read from `git worktree list --porcelain
-//! -z` on each call. Worktrees' diff stats and their branches' pull requests are read
-//! on request. Nothing is persisted here, and nothing is cached but the
+//! -z` on each call. Worktrees' diff stats, their branches' pull requests and a
+//! repository's [`inbox`] are read on request. Nothing is persisted here, and nothing is cached but the
 //! GitHub Enterprise hosts [`github`] learns.
 
 // Children start through chasm_core::spawn (see clippy.toml), except in tests.
@@ -15,6 +15,7 @@ mod diff;
 mod git;
 pub mod github;
 pub mod images;
+pub mod inbox;
 pub mod proc;
 pub mod pulls;
 

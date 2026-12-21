@@ -251,7 +251,7 @@ fn parse_list(stdout: &[u8]) -> Result<Vec<OpenPull>, GhError> {
     Ok(out)
 }
 
-fn checks(state: &str) -> Option<Checks> {
+pub(crate) fn checks(state: &str) -> Option<Checks> {
     match state {
         "SUCCESS" => Some(Checks::Passing),
         "FAILURE" | "ERROR" => Some(Checks::Failing),
