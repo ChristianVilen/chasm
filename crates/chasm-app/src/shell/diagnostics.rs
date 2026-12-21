@@ -585,6 +585,7 @@ impl Page {
                         .gap(style::r(5.))
                         .pl(style::r(36.))
                         .pr(style::r(12.))
+                        .pt(style::r(8.))
                         .pb(style::r(10.))
                         .children(f.effect)
                         .children(f.evidence.iter().map(|line| {
