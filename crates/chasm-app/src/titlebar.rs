@@ -2,7 +2,10 @@
 //! to draw the window's own frame unless the user chose the desktop's
 //! (`linux::window_decorations`); the compositor decides, and where it
 //! leaves the frame to the window, the window draws its buttons, border,
-//! shadow and resize edges.
+//! shadow and resize edges. Windows hides its title bar unless the user
+//! chose it, keeps the rest of its frame, and draws the caption buttons
+//! in the top row, where the system still moves, snaps and zooms the
+//! window and offers its menu and snap layouts.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -29,6 +32,12 @@ pub enum Controls {
     #[default]
     None,
     TrafficLights,
+    /// Windows' caption buttons at the right end of the top row, which
+    /// the system presses for the window.
+    Caption {
+        maximized: bool,
+        active: bool,
+    },
     /// Buttons the window draws itself, on the sides the desktop's
     /// button layout puts them.
     Client {
@@ -55,6 +64,16 @@ impl Controls {
         }
         if cfg!(target_os = "macos") {
             return Self::TrafficLights;
+        }
+        if cfg!(target_os = "windows") {
+            return if hides_native_title_bar() {
+                Self::Caption {
+                    maximized: window.is_maximized(),
+                    active: window.is_window_active(),
+                }
+            } else {
+                Self::None
+            };
         }
         if let Some(layout) = demo_layout() {
             return Self::Client {
@@ -101,13 +120,13 @@ impl Controls {
 
     /// Whether the window draws its own buttons.
     pub fn is_client(self) -> bool {
-        matches!(self, Self::Client { .. })
+        matches!(self, Self::Client { .. } | Self::Caption { .. })
     }
 
     /// Room the top row leaves at its left end for the buttons there.
     pub fn inset(self) -> Pixels {
         match self {
-            Self::None => px(13.),
+            Self::None | Self::Caption { .. } => px(13.),
             // AppKit's three buttons end at 73pt, then 16pt to the profile.
             Self::TrafficLights => px(89.),
             Self::Client { .. } => match self.side(Side::Left).len() {
@@ -126,6 +145,9 @@ impl Controls {
     /// The buttons at the right end of the top row, to follow what the
     /// row holds.
     pub fn render_trailing(self, close: fn(&mut Window, &mut gpui::App)) -> Option<Div> {
+        if let Self::Caption { maximized, active } = self {
+            return Some(caption_buttons(maximized, active));
+        }
         self.group(Side::Right, close)
             .map(|row| row.flex_none().pr(px(8.)))
     }
@@ -188,6 +210,148 @@ impl Controls {
     }
 }
 
+/// Windows' caption buttons: minimize, maximize or restore, and close, in
+/// the system's icon font, as wide as the system's and as tall as the row.
+/// They name their parts of the window for the system's hit test, so the
+/// system presses them, closes through the window's usual close, and shows
+/// snap layouts over maximize; they hold no click handlers of their own.
+fn caption_buttons(maximized: bool, active: bool) -> Div {
+    use crate::style;
+    use gpui::WindowControlArea;
+    // The system's close red, and its white glyph.
+    let red: gpui::Hsla = gpui::rgb(0xe81123).into();
+    let ink = if active {
+        style::text()
+    } else {
+        style::faint()
+    };
+    let button = |label: &'static str, glyph: &'static str, area| {
+        let close = area == WindowControlArea::Close;
+        div()
+            .id(label)
+            .debug_selector(move || label.to_owned())
+            .w(CAPTION_WIDTH)
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            // Over a drag area: the system hit-tests the topmost part.
+            .occlude()
+            .window_control_area(area)
+            .text_color(ink)
+            .map(|d| {
+                if close {
+                    d.hover(move |s| s.bg(red).text_color(gpui::white()))
+                        .active(move |s| {
+                            s.bg(red.opacity(0.8))
+                                .text_color(gpui::white().opacity(0.8))
+                        })
+                } else {
+                    d.hover(|s| s.bg(style::hover()).text_color(style::text()))
+                        .active(|s| s.bg(style::press()).text_color(style::text()))
+                }
+            })
+            .child(glyph)
+    };
+    let (max_label, max_glyph) = if maximized {
+        ("Restore", "\u{e923}")
+    } else {
+        ("Maximize", "\u{e922}")
+    };
+    div()
+        .flex_none()
+        .h_full()
+        .flex()
+        // Glyphs of Windows' icon font, at the system's caption size.
+        .font_family(caption_font()) // text-role: ok
+        .text_size(px(10.)) // text-role: ok
+        .child(button("Minimize", "\u{e921}", WindowControlArea::Min))
+        .child(button(max_label, max_glyph, WindowControlArea::Max))
+        .child(button("Close", "\u{e8bb}", WindowControlArea::Close))
+}
+
+/// The width of each of Windows' caption buttons.
+const CAPTION_WIDTH: Pixels = px(46.);
+
+/// The icon font Windows draws its own caption buttons with: Segoe Fluent
+/// Icons on Windows 11, Segoe MDL2 Assets, with the same glyphs, before it.
+fn caption_font() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        static FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+        *FONT.get_or_init(|| {
+            let fluent = std::path::Path::new(&std::env::var_os("WINDIR").unwrap_or_default())
+                .join("Fonts")
+                .join("SegoeIcons.ttf");
+            if fluent.exists() {
+                "Segoe Fluent Icons"
+            } else {
+                "Segoe MDL2 Assets"
+            }
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    "Segoe Fluent Icons"
+}
+
+/// Names who draws the window's frame, `client` or `server`, over
+/// `ui.window_decorations`.
+#[cfg(not(target_os = "macos"))]
+pub const DECORATIONS_ENV: &str = "CHASM_WINDOW_DECORATIONS";
+
+/// Who the user wants to draw the window's title bar and frame:
+/// [`DECORATIONS_ENV`] when it names one, else `channel`'s
+/// `ui.window_decorations` in the config file as it is now.
+#[cfg(not(target_os = "macos"))]
+pub fn decorations_setting(channel: &str) -> chasm_config::WindowDecorations {
+    let env = std::env::var(DECORATIONS_ENV)
+        .ok()
+        .filter(|v| !v.is_empty());
+    env.as_deref()
+        .and_then(|value| {
+            let parsed = chasm_config::WindowDecorations::parse(value);
+            if parsed.is_none() {
+                eprintln!("chasm-app: {DECORATIONS_ENV}={value:?} is not client or server");
+            }
+            parsed
+        })
+        .or_else(|| configured_decorations(channel))
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn configured_decorations(channel: &str) -> Option<chasm_config::WindowDecorations> {
+    let home = chasm_core::os::home_dir()?;
+    let path = chasm_config::path(|name| std::env::var_os(name), std::path::Path::new(&home));
+    let text = std::fs::read_to_string(path).ok()?;
+    let parsed = chasm_config::parse(&text, channel, std::path::Path::new(&home));
+    Some(parsed.config?.ui.window_decorations)
+}
+
+#[cfg(target_os = "windows")]
+static HIDES_TITLE_BAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the app's windows hide Windows' title bar and draw their own
+/// caption buttons: unless the user chose the system's title bar for
+/// `channel`. Decided as the first window opens, for the app's life.
+#[cfg(target_os = "windows")]
+pub fn hide_native_title_bar(channel: &str) -> bool {
+    use std::sync::atomic::Ordering;
+    static DECIDED: std::sync::Once = std::sync::Once::new();
+    DECIDED.call_once(|| {
+        let hide = decorations_setting(channel) == chasm_config::WindowDecorations::Client;
+        HIDES_TITLE_BAR.store(hide, Ordering::Relaxed);
+    });
+    HIDES_TITLE_BAR.load(Ordering::Relaxed)
+}
+
+fn hides_native_title_bar() -> bool {
+    #[cfg(target_os = "windows")]
+    return HIDES_TITLE_BAR.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
 /// GNOME's layout, for a desktop that doesn't say: minimize, maximize
 /// and close at the right.
 fn default_layout() -> WindowButtonLayout {
@@ -217,6 +381,17 @@ fn demo_layout() -> Option<WindowButtonLayout> {
     }
     #[cfg(not(target_os = "linux"))]
     None
+}
+
+/// `button`, which sits in a drag area ([`Drag::area`]), hides the area
+/// under it from Windows' hit test, so the system takes it for the window's
+/// content rather than its title bar: no move, window menu or zoom on it.
+pub fn in_drag_area<E: InteractiveElement>(button: E) -> E {
+    if hides_native_title_bar() {
+        button.occlude()
+    } else {
+        button
+    }
 }
 
 /// The button that hides the sidebar, or shows it again: the first thing
@@ -252,6 +427,7 @@ pub fn sidebar_button(
         .hover(|s| s.bg(style::hover()))
         .active(|s| s.bg(style::press()))
         .tooltip_beside(move |_, cx| crate::tooltip::command(tip, Cmd::ToggleSidebar, cx))
+        .map(in_drag_area)
         // A press here isn't the start of a move of the window.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -477,6 +653,13 @@ impl Drag {
     /// where the window draws its own buttons. Its children get the
     /// gestures too, so it should hold only text, not buttons.
     pub fn area(&self, id: impl Into<ElementId>) -> Stateful<Div> {
+        // Windows' hit test makes it the title bar it hides, which the
+        // system moves, snaps, zooms and opens its menu over.
+        if hides_native_title_bar() {
+            return div()
+                .id(id)
+                .window_control_area(gpui::WindowControlArea::Drag);
+        }
         let armed = self.0.clone();
         div()
             .id(id)
@@ -664,6 +847,27 @@ mod tests {
             assert_eq!(bounds.size, window.viewport_size());
             assert_eq!(content_corners(window), gpui::Corners::default());
         });
+    }
+
+    #[gpui::test]
+    fn windows_caption_buttons_end_the_row(cx: &mut gpui::TestAppContext) {
+        let controls = Controls::Caption {
+            maximized: false,
+            active: true,
+        };
+        let (_, cx) = cx.add_window_view(|_, _| Row(controls));
+        cx.run_until_parked();
+        let minimize = cx.debug_bounds("Minimize").unwrap();
+        let maximize = cx.debug_bounds("Maximize").unwrap();
+        let close = cx.debug_bounds("Close").unwrap();
+        assert_eq!(minimize.right(), maximize.left());
+        assert_eq!(maximize.right(), close.left());
+        assert_eq!(close.right(), px(600.));
+        assert_eq!(close.size.width, CAPTION_WIDTH);
+        assert_eq!(close.size.height, px(ROW_HEIGHT));
+        assert!(controls.is_client());
+        assert_eq!(controls.inset(), px(13.));
+        assert!(controls.render(|_, _| {}).is_none());
     }
 
     #[gpui::test]

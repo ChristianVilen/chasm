@@ -311,6 +311,12 @@ fn open_window(
         // A hidden window never goes full screen or fills a display.
         place.bounds = WindowBounds::Windowed(place.bounds.get_bounds());
     }
+    // macOS draws its traffic lights over the top row; Windows hides its
+    // title bar for the top row's caption buttons, unless the user chose it.
+    #[cfg(target_os = "windows")]
+    let appears_transparent = titlebar::hide_native_title_bar(paths.channel.as_str());
+    #[cfg(not(target_os = "windows"))]
+    let appears_transparent = cfg!(target_os = "macos");
     let options = WindowOptions {
         window_bounds: Some(place.bounds),
         display_id: place.display,
@@ -323,7 +329,7 @@ fn open_window(
         window_decorations: Some(linux::window_decorations(paths.channel.as_str())),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(title.clone()),
-            appears_transparent: cfg!(target_os = "macos"),
+            appears_transparent,
             #[cfg(target_os = "macos")]
             traffic_light_position: Some(titlebar::traffic_light_position()),
             #[cfg(not(target_os = "macos"))]

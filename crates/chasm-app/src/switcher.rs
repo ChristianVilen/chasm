@@ -507,6 +507,7 @@ pub fn button(
         .tooltip_beside(move |_, cx| {
             crate::tooltip::command(tip.clone(), crate::prefix::Cmd::SwitchProfile, cx)
         })
+        .map(crate::titlebar::in_drag_area)
         // A press here isn't a move of the window, nor a right click on
         // the top row that opens the desktop's window menu.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

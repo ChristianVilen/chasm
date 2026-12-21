@@ -88,6 +88,8 @@ pub fn run(path: &Path) -> Result<()> {
             window_decorations: Some(crate::linux::window_decorations("")),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(title),
+                #[cfg(target_os = "windows")]
+                appears_transparent: titlebar::hide_native_title_bar(""),
                 ..Default::default()
             }),
             ..Default::default()

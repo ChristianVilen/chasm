@@ -268,8 +268,8 @@ pub struct Ui {
     /// them undimmed. Default [`Ui::DEFAULT_INACTIVE_PANE_OPACITY`].
     pub inactive_pane_opacity: f32,
     /// `ui.window_decorations`: who draws the window's title bar, border
-    /// and resize edges on Linux. Read when the app starts. Default
-    /// `client`.
+    /// and resize edges on Linux, and its title bar on Windows. Read when
+    /// the app starts. Default `client`.
     pub window_decorations: WindowDecorations,
 }
 
