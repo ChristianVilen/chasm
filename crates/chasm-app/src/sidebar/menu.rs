@@ -1645,6 +1645,8 @@ pub fn overlay(
         MenuTarget::Base(_) => panel.filterable("Filter branches"),
         MenuTarget::Archived => panel.searching("Filter archived sessions", query, on_query),
         MenuTarget::Emoji(_) => panel.filterable("Filter emoji"),
+        // Its levels are one section among other actions.
+        MenuTarget::Project(_) => panel.from_top(),
         _ => panel,
     };
     anchored_menu(panel)

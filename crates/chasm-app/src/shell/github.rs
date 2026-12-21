@@ -2,6 +2,9 @@
 //! sidebar: what is new since the user last looked, then the rest. Closing
 //! it marks what it listed as seen.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use chasm_model::config::GithubLevel;
 use chasm_protocol::{
     Action, FetchBody, FetchError, FetchId, FetchReq, GithubItem, Involves, PrState, ProjectGithub,
@@ -11,8 +14,8 @@ use chasm_ui::fade::Hover;
 use chasm_ui::float::Floats as _;
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent,
-    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window, anchored,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent,
+    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window, anchored, canvas,
     deferred, div, point, prelude::*, px,
 };
 
@@ -20,10 +23,13 @@ use super::Shell;
 use crate::fmt::plural;
 use crate::icons::{Icon, icon};
 use crate::resources::view as res;
+use crate::sidebar;
 use crate::sidebar::menu::{MenuTarget, github_level_label};
 use crate::sidebar::model::{ProjectGroup, WorktreeGroup};
-use crate::sidebar::{self, SidebarEvent};
 use crate::style::{self, Typed as _};
+
+/// An element's bounds in the window, once drawn.
+type Placed = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 const WIDTH: f32 = 376.;
 /// The height its rows scroll past.
@@ -37,6 +43,8 @@ pub(super) struct Open {
     at: Point<Pixels>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// Where the control that sets the level was last drawn.
+    level: Placed,
     /// The fetch on its way.
     req: Option<FetchId>,
     /// As fetched, so rows don't move under the pointer, except that one
@@ -117,6 +125,7 @@ impl Shell {
             at,
             focus,
             scroll: ScrollHandle::new(),
+            level: Placed::default(),
             req: None,
             items: Vec::new(),
             fresh: 0,
@@ -274,7 +283,7 @@ impl Shell {
             .gap(px(0.))
             .occlude()
             .floats()
-            .child(github_head(group, github, cx))
+            .child(github_head(group, github, &open.level, cx))
             .child(
                 div()
                     .id("github-rows")
@@ -305,7 +314,12 @@ impl Shell {
 }
 
 /// The project's name and the control that sets its level.
-fn github_head(group: &ProjectGroup, github: &ProjectGithub, cx: &mut Context<Shell>) -> Div {
+fn github_head(
+    group: &ProjectGroup,
+    github: &ProjectGithub,
+    placed: &Placed,
+    cx: &mut Context<Shell>,
+) -> Div {
     let level = github.level.or(github.choice);
     let label = level.map_or("Use default", |l| github_level_label(l).0);
     let target = MenuTarget::GithubLevel(group.id.clone());
@@ -328,10 +342,30 @@ fn github_head(group: &ProjectGroup, github: &ProjectGithub, cx: &mut Context<Sh
                 .tooltip_beside(|_, cx| {
                     crate::tooltip::text("Choose what counts as new in this project", cx)
                 })
-                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                    let at = chasm_ui::menu::press_position(e);
-                    this.sidebar_event(SidebarEvent::OpenMenu(target.clone(), at), cx);
-                })),
+                .child(
+                    canvas(
+                        {
+                            let placed = placed.clone();
+                            move |bounds, _, _| placed.set(Some(bounds))
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .on_click({
+                    let placed = placed.clone();
+                    cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        let press = chasm_ui::menu::press_position(e);
+                        // The press that would open it closed it.
+                        if chasm_ui::menu::closed_by(&target, press, cx) {
+                            return;
+                        }
+                        // Under the control, which stays in view.
+                        let at = placed.get().map_or(press, |b| b.bottom_left());
+                        this.open_menu_at(target.clone(), at + point(px(0.), px(3.)), cx);
+                    })
+                }),
         )
 }
 
@@ -669,14 +703,12 @@ fn button(id: &'static str, number: u64, glyph: Icon, tip: &'static str) -> Stat
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use chasm_protocol::{Checks, PrBase, PullRequest, Row};
-    use gpui::{Bounds, Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{mount, rows};
     use super::*;
-    use crate::sidebar::SidebarModel;
+    use crate::sidebar::{SidebarEvent, SidebarModel};
     use crate::sync::SyncHub;
 
     fn summary(new_issues: u32, new_prs: u32, level: GithubLevel) -> ProjectGithub {
@@ -880,6 +912,13 @@ mod tests {
 
         click(cx, "github-level");
         assert!(shell.read_with(cx, |shell, _| shell.menu.is_some()));
+        // The press on the control that opened it closes it again.
+        click(cx, "github-level");
+        assert!(shell.read_with(cx, |shell, _| shell.menu.is_none()));
+        click(cx, "github-level");
+        let control = bounds(cx, "github-level");
+        let menu_at = shell.read_with(cx, |shell, _| shell.menu.as_ref().unwrap().at);
+        assert!(menu_at.y > control.bottom(), "the menu covers its control");
         // A press outside both closes the menu alone.
         let outside = bounds(cx, "github-popover").bottom_right() + point(px(200.), px(200.));
         cx.simulate_click(outside, Modifiers::none());

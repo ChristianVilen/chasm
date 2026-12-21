@@ -645,6 +645,8 @@ pub struct MenuPanel<A: Clone + 'static> {
     filter: Option<SharedString>,
     /// The text its caller found the rows for, and what tells it of more.
     search: Option<(String, Search)>,
+    /// It opens at its top with nothing selected, whatever is checked.
+    from_top: bool,
 }
 
 impl<A: Clone + 'static> MenuPanel<A> {
@@ -662,6 +664,14 @@ impl<A: Clone + 'static> MenuPanel<A> {
     ) -> Self {
         self.filter = Some(placeholder.into());
         self.search = Some((query.into(), Rc::new(on_query)));
+        self
+    }
+
+    /// Opens the menu at its top with nothing selected, for one whose
+    /// checked row is one entry among other actions. A menu otherwise
+    /// opens on its checked row.
+    pub fn from_top(mut self) -> Self {
+        self.from_top = true;
         self
     }
 
@@ -747,6 +757,7 @@ pub fn menu_panel<A: Clone + 'static>(
         owner: None,
         filter: None,
         search: None,
+        from_top: false,
     }
 }
 
@@ -867,10 +878,9 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         let checks =
             described.is_none() && (self.popup || self.items.iter().any(|item| item.checked));
         let lead_width = lead_width(&self.items, checks);
-        let checked = self
-            .items
-            .iter()
-            .position(|item| item.checked && item.enabled && item.action.is_some());
+        let checked = (self.items.iter())
+            .position(|item| item.checked && item.enabled && item.action.is_some())
+            .filter(|_| !self.from_top);
         let checked_top: f32 = self
             .items
             .iter()
@@ -1651,6 +1661,52 @@ mod tests {
                 super::menu_panel(&Long(3).items(), |_, _, _| {}, |_, _| {})
                     .on_select(move |ix, cx| view.update(cx, |view, _| view.0.push(*ix))),
             )
+        }
+    }
+
+    /// A menu with its second item checked, opened from its top or not,
+    /// and what it picked.
+    struct CheckedAmid {
+        from_top: bool,
+        picked: Option<u8>,
+    }
+
+    impl gpui::Render for CheckedAmid {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let view = cx.weak_entity();
+            let panel = super::menu_panel(
+                &[
+                    MenuItem::action("One", 1),
+                    MenuItem::action("Two", 2).checked(true),
+                ],
+                move |picked, _, cx| {
+                    let _ = view.update(cx, |this: &mut Self, _| this.picked = Some(picked));
+                },
+                |_, _| {},
+            );
+            if self.from_top {
+                panel.from_top()
+            } else {
+                panel
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_opens_on_its_checked_row_unless_from_its_top(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        for (from_top, keys, picks) in [(false, "enter", 2), (true, "down enter", 1)] {
+            let (view, cx) = cx.add_window_view(|_, _| CheckedAmid {
+                from_top,
+                picked: None,
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes(keys);
+            assert_eq!(view.read_with(cx, |view, _| view.picked), Some(picks));
         }
     }
 
