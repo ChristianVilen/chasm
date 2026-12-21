@@ -5,7 +5,7 @@ description: Run Claude Code, Codex, Antigravity, Pi, and OpenCode in one native
 
 Chasm puts Claude Code, Codex, Antigravity, Pi, and OpenCode behind a single native chat interface. Every harness shares the same composer, shortcuts, diff panel, and session tools, so switching between agents feels like switching models rather than switching apps.
 
-Session transcripts are stored locally and stay visible and searchable at all times, while the underlying agent process only runs when you actively send a prompt. You can keep dozens of sessions open across [worktrees](/worktrees/) without idle agents eating memory.
+Session transcripts are stored locally and stay visible and searchable at all times, while the underlying agent process starts only when needed, such as when you send a prompt or a [background watch](/watches/) wakes it. You can keep dozens of sessions open across [worktrees](/worktrees/) without idle agents eating memory.
 
 ## Switching harnesses and models
 
@@ -91,6 +91,12 @@ To give visual feedback on what's rendered, click **Annotate** (or run **Annotat
 
 - Send a single note immediately, or keep multiple notes in the tray at the bottom of the pane and send them all together as one prompt.
 - Each note automatically attaches a cropped screenshot of the selected region along with its page layout context, so the agent sees exactly what you're pointing at.
+
+## Background watches
+
+Ask an agent in plain words to keep an eye on something, such as new issues mentioning a startup crash or a page changing. Review the proposed setup card and click **Start watch**. Chasm checks in the background and wakes the agent when something matches.
+
+See [Background watches](/watches/) for schedules, setup review, managing watches, and paused checks.
 
 ## Multi-agent coordination
 
