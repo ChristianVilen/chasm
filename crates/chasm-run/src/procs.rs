@@ -37,8 +37,21 @@ pub fn boot_time_us() -> Option<u64> {
 /// Lower bound on the recorded start of a process launched after a wall
 /// clock timestamp. Allow one second for coarse timestamps, including
 /// Linux's whole-second boot time. Linux also rounds uptime down to ticks.
+/// Its boot time is also the one pinned for the boot, which start times
+/// fall behind the wall clock by whenever that is stepped forward, so the
+/// bound is moved back by as much.
 pub fn earliest_start_us(wall_us: u64) -> u64 {
-    let earliest = wall_us.saturating_sub(1_000_000);
+    #[cfg(target_os = "linux")]
+    let stepped_us = os::clock_stepped_us();
+    #[cfg(not(target_os = "linux"))]
+    let stepped_us = 0;
+    earliest_start_after(wall_us, stepped_us)
+}
+
+/// [`earliest_start_us`] with the wall clock `stepped_us` ahead of the
+/// start times.
+fn earliest_start_after(wall_us: u64, stepped_us: u64) -> u64 {
+    let earliest = wall_us.saturating_sub(1_000_000 + stepped_us);
     #[cfg(target_os = "linux")]
     let earliest = os::floor_to_tick_us(earliest);
     earliest
@@ -716,9 +729,17 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn start_bound_includes_the_tick_after_rounding_the_boot_time() {
-        assert_eq!(earliest_start_us(2_000_001), 1_000_000);
-        assert_eq!(earliest_start_us(3_000_000), 2_000_000);
-        assert_eq!(earliest_start_us(1), 0);
+        assert_eq!(earliest_start_after(2_000_001, 0), 1_000_000);
+        assert_eq!(earliest_start_after(3_000_000, 0), 2_000_000);
+        assert_eq!(earliest_start_after(1, 0), 0);
+    }
+
+    /// A process's start keeps to the boot time pinned before the wall
+    /// clock was stepped, which a file it was launched after doesn't.
+    #[test]
+    fn start_bound_moves_back_with_a_stepped_clock() {
+        assert_eq!(earliest_start_after(5_000_000, 2_000_000), 2_000_000);
+        assert_eq!(earliest_start_after(2_000_000, 2_000_000), 0);
     }
 
     #[test]

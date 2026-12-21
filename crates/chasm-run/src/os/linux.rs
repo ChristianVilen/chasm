@@ -97,6 +97,16 @@ fn pinned_boot_secs(dir: &std::path::Path, uid: u32, boot: &str, kernel: u64) ->
     }
 }
 
+/// How far the wall clock is ahead of start times, in whole seconds: how
+/// much it was stepped forward since the boot time was pinned. 0 if it was
+/// stepped back, which only makes start times later.
+pub(crate) fn clock_stepped_us() -> u64 {
+    match (kernel_boot_secs(), boot_secs()) {
+        (Some(kernel), Some(pinned)) => kernel.saturating_sub(pinned) * 1_000_000,
+        _ => 0,
+    }
+}
+
 /// Clock ticks per second, as `/proc` counts times.
 fn ticks_per_sec() -> u64 {
     static HZ: OnceLock<u64> = OnceLock::new();
