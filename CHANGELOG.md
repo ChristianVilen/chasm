@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- New: Run OpenCode 2.x agents in Chasm with Build and Plan modes.
+- New: Find and resume OpenCode conversations from History, including sessions started in the CLI.
+- New: Fork an idle OpenCode session from the sidebar or command palette.
+- New: Start fresh in an Antigravity chat with `/clear` or `/new`.
+- New: Click “need you” or “done” under sidebar search to cycle through agents waiting for you or with unread replies across the active profile.
+- New: Shift-click a range of worktrees or Alt-click individual ones in the sidebar, then right-click to copy their paths or remove them together. Worktrees that need review are skipped.
+- New: Collapse folders in the Changes file tree to see their file counts and total additions and deletions.
+- New: Click a Before or After thumbnail in Changes to open it full size. Use the arrow keys to step through the diff’s images.
+- New: Browse the Chasm guides and keyboard shortcuts at [chasm.raine.dev](https://chasm.raine.dev).
+- Changed: Linux and Windows now put window controls in Chasm’s top row by default. To keep the system title bar, set `ui.window_decorations: server` and restart Chasm.
+- Changed: `chasm docs` has new guides and page names. Run `chasm docs` to list them and update saved links, including `keys` → `keyboard-shortcuts` and `profiles` → `profiles-and-history`.
+- UX: Paste text, images or files directly into the composer while the chat transcript has focus.
+- UX: Hover over a usage meter to see the signed-in account and plan when available.
+- UX: See heartbeat schedules, run counts and end dates at a glance. Click a long prompt to expand it.
+- UX: The status bar shows when Chasm is reconnecting, when sessions are read-only and when a restart is needed.
+- UX: Non-stable channels show their full name in a status bar tag.
+- UX: Chasm has a new silver and mint app icon on macOS, Linux and Windows.
+- UX: Align icons, labels, hints and timestamps across chats, the sidebar and the status bar.
+- Fix: Keep menus, tooltips and dialogs visible and clickable over the browser preview on macOS.
+- Fix: Stop warning at startup when profiles share agent directories. Shared sessions still appear under the first matching profile. ([#6](https://github.com/raine/chasm/issues/6))
+- Fix: Check a worktree for removal in the background without briefly opening a dialog or taking keyboard focus.
+- Fix: Use the image viewer’s arrow keys to step through image paths cited in inline code or plain text in chat.
+- Fix: Apply `ui.spinner_color` only to working indicators, leaving timers, counts and status text in the theme’s color.
+- Fix: Show the correct icon and group windows separately for each Chasm channel on Linux.
+
 ## v0.1.5 (2026-12-19)
 
 - New: Open sessions, messages, projects and worktrees from other apps with `chasm://` links. Older `@session:` mentions still work.
