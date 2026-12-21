@@ -471,6 +471,7 @@ fn switches_project(prefix: Option<&str>, key: &str, cx: &mut TestAppContext) ->
             ..Default::default()
         });
         cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
+        shell.update(cx, |shell, _| shell.keymap = keymap.clone());
     }
     let prefix = keymap.prefix_key.clone().unwrap();
     cx.simulate_keystrokes(&format!("{prefix} {key}"));
