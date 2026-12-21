@@ -83,9 +83,13 @@ jobs:
           fallback: none
       - name: Lint
         run: scripts/with-gpui-packages scripts/clippy --all-targets --locked -- -D warnings -D clippy::all
+      # Each test step runs even when an earlier step failed, so one
+      # failure doesn't hide another.
       - name: Test the app
+        if: ${{ !cancelled() }}
         run: scripts/with-gpui-packages scripts/nextest --target-dir target/test --all-targets --locked --no-fail-fast --status-level fail
       - name: Test the default members
+        if: ${{ !cancelled() }}
         run: scripts/nextest --target-dir target/test --all-targets --locked --no-fail-fast --status-level fail
 
   desktop-linux:
