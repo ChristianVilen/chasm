@@ -551,6 +551,17 @@ impl RemovePlan {
                 &format!("branch.{name}"),
             ],
         );
+        let _ = git::run(
+            tools,
+            &self.main_root,
+            [
+                "config",
+                "--local",
+                "--unset-all",
+                &crate::create::push_upstream_key(&name),
+                &format!("^{}$", regex_escape(crate::create::PUSH_UPSTREAM)),
+            ],
+        );
         BranchOutcome::Deleted { name }
     }
 }

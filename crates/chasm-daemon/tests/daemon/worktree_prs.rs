@@ -28,6 +28,20 @@ query="$*"
 case "$query" in
   *"search("*) cat "$dir/list.json"; exit 0 ;;
 esac
+# Lookups by head branch, of which bob's main has pull request 3.
+case "$query" in
+  *"headRefName:"*)
+    out='' sep=''
+    for arg; do
+      case "$arg" in
+        b[0-9]*=*)
+          node=''
+          [ "${arg#*=}" = main ] && node='{"number":3,"url":"https://github.com/acme/widget/pull/3","state":"OPEN","isDraft":false,"reviewDecision":null,"headRefOid":"0123456789012345678901234567890123456789","baseRefName":"main","headRefName":"main","headRepository":{"nameWithOwner":"bob/widget"},"baseRepository":{"nameWithOwner":"acme/widget"},"statusCheckRollup":{"state":"FAILURE"}}'
+          out="$out$sep\"${arg%%=*}\":{\"nodes\":[$node]}" sep=, ;;
+      esac
+    done
+    echo "{\"data\":{\"r0\":{$out},\"r1\":{$out}}}"; exit 0 ;;
+esac
 n="$(printf '%s' "$query" | sed -n 's/.*pullRequest(number:\([0-9]*\)).*/\1/p')"
 if [ -e "$dir/pr-$n.json" ]; then cat "$dir/pr-$n.json"; exit 0; fi
 echo '{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","pullRequest"]}]}'
@@ -131,7 +145,7 @@ impl Fixture {
             &format!(
                 "#!/bin/sh\n\
                  IFS= read -r forge < \"$0.forge\"\n\
-                 case \" $* \" in *\" fetch \"*|*\" push \"*) exec '{real}' \
+                 case \" $* \" in *\" fetch \"*|*\" push \"*|*\" pull \"*) exec '{real}' \
                  -c \"url.$forge/.insteadOf=git@github.com:\" \
                  -c \"url.$forge/.insteadOf=https://github.com/\" \"$@\";; esac\n\
                  exec '{real}' \"$@\"\n"
@@ -144,11 +158,11 @@ impl Fixture {
             r#"{"data":{
                 "repository":{"pullRequests":{"nodes":[
                     {"number":3,"title":"Bob's main","isDraft":false,"author":{"login":"bob"},"statusCheckRollup":{"state":"FAILURE"}},
-                    {"number":2,"title":"Fix","isDraft":false,"author":{"login":"bob"},"statusCheckRollup":null},
-                    {"number":1,"title":"Feature","isDraft":true,"author":{"login":"ann"},"statusCheckRollup":{"state":"SUCCESS"}}
+                    {"number":2,"title":"Fix","isDraft":false,"author":{"login":"bob"},"statusCheckRollup":null,"headRefName":"fix","isCrossRepository":true,"headRepositoryOwner":{"login":"bob"}},
+                    {"number":1,"title":"Feature","isDraft":true,"author":{"login":"ann"},"statusCheckRollup":{"state":"SUCCESS"},"headRefName":"feature","isCrossRepository":false,"headRepositoryOwner":{"login":"acme"}}
                 ]}},
                 "search":{"nodes":[
-                    {"number":2,"title":"Fix","isDraft":false,"author":{"login":"bob"},"statusCheckRollup":null}
+                    {"number":2,"title":"Fix","isDraft":false,"author":{"login":"bob"},"statusCheckRollup":null,"headRefName":"fix","isCrossRepository":true,"headRepositoryOwner":{"login":"bob"}}
                 ]}}}"#,
         )
         .unwrap();
@@ -226,6 +240,30 @@ impl Fixture {
         self.dir.join("widget__worktrees").join(handle)
     }
 
+    /// The branches bob's fork has.
+    fn fork_branches(&self) -> String {
+        git(
+            &self.dir.join("forge/bob/widget.git"),
+            &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        )
+    }
+
+    /// bob's fork as a remote, and local `branch` tracking its `head`.
+    fn track_fork(&self, branch: &str, head: &str) {
+        if !git(&self.root, &["remote"]).contains("fork-bob") {
+            let url = "git@github.com:bob/widget.git";
+            git(&self.root, &["remote", "add", "fork-bob", url]);
+        }
+        let fetched = Command::new(self.dir.join("bin/git"))
+            .current_dir(&self.root)
+            .args(["fetch", "-q", "fork-bob"])
+            .status()
+            .unwrap();
+        assert!(fetched.success());
+        let upstream = format!("fork-bob/{head}");
+        git(&self.root, &["branch", "-q", "--track", branch, &upstream]);
+    }
+
     fn config(&self, key: &str) -> String {
         git(&self.root, &["config", "--get", key])
     }
@@ -290,6 +328,8 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
     }) {
         Ok(FetchBody::PullRequests { repo, pulls }) => {
             assert_eq!(repo, "acme/widget");
+            assert_eq!(pulls[0].local_branch(), "pr-2-fix");
+            assert_eq!(pulls[2].local_branch(), "feature");
             assert_eq!(pulls[0].url, "https://github.com/acme/widget/pull/2");
             let rows: Vec<_> = pulls
                 .iter()
@@ -323,7 +363,7 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
     // a push goes to the fork's branch.
     let url = "https://github.com/acme/widget/pull/2";
     let (path, _, existing) = created(&app.act(fx.create(url, None)));
-    assert_eq!((path.clone(), existing), (fx.path("fix"), false));
+    assert_eq!((path.clone(), existing), (fx.path("pr-2-fix"), false));
     assert_eq!(
         fx.config("remote.fork-bob.url"),
         "git@github.com:bob/widget.git"
@@ -332,8 +372,8 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
         git(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
         "fork-bob/fix"
     );
-    assert_eq!(fx.config("branch.fix.pushRemote"), "fork-bob");
-    assert_eq!(fx.config("branch.fix.workmux-base"), "origin/main");
+    assert_eq!(fx.config("branch.pr-2-fix.pushRemote"), "fork-bob");
+    assert_eq!(fx.config("branch.pr-2-fix.workmux-base"), "origin/main");
     git(
         &path,
         &["commit", "-q", "--allow-empty", "-m", "review fix"],
@@ -357,17 +397,20 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
         "review fix"
     );
 
-    // A fork's main can't take the name of the project's.
+    assert_eq!(fx.fork_branches(), "fix\nmain");
+
+    // A fork's main, named as any other of its branches.
     let (path, _, _) = created(&app.act(fx.create("#3", None)));
-    assert_eq!(path, fx.path("bob-main"));
+    assert_eq!(path, fx.path("pr-3-main"));
     assert_eq!(
         git(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
         "fork-bob/main"
     );
     assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "bob's main");
 
-    // A branch of the repository named as a fork's checked out already
-    // isn't that checkout.
+    // A branch of the repository whose name one tracking something else
+    // has, and which a fork's checked out already has too.
+    git(&fx.root, &["branch", "-q", "--track", "fix", "origin/main"]);
     let (path, _, existing) = created(&app.act(fx.create("4", None)));
     assert_eq!((path.clone(), existing), (fx.path("acme-fix"), false));
     assert_eq!(
@@ -381,7 +424,7 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
     let pkg = fx.root.join("pkg");
     fs::create_dir(&pkg).unwrap();
     fs::write(pkg.join(".chasm.yaml"), "").unwrap();
-    let linked = fx.path("fix");
+    let linked = fx.path("pr-2-fix");
     let metadata = chasm_worktree::config::metadata(&linked).unwrap();
     fs::write(&metadata, r#""pkg""#).unwrap();
     std::os::unix::fs::symlink(&fx.dir, linked.join("pkg")).unwrap();
@@ -397,9 +440,9 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
     ));
     fs::remove_file(linked.join("pkg")).unwrap();
     let (path, session, existing) = created(&app.act(fx.create("2", None)));
-    assert_eq!((path, session, existing), (fx.path("fix"), None, true));
+    assert_eq!((path, session, existing), (fx.path("pr-2-fix"), None, true));
     let (path, session, existing) = created(&app.act(fx.create("3", Some("again"))));
-    assert_eq!(path, fx.path("bob-main"));
+    assert_eq!(path, fx.path("pr-3-main"));
     assert!(existing && session.is_some());
 
     // A local branch of the name that has diverged from the pull
@@ -445,4 +488,103 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
         refused(app.act(fx.create("1", None))),
         "gh is not installed"
     );
+}
+
+/// A pull request whose head a local branch tracks takes that branch,
+/// under whatever name it has, and a worktree of one is opened.
+#[test]
+fn a_branch_tracking_a_forks_pull_request_keeps_its_name() {
+    let fx = Fixture::new();
+    let mut app = App::new(&fx.live);
+    // Under the bare name, without a worktree.
+    fx.track_fork("fix", "fix");
+    let (path, _, existing) = created(&app.act(fx.create("2", None)));
+    assert_eq!((path.clone(), existing), (fx.path("fix"), false));
+    assert_eq!(git(&path, &["branch", "--show-current"]), "fix");
+    // Under `<owner>-<branch>`, with one.
+    fx.track_fork("bob-main", "main");
+    let old = fx.path("bob-main");
+    git(
+        &fx.root,
+        &["worktree", "add", "-q", old.to_str().unwrap(), "bob-main"],
+    );
+    let (path, _, existing) = created(&app.act(fx.create("3", None)));
+    assert_eq!((path, existing), (old, true));
+    assert_eq!(
+        git(&fx.root, &["branch", "--list", "pr-*"]),
+        "",
+        "no second branch"
+    );
+}
+
+/// A fork's head branch with slashes, whose local name is taken.
+#[test]
+fn a_forks_branch_with_slashes_is_numbered_when_taken() {
+    let fx = Fixture::new();
+    let bob = fx.dir.join("forge/bob/widget.git");
+    git(&bob, &["branch", "feat/deep/x", "fix"]);
+    fs::write(fx.dir.join("pr-6.json"), pull(6, "bob", "feat/deep/x")).unwrap();
+    git(&fx.root, &["branch", "--no-track", "pr-6-feat/deep/x"]);
+    let mut app = App::new(&fx.live);
+    let (path, _, _) = created(&app.act(fx.create("6", None)));
+    assert_eq!(path, fx.path("pr-6-feat-deep-x-2"));
+    assert_eq!(
+        git(&path, &["branch", "--show-current"]),
+        "pr-6-feat/deep/x-2"
+    );
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "deep fix"]);
+    let push = Command::new(fx.dir.join("bin/git"))
+        .current_dir(&path)
+        .args(["push", "-q"])
+        .output()
+        .unwrap();
+    assert!(
+        push.status.success(),
+        "{}",
+        String::from_utf8_lossy(&push.stderr)
+    );
+    assert_eq!(
+        git(&bob, &["log", "-1", "--format=%s", "feat/deep/x"]),
+        "deep fix"
+    );
+    assert_eq!(fx.fork_branches(), "feat/deep/x\nfix\nmain");
+    let (again, _, existing) = created(&app.act(fx.create("6", None)));
+    assert_eq!((again, existing), (path, true));
+}
+
+/// The sidebar's pull request of a fork's checkout is found by the branch
+/// it tracks, also after a pull has recorded the fork's HEAD, which is that
+/// branch, and where the user's plain pushes go to a branch's own name.
+#[test]
+fn a_forks_checkout_shows_its_pull_request() {
+    let fx = Fixture::new();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    git(&fx.root, &["config", "push.default", "current"]);
+    let (path, _, _) = created(&app.act(fx.create("3", None)));
+    assert_eq!(path, fx.path("pr-3-main"));
+    let pull = Command::new(fx.dir.join("bin/git"))
+        .current_dir(&path)
+        .args(["pull", "-q"])
+        .output()
+        .unwrap();
+    assert!(
+        pull.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pull.stderr)
+    );
+    app.wait("the pull request of the worktree", |a| {
+        let Some(chasm_client::View::Index(rows)) = a.store.get(index).map(|t| &t.view) else {
+            return false;
+        };
+        rows.iter().any(|(_, r)| match r {
+            chasm_protocol::Row::Worktree(w) => {
+                w.branch.as_deref() == Some("pr-3-main")
+                    && w.pr
+                        .as_ref()
+                        .is_some_and(|pr| pr.number == 3 && pr.checks == Some(Checks::Failing))
+            }
+            _ => false,
+        })
+    });
 }

@@ -266,6 +266,12 @@ struct BranchRefs {
 /// The prefix of the remotes added for pull requests' forks.
 pub const FORK_REMOTE: &str = "fork-";
 
+/// The local branch a fork's pull request `number` from branch `head_ref`
+/// is checked out as.
+pub fn fork_branch(number: u64, head_ref: &str) -> String {
+    format!("pr-{number}-{head_ref}")
+}
+
 /// `git for-each-ref`'s format for [`Refs::parse`].
 const REFS_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(push:remotename)%00%(push)%00%(upstream:remotename)%00%(upstream)%00%(symref)";
 
@@ -444,6 +450,22 @@ impl Refs {
         self.urls.get(name).map(String::as_str)
     }
 
+    /// The local branches whose upstream is `repo`'s branch `name`, sorted,
+    /// without those only made from it as a default branch.
+    pub fn tracking(&self, repo: &Repo, name: &str) -> Vec<&str> {
+        let mut found: Vec<&str> = self
+            .branches
+            .iter()
+            .filter(|(b, refs)| {
+                self.tracks(b, repo, name)
+                    && (*b == name || !self.made_from(b, &refs.upstream_remote, name))
+            })
+            .map(|(b, _)| b.as_str())
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
     /// Whether local branch `name` exists.
     pub fn has_branch(&self, name: &str) -> bool {
         self.branches.contains_key(name)
@@ -491,15 +513,51 @@ impl Refs {
     /// does, isn't.
     fn made_from(&self, branch: &str, remote: &str, name: &str) -> bool {
         self.is_default(remote, name)
+            && !self.checks_out(branch, remote, name)
             && (branch == name
                 || !remote.starts_with(FORK_REMOTE)
                 || self.defaults.contains_key(remote))
     }
 
+    /// Whether `branch`, tracking `remote`'s branch `name`, is named as a
+    /// pull request's checkout of it: as [`fork_branch`] does or, for a
+    /// remote added for a fork, `<owner>-<name>`, either numbered or not.
+    fn checks_out(&self, branch: &str, remote: &str, name: &str) -> bool {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let named = |rest: &str| {
+            rest.strip_prefix(name)
+                .is_some_and(|n| n.is_empty() || n.strip_prefix('-').is_some_and(digits))
+        };
+        let numbered = branch
+            .strip_prefix("pr-")
+            .and_then(|r| r.split_once('-'))
+            .is_some_and(|(number, rest)| digits(number) && named(rest));
+        let owned = || {
+            remote.starts_with(FORK_REMOTE)
+                && self.remotes.get(remote).is_some_and(|repo| {
+                    branch
+                        .strip_prefix(repo.owner.as_str())
+                        .and_then(|r| r.strip_prefix('-'))
+                        .is_some_and(named)
+                })
+        };
+        numbered || owned()
+    }
+
     /// The remote and remote branch local `branch` pushes to: its push or
     /// upstream ref, skipping the base it was made from unless `default`.
+    /// A pull request's checkout under a name of its own is its upstream's:
+    /// its push ref depends on the `push.default` where the refs were read.
     fn tracked(&self, branch: &str, default: bool) -> Option<(String, String)> {
         let refs = self.branches.get(branch).cloned().unwrap_or_default();
+        if self.remotes.contains_key(&refs.upstream_remote)
+            && let Some(name) = refs
+                .upstream
+                .strip_prefix(&format!("refs/remotes/{}/", refs.upstream_remote))
+            && self.checks_out(branch, &refs.upstream_remote, name)
+        {
+            return Some((refs.upstream_remote.clone(), name.to_owned()));
+        }
         let tracked = [
             (&refs.push_remote, &refs.push),
             (&refs.upstream_remote, &refs.upstream),
@@ -1581,6 +1639,48 @@ local\t/srv/git/widget.git (fetch)
             (target.lookup.head, target.lookup.branch.as_str()),
             (repo("bob/widget"), "main")
         );
+        // Nor does it depend on where `push.default=current` would push,
+        // or on the fork's HEAD, which `git pull` records.
+        for branch in ["pr-3-main", "pr-3-main-2", "bob-main"] {
+            let refs = Refs::parse(
+                &Hosts::default(),
+                "origin\tgit@github.com:acme/widget (fetch)\n\
+                 fork-bob\tgit@github.com:bob/widget (fetch)\n",
+                &[
+                    refs_line([
+                        &format!("refs/heads/{branch}"),
+                        "b1",
+                        "fork-bob",
+                        &format!("refs/remotes/fork-bob/{branch}"),
+                        "fork-bob",
+                        "refs/remotes/fork-bob/main",
+                        "",
+                    ]),
+                    refs_line([
+                        "refs/remotes/fork-bob/HEAD",
+                        "b1",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "refs/remotes/fork-bob/main",
+                    ]),
+                ]
+                .join("\n"),
+            );
+            let target = refs.target(branch).unwrap();
+            assert_eq!(
+                (target.lookup.head, target.lookup.branch.as_str()),
+                (repo("bob/widget"), "main"),
+                "{branch}"
+            );
+            assert_eq!(target.tracking, "refs/remotes/fork-bob/main");
+            assert_eq!(
+                refs.pushed(branch),
+                Some((repo("bob/widget"), "main".into()))
+            );
+            assert_eq!(refs.tracking(&repo("bob/widget"), "main"), [branch]);
+        }
         // A remote added for a fork isn't the project's sole remote.
         let base = Refs::parse(
             &Hosts::default(),

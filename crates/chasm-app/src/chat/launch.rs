@@ -876,7 +876,7 @@ impl ChatView {
                         if has {
                             tags.push("has a worktree · opens it".to_owned());
                         } else if !p.branch.is_empty() {
-                            tags.push(p.branch.clone());
+                            tags.push(p.local_branch());
                         }
                         let mut row = PickRow::new(
                             Pick::Pull(chosen),

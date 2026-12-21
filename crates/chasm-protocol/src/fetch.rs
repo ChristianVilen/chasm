@@ -607,6 +607,18 @@ pub struct OpenPullRequest {
     pub fork: String,
 }
 
+impl OpenPullRequest {
+    /// The local branch a new worktree of it gets, unless that is taken or
+    /// a local branch tracks its head already.
+    pub fn local_branch(&self) -> String {
+        if self.fork.is_empty() || self.branch.is_empty() {
+            self.branch.clone()
+        } else {
+            format!("pr-{}-{}", self.number, self.branch)
+        }
+    }
+}
+
 /// A worktree as removing it would find it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeInspection {

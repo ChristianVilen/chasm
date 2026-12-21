@@ -85,8 +85,8 @@ exit 1
 /// Only those commands rewrite: everything else reads the GitHub remote
 /// URL as it is. `CHASM_PARITY_GIT` is the real git.
 const GIT: &str = r#"#!/bin/sh
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-case " $* " in *" fetch "*|*" push "*|*" ls-remote "*)
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:-/dev/null}"
+case " $* " in *" fetch "*|*" push "*|*" ls-remote "*|*" pull "*)
   exec "$CHASM_PARITY_GIT" -c "url.file://$CHASM_PARITY_FORGE/.insteadOf=https://github.com/" \
     -c "url.file://$CHASM_PARITY_FORGE/.insteadOf=git@github.com:" "$@" ;;
 esac
@@ -133,8 +133,7 @@ enum Divergence {
     /// Both stop at the failed hook.
     SetupKept,
     /// A fork's pull request branch: workmux always names it
-    /// `<owner>-<branch>`, chasm the head branch's name when that is
-    /// free, as `gh pr checkout` does, so a plain `git push` works.
+    /// `<owner>-<branch>`, chasm `pr-<number>-<branch>`.
     ForkBranchName {
         workmux: &'static str,
         chasm: &'static str,
@@ -151,6 +150,9 @@ enum Divergence {
         branch: &'static str,
         remote: &'static str,
     },
+    /// A pull request branch named otherwise than its head branch: chasm
+    /// has a plain push go to its upstream while it is checked out.
+    PushUpstream { branch: &'static str },
 }
 
 struct Case {
@@ -652,6 +654,8 @@ impl Observed {
         self.worktrees.iter_mut().for_each(fix);
         self.refs.iter_mut().for_each(fix);
         self.config.iter_mut().for_each(fix);
+        // In git's order, by name.
+        self.refs.sort();
         self.config.sort();
         self.files = std::mem::take(&mut self.files)
             .into_iter()
@@ -723,6 +727,11 @@ impl Observed {
             hooks: self.hooks.clone(),
         }
     }
+}
+
+/// The config line of [`Divergence::PushUpstream`].
+fn push_upstream(branch: &str) -> String {
+    format!("includeif.onbranch:{branch}.path=chasm-push-upstream.config")
 }
 
 /// Each side and the worktree it made, when a case keeps them.
@@ -803,6 +812,9 @@ fn run(case: Case) -> Option<Made> {
             Divergence::PushRemote { branch, remote } => {
                 b.take_config(&format!("branch.{branch}.pushremote={remote}"), "chasm");
             }
+            Divergence::PushUpstream { branch } => {
+                b.take_config(&push_upstream(branch), "chasm");
+            }
         }
     }
     assert!(a.ok, "{}: workmux add failed: {:?}", case.name, a.error);
@@ -855,6 +867,11 @@ fn run(case: Case) -> Option<Made> {
             && keep
         {
             b.take_config(&format!("branch.{branch}.pushremote={remote}"), "chasm");
+        }
+        if let Divergence::PushUpstream { branch } = *d
+            && keep
+        {
+            b.take_config(&push_upstream(branch), "chasm");
         }
     }
     assert_same(&case, "remove", &a, &b);
@@ -1243,67 +1260,141 @@ fn plain_push(side: &Side, path: &Path, mode: &str, owner: &str, head_ref: &str)
     (pushed.status.success(), head == ours)
 }
 
-/// chasm's fork checkout takes a plain `git push` to the fork's branch
-/// under git's default `push.default=simple`, as `gh pr checkout`'s
-/// does; workmux's `<owner>-<branch>` doesn't, its name not being the
-/// upstream's.
-#[test]
-fn a_fork_pull_request_branch_takes_a_plain_push() {
-    let Some(made) = run(Case {
-        setup: |side| pull_request(side, "alice", "feature"),
+/// The branches of `owner`'s repository in the forge.
+fn forge_branches(side: &Side, owner: &str) -> String {
+    side.git(
+        &side.root.join(format!("forge/{owner}/widget.git")),
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+}
+
+/// Plain pushes and a plain pull in both sides' checkouts of alice's
+/// `head_ref`: chasm's reach it whatever `push.default` the user has,
+/// workmux's only under `upstream`, and neither adds a branch to the fork.
+fn plain_pushes(made: &Made, head_ref: &str) {
+    let (side, path) = &made.chasm;
+    let branches = forge_branches(side, "alice");
+    for user in [None, Some("simple"), Some("current"), Some("matching")] {
+        let global = side.root.join("home/push.gitconfig");
+        let text = user.map(|mode| format!("[push]\n\tdefault = {mode}\n"));
+        fs::write(&global, text.unwrap_or_default()).unwrap();
+        side.git(path, &["commit", "-q", "--allow-empty", "-m", "review fix"]);
+        let pushed = side
+            .command(&side.root.join("bin/git"), path)
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .args(["push", "-q"])
+            .output()
+            .unwrap();
+        assert!(
+            pushed.status.success(),
+            "{user:?}: {}",
+            String::from_utf8_lossy(&pushed.stderr)
+        );
+        let bare = side.root.join("forge/alice/widget.git");
+        assert_eq!(
+            side.git(&bare, &["rev-parse", head_ref]),
+            side.git(path, &["rev-parse", "HEAD"]),
+            "{user:?}"
+        );
+        assert_eq!(forge_branches(side, "alice"), branches, "{user:?}");
+        // The main worktree's pushes are as the user has them.
+        let main = side
+            .command(&side.root.join("bin/git"), &side.repo)
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .args(["config", "--get", "push.default"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&main.stdout).trim(),
+            user.unwrap_or_default()
+        );
+    }
+    let head = side.git(path, &["rev-parse", "HEAD"]);
+    side.git(path, &["reset", "-q", "--hard", "HEAD~1"]);
+    let pulled = side
+        .command(&side.root.join("bin/git"), path)
+        .args(["pull", "-q", "--ff-only"])
+        .output()
+        .unwrap();
+    assert!(
+        pulled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pulled.stderr)
+    );
+    assert_eq!(side.git(path, &["rev-parse", "HEAD"]), head);
+
+    let (side, path) = &made.workmux;
+    let branches = forge_branches(side, "alice");
+    assert_eq!(
+        plain_push(side, path, "simple", "alice", head_ref),
+        (false, false)
+    );
+    assert_eq!(
+        plain_push(side, path, "upstream", "alice", head_ref),
+        (true, true)
+    );
+    assert_eq!(forge_branches(side, "alice"), branches);
+}
+
+fn fork_case(
+    name: &'static str,
+    setup: fn(&Side),
+    workmux: &'static str,
+    chasm: &'static str,
+) -> Case {
+    Case {
+        setup,
         create: Create::Pr(7),
         remove: None,
         divergences: vec![
-            Divergence::ForkBranchName {
-                workmux: "alice-feature",
-                chasm: "feature",
-            },
+            Divergence::ForkBranchName { workmux, chasm },
             Divergence::PushRemote {
-                branch: "feature",
+                branch: chasm,
                 remote: "fork-alice",
             },
+            Divergence::PushUpstream { branch: chasm },
         ],
-        ..Case::new("pr-fork-push", "")
-    }) else {
-        return;
-    };
-    let (side, path) = &made.chasm;
-    assert_eq!(
-        plain_push(side, path, "simple", "alice", "feature"),
-        (true, true)
-    );
-    let (side, path) = &made.workmux;
-    assert_eq!(
-        plain_push(side, path, "simple", "alice", "feature"),
-        (false, false)
-    );
+        ..Case::new(name, "")
+    }
 }
 
-/// A fork's default branch is aliased `<owner>-<branch>` by chasm, as by
-/// workmux and (as `<owner>/<branch>`) gh: a plain `git push` takes it
-/// only under `push.default=upstream`, on both.
 #[test]
-fn an_aliased_fork_branch_pushes_under_push_default_upstream() {
-    let Some(made) = run(Case {
-        setup: |side| pull_request(side, "alice", "main"),
-        create: Create::Pr(7),
-        remove: None,
-        divergences: vec![Divergence::PushRemote {
-            branch: "alice-main",
-            remote: "fork-alice",
-        }],
-        ..Case::new("pr-fork-main-push", "")
-    }) else {
-        return;
-    };
-    for (side, path) in [&made.chasm, &made.workmux] {
-        assert_eq!(
-            plain_push(side, path, "simple", "alice", "main"),
-            (false, false)
-        );
-        assert_eq!(
-            plain_push(side, path, "upstream", "alice", "main"),
-            (true, true)
-        );
+fn a_fork_pull_request_branch_takes_a_plain_push() {
+    if let Some(made) = run(fork_case(
+        "pr-fork-push",
+        |side| pull_request(side, "alice", "feature"),
+        "alice-feature",
+        "pr-7-feature",
+    )) {
+        plain_pushes(&made, "feature");
+    }
+}
+
+#[test]
+fn a_forks_default_branch_takes_a_plain_push() {
+    if let Some(made) = run(fork_case(
+        "pr-fork-main-push",
+        |side| pull_request(side, "alice", "main"),
+        "alice-main",
+        "pr-7-main",
+    )) {
+        plain_pushes(&made, "main");
+    }
+}
+
+/// Removing a fork's checkout takes its config with its branch, or leaves
+/// both.
+#[test]
+fn a_removed_fork_checkout_leaves_no_config() {
+    for (name, keep) in [("pr-fork-remove", false), ("pr-fork-keep", true)] {
+        run(Case {
+            remove: Some(keep),
+            ..fork_case(
+                name,
+                |side| pull_request(side, "alice", "feature"),
+                "alice-feature",
+                "pr-7-feature",
+            )
+        });
     }
 }

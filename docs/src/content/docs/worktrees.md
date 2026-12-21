@@ -42,8 +42,10 @@ If a step fails (for example, a dependency install fails while offline), Chasm k
 When a project has a GitHub remote, you can open any open pull request directly in its own worktree:
 
 - If a worktree already has that PR's branch checked out, Chasm switches straight to it instead of creating a duplicate.
-- For PRs from a fork, Chasm automatically adds a `fork-<owner>` remote, fetches the branch, and sets up upstream tracking so you can push updates straight back to the PR.
-- If the fork's branch name collides with your default branch or an existing local branch, Chasm names the local branch `<owner>-<branch>`.
+- For PRs from a fork, Chasm automatically adds a `fork-<owner>` remote, fetches the branch, and sets up upstream tracking.
+- The local branch and worktree for a fork's PR are named `pr-<number>-<branch>`: PR #302 from a branch called `patch-2` opens as `pr-302-patch-2`. If a local branch already tracks the PR's branch, Chasm uses it under its existing name.
+- Plain `git push` and `git pull` in that worktree use the fork's own branch, `patch-2` in this example. When you name a remote yourself, name the destination too (`git push <remote> HEAD:patch-2`), because `git push <remote> HEAD` creates a branch with the local name.
+- PRs from the same repository keep their branch name. If a local branch with that name tracks something else, Chasm uses `<owner>-<branch>`.
 
 ## Serialized rebase and merge
 

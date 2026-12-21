@@ -8,16 +8,17 @@
 //! the base repository, by name and tracking nothing, is the pull
 //! request's: it is opened rather than another made.
 //!
-//! The local branch is named as the head branch, so a plain `git push`
-//! goes to it. A fork's branch named as the base repository's default
-//! branch, or one whose name a local branch of something else has, is
-//! named `<owner>-<branch>` instead; pushing that takes the head branch
-//! named (`git push <remote> HEAD:<branch>`).
+//! A branch of the base repository keeps its name, or is named
+//! `<owner>-<branch>` if a local branch of something else has it. A fork's
+//! is named `pr-<number>-<branch>`, unless a local branch tracks it already:
+//! that one is checked out under the name it has. Where the local name isn't
+//! the head branch's, git's config for that branch alone has a plain
+//! `git push` go to its upstream (`CreatePlan::configure`).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chasm_catalog::github::{FORK_REMOTE, Hosts, Refs, Repo};
+use chasm_catalog::github::{FORK_REMOTE, Hosts, Refs, Repo, fork_branch};
 use chasm_catalog::pulls::PullHead;
 use chasm_catalog::{Project, Tools};
 
@@ -162,14 +163,39 @@ pub fn plan_with_config(
     // to its repository.
     let push_remote = (url.is_some() || refs.pushes_to(&remote, head)).then(|| remote.clone());
     // The first name that is free, or the pull request's branch already,
-    // whose worktree directory is free too.
-    let mut names = Vec::new();
-    if !(fork && refs.is_default(base_remote, head_ref)) {
-        names.push(head_ref.to_owned());
-    }
-    let aliased = format!("{}-{head_ref}", head.owner);
-    names.push(aliased.clone());
+    // whose worktree directory is free too, each with its worktree's name.
+    let aliased = if fork {
+        fork_branch(number, head_ref)
+    } else {
+        format!("{}-{head_ref}", head.owner)
+    };
+    let mut names = vec![aliased.clone()];
     names.extend((2..10).map(|n| format!("{aliased}-{n}")));
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    if fork {
+        // The number stays in the worktree's name when a config names
+        // worktrees by the last component of their branch.
+        let handles: Vec<String> = names
+            .iter()
+            .map(|n| config.handle(&n.replace('/', "-")))
+            .collect();
+        // Any branch that tracks the head, unless a worktree whose
+        // directory is gone still holds it.
+        let mut tracking = refs.tracking(head, head_ref);
+        tracking.retain(|b| !worktrees.iter().any(|w| w.branch_name() == Some(*b)));
+        tracking.sort_by_key(|b| (!names.iter().any(|n| n == b), *b != head_ref));
+        for branch in tracking {
+            candidates.push((branch.to_owned(), config.handle(branch)));
+            candidates.extend(handles.iter().map(|h| (branch.to_owned(), h.clone())));
+        }
+        candidates.extend(names.into_iter().zip(handles));
+    } else {
+        names.insert(0, head_ref.to_owned());
+        candidates.extend(names.into_iter().map(|n| {
+            let handle = config.handle(&n);
+            (n, handle)
+        }));
+    }
     let worktree_base = create::resolved(
         &config
             .worktree_base(root, &tools.env)
@@ -177,15 +203,14 @@ pub fn plan_with_config(
     );
     let mut refused = None;
     let mut chosen = None;
-    for name in &names {
-        let existing = if !refs.branch_conflicts(name) {
+    for (name, handle) in candidates {
+        let existing = if !refs.branch_conflicts(&name) {
             false
-        } else if refs.has_branch(name) && ours(name) {
+        } else if refs.has_branch(&name) && ours(&name) {
             true
         } else {
             continue;
         };
-        let handle = config.handle(name);
         if handle.is_empty() {
             refused.get_or_insert(format!("{name:?} gives an empty worktree name"));
             continue;
@@ -193,7 +218,7 @@ pub fn plan_with_config(
         let path = worktree_base.join(&handle);
         match create::check_free(&path, &worktrees) {
             Ok(()) => {
-                chosen = Some((name.clone(), existing, handle, path));
+                chosen = Some((name, existing, handle, path));
                 break;
             }
             Err(e) => {

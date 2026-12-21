@@ -803,7 +803,8 @@ impl CreatePlan {
     }
 
     /// The branch's config once it is checked out: a new branch's base,
-    /// and a pull request's upstream and push remote.
+    /// and a pull request's upstream, push remote and, under a name other
+    /// than its head branch's, where a plain push goes.
     fn configure(&self, tools: &Tools) -> Result<(), String> {
         if let Some(path) = config::metadata(&self.path) {
             config::checked(&self.path, &self.rel_dir)?;
@@ -847,6 +848,16 @@ impl CreatePlan {
                 // Over any remote.pushDefault.
                 if let Some(push_remote) = push_remote {
                     config.push((format!("branch.{b}.pushRemote"), push_remote.clone()));
+                }
+                // A plain push goes to the head branch whatever it is
+                // called here: to its upstream, on this branch alone.
+                if push_remote.is_some() && b != head_ref {
+                    let file = self.git_dir.join(PUSH_UPSTREAM);
+                    if fs::read(&file).ok().as_deref() != Some(PUSH_UPSTREAM_CONFIG.as_bytes()) {
+                        fs::write(&file, PUSH_UPSTREAM_CONFIG)
+                            .map_err(|e| format!("{}: {e}", file.display()))?;
+                    }
+                    config.push((push_upstream_key(b), PUSH_UPSTREAM.to_owned()));
                 }
                 for (key, value) in config {
                     git::run(tools, &self.main_root, ["config", "--local", &key, &value])?;
@@ -1282,6 +1293,18 @@ fn relative(to: &Path, from: &Path) -> PathBuf {
         out.push(c);
     }
     out
+}
+
+/// The config included while a branch that pushes to an upstream of another
+/// name is checked out, in the repository's git directory. git refuses a
+/// plain push of one by default, and `push.default=current` would make a
+/// branch of the local name on the remote.
+pub(crate) const PUSH_UPSTREAM: &str = "chasm-push-upstream.config";
+const PUSH_UPSTREAM_CONFIG: &str = "[push]\n\tdefault = upstream\n";
+
+/// The key that includes [`PUSH_UPSTREAM`] while `branch` is checked out.
+pub(crate) fn push_upstream_key(branch: &str) -> String {
+    format!("includeIf.onbranch:{branch}.path")
 }
 
 /// Records `base` as the base of `branch`, in the repository at `root`, under
