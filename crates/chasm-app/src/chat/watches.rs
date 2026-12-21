@@ -1063,9 +1063,9 @@ impl ChatView {
         centered(column().child(card)).into_any_element()
     }
 
-    /// The models a check of this chat's watches can run with: Claude's,
-    /// and Codex's or Pi's as this chat's agent of that harness lists
-    /// them. `current` is checked.
+    /// The models a check of this chat's watches can run with: those this
+    /// chat's Claude, Codex or Pi agent lists, else Claude's aliases.
+    /// `current` is checked.
     fn watch_model_choices(
         &self,
         current: Option<&WatchModel>,
@@ -1080,30 +1080,32 @@ impl ChatView {
                 .checked(current == Some(&model))
                 .when_some(subtitle.map(str::to_owned), MenuItem::subtitle)
         };
+        // Not another harness's, while a change of harness is on its way.
+        let harness = self.harness();
+        let listed = (self.live_ref(cx))
+            .filter(|_| {
+                matches!(harness, Harness::Claude | Harness::Codex | Harness::Pi)
+                    && !self.harness_pending()
+            })
+            .map_or(&[][..], LiveSnapshot::models);
+        if !listed.is_empty() {
+            let mut items = vec![MenuItem::heading(harness.display_name())];
+            items.extend(listed.iter().map(|m| {
+                let about = m.description.as_deref().or(m.provider.as_deref());
+                choice(harness, &m.id, &m.name, about)
+            }));
+            return items;
+        }
         let mut items = vec![
             MenuItem::heading(Harness::Claude.display_name())
                 .icon(Icon::Claude.path(), 13.)
                 .icon_color(style::claude()),
         ];
         items.extend(
-            Harness::Claude
-                .models()
-                .iter()
-                .map(|m| choice(Harness::Claude, m.id, m.name, Some(m.description))),
+            [("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")]
+                .into_iter()
+                .map(|(id, name)| choice(Harness::Claude, id, name, None)),
         );
-        // Not another harness's, while a change of harness is on its way.
-        let harness = self.harness();
-        let listed = (self.live_ref(cx))
-            .filter(|_| matches!(harness, Harness::Codex | Harness::Pi) && !self.harness_pending())
-            .map_or(&[][..], LiveSnapshot::models);
-        if !listed.is_empty() {
-            items.push(MenuItem::heading(harness.display_name()));
-            items.extend(
-                listed
-                    .iter()
-                    .map(|m| choice(harness, &m.id, &m.name, m.provider.as_deref())),
-            );
-        }
         items
     }
 
@@ -1931,7 +1933,12 @@ pub(crate) mod tests {
             harness: Harness::Claude,
             model: "haiku".into(),
         };
-        assert_eq!(model_name(&haiku, &[]), "Haiku 5.5");
+        let listed = [ModelOption {
+            id: "haiku".into(),
+            name: "Haiku 5.5".into(),
+            ..ModelOption::default()
+        }];
+        assert_eq!(model_name(&haiku, &listed), "Haiku 5.5");
     }
 
     #[test]

@@ -78,13 +78,13 @@ fn ack_last(cx: &mut VisualTestContext) {
     find::tests::frames(cx);
 }
 
-/// The menu row of Claude's `model`, below its heading.
+/// The menu row of Claude's alias `model`, below its heading, in a chat
+/// whose agent lists no models.
 fn claude_item(model: &str) -> String {
-    let models = chasm_model::Harness::Claude.models();
-    let at = models
+    let at = ["haiku", "sonnet", "opus"]
         .iter()
-        .position(|m| m.id == model)
-        .expect("a Claude model");
+        .position(|m| *m == model)
+        .expect("a Claude alias");
     format!("menu-item-{}", at + 1)
 }
 
