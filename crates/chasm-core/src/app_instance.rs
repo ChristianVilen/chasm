@@ -134,11 +134,15 @@ fn ask(mut stream: IpcStream, request: &Request) -> io::Result<()> {
         )
     };
     // An app before links reads the first line of a request and closes,
-    // which cuts off the rest of a long one.
+    // which cuts off the rest of a long one. macOS can report the closed
+    // socket as not connected.
     let cut_off = |err: io::Error| match (request, err.kind()) {
-        (Request::Open(_), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) => {
-            unsupported()
-        }
+        (
+            Request::Open(_),
+            io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::NotConnected,
+        ) => unsupported(),
         _ => err,
     };
     stream.write_all(text.as_bytes()).map_err(cut_off)?;
