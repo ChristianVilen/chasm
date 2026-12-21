@@ -194,9 +194,23 @@ fn remote_child_inherits_parent_ahead_of_auto_and_merges_two_workers_without_mov
         on_line: &mut |_| {},
         on_spawn: &mut |_| {},
     };
-    let m1 = land::merge(&catalog.project, wt1, &MergeOptions::default(), &mut ctx).unwrap();
+    let m1 = land::merge(
+        &catalog.project,
+        wt1,
+        &MergeOptions::default(),
+        &mut ctx,
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(m1.into, "csv-fix");
-    let m2 = land::merge(&catalog.project, wt2, &MergeOptions::default(), &mut ctx).unwrap();
+    let m2 = land::merge(
+        &catalog.project,
+        wt2,
+        &MergeOptions::default(),
+        &mut ctx,
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(m2.into, "csv-fix");
     assert!(m2.rebased);
 
@@ -254,8 +268,21 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
         on_line: &mut |_| {},
         on_spawn: &mut |_| {},
     };
-    land::merge(&catalog.project, wt_a, &MergeOptions::default(), &mut ctx).unwrap();
-    match land::merge(&catalog.project, wt_b, &MergeOptions::default(), &mut ctx) {
+    land::merge(
+        &catalog.project,
+        wt_a,
+        &MergeOptions::default(),
+        &mut ctx,
+        &mut |_| {},
+    )
+    .unwrap();
+    match land::merge(
+        &catalog.project,
+        wt_b,
+        &MergeOptions::default(),
+        &mut ctx,
+        &mut |_| {},
+    ) {
         Err(MergeRefused::Conflict { into, conflicts }) => {
             assert_eq!(into, "csv-fix");
             assert!(
@@ -286,14 +313,28 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
         .iter()
         .find(|w| w.path == w_c.path)
         .unwrap();
-    let err = land::merge(&catalog.project, wt_c, &MergeOptions::default(), &mut ctx).unwrap_err();
+    let err = land::merge(
+        &catalog.project,
+        wt_c,
+        &MergeOptions::default(),
+        &mut ctx,
+        &mut |_| {},
+    )
+    .unwrap_err();
     assert!(matches!(err, MergeRefused::Failed(_)), "{err:?}");
     repo.git(&coord.path, &["checkout", "--", "tests.txt"]);
 
     // Missing/deleted recorded parent refuses merge — NEVER falls back to main.
     repo.git(&coord.path, &["checkout", "--detach", "HEAD"]);
     repo.git(&repo.root, &["branch", "-D", "csv-fix"]);
-    let err = land::merge(&catalog.project, wt_c, &MergeOptions::default(), &mut ctx).unwrap_err();
+    let err = land::merge(
+        &catalog.project,
+        wt_c,
+        &MergeOptions::default(),
+        &mut ctx,
+        &mut |_| {},
+    )
+    .unwrap_err();
     match err {
         MergeRefused::Failed(step) => {
             assert!(step.message.contains("csv-fix"), "{}", step.message);

@@ -4,7 +4,7 @@ use gpui::{ClickEvent, Context, Render, SharedString, Window, div, prelude::*};
 
 use super::KEY_CONTEXT;
 use super::modal::ServerSetupModal;
-use super::types::{InstallMode, SetupEvent, SetupPhase, SkewKind, StepState};
+use super::types::{InstallMode, SetupEvent, SetupPhase, SkewKind, StepState, may_push_headless};
 use crate::dev_control::maybe_target;
 use crate::icons::{Icon, icon};
 use crate::sheet::{Look, button, button_off, checking, inline_error, kbd, note, sheet};
@@ -110,9 +110,13 @@ impl Render for ServerSetupModal {
                     |p| format!("protocol {p}"),
                 );
                 let ours = chasm_protocol::PROTOCOL;
+                let pushable = may_push_headless(status);
                 let detail = match kind {
+                    SkewKind::ServerOlder if !pushable => format!(
+                        "{host} runs an older Chasm desktop app ({theirs}; this app needs protocol {ours}). Update Chasm on {host} through its own app, then connect again."
+                    ),
                     SkewKind::ServerOlder => format!(
-                        "{host} runs an older Chasm ({theirs}; this app needs protocol {ours}). Updating replaces the server's Chasm; Chasm never does that on its own."
+                        "{host} runs an older Chasm ({theirs}; this app needs protocol {ours}). Updating installs this app's version on {host}; its agents and terminals keep running."
                     ),
                     SkewKind::DesktopOlder => format!(
                         "{host} runs a newer Chasm ({theirs}) than this app (protocol {ours}). Update Chasm on this machine to connect."
@@ -126,7 +130,7 @@ impl Render for ServerSetupModal {
                     Self::buttons(
                         [Self::cancel_button("Cancel", cx).into_any_element()]
                             .into_iter()
-                            .chain((*kind == SkewKind::ServerOlder).then(|| {
+                            .chain((*kind == SkewKind::ServerOlder && pushable).then(|| {
                                 Self::primary_button(
                                     "server-setup-update",
                                     format!("Update {host}"),

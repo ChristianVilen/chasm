@@ -32,7 +32,12 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::actions::Actions;
+use crate::servers::{ServerRunner, SshServerRunner};
 use crate::sync::SyncHub;
+
+mod remote_update;
+
+pub use remote_update::{RemoteUpdate, RemoteUpdatePhase, UpdateHint};
 
 /// File name in the local channel's data directory.
 pub const SERVERS_FILE: &str = "servers.json";
@@ -168,6 +173,9 @@ pub struct ServerRecord {
     /// User explicitly chose Disconnect; stays offline across restarts until
     /// an explicit Reconnect.
     pub explicitly_disconnected: bool,
+    /// Whether an older headless install on the server is updated to this
+    /// app's release when the daemon refuses this app's protocol.
+    pub auto_update: bool,
     /// Wall-clock unix milliseconds when the client last synced with this host.
     pub last_synced_ms: Option<i64>,
     /// Per-client cursor over durable remote activity events.
@@ -193,6 +201,7 @@ impl ServerRecord {
             channel: channel.into(),
             remote_bin: None,
             explicitly_disconnected: false,
+            auto_update: true,
             last_synced_ms: None,
             last_activity_seq: 0,
             pending_launches: Vec::new(),
@@ -257,6 +266,7 @@ impl ServerRecord {
             "store_id": self.store_id,
             "channel": self.channel,
             "explicitly_disconnected": self.explicitly_disconnected,
+            "auto_update": self.auto_update,
             "last_activity_seq": self.last_activity_seq,
         });
         if let Some(ts) = self.last_synced_ms {
@@ -301,6 +311,12 @@ impl ServerRecord {
             None => false,
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err("explicitly_disconnected must be a boolean".to_owned()),
+        };
+        // Registrations from before the setting update automatically.
+        let auto_update = match v.get("auto_update") {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("auto_update must be a boolean".to_owned()),
         };
         let last_synced_ms = match v.get("last_synced_ms") {
             None | Some(Value::Null) => None,
@@ -410,6 +426,7 @@ impl ServerRecord {
             channel,
             remote_bin,
             explicitly_disconnected,
+            auto_update,
             last_synced_ms,
             last_activity_seq,
             pending_launches,
@@ -606,6 +623,7 @@ pub struct HostEntry {
     config_error: Option<String>,
     last_connection: u64,
     last_status: HostStatus,
+    remote_update: RemoteUpdate,
     _subs: Vec<Subscription>,
 }
 
@@ -651,6 +669,11 @@ impl HostEntry {
         HostStatus::from_hub(self.handle.hub.read(cx))
     }
 
+    /// What the registry is doing about the server's version.
+    pub fn remote_update(&self) -> &RemoteUpdate {
+        &self.remote_update
+    }
+
     pub fn display_name(&self) -> &str {
         match &self.record {
             Some(record) => &record.display_name,
@@ -693,6 +716,13 @@ pub struct HostRegistry {
     /// Tracks pinned `(store_id, channel)` identities so aliases resolving to
     /// the same store are deduplicated.
     aliases: AliasRegistry,
+    /// Reaches servers over SSH to update them; `None` updates nothing.
+    server_runner: Option<Arc<dyn ServerRunner>>,
+    /// The last remote update operation started, so a result of one the
+    /// registry no longer awaits is dropped.
+    next_update_op: u64,
+    #[cfg(test)]
+    offline: bool,
 }
 
 impl HostRegistry {
@@ -721,6 +751,10 @@ impl HostRegistry {
                 remotes: BTreeMap::new(),
                 store: Some(store),
                 aliases: AliasRegistry::new(),
+                server_runner: Some(Arc::new(SshServerRunner::new(paths.data_dir.clone()))),
+                next_update_op: 0,
+                #[cfg(test)]
+                offline: false,
             };
             for record in saved {
                 this.attach_saved_remote(record, cx);
@@ -763,6 +797,9 @@ impl HostRegistry {
                 remotes: BTreeMap::new(),
                 store: Some(store),
                 aliases: AliasRegistry::new(),
+                server_runner: None,
+                next_update_op: 0,
+                offline: true,
             };
             for record in saved {
                 let _ = this.attach_remote_offline(record, cx);
@@ -797,9 +834,12 @@ impl HostRegistry {
                 remotes: BTreeMap::new(),
                 store,
                 aliases: AliasRegistry::new(),
+                server_runner: None,
+                next_update_op: 0,
+                offline: true,
             };
             for record in saved {
-                this.attach_saved_remote(record, cx);
+                let _ = this.attach_remote_offline(record, cx);
             }
             this
         });
@@ -829,6 +869,9 @@ impl HostRegistry {
                 remotes: BTreeMap::new(),
                 store,
                 aliases: AliasRegistry::new(),
+                server_runner: None,
+                next_update_op: 0,
+                offline: false,
             };
             for record in saved {
                 this.attach_saved_remote(record, cx);
@@ -1312,6 +1355,19 @@ impl HostRegistry {
             h.pause();
         });
         let host_id = HostId::Remote(id.clone());
+        #[cfg(test)]
+        let hub = if self.offline {
+            SyncHub::new_offline(host_id.clone(), updated.channel.clone(), cx)
+        } else {
+            SyncHub::start_with_connector(
+                host_id.clone(),
+                updated.channel.clone(),
+                connector,
+                false,
+                cx,
+            )
+        };
+        #[cfg(not(test))]
         let hub = SyncHub::start_with_connector(
             host_id.clone(),
             updated.channel.clone(),
@@ -1525,71 +1581,6 @@ impl HostRegistry {
             }
             total
         })
-    }
-
-    /// Checks whether restarting the desktop may proceed without silently
-    /// discarding unsaved edits on any registered host. Holds once with a
-    /// visible notice naming the affected host(s); a second attempt discards.
-    pub fn may_restart(cx: &mut App) -> bool {
-        let Some(registry) = Self::try_global(cx) else {
-            return true;
-        };
-        let entries: Vec<(HostHandle, String)> = {
-            let r = registry.read(cx);
-            r.handles()
-                .into_iter()
-                .map(|h| {
-                    let name = r
-                        .entry(h.id())
-                        .map_or_else(|| h.id().to_string(), |e| e.display_name().to_owned());
-                    (h, name)
-                })
-                .collect()
-        };
-        let mut total_unsaved = 0usize;
-        let mut affected = Vec::new();
-        let mut any_held = false;
-        for (h, name) in &entries {
-            let (unsaved, held) = h
-                .actions
-                .read_with(cx, |a, _| (a.unsaved_count(), a.has_close_hold()));
-            if unsaved > 0 {
-                total_unsaved += unsaved;
-                affected.push(name.clone());
-            }
-            any_held |= held;
-        }
-        if total_unsaved == 0 || any_held {
-            return true;
-        }
-        let msg = if entries.len() == 1 {
-            let drafts = match total_unsaved {
-                1 => "A draft has edits".to_owned(),
-                n => format!("{n} drafts have edits"),
-            };
-            format!(
-                "{drafts} that can't be saved until Chasm restarts. Copy what you need, then \
-                 restart again to discard them."
-            )
-        } else {
-            let hosts = affected.join(", ");
-            let drafts = match total_unsaved {
-                1 => "A draft has edits".to_owned(),
-                n => format!("{n} drafts have edits"),
-            };
-            format!(
-                "{drafts} on {hosts} that can't be saved until Chasm restarts. Copy what you \
-                 need, then restart again to discard them."
-            )
-        };
-        // Surface the hold on the local host (which drives the visible banner
-        // in single-host and restart flows).
-        if let Some((local, _)) = entries.first() {
-            local
-                .actions
-                .update(cx, |a, cx| a.set_close_hold(Some(msg), cx));
-        }
-        false
     }
 
     /// Coordinates window close across all registered hosts in two phases:
@@ -1842,7 +1833,7 @@ impl HostRegistry {
         let reconnected =
             !explicit && connection != entry.last_connection && connection > 0 && status.is_ready();
         let status_changed = status != entry.last_status;
-        entry.last_status = status;
+        let previous = std::mem::replace(&mut entry.last_status, status.clone());
         if reconnected {
             entry.last_connection = connection;
             if let Some(record) = &mut entry.record {
@@ -1857,6 +1848,9 @@ impl HostRegistry {
         } else if status_changed {
             cx.emit(HostChange::Updated(host.clone()));
             cx.notify();
+        }
+        if status_changed && let HostId::Remote(id) = host {
+            self.remote_status_changed(id, &previous, &status, cx);
         }
     }
 }
@@ -1891,6 +1885,7 @@ fn build_entry(
         config_error,
         last_connection,
         last_status,
+        remote_update: RemoteUpdate::default(),
         _subs: vec![sub],
     }
 }
@@ -1937,6 +1932,25 @@ mod tests {
         let loaded = reloaded.load();
         assert_eq!(loaded, vec![rec]);
         assert!(reloaded.corrupt_error.is_none());
+    }
+
+    #[test]
+    fn auto_update_defaults_on_and_persists_off() {
+        let rec = make_record("srv-1", "Build", "build.local", "store-a", "stable");
+        assert!(rec.auto_update);
+        let mut json = rec.to_json();
+        json.as_object_mut().unwrap().remove("auto_update");
+        assert!(ServerRecord::from_json(&json).unwrap().auto_update);
+        json["auto_update"] = Value::from("yes");
+        assert!(ServerRecord::from_json(&json).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut off = rec;
+        off.auto_update = false;
+        ServersFile::new(dir.path())
+            .save(std::slice::from_ref(&off))
+            .unwrap();
+        assert!(!ServersFile::new(dir.path()).load()[0].auto_update);
     }
 
     #[test]
@@ -2021,6 +2035,9 @@ mod tests {
                     remotes: BTreeMap::new(),
                     store: Some(store),
                     aliases: AliasRegistry::new(),
+                    server_runner: None,
+                    next_update_op: 0,
+                    offline: true,
                 }
             })
         });
@@ -2090,6 +2107,9 @@ mod tests {
                     remotes: BTreeMap::new(),
                     store: Some(store),
                     aliases: AliasRegistry::new(),
+                    server_runner: None,
+                    next_update_op: 0,
+                    offline: true,
                 }
             })
         });
@@ -2910,11 +2930,20 @@ mod tests {
                 "Host A must never receive Host B's delayed draft save: {leaked_to_a:?}"
             );
 
-            // 2c. Restart/close holds when remote has unsaved edits, surfacing a
-            // visible notice on the local host without discarding local tabs.
-            vcx.update(|_, cx| {
-                let allowed = HostRegistry::may_restart(cx);
-                assert!(!allowed, "unsaved remote draft must hold restart once");
+            // 2c. Window close holds when unreachable hosts have unsaved
+            // edits, surfacing a visible notice on the local host without
+            // discarding local tabs.
+            vcx.update(|window, cx| {
+                for hub in [handle_a.hub(), handle_b.hub()] {
+                    hub.update(cx, |h, cx| {
+                        h.apply_events(
+                            vec![chasm_client::Event::State(ConnState::Disconnected)],
+                            cx,
+                        );
+                    });
+                }
+                let allowed = HostRegistry::window_should_close(window, cx);
+                assert!(!allowed, "unsaved remote draft must hold close once");
                 let held = handle_a
                     .actions()
                     .read(cx)

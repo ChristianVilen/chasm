@@ -16,7 +16,7 @@ use gpui::{
     Window, div, prelude::*,
 };
 
-use crate::hosts::{HostId, HostStatus, ServerId};
+use crate::hosts::{HostId, HostStatus, RemoteUpdate, RemoteUpdatePhase, ServerId, UpdateHint};
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
@@ -33,6 +33,17 @@ pub enum HostHealth {
     Connecting,
     IdentityMismatch(String),
     Incompatible(String),
+    /// An update is installing this app's version on the server.
+    Updating(String),
+    /// The last update of the server failed.
+    UpdateFailed(String),
+    /// The server needs an update that can't be installed from here.
+    UpdateBlocked(String),
+    /// The protocols differ, and the update belongs on the other side or
+    /// in the server's own desktop app.
+    UpdateElsewhere {
+        this_app: bool,
+    },
     CrashLoop(String),
 }
 
@@ -52,6 +63,29 @@ impl HostHealth {
             HostStatus::IdentityMismatch(m) => Self::IdentityMismatch(m.to_string()),
             HostStatus::Incompatible(reason) => Self::Incompatible(format!("{reason:?}")),
             HostStatus::CrashLoop { detail } => Self::CrashLoop(detail.clone()),
+        }
+    }
+
+    /// The health of a remote host whose version the registry is handling
+    /// as `update` says.
+    pub fn with_update(self, update: &RemoteUpdate) -> Self {
+        if let RemoteUpdatePhase::Updating { detail } = update.phase()
+            && !matches!(
+                self,
+                Self::Connected | Self::Offline { explicit: true, .. } | Self::IdentityMismatch(_)
+            )
+        {
+            return Self::Updating(detail.clone());
+        }
+        match self {
+            Self::Incompatible(detail) => match update.hint() {
+                UpdateHint::Failed(why) => Self::UpdateFailed(why),
+                UpdateHint::Blocked(why) => Self::UpdateBlocked(why),
+                UpdateHint::ThisApp => Self::UpdateElsewhere { this_app: true },
+                UpdateHint::RemoteDesktop => Self::UpdateElsewhere { this_app: false },
+                UpdateHint::Updating | UpdateHint::Needed => Self::Incompatible(detail),
+            },
+            other => other,
         }
     }
 
@@ -84,6 +118,11 @@ impl HostHealth {
             Self::Connecting => Some("Connecting…".to_owned()),
             Self::IdentityMismatch(_) => Some("Identity changed".to_owned()),
             Self::Incompatible(_) => Some("Update needed".to_owned()),
+            Self::Updating(_) => Some("Updating…".to_owned()),
+            Self::UpdateFailed(_) => Some("Update failed".to_owned()),
+            Self::UpdateBlocked(_) => Some("Update needed".to_owned()),
+            Self::UpdateElsewhere { this_app: true } => Some("Update this app".to_owned()),
+            Self::UpdateElsewhere { this_app: false } => Some("Update on server".to_owned()),
             Self::CrashLoop(_) => Some("Error".to_owned()),
         }
     }
@@ -120,6 +159,21 @@ impl HostHealth {
             Self::Incompatible(detail) => Some(format!(
                 "Protocol incompatible ({detail}). Update required."
             )),
+            Self::Updating(detail) => Some(format!(
+                "{detail} Agents and terminals on the server keep running."
+            )),
+            Self::UpdateFailed(detail) => Some(format!(
+                "{detail} Retry from Settings → Servers."
+            )),
+            Self::UpdateBlocked(detail) => Some(detail.clone()),
+            Self::UpdateElsewhere { this_app: true } => Some(
+                "The server runs a newer Chasm. Update Chasm on this machine to connect."
+                    .to_owned(),
+            ),
+            Self::UpdateElsewhere { this_app: false } => Some(
+                "The server runs the Chasm desktop app. Update Chasm on the server through that app."
+                    .to_owned(),
+            ),
             Self::CrashLoop(detail) => Some(format!("Daemon error: {detail}")),
         }
     }
@@ -137,7 +191,16 @@ impl HostHealth {
             Self::IdentityMismatch(_) => {
                 format!("{name}'s identity changed. Re-pair before continuing.")
             }
-            Self::Incompatible(_) => format!("{name} requires an update before connecting."),
+            Self::Incompatible(_) | Self::UpdateFailed(_) | Self::UpdateBlocked(_) => {
+                format!("{name} requires an update before connecting.")
+            }
+            Self::Updating(_) => format!("Updating {name}…"),
+            Self::UpdateElsewhere { this_app: true } => {
+                format!("{name} runs a newer Chasm. Update this app to connect.")
+            }
+            Self::UpdateElsewhere { this_app: false } => {
+                format!("Update the Chasm desktop app on {name} to connect.")
+            }
             Self::CrashLoop(detail) => format!("{name} failed to start: {detail}"),
         }
     }
@@ -313,7 +376,7 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
                 })
                 .into_any_element(),
         ),
-        HostHealth::Connecting => Some(
+        HostHealth::Connecting | HostHealth::Updating(_) => Some(
             div()
                 .flex_none()
                 .size(style::r(6.))
@@ -322,8 +385,17 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
                 .border_color(style::wait())
                 .into_any_element(),
         ),
+        HostHealth::UpdateElsewhere { .. } | HostHealth::UpdateBlocked(_) => Some(
+            div()
+                .flex_none()
+                .size(style::r(6.))
+                .rounded_full()
+                .bg(style::wait())
+                .into_any_element(),
+        ),
         HostHealth::IdentityMismatch(_)
         | HostHealth::Incompatible(_)
+        | HostHealth::UpdateFailed(_)
         | HostHealth::CrashLoop(_) => Some(
             div()
                 .flex_none()
@@ -339,15 +411,17 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
             let color = match &state.health {
                 HostHealth::IdentityMismatch(_)
                 | HostHealth::Incompatible(_)
+                | HostHealth::UpdateFailed(_)
                 | HostHealth::CrashLoop(_) => style::fail(),
                 HostHealth::Offline { explicit: true, .. } => style::muted(),
                 _ => style::wait(),
             };
             div()
-                .flex_none()
+                .flex_1()
+                .min_w_0()
+                .truncate()
                 .ty(style::ty::CAPTION)
                 .text_color(color)
-                .whitespace_nowrap()
                 .child(SharedString::from(text))
         })
     } else {
@@ -376,28 +450,46 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
             .child(SharedString::from(label))
     });
 
-    let mut actions_row = div().flex_none().flex().items_center().gap(style::r(2.));
-    let mut reconnect = None;
+    let mut revealed_actions = super::lines::row_actions(&group_name, false, style::r(4.));
+    let mut status_button = None;
 
     if let HostId::Remote(server_id) = &state.host {
-        // A lost or refused connection offers Reconnect in plain sight;
-        // disconnecting takes Settings or the host's menu, never one
-        // stray click on the heading.
-        if matches!(
-            state.health,
+        // A lost or refused connection offers its primary recovery action on
+        // the status line; disconnecting takes Settings or the host's menu,
+        // never one stray click on the heading.
+        let recovery = match &state.health {
             HostHealth::Offline { .. }
-                | HostHealth::IdentityMismatch(_)
-                | HostHealth::Incompatible(_)
-                | HostHealth::CrashLoop(_)
-        ) {
-            let srv = server_id.clone();
-            let on_conn = on_action.clone();
-            reconnect = Some(
+            | HostHealth::UpdateElsewhere { .. }
+            | HostHealth::CrashLoop(_) => Some((
+                "Reconnect",
+                format!("host-reconnect-{server_id}"),
+                HostAction::Reconnect(server_id.clone()),
+            )),
+            HostHealth::Incompatible(_) | HostHealth::UpdateFailed(_) => Some((
+                "Update…",
+                format!("host-update-{server_id}"),
+                HostAction::Settings(server_id.clone()),
+            )),
+            HostHealth::UpdateBlocked(_) => Some((
+                "Settings",
+                format!("host-update-{server_id}"),
+                HostAction::Settings(server_id.clone()),
+            )),
+            HostHealth::IdentityMismatch(_) => Some((
+                "Re-pair…",
+                format!("host-repair-{server_id}"),
+                HostAction::Settings(server_id.clone()),
+            )),
+            HostHealth::Connected | HostHealth::Connecting | HostHealth::Updating(_) => None,
+        };
+        if let Some((label, target, action)) = recovery {
+            let on_btn = on_action.clone();
+            let debug_id = format!("host-action-{server_id}");
+            status_button = Some(
                 div()
                     .id(SharedString::from(format!("host-conn-{server_id}")))
-                    .children(crate::dev_control::maybe_target(|| {
-                        format!("host-reconnect-{server_id}")
-                    }))
+                    .debug_selector(move || debug_id.clone())
+                    .children(crate::dev_control::maybe_target(move || target.clone()))
                     .flex_none()
                     .h(style::r(20.))
                     .px(style::r(7.))
@@ -410,18 +502,18 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(style::text2())
                     .cursor_pointer()
-                    .hover(|s| s.bg(style::hover()).text_color(style::strong()))
+                    .hover(|s| s.bg(style::stripe()).text_color(style::strong()))
                     .on_click(move |_: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        on_conn(HostAction::Reconnect(srv.clone()), window, cx);
+                        on_btn(action.clone(), window, cx);
                     })
-                    .child("Reconnect"),
+                    .child(label),
             );
         }
 
         let srv_settings = server_id.clone();
         let on_settings = on_action.clone();
-        actions_row = actions_row.child(
+        revealed_actions = revealed_actions.child(
             header_action_btn(
                 SharedString::from(format!("host-settings-{server_id}")),
                 Icon::Sliders,
@@ -436,7 +528,7 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
 
     let open_label = format!("Open project on {}…", state.name);
     let can_open = state.can_act && !state.health.is_offline();
-    actions_row = actions_row.child(
+    revealed_actions = revealed_actions.child(
         header_action_btn(
             SharedString::from(format!("host-open-project-{}", state.host)),
             Icon::FolderPlus,
@@ -451,7 +543,6 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
         }),
     );
 
-    let revealed_actions = Hover::revealed(actions_row, &group_name);
     let tip = state.health.status_tip();
     let host_for_menu = state.host.clone();
     let on_menu = on_action.clone();
@@ -461,14 +552,36 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
         style::strong()
     };
 
-    let inner = div()
-        .id(SharedString::from(format!("host-header-{}", state.host)))
-        .children(crate::dev_control::maybe_target(|| {
-            format!("host-header-{}", state.host)
-        }))
-        .group(group_name.clone())
+    // When connected, the remote health dot sits right beside the host name on
+    // the single 32 px row. When offline, updating, or in an error state, the
+    // status dot, status text, and recovery button move onto a compact second
+    // line aligned under the server icon so long names and status text never
+    // push the button out of a narrow sidebar, and row-1 hover actions never
+    // cover it.
+    let (inline_dot, status_row) = if let Some(text) = status_text {
+        (
+            None,
+            Some(
+                div()
+                    .w_full()
+                    .pl(style::r(28.))
+                    .pr(style::r(6.))
+                    .pb(style::r(6.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(6.))
+                    .overflow_hidden()
+                    .children(status_dot)
+                    .child(text)
+                    .children(status_button),
+            ),
+        )
+    } else {
+        (status_dot, None)
+    };
+
+    let title_row = div()
         .relative()
-        .flex_none()
         .w_full()
         .h(style::r(32.))
         .pl(style::r(6.))
@@ -476,6 +589,62 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
         .flex()
         .items_center()
         .gap_2()
+        .overflow_hidden()
+        .child(super::headings::tic(
+            icon(chevron, style::icon::I10).text_color(style::faint()),
+        ))
+        .child(
+            div()
+                .flex_shrink_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(style::r(7.))
+                .child(
+                    icon(
+                        if is_remote {
+                            Icon::Server
+                        } else {
+                            Icon::Laptop
+                        },
+                        style::icon::I14,
+                    )
+                    .flex_none()
+                    .text_color(if name_color == style::muted() {
+                        style::faint()
+                    } else {
+                        style::muted()
+                    }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .ty(style::ty::UI)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(name_color)
+                        .child(SharedString::from(state.name.clone())),
+                ),
+        )
+        .children(inline_dot)
+        .child(div().flex_1().min_w_0())
+        .children(collapsed_needs)
+        .child(revealed_actions);
+
+    let header_debug_id = format!("host-header-{}", state.host);
+    let inner = div()
+        .id(SharedString::from(format!("host-header-{}", state.host)))
+        .debug_selector(move || header_debug_id.clone())
+        .children(crate::dev_control::maybe_target(|| {
+            format!("host-header-{}", state.host)
+        }))
+        .group(group_name.clone())
+        .relative()
+        .flex_none()
+        .w_full()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
         .rounded(style::radius::R6)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
@@ -503,48 +672,8 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
             },
         )
         .child(Hover::probe(group_name))
-        .child(super::headings::tic(
-            icon(chevron, style::icon::I10).text_color(style::faint()),
-        ))
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(style::r(7.))
-                .min_w_0()
-                .child(
-                    icon(
-                        if is_remote {
-                            Icon::Server
-                        } else {
-                            Icon::Laptop
-                        },
-                        style::icon::I14,
-                    )
-                    .flex_none()
-                    .text_color(if name_color == style::muted() {
-                        style::faint()
-                    } else {
-                        style::muted()
-                    }),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .ty(style::ty::UI)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(name_color)
-                        .child(SharedString::from(state.name.clone())),
-                ),
-        )
-        .children(status_dot)
-        .children(status_text)
-        .child(div().flex_1().min_w_0())
-        .children(collapsed_needs)
-        .children(reconnect)
-        .child(revealed_actions);
+        .child(title_row)
+        .children(status_row);
 
     if state.is_first {
         inner
@@ -911,5 +1040,81 @@ mod tests {
             "2 workers started"
         );
         assert_eq!(build_while_away_headline(0, 0, 0, 0, 0, 0), "caught up");
+    }
+
+    #[gpui::test]
+    fn host_header_recovery_button_fits_inside_narrow_sidebar(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+
+        struct Harness {
+            state: HostHeaderState,
+            on_action: OnHostAction,
+        }
+
+        impl gpui::Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .w(gpui::px(240.))
+                    .child(host_header(&self.state, self.on_action.clone()))
+            }
+        }
+
+        let server_id = ServerId::parse("srv-1").unwrap();
+        let cases = [
+            (
+                HostHealth::Incompatible("too old".into()),
+                HostAction::Settings(server_id.clone()),
+            ),
+            (
+                HostHealth::Offline {
+                    last_synced_ms: Some(1_700_000_000_000),
+                    explicit: true,
+                },
+                HostAction::Reconnect(server_id.clone()),
+            ),
+            (
+                HostHealth::IdentityMismatch("changed".into()),
+                HostAction::Settings(server_id.clone()),
+            ),
+        ];
+
+        for (health, expected_action) in cases {
+            let emitted: Rc<RefCell<Vec<HostAction>>> = Rc::default();
+            let emitted_cb = emitted.clone();
+            let state = HostHeaderState {
+                host: HostId::Remote(server_id.clone()),
+                name: "chasm-remote-test".into(),
+                health: health.clone(),
+                collapsed: false,
+                needs_you: 0,
+                can_act: false,
+                is_first: false,
+                pending_launches: 0,
+            };
+            let (_, cx) = cx.add_window_view(|_, _| Harness {
+                state,
+                on_action: Rc::new(move |act, _, _| emitted_cb.borrow_mut().push(act)),
+            });
+            let header = cx
+                .debug_bounds("host-header-remote:srv-1")
+                .expect("header bounds");
+            let action = cx
+                .debug_bounds("host-action-srv-1")
+                .expect("action button bounds");
+            assert!(
+                action.right() <= header.right(),
+                "action button overflowed header for {health:?}: action={action:?}, header={header:?}"
+            );
+            assert!(
+                action.left() >= header.left(),
+                "action button left out of bounds for {health:?}: action={action:?}, header={header:?}"
+            );
+            assert!(
+                action.size.width > gpui::px(30.),
+                "action button crushed for {health:?}: {action:?}"
+            );
+            cx.simulate_click(action.center(), gpui::Modifiers::none());
+            assert_eq!(*emitted.borrow(), vec![expected_action]);
+        }
     }
 }

@@ -376,7 +376,29 @@ fn base_status(
     status.service_state = service_state;
     status.hostname = hostname();
     status.platform = Some(platform());
+    status.headless = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .ok()
+        .and_then(|exe| exe.parent().and_then(install_kind));
     status
+}
+
+/// Whether the installation in `dir`, the directory of the running `chasm`,
+/// is headless: `Some(true)` for a tree `install --headless` made, which it
+/// marks with a `.chasm-headless` file; `Some(false)` for a desktop
+/// installation, with its app or the links `install` records; `None` for a
+/// checkout or a layout of the user's own.
+fn install_kind(dir: &Path) -> Option<bool> {
+    if fs::symlink_metadata(dir.join(".chasm-headless")).is_ok_and(|m| m.is_file()) {
+        Some(true)
+    } else if [".chasm-links", "chasm-app"]
+        .iter()
+        .any(|name| fs::symlink_metadata(dir.join(name)).is_ok())
+    {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 fn run_status(args: &BridgeCmd) -> ExitCode {
@@ -1957,5 +1979,35 @@ fn probe_service_state(channel: &str) -> Option<String> {
     {
         let _ = channel;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_kind_tells_headless_desktop_and_unknown_trees_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path();
+        assert_eq!(install_kind(tree), None, "a checkout or custom layout");
+
+        fs::write(tree.join("chasm-app"), "").unwrap();
+        assert_eq!(install_kind(tree), Some(false), "a desktop tree");
+        fs::remove_file(tree.join("chasm-app")).unwrap();
+        fs::write(tree.join(".chasm-links"), "").unwrap();
+        assert_eq!(install_kind(tree), Some(false), "an installed desktop tree");
+
+        // install --headless records its links too.
+        fs::write(tree.join(".chasm-headless"), "1\n").unwrap();
+        assert_eq!(install_kind(tree), Some(true));
+
+        fs::remove_file(tree.join(".chasm-headless")).unwrap();
+        fs::create_dir(tree.join(".chasm-headless")).unwrap();
+        assert_eq!(
+            install_kind(tree),
+            Some(false),
+            "only a regular file marks a headless tree"
+        );
     }
 }

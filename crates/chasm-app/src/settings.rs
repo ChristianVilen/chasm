@@ -738,26 +738,15 @@ pub struct SettingsPage {
     _observe: Vec<Subscription>,
 }
 
+#[derive(Default)]
 struct ServersState {
     focused: Option<ServerId>,
     modal: Option<(Entity<ServerSetupModal>, Subscription)>,
-    runner: Arc<dyn ServerRunner>,
+    /// Replaces the registry's runner, in tests.
+    runner: Option<Arc<dyn ServerRunner>>,
     editing_name: Option<(ServerId, Entity<Editor>)>,
     confirm_forget: Option<ServerId>,
     error: Option<String>,
-}
-
-impl Default for ServersState {
-    fn default() -> Self {
-        Self {
-            focused: None,
-            modal: None,
-            runner: Arc::new(SshServerRunner),
-            editing_name: None,
-            confirm_forget: None,
-            error: None,
-        }
-    }
 }
 
 /// The project roots block's state; the roots themselves are the hub's,
@@ -2622,11 +2611,21 @@ impl SettingsPage {
         self.show(Section::Servers, cx);
     }
 
+    /// The runner setup and updates reach servers with: the registry's,
+    /// which keeps downloaded release archives in the channel.
+    fn server_runner(&self, cx: &App) -> Arc<dyn ServerRunner> {
+        self.servers
+            .runner
+            .clone()
+            .or_else(|| HostRegistry::try_global(cx)?.read(cx).server_runner())
+            .unwrap_or_else(|| Arc::new(SshServerRunner::default()))
+    }
+
     /// Opens Settings → Servers with the Add server modal open.
     pub fn open_add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Section::Servers, cx);
         let channel = self.hub.read(cx).channel().to_owned();
-        let runner = self.servers.runner.clone();
+        let runner = self.server_runner(cx);
         let registry = HostRegistry::try_global(cx);
         let modal = cx.new(|cx| ServerSetupModal::new(channel, runner, registry, window, cx));
         let sub = cx.subscribe_in(
@@ -2668,7 +2667,7 @@ impl SettingsPage {
         else {
             return;
         };
-        let runner = self.servers.runner.clone();
+        let runner = self.server_runner(cx);
         let target = crate::servers::SetupTarget::new(record.destination, record.channel);
         let modal =
             cx.new(|cx| ServerSetupModal::for_preflight(target, runner, Some(reg), window, cx));
@@ -2694,7 +2693,7 @@ impl SettingsPage {
     #[cfg(test)]
     #[allow(dead_code)]
     pub fn set_server_runner(&mut self, runner: Arc<dyn ServerRunner>) {
-        self.servers.runner = runner;
+        self.servers.runner = Some(runner);
     }
 
     #[cfg(test)]
@@ -2745,7 +2744,7 @@ impl SettingsPage {
                     .filter_map(|(id, entry)| {
                         let rec = entry.record()?.clone();
                         let status = entry.status(cx);
-                        Some((id.clone(), rec, status))
+                        Some((id.clone(), rec, status, entry.remote_update().clone()))
                     })
                     .collect()
             })
@@ -2754,7 +2753,9 @@ impl SettingsPage {
         let rows: Vec<Stateful<Div>> = remotes
             .into_iter()
             .enumerate()
-            .map(|(at, (server_id, rec, status))| self.server_row(at, server_id, rec, status, cx))
+            .map(|(at, (server_id, rec, status, update))| {
+                self.server_row(at, server_id, rec, status, &update, cx)
+            })
             .collect();
         let card = div()
             .flex()
@@ -2805,18 +2806,26 @@ impl SettingsPage {
         server_id: ServerId,
         rec: crate::hosts::ServerRecord,
         status: HostStatus,
+        update: &crate::hosts::RemoteUpdate,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let focused = self.servers.focused.as_ref() == Some(&server_id);
         let pending_count = rec.pending_launches.len();
         let (status_text, status_color) =
-            crate::servers::server_status_label(&status, pending_count);
+            crate::servers::server_status_label(&status, update, pending_count);
         let is_connected = matches!(
             status,
             HostStatus::Ready | HostStatus::Connecting | HostStatus::Synchronizing
         );
         let is_mismatch = matches!(status, HostStatus::IdentityMismatch(_));
         let is_incompatible = matches!(status, HostStatus::Incompatible(_));
+        // Update installs the headless build, so it isn't offered for a
+        // desktop install or a server newer than this app; a failed
+        // update offers Retry, which runs it again in place.
+        let update_hint = update.hint();
+        let idle = is_incompatible && !update.is_busy();
+        let can_update = idle && update_hint == crate::hosts::UpdateHint::Needed;
+        let can_retry = idle && matches!(update_hint, crate::hosts::UpdateHint::Failed(_));
         let confirming_forget = self.servers.confirm_forget.as_ref() == Some(&server_id);
         let editing = self
             .servers
@@ -2907,7 +2916,18 @@ impl SettingsPage {
                         }),
                     ),
                 )
-                .when(is_incompatible || is_mismatch, |d| {
+                .when(can_retry, |d| {
+                    let srv_retry = srv.clone();
+                    d.child(
+                        button(format!("settings-server-retry-{server_id}"), "Retry update")
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                if let Some(reg) = HostRegistry::try_global(cx) {
+                                    reg.update(cx, |r, cx| r.update_remote(&srv_retry, cx));
+                                }
+                            })),
+                    )
+                })
+                .when(can_update || is_mismatch, |d| {
                     d.child(
                         button(
                             if is_mismatch {
@@ -3020,6 +3040,92 @@ impl SettingsPage {
                 ))
         });
 
+        let update_note = match (&update_hint, update.phase()) {
+            (_, crate::hosts::RemoteUpdatePhase::Updating { detail }) => {
+                Some((detail.clone(), style::muted()))
+            }
+            (crate::hosts::UpdateHint::Failed(detail), _) if is_incompatible => Some((
+                detail.clone(),
+                style::mix(style::fail(), 0.55, style::muted()),
+            )),
+            (crate::hosts::UpdateHint::Blocked(detail), _) if is_incompatible => {
+                Some((detail.clone(), style::muted()))
+            }
+            (crate::hosts::UpdateHint::ThisApp, _) if is_incompatible => Some((
+                format!(
+                    "{} runs a newer Chasm. Update Chasm on this machine to connect.",
+                    rec.display_name
+                ),
+                style::muted(),
+            )),
+            (crate::hosts::UpdateHint::RemoteDesktop, _) if is_incompatible => Some((
+                format!(
+                    "{0} runs the Chasm desktop app. Update Chasm on {0} through that app.",
+                    rec.display_name
+                ),
+                style::muted(),
+            )),
+            _ => None,
+        }
+        .filter(|_| !confirming_forget)
+        .map(|(text, color)| {
+            div()
+                .pt(style::r(6.))
+                .pl(style::r(24.))
+                .ty(style::ty::LABEL)
+                .text_color(color)
+                .child(SharedString::from(text))
+        });
+
+        let srv_auto = server_id.clone();
+        let auto_update = rec.auto_update;
+        let auto_id = crate::hosts::HostId::Remote(server_id.clone());
+        let auto_row = (!confirming_forget).then(|| {
+            div()
+                .pt(style::r(8.))
+                .pl(style::r(24.))
+                .flex()
+                .items_center()
+                .gap(style::r(10.))
+                .child(
+                    toggle(&format!("server-auto-update-{server_id}"), auto_update, false)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if let Some(reg) = HostRegistry::try_global(cx) {
+                                this.servers.error = reg
+                                    .update(cx, |r, cx| {
+                                        // The record's, not the rendered value.
+                                        let on = r
+                                            .entry(&auto_id)
+                                            .and_then(|e| e.record())
+                                            .is_some_and(|rec| rec.auto_update);
+                                        r.set_auto_update(&srv_auto, !on, cx)
+                                    })
+                                    .err();
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .ty(style::ty::LABEL)
+                                .text_color(style::text2())
+                                .child("Auto-update"),
+                        )
+                        .child(
+                            div()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::muted())
+                                .child("Keeps a headless server on this app's version. A desktop install updates through its own app."),
+                        ),
+                )
+        });
+
         let srv_forget_confirm = server_id.clone();
         let confirm = confirming_forget.then(|| {
             let text = if pending_count > 0 {
@@ -3092,7 +3198,9 @@ impl SettingsPage {
                 d.bg(style::mix(style::accent(), 0.06, style::panel_low()))
             })
             .child(line)
+            .children(update_note)
             .children(pending)
+            .children(auto_row)
             .children(confirm)
     }
 }

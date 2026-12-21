@@ -383,6 +383,7 @@ mod tests {
             open_request_ids: Vec::new(),
             unseen: false,
             completed: false,
+            unprompted: false,
             last_turn_failed: false,
             needs_you: true,
             effective: Some(EffectiveAttention {

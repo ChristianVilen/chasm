@@ -29,15 +29,17 @@ use crate::style;
 
 pub use modal::ServerSetupModal;
 pub use ssh::SshServerRunner;
-pub use types::{ServerRunner, SetupModalEvent, SetupTarget, server_status_label};
+pub use types::{
+    InstallationStatus, Preflight, ServerRunner, SetupError, SetupModalEvent, SetupTarget,
+    SkewKind, classify_protocol_skew, may_push_headless, server_status_label,
+};
 
 #[cfg(test)]
 use machine::SetupMachine;
 #[cfg(test)]
-use types::{
-    CheckResult, InstallReceipt, InstallationStatus, Preflight, SetupEffect, SetupError,
-    SetupEvent, SetupPhase, SkewKind, StepState, VerifiedServer, classify_protocol_skew,
-};
+pub use types::{CheckResult, InstallReceipt, VerifiedServer};
+#[cfg(test)]
+use types::{SetupEffect, SetupEvent, SetupPhase, StepState};
 
 actions!(server_setup, [Dismiss, Confirm]);
 

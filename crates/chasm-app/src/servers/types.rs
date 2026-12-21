@@ -22,6 +22,9 @@ pub struct SetupTarget {
     pub destination: String,
     pub channel: String,
     pub remote_bin: Option<String>,
+    /// The server's `<os>-<arch>` as preflight or `bridge --status` found
+    /// it, which picks the headless archive to install.
+    pub platform: Option<String>,
 }
 
 impl SetupTarget {
@@ -30,6 +33,7 @@ impl SetupTarget {
             destination: destination.into(),
             channel: channel.into(),
             remote_bin: None,
+            platform: None,
         }
     }
 
@@ -171,6 +175,13 @@ pub fn classify_protocol_skew(status: &BridgeStatus) -> Option<SkewKind> {
         return Some(SkewKind::Incompatible);
     }
     None
+}
+
+/// Whether an older server may be replaced with the headless build over
+/// SSH: never when its `chasm` belongs to a desktop install, which updates
+/// through its own app.
+pub fn may_push_headless(status: &BridgeStatus) -> bool {
+    status.headless != Some(false)
 }
 
 /// Paths and unit metadata displayed under **Installation details**.
@@ -382,7 +393,15 @@ impl SetupPhase {
             Self::PreflightBlocked { target, .. } => {
                 format!("Can't connect to {}", target.host_label())
             }
-            Self::ProtocolSkew { target, kind, .. } => match kind {
+            Self::ProtocolSkew {
+                target,
+                kind,
+                status,
+                ..
+            } => match kind {
+                SkewKind::ServerOlder if !may_push_headless(status) => {
+                    format!("Update Chasm on {}", target.host_label())
+                }
                 SkewKind::ServerOlder => format!("Update {}?", target.host_label()),
                 SkewKind::DesktopOlder => "Update Chasm on this machine".to_owned(),
                 SkewKind::Incompatible => {
@@ -507,17 +526,26 @@ pub enum SetupEffect {
     CompleteAndSwitch(ServerId),
 }
 
-/// Checks if a registered host's status implies an explicit update or re-pair action.
+/// The status a Settings row shows for a registered host, with what the
+/// registry is doing about its version.
 pub fn server_status_label(
     host_status: &crate::hosts::HostStatus,
+    update: &crate::hosts::RemoteUpdate,
     pending_launches: usize,
 ) -> (&'static str, gpui::Rgba) {
-    use crate::hosts::HostStatus;
+    use crate::hosts::{HostStatus, UpdateHint};
     match host_status {
-        HostStatus::Ready => ("Connected", style::run()),
         HostStatus::ExplicitlyDisconnected => ("Disconnected", style::muted()),
         HostStatus::IdentityMismatch(_) => ("Identity mismatch", style::fail()),
-        HostStatus::Incompatible(_) => ("Update available", style::wait()),
+        _ if update.is_updating() => ("Updating…", style::wait()),
+        HostStatus::Ready => ("Connected", style::run()),
+        HostStatus::Incompatible(_) => match update.hint() {
+            UpdateHint::Failed(_) => ("Update failed", style::fail()),
+            UpdateHint::ThisApp => ("Update this app", style::wait()),
+            UpdateHint::RemoteDesktop => ("Update on server", style::wait()),
+            UpdateHint::Blocked(_) => ("Update needed", style::wait()),
+            UpdateHint::Updating | UpdateHint::Needed => ("Update available", style::wait()),
+        },
         HostStatus::CrashLoop { .. } => ("Needs setup", style::fail()),
         HostStatus::Connecting | HostStatus::Synchronizing => ("Connecting…", style::wait()),
         HostStatus::Unavailable if pending_launches > 0 => {

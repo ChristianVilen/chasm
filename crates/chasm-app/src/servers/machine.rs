@@ -5,7 +5,7 @@ use chasm_client::bridge::{validate_destination, validate_store_id};
 use super::types::{
     InstallMode, InstallReceipt, InstallStep, InstallationDetails, InstallationStatus, Preflight,
     SetupEffect, SetupError, SetupEvent, SetupPhase, SetupTarget, SkewKind, StepState,
-    VerifiedServer, classify_protocol_skew,
+    VerifiedServer, classify_protocol_skew, may_push_headless,
 };
 use crate::hosts::ServerId;
 
@@ -196,12 +196,18 @@ impl SetupMachine {
     fn handle_start_update(&mut self) -> Vec<SetupEffect> {
         let SetupPhase::ProtocolSkew {
             target,
+            status,
             kind: SkewKind::ServerOlder,
             ..
         } = self.phase.clone()
         else {
             return Vec::new();
         };
+        // A desktop install updates through its own app; --headless would
+        // replace it with a server-only one.
+        if !may_push_headless(&status) {
+            return Vec::new();
+        }
         let details = InstallationDetails::for_target(target.account_hint(), &target.channel);
         self.begin_installing(target, InstallMode::Update, details)
     }
@@ -441,6 +447,9 @@ impl SetupMachine {
         let mut target = target;
         if pf.remote_bin.is_some() {
             target.remote_bin = pf.remote_bin.clone();
+        }
+        if pf.platform.is_some() {
+            target.platform = pf.platform.clone();
         }
         if let Some(issue) = pf.blocking_issue() {
             self.phase = SetupPhase::PreflightBlocked {

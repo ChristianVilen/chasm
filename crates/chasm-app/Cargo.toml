@@ -103,6 +103,7 @@ flate2 = "1"
 chasm-terminal-view = { path = "../chasm-terminal-view", features = ["test-support"] }
 chasm-ui = { path = "../chasm-ui", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+minisign.workspace = true
 tempfile.workspace = true
 
 # chasm-build embeds the Windows icon and gives the Linux page helper the

@@ -416,6 +416,10 @@ impl MultiSidebar {
             } else {
                 HostHealth::of(&status, last_synced_ms)
             };
+            let health = match entry {
+                Some(entry) if !host_id.is_local() => health.with_update(entry.remote_update()),
+                _ => health,
+            };
             let host_name = reg.host_display_name(host_id).to_owned();
             let pending_launches = entry
                 .and_then(|e| e.record())
@@ -846,6 +850,8 @@ impl Render for MultiSidebar {
                         worktree_drop: inputs.worktree_drop.as_ref(),
                         tab_drop: inputs.tab_drop.as_ref(),
                         ops: &inputs.ops,
+                        landed: &inputs.landed,
+                        still: inputs.still,
                         by_activity: inputs.order.sort == SidebarSort::Activity,
                         renaming: inputs.renaming.as_ref(),
                         shortcut_offset: ctx.shortcut_offset,
@@ -964,6 +970,10 @@ pub(super) fn build_stamp(root: &Root, cx: &App) -> MultiSidebarStamp {
             HostHealth::of(&status, None)
         } else {
             HostHealth::of(&status, last_synced_ms)
+        };
+        let health = match entry {
+            Some(entry) if !host_id.is_local() => health.with_update(entry.remote_update()),
+            _ => health,
         };
         let pending_launches = entry
             .and_then(|e| e.record())

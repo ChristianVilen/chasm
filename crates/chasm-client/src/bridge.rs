@@ -238,6 +238,12 @@ pub struct BridgeStatus {
     pub hostname: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// How the reporting `chasm` was installed: `Some(true)` from a headless
+    /// archive, `Some(false)` as part of a desktop install, `None` when it
+    /// can't tell (a checkout or custom layout) or the CLI predates the
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headless: Option<bool>,
 }
 
 impl BridgeStatus {
@@ -264,6 +270,7 @@ impl BridgeStatus {
             error: None,
             hostname: None,
             platform: None,
+            headless: None,
         }
     }
 }
@@ -1281,6 +1288,24 @@ pub mod polled {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_headless_is_optional_and_read_from_older_bridges() {
+        let legacy = r#"{"bridge_protocol":1,"channel":"stable","daemon_state":"running",
+            "compatible":true,"client_protocol":3,"platform":"linux-x86_64"}"#;
+        let status: BridgeStatus = serde_json::from_str(legacy).unwrap();
+        assert_eq!(status.headless, None);
+        assert_eq!(status.platform.as_deref(), Some("linux-x86_64"));
+        let json = serde_json::to_string(&status).unwrap();
+        assert!(!json.contains("headless"), "{json}");
+
+        let mut headless = status;
+        headless.headless = Some(true);
+        let json = serde_json::to_string(&headless).unwrap();
+        assert!(json.contains(r#""headless":true"#), "{json}");
+        let back: BridgeStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.headless, Some(true));
+    }
 
     #[test]
     fn handshake_round_trips_and_rejects_garbage_and_oversized_frames() {

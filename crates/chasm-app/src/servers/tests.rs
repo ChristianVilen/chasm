@@ -26,6 +26,7 @@ fn status(daemon_protocol: u16, store_id: &str) -> BridgeStatus {
         error: None,
         hostname: Some("build".into()),
         platform: Some("linux-x86_64".into()),
+        headless: Some(true),
     }
 }
 
@@ -473,4 +474,162 @@ fn modal_rolls_back_failed_install_without_registering(cx: &mut gpui::TestAppCon
         *calls.lock().unwrap(),
         vec!["preflight", "copy_binaries", "start_service", "rollback"]
     );
+}
+
+#[test]
+fn a_desktop_install_is_never_updated_over_ssh() {
+    let mut desktop = status(chasm_protocol::PROTOCOL - 1, "store-1");
+    desktop.headless = Some(false);
+    assert!(!may_push_headless(&desktop));
+    let mut machine = SetupMachine::new("stable");
+    machine.transition(SetupEvent::Connect {
+        destination: "build".into(),
+    });
+    machine.transition(SetupEvent::PreflightDone(Ok(base_preflight(
+        "build",
+        InstallationStatus::Compatible(Box::new(desktop)),
+    ))));
+    assert!(matches!(
+        machine.phase,
+        SetupPhase::ProtocolSkew {
+            kind: SkewKind::ServerOlder,
+            ..
+        }
+    ));
+    assert_eq!(machine.phase.heading(), "Update Chasm on build");
+    assert!(machine.transition(SetupEvent::StartUpdate).is_empty());
+
+    // An install of unknown kind (an older CLI) may still be updated.
+    let mut unknown = status(chasm_protocol::PROTOCOL - 1, "store-1");
+    unknown.headless = None;
+    assert!(may_push_headless(&unknown));
+}
+
+mod headless_archive {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use chasm_update::headless::Resolver;
+    use chasm_update::manifest::{self, Manifest};
+    use chasm_update::{Feed, Trust};
+    use semver::Version;
+
+    use super::super::ssh::resolve_headless_archive;
+    use super::super::types::SetupTarget;
+
+    fn target(platform: Option<&str>) -> SetupTarget {
+        let mut target = SetupTarget::new("dev@build", "stable");
+        target.platform = platform.map(str::to_owned);
+        target
+    }
+
+    fn unused() -> chasm_update::Result<Resolver> {
+        panic!("the resolver must not be consulted")
+    }
+
+    #[test]
+    fn the_override_wins_and_must_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("chasm-headless.tar.gz");
+        fs::write(&archive, b"local build").unwrap();
+        assert_eq!(
+            resolve_headless_archive(Some(archive.clone()), &target(None), unused).unwrap(),
+            archive
+        );
+        let err = resolve_headless_archive(
+            Some(dir.path().join("missing.tar.gz")),
+            &target(Some("linux-x86_64")),
+            unused,
+        )
+        .unwrap_err();
+        assert!(!err.retryable);
+        assert!(err.message.contains("CHASM_HEADLESS_ARCHIVE"));
+    }
+
+    #[test]
+    fn an_unknown_or_unpublished_architecture_is_explained() {
+        let err = resolve_headless_archive(None, &target(None), unused).unwrap_err();
+        assert!(err.retryable);
+        assert!(err.message.contains("architecture"));
+        let err =
+            resolve_headless_archive(None, &target(Some("linux-riscv64")), unused).unwrap_err();
+        assert!(!err.retryable);
+        assert!(err.message.contains("linux-riscv64"));
+    }
+
+    /// Publishes release `version` at `root` as GitHub serves it, signed
+    /// by `key`, with a headless archive for x86_64.
+    fn publish(root: &Path, key: &minisign::KeyPair, version: &Version, protocol: u16) -> PathBuf {
+        let dir = root.join(format!("download/v{version}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("CHANGELOG.md"), "# Changelog\n").unwrap();
+        let name = manifest::archive_name(version, "linux-x86_64-headless");
+        fs::write(dir.join(&name), b"server").unwrap();
+        let json = Manifest::describe(
+            &dir,
+            version.clone(),
+            1,
+            "2026-12-21",
+            protocol,
+            "CHANGELOG.md",
+        )
+        .unwrap()
+        .to_json();
+        fs::write(dir.join(manifest::MANIFEST), &json).unwrap();
+        let signature = minisign::sign(None, &key.sk, json.as_bytes(), None, None)
+            .unwrap()
+            .into_string();
+        fs::write(dir.join(manifest::SIGNATURE), signature).unwrap();
+        dir.join(name)
+    }
+
+    #[test]
+    fn the_build_s_signed_release_is_fetched_for_the_server_s_architecture() {
+        let feed = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let key = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
+        let version = Version::new(0, 3, 0);
+        publish(feed.path(), &key, &version, chasm_protocol::PROTOCOL);
+        let resolver = |public_key: String| {
+            let feed = Feed::parse(&format!("file://{}", feed.path().display())).unwrap();
+            let cache = cache.path().to_owned();
+            move || {
+                Ok(Resolver {
+                    feed,
+                    trust: Trust {
+                        public_key: Some(public_key),
+                        ..Trust::release()
+                    },
+                    build_id: "0.3.0".into(),
+                    protocol: chasm_protocol::PROTOCOL,
+                    cache,
+                })
+            }
+        };
+
+        let path = resolve_headless_archive(
+            None,
+            &target(Some("linux-x86_64")),
+            resolver(key.pk.to_base64()),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"server");
+        assert!(path.starts_with(cache.path()));
+
+        // A release signed by another key is refused.
+        let other =
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                .unwrap();
+        fs::remove_file(&path).unwrap();
+        let err = resolve_headless_archive(
+            None,
+            &target(Some("linux-x86_64")),
+            resolver(other.pk.to_base64()),
+        )
+        .unwrap_err();
+        assert!(!err.retryable);
+        assert!(err.message.starts_with("Couldn't get Chasm for build"));
+        assert!(!path.exists());
+    }
 }

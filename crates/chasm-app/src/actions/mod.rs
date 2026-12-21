@@ -1124,9 +1124,7 @@ impl Actions {
                 // render, so trying again would repeat the rejection at
                 // once. The session's next turn is marked as usual.
                 Busy::Seen(_) => {}
-                Busy::Request(session, request)
-                    if matches!(reason, Rejection::Expired {}) =>
-                {
+                Busy::Request(session, request) if matches!(reason, Rejection::Expired {}) => {
                     let msg = describe(reason);
                     self.expired.insert((session, request), msg.clone());
                     self.prompts.remove(session, acked.id);
@@ -1468,7 +1466,7 @@ impl Actions {
         cx: &mut App,
     ) -> bool {
         // Only another process can save them: it takes them up from disk.
-        if actions.read(cx).hub.read(cx).state().superseded() {
+        if actions.read(cx).host.is_local() && actions.read(cx).hub.read(cx).state().superseded() {
             let views = crate::shell::typed_in(window, cx);
             match crate::kept::save_closing(views, cx) {
                 Ok(()) => return true,

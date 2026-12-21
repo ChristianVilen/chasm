@@ -13,8 +13,9 @@ use gpui::{
 use super::field_style;
 use super::machine::SetupMachine;
 use super::types::{
-    InstallStep, InstallationDetails, ServerRunner, SetupEffect, SetupEvent, SetupModalEvent,
-    SetupPhase, SetupTarget, SkewKind, StepState, VerifiedServer,
+    InstallMode, InstallStep, InstallationDetails, ServerRunner, SetupEffect, SetupEvent,
+    SetupModalEvent, SetupPhase, SetupTarget, SkewKind, StepState, VerifiedServer,
+    may_push_headless,
 };
 use super::{Confirm, Dismiss};
 use crate::dev_control::maybe_target;
@@ -268,7 +269,22 @@ impl ServerSetupModal {
         // Deduplicate aliases pointing at the same (store_id, channel).
         if let Some((existing_id, _)) = reg.read(cx).find_by_identity(&identity) {
             let id = existing_id.clone();
-            self.dispatch(SetupEvent::Registered(Ok(id)), cx);
+            // An updated server speaks this app's protocol now; its hub
+            // gave up on the old one and waits for a retry.
+            let updated = matches!(
+                self.machine.phase,
+                SetupPhase::Installing {
+                    mode: InstallMode::Update,
+                    ..
+                }
+            );
+            let res = if updated {
+                reg.update(cx, |r, cx| r.finish_manual_update(&id, cx))
+                    .map(|()| id)
+            } else {
+                Ok(id)
+            };
+            self.dispatch(SetupEvent::Registered(res), cx);
             return;
         }
         // Check (destination, channel) conflicts so replacing a server always
@@ -338,8 +354,9 @@ impl ServerSetupModal {
             } => SetupEvent::Retry,
             SetupPhase::ProtocolSkew {
                 kind: SkewKind::ServerOlder,
+                status,
                 ..
-            } => SetupEvent::StartUpdate,
+            } if may_push_headless(status) => SetupEvent::StartUpdate,
             SetupPhase::ConfirmInstall { .. } => SetupEvent::StartInstall,
             SetupPhase::Installing {
                 registered_id: Some(_),

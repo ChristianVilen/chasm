@@ -1253,6 +1253,7 @@ impl Shell {
             let links = Self::web_links(super::web_links::LinkFrom::Changes, cx);
             let host = self.host.clone();
             let kept = host
+                .id()
                 .is_local()
                 .then(|| crate::kept::take_comments(cx))
                 .flatten();

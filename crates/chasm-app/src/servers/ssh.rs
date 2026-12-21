@@ -4,10 +4,12 @@
 use std::io::Read as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use chasm_client::bridge::{BridgeStatus, DaemonState, validate_destination, validate_store_id};
 use chasm_client::ssh::{SshError, SshOptions, build_ssh_command, fetch_status};
+use chasm_update::headless::{ARCHIVE_ENV, Resolver, platform_for};
 
 use super::types::{
     CheckResult, InstallReceipt, InstallationStatus, Preflight, ServerRunner, SetupError,
@@ -46,9 +48,20 @@ fi
 /// Real SSH-backed [`ServerRunner`] using hardened `build_ssh_command` and
 /// read-only `fetch_status`.
 #[derive(Clone, Default)]
-pub struct SshServerRunner;
+pub struct SshServerRunner {
+    /// The local channel's data directory, whose `update/headless/` keeps
+    /// the release archives installed on servers. `None` resolves only
+    /// [`ARCHIVE_ENV`].
+    data_dir: Option<PathBuf>,
+}
 
 impl SshServerRunner {
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir: Some(data_dir),
+        }
+    }
+
     fn run_ssh(
         destination: &str,
         remote_bin: &str,
@@ -238,6 +251,7 @@ impl ServerRunner for SshServerRunner {
                         error: None,
                         hostname: Some(target.host_label().to_owned()),
                         platform: None,
+                        headless: None,
                     })),
                     Err(err) => InstallationStatus::Broken {
                         detail: format!("Couldn't check Chasm on {}: {err}", target.host_label()),
@@ -264,7 +278,16 @@ impl ServerRunner for SshServerRunner {
         target: &SetupTarget,
         is_update: bool,
     ) -> Result<InstallReceipt, SetupError> {
-        let local_archive = resolve_local_headless_archive()?;
+        let local_archive = resolve_headless_archive(
+            std::env::var_os(ARCHIVE_ENV).map(PathBuf::from),
+            target,
+            || {
+                let data_dir = self.data_dir.as_deref().ok_or_else(|| {
+                    chasm_update::Error::Install("this window has no data directory".into())
+                })?;
+                Resolver::for_process(data_dir, chasm_protocol::PROTOCOL)
+            },
+        )?;
         let args = vec![
             "-c".to_owned(),
             "d=$(mktemp -d \"${TMPDIR:-/tmp}/chasm-install.XXXXXX\") && if tar -xzf - -C \"$d\"; then printf '%s\\n' \"$d\"; else rm -rf -- \"$d\"; exit 1; fi".to_owned(),
@@ -419,18 +442,40 @@ impl ServerRunner for SshServerRunner {
     }
 }
 
-fn resolve_local_headless_archive() -> Result<PathBuf, SetupError> {
-    if let Some(path) = std::env::var_os("CHASM_HEADLESS_ARCHIVE") {
-        let p = PathBuf::from(path);
-        if p.is_file() {
-            return Ok(p);
+/// The headless archive to install on `target`: `override_path`
+/// ([`ARCHIVE_ENV`]) if given, else the verified archive of this build's
+/// release for the server's architecture.
+pub(super) fn resolve_headless_archive(
+    override_path: Option<PathBuf>,
+    target: &SetupTarget,
+    resolver: impl FnOnce() -> chasm_update::Result<Resolver>,
+) -> Result<PathBuf, SetupError> {
+    if let Some(path) = override_path {
+        if path.is_file() {
+            return Ok(path);
         }
         return Err(SetupError::non_retryable(format!(
-            "CHASM_HEADLESS_ARCHIVE points to missing file: {}",
-            p.display()
+            "{ARCHIVE_ENV} points to missing file: {}",
+            path.display()
         )));
     }
-    Err(SetupError::non_retryable(
-        "No matching Linux headless archive was found locally. Use the manual installation instructions below or set CHASM_HEADLESS_ARCHIVE.",
-    ))
+    let host = target.host_label();
+    let Some(platform) = target.platform.as_deref() else {
+        return Err(SetupError::new(format!(
+            "Couldn't tell which architecture {host} runs. Retry, or use the manual installation instructions."
+        )));
+    };
+    let Some(key) = platform_for(platform) else {
+        return Err(SetupError::non_retryable(format!(
+            "Chasm publishes no server build for {platform}. Install Chasm on {host} by hand."
+        )));
+    };
+    resolver()
+        .and_then(|resolver| resolver.resolve(key, &AtomicBool::new(false)))
+        .map_err(|err| match err {
+            chasm_update::Error::Network(_) => {
+                SetupError::new(format!("Couldn't download Chasm for {host}: {err}"))
+            }
+            err => SetupError::non_retryable(format!("Couldn't get Chasm for {host}: {err}.")),
+        })
 }

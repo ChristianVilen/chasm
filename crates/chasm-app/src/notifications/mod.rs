@@ -1114,6 +1114,7 @@ mod host_tests {
             effective_attention: None,
             unseen: false,
             completed: false,
+            unprompted: false,
             last_turn_failed: false,
             disposition: None,
             stop: None,
