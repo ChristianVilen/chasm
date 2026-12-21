@@ -456,28 +456,40 @@ fn back_skips_a_removed_profiles_visits(cx: &mut TestAppContext) {
     step_in(cx, FORWARD, 4, true, Some("home"));
 }
 
-fn switches_project(keys: &str, cx: &mut TestAppContext) {
+/// Whether the prefix key, then `key`, opens the project switcher, the
+/// prefix key `prefix` or the default one.
+fn switches_project(prefix: Option<&str>, key: &str, cx: &mut TestAppContext) -> bool {
     let (shell, cx) = start(cx);
-    cx.simulate_keystrokes(keys);
-    assert!(
-        shell.read_with(cx, |shell, _| shell.chooser.is_some()),
-        "{keys}"
-    );
+    let mut keymap = Keymap::default();
+    if let Some(prefix) = prefix {
+        let yaml = format!("keys:\n  prefix_key: {prefix}\n");
+        let config = chasm_config::parse(&yaml, "", std::path::Path::new("/"))
+            .config
+            .unwrap();
+        keymap = Keymap::new(&chasm_protocol::Interaction {
+            keys: config.keys,
+            ..Default::default()
+        });
+        cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
+    }
+    let prefix = keymap.prefix_key.clone().unwrap();
+    cx.simulate_keystrokes(&format!("{prefix} {key}"));
+    shell.read_with(cx, |shell, _| shell.chooser.is_some())
 }
 
 #[gpui::test]
 fn the_prefix_then_ctrl_j_switches_project(cx: &mut TestAppContext) {
-    switches_project(
-        chasm_editor::by_platform!("ctrl-f ctrl-j", "ctrl-shift-space ctrl-j"),
-        cx,
-    );
+    assert!(switches_project(None, "ctrl-j", cx));
 }
 
 /// Ctrl+Shift+Space then Ctrl+J, with Shift still down from the prefix.
-#[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn a_modifier_still_held_from_the_prefix_is_ignored(cx: &mut TestAppContext) {
-    switches_project("ctrl-shift-space ctrl-shift-j", cx);
+    assert!(switches_project(
+        Some("ctrl-shift-space"),
+        "ctrl-shift-j",
+        cx
+    ));
 }
 
 #[gpui::test]
