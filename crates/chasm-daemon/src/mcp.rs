@@ -246,11 +246,15 @@ fn server(value: &Value, codex: bool) -> Option<McpServer> {
                 Some("sse" | "http" | "claudeai-proxy")
             )
     };
+    // Claude Code names where a server's definition came from; a name can
+    // look like a connector's without being one.
+    let account = !codex && (value["scope"] == "claudeai" || value["source"] == "claudeai");
     Some(McpServer {
         key: McpKey { name, environment },
         status,
         can_sign_in,
         sign_in_failed: false,
+        account,
     })
 }
 
@@ -425,4 +429,26 @@ pub(crate) fn fetch(
     state.servers = servers;
     state.publish(shared, &session, run);
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_account_connectors_by_scope_not_name() {
+        let row = |v| server(&v, false).unwrap().account;
+        assert!(row(json!({"name":"claude.ai Gmail","status":"needs-auth",
+            "transport":"claudeai-proxy","scope":"claudeai","source":"claudeai"})));
+        assert!(row(
+            json!({"name":"Gmail","status":"needs-auth","source":"claudeai"})
+        ));
+        assert!(!row(json!({"name":"claude.ai Gmail","status":"needs-auth",
+            "transport":"http","scope":"user","source":"user"})));
+        assert!(
+            !server(&json!({"name":"docs","scope":"claudeai"}), true)
+                .unwrap()
+                .account
+        );
+    }
 }

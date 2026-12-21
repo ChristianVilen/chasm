@@ -5749,18 +5749,23 @@ fn claude_mcp_status_and_login_are_private() {
         })
     );
     app.wait("Claude's MCP list", |a| {
-        a.live(handle).is_some_and(|s| s.mcp.len() == 3)
+        a.live(handle).is_some_and(|s| s.mcp.len() == 4)
     });
     let rows = app.live(handle).unwrap().mcp;
     assert_eq!(
         rows.iter().map(|r| r.status).collect::<Vec<_>>(),
         [
             McpStatus::NeedsSignIn,
+            McpStatus::NeedsSignIn,
             McpStatus::Connecting,
             McpStatus::Failed
         ]
     );
-    assert!(app.fetch(request(Some(rows[1].key.clone()))).is_err());
+    assert_eq!(
+        rows.iter().map(|r| r.account).collect::<Vec<_>>(),
+        [false, true, false, false]
+    );
+    assert!(app.fetch(request(Some(rows[2].key.clone()))).is_err());
     let Ok(FetchBody::Mcp {
         browser: Some(browser),
         callback_expected: true,
@@ -5781,7 +5786,7 @@ fn claude_mcp_status_and_login_are_private() {
             .unwrap(),
         ),
     };
-    assert!(app.fetch(callback(rows[1].key.clone())).is_err());
+    assert!(app.fetch(callback(rows[2].key.clone())).is_err());
     let redirect = callback(rows[0].key.clone());
     assert!(!format!("{redirect:?}").contains("private-fixture"));
     assert!(app.fetch(redirect.clone()).is_ok());

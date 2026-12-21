@@ -41,6 +41,11 @@ pub struct McpServer {
     pub status: McpStatus,
     pub can_sign_in: bool,
     pub sign_in_failed: bool,
+    /// The server comes with the user's provider account, like Claude Code's
+    /// claude.ai connectors, rather than from the user's own MCP settings.
+    /// Waiting for sign-in is its resting state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account: bool,
 }
 
 /// A one-shot browser handoff. Never include it in a snapshot or receipt.

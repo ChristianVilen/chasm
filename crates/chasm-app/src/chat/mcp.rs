@@ -487,8 +487,14 @@ const WIDTH: f32 = 340.;
 /// The most characters of a name sure to fit its row whatever follows it.
 const LONG_NAME: usize = 18;
 
+/// An account's connectors wait for sign-in until the user wants them, so
+/// only a failed sign-in of theirs asks for the user.
 fn needs_attention(row: &McpServer) -> bool {
-    matches!(row.status, McpStatus::NeedsSignIn | McpStatus::Failed)
+    match row.status {
+        McpStatus::Failed => true,
+        McpStatus::NeedsSignIn => !row.account || row.sign_in_failed,
+        _ => false,
+    }
 }
 
 /// How a server's state shows in its row. Each state has its own shape
@@ -537,6 +543,12 @@ fn look(row: &McpServer, waiting: bool) -> Look {
         McpStatus::NeedsSignIn if waiting => {
             look(None, style::wait(), "Waiting for sign-in…", style::wait())
         }
+        McpStatus::NeedsSignIn if row.account => look(
+            Some(Icon::Lock),
+            style::muted(),
+            "Needs sign-in",
+            style::muted(),
+        ),
         McpStatus::NeedsSignIn => look(
             Some(Icon::Lock),
             style::wait(),
@@ -623,6 +635,7 @@ mod tests {
                 status: McpStatus::NeedsSignIn,
                 can_sign_in: true,
                 sign_in_failed: false,
+                account: false,
             });
         }
         let (chat, cx) = asked(cx, live);
@@ -642,6 +655,7 @@ mod tests {
             status,
             can_sign_in: true,
             sign_in_failed,
+            account: false,
         }
     }
 
@@ -659,6 +673,29 @@ mod tests {
         assert_eq!(
             summary(&rows(&[NeedsSignIn, Failed, Connected])),
             "2 need attention"
+        );
+    }
+
+    #[test]
+    fn mcp_account_connectors_wait_quietly() {
+        use McpStatus::*;
+        let account = |status, failed| McpServer {
+            account: true,
+            ..server(status, failed)
+        };
+        assert!(!needs_attention(&account(NeedsSignIn, false)));
+        assert!(needs_attention(&account(NeedsSignIn, true)));
+        assert!(needs_attention(&account(Failed, false)));
+        assert!(needs_attention(&server(NeedsSignIn, false)));
+        let rows = [
+            account(NeedsSignIn, false),
+            account(NeedsSignIn, false),
+            server(Connected, false),
+        ];
+        assert_eq!(summary(&rows), "1 of 3 connected");
+        assert_eq!(
+            summary(&[account(NeedsSignIn, false), server(NeedsSignIn, false)]),
+            "1 needs attention"
         );
     }
 

@@ -1177,6 +1177,7 @@ impl<W: Write> Agent<'_, W> {
             Some("mcp_status") if !self.mcp_fixture => json!({"mcpServers":[]}),
             Some("mcp_status") => json!({"mcpServers":[
                 {"name":"calendar","status":if self.authenticated {"connected"} else {"needs-auth"},"config":{"type":"http","headers":{"Authorization":"private-fixture"}}},
+                {"name":"claude.ai Gmail","status":"needs-auth","transport":"claudeai-proxy","scope":"claudeai","source":"claudeai"},
                 {"name":"notes","status":"pending"},
                 {"name":"search","status":"failed","error":"private-fixture"}
             ]}),
