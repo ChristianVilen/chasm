@@ -457,13 +457,31 @@ impl Section {
                 "Banners when an agent or a terminal program wants you while you aren't looking, and the sound of each kind."
             }
             Self::Appearance | Self::Terminal | Self::System => "",
-            Self::Profiles => "The sets of accounts agents and terminals run with.",
+            Self::Profiles => {
+                "Profiles separate your accounts, such as work and personal, within one Chasm. Each has its own harness sign-ins, credentials and project roots, and the sidebar shows the active profile's projects."
+            }
             Self::Keys => "The file's own bindings, over the built-in ones.",
             Self::Commands => "Personal commands for the palette or a key, and popup sizes.",
             Self::Projects => {
                 "Where projects are found, what opens them and how worktrees are kept."
             }
             Self::All => "Every setting in force, as chasm config show lists them.",
+        }
+    }
+
+    /// The docs page that explains the section: the link's label and the
+    /// page's path on the docs site.
+    fn docs(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Profiles => Some(("Learn about profiles", "/profiles-and-history/#profiles")),
+            Self::Keys => Some(("Learn about keys", "/keyboard-shortcuts/")),
+            Self::Commands => Some((
+                "Learn about scripts and popups",
+                "/configuration/#keyboard-shortcuts-and-prefix-key",
+            )),
+            Self::Projects => Some(("Learn about worktrees", "/worktrees/")),
+            Self::All => Some(("Learn about config.yaml", "/configuration/")),
+            _ => None,
         }
     }
 
@@ -1067,6 +1085,23 @@ impl SettingsPage {
                         .child(section.about()),
                 )
             })
+            .children(section.docs().map(|(label, path)| {
+                let url = crate::menu_bar::docs_url(path);
+                div().pt(style::r(4.)).flex().child(
+                    div()
+                        .id("settings-docs")
+                        .relative()
+                        .children(target(|| "settings-docs"))
+                        .cursor_pointer()
+                        .ty(style::ty::LABEL)
+                        .text_color(style::accent())
+                        .hover(|s| s.underline())
+                        .child(label)
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            crate::dev_control::open_url(&url, cx)
+                        }),
+                )
+            }))
             .when(away == Some(Away::Daemon), |d| {
                 d.child(
                     div()

@@ -104,7 +104,7 @@ pub(crate) fn sections(config: &Config, parsed: &Parsed, rows: &mut Vec<Shown>) 
     let source = parsed.source("profiles");
     let Some(profiles) = &config.profiles else {
         let implicit = format!(
-            "(one, {}, with chasmd's own environment)",
+            "(none set, so one {} profile with your normal environment)",
             crate::profiles::IMPLICIT
         );
         row("profiles".to_owned(), implicit, source);

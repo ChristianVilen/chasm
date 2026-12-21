@@ -46,9 +46,13 @@ profiles:
     agy: false
 ```
 
+`label` and `color` set the name and dot shown in the sidebar (by default, the capitalized ID and a color by position). `default: true` marks the profile shown first and offered first for folders outside every profile's `roots`; without one, the first profile is the default. A harness directory left unset uses the standard one (`~/.claude`, `~/.codex`, `~/.pi/agent`), and without `gh_config_dir` every profile shares gh's own config, where gh picks the login by host.
+
 A few important details about how profile isolation works:
 
 - **No credential bleed**: When profiles are configured, agents, terminals, and hooks only receive credentials from their profile's harness directories and `env`, never ambient credentials from elsewhere on your machine.
+- **Directories have their own keys**: `env` can't set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `GH_CONFIG_DIR`, or `CHASM_` variables; use the profile's directory keys instead.
+- **A profile with errors isn't applied**: If any of a profile's keys is wrong (including a misspelled key), Chasm leaves the whole profile out until it's fixed rather than start agents with the wrong account.
 - **Sign in once per directory**: Chasm never creates missing harness config directories automatically, so a typo won't quietly look like a signed-out account. Sign in to each custom directory once before starting agents in that profile.
 - **Automatic project matching**: Any repository under a profile's `roots` is assigned to that profile automatically (when roots overlap, the deepest match wins). If you open a folder outside every profile's `roots`, Chasm asks which profile it belongs to.
 - **Per-profile harness toggles**: Set `codex: false`, `agy: false`, or `opencode: false` on a profile that doesn't have an account for that harness. (Because Antigravity shares a single login across profiles, turning `agy: false` keeps it out of profiles where you don't want it used.)

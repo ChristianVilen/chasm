@@ -35,6 +35,14 @@ pub const KEY_CONTEXT: &str = "MenuBar";
 /// Where "Report an Issue" goes.
 const ISSUES_URL: &str = "https://github.com/raine/chasm/issues";
 
+/// The docs site.
+const DOCS_URL: &str = "https://chasm.raine.dev";
+
+/// The URL of `path`, such as `/worktrees/`, on the docs site.
+pub fn docs_url(path: &str) -> String {
+    format!("{DOCS_URL}{path}")
+}
+
 /// Runs a [`Cmd`] from the menu bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, gpui::Action)]
 #[action(namespace = menu_bar, no_json)]
