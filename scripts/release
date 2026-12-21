@@ -89,7 +89,7 @@ echo "tagged $tag. Publish it with:"
 if [[ -n "$branch" ]]; then
   echo "  git push --atomic origin main $tag"
 else
-  echo "  git push --atomic origin HEAD:main $tag"
-  echo "then bring it into the local main from its checkout:"
-  echo "  git merge --no-edit $tag"
+  echo "  git push origin $tag"
+  echo "then, in the main checkout, merge it into main and push that:"
+  echo "  git merge --no-edit $tag && git push origin main"
 fi

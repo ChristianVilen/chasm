@@ -92,9 +92,10 @@ contains that feature's code.
 
 ## Cutting a release
 
-Agents keep merging into the local `main` while a release's checks run, so
-cut a release in a detached checkout of the commit whose notes were
-reviewed. Commits that land on `main` meanwhile wait for the next release:
+Agents keep merging into `main`, and pushing it, while a release's checks
+run, so cut a release in a detached checkout of the commit whose notes were
+reviewed and publish it by its tag alone. Commits that land on `main`
+meanwhile, locally or on GitHub, wait for the next release:
 
 ```sh
 git worktree add --detach ../chasm__worktrees/release-vX.Y.Z COMMIT
@@ -104,10 +105,10 @@ cd ../chasm__worktrees/release-vX.Y.Z
 There, write the `## Unreleased` section of `CHANGELOG.md` from the commits
 since the last tag (`git log vX.Y.Z..HEAD`), reading their `Changelog:`
 trailers, and commit it. Feature commits don't touch the changelog (see
-`AGENTS.md`). Push it with `git push origin HEAD:main`, which fails if
-`origin/main` has commits this checkout lacks, and wait for CI on it (see
-[Checks before tagging](#checks-before-tagging)). Fixes for failures in
-tests go on top, in the same checkout. Then:
+`AGENTS.md`). Push it to a branch of its own,
+`git push origin HEAD:refs/heads/release-vX.Y.Z`, and wait for CI on it
+(see [Checks before tagging](#checks-before-tagging)). Fixes for failures
+in tests go on top, in the same checkout, pushed to the same branch. Then:
 
 ```sh
 just release X.Y.Z
@@ -121,13 +122,22 @@ vX.Y.Z" and tags `vX.Y.Z`. It builds and pushes nothing. Publishing is
 pushing the tag, the command it prints:
 
 ```sh
-git push --atomic origin HEAD:main vX.Y.Z
+git push origin vX.Y.Z
 ```
 
-Then merge the release into the local `main` in the main checkout with
-`git merge --no-edit vX.Y.Z` and remove the release checkout with
-`git worktree remove`. On a `main` checkout nothing else is merging into,
-`just release` prints `git push --atomic origin main vX.Y.Z` instead.
+The tag starts the release workflow, which builds whatever commit the tag
+points at, so what moves `main` meanwhile can't change the release. Once
+it is pushed, merge the release into `main` in the main checkout and push
+that, then delete the release branch and remove the release checkout:
+
+```sh
+git merge --no-edit vX.Y.Z && git push origin main
+git push origin --delete release-vX.Y.Z
+git worktree remove ../chasm__worktrees/release-vX.Y.Z
+```
+
+On a `main` checkout nothing else is merging into, `just release` prints
+`git push --atomic origin main vX.Y.Z` instead.
 
 Follow the run with `gh run watch`. If only `update-tap` fails, the release
 is already public. Fix the tap or token and rerun just the failed job with
