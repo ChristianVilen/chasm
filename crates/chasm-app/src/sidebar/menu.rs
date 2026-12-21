@@ -1332,14 +1332,8 @@ pub fn project_menu(
             item("Clean up worktrees…", None, Pick::CleanUp(id.clone())),
             item("Recently removed…", None, Pick::RecentlyRemoved(id.clone())),
         ],
-        ProjectKind::Home => vec![
-            separator(),
-            disabled(
-                "Folder · no worktrees",
-                Some("Chasm never sets up git in Home".into()),
-                Pick::NewShell(id.clone()),
-            ),
-        ],
+        // Home never becomes a git project, so it has nothing here.
+        ProjectKind::Home => Vec::new(),
         ProjectKind::Folder => vec![
             separator(),
             entry(
@@ -1978,7 +1972,6 @@ pub(crate) mod tests {
             [
                 "New agent (~)",
                 "New shell (~)",
-                "-Folder · no worktrees (Chasm never sets up git in Home)",
                 "Focus on this project",
                 "-Close project (nothing to close)",
             ]
