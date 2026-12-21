@@ -30,6 +30,15 @@ use terminals::Command;
 pub const ACCEPT_FOR_SESSION: &str = "acceptForSession";
 const ACCEPT_FOR_SESSION_LABEL: &str = "Allow for this session";
 
+/// How Codex's report that its automatic reviewer approved a call starts,
+/// up to the risk it saw. The call itself shows, so the report doesn't.
+///
+/// Codex reports every review's outcome as a `guardianWarning`, whose text
+/// is all that tells an approval from a refusal: it names no review, comes
+/// before the review's `item/autoApprovalReview/completed`, and for some
+/// tools comes without one. Codex's own TUI tells them apart by this text.
+const REVIEW_APPROVED: &str = "Automatic approval review approved (";
+
 /// Decodes one run of Codex's app server: what chasm wrote to it and what
 /// it wrote back, in the order the shim observed them.
 ///
@@ -923,6 +932,10 @@ impl CodexMapper {
             // Codex trying HTTPS after a refused WebSocket says nothing
             // the signed-out turn doesn't.
             "warning" if self.unauthorized => {}
+            "guardianWarning"
+                if params["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with(REVIEW_APPROVED)) => {}
             "warning" | "guardianWarning" => {
                 if let Some(message) = params["message"].as_str().filter(|m| !m.trim().is_empty()) {
                     self.notice(message.to_owned(), out);

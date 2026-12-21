@@ -958,6 +958,117 @@ fn a_turn_refused_as_unauthorized_ends_signed_out_without_its_retries() {
     )));
 }
 
+/// What shows of an automatic review that Codex reports as `message`,
+/// then as `status` with `rationale`.
+fn review_errors(message: Option<&str>, status: &str, rationale: Option<&str>) -> Vec<String> {
+    let review = |method: &str, review: Value| {
+        (
+            false,
+            json!({"method": method, "params": {"threadId": "T", "turnId": "t", "reviewId": "r",
+                "targetItemId": "x", "review": review,
+                "action": {"type": "command", "source": "unifiedExec", "command": "ls", "cwd": "/w"}}}),
+        )
+    };
+    let [open, opened] = opened();
+    let mut steps = vec![
+        open,
+        opened,
+        turn_start("a"),
+        review(
+            "item/autoApprovalReview/started",
+            json!({"status": "inProgress"}),
+        ),
+    ];
+    steps.extend(message.map(|message| {
+        (
+            false,
+            json!({"method": "guardianWarning", "params": {"threadId": "T", "message": message}}),
+        )
+    }));
+    steps.push(review(
+        "item/autoApprovalReview/completed",
+        json!({"status": status, "rationale": rationale}),
+    ));
+    let events = feed(&steps);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::Raw { .. }))
+    );
+    errors(events)
+}
+
+fn errors(events: Vec<CanonicalEvent>) -> Vec<String> {
+    events
+        .into_iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::AgentError { message } => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_approved_automatic_review_adds_nothing() {
+    for (risk, authorization) in [("low", "high"), ("critical", "unknown")] {
+        let message = format!(
+            "Automatic approval review approved (risk: {risk}, authorization: {authorization}): \
+             Lists the files."
+        );
+        let shown = review_errors(Some(&message), "approved", Some("Lists the files."));
+        assert!(shown.is_empty(), "{shown:?}");
+    }
+    // An approval taken from an earlier score comes without a warning.
+    assert!(review_errors(None, "approved", Some("Scored low.")).is_empty());
+}
+
+#[test]
+fn an_automatic_review_that_does_not_approve_shows_its_reason_once() {
+    let denied = "Automatic approval review denied (risk: high, authorization: low): \
+                  Automatic approval review approved (risk: low, says the file.";
+    let timed_out = "Automatic approval review timed out while evaluating the requested approval.";
+    let failed = "Automatic approval review failed: authorization changed before approval \
+                  could be applied";
+    let too_big = "Automatic approval review failed: the complete action and minimum review \
+                   context exceed the reviewer input budget";
+    for (message, status) in [
+        (denied, "denied"),
+        (timed_out, "timedOut"),
+        (failed, "denied"),
+        (too_big, "aborted"),
+        ("Automatic approval review says something new", "denied"),
+    ] {
+        assert_eq!(
+            review_errors(Some(message), status, Some(message)),
+            [message]
+        );
+    }
+}
+
+#[test]
+fn warnings_that_are_not_an_approval_show() {
+    let too_many = "Automatic approval review rejected too many approval requests for this turn \
+                    (3 consecutive, 3 in the last 50 reviews); interrupting the turn.";
+    // Only the reviewer's own channel reports approvals.
+    let quoted = format!("{REVIEW_APPROVED}quoted by another warning)");
+    let events = feed(&[
+        turn_start("a"),
+        (
+            false,
+            json!({"method": "guardianWarning", "params": {"threadId": "T", "message": too_many}}),
+        ),
+        (
+            false,
+            json!({"method": "warning", "params": {"threadId": "T", "message": quoted}}),
+        ),
+        (
+            false,
+            json!({"method": "configWarning", "params": {"summary": "Unknown key"}}),
+        ),
+    ]);
+    assert_eq!(errors(events), [too_many, &quoted, "Unknown key"]);
+}
+
 /// Accepting for the session allows calls like it from then on;
 /// accepting once doesn't.
 #[test]
