@@ -119,6 +119,7 @@ A few fast patterns for bouncing between chats and shells:
 | Stop running turn (when composer is empty) | `Esc` |
 | Rewind conversation & files (when idle) | `Esc Esc` |
 | Answer multiple-choice agent question | `1`–`9` (`Enter` to advance / submit) |
+| Move to the agent's open inline question, so digits answer it (press again to return) | `Tab` |
 | Cycle agent (before first message) / mode (after) | `⇧Tab` |
 | Increase / decrease reasoning effort | `⌥↑` / `⌥↓` (`Alt+Up` / `Alt+Down`) |
 | Stash draft | `⌘S` (macOS) / `Ctrl+S` (Linux/Windows) |

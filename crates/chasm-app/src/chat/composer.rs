@@ -2302,6 +2302,7 @@ impl ChatView {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(Self::focus_question))
             .on_action(cx.listener(|this, _: &Stop, window, cx| {
                 if this.close_stash(cx) {
                     return;

@@ -28,7 +28,7 @@ The composer supports a few shortcuts that work consistently across harnesses:
 
 ## Approvals
 
-When an agent wants to run a shell command or edit files outside its current permission mode, Chasm pauses the turn and shows an inline approval card right above the composer. You can approve or deny the action directly from the card (or adjust the session's permission mode in the composer footer to grant more autonomy). When an agent asks a multiple-choice question, press `1`–`9` to pick an option directly (`Esc` leaves the composer if you're typing so digits pick again).
+When an agent wants to run a shell command or edit files outside its current permission mode, Chasm pauses the turn and shows an inline approval card right above the composer. You can approve or deny the action directly from the card (or adjust the session's permission mode in the composer footer to grant more autonomy). When an agent asks a multiple-choice question, press `1`–`9` to pick an option directly (`Esc` leaves the composer if you're typing so digits pick again). A question shown inside the conversation doesn't pause the agent, so `Esc` still stops the turn there: press `Tab` in the composer to move to the question, then a digit to answer it.
 
 ![Agent chat showing an inline command approval prompt and composer controls](../../assets/screenshots/approval.png)
 

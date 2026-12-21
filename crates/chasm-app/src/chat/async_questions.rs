@@ -15,22 +15,23 @@ use gpui::{
     div, prelude::*, px,
 };
 
-use super::dock::key_hint;
+use super::dock::{key_hint, key_hint_after};
 use super::model::{Row, RowKey, rehash};
 use super::{ChatView, Mode, composer::Turn, rows::plain, ui};
 use crate::actions::Busy;
 use crate::icons::{Icon, icon};
 use crate::style::{self, Typed as _};
 
-actions!(async_answer, [LeaveAnswer]);
+actions!(async_answer, [LeaveAnswer, FocusQuestion]);
 
-/// Binds the keys of an inline answer's field.
+/// Binds the keys of an inline answer's field, and the composer's Tab,
+/// which goes to the question. Esc can't: it stops the turn, and an inline
+/// question stays open while the agent works.
 pub(super) fn bind(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(
-        "escape",
-        LeaveAnswer,
-        Some("AsyncAnswer > Editor"),
-    )]);
+    cx.bind_keys([
+        KeyBinding::new("escape", LeaveAnswer, Some("AsyncAnswer > Editor")),
+        KeyBinding::new("tab", FocusQuestion, Some("Composer > Editor")),
+    ]);
 }
 
 /// Where a question stands.
@@ -237,6 +238,23 @@ impl ChatView {
             && self.can_answer_async(q, cx)
             && self.hub.read(cx).state().can_act())
         .then(|| q.clone())
+    }
+
+    /// Tab in the composer: the transcript takes the keys, so digits answer
+    /// the keyed question. Without one, Tab is the editor's.
+    pub(super) fn focus_question(
+        &mut self,
+        _: &FocusQuestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.keyed_async(cx).is_none() {
+            cx.propagate();
+            return;
+        }
+        let transcript = self.selection.focus_handle(cx);
+        window.focus(&transcript, cx);
+        cx.notify();
     }
 
     /// A digit key on the keyed question: an option answers it, and the
@@ -504,9 +522,14 @@ impl ChatView {
             .child(list)
             .child(
                 ui::card_foot(false)
-                    // Only while the digits would answer: a text field
-                    // keeps its keys, and Esc there is the turn's.
-                    .children((keyed && self.async_shown.0.is_none()).then(|| key_hint(n, None)))
+                    // Only while the digits would answer, or would after
+                    // the composer's Tab: other text fields keep their keys.
+                    .children(match self.async_shown.0 {
+                        _ if !keyed => None,
+                        None => Some(key_hint(n, None)),
+                        Some("composer") => Some(key_hint_after("tab", n)),
+                        Some(_) => None,
+                    })
                     .child(div().flex_1())
                     .child("A regular reply moves on without answering"),
             )
@@ -718,8 +741,17 @@ mod tests {
         q: &AsyncQuestion,
         cx: &'a mut TestAppContext,
     ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+        mount_question_with(q, live(1, "draft"), cx)
+    }
+
+    /// The question in a first chat whose session is as `first` has it.
+    fn mount_question_with<'a>(
+        q: &AsyncQuestion,
+        first: chasm_protocol::LiveSnapshot,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
         let (chats, cx) = mount_split(cx);
-        serve_live(cx, (1..=3).map(|n| (n, live(1, "draft"))).collect(), 0);
+        serve_live(cx, vec![(1, first), (2, live(1, "")), (3, live(1, ""))], 0);
         let mut ask = row(1, "", ItemStatus::Complete);
         ask.item.body = ItemBody::AsyncQuestions {
             context: String::new(),
@@ -1045,12 +1077,80 @@ mod tests {
             assert!(chat.editor.read(cx).text().contains('1'));
         });
         // Esc stays the composer's and the turn's: an inline question
-        // doesn't take it to hand the digits over.
+        // doesn't take it to hand the digits over. Tab does that.
         cx.simulate_keystrokes("escape 1");
         frames(cx);
         assert!(sent(&chat, cx).is_empty());
         chat.read_with(cx, |chat, cx| {
             assert_eq!(chat.editor.read(cx).text().matches('1').count(), 2);
+        });
+    }
+
+    fn focus_composer(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        frames(cx);
+    }
+
+    #[gpui::test]
+    fn tab_in_the_composer_hands_the_digits_to_the_question_and_back(cx: &mut TestAppContext) {
+        let q = question("q");
+        let (chat, cx) = mount_question(&q, cx);
+        focus_composer(&chat, cx);
+        assert!(cx.debug_bounds("key-hint-after").is_some());
+        cx.simulate_keystrokes("tab");
+        frames(cx);
+        cx.update(|window, cx| {
+            assert!(chat.read(cx).selection.focus_handle(cx).is_focused(window));
+        });
+        assert!(cx.debug_bounds("key-hint-after").is_none());
+        // Tab again, or typing anything but a digit, is the composer's.
+        cx.simulate_keystrokes("tab x tab y tab");
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.editor.read(cx).text(), "draftxy");
+        });
+        cx.simulate_keystrokes("1");
+        frames(cx);
+        assert_eq!(sent(&chat, cx), [reply(&q, "Blue")]);
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.editor.read(cx).text(), "draftxy", "the draft stays");
+        });
+    }
+
+    #[gpui::test]
+    fn tab_reaches_the_question_while_a_turn_runs_without_stopping_it(cx: &mut TestAppContext) {
+        let q = question("q");
+        let running = crate::chat::tests::running_live();
+        let (chat, cx) = mount_question_with(&q, running, cx);
+        focus_composer(&chat, cx);
+        cx.simulate_keystrokes("tab 1");
+        frames(cx);
+        chat.read_with(cx, |chat, cx| {
+            let mut sent = chat.actions.read(cx).prompts.all(chat.session);
+            let prompt = sent.next().expect("the answer");
+            assert_eq!(prompt.text, reply(&q, "Blue"));
+            assert_eq!(prompt.mode, SendMode::Steer);
+            let stop = crate::actions::Busy::Interrupt(chat.session);
+            assert!(!chat.actions.read(cx).is_busy(&stop));
+        });
+    }
+
+    #[gpui::test]
+    fn tab_is_the_editor_s_once_no_question_is_open(cx: &mut TestAppContext) {
+        let q = question("q");
+        let (chat, cx) = mount_question(&q, cx);
+        focus_composer(&chat, cx);
+        cx.simulate_keystrokes("tab 1");
+        frames(cx);
+        focus_composer(&chat, cx);
+        cx.simulate_keystrokes("tab");
+        frames(cx);
+        cx.update(|window, cx| {
+            let chat = chat.read(cx);
+            assert!(chat.editor.focus_handle(cx).is_focused(window));
+            assert_ne!(chat.editor.read(cx).text(), "draft", "it indents");
         });
     }
 

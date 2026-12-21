@@ -2741,19 +2741,41 @@ pub(super) fn key_hint(n: usize, typing: Option<&'static str>) -> Div {
     if let Some(field) = typing {
         return keys_off(field);
     }
+    hint_line().child("Press").child(digits(n)).child("to pick")
+}
+
+/// "Press `key` then 1–N to pick": the text field that has focus gives
+/// the keys up on `key`.
+pub(super) fn key_hint_after(key: &'static str, n: usize) -> Div {
+    hint_line()
+        .debug_selector(|| "key-hint-after".to_owned())
+        .child("Press")
+        .child(kbd(key, Cap::Outline))
+        .child("then")
+        .child(digits(n))
+        .child("to pick")
+}
+
+fn hint_line() -> Div {
     div()
         .flex()
         .items_center()
         .gap(style::space::S5)
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
-        .child("Press")
+}
+
+/// The caps of the digits 1 to `n`.
+fn digits(n: usize) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(style::space::S5)
         .child(kbd("1", Cap::Outline))
         .when(n > 1, |d| {
             d.child("–")
                 .child(kbd(SharedString::from(n.to_string()), Cap::Outline))
         })
-        .child("to pick")
 }
 
 /// The button's action and optional grant. Rules name the command or
