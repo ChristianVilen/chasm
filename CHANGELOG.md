@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- New: Ask an agent to [watch something in the background](https://chasm.raine.dev/watches/) and tell you in the same chat when it finds a match. Review the command and schedule before starting the watch.
+- New: Check watch results with a Claude, Codex or Pi model, or skip the model for exact matches.
+- New: Schedule watches and heartbeats at local clock times, such as 9 am every weekday, with cron expressions.
+- New: Chasm detects when Claude Code, Codex or Antigravity needs sign-in. Use the Sign in button or `/login` to sign in from Chasm.
+- New: Choose which agents new sessions offer, reorder them and set their default agent and starting modes in Settings → Agents.
+- New: Notification sounds work on Linux and Windows. Preview sounds in Settings or add your own with Choose a file…
+- New: Right-click a file link in chat and choose Open diff to see the latest turn that changed it.
+- New: Code blocks show filenames when supplied and let you toggle line wrapping individually.
+- New: Copy recent terminal context from the terminal menu to copy the screen and up to 800 lines of scrollback.
+- New: Right-click a local video link in chat to copy its path, open it in your editor or reveal it in your file manager.
+- UX: Streaming replies scroll smoothly as new lines arrive, with the status line staying in place.
+- UX: Pastes over 5,000 characters become chips. Use ⇧⌘V on macOS or Ctrl+Shift+V on Linux and Windows to paste as editable text.
+- UX: The selected session’s context menu shows your keyboard shortcuts.
+- UX: Open Settings with Ctrl+, on Linux and Windows.
+- UX: Start a new worktree with Ctrl+Alt+N on Linux.
+- UX: Settings explains profiles and links pages edited through the config file to their documentation.
+- UX: Find “Newest models only” under Codex in Settings → Agents.
+- UX: Terminal settings show the font Chasm actually uses.
+- UX: Enable notification banners without an extra confirmation on Linux and Windows. Dialogs follow Chasm’s theme and wrap long messages.
+- UX: Claude.ai connectors waiting for sign-in no longer turn the composer’s MCP button amber.
+- UX: Worktree headers stay in place when the first session appears.
+- UX: Linux windows keep their rounded corners when you hide the sidebar or switch panes.
+- Changed: Notification sounds from another platform now report a configuration error. Choose a local sound in Settings → Notifications.
+- Changed: The internal record retention setting is now available only in the config file as `retention.keep`. It doesn’t affect transcripts or prompt history.
+- Fix: Local images in replies no longer blink while the agent keeps working.
+- Fix: On Linux, agents and terminals started after waking from suspend show their CPU and memory use again.
+- Fix: Opening a link while an older Chasm runs on macOS asks you to quit it instead of failing with “Socket is not connected”.
+
 ## v0.1.6 (2026-12-21)
 
 - New: Run OpenCode 2.x agents in Chasm with Build and Plan modes.
