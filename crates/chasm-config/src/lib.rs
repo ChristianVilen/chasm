@@ -73,9 +73,9 @@ pub mod worktree;
 use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
     Diagnostic, GhosttyTerminal, Lock, NotificationSound, NotificationSounds, OutsideProcesses,
-    PaddingColor, PopupScope, Script, Setting, Severity, SidebarSort, Source, SpinnerColor,
-    SpinnerStyle, TerminalColors, TerminalFont, TerminalThemeSetting, ThemeId, ThemeSetting,
-    UsageMeters,
+    PaddingColor, PopupScope, Script, Setting, Severity, SidebarSort, SoundPlatform, Source,
+    SpinnerColor, SpinnerStyle, TerminalColors, TerminalFont, TerminalThemeSetting, ThemeId,
+    ThemeSetting, UsageMeters,
 };
 
 /// Names the config file instead of the default location.
@@ -314,7 +314,7 @@ fn show_sound(sound: &Option<NotificationSound>) -> String {
 }
 
 fn notification_sound(node: &Node) -> Result<Option<NotificationSound>, String> {
-    let text = scalar(node, "a macOS sound name or none")?;
+    let text = scalar(node, "a sound name, a sound file or none")?;
     if text.trim() == "none" {
         Ok(None)
     } else {

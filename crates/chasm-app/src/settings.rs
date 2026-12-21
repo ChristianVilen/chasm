@@ -16,8 +16,8 @@ use std::collections::HashMap;
 
 use chasm_client::View;
 use chasm_config::{
-    Diagnostic, Lock, NotificationSound, Setting, Severity, Source, SpinnerColor, SpinnerStyle,
-    ThemeId, ThemeSetting,
+    Diagnostic, Lock, NotificationSound, Setting, Severity, SoundPlatform, Source, SpinnerColor,
+    SpinnerStyle, ThemeId, ThemeSetting,
 };
 use chasm_model::Harness;
 use chasm_protocol::{ActResult, Action, AppConfig, FetchError, FetchReq, RootStatus, Topic};
@@ -149,6 +149,50 @@ const AGENTS: &[Row] = &[
         Control::Select(&[("haiku", "haiku"), ("sonnet", "sonnet"), ("opus", "opus")]),
     ),
 ];
+
+/// What the sound menus' "Choose a file…" writes, never a sound's name.
+const CHOOSE_SOUND: &str = "\0choose";
+
+/// How long a sound the keyboard selects waits for the next before it
+/// plays.
+const PREVIEW_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+
+fn is_sound(key: &str) -> bool {
+    key.starts_with("notifications.sound.")
+}
+
+/// A sound menu with `value` chosen: no sound, this machine's built-in
+/// sounds, the files in the user's sounds directory, and a file to choose.
+fn sound_rows(value: &str) -> Vec<MenuItem<Option<String>>> {
+    let item = |name: &str, label: &str| {
+        MenuItem::action(label.to_owned(), Some(name.to_owned())).checked(name == value)
+    };
+    let mut built_in = chasm_ui::sound::available();
+    let mut files = chasm_ui::sound::user_files();
+    let listed = value == "none"
+        || built_in.iter().any(|(name, _)| *name == value)
+        || files.iter().any(|file| file == value);
+    if !listed {
+        // A sound set but missing here still shows, chosen.
+        match (SoundPlatform::CURRENT.built_in().iter()).find(|(name, _)| *name == value) {
+            Some(&sound) => built_in.push(sound),
+            None => files.push(value.to_owned()),
+        }
+    }
+    let mut rows = vec![item("none", "No sound")];
+    rows.extend(built_in.iter().map(|(name, label)| item(name, label)));
+    rows.push(MenuItem::separator());
+    rows.push(MenuItem::heading(format!(
+        "Your sounds in {}",
+        SoundPlatform::CURRENT.user_dir()
+    )));
+    rows.extend(files.iter().map(|file| item(file, file)));
+    rows.push(MenuItem::action(
+        "Choose a file…",
+        Some(CHOOSE_SOUND.to_owned()),
+    ));
+    rows
+}
 
 const NOTIFICATIONS: &[Row] = &[
     row(
@@ -502,6 +546,8 @@ pub struct SettingsPage {
     /// Monotonic counter incremented whenever `last_config` changes.
     config_rev: u64,
     roots: Roots,
+    /// Counts sound previews, the latest the one to play.
+    preview_seq: u64,
     _observe: Vec<Subscription>,
 }
 
@@ -560,6 +606,7 @@ impl SettingsPage {
             last_config,
             config_rev: 0,
             roots: Roots::default(),
+            preview_seq: 0,
             _observe: observe,
         }
     }
@@ -1608,15 +1655,11 @@ impl SettingsPage {
                 self.select(key, items, Some(value), locked, cx)
             }
             Control::Sound => {
-                let mut items = vec![(Some("none".to_owned()), "No sound".to_owned())];
-                items.extend(
-                    (NotificationSound::NAMES.iter())
-                        .map(|n| (Some((*n).to_owned()), (*n).to_owned())),
-                );
-                if value != "none" && !NotificationSound::NAMES.contains(&value) {
-                    items.push((Some(value.to_owned()), value.to_owned()));
-                }
-                self.select(key, items, Some(value), locked, cx)
+                let label = match value {
+                    "none" => "No sound",
+                    value => NotificationSound::label(value),
+                };
+                self.select_menu(key, label.to_owned(), locked, || sound_rows(value), cx)
             }
             Control::Theme => {
                 let label = ThemeSetting::parse(value)
@@ -1877,6 +1920,79 @@ impl SettingsPage {
         }
     }
 
+    /// Writes what the menu for `key` picked. A sound plays as it is
+    /// picked, and choosing a file asks for it first.
+    fn pick(&mut self, key: &'static str, pick: Option<String>, cx: &mut Context<Self>) {
+        if is_sound(key) {
+            match pick.as_deref() {
+                Some(CHOOSE_SOUND) => return self.choose_sound(key, cx),
+                Some(name) => self.preview_sound(name, false, cx),
+                None => {}
+            }
+        }
+        self.set(key, pick, cx);
+    }
+
+    /// Plays the sound `name` names, replacing the one playing. One
+    /// `settle`s first, played only if no other preview followed it within
+    /// [`PREVIEW_SETTLE`], so that keying through a menu plays where it
+    /// stops rather than every sound on the way.
+    fn preview_sound(&mut self, name: &str, settle: bool, cx: &mut Context<Self>) {
+        self.preview_seq += 1;
+        let Ok(sound) = name.parse::<NotificationSound>() else {
+            return;
+        };
+        if !settle {
+            return chasm_ui::sound::play(&sound);
+        }
+        let seq = self.preview_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PREVIEW_SETTLE).await;
+            let _ = this.update(cx, |this, _| {
+                if this.preview_seq == seq {
+                    chasm_ui::sound::play(&sound);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Asks for a sound file, copies it into the user's sounds directory
+    /// and writes it as `key`, playing it.
+    fn choose_sound(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+        let Some(chosen) = crate::folder_dialog::choose_file("Choose", cx) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let imported = match chosen.await {
+                Ok(Some(path)) => {
+                    let import = async move { chasm_ui::sound::import(&path) };
+                    cx.background_spawn(import)
+                        .await
+                        .map_err(|why| format!("Couldn't add the sound: {why}."))
+                }
+                Ok(None) => return,
+                Err(()) => Err(format!(
+                    "The file chooser didn't open. Put the sound file in {} and choose it here.",
+                    SoundPlatform::CURRENT.user_dir()
+                )),
+            };
+            let _ = this.update(cx, |this, cx| match imported {
+                Ok(name) => {
+                    this.preview_sound(&name, false, cx);
+                    this.set(key, Some(name), cx);
+                }
+                Err(why) => {
+                    this.refused = Some((key.to_owned(), why));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// A menu of values for `key`, each what picking it writes (`None`
     /// takes the key out of the file) and its label; `chosen` is the
     /// value in force.
@@ -1937,11 +2053,14 @@ impl SettingsPage {
             anchored_menu(
                 menu_panel(
                     &rows,
-                    move |pick: Option<String>, window, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            window.focus(&this.focus, cx);
-                            this.set(key, pick, cx);
-                        });
+                    {
+                        let this = this.clone();
+                        move |pick: Option<String>, window, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                window.focus(&this.focus, cx);
+                                this.pick(key, pick, cx);
+                            });
+                        }
                     },
                     move |window, cx| {
                         let _ = dismiss.update(cx, |this, cx| {
@@ -1951,7 +2070,14 @@ impl SettingsPage {
                         });
                     },
                 )
-                .owner(owner),
+                .owner(owner)
+                .when(is_sound(key), |panel| {
+                    panel.on_select(move |pick, cx| {
+                        if let Some(name) = pick {
+                            let _ = this.update(cx, |this, cx| this.preview_sound(name, true, cx));
+                        }
+                    })
+                }),
             )
             .anchor(gpui::Anchor::TopRight)
             .offset_y(style::r(4.))

@@ -36,7 +36,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
         &[],
         "editor: zed\nui: { text_size: 16 }\nterminal: { cursor_blink: true }\n\
          sidebar: { outside_processes: all }\n\
-         notifications: { sound: { needs_you: Glass, finished: Ping, shell: Pop } }\n",
+         notifications: { sound: { needs_you: glass.wav, finished: ping.wav, shell: pop.wav } }\n",
     );
     let mut app = App::new(&live);
     let handle = app.subscribe(Topic::Workspace {});
@@ -52,9 +52,9 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert_eq!(
         first.notification_sounds,
         chasm_config::NotificationSounds {
-            needs_you: Some("Glass".parse().unwrap()),
-            finished: Some("Ping".parse().unwrap()),
-            shell: Some("Pop".parse().unwrap()),
+            needs_you: Some("glass.wav".parse().unwrap()),
+            finished: Some("ping.wav".parse().unwrap()),
+            shell: Some("pop.wav".parse().unwrap()),
         }
     );
 

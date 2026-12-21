@@ -66,3 +66,38 @@ pub fn choose_files(cx: &App) -> Option<impl Future<Output = Result<Vec<PathBuf>
         }
     })
 }
+
+/// Asks the user for one file, the dialog's button saying `prompt`: the
+/// file chosen, `None` if cancelled, `Err` if the dialog failed, as where
+/// Linux has no desktop portal for it. In a controlled demo it answers with
+/// the first file its `pick` command queued, or `None` at once without any.
+pub fn choose_file(
+    prompt: &'static str,
+    cx: &App,
+) -> Option<impl Future<Output = Result<Option<PathBuf>, ()>> + use<>> {
+    let picked = match crate::dev_control::enabled() {
+        true => Some(crate::dev_control::take_picked()?),
+        false => None,
+    };
+    let chosen = picked.is_none().then(|| {
+        cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        })
+    });
+    Some(async move {
+        let Some(chosen) = chosen else {
+            return Ok(picked.unwrap_or_default().into_iter().next());
+        };
+        match chosen.await {
+            Ok(Ok(paths)) => Ok(paths.and_then(|p| p.into_iter().next())),
+            Ok(Err(e)) => {
+                eprintln!("chasm-app: the file dialog failed: {e:#}");
+                Err(())
+            }
+            Err(_) => Err(()),
+        }
+    })
+}

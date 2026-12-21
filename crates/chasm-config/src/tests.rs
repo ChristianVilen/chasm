@@ -82,10 +82,13 @@ fn notification_sounds_merge_and_validate_per_kind() {
         config("").notification_sounds,
         NotificationSounds::default()
     );
-    let parsed = parse(
-        "notifications:\n  sound: { needs_you: Glass, finished: Ping, shell: none }\n\
-         channels:\n  dev-x:\n    notifications:\n      sound: { needs_you: none, finished: Invalid, shell: Pop }",
-    );
+    let [(a, _), (b, _), (c, _), (d, _), ..] = *SoundPlatform::CURRENT.built_in() else {
+        panic!("too few built-in sounds");
+    };
+    let parsed = parse(&format!(
+        "notifications:\n  sound: {{ needs_you: {a}, finished: {b}, shell: none }}\n\
+         channels:\n  dev-x:\n    notifications:\n      sound: {{ needs_you: none, finished: Invalid, shell: {c} }}",
+    ));
     assert_eq!(parsed.diagnostics.len(), 1);
     assert_eq!(
         parsed.diagnostics[0].key.as_deref(),
@@ -101,43 +104,57 @@ fn notification_sounds_merge_and_validate_per_kind() {
         rows,
         [
             ("none", Source::Channel),
-            ("Ping", Source::File),
-            ("Pop", Source::Channel)
+            (b, Source::File),
+            (c, Source::Channel)
         ]
     );
 
-    for file in ["Notify.wav", "A short chime.aiff", "tone.caf"] {
-        let sounds =
-            config(&format!("notifications:\n  sound:\n    finished: {file}")).notification_sounds;
-        assert_eq!(sounds.finished.as_ref().unwrap().name(), file);
-        let json = serde_json::to_string(&sounds).unwrap();
-        assert_eq!(
-            serde_json::from_str::<NotificationSounds>(&json).unwrap(),
-            sounds
-        );
+    for ext in SoundPlatform::CURRENT.extensions() {
+        for file in [format!("Notify.{ext}"), format!("A short chime.{ext}")] {
+            let sounds = config(&format!("notifications:\n  sound:\n    finished: {file}"))
+                .notification_sounds;
+            assert_eq!(sounds.finished.as_ref().unwrap().name(), file);
+            let json = serde_json::to_string(&sounds).unwrap();
+            assert_eq!(
+                serde_json::from_str::<NotificationSounds>(&json).unwrap(),
+                sounds
+            );
+        }
     }
 
+    // Another platform's sound is refused with whose it is.
+    let foreign = match SoundPlatform::CURRENT {
+        SoundPlatform::MacOs => "message-new-instant",
+        _ => "Glass",
+    };
+    let parsed = parse(&format!(
+        "notifications:\n  sound:\n    needs_you: {foreign}"
+    ));
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert!(
+        parsed.diagnostics[0].message.contains(" sound; on "),
+        "{}",
+        parsed.diagnostics[0].message
+    );
+
     for bad in [
-        "../Glass",
-        "../test.wav",
-        "/tmp/file.caf",
-        "bad.mp3",
-        ".wav",
-        "''",
-        "[Ping]",
-        "false",
+        format!("../{a}"),
+        "../test.wav".to_owned(),
+        "/tmp/file.wav".to_owned(),
+        "bad.mp3".to_owned(),
+        ".wav".to_owned(),
+        "''".to_owned(),
+        format!("[{a}]"),
+        "false".to_owned(),
     ] {
         let parsed = parse(&format!(
-            "notifications:\n  sound: {{ needs_you: {bad}, shell: Tink }}"
+            "notifications:\n  sound: {{ needs_you: {bad}, shell: {d} }}"
         ));
         assert_eq!(parsed.diagnostics.len(), 1, "{bad}");
         assert_eq!(parsed.diagnostics[0].severity, Severity::Error);
         let sounds = parsed.config.unwrap().notification_sounds;
         assert_eq!(sounds.needs_you, None);
-        assert_eq!(
-            sounds.shell.as_ref().map(NotificationSound::name),
-            Some("Tink")
-        );
+        assert_eq!(sounds.shell.as_ref().map(NotificationSound::name), Some(d));
     }
 }
 

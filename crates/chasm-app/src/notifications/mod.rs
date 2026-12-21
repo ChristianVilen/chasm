@@ -878,7 +878,7 @@ fn last_workspace_sounds_survive_a_reconnect() {
             .needs_you
             .as_ref()
             .map(chasm_config::NotificationSound::name),
-        Some("Glass")
+        Some("glass.wav")
     );
 }
 

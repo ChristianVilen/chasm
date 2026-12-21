@@ -63,8 +63,8 @@
             "popup_shell_scope": "Global"
           },
           "notification_sounds": {
-            "needs_you": "Glass",
-            "finished": "Ping",
+            "needs_you": "glass.wav",
+            "finished": "ping.wav",
             "shell": null
           },
           "diagnostics": [

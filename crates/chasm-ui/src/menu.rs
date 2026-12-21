@@ -450,12 +450,14 @@ impl<E: StatefulInteractiveElement> MenuTrigger for E {}
 
 type Pick<A> = Rc<dyn Fn(A, &mut Window, &mut App)>;
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
+type Select<A> = Rc<dyn Fn(&A, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct MenuPanel<A: Clone + 'static> {
     items: Vec<MenuItem<A>>,
     on_pick: Pick<A>,
     on_dismiss: Dismiss,
+    on_select: Option<Select<A>>,
     popup: bool,
     /// One line per item, its label in a column at least this wide
     /// (`.mrow.mm`).
@@ -473,6 +475,13 @@ impl<A: Clone + 'static> MenuPanel<A> {
     /// widens the rows again.
     pub fn filterable(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.filter = Some(placeholder.into());
+        self
+    }
+
+    /// Calls `on_select` with an item's action when the keyboard moves
+    /// the selection onto it.
+    pub fn on_select(mut self, on_select: impl Fn(&A, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(on_select));
         self
     }
 
@@ -536,6 +545,7 @@ pub fn menu_panel<A: Clone + 'static>(
         items: items.to_vec(),
         on_pick: Rc::new(on_pick),
         on_dismiss: Rc::new(on_dismiss),
+        on_select: None,
         popup: false,
         described: None,
         owner: None,
@@ -735,11 +745,22 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         let navigate = {
             let state = state.clone();
             let enabled = enabled.clone();
+            let items = self.items.clone();
+            let on_select = self.on_select.clone();
             move |backwards, cx: &mut App| {
-                state.update(cx, |state, cx| {
+                let selected = state.update(cx, |state, cx| {
+                    let before = state.selected;
                     state.select(next_enabled(&enabled, state.selected, backwards));
                     cx.notify();
-                })
+                    state.selected.filter(|now| before != Some(*now))
+                });
+                if let Some(on_select) = &on_select
+                    && let Some(action) = selected
+                        .and_then(|ix| items.get(ix))
+                        .and_then(|item| item.action.as_ref())
+                {
+                    on_select(action, cx);
+                }
             }
         };
         let mut panel = panel()
@@ -1283,6 +1304,37 @@ mod tests {
                 .filterable("Filter"),
             )
         }
+    }
+
+    /// Long(3), noting what the keyboard selects.
+    struct Selecting(Vec<usize>);
+
+    impl gpui::Render for Selecting {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+            let view = cx.entity();
+            gpui::div().child(
+                super::menu_panel(&Long(3).items(), |_, _, _| {}, |_, _| {})
+                    .on_select(move |ix, cx| view.update(cx, |view, _| view.0.push(*ix))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_keyboard_tells_each_item_it_selects(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (view, cx) = cx.add_window_view(|_, _| Selecting(Vec::new()));
+        cx.run_until_parked();
+        // Down wraps from the last item to the first, past the heading.
+        cx.simulate_keystrokes("down down down down up");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.0.clone()),
+            [1, 2, 3, 1, 3]
+        );
     }
 
     fn five_rows(

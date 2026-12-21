@@ -604,7 +604,7 @@ impl std::fmt::Display for SpinnerColor {
     }
 }
 
-/// `notifications.sound`: macOS banner sounds, silent unless named.
+/// `notifications.sound`: the sounds alerts play, silent unless named.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationSounds {
     pub needs_you: Option<NotificationSound>,
@@ -612,30 +612,215 @@ pub struct NotificationSounds {
     pub shell: Option<NotificationSound>,
 }
 
-/// A built-in macOS sound name or a filename in the user's Library/Sounds.
+/// The platforms whose sounds differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundPlatform {
+    /// System sounds in `/System/Library/Sounds`, files in `~/Library/Sounds`.
+    MacOs,
+    /// The freedesktop sound theme's sounds, files in
+    /// `~/.local/share/sounds`.
+    Linux,
+    /// The sound scheme's event sounds, files in `%LOCALAPPDATA%\chasm\sounds`.
+    Windows,
+}
+
+impl SoundPlatform {
+    /// The platform this is built for.
+    pub const CURRENT: Self = if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else if cfg!(windows) {
+        Self::Windows
+    } else {
+        Self::Linux
+    };
+
+    const ALL: [Self; 3] = [Self::MacOs, Self::Linux, Self::Windows];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::MacOs => "macOS",
+            Self::Linux => "Linux",
+            Self::Windows => "Windows",
+        }
+    }
+
+    /// Its built-in sounds, each its name in config and its label.
+    pub fn built_in(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::MacOs => NotificationSound::MACOS,
+            Self::Linux => NotificationSound::FREEDESKTOP,
+            Self::Windows => NotificationSound::WINDOWS,
+        }
+    }
+
+    /// A few of its built-in names, for a message.
+    fn examples(self) -> &'static str {
+        match self {
+            Self::MacOs => "Glass, Ping or Pop",
+            Self::Linux => "message-new-instant, complete or bell",
+            Self::Windows => "SystemNotification, SystemAsterisk or Notification.IM",
+        }
+    }
+
+    /// The extensions of the sound files it plays.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::MacOs => &["wav", "aiff", "caf"],
+            Self::Linux => &["wav", "oga", "ogg", "flac"],
+            Self::Windows => &["wav"],
+        }
+    }
+
+    /// Where the user's own sound files are, as the docs name it.
+    pub fn user_dir(self) -> &'static str {
+        match self {
+            Self::MacOs => "~/Library/Sounds",
+            Self::Linux => "~/.local/share/sounds",
+            Self::Windows => "%LOCALAPPDATA%\\chasm\\sounds",
+        }
+    }
+}
+
+/// A built-in sound's name or the filename of a sound in the user's
+/// sounds directory, both checked against [`SoundPlatform::CURRENT`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NotificationSound(String);
 
 impl NotificationSound {
-    pub const NAMES: &[&str] = &[
-        "Basso",
-        "Blow",
-        "Bottle",
-        "Frog",
-        "Funk",
-        "Glass",
-        "Hero",
-        "Morse",
-        "Ping",
-        "Pop",
-        "Purr",
-        "Sosumi",
-        "Submarine",
-        "Tink",
+    /// macOS's system sounds, in `/System/Library/Sounds`.
+    pub const MACOS: &[(&str, &str)] = &[
+        ("Basso", "Basso"),
+        ("Blow", "Blow"),
+        ("Bottle", "Bottle"),
+        ("Frog", "Frog"),
+        ("Funk", "Funk"),
+        ("Glass", "Glass"),
+        ("Hero", "Hero"),
+        ("Morse", "Morse"),
+        ("Ping", "Ping"),
+        ("Pop", "Pop"),
+        ("Purr", "Purr"),
+        ("Sosumi", "Sosumi"),
+        ("Submarine", "Submarine"),
+        ("Tink", "Tink"),
+    ];
+
+    /// Names from the freedesktop sound naming spec that suit an alert,
+    /// found in the desktop's sound theme. A theme may lack some.
+    pub const FREEDESKTOP: &[(&str, &str)] = &[
+        ("alarm-clock-elapsed", "Alarm"),
+        ("window-attention", "Attention"),
+        ("bell", "Bell"),
+        ("camera-shutter", "Camera shutter"),
+        ("complete", "Complete"),
+        ("network-connectivity-established", "Connected"),
+        ("device-added", "Device added"),
+        ("device-removed", "Device removed"),
+        ("dialog-error", "Error"),
+        ("completion-fail", "Failure"),
+        ("phone-incoming-call", "Incoming call"),
+        ("dialog-information", "Information"),
+        ("service-login", "Log in"),
+        ("service-logout", "Log out"),
+        ("message", "Message"),
+        ("message-new-email", "New email"),
+        ("message-new-instant", "New message"),
+        ("dialog-question", "Question"),
+        ("completion-success", "Success"),
+        ("dialog-warning", "Warning"),
+    ];
+
+    /// Windows's sound scheme events, played by alias.
+    pub const WINDOWS: &[(&str, &str)] = &[
+        ("SystemAsterisk", "Asterisk"),
+        ("Notification.Reminder", "Calendar reminder"),
+        ("SystemHand", "Critical stop"),
+        ("SystemDefault", "Default beep"),
+        ("SystemExclamation", "Exclamation"),
+        ("Notification.IM", "Instant message"),
+        ("Notification.Mail", "New mail"),
+        ("SystemNotification", "Notification"),
+        ("SystemQuestion", "Question"),
     ];
 
     pub fn name(&self) -> &str {
         &self.0
+    }
+
+    /// Whether it names one of this platform's built-in sounds rather
+    /// than a file.
+    pub fn is_built_in(&self) -> bool {
+        (SoundPlatform::CURRENT.built_in().iter()).any(|(n, _)| *n == self.0)
+    }
+
+    /// What the user sees for `name`: a built-in's label, else `name`.
+    pub fn label(name: &str) -> &str {
+        (SoundPlatform::CURRENT.built_in().iter())
+            .find(|(n, _)| *n == name)
+            .map_or(name, |(_, label)| label)
+    }
+
+    fn is_file_name(text: &str) -> bool {
+        text.rsplit_once('.').is_some_and(|(stem, _)| {
+            !stem.is_empty()
+                && !stem.starts_with('.')
+                && !stem.contains(['/', '\\', ':'])
+                && !stem.chars().any(char::is_control)
+        })
+    }
+
+    /// Reads `text` as `platform`'s: one of its built-in names or a plain
+    /// filename it can play.
+    pub fn parse_for(text: &str, platform: SoundPlatform) -> Result<Self, String> {
+        let names = || {
+            let names: Vec<_> = platform.built_in().iter().map(|(n, _)| *n).collect();
+            names.join(", ")
+        };
+        let files = || {
+            let exts: Vec<_> = (platform.extensions().iter())
+                .map(|e| format!(".{e}"))
+                .collect();
+            let exts = match exts.split_last() {
+                Some((last, [])) => last.clone(),
+                Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+                None => String::new(),
+            };
+            format!("a {exts} file in {}", platform.user_dir())
+        };
+        if platform.built_in().iter().any(|(n, _)| *n == text) {
+            return Ok(Self(text.to_owned()));
+        }
+        if Self::is_file_name(text) {
+            let (_, ext) = text.rsplit_once('.').unwrap_or_default();
+            if platform
+                .extensions()
+                .contains(&ext.to_ascii_lowercase().as_str())
+            {
+                return Ok(Self(text.to_owned()));
+            }
+            return Err(format!(
+                "{} can't play {text:?}, expected {}",
+                platform.label(),
+                files()
+            ));
+        }
+        if let Some(other) = (SoundPlatform::ALL.iter())
+            .find(|p| **p != platform && p.built_in().iter().any(|(n, _)| *n == text))
+        {
+            return Err(format!(
+                "{text:?} is a {} sound; on {} use one of its own, such as {}, or {}",
+                other.label(),
+                platform.label(),
+                platform.examples(),
+                files()
+            ));
+        }
+        Err(format!(
+            "unknown {} sound {text:?}, expected one of {} or {}",
+            platform.label(),
+            names(),
+            files()
+        ))
     }
 }
 
@@ -643,21 +828,7 @@ impl std::str::FromStr for NotificationSound {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
-        let file = text.rsplit_once('.').is_some_and(|(stem, ext)| {
-            !stem.is_empty()
-                && !stem.starts_with('.')
-                && !stem.contains(['/', '\\', ':'])
-                && !stem.chars().any(char::is_control)
-                && matches!(ext, "wav" | "aiff" | "caf")
-        });
-        if Self::NAMES.contains(&text) || file {
-            Ok(Self(text.to_owned()))
-        } else {
-            Err(format!(
-                "unknown macOS sound {text:?}, expected a .wav, .aiff or .caf filename or one of {}",
-                Self::NAMES.join(", ")
-            ))
-        }
+        Self::parse_for(text, SoundPlatform::CURRENT)
     }
 }
 
@@ -837,4 +1008,82 @@ pub struct Setting {
     /// Why its editor would refuse it; `None` for a key it can write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<Lock>,
+}
+
+#[cfg(test)]
+mod sound_tests {
+    use super::{NotificationSound, SoundPlatform};
+
+    fn parse(text: &str, platform: SoundPlatform) -> Result<String, String> {
+        NotificationSound::parse_for(text, platform).map(|s| s.name().to_owned())
+    }
+
+    #[test]
+    fn each_platform_takes_its_own_names_and_files() {
+        use SoundPlatform::*;
+        for (text, platform) in [
+            ("Glass", MacOs),
+            ("chime.aiff", MacOs),
+            ("tone.caf", MacOs),
+            ("message-new-instant", Linux),
+            ("chime.oga", Linux),
+            ("chime.ogg", Linux),
+            ("chime.flac", Linux),
+            ("A chime.wav", Linux),
+            ("SystemNotification", Windows),
+            ("Notification.IM", Windows),
+            ("chime.WAV", Windows),
+        ] {
+            assert_eq!(parse(text, platform).as_deref(), Ok(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn another_platforms_name_says_whose_it_is() {
+        use SoundPlatform::*;
+        let err = parse("Glass", Linux).unwrap_err();
+        assert_eq!(
+            err,
+            "\"Glass\" is a macOS sound; on Linux use one of its own, such as \
+             message-new-instant, complete or bell, or a .wav, .oga, .ogg or .flac file in \
+             ~/.local/share/sounds"
+        );
+        let err = parse("complete", MacOs).unwrap_err();
+        assert!(
+            err.starts_with("\"complete\" is a Linux sound; on macOS"),
+            "{err}"
+        );
+        let err = parse("SystemHand", Linux).unwrap_err();
+        assert!(
+            err.starts_with("\"SystemHand\" is a Windows sound"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn files_a_platform_cant_play_are_refused() {
+        use SoundPlatform::*;
+        assert_eq!(
+            parse("chime.aiff", Linux).unwrap_err(),
+            "Linux can't play \"chime.aiff\", expected a .wav, .oga, .ogg or .flac file \
+             in ~/.local/share/sounds"
+        );
+        assert!(parse("chime.oga", MacOs).is_err());
+        assert!(parse("chime.ogg", Windows).is_err());
+        for bad in ["../x.wav", "/tmp/x.wav", ".wav", "", "Nope"] {
+            assert!(parse(bad, Linux).is_err(), "{bad}");
+        }
+        assert!(
+            parse("Nope", Linux)
+                .unwrap_err()
+                .starts_with("unknown Linux sound \"Nope\"")
+        );
+    }
+
+    #[test]
+    fn labels_are_friendly_for_built_ins_only() {
+        let (name, label) = SoundPlatform::CURRENT.built_in()[0];
+        assert_eq!(NotificationSound::label(name), label);
+        assert_eq!(NotificationSound::label("mine.wav"), "mine.wav");
+    }
 }

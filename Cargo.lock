@@ -1397,6 +1397,7 @@ dependencies = [
  "objc2-user-notifications",
  "raw-window-handle",
  "tempfile",
+ "windows-sys 0.61.2",
  "zbus 5.19.0",
 ]
 

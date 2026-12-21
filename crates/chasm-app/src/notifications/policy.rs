@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn sounds_follow_only_the_effective_unsuppressed_cause() {
         let sounds = chasm_config::parse(
-            "notifications: { sound: { needs_you: Glass, finished: Ping, shell: Pop } }",
+            "notifications: { sound: { needs_you: glass.wav, finished: ping.wav, shell: pop.wav } }",
             "test",
             std::path::Path::new("/"),
         )
@@ -427,9 +427,9 @@ mod tests {
                 .map(|b| (b.sound(&sounds).map(NotificationSound::name), b.visible))
                 .collect::<Vec<_>>(),
             [
-                (Some("Glass"), false),
-                (Some("Ping"), false),
-                (Some("Glass"), true)
+                (Some("glass.wav"), false),
+                (Some("ping.wav"), false),
+                (Some("glass.wav"), true)
             ]
         );
         for edge in &edges {
@@ -537,13 +537,13 @@ mod tests {
 
     #[test]
     fn a_burst_plays_its_most_urgent_configured_sound_once() {
-        let both = sounds("notifications: { sound: { needs_you: Glass, finished: done.wav } }");
+        let both = sounds("notifications: { sound: { needs_you: glass.wav, finished: done.wav } }");
         let finished = alert(id(1), AttentionRank::FinishedUnread, false);
         let needs = alert(id(2), AttentionRank::NeedsYou, false);
         let name = |b: &[Banner], s, active| burst_sound(b, s, active).map(NotificationSound::name);
         assert_eq!(
             name(&[finished.clone(), needs.clone()], &both, true),
-            Some("Glass")
+            Some("glass.wav")
         );
         assert_eq!(
             name(&[finished.clone(), finished.clone()], &both, true),
@@ -561,14 +561,14 @@ mod tests {
 
     #[test]
     fn a_sound_needs_the_user_not_looking_at_its_agent() {
-        let ping = sounds("notifications: { sound: { finished: Ping } }");
+        let ping = sounds("notifications: { sound: { finished: ping.wav } }");
         let seen = [alert(id(1), AttentionRank::FinishedUnread, true)];
         // Visible in the active window: the user is looking.
         assert_eq!(burst_sound(&seen, &ping, true), None);
         // Visible, but Chasm is in the background.
         assert_eq!(
             burst_sound(&seen, &ping, false).map(NotificationSound::name),
-            Some("Ping")
+            Some("ping.wav")
         );
         let hidden = [alert(id(1), AttentionRank::FinishedUnread, false)];
         assert!(burst_sound(&hidden, &ping, true).is_some());

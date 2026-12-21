@@ -170,16 +170,30 @@ project_roots:
 # Terminal editors like nvim or hx open in a new terminal tab inside Chasm.
 editor: zed
 
-# macOS notification sounds (a macOS sound name, or none)
+# Sounds for alerts: a built-in sound, a sound file's name, or none (default)
 notifications:
   sound:
-    needs_you: Glass
-    finished: Pop
+    needs_you: Glass      # macOS; on Linux e.g. message-new-instant
+    finished: chime.wav   # a file in your sounds directory
     shell: none
 
 power:
   keep_awake: while_working  # while_working (default) or off
 ```
+
+### Notification sounds
+
+Each sound is silent unless set. Settings → Notifications lists the sounds this machine has and plays one when you pick it. Use the arrow keys in the menu to hear each one.
+
+The built-in sounds depend on the platform:
+
+- **macOS**: the system sounds in `/System/Library/Sounds`: `Basso`, `Blow`, `Bottle`, `Frog`, `Funk`, `Glass`, `Hero`, `Morse`, `Ping`, `Pop`, `Purr`, `Sosumi`, `Submarine`, `Tink`.
+- **Linux**: names from the [freedesktop sound naming spec](https://specifications.freedesktop.org/sound-naming-spec/latest/), such as `message-new-instant`, `message`, `complete`, `bell`, `dialog-information`, `dialog-warning` and `window-attention`. They come from your desktop's sound theme (KDE's `ocean` or the theme GTK names), then the `freedesktop` theme. Settings lists only the ones your themes have. Chasm plays them with `pw-play`, `paplay` or `canberra-gtk-play`, whichever is installed first in that order.
+- **Windows**: the events of the current sound scheme, such as `SystemNotification`, `SystemAsterisk`, `SystemExclamation`, `Notification.IM` and `Notification.Mail`.
+
+A sound file plays from your sounds directory: `~/Library/Sounds` on macOS (`.wav`, `.aiff`, `.caf`), `~/.local/share/sounds` on Linux (`.wav`, `.oga`, `.ogg`, `.flac`), and `%LOCALAPPDATA%\chasm\sounds` on Windows (`.wav`). Name it in `config.yaml` by its filename. You can also pick **Choose a file…** in the menu: Chasm copies the file into your sounds directory, adding a number to the name if a different file already uses it. On Linux the file chooser needs the desktop portal (`xdg-desktop-portal`). Without it, copy the file into the directory yourself and pick it from the menu.
+
+A sound from another platform, such as `Glass` on Linux, is reported as an error in Settings and in `chasm doctor`, and that alert stays silent.
 
 If you need separate accounts or credentials for work and personal repositories, configure `profiles` in `config.yaml`. See [Profiles and history](/profiles-and-history/) for details.
 
