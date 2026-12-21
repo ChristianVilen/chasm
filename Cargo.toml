@@ -30,6 +30,7 @@ async-channel = "2.5.0"
 async-io = "2"
 chrono = { version = "0.4", default-features = false }
 compact_str = "0.9"
+croner = { version = "5.1", default-features = false, features = ["std", "chrono"] }
 comrak = { version = "0.59", default-features = false }
 futures-lite = "2.6.1"
 image = { version = "0.25", default-features = false }

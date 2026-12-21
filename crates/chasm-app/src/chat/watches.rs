@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chasm_model::{Harness, ModelOption, file_name, short_paths};
 use chasm_protocol::{
-    ActResult, Action, FetchBody, FetchReq, LiveSnapshot, Rejection, WatchDetail, WatchEnd,
+    ActResult, Action, FetchBody, FetchReq, LiveSnapshot, Rejection, Repeat, WatchDetail, WatchEnd,
     WatchId, WatchKeyRule, WatchLifetime, WatchModel, WatchOutput, WatchPause, WatchProposal,
     WatchRev, WatchRun, WatchRunOutcome, WatchSource, WatchSpec, WatchStage, WatchState,
     WatchSummary, WatchTrigger,
@@ -193,13 +193,18 @@ fn duration_words(ms: u64) -> String {
     }
 }
 
-/// "Every 15 minutes", "Every hour".
-pub(crate) fn every_words(every_ms: u64) -> String {
-    let words = duration_words(every_ms);
-    match words.strip_prefix("1 ") {
-        Some(unit) if !unit.ends_with('s') => format!("Every {unit}"),
-        _ => format!("Every {words}"),
-    }
+/// When a watch checks, for its setup card: "Every 15 minutes", or a
+/// cron expression in words with its first clock time after the check it
+/// makes when started, which a draft can only tell from now.
+pub(crate) fn checks_text(repeat: &Repeat, now: i64) -> (String, Option<String>) {
+    let next = match repeat {
+        Repeat::Every { .. } => None,
+        Repeat::Cron { .. } => repeat.next_after(now, now, &chrono::Local),
+    };
+    (
+        repeat.words(),
+        next.map(|at| format!("first on start, then {}", clock(at, now))),
+    )
 }
 
 /// `model` as the composer names it: "Haiku 5.5" for Claude's `haiku`,
@@ -392,11 +397,11 @@ fn next_text(next: i64, now: i64, checking: bool) -> (String, Option<String>) {
     if next <= now {
         return ("Due now".into(), None);
     }
-    let left = until(next, now).map(|left| match left.as_str() {
-        "now" => "in under a minute".into(),
-        _ => left,
-    });
-    (clock(next, now), left)
+    let left = match until(next, now) {
+        left if left == "now" => "in under a minute".into(),
+        left => left,
+    };
+    (clock(next, now), Some(left))
 }
 
 /// How a watch ended, as a sentence.
@@ -423,11 +428,17 @@ pub(crate) fn state_brief(state: &WatchState) -> String {
 
 /// What the palette says of `watch`: its state in brief, in full for its
 /// details and tooltip, and whether it warns.
-pub(crate) fn palette_state(watch: &WatchSummary) -> (String, String, bool) {
+pub(crate) fn palette_state(watch: &WatchSummary, now: i64) -> (String, String, bool) {
     match &watch.state {
         WatchState::Active {} => {
-            let every = every_words(watch.every_ms);
-            let detail = format!("Active, {}", every.to_lowercase());
+            let every = watch.repeat.words();
+            let mut detail = format!("Active, {}", chasm_protocol::lower_first(&every));
+            if let Some(next) = watch
+                .next_ms
+                .filter(|_| matches!(watch.repeat, Repeat::Cron { .. }))
+            {
+                detail += &format!(", next {}", clock(next, now));
+            }
             (every, detail, false)
         }
         WatchState::Paused { reason, .. } => {
@@ -803,7 +814,8 @@ impl ChatView {
             .text_color(style::text());
         let model = watch.model.as_ref();
         let options = model.map_or(&[][..], |m| self.watch_models(m.harness, cx));
-        let checks = fact("Checks", every_words(watch.every_ms));
+        let (every, next) = checks_text(&watch.repeat, crate::sidebar::now_ms());
+        let checks = fact("Checks", noted(every, next));
         let can = self.can_act_on(id, cx);
         let session = self.session;
         let cancel = {
@@ -1520,7 +1532,7 @@ impl ChatView {
             (n, None) => Some(format!("{n} so far")),
             (n, Some(max)) => Some(format!("{n} of {max}")),
         };
-        facts = facts.child(fact("Checks", noted(every_words(watch.every_ms), done)));
+        facts = facts.child(fact("Checks", noted(watch.repeat.words(), done)));
         let name = watch.model.as_ref().map_or_else(
             || "None".to_owned(),
             |m| model_name(m, self.watch_models(m.harness, cx)),
@@ -1603,7 +1615,7 @@ pub(crate) mod tests {
             confirmed: None,
             trigger: WatchTrigger::New {},
             lifetime: WatchLifetime::Ongoing {},
-            every_ms: 900_000,
+            repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },
             model: Some(WatchModel {
                 harness: Harness::Claude,
                 model: "haiku".into(),
@@ -1633,7 +1645,7 @@ pub(crate) mod tests {
                     matches: "The issue reports a crash".into(),
                     trigger: summary.trigger,
                     lifetime: summary.lifetime,
-                    every_ms: summary.every_ms,
+                    repeat: summary.repeat.clone(),
                     sources: vec![WatchSource {
                         source: "issues".into(),
                         argv: vec!["feed".into(), "search".into(), "crash on start".into()],
@@ -1710,13 +1722,41 @@ pub(crate) mod tests {
 
     #[test]
     fn a_cadence_reads_in_words() {
-        assert_eq!(every_words(900_000), "Every 15 minutes");
-        assert_eq!(every_words(3_600_000), "Every hour");
-        assert_eq!(every_words(90_000), "Every 90 seconds");
-        assert_eq!(every_words(86_400_000), "Every day");
-        assert_eq!(every_words(60_500), "Every 60.5 seconds");
+        let words = |every_ms| Repeat::Every { every_ms }.words();
+        assert_eq!(words(900_000), "Every 15 minutes");
+        assert_eq!(words(3_600_000), "Every hour");
+        assert_eq!(words(90_000), "Every 90 seconds");
+        assert_eq!(words(86_400_000), "Every day");
+        assert_eq!(words(60_500), "Every 60.5 seconds");
         assert_eq!(duration_words(86_400_000), "1 day");
         assert_eq!(duration_words(7_200_000), "2 hours");
+    }
+
+    #[test]
+    fn a_clock_schedule_reads_in_words_with_its_next_time() {
+        let cron = Repeat::Cron {
+            cron: "0 9 * * 1-5".into(),
+        };
+        let now = crate::sidebar::now_ms();
+        let (words, next) = checks_text(&cron, now);
+        assert_eq!(words, "Weekdays at 9:00");
+        assert!(next.is_some_and(|n| n.starts_with("first on start, then ")));
+        let every = Repeat::Every { every_ms: 900_000 };
+        assert_eq!(checks_text(&every, now), ("Every 15 minutes".into(), None));
+
+        let mut s = summary("w1", WatchState::Active {});
+        s.repeat = cron;
+        s.next_ms = Some(now + 3_600_000);
+        let (status, detail, warns) = palette_state(&s, now);
+        assert_eq!(status, "Weekdays at 9:00");
+        assert_eq!(
+            detail,
+            format!(
+                "Active, weekdays at 9:00, next {}",
+                clock(now + 3_600_000, now)
+            )
+        );
+        assert!(!warns);
     }
 
     #[test]
@@ -1882,7 +1922,7 @@ pub(crate) mod tests {
             text(now + 20_000, false).1.as_deref(),
             Some("in under a minute")
         );
-        assert_eq!(text(now + 5 * 60_000, false).1.as_deref(), Some("in 5 min"));
+        assert_eq!(text(now + 5 * 60_000, false).1.as_deref(), Some("in 5m"));
     }
 
     #[test]

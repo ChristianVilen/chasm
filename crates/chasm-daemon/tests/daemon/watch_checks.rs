@@ -76,7 +76,7 @@ fn a_confirmed_watch_checks_at_once_then_when_the_clock_says() {
         matches: "Issues that report a crash".into(),
         trigger: WatchTrigger::FirstQualifying {},
         lifetime: WatchLifetime::Ongoing {},
-        every_ms: 60_000,
+        repeat: chasm_protocol::Repeat::Every { every_ms: 60_000 },
         sources: vec![WatchSource {
             source: "issues".into(),
             argv: vec![feed.to_str().unwrap().into()],
@@ -201,7 +201,7 @@ fn a_watch_without_a_model_reports_a_changed_page() {
         matches: String::new(),
         trigger: WatchTrigger::Changed {},
         lifetime: WatchLifetime::Ongoing {},
-        every_ms: 60_000,
+        repeat: chasm_protocol::Repeat::Every { every_ms: 60_000 },
         sources: vec![WatchSource {
             source: "status".into(),
             argv: vec![status.to_str().unwrap().into()],

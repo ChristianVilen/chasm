@@ -70,7 +70,9 @@ chasm agent watch pause k3v9qa      # also resume, stop
   - `Crossing`: definite no-to-yes transition (requires a model).
 - `lifetime`: `Ongoing` (until stopped, `max_runs`, or `expires_in_ms`) or
   `Once` (ends on its first finding). `every_ms` is from `60000` (1m) to 30
-  days.
+  days. For clock times, give `"cron": "0 9 * * 1-5"` (5-field cron, local
+  time) instead of `every_ms`. A watch checks once when started, then on
+  its schedule.
 
 ## Findings
 

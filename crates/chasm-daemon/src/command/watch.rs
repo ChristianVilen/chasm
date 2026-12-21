@@ -21,7 +21,7 @@
 use std::sync::MutexGuard;
 
 use chasm_protocol::{
-    WatchEnd, WatchExecutable, WatchId, WatchKey, WatchKeyRule, WatchOutput, WatchPause,
+    Repeat, WatchEnd, WatchExecutable, WatchId, WatchKey, WatchKeyRule, WatchOutput, WatchPause,
     WatchProposal, WatchRev, WatchSource, WatchSpec, WatchTrigger,
 };
 
@@ -803,9 +803,16 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
             "a crossing needs a model to judge when an item stops and starts qualifying".into()
         })?;
     }
-    check((60_000..=EVERY_MAX_MS).contains(&p.every_ms), || {
-        "checks are from a minute to 30 days apart".into()
-    })?;
+    match &p.repeat {
+        Repeat::Every { every_ms } => check((60_000..=EVERY_MAX_MS).contains(every_ms), || {
+            "checks are from a minute to 30 days apart".into()
+        })?,
+        // Five fields name minutes at the finest: never more than one
+        // check a minute.
+        Repeat::Cron { cron } => {
+            chasm_protocol::parse_cron(cron)?;
+        }
+    }
     check(!p.sources.is_empty(), || "it has no sources".into())?;
     for s in &p.sources {
         check(!s.source.trim().is_empty(), || {
@@ -1036,7 +1043,7 @@ mod tests {
             matches: "The issue reports a crash".into(),
             trigger: WatchTrigger::New {},
             lifetime: WatchLifetime::Ongoing {},
-            every_ms: 900_000,
+            repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },
             sources: vec![WatchSource {
                 source: "issues".into(),
                 argv: vec![program.into(), "search".into()],
@@ -1644,7 +1651,26 @@ mod tests {
         let f = fixture();
         type Edit = Box<dyn Fn(&mut WatchProposal)>;
         let cases: Vec<(&str, Edit)> = vec![
-            ("every", Box::new(|p| p.every_ms = 1_000)),
+            (
+                "every",
+                Box::new(|p| p.repeat = Repeat::Every { every_ms: 1_000 }),
+            ),
+            (
+                "bad cron",
+                Box::new(|p| {
+                    p.repeat = Repeat::Cron {
+                        cron: "0 0 9 * * 1".into(),
+                    }
+                }),
+            ),
+            (
+                "cron that never matches",
+                Box::new(|p| {
+                    p.repeat = Repeat::Cron {
+                        cron: "0 9 30 2 *".into(),
+                    }
+                }),
+            ),
             ("no sources", Box::new(|p| p.sources.clear())),
             (
                 "constant key",

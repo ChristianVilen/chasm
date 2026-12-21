@@ -8380,7 +8380,7 @@ fn removing_or_archiving_cancels_a_pending_wake() {
         at_ms: now + 3_600_000,
     };
     for bad in [
-        limited(once, Some(60_000), None),
+        limited(once.clone(), Some(60_000), None),
         limited(once, None, Some(2)),
         limited(
             HeartbeatCadence::Every { every_ms: every },
@@ -8481,6 +8481,86 @@ fn removing_or_archiving_cancels_a_pending_wake() {
     );
 }
 
+/// A heartbeat at clock times is due at the next one, keeps its schedule
+/// across a restart, and wakes once for the slots missed while the
+/// session was busy, its next slot the first one after now.
+#[test]
+fn a_cron_heartbeat_wakes_at_its_clock_times() {
+    use chasm_protocol::{HeartbeatCadence, Repeat};
+    let mut live = Live::new(&[&wake_script()]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn to run", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    let cron = |cron: &str| HeartbeatCadence::Cron { cron: cron.into() };
+    for bad in ["0 0 9 * * 1-5", "0 9 30 2 *", "nope"] {
+        assert!(
+            matches!(
+                app.act(heartbeat(session, cron(bad))),
+                ActResult::Rejected {
+                    reason: Rejection::BadHeartbeat { .. }
+                }
+            ),
+            "{bad}"
+        );
+    }
+    // An expiry before the first slot would never wake.
+    let mut short = heartbeat(session, cron("0 9 * * 1-5"));
+    if let Action::AddHeartbeat { expires_in_ms, .. } = &mut short {
+        *expires_in_ms = Some(1);
+    }
+    assert!(matches!(
+        app.act(short),
+        ActResult::Rejected {
+            reason: Rejection::BadHeartbeat { .. }
+        }
+    ));
+    assert!(matches!(
+        app.act(heartbeat(session, cron("  0 9  * * 1-5 "))),
+        ActResult::Done {
+            created: Some(Created::Heartbeat { .. }),
+            ..
+        }
+    ));
+    let weekdays = Repeat::Cron {
+        cron: "0 9 * * 1-5".into(),
+    };
+    let next = |after| weekdays.next_after(0, after, &chrono::Local).unwrap();
+    let beat = heartbeats(&mut app, session).remove(0);
+    assert_eq!(
+        beat.cadence,
+        cron("0 9 * * 1-5"),
+        "stored as written, spaced"
+    );
+    let first = beat.next_ms.unwrap();
+    assert_eq!(first, next(beat.created_ms));
+
+    live.kill9();
+    drop(app);
+    live.start();
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Live { session });
+    app.wait("the snapshot", |app| app.live(handle).is_some());
+    let beat = heartbeats(&mut app, session).remove(0);
+    assert_eq!(
+        (beat.cadence.clone(), beat.next_ms),
+        (cron("0 9 * * 1-5"), Some(first))
+    );
+
+    // Three weeks of slots pass: one wake, for the first.
+    let later = first + 21 * 86_400_000 + 5;
+    live.ctl(chasm_client::ctl::Request::Heartbeats {
+        now_ms: Some(later),
+    });
+    let beat = heartbeats(&mut app, session).remove(0);
+    assert!(beat.pending_ms == Some(first) || beat.runs == 1, "{beat:?}");
+    assert_eq!(beat.next_ms, Some(next(later)));
+}
+
 /// A Cancel that reaches chasmd after its heartbeat ended must not end
 /// another heartbeat that has come to carry the first one's ID as a name.
 #[test]
@@ -8493,7 +8573,7 @@ fn a_removal_by_id_never_ends_another_heartbeat() {
     let mut app = App::new(&live);
     let every = HeartbeatCadence::Every { every_ms: 600_000 };
     assert!(matches!(
-        app.act(heartbeat(session, every)),
+        app.act(heartbeat(session, every.clone())),
         ActResult::Done { .. }
     ));
     let first = heartbeats(&mut app, session).remove(0).id;

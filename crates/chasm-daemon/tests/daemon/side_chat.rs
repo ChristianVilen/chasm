@@ -1136,7 +1136,7 @@ fn deleting_a_side_chat_stops_its_watch_check_at_once() {
         matches: "Issues that report a crash".into(),
         trigger: chasm_protocol::WatchTrigger::New {},
         lifetime: chasm_protocol::WatchLifetime::Ongoing {},
-        every_ms: 900_000,
+        repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },
         sources: vec![chasm_protocol::WatchSource {
             source: "issues".into(),
             argv: vec![feed],

@@ -52,7 +52,7 @@
               "lifetime": {
                 "Once": {}
               },
-              "every_ms": 900000,
+              "cron": "0 17 * * 5",
               "created_ms": 1764840000000,
               "attempts": 0,
               "failures": 0,

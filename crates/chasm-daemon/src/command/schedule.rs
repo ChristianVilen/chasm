@@ -32,7 +32,7 @@ pub(super) fn decide(
                 crate::schedule::NewHeartbeat {
                     prompt,
                     name: name.as_deref(),
-                    cadence: *cadence,
+                    cadence: cadence.clone(),
                     expires_in_ms: *expires_in_ms,
                     max_runs: *max_runs,
                 },

@@ -214,7 +214,8 @@ chasm agent heartbeat rm deploy
 ```
 
 - `--in` and `--at` set a wake-up, which fires once; `--every` (at least
-  `1m`) sets a heartbeat, which repeats until you `rm` it, `--expires-in`
+  `1m`) or `--cron "0 9 * * 1-5"` (5-field cron, local time) sets a
+  heartbeat, which repeats until you `rm` it, `--expires-in`
   or `--max-runs` ends it, or your agent is archived. Remove a heartbeat as
   soon as it has served its purpose: every wake costs a turn.
 - Write the prompt for a later you with none of this turn in mind: what to

@@ -23,6 +23,19 @@
               "last_coalesced_ms": 1764850300000
             },
             {
+              "id": "r8w4tn",
+              "name": "standup",
+              "prompt": "Summarize yesterday's merged PRs.",
+              "cadence": {
+                "Cron": {
+                  "cron": "0 9 * * 1-5"
+                }
+              },
+              "created_ms": 1764846449700,
+              "next_ms": 1764921600000,
+              "runs": 2
+            },
+            {
               "id": "m2p7qz",
               "prompt": "Look at the deploy again.",
               "cadence": {

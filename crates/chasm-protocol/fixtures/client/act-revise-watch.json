@@ -14,7 +14,7 @@
           "lifetime": {
             "Ongoing": {}
           },
-          "every_ms": 600000,
+          "cron": "0 9 * * 1-5",
           "sources": [
             {
               "source": "status",

@@ -61,10 +61,11 @@ pub(crate) fn parse_spec(text: &str) -> Result<WatchSpec, String> {
     serde_json::from_str(text).map_err(|e| format!("unreadable watch spec: {e}"))
 }
 
-/// The next slot of `spec` after `after`, never past the watch's expiry,
-/// so an expiring watch falls due to end.
-fn next(spec: &WatchSpec, anchor: i64, after: i64, expires: Option<i64>) -> i64 {
-    let slot = next_slot(anchor, spec.proposal.every_ms, after);
+/// The next slot of `spec` after `after`, `skip` slots on, never past the
+/// watch's expiry, so an expiring watch falls due to end. A cron
+/// expression with no slot left leaves only the expiry, if any.
+fn next(spec: &WatchSpec, anchor: i64, after: i64, expires: Option<i64>, skip: u32) -> i64 {
+    let slot = next_slot(&spec.proposal.repeat, anchor, after, skip).unwrap_or(i64::MAX);
     expires.map_or(slot, |e| slot.min(e))
 }
 
@@ -561,7 +562,7 @@ pub(crate) fn finish_with(
     };
     let spec = &*claim.spec;
     let anchor = anchor.unwrap_or(now);
-    let slot = next(spec, anchor, now, expires);
+    let slot = next(spec, anchor, now, expires, 0);
 
     let mut applied = None;
     let (mut result, next) = match outcome {
@@ -751,9 +752,9 @@ fn trim_runs(tx: &Connection, watch: &str) -> rusqlite::Result<()> {
     .map(drop)
 }
 
-/// The next slot after the `count`th transient failure in a row: two
-/// intervals after the first, four after the second, a pause after
-/// [`PAUSE_AFTER`].
+/// The next slot after the `count`th transient failure in a row: the
+/// second slot after the first failure, the fourth after the second, a
+/// pause after [`PAUSE_AFTER`].
 fn backoff(
     spec: &WatchSpec,
     anchor: i64,
@@ -765,14 +766,8 @@ fn backoff(
     if count >= PAUSE_AFTER {
         return Next::Pause(WatchPause::Failures { count, last });
     }
-    let every = i64::try_from(spec.proposal.every_ms).unwrap_or(i64::MAX);
-    let skip = (1i64 << count.min(2)) - 1;
-    Next::Slot(next(
-        spec,
-        anchor,
-        now.saturating_add(every.saturating_mul(skip)),
-        expires,
-    ))
+    let skip = (1u32 << count.min(2)) - 1;
+    Next::Slot(next(spec, anchor, now, expires, skip))
 }
 
 /// A scan's verdicts over its distinct, not ignored keys.
@@ -1318,6 +1313,38 @@ mod tests {
             ),
             0
         );
+    }
+
+    #[test]
+    fn a_cron_watch_checks_at_once_then_at_its_clock_times() {
+        let (_dir, mut db) = open();
+        let cron = "0 9 * * 1-5";
+        let mut spec: serde_json::Value =
+            serde_json::from_str(&spec("New", "Ongoing", json!({ "cron": cron }))).unwrap();
+        spec["proposal"].as_object_mut().unwrap().remove("every_ms");
+        let spec = spec.to_string();
+        let repeat = chasm_protocol::Repeat::Cron { cron: cron.into() };
+        let slot = |after, skip| next_slot(&repeat, 0, after, skip).unwrap();
+        start(&db, "w", &spec, T0);
+        let c = take(&mut db, T0);
+        finish(&mut db, &c, scan(&[]), T0 + 5).unwrap();
+        let first = slot(T0 + 5, 0);
+        assert_eq!(state(&db, "w").2, Some(first));
+        // Asleep through a week of slots: one check, then the next slot
+        // after it.
+        let late = slot(first, 7) + 1_000;
+        let c = take(&mut db, late);
+        let fail = || Outcome::Failed {
+            stage: WatchStage::Lookup {},
+            reason: "exit 1".into(),
+        };
+        finish(&mut db, &c, fail(), late).unwrap();
+        // A failure skips a slot, the second skips three.
+        assert_eq!(state(&db, "w").2, Some(slot(late, 1)));
+        let at = slot(late, 1);
+        let c = take(&mut db, at);
+        finish(&mut db, &c, fail(), at + 5).unwrap();
+        assert_eq!(state(&db, "w").2, Some(slot(at + 5, 3)));
     }
 
     #[test]

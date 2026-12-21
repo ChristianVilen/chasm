@@ -640,10 +640,11 @@ impl Shell {
     /// The palette's rows of `watches`, each with the title of the chat
     /// it checks for.
     fn watch_items(&self, watches: Vec<chasm_protocol::WatchSummary>) -> Vec<palette::WatchItem> {
+        let now = crate::sidebar::now_ms();
         watches
             .into_iter()
             .map(|w| {
-                let (status, detail, warns) = crate::chat::watch_palette_state(&w);
+                let (status, detail, warns) = crate::chat::watch_palette_state(&w, now);
                 palette::WatchItem {
                     parent: (self.all.agent(w.session))
                         .map_or_else(|| "A chat not shown".to_owned(), |a| a.title.clone()),

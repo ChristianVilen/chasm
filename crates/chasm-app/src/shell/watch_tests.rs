@@ -24,7 +24,7 @@ fn watch(n: u8, watch: &str, state: WatchState) -> WatchSummary {
         confirmed: Some(WatchRev(1)),
         trigger: WatchTrigger::New {},
         lifetime: WatchLifetime::Ongoing {},
-        every_ms: 900_000,
+        repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },
         model: None,
         created_ms: 0,
         next_ms: None,

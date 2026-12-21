@@ -12,6 +12,8 @@
 use chasm_model::{Harness, SessionId};
 use serde::{Deserialize, Serialize};
 
+use crate::Repeat;
+
 /// Names a watch for good.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -203,8 +205,10 @@ pub struct WatchProposal {
     pub matches: String,
     pub trigger: WatchTrigger,
     pub lifetime: WatchLifetime,
-    /// Between checks; at least a minute.
-    pub every_ms: u64,
+    /// When it checks, inline: `every_ms` between checks (at least a
+    /// minute), or a 5-field `cron` expression in local time.
+    #[serde(flatten)]
+    pub repeat: Repeat,
     pub sources: Vec<WatchSource>,
     /// The checking agent of a watch with `matches`. None there asks for
     /// one in review, and a revision without one can't start; a watch
@@ -402,7 +406,8 @@ pub struct WatchSummary {
     pub confirmed: Option<WatchRev>,
     pub trigger: WatchTrigger,
     pub lifetime: WatchLifetime,
-    pub every_ms: u64,
+    #[serde(flatten)]
+    pub repeat: Repeat,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<WatchModel>,
     pub created_ms: i64,
@@ -513,7 +518,7 @@ mod tests {
             matches: "The issue reports a crash".into(),
             trigger: WatchTrigger::New {},
             lifetime: WatchLifetime::Ongoing {},
-            every_ms: 900_000,
+            repeat: Repeat::Every { every_ms: 900_000 },
             sources: vec![WatchSource {
                 source: "cli-issues".into(),
                 argv: vec!["gh".into(), "issue".into(), "list".into()],

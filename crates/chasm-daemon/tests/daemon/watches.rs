@@ -137,7 +137,7 @@ impl Fakes {
             matches: "Issues that report a crash".into(),
             trigger: WatchTrigger::FirstQualifying {},
             lifetime: WatchLifetime::Ongoing {},
-            every_ms: EVERY_MS,
+            repeat: chasm_protocol::Repeat::Every { every_ms: EVERY_MS },
             sources: vec![WatchSource {
                 source: "issues".into(),
                 argv: vec![self.path("feed").to_str().unwrap().into()],

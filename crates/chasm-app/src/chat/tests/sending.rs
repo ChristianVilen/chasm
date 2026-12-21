@@ -60,7 +60,7 @@ fn watch_finding_cards_stay_in_the_transcript(cx: &mut TestAppContext) {
         confirmed: Some(chasm_protocol::WatchRev(1)),
         trigger: chasm_protocol::WatchTrigger::New {},
         lifetime: chasm_protocol::WatchLifetime::Ongoing {},
-        every_ms: 900_000,
+        repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },
         model: None,
         created_ms: 0,
         next_ms: None,

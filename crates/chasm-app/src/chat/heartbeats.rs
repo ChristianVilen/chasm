@@ -279,12 +279,28 @@ impl ChatView {
             );
         }
         if !repeats.is_empty() {
+            let tip = match repeats.as_slice() {
+                [beat] => {
+                    let words = beat
+                        .cadence
+                        .repeat()
+                        .map_or_else(String::new, |r| r.words());
+                    match beat.next_ms {
+                        Some(at) => format!(
+                            "A heartbeat wakes this agent: {words}, next {}",
+                            clock(at, now)
+                        ),
+                        None => format!("A heartbeat wakes this agent: {words}"),
+                    }
+                }
+                _ => "Heartbeats wake this agent on a schedule".into(),
+            };
             marks.push(
                 mark(
                     format!("header-heartbeats-{}", self.session),
                     Icon::Loop,
                     repeats.len().to_string(),
-                    "Heartbeats wake this agent on a schedule".into(),
+                    tip,
                 )
                 .into_any_element(),
             );
@@ -441,9 +457,12 @@ impl ChatView {
                 if n > 0 {
                     rows.push(rule().into_any_element());
                 }
-                let mut schedule = match beat.cadence {
-                    HeartbeatCadence::Every { every_ms } => cadence(every_ms),
-                    HeartbeatCadence::At { at_ms } => clock(at_ms, now),
+                let mut schedule = match &beat.cadence {
+                    HeartbeatCadence::Every { every_ms } => cadence(*every_ms),
+                    HeartbeatCadence::At { at_ms } => clock(*at_ms, now),
+                    HeartbeatCadence::Cron { cron } => {
+                        chasm_protocol::Repeat::Cron { cron: cron.clone() }.words()
+                    }
                 };
                 if let Some(at) = beat.next_ms {
                     schedule.push_str(&format!(" · next {}", when(at, now)));
@@ -590,7 +609,7 @@ impl ChatView {
     pub(super) fn wake_up_row(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = crate::sidebar::now_ms();
         let beat = self.heartbeats(cx).iter().find(|b| b.id == id)?.clone();
-        let HeartbeatCadence::At { at_ms } = beat.cadence else {
+        let HeartbeatCadence::At { at_ms } = beat.cadence.clone() else {
             return None;
         };
         let over = beat.ended.is_some();

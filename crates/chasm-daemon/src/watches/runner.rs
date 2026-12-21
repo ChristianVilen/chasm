@@ -719,7 +719,7 @@ mod tests {
                         matches: "New crash reports".into(),
                         trigger: WatchTrigger::New {},
                         lifetime: WatchLifetime::Ongoing {},
-                        every_ms: 60_000,
+                        repeat: chasm_protocol::Repeat::Every { every_ms: 60_000 },
                         sources,
                         model: None,
                         ignore: vec![],

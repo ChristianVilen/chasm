@@ -72,7 +72,7 @@ fn summary(r: &Row<'_>) -> rusqlite::Result<Option<(WatchSummary, chasm_protocol
         confirmed: started.then_some(spec.rev),
         trigger: p.trigger,
         lifetime: p.lifetime,
-        every_ms: p.every_ms,
+        repeat: p.repeat.clone(),
         model: p.model.clone(),
         created_ms: r.get(5)?,
         next_ms: r.get::<_, Option<i64>>(8)?.filter(|_| active),

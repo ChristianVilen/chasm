@@ -1,5 +1,6 @@
-//! `chasm agent heartbeat`: have chasm wake an agent later, once or on an
-//! interval, instead of the agent sleeping inside its turn.
+//! `chasm agent heartbeat`: have chasm wake an agent later, once, on an
+//! interval or at clock times, instead of the agent sleeping inside its
+//! turn.
 
 use anyhow::{Result, anyhow, bail};
 use chasm_model::SessionId;
@@ -16,10 +17,11 @@ use chasm_core::clock::now_ms;
 
 #[derive(Subcommand)]
 pub enum HeartbeatCmd {
-    /// Wake an agent with a prompt, once (--in, --at) or every so often
-    /// (--every). Run inside an agent, it wakes that agent. The prompt is
-    /// sent once the agent is idle and nothing you typed waits ahead of it
-    #[command(group(ArgGroup::new("when").required(true).args(["every", "inside", "at"])))]
+    /// Wake an agent with a prompt, once (--in, --at), every so often
+    /// (--every) or at clock times (--cron). Run inside an agent, it wakes
+    /// that agent. The prompt is sent once the agent is idle and nothing
+    /// you typed waits ahead of it
+    #[command(group(ArgGroup::new("when").required(true).args(["every", "cron", "inside", "at"])))]
     Add {
         /// What to tell the agent when it wakes; else --file, else stdin
         prompt: Option<String>,
@@ -29,6 +31,10 @@ pub enum HeartbeatCmd {
         /// Wake it every 10m, 2h or 1d, at least 1m, from now
         #[arg(long, value_parser = parse_duration)]
         every: Option<Duration>,
+        /// Wake it at the local times a 5-field cron expression names, such
+        /// as "0 9 * * 1-5" (weekdays at 9:00)
+        #[arg(long, value_parser = parse_cron)]
+        cron: Option<String>,
         /// Wake it once, in 20m or 1h
         #[arg(long = "in", id = "inside", value_parser = parse_duration)]
         inside: Option<Duration>,
@@ -37,10 +43,10 @@ pub enum HeartbeatCmd {
         #[arg(long)]
         at: Option<String>,
         /// End it this long after adding it, such as 3h
-        #[arg(long, value_parser = parse_duration, requires = "every")]
+        #[arg(long, value_parser = parse_duration, conflicts_with_all = ["inside", "at"])]
         expires_in: Option<Duration>,
         /// End it after waking the agent this many times
-        #[arg(long, requires = "every")]
+        #[arg(long, conflicts_with_all = ["inside", "at"])]
         max_runs: Option<u32>,
         /// A name to remove it by
         #[arg(long)]
@@ -83,6 +89,7 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
             prompt: text,
             file,
             every,
+            cron,
             inside,
             at,
             expires_in,
@@ -93,23 +100,24 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
             let session = target(ctx, agent.as_deref())?;
             let text = prompt(text, file)?;
             let now = now_ms();
-            let cadence = match (every, inside, at) {
+            let cadence = match (every, cron, inside, at) {
                 (Some(every), ..) => HeartbeatCadence::Every {
                     every_ms: millis(every)?,
                 },
-                (None, Some(inside), _) => HeartbeatCadence::At {
+                (None, Some(cron), ..) => HeartbeatCadence::Cron { cron },
+                (None, None, Some(inside), _) => HeartbeatCadence::At {
                     at_ms: now.saturating_add(i64::try_from(millis(inside)?)?),
                 },
-                (None, None, Some(at)) => HeartbeatCadence::At {
+                (None, None, None, Some(at)) => HeartbeatCadence::At {
                     at_ms: parse_at(&at, Local::now())?,
                 },
-                (None, None, None) => bail!("say when: --every, --in or --at"),
+                (None, None, None, None) => bail!("say when: --every, --cron, --in or --at"),
             };
             let created = ctx.act(Action::AddHeartbeat {
                 session,
                 prompt: text,
                 name,
-                cadence,
+                cadence: cadence.clone(),
                 expires_in_ms: expires_in.map(millis).transpose()?,
                 max_runs,
                 from: me(),
@@ -117,15 +125,30 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
             let Some(Created::Heartbeat { id }) = created else {
                 bail!("chasmd didn't say what it made");
             };
-            match cadence {
-                HeartbeatCadence::At { at_ms } => {
+            match (cadence.repeat(), cadence) {
+                (Some(repeat), _) => {
+                    // chasmd's own first slot: it keeps the clock, in its
+                    // time zone. The heartbeat exists whether or not that
+                    // can be read back.
+                    let first = heartbeats(ctx, session)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .find(|b| b.id == id)
+                        .and_then(|b| b.next_ms);
+                    match first {
+                        Some(at) => println!(
+                            "heartbeat {id}: {}, first at {}",
+                            repeat.text(),
+                            clock(at, now)
+                        ),
+                        None => println!("heartbeat {id}: {}", repeat.text()),
+                    }
+                }
+                (None, HeartbeatCadence::At { at_ms }) => {
                     println!("wake-up {id}: at {}", clock(at_ms, now));
                 }
-                HeartbeatCadence::Every { every_ms } => println!(
-                    "heartbeat {id}: every {}, first at {}",
-                    chasm_protocol::every_text(every_ms),
-                    clock(now.saturating_add(i64::try_from(every_ms)?), now)
-                ),
+                (None, _) => {}
             }
         }
         HeartbeatCmd::List { agent, all, json } => {
@@ -190,6 +213,11 @@ fn heartbeats(ctx: &mut Ctx<'_>, session: SessionId) -> Result<Vec<Heartbeat>> {
     }
 }
 
+/// A cron expression `--cron` takes: 5 fields in local time.
+fn parse_cron(text: &str) -> Result<String, String> {
+    chasm_protocol::parse_cron(text).map(|_| text.trim().to_owned())
+}
+
 fn millis(d: Duration) -> Result<u64> {
     u64::try_from(d.as_millis()).map_err(|_| anyhow!("that is too long"))
 }
@@ -205,11 +233,10 @@ fn clock(ms: i64, now: i64) -> String {
 }
 
 fn line(beat: &Heartbeat, now: i64) -> String {
-    let when = match beat.cadence {
-        HeartbeatCadence::At { at_ms } => format!("once at {}", clock(at_ms, now)),
-        HeartbeatCadence::Every { every_ms } => {
-            format!("every {}", chasm_protocol::every_text(every_ms))
-        }
+    let when = match (&beat.cadence, beat.cadence.repeat()) {
+        (_, Some(repeat)) => repeat.text(),
+        (HeartbeatCadence::At { at_ms }, None) => format!("once at {}", clock(*at_ms, now)),
+        (_, None) => String::new(),
     };
     let mut out = format!(
         "{}  {}  {when}",
@@ -233,7 +260,7 @@ fn line(beat: &Heartbeat, now: i64) -> String {
             } else if let Some(next) = beat.next_ms {
                 out += &format!("  next {}", clock(next, now));
             }
-            if matches!(beat.cadence, HeartbeatCadence::Every { .. }) {
+            if !beat.cadence.once() {
                 out += &match beat.max_runs {
                     Some(max) => format!("  woke {}/{max}", beat.runs),
                     None => format!("  woke {}", beat.runs),
@@ -344,6 +371,33 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn cron_takes_five_fields_and_the_limits_of_a_repeat() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            cmd: HeartbeatCmd,
+        }
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["chasm", "add", "check"], args].concat()).map(|c| c.cmd)
+        };
+        let Ok(HeartbeatCmd::Add { cron, max_runs, .. }) =
+            parse(&["--cron", "0 9 * * 1-5", "--max-runs", "3"])
+        else {
+            panic!("--cron parses");
+        };
+        assert_eq!((cron.as_deref(), max_runs), (Some("0 9 * * 1-5"), Some(3)));
+        for bad in [
+            &["--cron", "0 0 9 * * 1-5"][..],
+            &["--cron", "0 9 30 2 *"],
+            &["--cron", "0 9 * * *", "--every", "10m"],
+            &["--at", "9:00", "--max-runs", "3"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
 
     fn at(s: &str) -> DateTime<Local> {
         Local

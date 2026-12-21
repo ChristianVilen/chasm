@@ -330,10 +330,10 @@ fn kind(trigger: WatchTrigger, lifetime: WatchLifetime) -> String {
 
 fn line(w: &WatchSummary, now: i64) -> String {
     let mut out = format!(
-        "{}  {}  every {}  {}  {}",
+        "{}  {}  {}  {}  {}",
         w.id.0,
         w.title,
-        chasm_protocol::every_text(w.every_ms),
+        w.repeat.text(),
         kind(w.trigger, w.lifetime),
         state_text(&w.state, now)
     );
@@ -363,11 +363,7 @@ fn show(d: &WatchDetail, now: i64) -> String {
         },
         spec.profile
     );
-    out += &format!(
-        "every {}: {}\n",
-        chasm_protocol::every_text(p.every_ms),
-        kind(p.trigger, p.lifetime),
-    );
+    out += &format!("{}: {}\n", p.repeat.text(), kind(p.trigger, p.lifetime),);
     out += &match (&p.model, p.judged()) {
         (_, false) => "matches: every record (no model)\n".to_owned(),
         (Some(m), true) => format!(

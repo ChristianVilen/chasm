@@ -1,10 +1,11 @@
 //! Heartbeats: prompts chasm sends a session on a clock, by wall-clock time.
 //!
-//! A heartbeat wakes one session, once (a wake-up, `HeartbeatCadence::At`)
-//! or every so often. A deadline thread keeps the time: due times are Unix
-//! milliseconds, since a monotonic clock doesn't advance while the Mac
-//! sleeps. It looks every [`TICK`] and sooner when a heartbeat is added or
-//! removed or the next one falls due. A look after a sleep (a wall-clock
+//! A heartbeat wakes one session, once (a wake-up, `HeartbeatCadence::At`),
+//! every so often or at the clock times of a cron expression. A deadline
+//! thread keeps the time: due times are Unix milliseconds, since a
+//! monotonic clock doesn't advance while the Mac sleeps. It looks every
+//! [`TICK`] and sooner when a heartbeat is added or removed or the next one
+//! falls due. A look after a sleep (a wall-clock
 //! jump the monotonic clock didn't make, [`Clock`]) waits [`AFTER_SLEEP`]
 //! of awake time before anything fires, so the network is back first.
 //!
@@ -34,7 +35,7 @@ use std::time::{Duration, Instant};
 use chasm_model::{
     ActionId, ChasmSource, LiveState, PromptSource, RunState, SessionId, TurnId, TurnState,
 };
-use chasm_protocol::{Heartbeat, HeartbeatCadence, HeartbeatEnd, WakeState};
+use chasm_protocol::{Heartbeat, HeartbeatCadence, HeartbeatEnd, Repeat, WakeState};
 use chrono::{DateTime, Local, TimeZone};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -62,12 +63,24 @@ const AFTER_SLEEP: Duration = Duration::from_secs(120);
 const MAX_PROMPT: usize = 16 * 1024;
 const MAX_NAME: usize = 40;
 
-/// The first slot of an interval anchored at `anchor_ms` that is after
-/// `after_ms`.
-pub fn next_slot(anchor_ms: i64, every_ms: u64, after_ms: i64) -> i64 {
-    let every = i64::try_from(every_ms).unwrap_or(i64::MAX).max(1);
-    let n = ((after_ms - anchor_ms).div_euclid(every) + 1).max(1);
-    anchor_ms.saturating_add(n.saturating_mul(every))
+/// The first slot of `repeat` after `after_ms`, then `skip` slots on: an
+/// interval's slots are anchored at `anchor_ms`, a cron expression's are
+/// clock times in the machine's local time zone. `None` when a cron
+/// expression has no slot left. Slots missed before `after_ms` are not
+/// counted: they collapse into this one.
+pub fn next_slot(repeat: &Repeat, anchor_ms: i64, after_ms: i64, skip: u32) -> Option<i64> {
+    let mut at = after_ms;
+    for _ in 0..=skip {
+        at = repeat.next_after(anchor_ms, at, &Local)?;
+    }
+    Some(at)
+}
+
+/// Checks the cron expression `cron` and writes it with single spaces:
+/// how it is stored, or why it can't be a schedule.
+pub(crate) fn normal_cron(cron: &str) -> Result<String, String> {
+    chasm_protocol::parse_cron(cron)?;
+    Ok(cron.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Tells wall-clock jumps from time passing, and holds firing back after
@@ -260,10 +273,9 @@ fn fall_due(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<String>> {
     };
     for (id, cadence, anchor, slot, pending, session) in due {
         touched.push(session);
-        let next = match parse_cadence(&cadence)? {
-            HeartbeatCadence::Every { every_ms } => Some(next_slot(anchor, every_ms, now)),
-            HeartbeatCadence::At { .. } => None,
-        };
+        let next = parse_cadence(&cadence)?
+            .repeat()
+            .and_then(|repeat| next_slot(&repeat, anchor, now, 0));
         // A slot due while a wake is pending joins it.
         let (pending, coalesced) = match pending {
             Some(_) => (pending, Some(now)),
@@ -744,7 +756,7 @@ pub(crate) fn add(
             return Ok(Err(format!("the session has a heartbeat named {name}")));
         }
     }
-    let next = match cadence {
+    let (cadence, next) = match cadence {
         HeartbeatCadence::Every { every_ms } if every_ms < MIN_EVERY_MS => {
             return Ok(Err("an interval is at least 1 minute".into()));
         }
@@ -755,12 +767,23 @@ pub(crate) fn add(
             else {
                 return Ok(Err("the interval is too long".into()));
             };
-            next
+            (cadence, next)
+        }
+        HeartbeatCadence::Cron { cron } => {
+            let cron = match normal_cron(&cron) {
+                Ok(cron) => cron,
+                Err(e) => return Ok(Err(e)),
+            };
+            let repeat = Repeat::Cron { cron: cron.clone() };
+            let Some(next) = next_slot(&repeat, now, now, 0) else {
+                return Ok(Err("the cron expression never matches".into()));
+            };
+            (HeartbeatCadence::Cron { cron }, next)
         }
         HeartbeatCadence::At { at_ms } if at_ms <= now => {
             return Ok(Err("that time has passed".into()));
         }
-        HeartbeatCadence::At { at_ms } => at_ms,
+        HeartbeatCadence::At { at_ms } => (cadence, at_ms),
     };
     if max_runs == Some(0) || expires_in_ms == Some(0) {
         return Ok(Err("a limit is at least 1".into()));
@@ -770,13 +793,6 @@ pub(crate) fn add(
             "a wake-up fires once: it takes no expiry or run limit".into()
         ));
     }
-    if let HeartbeatCadence::Every { every_ms } = cadence
-        && expires_in_ms.is_some_and(|ms| ms <= every_ms)
-    {
-        return Ok(Err(
-            "the expiry is no longer than the interval, so it would never wake".into(),
-        ));
-    }
     let expires = match expires_in_ms {
         Some(ms) => match i64::try_from(ms).ok().and_then(|ms| now.checked_add(ms)) {
             Some(at) => Some(at),
@@ -784,6 +800,11 @@ pub(crate) fn add(
         },
         None => None,
     };
+    if !cadence.once() && expires.is_some_and(|at| at <= next) {
+        return Ok(Err(
+            "it expires before its first wake, so it would never wake".into(),
+        ));
+    }
     let carry = carry.filter(|c| cadence.once() && !c.reports.is_empty());
     let reports = carry.map(|c| serde_json::to_string(&c.reports).expect("reports encode"));
     let cadence = serde_json::to_string(&cadence).expect("a cadence encodes");
@@ -847,7 +868,7 @@ fn local(ms: i64, now: i64) -> String {
 
 /// The prompt a wake sends: `run` is this wake's number.
 fn wake_text(beat: &Heartbeat, run: u32, now: i64) -> String {
-    let HeartbeatCadence::Every { every_ms } = beat.cadence else {
+    let Some(repeat) = beat.cadence.repeat() else {
         return format!(
             "Wake-up you set at {}:\n{}",
             local(beat.created_ms, now),
@@ -858,7 +879,7 @@ fn wake_text(beat: &Heartbeat, run: u32, now: i64) -> String {
         Some(max) => format!("run {run} of at most {max}"),
         None => format!("run {run}"),
     }];
-    facts.push(format!("every {}", chasm_protocol::every_text(every_ms)));
+    facts.push(repeat.text());
     if let Some(at) = beat.expires_ms {
         facts.push(format!("until {}", local(at, now)));
     }
@@ -874,6 +895,10 @@ fn wake_text(beat: &Heartbeat, run: u32, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn interval(anchor_ms: i64, every_ms: u64, after_ms: i64) -> i64 {
+        next_slot(&Repeat::Every { every_ms }, anchor_ms, after_ms, 0).unwrap()
+    }
 
     fn shown(id: usize, prompt: &str, ended: bool) -> Heartbeat {
         Heartbeat {
@@ -935,16 +960,16 @@ mod tests {
         let day = 86_400_000;
         // Spring forward on 2026-03-08: 09:00 EST's next slot is 10:00 EDT.
         let anchor = at("2026-03-07 09:00");
-        let slot = next_slot(anchor, day as u64, anchor);
+        let slot = interval(anchor, day as u64, anchor);
         assert_eq!(slot - anchor, day);
         assert_eq!(local(slot, slot), "10:00");
         // Asleep through the change: the next slot after now is still on the
         // anchor's grid.
         let later = at("2026-03-09 12:00");
-        assert_eq!((next_slot(anchor, day as u64, later) - anchor) % day, 0);
+        assert_eq!((interval(anchor, day as u64, later) - anchor) % day, 0);
         // Fall back on 2026-11-01: 09:00 EDT's next slot is 08:00 EST.
         let anchor = at("2026-10-31 09:00");
-        let slot = next_slot(anchor, day as u64, anchor);
+        let slot = interval(anchor, day as u64, anchor);
         assert_eq!(slot - anchor, day);
         assert_eq!(local(slot, slot), "08:00");
     }
@@ -959,7 +984,7 @@ mod tests {
         let mut at_ms = at("2026-11-01 00:00");
         let start = at_ms;
         for _ in 0..8 {
-            let next = next_slot(start, every as u64, at_ms);
+            let next = interval(start, every as u64, at_ms);
             assert_eq!(next - at_ms, every);
             at_ms = next;
         }
@@ -970,13 +995,13 @@ mod tests {
     #[test]
     fn slots_stay_on_the_anchor_and_skip_what_is_past() {
         let every = 600_000;
-        assert_eq!(next_slot(1_000, every, 1_000), 601_000);
-        assert_eq!(next_slot(1_000, every, 600_999), 601_000);
-        assert_eq!(next_slot(1_000, every, 601_000), 1_201_000);
+        assert_eq!(interval(1_000, every, 1_000), 601_000);
+        assert_eq!(interval(1_000, every, 600_999), 601_000);
+        assert_eq!(interval(1_000, every, 601_000), 1_201_000);
         // Asleep through three slots: the next one after now.
-        assert_eq!(next_slot(1_000, every, 2_000_000), 2_401_000);
+        assert_eq!(interval(1_000, every, 2_000_000), 2_401_000);
         // Never at or before the anchor.
-        assert_eq!(next_slot(1_000, every, 0), 601_000);
+        assert_eq!(interval(1_000, every, 0), 601_000);
     }
 
     #[test]
@@ -1136,6 +1161,19 @@ mod tests {
             (wake.name.as_deref(), wake.key.as_str(), wake.run),
             (Some("ci"), "ci", 4)
         );
+        let mut c = b.clone();
+        c.cadence = HeartbeatCadence::Cron {
+            cron: "0 9 * * 1-5".into(),
+        };
+        let text = wake_text(&c, 2, 0);
+        assert!(
+            text.starts_with(
+                "Heartbeat \"ci\" (run 2 of at most 20, weekdays at 9:00 (0 9 * * 1-5)):\n"
+            ),
+            "{text}"
+        );
+        let wake = chasm_model::envelope::parse_heartbeat(&text).unwrap();
+        assert_eq!((wake.key.as_str(), wake.run), ("ci", 2));
         b.name = None;
         b.expires_ms = Some(3_600_000);
         let text = wake_text(&b, 1, 0);
