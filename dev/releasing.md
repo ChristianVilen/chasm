@@ -341,10 +341,14 @@ commit alone, so every platform gets the same.
    requirement, each binary's `--version`).
 
 **`release-linux.yml`** (ubuntu-22.04, no secrets) runs `scripts/release-linux
-build` in the pinned Ubuntu 22.04 container. It checks that each binary
-prints `NAME X.Y.Z` for `--version` and lacks the `update-test` feature, and
-runs `chasm-release verify-archive` on the archive (extraction,
-`SHA256SUMS`, `--version`). When an earlier release exists,
+build` in the pinned Ubuntu 22.04 container. It builds the desktop archive and,
+from the same binaries, the headless server archive
+(`chasm-X.Y.Z-linux-x86_64-headless.tar.gz`: `chasm`, `chasmd` and
+`chasm-shim`), which the app installs on remote servers. It checks that each
+binary in both prints `NAME X.Y.Z` for `--version` and lacks the `update-test`
+feature, and runs `chasm-release verify-archive` on both (extraction,
+`SHA256SUMS`, `--version`; `--headless` also refuses an archive with
+`chasm-app`). When an earlier release exists,
 `scripts/release-linux check` upgrades its Linux archive to the new one with
 live sessions. It also hands `release.yml` its build of `chasm-release`.
 

@@ -135,7 +135,7 @@ done(release)
 
 FILES = {
     "macos": ["macos-aarch64", "macos-aarch64-dsym"],
-    "linux": ["linux-x86_64"],
+    "linux": ["linux-x86_64", "linux-x86_64-headless"],
     "windows": ["windows-x86_64"],
 }
 

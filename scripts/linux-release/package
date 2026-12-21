@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Runs inside the builder. Keep GPUI features out of the daemon.
+# Writes the desktop archive and, from the same binaries, the headless
+# server archive; --headless writes only the latter.
 set -euo pipefail
 umask 022
 export LC_ALL=C
@@ -20,46 +22,52 @@ while (($#)); do
 done
 
 cargo build --locked --release -p chasm -p chasm-daemon -p chasm-shim
-if (( !headless )); then
+if ((!headless)); then
   CHASM_REQUIRE_WEBKIT=1 cargo build --locked --release -p chasm-app
   cargo build --locked --release -p chasm-fake --bin fake-claude
 fi
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-tree=$stage/chasm-linux
-mkdir "$tree"
-if (( headless )); then
-  for name in chasm chasmd chasm-shim; do
-    install -m755 "/target/release/$name" "$tree/"
-  done
-else
-  scripts/bundle-files /target/release >"$stage/files"
-  while IFS= read -r file; do
-    install -m755 "$file" "$tree/"
-  done <"$stage/files"
-  # The page helper build.rs made for this chasm-app.
-  helper=$(/target/release/chasm-app --print-webkit-helper)
-  install -m755 "$helper" "$tree/chasm-webkit"
-  install -m644 assets/icon/chasm-{32,48,64,128,256,512}.png "$tree/"
-fi
-install -m755 scripts/install-linux "$tree/install"
-# scripts/release-linux generates THIRD_PARTY_LICENSES outside the builder.
-install -m644 LICENSE /notices/THIRD_PARTY_LICENSES "$tree/"
-install -m644 dev/linux-install.md "$tree/README.md"
-(cd "$tree" && sha256sum ./* >SHA256SUMS)
 
-if (( headless )); then
-  archive="chasm-$CHASM_BUILD_ID-linux-x86_64-headless.tar.gz"
-else
-  archive="chasm-$CHASM_BUILD_ID-linux-x86_64.tar.gz"
+# Packs the tree for KIND (desktop or headless) into /out with its .sha256.
+pack() {
+  local kind=$1 dir="$stage/$1" tree archive
+  tree=$dir/chasm-linux
+  mkdir -p "$tree"
+  if [[ $kind == headless ]]; then
+    for name in chasm chasmd chasm-shim; do
+      install -m755 "/target/release/$name" "$tree/"
+    done
+    archive="chasm-$CHASM_BUILD_ID-linux-x86_64-headless.tar.gz"
+  else
+    scripts/bundle-files /target/release >"$dir/files"
+    while IFS= read -r file; do
+      install -m755 "$file" "$tree/"
+    done <"$dir/files"
+    # The page helper build.rs made for this chasm-app.
+    local helper
+    helper=$(/target/release/chasm-app --print-webkit-helper)
+    install -m755 "$helper" "$tree/chasm-webkit"
+    install -m644 assets/icon/chasm-{32,48,64,128,256,512}.png "$tree/"
+    archive="chasm-$CHASM_BUILD_ID-linux-x86_64.tar.gz"
+  fi
+  install -m755 scripts/install-linux "$tree/install"
+  # scripts/release-linux generates THIRD_PARTY_LICENSES outside the builder.
+  install -m644 LICENSE /notices/THIRD_PARTY_LICENSES "$tree/"
+  install -m644 dev/linux-install.md "$tree/README.md"
+  (cd "$tree" && sha256sum ./* >SHA256SUMS)
+  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -C "$dir" -cf - chasm-linux | gzip -n >"$dir/$archive"
+  mv "$dir/$archive" /out/
+  (cd /out && sha256sum "$archive" >"$archive.sha256")
+  if [[ $kind == desktop ]]; then
+    install -m755 /target/release/fake-claude "/out/$archive.fake-claude"
+  fi
+  echo "target/linux-release/$archive"
+}
+
+if ((!headless)); then
+  pack desktop
 fi
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
-  -C "$stage" -cf - chasm-linux | gzip -n >"$stage/$archive"
-mv "$stage/$archive" /out/
-cd /out
-if (( !headless )); then
-  install -m755 /target/release/fake-claude "$archive.fake-claude"
-fi
-sha256sum "$archive" >"$archive.sha256"
-echo "target/linux-release/$archive"
+pack headless

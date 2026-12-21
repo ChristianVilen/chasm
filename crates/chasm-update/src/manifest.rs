@@ -45,6 +45,11 @@ pub const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
 /// The platforms chasm publishes archives for, as manifest asset keys.
 pub const PLATFORMS: [&str; 3] = ["macos-aarch64", "linux-x86_64", "windows-x86_64"];
 
+/// The Linux server-only archives, as manifest asset keys: `chasm`,
+/// `chasmd` and `chasm-shim`, installed on remote servers over SSH. No
+/// build updates itself from them, so [`platform`] never names one.
+pub const HEADLESS_PLATFORMS: [&str; 2] = ["linux-x86_64-headless", "linux-aarch64-headless"];
+
 /// This build's asset key, `None` on a platform chasm doesn't publish for.
 pub fn platform() -> Option<&'static str> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -136,8 +141,9 @@ impl Manifest {
     }
 
     /// Describes the release of `version` in `dir`: the archive for each
-    /// of [`PLATFORMS`] found there as [`archive_name`], and `changelog`,
-    /// a file in `dir`. Fails without any archive.
+    /// of [`PLATFORMS`] and [`HEADLESS_PLATFORMS`] found there as
+    /// [`archive_name`], and `changelog`, a file in `dir`. Fails without
+    /// any archive.
     pub fn describe(
         dir: &Path,
         version: Version,
@@ -147,7 +153,7 @@ impl Manifest {
         changelog: &str,
     ) -> Result<Self> {
         let mut assets = BTreeMap::new();
-        for platform in PLATFORMS {
+        for platform in PLATFORMS.into_iter().chain(HEADLESS_PLATFORMS) {
             let name = archive_name(&version, platform);
             if dir.join(&name).is_file() {
                 assets.insert(platform.to_owned(), Asset::of(dir, &name)?);
@@ -350,6 +356,11 @@ mod tests {
         fs::write(dir.path().join("chasm-0.3.0-linux-x86_64.tar.gz"), "abc").unwrap();
         fs::write(dir.path().join("chasm-0.3.0-windows-x86_64.tar.gz"), "win").unwrap();
         fs::write(dir.path().join("chasm-0.2.0-macos-aarch64.tar.gz"), "old").unwrap();
+        fs::write(
+            dir.path().join("chasm-0.3.0-linux-x86_64-headless.tar.gz"),
+            "headless",
+        )
+        .unwrap();
         let version = Version::parse("0.3.0").unwrap();
         let manifest = Manifest::describe(
             dir.path(),
@@ -360,8 +371,13 @@ mod tests {
             "CHANGELOG.md",
         )
         .unwrap();
-        assert_eq!(manifest.assets.len(), 2);
+        assert_eq!(manifest.assets.len(), 3);
         assert_eq!(manifest.assets["windows-x86_64"].size, 3);
+        assert_eq!(
+            manifest.assets["linux-x86_64-headless"].name,
+            "chasm-0.3.0-linux-x86_64-headless.tar.gz"
+        );
+        assert!(!manifest.assets.contains_key("linux-aarch64-headless"));
         let asset = &manifest.assets["linux-x86_64"];
         assert_eq!(asset.size, 3);
         assert_eq!(

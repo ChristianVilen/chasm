@@ -31,7 +31,9 @@ use crate::version::parse_version;
 /// The tree directory in a release archive.
 pub const ARCHIVE_ROOT: &str = "chasm-linux";
 /// The programs in a release tree whose `--version` must match.
-const BINARIES: [&str; 4] = ["chasm", "chasmd", "chasm-shim", "chasm-app"];
+pub(crate) const BINARIES: [&str; 4] = ["chasm", "chasmd", "chasm-shim", "chasm-app"];
+/// The programs of a headless archive, which installs servers.
+pub(crate) const HEADLESS_BINARIES: [&str; 3] = ["chasm", "chasmd", "chasm-shim"];
 
 /// The tree `exe` runs from, if it may update itself.
 pub fn target(exe: &Path) -> Result<Target, NotUpdatable> {
@@ -152,7 +154,7 @@ pub(crate) fn install(
         .tempdir_in(state.path())
         .map_err(Error::at("create a staging directory in", state.path()))?;
     let root = archive::extract_from(archive, staging.path(), ARCHIVE_ROOT, cancel)?;
-    verify_tree(&root, &manifest.version)?;
+    verify_tree(&root, &manifest.version, &BINARIES)?;
     let version = manifest.version.to_string();
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
@@ -194,12 +196,12 @@ pub(crate) fn install(
 }
 
 /// Fails unless the extracted release tree at `root` is whole and is
-/// `version`: `SHA256SUMS` lists every file, and each program prints
+/// `version`: `SHA256SUMS` lists every file, and each of `binaries` prints
 /// `version` for `--version`.
-pub(crate) fn verify_tree(root: &Path, version: &semver::Version) -> Result<()> {
+pub(crate) fn verify_tree(root: &Path, version: &semver::Version, binaries: &[&str]) -> Result<()> {
     check_sums(root)?;
     let version = version.to_string();
-    for name in BINARIES {
+    for &name in binaries {
         verify::probe_version(&root.join(name), name, &version)?;
     }
     Ok(())

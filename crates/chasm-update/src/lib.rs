@@ -31,6 +31,7 @@ pub mod archive;
 pub mod changelog;
 mod error;
 pub mod feed;
+pub mod headless;
 pub mod install;
 pub mod manifest;
 pub mod state;
@@ -292,20 +293,7 @@ impl Updater {
         progress: &mut dyn FnMut(u64),
     ) -> Result<()> {
         self.state.ensure()?;
-        let url = self.feed.pinned(tag, &asset.name);
-        let (mut reader, _) = self
-            .feed
-            .open(&url)?
-            .ok_or_else(|| Error::Network(format!("{url} was not found")))?;
-        // Removed on drop unless persisted.
-        let mut part = part_file(path)?;
-        verify::copy_checked(&mut reader, part.as_file_mut(), asset, cancel, progress)?;
-        part.as_file()
-            .sync_all()
-            .map_err(Error::at("write", part.path()))?;
-        part.persist(path)
-            .map_err(|e| Error::at("write", path)(e.error))?;
-        Ok(())
+        download_verified(&self.feed, tag, asset, path, cancel, progress)
     }
 
     /// Downloads and verifies the offer's archive, unless it is in the
@@ -421,6 +409,32 @@ impl Updater {
             })),
         }
     }
+}
+
+/// Downloads `asset` of release `tag` from `feed` to `path`, through a
+/// partial file of its own beside it, checking its size and hash. `path`
+/// appears only once it is whole and verified.
+pub(crate) fn download_verified(
+    feed: &Feed,
+    tag: &str,
+    asset: &Asset,
+    path: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+) -> Result<()> {
+    let url = feed.pinned(tag, &asset.name);
+    let (mut reader, _) = feed
+        .open(&url)?
+        .ok_or_else(|| Error::Network(format!("{url} was not found")))?;
+    // Removed on drop unless persisted.
+    let mut part = part_file(path)?;
+    verify::copy_checked(&mut reader, part.as_file_mut(), asset, cancel, progress)?;
+    part.as_file()
+        .sync_all()
+        .map_err(Error::at("write", part.path()))?;
+    part.persist(path)
+        .map_err(|e| Error::at("write", path)(e.error))?;
+    Ok(())
 }
 
 /// A partial file beside `path`, named after it, that no other writer

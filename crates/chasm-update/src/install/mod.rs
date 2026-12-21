@@ -74,8 +74,25 @@ pub fn verify_archive(
         let _ = (build_seq, trust);
         let root =
             crate::archive::extract_from(file, staging.path(), linux::ARCHIVE_ROOT, &cancel)?;
-        linux::verify_tree(&root, version)
+        linux::verify_tree(&root, version, &linux::BINARIES)
     }
+}
+
+/// Checks a Linux headless release archive as [`verify_archive`] checks a
+/// desktop one: its `SHA256SUMS` and the `--version` of `chasm`, `chasmd`
+/// and `chasm-shim`, and that it holds no desktop app.
+#[cfg(target_os = "linux")]
+pub fn verify_headless_archive(archive: &Path, version: &semver::Version) -> Result<()> {
+    let staging = tempfile::tempdir().map_err(Error::io("create a staging directory"))?;
+    let file = std::fs::File::open(archive).map_err(Error::at("open", archive))?;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let root = crate::archive::extract_from(file, staging.path(), linux::ARCHIVE_ROOT, &cancel)?;
+    if root.join("chasm-app").exists() {
+        return Err(Error::Verification(
+            "a headless archive holds chasm-app".into(),
+        ));
+    }
+    linux::verify_tree(&root, version, &linux::HEADLESS_BINARIES)
 }
 
 /// An installation that can update itself.

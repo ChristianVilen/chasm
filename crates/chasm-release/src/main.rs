@@ -22,6 +22,7 @@ Usage:
   chasm-release keygen DIR
   chasm-release verify-archive ARCHIVE --version X.Y.Z --build-seq N
                               [--codesign-requirement REQ]
+  chasm-release verify-archive ARCHIVE --headless --version X.Y.Z
 
 manifest  Describes the release in DIR: its chasm-X.Y.Z-<platform>.tar.gz
           archives and CHANGELOG.md, whose `## vX.Y.Z (YYYY-MM-DD)` heading
@@ -39,7 +40,9 @@ verify-archive
           then on macOS checks Chasm.app's Info.plist, its code signature
           against the release requirement (or REQ) and each binary's
           --version, and on Linux the tree's SHA256SUMS and each binary's
-          --version.
+          --version. With --headless (Linux), checks a headless archive:
+          its SHA256SUMS, no chasm-app, and the --version of chasm, chasmd
+          and chasm-shim.
 ";
 
 fn main() -> ExitCode {
@@ -106,7 +109,8 @@ fn parse_manifest(args: &[String]) -> Result<ManifestArgs, String> {
 struct VerifyArgs {
     archive: PathBuf,
     version: Version,
-    build_seq: u64,
+    /// `None` for a headless archive, which has no bundle to read it from.
+    build_seq: Option<u64>,
     trust: Trust,
 }
 
@@ -114,6 +118,7 @@ fn parse_verify(args: &[String]) -> Result<VerifyArgs, String> {
     let mut archive = None;
     let mut version = None;
     let mut build_seq = None;
+    let mut headless = false;
     let mut trust = Trust::release();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -126,6 +131,7 @@ fn parse_verify(args: &[String]) -> Result<VerifyArgs, String> {
             "--version" => version = Some(parse_version(&value()?)?),
             "--build-seq" => build_seq = Some(parse_build_seq(&value()?)?),
             "--codesign-requirement" => trust.codesign_requirement = value()?,
+            "--headless" => headless = true,
             other if !other.starts_with('-') && archive.is_none() => {
                 archive = Some(PathBuf::from(other));
             }
@@ -136,26 +142,44 @@ fn parse_verify(args: &[String]) -> Result<VerifyArgs, String> {
     Ok(VerifyArgs {
         archive: archive.ok_or_else(|| missing("ARCHIVE"))?,
         version: version.ok_or_else(|| missing("--version"))?,
-        build_seq: build_seq.ok_or_else(|| missing("--build-seq"))?,
+        build_seq: match (headless, build_seq) {
+            (true, None) => None,
+            (true, Some(_)) => return Err(format!("--headless takes no --build-seq\n\n{USAGE}")),
+            (false, seq) => Some(seq.ok_or_else(|| missing("--build-seq"))?),
+        },
         trust,
     })
 }
 
 fn verify_archive(args: &VerifyArgs) -> Result<(), String> {
-    chasm_update::install::verify_archive(
-        &args.archive,
-        &args.version,
-        args.build_seq,
-        &args.trust,
-    )
-    .map_err(|e| format!("{}: {e}", args.archive.display()))?;
+    let Some(build_seq) = args.build_seq else {
+        return verify_headless_archive(args);
+    };
+    chasm_update::install::verify_archive(&args.archive, &args.version, build_seq, &args.trust)
+        .map_err(|e| format!("{}: {e}", args.archive.display()))?;
     println!(
-        "{}: chasm {} (build {}) verifies",
+        "{}: chasm {} (build {build_seq}) verifies",
         args.archive.display(),
         args.version,
-        args.build_seq
     );
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn verify_headless_archive(args: &VerifyArgs) -> Result<(), String> {
+    chasm_update::install::verify_headless_archive(&args.archive, &args.version)
+        .map_err(|e| format!("{}: {e}", args.archive.display()))?;
+    println!(
+        "{}: headless chasm {} verifies",
+        args.archive.display(),
+        args.version
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verify_headless_archive(_: &VerifyArgs) -> Result<(), String> {
+    Err("--headless checks Linux archives, on Linux".into())
 }
 
 fn parse_version(v: &str) -> Result<Version, String> {
@@ -382,5 +406,34 @@ mod tests {
             "a test key without --test-key"
         );
         assert!(!args.dir.join(manifest::MANIFEST).exists());
+    }
+
+    #[test]
+    fn verify_archive_takes_a_build_sequence_unless_headless() {
+        let args = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
+        let desktop = parse_verify(&args(&[
+            "a.tar.gz",
+            "--version",
+            "0.3.0",
+            "--build-seq",
+            "7",
+        ]))
+        .unwrap();
+        assert_eq!(desktop.build_seq, Some(7));
+        assert!(parse_verify(&args(&["a.tar.gz", "--version", "0.3.0"])).is_err());
+        let headless =
+            parse_verify(&args(&["a.tar.gz", "--headless", "--version", "0.3.0"])).unwrap();
+        assert_eq!(headless.build_seq, None);
+        assert!(
+            parse_verify(&args(&[
+                "a.tar.gz",
+                "--headless",
+                "--version",
+                "0.3.0",
+                "--build-seq",
+                "7"
+            ]))
+            .is_err()
+        );
     }
 }

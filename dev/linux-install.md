@@ -164,7 +164,9 @@ Builds need cargo-about 0.9.3 on the host, which generates
 Builds use the pinned Ubuntu 22.04 base, Rust toolchain and Cargo lockfile.
 The version becomes the build ID. Archive timestamps, owners and order are
 fixed. System packages receive updates, so separate builds need not be
-byte-identical. The archives, SHA-256 files and Cargo cache stay under
+byte-identical. Each build writes the desktop archive and a headless
+server archive, `chasm-VERSION-linux-x86_64-headless.tar.gz`, from the same
+binaries. The archives, SHA-256 files and Cargo cache stay under
 `target/linux-release/`. Nothing is published.
 
 Check trusted local archives with the newer archive's `.fake-claude`

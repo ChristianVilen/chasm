@@ -50,10 +50,10 @@ BOT = "github-actions[bot]"
 # `release-PLATFORM` holds, each with a .sha256 beside it.
 PLATFORMS = {
     "macos": ("release-macos.yml", ["macos-aarch64", "macos-aarch64-dsym"]),
-    "linux": ("release-linux.yml", ["linux-x86_64"]),
+    "linux": ("release-linux.yml", ["linux-x86_64", "linux-x86_64-headless"]),
     "windows": ("release-windows.yml", ["windows-x86_64"]),
 }
-ALIASED = ["macos-aarch64", "linux-x86_64", "windows-x86_64"]
+ALIASED = ["macos-aarch64", "linux-x86_64", "linux-x86_64-headless", "windows-x86_64"]
 # chasm-release for the publishing job, which compiles nothing.
 TOOL = ("linux", "release-tool", "chasm-release")
 

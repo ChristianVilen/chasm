@@ -55,23 +55,28 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          archive="target/linux-release/chasm-$VERSION-linux-x86_64.tar.gz"
-          mkdir "$RUNNER_TEMP/tree"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/tree"
-          tree="$RUNNER_TEMP/tree/chasm-linux"
-          (cd "$tree" && sha256sum -c --quiet SHA256SUMS)
-          for name in chasm chasmd chasm-shim chasm-app; do
-            if grep -aq CHASM_UPDATE_PUBKEY "$tree/$name"; then
-              echo "::error::$name was built with the update-test feature"
-              exit 1
-            fi
-            printed="$(env -i PATH=/usr/bin:/bin HOME="$HOME" CHASM_CHANNEL=release-check \
-              "$tree/$name" --version </dev/null)"
-            if [[ "$printed" != "$name $VERSION" ]]; then
-              echo "::error::$name --version printed \"$printed\", not \"$name $VERSION\""
-              exit 1
-            fi
-          done
+          check() {
+            local archive="target/linux-release/chasm-$VERSION-$1.tar.gz" dir="$RUNNER_TEMP/$1"
+            shift
+            mkdir "$dir"
+            tar -xzf "$archive" -C "$dir"
+            local tree="$dir/chasm-linux" name printed
+            (cd "$tree" && sha256sum -c --quiet SHA256SUMS)
+            for name in "$@"; do
+              if grep -aq CHASM_UPDATE_PUBKEY "$tree/$name"; then
+                echo "::error::$name was built with the update-test feature"
+                exit 1
+              fi
+              printed="$(env -i PATH=/usr/bin:/bin HOME="$HOME" CHASM_CHANNEL=release-check \
+                "$tree/$name" --version </dev/null)"
+              if [[ "$printed" != "$name $VERSION" ]]; then
+                echo "::error::$name --version printed \"$printed\", not \"$name $VERSION\""
+                exit 1
+              fi
+            done
+          }
+          check linux-x86_64 chasm chasmd chasm-shim chasm-app
+          check linux-x86_64-headless chasm chasmd chasm-shim
       # What the updater checks before it installs the archive, with its
       # own extractor and checks.
       - name: Verify the archive as the updater does
@@ -83,6 +88,8 @@ jobs:
           target/release/chasm-release verify-archive \
             "target/linux-release/chasm-$VERSION-linux-x86_64.tar.gz" \
             --version "$VERSION" --build-seq "$BUILD_SEQ"
+          target/release/chasm-release verify-archive --headless \
+            "target/linux-release/chasm-$VERSION-linux-x86_64-headless.tar.gz" --version "$VERSION"
       - name: Download the previous release
         id: previous
         env:
@@ -122,6 +129,8 @@ jobs:
           path: |
             target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz
             target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz.sha256
+            target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-x86_64-headless.tar.gz
+            target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-x86_64-headless.tar.gz.sha256
           if-no-files-found: error
       # release.yml writes the manifest with it, so that its jobs compile
       # nothing.
