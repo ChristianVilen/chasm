@@ -744,6 +744,7 @@ mod tests {
                 common_git_dir: Some("/code/acme/.git".into()),
                 kind: Default::default(),
                 last_harness: None,
+                icon: None,
                 images: Vec::new(),
             }),
             worktree("/code/acme", "main", true),
@@ -810,6 +811,7 @@ mod tests {
                 common_git_dir: Some("/code/billing/master/.git".into()),
                 kind: Default::default(),
                 last_harness: None,
+                icon: None,
                 images: Vec::new(),
             }),
             IndexRow::Worktree(WorktreeRow {

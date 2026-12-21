@@ -409,6 +409,7 @@ fn fixtures_cover_every_variant() {
         ("Direction", variants::<chasm_protocol::layout::Direction>()),
         ("Binding", variants::<Binding>()),
         ("Node", variants::<Node>()),
+        ("ProjectIcon", variants::<chasm_protocol::ProjectIcon>()),
         ("PrState", variants::<PrState>()),
         ("PrHead", variants::<chasm_protocol::PrHead>()),
         ("RemovalPolicy", variants::<chasm_protocol::RemovalPolicy>()),

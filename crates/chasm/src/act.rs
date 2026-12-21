@@ -173,6 +173,14 @@ enum Command {
     /// Name the project NAME in presentation surfaces; a blank NAME
     /// restores the directory-derived name
     RenameProject { project: String, name: String },
+    /// Show the image at PATH as the project's icon, or the first letter of
+    /// its name with `--letter`; with neither, an image from its repository
+    SetProjectIcon {
+        project: String,
+        path: Option<std::path::PathBuf>,
+        #[arg(long, conflicts_with = "path")]
+        letter: bool,
+    },
     /// Start a side chat of the session and ask it QUESTION: a session
     /// beside it that continues its conversation up to its last finished
     /// reply, placed beside its pane and selected
@@ -588,6 +596,22 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         Command::RenameProject { project, name } => Action::RenameProject {
             project: ProjectId(project),
             name,
+        },
+        Command::SetProjectIcon {
+            project,
+            path,
+            letter,
+        } => Action::SetProjectIcon {
+            project: ProjectId(project),
+            icon: match path {
+                Some(path) => Some(chasm_protocol::ProjectIcon::Image {
+                    path: std::path::absolute(&path)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .into_owned(),
+                }),
+                None => letter.then_some(chasm_protocol::ProjectIcon::Letter {}),
+            },
         },
         Command::StartSideChat { session, question } => Action::StartSideChat { session, question },
         Command::DeleteSideChat { session } => Action::DeleteSideChat { session },

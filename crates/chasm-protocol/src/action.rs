@@ -6,7 +6,7 @@ use chasm_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::index::{ProjectId, TurnClock, WorktreeRef};
+use crate::index::{ProjectIcon, ProjectId, TurnClock, WorktreeRef};
 use crate::layout::{Binding, LayoutAction, LayoutRev, Placed};
 
 /// A draft's revision; compare-and-set on it guards against overwriting a
@@ -869,6 +869,14 @@ pub enum Action {
     /// to the directory name drops the override. Rejected as `NotFound`
     /// for an unknown project and as `Unsupported` for Home.
     RenameProject { project: ProjectId, name: String },
+    /// Gives the project `icon`, or without one lets it follow the images
+    /// in its repository again. Rejected as `NotFound` for an unknown
+    /// project and as `Unsupported` for Home.
+    SetProjectIcon {
+        project: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<ProjectIcon>,
+    },
     /// Makes a session that never ran run `harness`'s agent instead, and
     /// the harness of its project's next new session. Rejected as `Busy`
     /// once it has a run or a queued prompt, as `HarnessUnavailable` for a

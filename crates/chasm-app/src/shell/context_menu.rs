@@ -157,6 +157,13 @@ impl Shell {
                 let items = menu::with_listing(items, id, empty, ends);
                 Some(menu::with_finished(items, finished, can_act))
             }
+            MenuTarget::Icon(id) => {
+                let group = self.model.projects.iter().find(|p| p.id == *id)?;
+                let dark = chasm_ui::theme::is_dark(cx);
+                Some(menu::icon_menu(group, can_act, |image| {
+                    self.project_icons.picture(image, dark)
+                }))
+            }
             MenuTarget::Elsewhere(project) => {
                 // The list belongs to the focused project's pill, and
                 // goes when the pill does.
@@ -302,6 +309,16 @@ impl Shell {
                         menu::Pick::RenameProject(project) => {
                             this.start_project_rename(project, window, cx)
                         }
+                        menu::Pick::ChangeIcon(project) => {
+                            if let Some(at) = at {
+                                this.project_icons.choose(project.clone());
+                                this.open_menu_at(MenuTarget::Icon(project), at, cx);
+                            }
+                        }
+                        menu::Pick::SetIcon(project, icon) => {
+                            this.set_project_icon(project, icon, cx)
+                        }
+                        menu::Pick::ChooseIcon(project) => this.choose_project_icon(project, cx),
                         menu::Pick::CopyDebugInfo(session) => this.copy_debug_info(session, cx),
                         menu::Pick::ReopenSideChat(session) => this.reopen_side_chat(session, cx),
                         menu::Pick::OpenIn(how) => match target {

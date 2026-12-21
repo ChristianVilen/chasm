@@ -11,8 +11,8 @@ use std::process::Command;
 use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_client::{TopicHandle, View};
 use chasm_protocol::{
-    ActResult, Action, Created, FetchBody, FetchReq, ProjectId, ProjectKind, ProjectRow, Rejection,
-    Repo, RootPreview, RootStatus, Row, SessionSummary, Topic, WorktreeRow,
+    ActResult, Action, Created, FetchBody, FetchReq, ProjectIcon, ProjectId, ProjectKind,
+    ProjectRow, Rejection, Repo, RootPreview, RootStatus, Row, SessionSummary, Topic, WorktreeRow,
 };
 use support::app::App;
 use support::live::Live;
@@ -1515,4 +1515,35 @@ fn a_project_lists_the_images_its_repository_could_be_known_by() {
     commit("icon-dark.svg");
     let icon = (repo.join("icon.svg"), Some(repo.join("icon-dark.svg")));
     app.wait("the icon", |app| paths(app) == [icon.clone(), logo.clone()]);
+
+    // The user's own choice is kept beside them, through another load.
+    let set = |app: &mut App, icon: Option<ProjectIcon>| {
+        let result = app.act(Action::SetProjectIcon {
+            project: id.clone(),
+            icon: icon.clone(),
+        });
+        assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+        app.wait("the choice", |app| project(app, index, &id).icon == icon);
+    };
+    set(&mut app, Some(ProjectIcon::Letter {}));
+    commit("logo.svg");
+    app.wait("the other logo", |app| paths(app).len() == 3);
+    assert_eq!(project(&app, index, &id).icon, Some(ProjectIcon::Letter {}));
+    set(&mut app, None);
+
+    let home = open(&mut app, live.env.home.path());
+    let result = app.act(Action::SetProjectIcon {
+        project: home,
+        icon: Some(ProjectIcon::Letter {}),
+    });
+    assert!(
+        matches!(
+            result,
+            ActResult::Rejected {
+                reason: Rejection::Unsupported {},
+                ..
+            }
+        ),
+        "{result:?}"
+    );
 }

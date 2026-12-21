@@ -438,6 +438,7 @@ mod tests {
             common_git_dir: Some(format!("/code/{name}/.git")),
             last_harness: None,
             profile: None,
+            icon: None,
             images: Vec::new(),
         })
     }

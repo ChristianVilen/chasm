@@ -93,6 +93,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::MoveSidebarProject { .. }
         | Action::ListSidebarProject { .. }
         | Action::RenameProject { .. }
+        | Action::SetProjectIcon { .. }
         | Action::RemoveSidebarProject { .. }
         | Action::CloseProject { .. }
         | Action::SetActiveProfile { .. }
@@ -244,6 +245,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         | Action::MoveSidebarProject { .. }
         | Action::ListSidebarProject { .. }
         | Action::RenameProject { .. }
+        | Action::SetProjectIcon { .. }
         | Action::RemoveSidebarProject { .. }
         | Action::CloseProject { .. }
         | Action::SetActiveProfile { .. }

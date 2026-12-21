@@ -2,24 +2,26 @@ use super::*;
 
 impl Actor {
     pub(super) fn project(&mut self, mut row: ProjectRow, worktrees: Vec<WorktreeRow>) {
-        // The catalog read it before a move or rename it may not see; the
-        // profile and custom name stored now are the ones to publish. On a
+        // The catalog read it before a move, rename or change of icon it may
+        // not see; those stored now are the ones to publish. On a
         // transient reread failure, preserve what is already published so a
         // stale catalog snapshot cannot clobber a newer move or rename.
         match self.setup.db.query_row(
-            "SELECT profile_id, renamed FROM projects WHERE project_id = ?1",
+            "SELECT profile_id, renamed, icon FROM projects WHERE project_id = ?1",
             [&row.id.0],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, super::db::icon(r, 2)?)),
         ) {
-            Ok((profile, renamed)) => {
+            Ok((profile, renamed, icon)) => {
                 row.profile = profile;
                 row.renamed = renamed;
+                row.icon = icon;
             }
             Err(e) => {
                 eprintln!("chasmd: cannot read project {}'s profile: {e}", row.id.0);
                 if let Some(existing) = self.index.projects.get(&row.id) {
                     row.profile.clone_from(&existing.profile);
                     row.renamed.clone_from(&existing.renamed);
+                    row.icon.clone_from(&existing.icon);
                 }
             }
         }

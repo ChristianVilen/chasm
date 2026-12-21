@@ -282,6 +282,7 @@ mod tests {
                 common_git_dir: Some("/a/.git".into()),
                 kind: Default::default(),
                 last_harness: None,
+                icon: None,
                 images: Vec::new(),
             }),
             Row::Worktree(WorktreeRow {

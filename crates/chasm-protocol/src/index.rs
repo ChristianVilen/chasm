@@ -533,10 +533,22 @@ pub struct ProjectRow {
     /// project outside every profile's roots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The icon the user chose for it, over the first of `images`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<ProjectIcon>,
     /// The images among the repository's files that could be its icon,
     /// the likeliest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ProjectImage>,
+}
+
+/// An icon the user chose for a project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectIcon {
+    /// The image file at an absolute path.
+    Image { path: String },
+    /// The first letter of its name.
+    Letter {},
 }
 
 /// An image file that could stand for a project.

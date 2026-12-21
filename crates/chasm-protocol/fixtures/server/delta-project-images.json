@@ -11,6 +11,7 @@
             "root": "/Users/me/app",
             "common_git_dir": "/Users/me/app/.git",
             "profile": "personal",
+            "icon": { "Letter": {} },
             "images": [
               {
                 "path": "/Users/me/app/docs/icon.svg",

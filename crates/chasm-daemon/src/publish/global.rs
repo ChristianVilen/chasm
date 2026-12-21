@@ -48,9 +48,9 @@ use chasm_model::{
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AppConfig, AttentionReason, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key,
-    Op, Preset, ProfileRow, ProjectId, ProjectImage, ProjectKind, ProjectRow, PullRequest, Row,
-    RunStop, ServerMsg, SessionStatus, SessionSummary, StartDefaults, SubId, TerminalRow, Topic,
-    TopicSnapshot, WorktreeMergeRow, WorktreeOpRow, WorktreeRef, WorktreeRow,
+    Op, Preset, ProfileRow, ProjectIcon, ProjectId, ProjectImage, ProjectKind, ProjectRow,
+    PullRequest, Row, RunStop, ServerMsg, SessionStatus, SessionSummary, StartDefaults, SubId,
+    TerminalRow, Topic, TopicSnapshot, WorktreeMergeRow, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 use rusqlite::{Connection, OptionalExtension};
 

@@ -1790,6 +1790,7 @@ pub(super) mod tests {
             common_git_dir: Some("/w/0/.git".into()),
             kind: Default::default(),
             last_harness: None,
+            icon: None,
             images: Vec::new(),
         })];
         let mut n = 0;
@@ -2904,6 +2905,7 @@ pub(super) mod tests {
                 common_git_dir: Some(format!("{path}/.git")),
                 kind: Default::default(),
                 last_harness: None,
+                icon: None,
                 images: Vec::new(),
             }));
             all_rows.push(Row::Worktree(WorktreeRow {

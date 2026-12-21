@@ -1580,6 +1580,28 @@ fn decide(
                 Err(reason) => rejected(reason),
             }
         }
+        Action::SetProjectIcon { project, icon } => {
+            let kind: Option<String> = tx
+                .query_row(
+                    "SELECT kind FROM projects WHERE project_id = ?1",
+                    [&project.0],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match kind.as_deref().map(crate::folder::kind_of) {
+                None => rejected(Rejection::NotFound {}),
+                Some(chasm_protocol::ProjectKind::Home) => rejected(Rejection::Unsupported {}),
+                Some(_) => {
+                    let icon = (icon.as_ref())
+                        .map(|icon| serde_json::to_string(icon).expect("an icon encodes"));
+                    tx.execute(
+                        "UPDATE projects SET icon = ?2 WHERE project_id = ?1",
+                        params![project.0, icon],
+                    )?;
+                    done()
+                }
+            }
+        }
         Action::RemoveSidebarProject { project } => {
             let Prep::ProjectWork(owners) = prepared.kind else {
                 unreachable!("project ownership prepared before deciding")

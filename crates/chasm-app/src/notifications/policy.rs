@@ -344,6 +344,7 @@ mod tests {
             common_git_dir: Some("/w/.git".into()),
             kind: Default::default(),
             last_harness: None,
+            icon: None,
             images: Vec::new(),
         });
         rows.insert(project.key(), project);

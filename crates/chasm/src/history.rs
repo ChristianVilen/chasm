@@ -699,6 +699,7 @@ mod tests {
                 common_git_dir: kind.is_git().then(|| format!("{path}/.git")),
                 last_harness: None,
                 profile: None,
+                icon: None,
                 images: Vec::new(),
             }),
             Row::Worktree(WorktreeRow {

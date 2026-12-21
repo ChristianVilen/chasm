@@ -7,16 +7,18 @@
 //! Items chasmd would refuse are disabled, with the reason where it fits;
 //! chasmd still decides, and its refusals show as a notice.
 
+use std::path::Path;
+
 use chasm_model::{Harness, RunSeq, SessionId};
 use chasm_protocol::{
-    AttentionRank, HarnessRow, ProjectId, ProjectKind, RunStop, SessionStatus, SnoozeUntil,
-    StopState, WorktreeRef,
+    AttentionRank, HarnessRow, ProjectIcon, ProjectId, ProjectImage, ProjectKind, RunStop,
+    SessionStatus, SnoozeUntil, StopState, WorktreeRef,
 };
 use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
 use gpui::{AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, prelude::*};
 
-use super::model::AgentRow;
+use super::model::{AgentRow, ProjectGroup};
 use crate::actions::focus::{FocusOp, UndoOffer};
 use crate::icons::Icon;
 use crate::style;
@@ -42,6 +44,12 @@ pub enum Pick {
     CopySessionLink(SessionId),
     /// Edits the project's display name in its sidebar heading.
     RenameProject(ProjectId),
+    /// Lists the icons the project can have.
+    ChangeIcon(ProjectId),
+    /// Gives the project that icon, or one from its repository.
+    SetIcon(ProjectId, Option<ProjectIcon>),
+    /// Asks for an image file to be the project's icon.
+    ChooseIcon(ProjectId),
     /// Copies what chasmd knows of the session for a bug report.
     CopyDebugInfo(SessionId),
     /// Shows the side chat beside its parent again.
@@ -169,6 +177,8 @@ pub enum MenuTarget {
     SideChats(SessionId),
     /// A project, on its heading.
     Project(ProjectId),
+    /// The icons a project can have.
+    Icon(ProjectId),
     /// The agents waiting on the user outside the focused project.
     Elsewhere(ProjectId),
     /// A job, by the process that names it: a runaway's chip, or a
@@ -935,6 +945,53 @@ fn pull_request(pr: Option<&str>, branchless: Option<&str>, can_start: bool) -> 
     }
 }
 
+/// The icons `project` can have, the one it has checked. `picture` draws
+/// an image once it is read.
+pub fn icon_menu(
+    project: &ProjectGroup,
+    can_act: bool,
+    picture: impl Fn(&ProjectImage) -> Option<chasm_ui::menu::Picture>,
+) -> Vec<MenuItem<Pick>> {
+    let id = &project.id;
+    let chosen = project.icon.as_ref();
+    let set = |label: String, icon: Option<ProjectIcon>| {
+        let checked = chosen == icon.as_ref();
+        item(label, None, Pick::SetIcon(id.clone(), icon)).checked(checked)
+    };
+    let mut items = vec![
+        heading(format!("Icon of {}", project.name)),
+        set("Automatic".into(), None),
+        set("First letter".into(), Some(ProjectIcon::Letter {})),
+    ];
+    if !project.images.is_empty() {
+        items.push(separator());
+    }
+    items.extend(project.images.iter().map(|image| {
+        let path = Path::new(&image.path);
+        let inside = path.strip_prefix(&project.root).unwrap_or(path);
+        let name = inside.file_name().unwrap_or_default().to_string_lossy();
+        let dir = inside.parent().unwrap_or(Path::new("")).to_string_lossy();
+        let icon = ProjectIcon::Image {
+            path: image.path.clone(),
+        };
+        let row = set(name.into_owned(), Some(icon)).picture(picture(image));
+        if dir.is_empty() {
+            row
+        } else {
+            row.detail(dir.into_owned())
+        }
+    }));
+    items.push(separator());
+    // An image from elsewhere, which no row above is.
+    let elsewhere = matches!(chosen, Some(ProjectIcon::Image { path })
+        if !project.images.iter().any(|image| image.path == *path));
+    items.push(item("Choose image…", None, Pick::ChooseIcon(id.clone())).checked(elsewhere));
+    for item in items.iter_mut().filter(|item| item.action.is_some()) {
+        item.enabled = can_act;
+    }
+    items
+}
+
 /// The branches `branch` can take as its base, `base` checked, to pick
 /// one.
 pub fn base_menu(branches: &[String], branch: &str, base: Option<&str>) -> Vec<MenuItem<Pick>> {
@@ -1378,7 +1435,12 @@ pub fn project_menu(
     // Home is each profile's own, which a link to its folder isn't.
     if project.kind != ProjectKind::Home {
         let offline = (!can_act).then(|| "chasmd isn't available".into());
-        items.push(entry("Rename", offline, Pick::RenameProject(id.clone())));
+        items.push(entry(
+            "Rename",
+            offline.clone(),
+            Pick::RenameProject(id.clone()),
+        ));
+        items.push(entry("Change icon…", offline, Pick::ChangeIcon(id.clone())));
         items.push(link_item("Copy project link", project.root));
     }
     items.extend([
@@ -1974,6 +2036,7 @@ pub(crate) mod tests {
                 "Set up git… (git init and an empty first commit)",
                 "Focus on this project",
                 "Rename",
+                "Change icon…",
                 "Copy project link",
                 "-Close project (nothing to close)",
             ]
@@ -2045,6 +2108,7 @@ pub(crate) mod tests {
                 "Recently removed…",
                 "Focus on this project",
                 "Rename",
+                "Change icon…",
                 "Copy project link",
                 "-Close project (nothing to close)",
             ]
@@ -2753,5 +2817,43 @@ pub(crate) mod tests {
 
         let home = make(ProjectKind::Home, true);
         assert!(!home.iter().any(|i| i.label.as_ref() == "Rename"));
+    }
+
+    #[test]
+    fn a_projects_icon_menu_checks_the_one_it_has() {
+        let image = |path: &str| ProjectImage {
+            path: path.into(),
+            dark: None,
+            modified_ms: 0,
+        };
+        let checked = |icon: Option<ProjectIcon>| {
+            let project = ProjectGroup {
+                id: ProjectId("p".into()),
+                name: "app".into(),
+                root: "/src/app".into(),
+                kind: ProjectKind::Git,
+                last_harness: None,
+                profile: None,
+                worktrees: Vec::new(),
+                former: Vec::new(),
+                icon,
+                images: vec![
+                    image("/src/app/docs/favicon.svg"),
+                    image("/src/app/icon.png"),
+                ],
+                loose: Vec::new(),
+                loose_shells: Vec::new(),
+            };
+            let items = icon_menu(&project, true, |_| None);
+            let checked: Vec<_> = (items.iter().filter(|i| i.checked))
+                .map(|i| i.label.to_string())
+                .collect();
+            checked
+        };
+        let file = |path: &str| Some(ProjectIcon::Image { path: path.into() });
+        assert_eq!(checked(None), ["Automatic"]);
+        assert_eq!(checked(Some(ProjectIcon::Letter {})), ["First letter"]);
+        assert_eq!(checked(file("/src/app/icon.png")), ["icon.png"]);
+        assert_eq!(checked(file("/elsewhere/a.png")), ["Choose image…"]);
     }
 }

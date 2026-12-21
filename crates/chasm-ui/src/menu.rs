@@ -3,6 +3,7 @@
 use crate::tip::Beside as _;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
@@ -41,11 +42,21 @@ pub struct MenuItem<A> {
     /// Draws the icon as an image in its own colours, not as a one-colour
     /// glyph in `icon_color`.
     pub icon_image: bool,
+    /// A bitmap before the label.
+    pub picture: Option<Picture>,
     /// An animated spinner preview before the label: style, SVG asset path,
     /// and size in pixels.
     pub spinner: Option<(chasm_config::SpinnerStyle, &'static str, f32)>,
     /// A solid 8 px colour swatch dot before the label.
     pub swatch: Option<Hsla>,
+}
+
+/// A bitmap in a row's leading column.
+#[derive(Clone)]
+pub struct Picture {
+    pub image: Arc<gpui::RenderImage>,
+    /// Whether it is lost against the menu without a plate behind it.
+    pub plate: bool,
 }
 
 impl<A> MenuItem<A> {
@@ -64,6 +75,7 @@ impl<A> MenuItem<A> {
             subtitle: None,
             danger: false,
             icon_image: false,
+            picture: None,
             spinner: None,
             swatch: None,
         }
@@ -84,6 +96,7 @@ impl<A> MenuItem<A> {
             subtitle: None,
             danger: false,
             icon_image: false,
+            picture: None,
             spinner: None,
             swatch: None,
         }
@@ -104,6 +117,7 @@ impl<A> MenuItem<A> {
             subtitle: None,
             danger: false,
             icon_image: false,
+            picture: None,
             spinner: None,
             swatch: None,
         }
@@ -141,6 +155,11 @@ impl<A> MenuItem<A> {
 
     pub fn icon_image(mut self, icon_image: bool) -> Self {
         self.icon_image = icon_image;
+        self
+    }
+
+    pub fn picture(mut self, picture: Option<Picture>) -> Self {
+        self.picture = picture;
         self
     }
 
@@ -282,6 +301,7 @@ enum Lead<'a> {
     Spinner(chasm_config::SpinnerStyle, &'static str, f32),
     /// A solid 8 px colour swatch dot.
     Swatch(Hsla),
+    Picture,
 }
 
 /// A checked row shows its check in place of its icon.
@@ -294,6 +314,9 @@ fn lead<A>(item: &MenuItem<A>, checks: bool) -> Lead<'_> {
     }
     if let Some(swatch) = item.swatch {
         return Lead::Swatch(swatch);
+    }
+    if item.picture.is_some() {
+        return Lead::Picture;
     }
     match &item.icon {
         Some((path, size)) => Lead::Icon(path, *size),
@@ -376,6 +399,19 @@ fn lead_slot<A>(item: &MenuItem<A>, checks: bool, width: f32, enabled: bool) -> 
                 color::faint().into()
             }))
         }
+        Lead::Picture => slot.children(item.picture.clone().map(|picture| {
+            div()
+                .size(r(16.))
+                .opacity(if enabled { 1. } else { 0.4 })
+                .when(picture.plate, |d| {
+                    d.p(r(2.)).rounded(r(4.)).bg(color::strong())
+                })
+                .child(
+                    img(picture.image)
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+        })),
         Lead::Blank => slot,
     }
 }
@@ -385,7 +421,10 @@ fn lead_slot<A>(item: &MenuItem<A>, checks: bool, width: f32, enabled: bool) -> 
 fn lead_width<A>(items: &[MenuItem<A>], checks: bool) -> Option<f32> {
     if items.iter().any(|item| {
         item.action.is_some()
-            && (item.icon.is_some() || item.spinner.is_some() || item.swatch.is_some())
+            && (item.icon.is_some()
+                || item.picture.is_some()
+                || item.spinner.is_some()
+                || item.swatch.is_some())
     }) {
         Some(16.)
     } else if checks {

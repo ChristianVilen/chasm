@@ -23,7 +23,7 @@ pub(super) fn pending_choices_sql() -> String {
 
 /// The columns of `projects` [`project_row`] reads, in its order.
 pub(crate) const PROJECT_COLUMNS: &str =
-    "project_id, name, root, common_git_dir, last_harness, profile_id, kind, renamed";
+    "project_id, name, root, common_git_dir, last_harness, profile_id, kind, renamed, icon";
 
 /// The effort a session starts on: what the harness's settings name,
 /// `read`, and what the agent answered of its own, `asked`, while it
@@ -56,8 +56,16 @@ pub(crate) fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow>
         common_git_dir: r.get(3)?,
         last_harness: last_harness(r, 4)?,
         profile: r.get(5)?,
+        icon: icon(r, 8)?,
         images: Vec::new(),
     })
+}
+
+/// Column `idx` of `row`, a `projects.icon`. One this chasmd can't read is
+/// as good as none.
+pub(super) fn icon(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Option<ProjectIcon>> {
+    let stored: Option<String> = row.get(idx)?;
+    Ok(stored.and_then(|json| serde_json::from_str(&json).ok()))
 }
 
 /// Every registered project.

@@ -169,7 +169,11 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if let (Action::ConfirmWatch { session, .. }, ActResult::Rejected { .. }) = (action, &result) {
         shared.engine().control_changed(&session.to_string());
     }
-    if let (Action::RenameProject { project, .. }, ActResult::Done { .. }) = (action, &result) {
+    if let (
+        Action::RenameProject { project, .. } | Action::SetProjectIcon { project, .. },
+        ActResult::Done { .. },
+    ) = (action, &result)
+    {
         shared.publish(GlobalMsg::RereadProject(project.clone()));
     }
     if fx.schedule {

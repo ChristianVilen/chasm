@@ -13,7 +13,7 @@ use super::*;
 use crate::prefix::Cmd;
 use crate::sidebar::folds::{DropAt, TabDropAt, WorktreeDropAt};
 use crate::sidebar::model::ProjectGroup;
-use chasm_protocol::{Action, SidebarPlace};
+use chasm_protocol::{Action, ProjectIcon, SidebarPlace};
 
 /// The past sessions a worktree without tabs lists.
 const RECENT: u32 = 6;
@@ -59,6 +59,59 @@ fn innermost<'a>(roots: impl Iterator<Item = &'a str>, cwd: &str) -> Option<&'a 
 }
 
 impl Shell {
+    /// Gives `project` `icon`, or without one lets it follow its
+    /// repository's images.
+    pub(super) fn set_project_icon(
+        &mut self,
+        project: ProjectId,
+        icon: Option<ProjectIcon>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hub.read(cx).state().can_act() {
+            self.hub.update(cx, |hub, _| {
+                hub.act(Action::SetProjectIcon { project, icon })
+            });
+        }
+    }
+
+    /// Asks for an image file to be `project`'s icon.
+    pub(super) fn choose_project_icon(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        let Some(chosen) = crate::folder_dialog::choose_file("Choose", cx) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let path = match chosen.await {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(()) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.notice = Some(Notice::Failed("The file chooser didn't open.".into()));
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Ok(read) = this.update(cx, |_, cx| {
+                crate::sidebar::project_icon::readable(path.clone(), cx)
+            }) else {
+                return;
+            };
+            let readable = read.await;
+            let _ = this.update(cx, |this, cx| {
+                let path = path.to_string_lossy().into_owned();
+                if readable {
+                    this.set_project_icon(project, Some(ProjectIcon::Image { path }), cx);
+                } else {
+                    let path = crate::paths::tilde(&path);
+                    let why = format!("Chasm can't show {path} as an icon. Choose an SVG, PNG, JPEG, WebP or ICO image under 4 MB.");
+                    this.notice = Some(Notice::Failed(why));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The IDs of the projects the sidebar lists out of focus mode, in
     /// its order.
     fn listed_projects(&self, cx: &App) -> Vec<ProjectId> {
