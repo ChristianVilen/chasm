@@ -17,9 +17,11 @@ The agent proposes a watch on a card in the chat. Only you can start it.
 
 Look over the command Chasm will run on each check. It runs as you, with access to your files and the tools you're signed in to.
 
-Check how often the watch will run and what it will report. For example, if you asked for new issues, the first check quietly records the issues already there. If you want to hear about open issues that match too, ask the agent to include them.
+Check how often the watch will run and what it will report. Ask the agent to adjust the proposal if needed.
 
-You can also ask the agent to change the schedule or stop after the first match.
+![Setup card showing the GitHub CLI command, a 15-minute schedule, and Haiku 5.5](../../assets/screenshots/watch-setup.png)
+
+<p class="media-caption">This watch skips existing issues and reports new ones that describe a startup crash.</p>
 
 If the card asks you to choose a model, pick one from the menu. When the proposal looks right, click **Start watch**. Chasm checks right away, then follows the schedule.
 
@@ -29,11 +31,19 @@ Checks run only while Chasm is running and your computer is awake.
 
 Chasm posts a card in the chat and wakes the agent to tell you what it found. Matches from the same check appear together on one card.
 
-You can follow up in the same chat. For example, ask "Do any of those crashes look like the one we fixed last week?" If the watch is still running, you can end it from the card with **Stop watch**.
+![Finding card for issue #482, a crash on first launch after upgrading to 2.4](../../assets/screenshots/watch-finding.png)
+
+<p class="media-caption">The card shows why the issue matched. Use Stop watch to end the checks.</p>
+
+You can follow up in the same chat. For example, ask "Does this look like the crash we fixed last week?"
 
 ## Managing watches
 
-Click the magnifying glass next to the watch count in the chat header. The popover shows when each watch will check next and what happened on recent checks.
+Click the magnifying glass next to the watch count in the chat header to see recent checks and when the next one is due.
+
+![Watch popover with five recent checks and Pause and Stop controls](../../assets/screenshots/watch-status.png)
+
+<p class="media-caption">The watch reported issue #482 at 15:15. It saw the same issue at 15:30 and stayed quiet.</p>
 
 - **Pause** suspends checks until you click **Resume**.
 - **Stop** ends the watch.
