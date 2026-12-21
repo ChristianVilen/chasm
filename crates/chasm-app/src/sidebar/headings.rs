@@ -3,6 +3,7 @@
 
 use super::project_icon::{SIDE, project_icon};
 use super::*;
+use chasm_protocol::ProjectGithub;
 use chasm_ui::fade::Hover;
 
 pub(super) fn heading(name: &str) -> Div {
@@ -81,6 +82,8 @@ pub(super) fn heading_room(width: f32) -> f32 {
 /// A pip's side, and the gap between pips.
 pub(super) const PIP: f32 = 20.;
 pub(super) const PIP_GAP: f32 = 3.;
+/// The least of a folded project's name that its counts leave.
+const MIN_NAME: f32 = 24.;
 /// The "+N" marker's sides.
 pub(super) const MORE_PAD: f32 = 3.;
 
@@ -91,27 +94,30 @@ pub(super) enum HeadingSummary {
     Text(String, Rgba),
 }
 
+/// What a folded project's heading sums up; `None` for one with no
+/// sessions, whose tooltip says so.
 pub(super) fn folded_summary(
     attention: &focus::Summary,
     agents: &[&AgentRow],
     terminals: usize,
     empty: bool,
     fits: impl Fn(&str) -> bool,
-) -> HeadingSummary {
+) -> Option<HeadingSummary> {
+    let summary = |text: String, color| Some(HeadingSummary::Text(text, color));
     if attention.needs_you > 0 {
-        return HeadingSummary::NeedsYou(attention.needs_you);
+        return Some(HeadingSummary::NeedsYou(attention.needs_you));
     }
     if attention.unread > 0 {
-        return HeadingSummary::Text(format!("{} finished", attention.unread), style::text());
+        return summary(format!("{} finished", attention.unread), style::text());
     }
     if agents.is_empty() {
         let text = match terminals {
-            0 if empty => "no sessions".to_owned(),
+            0 if empty => return None,
             0 => "no agents".to_owned(),
             1 => "1 terminal".to_owned(),
             n => format!("{n} terminals"),
         };
-        return HeadingSummary::Text(text, style::faint());
+        return summary(text, style::faint());
     }
 
     // Keep the order stable as agents move between worktrees.
@@ -136,7 +142,7 @@ pub(super) fn folded_summary(
         *counts.entry(label).or_insert(0usize) += 1;
     }
     if working > 0 {
-        return HeadingSummary::Text(format!("{working} working"), style::working_text());
+        return summary(format!("{working} working"), style::working_text());
     }
 
     // Leave room for the project name and at least the "+N" marker.
@@ -147,10 +153,206 @@ pub(super) fn folded_summary(
             .collect::<Vec<_>>()
             .join(" · ");
         if counts.len() == 1 || fits(&text) {
-            return HeadingSummary::Text(text, style::faint());
+            return summary(text, style::faint());
         }
     }
-    HeadingSummary::Text(format!("{} agents", agents.len()), style::faint())
+    summary(format!("{} agents", agents.len()), style::faint())
+}
+
+/// The issue and pull request counts a heading shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GithubCounts {
+    /// What is new, always on show.
+    New { issues: u32, prs: u32 },
+    /// How many are open while nothing is new, shown under the pointer.
+    Open { issues: u32, prs: u32 },
+}
+
+/// The sides, icon, and gaps in and between the counts, as
+/// [`GithubCounts::element`] draws them, and how far their sides reach
+/// into the gaps around them.
+const COUNTS_PAD: f32 = 5.;
+const COUNTS_ICON: f32 = 12.;
+const COUNT_GAP: f32 = 4.;
+const COUNTS_GAP: f32 = 7.;
+const COUNTS_REACH: f32 = 3.;
+
+impl GithubCounts {
+    /// What the heading of a project with `github` shows, if anything.
+    pub(super) fn of(github: Option<&ProjectGithub>) -> Option<Self> {
+        let g = github?;
+        match () {
+            _ if g.new_issues + g.new_prs > 0 => Some(Self::New {
+                issues: g.new_issues,
+                prs: g.new_prs,
+            }),
+            _ if g.open_issues + g.open_prs > 0 => Some(Self::Open {
+                issues: g.open_issues,
+                prs: g.open_prs,
+            }),
+            _ => None,
+        }
+    }
+
+    fn weight(self) -> FontWeight {
+        match self {
+            Self::New { .. } => FontWeight::SEMIBOLD,
+            Self::Open { .. } => FontWeight::NORMAL,
+        }
+    }
+
+    /// The icon and number of each kind it has any of.
+    fn parts(self) -> impl Iterator<Item = (Icon, String)> {
+        let (issues, prs) = match self {
+            Self::New { issues, prs } => (new_text(issues), new_text(prs)),
+            Self::Open { issues, prs } => (issues.to_string(), prs.to_string()),
+        };
+        [(Icon::Issue, issues), (Icon::Pr, prs)]
+            .into_iter()
+            .filter(|(_, n)| n != "0")
+    }
+
+    /// Its width between its sides, which reach into the gaps around it.
+    pub(super) fn width(self, text: impl Fn(&str, FontWeight) -> f32) -> f32 {
+        let parts: Vec<f32> = self
+            .parts()
+            .map(|(_, n)| COUNTS_ICON + COUNT_GAP + text(&n, self.weight()))
+            .collect();
+        parts.iter().sum::<f32>()
+            + parts.len().saturating_sub(1) as f32 * COUNTS_GAP
+            + 2. * (COUNTS_PAD - COUNTS_REACH)
+    }
+
+    pub(super) fn tip(self) -> String {
+        let (issues, prs, kind) = match self {
+            Self::New { issues, prs } => (issues, prs, "new"),
+            Self::Open { issues, prs } => (issues, prs, "open"),
+        };
+        let part = |n: u32, one: &str| {
+            let text = match self {
+                Self::New { .. } => new_text(n),
+                Self::Open { .. } => n.to_string(),
+            };
+            (n > 0).then(|| format!("{text} {kind} {one}{}", if n == 1 { "" } else { "s" }))
+        };
+        [part(issues, "issue"), part(prs, "pull request")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The counts, a button that opens the popover of project `id`.
+    fn element(self, id: &ProjectId, cx: &Ctx) -> Stateful<Div> {
+        let on_open = cx.on_event.clone();
+        let project = id.clone();
+        let open = cx.props.github_open == Some(id);
+        let (color, hovered) = match self {
+            Self::New { .. } => (style::accent(), style::accent()),
+            Self::Open { .. } => (style::faint(), style::text()),
+        };
+        let tip = SharedString::from(self.tip());
+        let name = SharedString::from(format!("github-{}", id.0));
+        let target = name.clone();
+        div()
+            .id(name.clone())
+            .debug_selector(move || name.to_string())
+            .relative()
+            .children(crate::dev_control::maybe_target(|| target))
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(style::r(PIP))
+            .px(style::r(COUNTS_PAD))
+            .gap(style::r(COUNTS_GAP))
+            .rounded(style::radius::R5)
+            .ty(style::ty::CAPTION)
+            .font_weight(self.weight())
+            .text_color(color)
+            .cursor_pointer()
+            .hover(|s| s.bg(style::stripe()).text_color(hovered))
+            .when(open, |d| d.bg(style::stripe()))
+            .children(self.parts().map(|(glyph, n)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(COUNT_GAP))
+                    .child(icon(glyph, style::icon::I12).text_color(color))
+                    .child(SharedString::from(n))
+            }))
+            .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+            // Its double click isn't the heading's either.
+            .on_click(move |event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let at = chasm_ui::menu::press_position(event);
+                on_open(SidebarEvent::OpenGithub(project.clone(), at), window, cx)
+            })
+    }
+}
+
+/// A number of new items. GitHub is asked for the newest 50 of each kind,
+/// so that many may be more.
+pub(super) fn new_text(n: u32) -> String {
+    if n < 50 {
+        n.to_string()
+    } else {
+        "50+".to_owned()
+    }
+}
+
+/// Where a heading's open totals show, over its right end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TotalsPlace {
+    /// How far from the end: past what stays there.
+    pub from_end: f32,
+    /// They take the place of the summary.
+    pub over_summary: bool,
+}
+
+/// Where totals `width` wide go in a heading with `free` px between its
+/// pips and its end. A summary's text gives way to them. What acts on a
+/// click (`keeps` px wide) stays, with the totals before it if they fit.
+pub(super) fn place_totals(width: f32, free: f32, keeps: Option<f32>) -> Option<TotalsPlace> {
+    match keeps {
+        None => Some(TotalsPlace {
+            from_end: 0.,
+            over_summary: true,
+        }),
+        Some(keeps) => (keeps + 8. + width <= free).then_some(TotalsPlace {
+            from_end: keeps + 8.,
+            over_summary: false,
+        }),
+    }
+}
+
+/// What of a folded heading's summary, with its width, and new counts,
+/// `new` wide, shows in `spare` px: the counts take the place of a text
+/// that doesn't fit beside them, and give way to the agents that need the
+/// user.
+pub(super) fn make_room(
+    summary: Option<(HeadingSummary, f32)>,
+    new: Option<f32>,
+    spare: f32,
+) -> (Option<(HeadingSummary, f32)>, bool) {
+    let Some(new) = new else {
+        return (summary, false);
+    };
+    let width = summary.as_ref().map_or(0., |(_, width)| *width);
+    match &summary {
+        _ if new + width <= spare => (summary, true),
+        Some((HeadingSummary::Text(..), _)) if new <= spare => (None, true),
+        _ => (summary, false),
+    }
+}
+
+/// The tooltip of a project's heading: its path, and that it has no
+/// sessions if so.
+fn heading_tip(project: &FocusProject) -> SharedString {
+    let path = tilde(&project.group.root);
+    match project.empty && project.terminals() == 0 {
+        true => format!("{path} · No sessions").into(),
+        false => path.into(),
+    }
 }
 
 /// Which of a folded heading's pips show in `room` px: as many as fit
@@ -236,16 +438,14 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         _ if current => (style::text(), FontWeight::SEMIBOLD),
         _ => (style::text2(), FontWeight::SEMIBOLD),
     };
-    // A project kept with no live work says so where a folded one sums
-    // its agents up.
-    let no_sessions = (project.empty && !folded).then(|| {
-        div()
-            .ml_auto()
-            .flex_none()
-            .ty(style::ty::CAPTION)
-            .text_color(style::faint())
-            .child("no sessions")
+    let counts = GithubCounts::of(project.group.github.as_ref());
+    let counts_width = counts.map_or(0., |c| {
+        c.width(|text, weight| text_width(window, text, style::ty::CAPTION, weight))
     });
+    let (mut new, totals) = match counts {
+        Some(GithubCounts::New { .. }) => (counts, None),
+        _ => (None, counts),
+    };
     let heat = folded
         .then(|| cx.props.chips.project(&project.group.id))
         .flatten()
@@ -268,7 +468,9 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         let chevron = if hide_chevron { 0. } else { 14. + 8. };
         let image = cx.props.icons.map_or(0., |_| SIDE + 8.);
         let heat = if heat.is_some() { 20. + 8. + 6. } else { 0. };
-        let room = heading_room(cx.props.width) - chevron - image - name - heat - 2. * 8. - 1.;
+        let around = heading_room(cx.props.width) - chevron - image - heat - 2. * 8. - 1.;
+        let new_width = new.map(|_| counts_width + 8.);
+        let mut room = around - name - new_width.unwrap_or(0.);
         let marker = |hidden: usize| {
             2. * MORE_PAD
                 + text_width(
@@ -286,23 +488,60 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             project.empty,
             |text| caption(text) + marker(required.len()) <= room,
         );
-        let summary_width = match &summary {
-            HeadingSummary::NeedsYou(n) => {
-                // The pill's sides, glyph and gap.
-                7. + 11.
-                    + 5.
-                    + 8.
-                    + text_width(
-                        window,
-                        &needs_text(*n),
-                        style::ty::CAPTION,
-                        FontWeight::SEMIBOLD,
-                    )
-            }
-            HeadingSummary::Text(text, _) => caption(text),
+        let summary = summary.map(|summary| {
+            let width = match &summary {
+                HeadingSummary::NeedsYou(n) => {
+                    // The pill's sides, glyph and gap.
+                    7. + 11.
+                        + 5.
+                        + 8.
+                        + text_width(
+                            window,
+                            &needs_text(*n),
+                            style::ty::CAPTION,
+                            FontWeight::SEMIBOLD,
+                        )
+                }
+                HeadingSummary::Text(text, _) => caption(text),
+            };
+            (summary, width)
+        });
+        // However tight it is, a little of the name shows, and the count
+        // of the pips left out.
+        let more = if required.is_empty() {
+            0.
+        } else {
+            marker(required.len())
         };
-        let shown = fit_pips(&required, room - summary_width, marker);
+        let (summary, keep_new) = make_room(summary, new_width, around - MIN_NAME - more);
+        if let Some(width) = new_width.filter(|_| !keep_new) {
+            room += width;
+            new = None;
+        }
+        let (summary, summary_width) = summary.unzip();
+        let summary_width = summary_width.unwrap_or(0.);
+        // What the totals leave in place at the end, as wide as it is.
+        let keeps = match (&summary, heat > 0.) {
+            (Some(HeadingSummary::NeedsYou(_)), _) | (_, true) => Some(summary_width + heat),
+            _ => None,
+        };
+        // Totals that replace the summary never cover a pip.
+        let end = match totals {
+            Some(_) if keeps.is_none() => summary_width.max(counts_width),
+            _ => summary_width,
+        };
+        let shown = fit_pips(&required, room - end, marker);
         let hidden = shown.iter().filter(|s| !**s).count();
+        let pips_width = {
+            let n = shown.len() - hidden;
+            let more = if hidden > 0 {
+                marker(hidden) + PIP_GAP
+            } else {
+                0.
+            };
+            n as f32 * (PIP + PIP_GAP) + more
+        };
+        let place = place_totals(counts_width, room + heat - pips_width, keeps);
         let mut shown = shown.into_iter();
         let agent_pips: Vec<_> = agents
             .iter()
@@ -322,9 +561,34 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             .children(agent_pips)
             .children(terminal_pips)
             .children((hidden > 0).then(|| more_pips(project, hidden, cx)));
-        (pips, summary)
+        (pips, summary, place)
     });
-    let (pips, summary) = folded_content.unzip();
+    // Unfolded, nothing else is at the end.
+    let (pips, summary, place) = match folded_content {
+        Some((pips, summary, place)) => (Some(pips), summary, place),
+        None => (None, None, place_totals(counts_width, 0., None)),
+    };
+    let group = SharedString::from(format!("project-heading-{}", project.group.id.0));
+    let github_open = cx.props.github_open == Some(&project.group.id);
+    let totals = totals.zip(place);
+    let gives_way = totals.is_some_and(|(_, place)| place.over_summary);
+    let totals = totals.map(|(counts, place)| {
+        let button = counts.element(&project.group.id, cx);
+        // Shown while its popover is open, wherever the pointer is.
+        let button = match github_open {
+            true => button,
+            false => Hover::revealed(button, &group),
+        };
+        button
+            .absolute()
+            .top(style::r(6.))
+            .right(style::r(8. - COUNTS_REACH + place.from_end))
+    });
+    let new = new.map(|counts| {
+        counts
+            .element(&project.group.id, cx)
+            .mx(style::r(-COUNTS_REACH))
+    });
     let after_heat = heat.is_some();
     let summary = summary.map(|summary| match summary {
         HeadingSummary::NeedsYou(n) => needs_pill(project, n, cx)
@@ -334,8 +598,16 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             .when(!after_heat, |d| d.ml_auto())
             .when(after_heat, |d| d.ml(style::r(6.)))
             .flex_none()
+            .debug_selector({
+                let id = project.group.id.0.clone();
+                move || format!("summary-{id}")
+            })
             .ty(style::ty::CAPTION)
             .text_color(color)
+            .when(gives_way && github_open, |d| d.invisible())
+            .when(gives_way, |d| {
+                d.group_hover(group.clone(), |s| s.invisible())
+            })
             .child(SharedString::from(text))
             .into_any_element(),
     });
@@ -358,11 +630,13 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .renaming
         .filter(|(id, _)| *id == project.group.id)
         .map(|(_, editor)| editor.clone());
-    let tip = SharedString::from(tilde(&project.group.root));
+    let tip = heading_tip(project);
     let heading_id = project.group.id.0.clone();
     let git = project.group.kind.is_git() && cx.props.can_act;
     let mut frame = heading_frame()
         .relative()
+        .group(group.clone())
+        .child(Hover::probe(group))
         .id(SharedString::from(format!(
             "project-{}",
             project.group.id.0
@@ -458,9 +732,10 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             // Gives way to pips that need the user, which always show.
             .child(heading_name(&project.group.name, color, weight).flex_shrink_1())
             .children(pips)
+            .children(new)
             .children(heat)
             .children(summary)
-            .children(no_sessions),
+            .children(totals),
     };
     frame
 }
@@ -533,10 +808,13 @@ pub(super) fn focused_heading(
         .renaming
         .filter(|(id, _)| *id == project.group.id)
         .map(|(_, editor)| editor.clone());
-    let tip = SharedString::from(tilde(&project.group.root));
+    let tip = heading_tip(project);
     let heading_id = project.group.id.0.clone();
+    let group = SharedString::from(format!("project-heading-{}", project.group.id.0));
     let frame = heading_frame()
         .relative()
+        .group(group.clone())
+        .child(Hover::probe(group.clone()))
         .id(SharedString::from(format!(
             "project-{}",
             project.group.id.0
@@ -551,6 +829,17 @@ pub(super) fn focused_heading(
             icon(Icon::Target, style::icon::I13).text_color(style::accent())
         ))
         .children((cx.props.icons).map(|icons| project_icon(project.group, icons, false)));
+    // In its place beside the name, hidden or not: the end holds buttons.
+    let counts = GithubCounts::of(project.group.github.as_ref()).map(|counts| {
+        let button = counts
+            .element(&project.group.id, cx)
+            .mx(style::r(-COUNTS_REACH));
+        let open = cx.props.github_open == Some(&project.group.id);
+        match counts {
+            GithubCounts::Open { .. } if !open => Hover::revealed(button, &group),
+            _ => button,
+        }
+    });
     match editing {
         Some(editor) => frame.child(heading_editor(editor, cx)),
         None => frame
@@ -560,6 +849,7 @@ pub(super) fn focused_heading(
                     .min_w_0()
                     .max_w_full(),
             )
+            .children(counts)
             .children(elsewhere)
             .child(all),
     }
@@ -668,6 +958,10 @@ pub(super) fn needs_pill(project: &FocusProject, n: usize, cx: &Ctx) -> Stateful
         SharedString::from(format!("needs-{}", project.group.id.0)),
         needs_text(n),
     )
+    .debug_selector({
+        let id = project.group.id.0.clone();
+        move || format!("needs-{id}")
+    })
     .tooltip_beside(|_, cx| crate::tooltip::text("Show the agents waiting on you", cx))
     .on_click(move |event: &ClickEvent, window, cx| {
         // The heading under it folds and unfolds.

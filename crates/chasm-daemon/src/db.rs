@@ -839,11 +839,11 @@ mod tests {
     }
 
     #[test]
-    fn a_v27_database_upgrades_with_its_inbox_and_no_issue_links() {
+    fn a_v29_database_upgrades_with_its_inbox_and_no_issue_links() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DB_FILE);
         let mut conn = Connection::open(&path).unwrap();
-        for (version, migration) in MIGRATIONS.iter().enumerate().take(27) {
+        for (version, migration) in MIGRATIONS.iter().enumerate().take(29) {
             let tx = conn.transaction().unwrap();
             tx.execute_batch(migration).unwrap();
             tx.pragma_update(None, "user_version", version + 1).unwrap();

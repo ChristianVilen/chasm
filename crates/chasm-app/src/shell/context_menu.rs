@@ -155,6 +155,7 @@ impl Shell {
                     .filter(|r| r.project.as_ref() == Some(id) && menu::finished(r, ctx(r.id)))
                     .map(|r| r.id)
                     .collect();
+                let items = menu::with_github(items, id, group.github.as_ref(), can_act);
                 let items = menu::with_listing(items, id, empty, ends);
                 Some(menu::with_finished(items, finished, can_act))
             }
@@ -182,6 +183,10 @@ impl Shell {
                 }
                 let now = sidebar::now_ms();
                 Some(menu::elsewhere_menu(&focus.waiting_elsewhere, now))
+            }
+            MenuTarget::GithubLevel(id) => {
+                let group = self.model.projects.iter().find(|p| p.id == *id)?;
+                Some(menu::github_levels(id, group.github.as_ref()?, can_act))
             }
             MenuTarget::Archived => {
                 let archive = &self.model.archived;
@@ -305,6 +310,7 @@ impl Shell {
             move |pick_, window, cx| {
                 let _ = pick.update(cx, |this, cx| {
                     let (target, at) = this.menu.take().map(|m| (m.target, m.at)).unzip();
+                    this.refocus_github();
                     match pick_ {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
                         menu::Pick::ActAll(sessions, op) => this.focus_act_all(sessions, op, cx),
@@ -417,6 +423,11 @@ impl Shell {
                         menu::Pick::OpenBranch(project) => {
                             this.open_branches(Some(project), window, cx)
                         }
+                        menu::Pick::GithubLevel(project, level) => {
+                            this.hub.update(cx, |hub, _| {
+                                hub.act(Action::SetGithubLevel { project, level })
+                            });
+                        }
                         menu::Pick::SetUpGit(project) => this.set_up_git(&project, cx),
                         menu::Pick::NewAgent(project) => {
                             if let Some(worktree) = this.main_worktree(&project) {
@@ -485,6 +496,7 @@ impl Shell {
             move |_, cx| {
                 let _ = dismiss.update(cx, |this, cx| {
                     this.menu = None;
+                    this.refocus_github();
                     cx.notify();
                 });
             },

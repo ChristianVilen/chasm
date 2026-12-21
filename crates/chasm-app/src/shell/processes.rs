@@ -268,6 +268,7 @@ impl Shell {
     ) {
         self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
         self.peek.update(cx, |p, cx| p.dismiss(false, cx));
+        self.close_github(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.processes = Some(Open {

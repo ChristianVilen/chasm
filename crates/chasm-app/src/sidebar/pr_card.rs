@@ -350,7 +350,7 @@ fn state_color(state: PrState) -> Rgba {
     }
 }
 
-fn check_look(state: Checks) -> (Icon, Rgba) {
+pub(super) fn check_look(state: Checks) -> (Icon, Rgba) {
     match state {
         Checks::Passing => (Icon::ChecksPassing, style::run()),
         Checks::Failing => (Icon::ChecksFailing, style::fail()),

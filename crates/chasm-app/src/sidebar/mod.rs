@@ -236,6 +236,9 @@ pub enum SidebarEvent {
     Act(SessionId, FocusOp),
     /// Opens a session menu at a point in the window.
     OpenMenu(menu::MenuTarget, Point<Pixels>),
+    /// The issue and pull request counts of a project's heading: its
+    /// popover, at the press.
+    OpenGithub(ProjectId, Point<Pixels>),
     /// A worktree's merge or removal on its line: the sheet that runs it.
     ShowWorktreeOp(WorktreeRef),
     /// Commits the inline project rename editor.
@@ -349,6 +352,8 @@ pub struct Props<'a> {
     pub hide_chevrons: bool,
     /// The project being renamed inline in its sidebar heading, if any.
     pub renaming: Option<&'a (ProjectId, gpui::Entity<chasm_editor::Editor>)>,
+    /// The project whose GitHub popover is open.
+    pub github_open: Option<&'a ProjectId>,
 }
 
 /// What a [`Reveal`] brings into view.
@@ -1714,13 +1719,24 @@ fn body_part(edge: Edge) -> Div {
 /// A pull request's colour: its state's, or failing checks' while it is
 /// open or a draft.
 fn pr_color(pr: &PullRequest) -> Rgba {
-    match pr.state {
+    pr_state_color(pr.state, pr.checks)
+}
+
+/// [`pr_color`], from the pull request's state and checks alone.
+pub(crate) fn pr_state_color(state: PrState, checks: Option<Checks>) -> Rgba {
+    match state {
         PrState::Merged => style::merged(),
-        _ if pr.checks == Some(Checks::Failing) => style::fail(),
+        _ if checks == Some(Checks::Failing) => style::fail(),
         PrState::Closed => style::faint(),
         PrState::Open => style::run(),
         PrState::Draft => style::draft(),
     }
+}
+
+/// The mark for how a pull request's checks stand.
+pub(crate) fn checks_mark(checks: Checks) -> gpui::Svg {
+    let (glyph, color) = pr_card::check_look(checks);
+    icon(glyph, style::icon::I9).text_color(color)
 }
 
 /// A pull request's badge, "#482" with a mark for its checks unless it is
@@ -1730,14 +1746,7 @@ fn pr_color(pr: &PullRequest) -> Rgba {
 pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> Stateful<Div> {
     let id: SharedString = id.into();
     let merged = pr.state == PrState::Merged;
-    let mark = pr.checks.filter(|_| !merged).map(|checks| {
-        let (glyph, color) = match checks {
-            Checks::Passing => (Icon::ChecksPassing, style::run()),
-            Checks::Failing => (Icon::ChecksFailing, style::fail()),
-            Checks::Pending => (Icon::ChecksPending, style::wait()),
-        };
-        icon(glyph, style::icon::I9).text_color(color)
-    });
+    let mark = pr.checks.filter(|_| !merged).map(checks_mark);
     let state_color = match pr.state {
         PrState::Open => style::run(),
         PrState::Draft => style::draft(),
@@ -2812,9 +2821,8 @@ mod tests {
     fn folded_counts_distinguish_live_agents_from_stopped_ones() {
         let attention = super::focus::Summary::default();
         let text = |agents: &[&super::AgentRow], fits| {
-            summary_text(super::folded_summary(&attention, agents, 0, false, |_| {
-                fits
-            }))
+            let summary = super::folded_summary(&attention, agents, 0, false, |_| fits);
+            summary_text(summary.unwrap())
         };
         let idle = row(SessionStatus::Idle {});
         let evicted = row(ended(RunOutcome::IdleStopped {}));
@@ -2867,7 +2875,7 @@ mod tests {
                 unread,
                 ..Default::default()
             };
-            folded_summary(&attention, agents, terminals, empty, |_| true)
+            folded_summary(&attention, agents, terminals, empty, |_| true).unwrap()
         };
         assert!(matches!(
             summary(1, 2, &agents, 3, false),
@@ -2882,7 +2890,7 @@ mod tests {
         assert_eq!(summary_text(summary(0, 0, &[], 3, false)), "3 terminals");
         assert_eq!(summary_text(summary(0, 0, &[], 1, false)), "1 terminal");
         assert_eq!(summary_text(summary(0, 0, &[], 0, false)), "no agents");
-        assert_eq!(summary_text(summary(0, 0, &[], 0, true)), "no sessions");
+        assert!(folded_summary(&Summary::default(), &[], 0, true, |_| true).is_none());
     }
 
     #[test]
@@ -3154,6 +3162,76 @@ mod tests {
         assert!((drawn(1.57, 1000.) - 400.).abs() < 0.01);
         // ...and is never drawn narrower than at the design's size.
         assert!((drawn(1.57, 700.) - WIDTH).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_heading_counts_what_is_new_else_what_is_open() {
+        use super::GithubCounts;
+        let github = |new_issues, new_prs, open_issues, open_prs| chasm_protocol::ProjectGithub {
+            url: "https://github.com/acme/app".into(),
+            choice: None,
+            level: None,
+            new_issues,
+            new_prs,
+            open_issues,
+            open_prs,
+        };
+        let of = |g| GithubCounts::of(Some(&g));
+        let new = of(github(120, 1, 300, 4)).unwrap();
+        assert_eq!(
+            new,
+            GithubCounts::New {
+                issues: 120,
+                prs: 1
+            }
+        );
+        let open = of(github(0, 0, 300, 4)).unwrap();
+        assert_eq!(
+            open,
+            GithubCounts::Open {
+                issues: 300,
+                prs: 4
+            }
+        );
+        assert_eq!(of(github(0, 0, 0, 0)), None);
+        assert_eq!(GithubCounts::of(None), None);
+        // New ones are counted up to what GitHub is asked for; totals are
+        // exact.
+        assert_eq!(new.tip(), "50+ new issues, 1 new pull request");
+        assert_eq!(open.tip(), "300 open issues, 4 open pull requests");
+        // A character 7 px wide: sides, two icons with gaps, the gap
+        // between, and the numbers.
+        let width = |c: GithubCounts| c.width(|text, _| 7. * text.len() as f32);
+        assert_eq!(width(new), 4. + 2. * 16. + 7. + 4. * 7.);
+        let one = GithubCounts::New { issues: 0, prs: 3 };
+        assert_eq!(width(one), 4. + 16. + 7.);
+    }
+
+    #[test]
+    fn totals_cover_a_summary_but_never_what_acts_on_a_click() {
+        use super::place_totals;
+        let place = place_totals(60., 0., None).unwrap();
+        assert!(place.over_summary && place.from_end == 0.);
+        let beside = place_totals(60., 168., Some(100.)).unwrap();
+        assert!(!beside.over_summary && beside.from_end == 108.);
+        assert_eq!(place_totals(60., 167., Some(100.)), None);
+    }
+
+    #[test]
+    fn a_tight_heading_drops_its_text_before_its_counts() {
+        use super::{HeadingSummary, make_room};
+        let text = || HeadingSummary::Text("2 stopped".into(), style::faint());
+        let kept = |summary, new: bool, spare| {
+            let (summary, new) = make_room(Some((summary, 50.)), new.then_some(40.), spare);
+            (summary.is_some(), new)
+        };
+        assert_eq!(kept(text(), true, 90.), (true, true));
+        assert_eq!(kept(text(), true, 89.), (false, true));
+        assert_eq!(kept(text(), true, 39.), (true, false));
+        assert_eq!(kept(text(), false, 10.), (true, false));
+        // The agents that need the user outrank what is new.
+        let needs = HeadingSummary::NeedsYou(1);
+        assert_eq!(kept(needs, true, 89.), (true, false));
     }
 
     #[test]

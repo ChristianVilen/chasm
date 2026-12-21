@@ -167,6 +167,7 @@ impl Shell {
         self.cancel_prefix(window, cx);
         self.menu = None;
         self.close_processes(cx);
+        self.close_github(cx);
         self.refocus = None;
         self.open_switcher(active, None, window, cx);
     }
@@ -474,6 +475,7 @@ impl Shell {
         self.cancel_prefix(window, cx);
         self.menu = None;
         self.close_processes(cx);
+        self.close_github(cx);
         self.refocus = None;
         self.open_switcher(active, Some(unplaced), window, cx);
     }
@@ -580,6 +582,7 @@ impl Shell {
         self.ops.supersede_selections();
         self.hide_popup(cx);
         self.close_processes(cx);
+        self.close_github(cx);
         self.close_page(cx);
         self.commit_rename(cx);
         self.focus_selected = true;

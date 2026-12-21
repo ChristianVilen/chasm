@@ -98,6 +98,8 @@ pub(super) struct SidebarInputs {
     pub hide_chevrons: bool,
     /// The project being renamed inline in its sidebar heading, if any.
     pub renaming: Option<(ProjectId, Entity<Editor>)>,
+    /// The project whose GitHub popover is open.
+    pub github_open: Option<ProjectId>,
 }
 
 /// How the sidebar is ordered: see [`Sorting`].
@@ -762,6 +764,7 @@ impl Shell {
                 .renaming
                 .as_ref()
                 .and_then(|r| r.project().map(|id| (id.clone(), r.editor.clone()))),
+            github_open: self.github.as_ref().map(|o| o.project().clone()),
         }
     }
 
@@ -927,6 +930,9 @@ impl Render for SidebarView {
                     this.open_changes_at(worktree, scope, window, cx)
                 }
                 sidebar::SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
+                sidebar::SidebarEvent::OpenGithub(project, at) => {
+                    this.open_github(project, at, window, cx)
+                }
                 sidebar::SidebarEvent::HideSidebar => this.set_sidebar_hidden(true, window, cx),
                 sidebar::SidebarEvent::Mention(session) => {
                     this.insert_mention(chasm_model::session_mention(session), window, cx)
@@ -1137,6 +1143,7 @@ impl Rows {
             icons: inputs.icons.as_ref(),
             hide_chevrons: inputs.hide_chevrons,
             renaming: inputs.renaming.as_ref(),
+            github_open: inputs.github_open.as_ref(),
         };
         sidebar::item(
             focus,

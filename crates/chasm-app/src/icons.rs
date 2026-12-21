@@ -70,6 +70,7 @@ icons! {
     Highlighter => "highlighter.svg",
     Image => "image.svg",
     Info => "info.svg",
+    Issue => "issue.svg",
     Lock => "lock.svg",
     Loop => "loop.svg",
     Maximise => "maximise.svg",

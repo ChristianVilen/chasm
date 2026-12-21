@@ -180,6 +180,8 @@ pub struct ProjectGroup {
     pub last_harness: Option<Harness>,
     /// Its profile; `None` until one is chosen for it.
     pub profile: Option<String>,
+    /// Its repository on GitHub and what is new there, if it has one.
+    pub github: Option<chasm_protocol::ProjectGithub>,
     /// The main worktree first, then by name.
     pub worktrees: Vec<WorktreeGroup>,
     pub former: Vec<chasm_protocol::FormerCheckout>,
@@ -622,6 +624,7 @@ impl SidebarModel {
                             kind: p.kind,
                             last_harness: p.last_harness,
                             profile: p.profile.clone(),
+                            github: p.github.clone(),
                             worktrees: Vec::new(),
                             former: p.former.clone(),
                             icon: p.icon.clone(),

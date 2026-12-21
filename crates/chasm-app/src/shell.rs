@@ -26,6 +26,7 @@ mod link_diff;
 pub(crate) use desktop::open_url;
 pub(crate) use relaunch::typed_in;
 mod former;
+mod github;
 mod keys;
 mod marks;
 #[cfg(test)]
@@ -566,6 +567,8 @@ pub struct Shell {
     worktree_hover: Entity<WorktreeHover>,
     /// The Processes popover, while open.
     processes: Option<processes::Open>,
+    /// The popover of a project's issues and pull requests, while open.
+    github: Option<github::Open>,
     /// What this window last asked chasmd to sample often.
     jobs_watch: chasm_client::JobsWatch,
     /// What chasmd was last told this window shows.
@@ -1040,6 +1043,7 @@ impl Shell {
             sort_held: None,
             worktree_hover,
             processes: None,
+            github: None,
             jobs_watch: chasm_client::JobsWatch::default(),
             told_showing: None,
             ensuring: HashMap::new(),
@@ -2262,6 +2266,7 @@ impl Shell {
             | SidebarEvent::HideSidebar
             | SidebarEvent::Mention(_)
             | SidebarEvent::MentionWorktree(_)
+            | SidebarEvent::OpenGithub(..)
             | SidebarEvent::ToggleProfileSwitcher => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             // The render that opens a pending Remove sheet shows the one
@@ -3685,17 +3690,18 @@ impl Shell {
 
     /// Whether an overlay keeps the focus until it is done, so the
     /// selection isn't given it: any overlay, the armed prefix, a menu or
-    /// the resource popover.
+    /// a popover beside the sidebar.
     fn holds_focus(&self) -> bool {
         self.overlays_panes()
             || self.prefix.is_armed()
             || self.menu.is_some()
             || self.processes.is_some()
+            || self.github.is_some()
     }
 
     /// Whether the prefix can't be armed now: a sheet, the chooser, a name
-    /// being edited, a menu or the processes overlay has the keys, or it
-    /// is armed already. The popup doesn't prevent it, as the prefix works
+    /// being edited, a menu or a popover beside the sidebar has the keys, or
+    /// it is armed already. The popup doesn't prevent it, as the prefix works
     /// in it.
     fn prefix_blocked(&self) -> bool {
         self.sheet.is_some()
@@ -3704,6 +3710,7 @@ impl Shell {
             || self.prefix.is_armed()
             || self.menu.is_some()
             || self.processes.is_some()
+            || self.github.is_some()
     }
 
     /// Whether the sidebar's hover cards and the peek must stay hidden:
@@ -3716,6 +3723,7 @@ impl Shell {
     /// chooser isn't counted: see [`Self::sidebar_covered`].
     fn covered(&self) -> bool {
         self.processes.is_some()
+            || self.github.is_some()
             || self.sheet.is_some()
             || self.popup.is_some()
             || self.prefix.is_armed()
@@ -4517,6 +4525,7 @@ impl Shell {
             peek.reconcile(now, |id| peekable.contains(&Some(id)))
         });
         self.reconcile_resources(window, cx);
+        self.reconcile_github(cx);
         let items = self.menu.as_ref().and_then(|m| self.menu_items(m, cx));
         // A menu whose target went, or whose choices changed under it,
         // closes rather than act on what it no longer shows.
@@ -4537,6 +4546,7 @@ impl Shell {
             .map(|(open, items)| self.menu_overlay(open, items, cx));
         let (sidebar, spinners) = self.sidebar_child(window, cx);
         let resources = self.resource_overlays(window, cx);
+        let github = self.github_popover(window, cx);
         let chats = self.visible_chats();
         self.show_chat_ink(&chats, cx);
         self.aim_changes(cx);
@@ -4731,6 +4741,8 @@ impl Shell {
                 cx,
             ))
             .child(spinners)
+            // Before the menu, which opens over it.
+            .children(github)
             .children(menu)
             .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.popup_overlay(window, cx))

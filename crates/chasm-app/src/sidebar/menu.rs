@@ -9,10 +9,11 @@
 
 use std::path::Path;
 
+use chasm_model::config::GithubLevel;
 use chasm_model::{Harness, RunSeq, SessionId};
 use chasm_protocol::{
-    AttentionRank, HarnessRow, ProjectIcon, ProjectId, ProjectImage, ProjectKind, RunStop,
-    SessionStatus, SnoozeUntil, StopState, WorktreeRef,
+    AttentionRank, HarnessRow, ProjectGithub, ProjectIcon, ProjectId, ProjectImage, ProjectKind,
+    RunStop, SessionStatus, SnoozeUntil, StopState, WorktreeRef,
 };
 use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
@@ -81,6 +82,9 @@ pub enum Pick {
     CleanUp(ProjectId),
     /// The picker of its branches and pull requests.
     OpenBranch(ProjectId),
+    /// Sets which of the project's issues and pull requests count as new;
+    /// `None` follows the config.
+    GithubLevel(ProjectId, Option<GithubLevel>),
     /// Sets git up in the folder project's folder.
     SetUpGit(ProjectId),
     /// Starts an agent in the project's main worktree.
@@ -188,6 +192,9 @@ pub enum MenuTarget {
     Emoji(ProjectId),
     /// The agents waiting on the user outside the focused project.
     Elsewhere(ProjectId),
+    /// Which issues and pull requests count as new, in the project's
+    /// GitHub popover.
+    GithubLevel(ProjectId),
     /// A job, by the process that names it: a runaway's chip, or a
     /// line's ports of one job.
     Process {
@@ -1514,6 +1521,56 @@ pub fn project_menu(
     items
 }
 
+/// What a level is called, and what it counts.
+pub fn github_level_label(level: GithubLevel) -> (&'static str, &'static str) {
+    match level {
+        GithubLevel::Everything => ("Everything", "Every new issue and PR"),
+        GithubLevel::ForMe => ("For me", "Reviews, assignments and mentions"),
+        GithubLevel::Off => ("Off", "Don't check this project"),
+    }
+}
+
+/// Which of project `id`'s issues and pull requests count as new, its own
+/// choice checked.
+pub fn github_levels(id: &ProjectId, github: &ProjectGithub, can_act: bool) -> Vec<MenuItem<Pick>> {
+    let choice = |label: &'static str, detail: &str, level| {
+        let pick = Pick::GithubLevel(id.clone(), level);
+        let entry = match can_act {
+            true => item(label, Some(detail.to_owned()), pick),
+            false => disabled(label, Some(detail.to_owned()), pick),
+        };
+        entry.checked(github.choice == level)
+    };
+    let own = |level| {
+        let (label, detail) = github_level_label(level);
+        choice(label, detail, Some(level))
+    };
+    vec![
+        heading("New issues and PRs"),
+        choice("Use default", "github.show_new", None),
+        own(GithubLevel::Everything),
+        own(GithubLevel::ForMe),
+        own(GithubLevel::Off),
+    ]
+}
+
+/// Adds the [`github_levels`] to a project's menu, before its close, if it
+/// has a repository on GitHub.
+pub fn with_github(
+    mut items: Vec<MenuItem<Pick>>,
+    id: &ProjectId,
+    github: Option<&ProjectGithub>,
+    can_act: bool,
+) -> Vec<MenuItem<Pick>> {
+    if let Some(github) = github {
+        // Before the separator over the close.
+        let at = items.len().saturating_sub(2);
+        let levels = github_levels(id, github, can_act);
+        items.splice(at..at, std::iter::once(separator()).chain(levels));
+    }
+    items
+}
+
 /// Adds to a project's menu what acts on its place in the sidebar: a move
 /// up or down before the close. A project with no live work (`empty`) has
 /// nothing to stop, so its close takes it out of the sidebar.
@@ -1660,6 +1717,46 @@ pub(crate) mod tests {
             model: None,
             subagents: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_project_s_menu_offers_levels_only_with_a_github_remote() {
+        let id = ProjectId("p".into());
+        let github = |choice| ProjectGithub {
+            url: "https://github.com/acme/app".into(),
+            choice,
+            level: Some(GithubLevel::ForMe),
+            new_issues: 0,
+            new_prs: 0,
+            open_issues: 0,
+            open_prs: 0,
+        };
+        let base = || {
+            let close = item("Close project", None, Pick::CloseProject(id.clone()));
+            vec![heading("p"), separator(), close]
+        };
+        assert_eq!(with_github(base(), &id, None, true).len(), base().len());
+
+        // The tick is on the project's own choice, not the level in force.
+        for (choice, ticked) in [
+            (None, "Use default"),
+            (Some(GithubLevel::Everything), "Everything"),
+            (Some(GithubLevel::ForMe), "For me"),
+            (Some(GithubLevel::Off), "Off"),
+        ] {
+            let items = with_github(base(), &id, Some(&github(choice)), true);
+            let checked: Vec<_> = (items.iter())
+                .filter(|i| i.checked)
+                .map(|i| (i.label.to_string(), i.action.clone()))
+                .collect();
+            let pick = Pick::GithubLevel(id.clone(), choice);
+            assert_eq!(checked, [(ticked.to_owned(), Some(pick))]);
+            assert_eq!(items.last().unwrap().label, "Close project");
+        }
+        let away = with_github(base(), &id, Some(&github(None)), false);
+        let levels = |i: &&MenuItem<Pick>| matches!(i.action, Some(Pick::GithubLevel(..)));
+        assert_eq!(away.iter().filter(levels).count(), 4);
+        assert!(!away.iter().filter(levels).any(|i| i.enabled));
     }
 
     #[test]
@@ -2912,6 +3009,7 @@ pub(crate) mod tests {
                     image("/src/app/docs/favicon.svg"),
                     image("/src/app/icon.png"),
                 ],
+                github: None,
                 loose: Vec::new(),
                 loose_shells: Vec::new(),
             };
