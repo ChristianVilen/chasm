@@ -4488,7 +4488,10 @@ impl Shell {
         // Only lines the sidebar lists can report the pointer leaving.
         let (target, suppressed) = self.peek.read(cx).hovered();
         let peekable = [target, suppressed].map(|id| {
-            id.filter(|&id| selected != Some(Selection::Agent(id)) && self.peekable(id, cx))
+            id.filter(|&id| {
+                (selected != Some(Selection::Agent(id)) || self.merge_of(id, cx))
+                    && self.peekable(id, cx)
+            })
         });
         self.peek.update(cx, |peek, _| {
             peek.reconcile(now, |id| peekable.contains(&Some(id)))

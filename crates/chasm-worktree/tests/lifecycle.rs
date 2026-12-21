@@ -215,7 +215,7 @@ impl Sandbox {
             rebase: Some(true),
             no_verify: false,
         };
-        land::merge(&project, worktree, &options, &mut ctx)
+        land::merge(&project, worktree, &options, &mut ctx, &mut |_| {})
     }
 
     /// Merges the worktree at `path` into its base with no rebase option
@@ -238,7 +238,7 @@ impl Sandbox {
             on_spawn: &mut |_| {},
         };
         let options = land::MergeOptions::default();
-        let result = land::merge(&project, worktree, &options, &mut ctx);
+        let result = land::merge(&project, worktree, &options, &mut ctx, &mut |_| {});
         (lines, result)
     }
 
@@ -2256,7 +2256,14 @@ fn merge_prepares_once_running_git_worktree_list_only_once() {
         on_line: &mut |_| {},
         on_spawn: &mut |_| {},
     };
-    let merged = land::merge(&project, worktree, &land::MergeOptions::default(), &mut ctx).unwrap();
+    let merged = land::merge(
+        &project,
+        worktree,
+        &land::MergeOptions::default(),
+        &mut ctx,
+        &mut |_| {},
+    )
+    .unwrap();
     assert!(merged.moved);
     assert_eq!(merged.into, "main");
 

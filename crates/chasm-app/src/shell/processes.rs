@@ -30,6 +30,9 @@ use chasm_protocol::ActResult;
 /// Whether the system says what the desktop app's memory is made of.
 const APP_PARTS: bool = cfg!(target_os = "macos");
 
+/// The width of a heading's card that tells of a merge, as an agent's.
+const MERGE_CARD_WIDTH: f32 = 330.;
+
 /// The open Processes popover.
 pub struct Open {
     /// One worktree's processes, or every worktree's.
@@ -612,6 +615,17 @@ impl Shell {
         changed
     }
 
+    /// The merge the hovered worktree's card tells of.
+    fn hovered_merge(&self, cx: &gpui::App) -> Option<crate::sidebar::merge::Merge> {
+        let (worktree, _) = self.worktree_hover.read(cx).shown()?;
+        self.worktree_ops(cx).remove(worktree)?.merge
+    }
+
+    /// Whether a hovered worktree's card tells of a merge.
+    pub(super) fn merge_carded(&self, cx: &gpui::App) -> bool {
+        self.hovered_merge(cx).is_some()
+    }
+
     /// The hovered worktree's card and the popover, over everything.
     pub(super) fn resource_overlays(
         &mut self,
@@ -619,13 +633,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        let Some(s) = Latest::get(cx) else {
-            // Dismissable before chasmd's first sample comes.
-            if let Some(open) = &self.processes {
-                out.push(self.popover(open, None, window, cx));
-            }
-            return out;
-        };
+        let sample = Latest::get(cx);
         let rem = window.rem_size();
         let beside = crate::titlebar::content_bounds(window).left()
             + style::r(self.sidebar_width + 8.).to_pixels(rem);
@@ -637,13 +645,22 @@ impl Shell {
         if let Some((worktree, at)) = hover
             && !self.covered()
             && let Some((project, group)) = self.model.worktree(&worktree)
-            && let Some(card) = res::card(&Table {
-                snapshot: &s,
-                project,
-                group,
-                model: &self.model,
-                listed: self.outside_processes,
-            })
+            // What its merge is at rather than its processes, while it has
+            // one.
+            && let Some(card) = match self.hovered_merge(cx) {
+                Some(merge) => Some(
+                    res::frame(MERGE_CARD_WIDTH).child(merge.section(crate::sidebar::now_ms())),
+                ),
+                None => sample.as_ref().and_then(|s| {
+                    res::card(&Table {
+                        snapshot: s,
+                        project,
+                        group,
+                        model: &self.model,
+                        listed: self.outside_processes,
+                    })
+                }),
+            }
         {
             out.push(
                 deferred(
@@ -656,6 +673,13 @@ impl Shell {
                 .into_any_element(),
             );
         }
+        let Some(s) = sample else {
+            // Dismissable before chasmd's first sample comes.
+            if let Some(open) = &self.processes {
+                out.push(self.popover(open, None, window, cx));
+            }
+            return out;
+        };
         if self.processes.is_some() {
             self.sync_tables(&s, cx);
         }

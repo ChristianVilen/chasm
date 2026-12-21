@@ -37,6 +37,21 @@ pub struct Landed {
     pub rebased: bool,
 }
 
+/// What a running [`merge`] reports besides its output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress<'a> {
+    /// The branch was rebased onto the target.
+    Rebased,
+    /// Hook `index` of `count`, from 1, starts.
+    Hook {
+        command: &'a str,
+        index: usize,
+        count: usize,
+    },
+    /// The hook that ran passed.
+    HookPassed,
+}
+
 fn fail(message: impl Into<String>) -> StepError {
     StepError::failed(message)
 }
@@ -114,7 +129,12 @@ impl PreparedLand {
         })
     }
 
-    fn execute(self, project: &Project, ctx: &mut StepCtx<'_>) -> Result<Landed, StepError> {
+    fn execute(
+        self,
+        project: &Project,
+        ctx: &mut StepCtx<'_>,
+        progress: &mut dyn FnMut(Progress<'_>),
+    ) -> Result<Landed, StepError> {
         let tools = ctx.tools;
         let Self {
             dir,
@@ -176,9 +196,10 @@ impl PreparedLand {
                 }
                 config = crate::config::landing(tools, dir).map_err(fail)?;
                 rebased = true;
+                progress(Progress::Rebased);
             }
             if !no_verify {
-                pre_merge(&config, project, dir, &branch, &target, ctx)?;
+                pre_merge(&config, project, dir, &branch, &target, ctx, progress)?;
             }
             let after = tip(&branch)?;
             // A hook may have moved the branch off the commit checked.
@@ -231,8 +252,11 @@ pub fn land(
     request: &LandRequest<'_>,
     ctx: &mut StepCtx<'_>,
 ) -> Result<Landed, StepError> {
-    PreparedLand::prepare(ctx.tools, project, request, CheckoutPolicy::AllowUnchecked)?
-        .execute(project, ctx)
+    PreparedLand::prepare(ctx.tools, project, request, CheckoutPolicy::AllowUnchecked)?.execute(
+        project,
+        ctx,
+        &mut |_| {},
+    )
 }
 
 /// How often [`land`] rebases again onto a target that moved while it
@@ -248,6 +272,7 @@ fn pre_merge(
     branch: &str,
     target: &str,
     ctx: &mut StepCtx<'_>,
+    progress: &mut dyn FnMut(Progress<'_>),
 ) -> Result<(), StepError> {
     let cwd = match config.rel_dir.as_os_str().is_empty() {
         true => dir.to_owned(),
@@ -263,8 +288,14 @@ fn pre_merge(
         ("CHASM_BRANCH", OsString::from(branch)),
         ("CHASM_TARGET_BRANCH", OsString::from(target)),
     ];
-    for command in &config.pre_merge {
+    for (at, command) in config.pre_merge.iter().enumerate() {
+        progress(Progress::Hook {
+            command: hooks::label(command),
+            index: at + 1,
+            count: config.pre_merge.len(),
+        });
         hooks::run(&config.hook_shell, command, &cwd, &vars, ctx)?;
+        progress(Progress::HookPassed);
     }
     // A hook that edits tracked files would have them left out.
     ensure_clean(ctx.tools, dir, Some(branch), "it")
@@ -325,12 +356,13 @@ impl From<StepError> for MergeRefused {
 /// [`land`] does. Refuses a base checked out nowhere (the main checkout on
 /// another branch) unless `options.into` names it. A rebase that conflicts
 /// is aborted, leaving both branches as they were. A branch `into` has
-/// already is merged, without moving it.
+/// already is merged, without moving it. `progress` hears of its steps.
 pub fn merge(
     project: &Project,
     worktree: &Worktree,
     options: &MergeOptions<'_>,
     ctx: &mut StepCtx<'_>,
+    progress: &mut dyn FnMut(Progress<'_>),
 ) -> Result<Merged, MergeRefused> {
     let request = LandRequest {
         worktree,
@@ -348,7 +380,7 @@ pub fn merge(
     let dir = &worktree.path;
     let into = prepared.target.clone();
     let stopped_before = stopped_rebase(tools, dir).is_some();
-    let landed = match prepared.execute(project, ctx) {
+    let landed = match prepared.execute(project, ctx, progress) {
         Ok(landed) => landed,
         Err(e) => {
             let Some(conflicts) = stopped_rebase(tools, dir).filter(|_| !stopped_before) else {

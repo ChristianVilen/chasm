@@ -598,13 +598,130 @@ pub struct WorktreeRow {
     pub pr: Option<PullRequest>,
 }
 
-/// A merge running in chasmd, including the time spent in pre-merge hooks.
+/// A merge of a worktree's branch, keyed by the action that asked for it:
+/// published while it waits its turn and runs, and for a while after. One
+/// that failed for an agent stays until that worktree's next merge or its
+/// removal; one that landed stays until its target has been quiet for a
+/// moment. chasmd keeps none of them across a restart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeMergeRow {
     pub id: ActionId,
     pub worktree: WorktreeRef,
     pub branch: String,
     pub into: String,
+    /// The agent that asked for it, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<SessionId>,
+    pub asked_ms: i64,
+    /// Which try to merge the branch into `into` this is since the last
+    /// one that landed, from 1.
+    pub attempt: u32,
+    pub state: MergeState,
+    /// Why the try before this one failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<MergeFailure>,
+}
+
+impl WorktreeMergeRow {
+    /// Whether it waits its turn or runs.
+    pub fn active(&self) -> bool {
+        matches!(
+            self.state,
+            MergeState::Queued { .. } | MergeState::Running { .. }
+        )
+    }
+}
+
+/// Where a merge is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeState {
+    /// It waits for other merges into the same branch.
+    Queued {
+        /// The branches that go first, in order, the running one included.
+        ahead: Vec<String>,
+    },
+    Running {
+        /// When its turn came.
+        started_ms: i64,
+        /// The branch was rebased onto the target first.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rebased: bool,
+        /// When its first `pre_merge` hook started.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checks_ms: Option<i64>,
+        /// The `pre_merge` hook running now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hook: Option<MergeHook>,
+        /// How long merges into the target usually take once their turn
+        /// comes: the median of the latest that landed, once there are a
+        /// few.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usual_ms: Option<i64>,
+    },
+    Failed(MergeFailure),
+    Landed {
+        /// The branch's commit that landed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+        /// The commits the target gained, if git counted them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commits: Option<u64>,
+        /// The worktree is gone, so another one at its path isn't this one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        removed: bool,
+        /// When the row goes, once no other merge into the target waits or
+        /// runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_ms: Option<i64>,
+    },
+}
+
+/// A `pre_merge` hook a merge runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeHook {
+    /// Its command's first line.
+    pub command: String,
+    /// Which of the merge's `count` hooks it is, from 1.
+    pub index: u32,
+    pub count: u32,
+    pub started_ms: i64,
+    /// The latest line it printed, cut short if long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+}
+
+/// Why a merge landed nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeFailure {
+    pub at_ms: i64,
+    /// How long it ran once its turn came.
+    pub ran_ms: i64,
+    /// The turn that asked for the merge is over, so nothing its agent
+    /// does now is known to be about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_over: bool,
+    pub why: MergeFailed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeFailed {
+    /// A `pre_merge` hook failed.
+    Hook {
+        /// Its command's first line.
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        /// It was stopped at its time limit.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        timed_out: bool,
+        /// The last lines it printed, each cut short if long.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        output: Vec<String>,
+    },
+    /// Rebasing onto the target conflicts in these files.
+    Conflict { files: Vec<String> },
+    /// Something else stood in the way, such as uncommitted changes.
+    Refused { message: String },
 }
 
 /// A worktree operation: a create, restore or removal chasmd runs as a

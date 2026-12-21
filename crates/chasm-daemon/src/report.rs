@@ -729,6 +729,11 @@ fn carried(
     }
 }
 
+/// The first ID of `worker`'s turn, if one is running.
+pub(crate) fn turn(shared: &Shared, worker: SessionId) -> Option<TurnId> {
+    running(shared, worker).map(|(turn, _)| turn)
+}
+
 /// The first ID and last reply of `worker`'s turn, if one is running.
 fn running(shared: &Shared, worker: SessionId) -> Option<(TurnId, Option<String>)> {
     let snapshot = shared.engine().snapshot(&worker.to_string()).ok()?;
@@ -854,7 +859,7 @@ fn name_of(path: &Path) -> String {
 }
 
 /// Why chasmd refused a merge or removal, in a line.
-fn refusal(reason: &Rejection) -> String {
+pub(crate) fn refusal(reason: &Rejection) -> String {
     match reason {
         Rejection::WorktreeFailed(f) => f.message.clone(),
         Rejection::WorktreeChanged { changes, .. } => {
@@ -933,6 +938,7 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<Due>) {
                     None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 };
                 let now = crate::now_ms();
+                let heard = received.as_ref().ok().map(|due| due.session);
                 let ready = match received {
                     Ok(due) => held.offer(due, now),
                     Err(RecvTimeoutError::Timeout) => held.expired(now),
@@ -941,6 +947,9 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<Due>) {
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
+                if let Some(session) = heard {
+                    crate::worktree::settle_merges(&shared, session);
+                }
                 for owed in ready {
                     if let Err(e) = send(&shared, &owed) {
                         eprintln!("chasmd: session {}: cannot report: {e}", owed.session);

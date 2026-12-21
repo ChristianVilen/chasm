@@ -269,9 +269,17 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
                 .text_color(tail_color)
                 .child(SharedString::from(tail.to_owned())),
         );
-    let op = cx.props.ops.get(&w.worktree);
-    // Their tooltips, not the row's hover card.
+    // What the agent asks of the user goes before how its merge ended.
+    let op = (cx.props.ops.get(&w.worktree))
+        .filter(|op| !needs || (op.merge.as_ref()).is_none_or(|m| m.row.active()));
+    let merge = op.and_then(|op| op.merge.as_ref());
+    // Its glyph moves only while the merge does.
+    let lead = (merge.filter(|_| !needs))
+        .and_then(|m| m.glyph(style::icon::I14))
+        .unwrap_or_else(|| status_icon(glyph, style::icon::I14, color));
+    // Their tooltips, not the row's hover card, which tells of a merge.
     let diff = match op {
+        Some(op) if merge.is_some() => Some(op_tag(op, &w.worktree, cx)),
         Some(op) => Some(peek::quiets(op_tag(op, &w.worktree, cx), cx.props.peek)),
         None => stats::view(w.group, &w.worktree, ROW_CHROME, cx)
             .map(|d| peek::quiets(d, cx.props.peek)),
@@ -300,11 +308,12 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
         Some(_) => on_right_click(frame, a.id, cx),
         None => frame,
     };
-    peek::hook(frame, a, selected, cx.props, self::detail, cx.now_ms, true)
+    let merge = (cx.props.ops.get(&w.worktree)).and_then(|op| op.merge.as_ref());
+    peek::hook_worker(frame, a, selected, cx.props, self::detail, cx.now_ms, merge)
         .child(
             l1().gap(style::r(7.))
                 .child(shortcut(l.shortcut, selected))
-                .child(tic(status_icon(glyph, style::icon::I14, color)))
+                .child(tic(lead))
                 .child(tic(
                     icon(Icon::Branch, style::icon::I13).text_color(style::muted())
                 ))

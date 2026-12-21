@@ -104,19 +104,24 @@ def stop_group(proc):
         proc.wait(timeout=5)
 
 
-def command(argv, timeout, *, private=False, tmpdir=None):
+def command(argv, timeout, *, private=False, tmpdir=None, unless=None):
+    """Runs `argv`. With `unless`, a failure whose error output has it
+    returns None."""
     # Never include demo output, typed keys or environment in failure reports.
     with subprocess.Popen(argv, start_new_session=True,
                           env=dict(os.environ, TMPDIR=str(tmpdir)) if tmpdir else None,
                           stdout=subprocess.PIPE if private else None,
-                          stderr=subprocess.DEVNULL if private else None) as proc:
+                          stderr=subprocess.PIPE if unless else
+                          subprocess.DEVNULL if private else None) as proc:
         try:
-            stdout, _ = proc.communicate(timeout=timeout)
+            stdout, stderr = proc.communicate(timeout=timeout)
         except BaseException as error:
             stop_group(proc)
             if isinstance(error, subprocess.TimeoutExpired):
                 raise Failure(f"{argv[0]} timed out after {timeout}s") from None
             raise
+        if unless and proc.returncode != 0 and unless in stderr.decode(errors="replace"):
+            return None
         require(proc.returncode == 0, f"{argv[0]} exited {proc.returncode}")
         if private:
             return stdout.decode().strip()
@@ -151,15 +156,61 @@ class UI:
             return command([DEMO, action, "--state", self.state, *map(str, args)],
                            20, private=True)
 
+    def chasm(self, session, path, *args):
+        """Starts `chasm args` in `path` of the fixture, as the agent of
+        `session` or, with "none", outside any."""
+        return subprocess.Popen([DEMO, "cli", "--state", self.state, session, path, "--", *args],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+
+    def chasm_out(self, session, path, *args):
+        """What it prints, once it ends well."""
+        with self.step(f"chasm {args[0]}"):
+            proc = self.chasm(session, path, *args)
+            try:
+                out, _ = proc.communicate(timeout=40)
+            except BaseException:
+                stop_group(proc)
+                raise
+            require(proc.returncode == 0, f"chasm {args[0]} exited {proc.returncode}")
+            return out.decode()
+
     near = staticmethod(near)
 
     def image(self, path, scale=1):
         """The pixels of PNG `path`, at `scale` pixels per point."""
         return Image(path, scale)
 
+    def reach(self, target, timeout):
+        """Waits up to `timeout` seconds for a painted target, for one that
+        takes longer than wait_id allows, and returns its bounds."""
+        with self.step(f"reach {target}"):
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    reply = command([DEMO, "wait-id", "--state", self.state, target],
+                                    20, private=True)
+                    return self.bounds(reply)
+                except Failure:
+                    if time.monotonic() > deadline:
+                        raise
+
+    def absent(self, target, timeout=0):
+        """Waits up to `timeout` seconds until no painted target has this
+        ID, nor gets it soon. The app must answer that it has none."""
+        with self.step(f"absent {target}"):
+            deadline = time.monotonic() + timeout
+            while command([DEMO, "wait-id", "--state", self.state, target], 20,
+                          private=True, unless="timed out waiting for target") is not None:
+                require(time.monotonic() < deadline, f"{target} still shows")
+                time.sleep(0.2)
+
     def wait_id(self, target):
         """Waits for a painted target and returns its bounds in points."""
-        reply = self.demo("wait-id", target)
+        return self.bounds(self.demo("wait-id", target))
+
+    @staticmethod
+    def bounds(reply):
         try:
             fields = dict(f.split("=", 1) for f in reply.split())
             bounds = Bounds(*(float(fields[k]) for k in Bounds._fields))
@@ -227,6 +278,9 @@ def uninterrupted():
 
 
 def exercise(ui, module):
+    module = runpy.run_path(str(SCENARIOS / f"{module}.py"))
+    # The demo a scenario drives, unless it names one.
+    demo = module.get("DEMO", ["--scenario", "showcase", "--clock", "frozen", "--paused"])
     launcher = None
     ready = False
     with tempfile.TemporaryFile(dir=ui.state.parent) as log:
@@ -235,7 +289,7 @@ def exercise(ui, module):
             with ui.step("up"):
                 launcher = subprocess.Popen(
                     [DEMO, "up", "--state", ui.state, "--control", "--foreground", "--no-build",
-                     "--scenario", "showcase", "--clock", "frozen", "--paused"],
+                     *demo],
                     start_new_session=True, stdout=log, stderr=subprocess.STDOUT)
                 deadline = time.monotonic() + 60
                 while b"chasm-app: ready on channel" not in os.pread(log.fileno(), 1048576, 0):
@@ -246,7 +300,7 @@ def exercise(ui, module):
             frame = ui.demo("front", "--size", "1360x860")
             require("frame=1360x860" in frame and "visible=false" in frame,
                     "expected hidden 1360x860 demo")
-            runpy.run_path(str(SCENARIOS / f"{module}.py"))["run"](ui)
+            module["run"](ui)
             require(ui.shots, "scenario took no screenshots")
             with ui.step("scan"):
                 command([DEMO, "scan", "--state", ui.state], 30,

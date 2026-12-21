@@ -219,7 +219,7 @@ outside its checkout and tears down the fixture on exit.
 
 Run `just ui` from the Mac for the full suite, or select a scenario with
 `just ui --scenario terminal`. Each scenario drives a fresh hidden showcase
-through `scripts/demo-app`. The app uses GPUI's headless WGPU renderer and
+through `scripts/demo-app`, or the demo its `DEMO` arguments name. The app uses GPUI's headless WGPU renderer and
 Cosmic Text on Linux. Keep native coverage for AppKit, window focus,
 macOS fonts and performance. Even with the demo clock frozen, the memory
 readout can change and a shell title can update asynchronously from
@@ -230,6 +230,7 @@ images instead of comparing whole-frame hashes across runs.
 | --- | --- |
 | `browser` | Open a loopback page beside a new fake Claude chat. Drag and reset the divider, resize the window, mark the card and send a note, then check that the draft survives. Click, type and scroll in the page, cancel Annotate, resize the window while a busy page is being captured, split a second chat's page down and drag it, then get refused navigating away from loopback and annotate the page anyway. The note's picture must have the window's pixels per point and detail finer than a point. Inspect the note popover, the crop in the chat and the warning line. |
 | `diagnostics` | Open from Settings, the config banner and the doctor alias. Check the first and last groups with filters pinned, the broken demo config, report previews, an unavailable demo socket, cancellation and recovery. |
+| `merges` | In the lab, with a live clock: a lead's four workers and one agent of its own merge into `main` behind a pre-merge check that the scenario holds open. Check the queue, a failed check while its agent works and once it stopped, the second try, a conflict, a question, a worktree's own heading, and the count of landings on `main`, which goes by itself 30 seconds after the last. |
 | `navigation` | Select invoice, open a loaded History preview, return to invoice, then search for passkey and open an untitled agent in that worktree. |
 | `review` | Deny a fake approval, expand the folded turn to see the receipt, then switch from source to test and wait for the selected patch to load. |
 | `showcase` | Inspect overview, approval, diff review, focus mode, palette and History after the same settling intervals as the screenshot workflow. |

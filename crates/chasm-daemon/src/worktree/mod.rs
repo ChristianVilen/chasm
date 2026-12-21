@@ -47,8 +47,9 @@
 //! and while one runs it holds the checkouts it works in, a merge its
 //! base's too, so no operation, rebase, merge or unlock starts there.
 //! Merges into one branch take turns. A CLI waiter releases its source
-//! until its turn and leaves the queue if its connection closes. Only
-//! the running merge publishes its source and target on the Index.
+//! until its turn and leaves the queue if its connection closes. The
+//! [`board`] publishes where each merge is on the Index, waiting ones
+//! included, and how it ended.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -87,6 +88,7 @@ use crate::{Shared, now_ms};
 
 /// How long to wait for the project's worktrees to be read again before
 /// acknowledging without them.
+mod board;
 mod exec;
 mod fetch;
 mod land;
@@ -97,6 +99,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use board::settle as settle_merges;
 use exec::*;
 pub use fetch::fetch;
 pub(crate) use fetch::removed_snapshots;
@@ -162,6 +165,8 @@ pub struct Running {
     /// the previous merge's checkouts and acquiring the next pair.
     merges: Mutex<HashMap<MergeTarget, VecDeque<ActionId>>>,
     merge_changed: Condvar,
+    /// The merges the Index shows. Locked last.
+    board: Mutex<board::Board>,
     /// The stop signal of each create waiting for its name to be planned,
     /// by its action.
     naming: Mutex<HashMap<ActionId, Arc<Stop>>>,

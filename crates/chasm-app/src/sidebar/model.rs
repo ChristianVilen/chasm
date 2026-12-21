@@ -207,6 +207,7 @@ pub struct WorktreeGroup {
     /// A folder project's folder, not a git worktree.
     pub folder: bool,
     pub main: bool,
+    pub head: Option<String>,
     /// The branch it rebases onto; see [`WorktreeRow::base`].
     pub base: Option<String>,
     /// Everything since the base; see [`WorktreeRow::diff`].
@@ -613,6 +614,7 @@ impl SidebarModel {
                     detached: w.branch.is_none(),
                     folder,
                     main: w.main,
+                    head: w.head.clone(),
                     base: w.base.clone(),
                     diff: w.diff,
                     uncommitted: w.uncommitted,

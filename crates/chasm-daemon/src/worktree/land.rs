@@ -22,11 +22,17 @@ pub(crate) fn land(
     {
         crate::report::attempted(shared, *worker);
     }
+    let asker = match action {
+        Action::MergeWorktree { from, .. } => *from,
+        _ => None,
+    };
     let mut hold = Hold {
         shared,
         action: action_id,
-        merge_published: false,
         target: None,
+        turn: asker.and_then(|a| crate::report::turn(shared, a)),
+        canceled: false,
+        ended: None,
         wait: matches!(action, Action::MergeWorktree { wait: true, .. }).then_some(conn),
     };
     hold.add(Path::new(&worktree.path), CheckoutRole::Source)?;
@@ -59,6 +65,7 @@ pub(crate) fn land(
                 &mut head,
                 &mut subjects,
             );
+            hold.ended = (!hold.canceled).then(|| board::Ended::of(&result, head.as_deref()));
             crate::report::merged(
                 shared,
                 crate::report::Merge {
@@ -75,6 +82,11 @@ pub(crate) fn land(
         }
         _ => unreachable!("routed by its kind"),
     };
+    drop(hold);
+    // Its turn may have ended before the row said the merge failed.
+    if let Some(asker) = asker {
+        board::settle(shared, asker);
+    }
     match result {
         ActResult::Done { created, .. } => Ok(created),
         ActResult::Rejected { reason } => Err(reason),
@@ -84,10 +96,16 @@ pub(crate) fn land(
 /// The checkouts a rebase, merge or unlock works in, let go when it is
 /// dropped.
 pub(super) struct Hold<'a> {
-    shared: &'a Shared,
+    shared: &'a Arc<Shared>,
     action: ActionId,
-    merge_published: bool,
+    /// The queue it is in.
     target: Option<MergeTarget>,
+    /// The turn that asked for the merge.
+    turn: Option<chasm_model::TurnId>,
+    /// The merge was given up before it did anything.
+    canceled: bool,
+    /// How the merge ended, for its row to say.
+    ended: Option<board::Ended>,
     wait: Option<&'a Conn>,
 }
 
@@ -119,8 +137,14 @@ impl Hold<'_> {
         Ok(())
     }
 
-    /// Returns whether we waited and must inspect both checkouts again.
-    fn join(&mut self, project: &Project, into: &str) -> Result<bool, ActResult> {
+    /// Queues the merge of `branch` in `worktree` for its turn. Returns
+    /// whether we waited and must inspect both checkouts again.
+    fn join(
+        &mut self,
+        project: &Project,
+        asked: board::Asked<'_>,
+        into: &str,
+    ) -> Result<bool, ActResult> {
         let ops = &self.shared.worktree_ops;
         let key = (project.git_dir.clone(), into.to_owned());
         let mut queues = ops.merges.lock().unwrap();
@@ -131,6 +155,7 @@ impl Hold<'_> {
         }
         queue.push_back(self.action);
         self.target = Some(key.clone());
+        board::asked(self.shared, &key, queue, asked);
         drop(queues);
         if ahead == 0 {
             return Ok(false);
@@ -146,9 +171,11 @@ impl Hold<'_> {
         let mut queues = ops.merges.lock().unwrap();
         loop {
             if conn.is_closed() {
+                self.canceled = true;
                 return Err(check_failed("merge canceled while waiting".into(), None));
             }
             if queues[&key].front() == Some(&self.action) {
+                board::started(self.shared, self.action);
                 return Ok(true);
             }
             queues = ops.merge_changed.wait(queues).unwrap();
@@ -168,15 +195,13 @@ impl Hold<'_> {
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
-        if self.merge_published {
-            self.shared.publish(GlobalMsg::MergeFinished(self.action));
-        }
         self.release();
         if let Some(key) = &self.target {
             let ops = &self.shared.worktree_ops;
             let mut queues = ops.merges.lock().unwrap_or_else(|e| e.into_inner());
             let queue = queues.get_mut(key).unwrap();
             queue.retain(|id| *id != self.action);
+            board::ended(self.shared, key, self.action, self.ended.take(), queue);
             if queue.is_empty() {
                 queues.remove(key);
             }
@@ -415,7 +440,7 @@ pub(super) fn rebase(
 /// target's commit after it and `subjects` to those of the commits it
 /// gained.
 pub(super) fn merge(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     hold: &mut Hold<'_>,
     worktree: &chasm_protocol::WorktreeRef,
     options: &chasm_worktree::land::MergeOptions<'_>,
@@ -431,9 +456,21 @@ pub(super) fn merge(
     let prepare = (|| {
         let (catalog, found, tools, base) = inspect()?;
         if let Some(into) = &base
-            && hold.join(&catalog.project, into)?
+            && let Some(branch) = found.branch_name()
+            && hold.join(
+                &catalog.project,
+                board::Asked {
+                    id: hold.action,
+                    worktree,
+                    branch,
+                    from,
+                    turn: hold.turn,
+                },
+                into,
+            )?
         {
             if let Some(reason) = shared.state().rejection() {
+                hold.canceled = true;
                 return Err(rejected(reason));
             }
             hold.add(Path::new(&worktree.path), CheckoutRole::Source)
@@ -468,27 +505,26 @@ pub(super) fn merge(
         }
     }
     if hold.wait.is_some_and(Conn::is_closed) {
+        hold.canceled = true;
         return check_failed("merge canceled before starting".into(), None);
     }
     let stop = AtomicBool::new(false);
     let mut tail = Tail::default();
+    let row = board::Running::new(shared, hold.action);
     let mut ctx = StepCtx {
         tools: &tools,
         timeout: REBASE_TIMEOUT,
         stop: &stop,
-        on_line: &mut |line| tail.push(line),
+        on_line: &mut |line| {
+            tail.push(line);
+            row.line(line);
+        },
         on_spawn: &mut |_| {},
     };
-    if let (Some(branch), Some(into)) = (found.branch_name(), base) {
-        shared.publish(GlobalMsg::MergeStarted(chasm_protocol::WorktreeMergeRow {
-            id: hold.action,
-            worktree: worktree.clone(),
-            branch: branch.to_owned(),
-            into,
-        }));
-        hold.merge_published = true;
-    }
-    let merged = chasm_worktree::land::merge(&catalog.project, &found, options, &mut ctx);
+    let merged = row.publishing(|| {
+        let mut progress = |step: chasm_worktree::land::Progress<'_>| row.step(step);
+        chasm_worktree::land::merge(&catalog.project, &found, options, &mut ctx, &mut progress)
+    });
     refresh(shared, &catalog.project.root);
     match merged {
         Ok(merged) => ActResult::Done {

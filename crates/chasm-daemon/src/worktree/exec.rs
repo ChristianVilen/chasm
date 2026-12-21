@@ -48,6 +48,9 @@ pub(super) fn run(
     let concluded = conclude(shared, op, outcome, progress);
     progress.finish();
     if let (Plan::Remove(plan), Ok(concluded)) = (&op.plan, &concluded) {
+        if matches!(concluded.result, ActResult::Done { .. }) {
+            board::gone(shared, &plan.path);
+        }
         crate::report::removed(shared, &plan.path, &concluded.result);
     }
     let Concluded {

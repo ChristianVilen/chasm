@@ -1298,6 +1298,7 @@ impl RemoveWorktree {
             state,
             detail,
             sheet: true,
+            merge: None,
         }
     }
 }

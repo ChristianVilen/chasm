@@ -57,6 +57,8 @@ When a worktree's branch is ready to update or land, you can **Rebase** or **Mer
 
 Because multiple agents often finish work around the same time, Chasm **serializes merges targeting the same branch**. If two worktrees merge into `main` at once, they take turns cleanly: the second waits for the first to finish, rebases onto the updated `main`, runs its `pre_merge` checks, and then fast-forwards, preventing race conditions and broken merges.
 
+While a worktree merges, its line in the sidebar says where it stands: its place in the queue, how long the checks have run, or why an agent's last try failed. Hover the line for the hook that is running, its latest output and the queue ahead. The target branch's line counts what landed, until 30 seconds after the last merge.
+
 Rebasing and merging are blocked while an agent in that worktree is actively running a turn, so git operations never collide with live edits.
 
 ## Cleaning up worktrees

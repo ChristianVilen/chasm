@@ -101,7 +101,7 @@ fn git_bash(tools: &Tools) -> Option<std::path::PathBuf> {
 
 /// The first non-blank line of `command`, trimmed, or `command` itself if
 /// every line is blank.
-fn label(command: &str) -> &str {
+pub fn label(command: &str) -> &str {
     command
         .lines()
         .map(str::trim)

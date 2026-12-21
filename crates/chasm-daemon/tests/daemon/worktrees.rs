@@ -2847,7 +2847,7 @@ fn a_merge_runs_once_and_holds_both_checkouts() {
     wait_for_pid("the pre_merge hook to start", &fx.dir.join("merge.pid"));
     let active = |app: &App, index| {
         index_rows(app, index).iter().any(|row| matches!(row,
-        Row::WorktreeMerge(m) if m.id == id && m.worktree == fx.worktree("held") && m.branch == "held" && m.into == "main"))
+        Row::WorktreeMerge(m) if m.id == id && m.active() && m.worktree == fx.worktree("held") && m.branch == "held" && m.into == "main"))
     };
     app.wait("merge start on the existing subscription", |app| {
         active(app, index)
@@ -2925,12 +2925,230 @@ fn an_agent_cli_merge_is_visible_until_its_hook_fails() {
     wait_for_pid("agent's hook", &fx.dir.join("merge.pid"));
     let active = |app: &App| {
         index_rows(app, index).iter().any(|row| matches!(row,
-        Row::WorktreeMerge(m) if m.id == id && m.branch == "agent-merge" && m.into == "release-target"))
+        Row::WorktreeMerge(m) if m.id == id && m.active() && m.branch == "agent-merge" && m.into == "release-target"))
     };
     observer.wait("CLI merge published to the app", active);
     fs::write(fx.dir.join("release"), "").unwrap();
     assert_eq!(failure(cli.ack(id)).exit_code, Some(7));
-    observer.wait("failed merge removed from the app", |app| !active(app));
+    observer.wait("the failed merge ended", |app| !active(app));
+}
+
+/// Waits in `pre_merge` for `go-<branch>` beside the project, then exits
+/// with what it holds.
+const STEERED_MERGE: &str = r#"pre_merge:
+  - |
+    echo "checking $CHASM_BRANCH"
+    go="$CHASM_PROJECT_ROOT/../go-$CHASM_BRANCH"
+    while [ ! -s "$go" ]; do sleep 0.05; done
+    code=$(cat "$go"); rm "$go"
+    echo "done with $CHASM_BRANCH"
+    exit "$code"
+"#;
+
+/// The Index tells each merge's place in the queue, the hook it runs and
+/// its latest line, why it failed until the next try, and that it landed,
+/// past its worktree's removal.
+#[test]
+fn a_merge_is_told_from_its_queue_to_its_landing() {
+    use chasm_protocol::{MergeFailed, MergeState, WorktreeMergeRow};
+    let fx = Fixture::with_config(30_000, STEERED_MERGE);
+    // For chasmd's own rebases.
+    git(&fx.root, &["config", "user.name", "t"]);
+    git(&fx.root, &["config", "user.email", "t@t"]);
+    let mut observer = App::new(&fx.live);
+    let index = observer.subscribe(Topic::Index {});
+    let mut agent = None;
+    for name in ["one", "two", "three"] {
+        let (_, session) = created(&observer.act(fx.create(name, name == "one")));
+        agent = agent.or(session);
+        let wt = fx.path(name);
+        fs::write(wt.join(name), "x\n").unwrap();
+        git(&wt, &["add", name]);
+        git(&wt, &["commit", "-q", "-m", name]);
+    }
+    let go = |name: &str, code: u8| {
+        let (at, tmp) = (fx.dir.join(format!("go-{name}")), fx.dir.join("go.tmp"));
+        fs::write(&tmp, format!("{code}\n")).unwrap();
+        fs::rename(tmp, at).unwrap();
+    };
+    let merge = |name: &str| {
+        let cli = App::with_kind(&fx.live, ClientKind::Ctl);
+        let id = chasm_client::new_action_id();
+        let action = Action::MergeWorktree {
+            worktree: fx.worktree(name),
+            wait: true,
+            into: None,
+            rebase: Some(true),
+            no_verify: false,
+            from: agent,
+            remove: false,
+        };
+        cli.client.act_with_id(id, action);
+        (cli, id)
+    };
+    let row = |app: &App, branch: &str| -> Option<WorktreeMergeRow> {
+        let mut found = index_rows(app, index).into_iter().filter_map(|r| match r {
+            Row::WorktreeMerge(m) if m.branch == branch => Some(m),
+            _ => None,
+        });
+        let row = found.next();
+        assert!(found.next().is_none(), "one row for {branch}");
+        row
+    };
+    let at = |app: &App, branch: &str, is: &dyn Fn(&WorktreeMergeRow) -> bool| {
+        row(app, branch).is_some_and(|m| is(&m))
+    };
+    let ahead = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        move |m: &WorktreeMergeRow| {
+            m.state
+                == MergeState::Queued {
+                    ahead: names.clone(),
+                }
+        }
+    };
+    let checking = |m: &WorktreeMergeRow| {
+        matches!(&m.state, MergeState::Running { hook: Some(h), .. }
+            if h.line.as_deref() == Some(&*format!("checking {}", m.branch)))
+    };
+
+    let (mut one, one_id) = merge("one");
+    observer.wait("one's hook and its line", |app| at(app, "one", &checking));
+    let (mut two, two_id) = merge("two");
+    observer.wait("two waits", |app| at(app, "two", &ahead(&["one"])));
+    let (mut three, three_id) = merge("three");
+    observer.wait("three waits", |app| {
+        at(app, "three", &ahead(&["one", "two"]))
+    });
+
+    go("one", 7);
+    assert_eq!(failure(one.ack(one_id)).exit_code, Some(7));
+    observer.wait("one failed", |app| {
+        at(app, "one", &|m| {
+            matches!(&m.state, MergeState::Failed(f) if matches!(&f.why,
+                MergeFailed::Hook { exit_code: Some(7), output, timed_out: false, .. }
+                    if output == &["checking one", "done with one"]))
+        })
+    });
+    observer.wait("two's turn", |app| at(app, "two", &checking));
+    observer.wait("three moved up", |app| at(app, "three", &ahead(&["two"])));
+
+    // Its next try takes the failed one's place and tells why it failed.
+    let (one, _) = merge("one");
+    observer.wait("one queues again", |app| {
+        at(app, "one", &|m| {
+            m.attempt == 2 && m.last.is_some() && ahead(&["two", "three"])(m)
+        })
+    });
+    // Given up before its turn, it leaves the try that failed.
+    drop(one);
+    observer.wait("one's failure is back", |app| {
+        at(app, "one", &|m| {
+            m.attempt == 1 && matches!(&m.state, MergeState::Failed(f) if f.turn_over)
+        })
+    });
+    let (mut one, one_id) = merge("one");
+    observer.wait("one queues once more", |app| {
+        at(app, "one", &|m| {
+            m.attempt == 2 && ahead(&["two", "three"])(m)
+        })
+    });
+    go("two", 0);
+    assert!(matches!(two.ack(two_id), ActResult::Done { .. }));
+    observer.wait("two landed, and stays while others merge", |app| {
+        at(app, "two", &|m| {
+            matches!(
+                &m.state,
+                MergeState::Landed {
+                    head: Some(_),
+                    commits: Some(1),
+                    removed: false,
+                    until_ms: None,
+                }
+            )
+        })
+    });
+    observer.wait("three was rebased onto it", |app| {
+        at(app, "three", &|m| {
+            checking(m) && matches!(m.state, MergeState::Running { rebased: true, .. })
+        })
+    });
+    go("three", 0);
+    assert!(matches!(three.ack(three_id), ActResult::Done { .. }));
+    observer.wait("one runs again", |app| at(app, "one", &checking));
+    go("one", 0);
+    assert!(matches!(one.ack(one_id), ActResult::Done { .. }));
+    observer.wait("all landed, for a while more", |app| {
+        ["one", "two", "three"].iter().all(|b| {
+            at(app, b, &|m| {
+                m.last.is_none()
+                    && matches!(
+                        m.state,
+                        MergeState::Landed {
+                            until_ms: Some(_),
+                            ..
+                        }
+                    )
+            })
+        })
+    });
+}
+
+/// A failed merge tells what its failing hook printed, not one that passed
+/// before it, and is no try at a merge into another branch.
+#[test]
+fn a_failed_merge_is_told_by_its_own_hook_and_target() {
+    use chasm_protocol::{MergeFailed, MergeState, WorktreeMergeRow};
+    let fx = Fixture::with_config(
+        30_000,
+        "pre_merge:\n  - echo \"all tests passed\"\n  - exit 3\n",
+    );
+    git(&fx.root, &["branch", "release"]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let (_, agent) = created(&app.act(fx.create("one", true)));
+    let wt = fx.path("one");
+    fs::write(wt.join("one"), "x\n").unwrap();
+    git(&wt, &["add", "one"]);
+    git(&wt, &["commit", "-q", "-m", "one"]);
+    let rows = |app: &App| -> Vec<WorktreeMergeRow> {
+        (index_rows(app, index).into_iter())
+            .filter_map(|r| match r {
+                Row::WorktreeMerge(m) => Some(m),
+                _ => None,
+            })
+            .collect()
+    };
+    let silent = |m: &WorktreeMergeRow| {
+        matches!(&m.state, MergeState::Failed(f) if f.turn_over && matches!(&f.why,
+            MergeFailed::Hook { command, exit_code: Some(3), output, .. }
+                if command == "exit 3" && output.is_empty()))
+    };
+    let mut merge = |into: Option<&str>| {
+        app.act(Action::MergeWorktree {
+            worktree: fx.worktree("one"),
+            wait: false,
+            into: into.map(str::to_owned),
+            rebase: Some(true),
+            no_verify: false,
+            from: agent,
+            remove: false,
+        });
+        app.wait("the failures", |app| {
+            let rows = rows(app);
+            !rows.is_empty() && rows.iter().all(silent)
+        });
+        let mut tries: Vec<_> = (rows(&app).into_iter())
+            .map(|m| (m.into, m.attempt, m.last.is_some()))
+            .collect();
+        tries.sort();
+        tries
+    };
+    let main = |n| ("main".to_owned(), n, false);
+    assert_eq!(merge(None), [main(1)]);
+    let release = ("release".to_owned(), 1, false);
+    assert_eq!(merge(Some("release")), [main(1), release.clone()]);
+    assert_eq!(merge(None), [main(2), release]);
 }
 
 /// A rebase onto the worktree's base, as the app asks for one.

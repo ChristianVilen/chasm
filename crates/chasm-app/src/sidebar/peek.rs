@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use super::focus::{AgentLine, FocusModel, LineKind};
+use super::merge::Merge;
 use super::model::AgentRow;
 use crate::style;
 use crate::style::Typed as _;
@@ -411,8 +412,37 @@ pub fn hook(
     now_ms: i64,
     titled: bool,
 ) -> Stateful<Div> {
+    wire(frame, line, selected, props, detail, now_ms, titled, None)
+}
+
+/// [`hook`] for a worker's row, whose card tells of its worktree's `merge`
+/// too. While there is one, the selected row has a card of it alone: the
+/// chat in view says the rest.
+pub fn hook_worker(
+    frame: Stateful<Div>,
+    line: &AgentLine,
+    selected: bool,
+    props: &super::Props,
+    detail: fn(&AgentRow) -> Option<String>,
+    now_ms: i64,
+    merge: Option<&Merge>,
+) -> Stateful<Div> {
+    wire(frame, line, selected, props, detail, now_ms, true, merge)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wire(
+    frame: Stateful<Div>,
+    line: &AgentLine,
+    selected: bool,
+    props: &super::Props,
+    detail: fn(&AgentRow) -> Option<String>,
+    now_ms: i64,
+    titled: bool,
+    merge: Option<&Merge>,
+) -> Stateful<Div> {
     let hooks = props.peek;
-    let Some(row) = line.row.filter(|r| eligible(Some(r), selected)) else {
+    let Some(row) = (line.row).filter(|r| eligible(Some(r), selected && merge.is_none())) else {
         return frame;
     };
     let session = line.id;
@@ -422,7 +452,13 @@ pub fn hook(
         .shown
         .as_ref()
         .filter(|s| s.session == session)
-        .map(|s| card(s, row, detail(row), now_ms, props.idle_stop, titled));
+        .map(|s| {
+            let merge = merge.map(|m| m.section(now_ms));
+            match merge {
+                Some(merge) if selected => surface().child(merge),
+                merge => card(s, row, detail(row), now_ms, props.idle_stop, titled, merge),
+            }
+        });
     frame
         // The rest starts with a move, not with the line sliding under a
         // still pointer as the list scrolls or changes.
@@ -557,6 +593,11 @@ fn excerpt(text: &str, truncated: bool) -> SharedString {
     })
 }
 
+/// A hover card's frame.
+fn surface() -> Div {
+    crate::resources::view::frame(WIDTH).gap(style::r(9.))
+}
+
 fn card(
     shown: &Shown,
     row: &AgentRow,
@@ -564,6 +605,7 @@ fn card(
     now_ms: i64,
     idle_stop: super::IdleStop,
     titled: bool,
+    merge: Option<Div>,
 ) -> Div {
     let loaded = match &shown.preview {
         Preview::Loaded(p) => Some(p),
@@ -634,23 +676,7 @@ fn card(
         }))
         .children(activity.map(|a| div().flex_none().child(SharedString::from(a))))
         .children(running.map(|r| div().flex_none().child(SharedString::from(r))));
-    div()
-        .w(style::r(WIDTH))
-        .flex()
-        .flex_col()
-        .gap(style::r(9.))
-        .px(style::r(12.))
-        .pt(style::r(10.))
-        .pb(style::r(11.))
-        .rounded(style::radius::R8)
-        .border_1()
-        .border_color(style::edge())
-        .bg(style::panel2())
-        .shadow(vec![
-            chasm_ui::shadow(style::shadows::popup_ring().into(), 0., 0., 1.),
-            chasm_ui::shadow(style::shadows::popup_shadow().into(), 16., 40., 0.),
-        ])
-        .ty(style::ty::LABEL)
+    surface()
         .when(titled, |card| {
             card.child(
                 div()
@@ -660,6 +686,12 @@ fn card(
                     .child(SharedString::from(row.title.clone())),
             )
         })
+        .children(merge.map(|merge| {
+            merge
+                .py(style::r(8.))
+                .border_y_1()
+                .border_color(style::border())
+        }))
         .children(prompt)
         .children(reply)
         .children(loading)

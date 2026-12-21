@@ -82,7 +82,11 @@ impl Shell {
             return Some(BranchBusy::Rebasing);
         }
         if self.merging.values().any(|m| m.worktree == *w)
-            || self.model.merges.values().any(|m| m.worktree == *w)
+            || self
+                .model
+                .merges
+                .values()
+                .any(|m| m.active() && m.worktree == *w)
         {
             return Some(BranchBusy::Merging);
         }

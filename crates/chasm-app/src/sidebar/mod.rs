@@ -9,6 +9,7 @@ pub mod folds;
 mod headings;
 mod lines;
 pub mod menu;
+pub mod merge;
 pub mod model;
 pub mod peek;
 pub mod pr_card;
@@ -256,6 +257,9 @@ pub struct WorktreeOp {
     pub detail: String,
     /// A sheet shows it, which a click on it opens.
     pub sheet: bool,
+    /// The merge as chasmd tells of it, which the line and its hover card
+    /// then show instead.
+    pub merge: Option<merge::Merge>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,6 +327,11 @@ pub struct Props<'a> {
     pub tab_drop: Option<&'a Option<folds::TabDropAt>>,
     /// The merges and removals to show, by worktree.
     pub ops: &'a std::collections::HashMap<WorktreeRef, WorktreeOp>,
+    /// The merges that landed lately, by the worktree of the branch they
+    /// landed on.
+    pub landed: &'a std::collections::HashMap<WorktreeRef, merge::LandedCount>,
+    /// Motion is reduced.
+    pub still: bool,
     /// Sorted by activity, worktrees and tabs don't drag: their order
     /// isn't the user's.
     pub by_activity: bool,
@@ -1811,7 +1820,11 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         Some(_) => BADGE_ROOM,
         None => 0.,
     };
-    let diff = stats::view(group, worktree, badge_room, cx).filter(|_| op.is_none());
+    let landed = (cx.props.landed.get(worktree))
+        .filter(|_| op.is_none())
+        .and_then(|count| merge::landed_tag(count, &group.path, cx));
+    let diff =
+        stats::view(group, worktree, badge_room, cx).filter(|_| op.is_none() && landed.is_none());
     let group_name = SharedString::from(format!("wth-{}", group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();
@@ -1912,12 +1925,8 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 )
             },
         )
-        .child(match op.map(|op| op.state) {
-            Some(state) => div()
-                .flex_none()
-                .flex()
-                .child(op_glyph(state))
-                .into_any_element(),
+        .child(match op.and_then(op_glyph) {
+            Some(glyph) => div().flex_none().flex().child(glyph).into_any_element(),
             None => icon(
                 if group.folder {
                     Icon::Folder
@@ -1960,6 +1969,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             )
         }))
         .children(diff)
+        .children(landed)
         .children(op.map(|op| op_tag(op, worktree, cx)))
         .child(strip);
     // Hover moves badges and actions across the header. Its leading icon stays put.
@@ -2032,9 +2042,13 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         ))
 }
 
-/// The glyph a worktree's line leads with while `state`.
-fn op_glyph(state: WorktreeOpState) -> AnyElement {
-    match state {
+/// The glyph a worktree's line leads with during `op`; `None` to keep its
+/// own.
+fn op_glyph(op: &WorktreeOp) -> Option<AnyElement> {
+    if let Some(merge) = &op.merge {
+        return merge.glyph(style::icon::I13);
+    }
+    Some(match op.state {
         WorktreeOpState::Merging | WorktreeOpState::Removing => {
             status_icon(Icon::StatusRunning, style::icon::I13, style::working())
         }
@@ -2046,32 +2060,49 @@ fn op_glyph(state: WorktreeOpState) -> AnyElement {
                 .text_color(style::fail())
                 .into_any_element()
         }
-    }
+    })
 }
 
 /// What a worktree's merge or removal is at, at the end of its line: a
 /// click opens the sheet that runs it, when one does.
 fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
-    let (text, color) = match op.state {
-        WorktreeOpState::Merging => ("merging…", style::muted()),
-        WorktreeOpState::Removing => ("removing…", style::muted()),
-        WorktreeOpState::Review => ("review", style::wait()),
-        WorktreeOpState::MergeFailed => ("merge failed", style::fail()),
-        WorktreeOpState::RemoveFailed => ("removal failed", style::fail()),
+    let (text, color) = match (&op.merge, op.state) {
+        (Some(merge), _) => merge.tag(cx.now_ms),
+        (None, state) => {
+            let (text, color) = match state {
+                WorktreeOpState::Merging => ("merging…", style::muted()),
+                WorktreeOpState::Removing => ("removing…", style::muted()),
+                WorktreeOpState::Review => ("review", style::wait()),
+                WorktreeOpState::MergeFailed => ("merge failed", style::fail()),
+                WorktreeOpState::RemoveFailed => ("removal failed", style::fail()),
+            };
+            (text.to_owned(), color)
+        }
     };
     let id = format!("worktree-op-{}", worktree.path);
     let tip = SharedString::from(op.detail.clone());
     let tag = div()
         .id(SharedString::from(id.clone()))
         .debug_selector(move || id.clone())
+        .relative()
         .flex_none()
         .ml_auto()
         .ty(style::ty::CAPTION)
         .whitespace_nowrap()
         .text_color(color)
-        .when(!op.state.running(), |d| d.font_weight(FontWeight::MEDIUM))
-        .child(text)
-        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
+        .when(
+            match &op.merge {
+                Some(merge) => matches!(merge.row.state, chasm_protocol::MergeState::Failed(_)),
+                None => !op.state.running(),
+            },
+            |d| d.font_weight(FontWeight::MEDIUM),
+        )
+        .child(SharedString::from(text))
+        .children((op.merge.as_ref()).and_then(|m| crate::dev_control::maybe_target(|| m.target())))
+        // The line's hover card says more of a merge.
+        .when(op.merge.is_none(), |d| {
+            d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        });
     if !op.sheet {
         return tag;
     }

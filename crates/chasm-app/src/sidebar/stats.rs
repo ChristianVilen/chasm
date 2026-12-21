@@ -288,6 +288,7 @@ mod tests {
             detached: false,
             folder: false,
             main: false,
+            head: None,
             base: Some("main".into()),
             diff,
             uncommitted,

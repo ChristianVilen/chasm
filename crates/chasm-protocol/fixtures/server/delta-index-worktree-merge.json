@@ -12,13 +12,148 @@
               "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
             },
             "branch": "fix-sidebar",
-            "into": "main"
+            "into": "main",
+            "from": "01JEB6Q8Z3M4N5P6Q7R8S9T0A1",
+            "asked_ms": 1766300000000,
+            "attempt": 2,
+            "state": {
+              "Running": {
+                "started_ms": 1766300004000,
+                "rebased": true,
+                "checks_ms": 1766300005000,
+                "hook": {
+                  "command": "scripts/check",
+                  "index": 1,
+                  "count": 2,
+                  "started_ms": 1766300005000,
+                  "line": "running: just check"
+                },
+                "usual_ms": 73000
+              }
+            },
+            "last": {
+              "at_ms": 1766299900000,
+              "ran_ms": 61000,
+              "turn_over": true,
+              "why": {
+                "Hook": {
+                  "command": "scripts/check",
+                  "exit_code": 1,
+                  "output": [
+                    "error: test run failed"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "WorktreeMerge": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/other"
+            },
+            "branch": "other",
+            "into": "main",
+            "asked_ms": 1766300001000,
+            "attempt": 1,
+            "state": {
+              "Queued": {
+                "ahead": [
+                  "fix-sidebar"
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "WorktreeMerge": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FA",
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/third"
+            },
+            "branch": "third",
+            "into": "main",
+            "from": "01JEB6Q8Z3M4N5P6Q7R8S9T0A1",
+            "asked_ms": 1766300001000,
+            "attempt": 1,
+            "state": {
+              "Failed": {
+                "at_ms": 1766300002000,
+                "ran_ms": 400,
+                "why": {
+                  "Conflict": {
+                    "files": [
+                      "src/lib.rs"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "WorktreeMerge": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FB",
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/fourth"
+            },
+            "branch": "fourth",
+            "into": "main",
+            "asked_ms": 1766300001000,
+            "attempt": 1,
+            "state": {
+              "Landed": {
+                "head": "0123456789abcdef0123456789abcdef01234567",
+                "commits": 2,
+                "removed": true,
+                "until_ms": 1766300090000
+              }
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "WorktreeMerge": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FC",
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/fifth"
+            },
+            "branch": "fifth",
+            "into": "main",
+            "from": "01JEB6Q8Z3M4N5P6Q7R8S9T0A1",
+            "asked_ms": 1766300001000,
+            "attempt": 1,
+            "state": {
+              "Failed": {
+                "at_ms": 1766300002000,
+                "ran_ms": 400,
+                "why": {
+                  "Refused": {
+                    "message": "it has uncommitted changes"
+                  }
+                }
+              }
+            }
           }
         }
       },
       {
         "Remove": {
-          "WorktreeMerge": { "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8" }
+          "WorktreeMerge": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8"
+          }
         }
       }
     ]

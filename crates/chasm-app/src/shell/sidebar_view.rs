@@ -87,6 +87,11 @@ pub(super) struct SidebarInputs {
     pub tab_drop: Option<Option<crate::sidebar::folds::TabDropAt>>,
     /// The merges and removals on worktrees' lines.
     pub ops: std::collections::HashMap<WorktreeRef, sidebar::WorktreeOp>,
+    /// The merges that landed lately, by the worktree of the branch they
+    /// landed on.
+    pub landed: std::collections::HashMap<WorktreeRef, sidebar::merge::LandedCount>,
+    /// Motion is reduced.
+    pub still: bool,
     pub order: SidebarOrder,
     /// The project being renamed inline in its sidebar heading, if any.
     pub renaming: Option<(ProjectId, Entity<Editor>)>,
@@ -745,6 +750,8 @@ impl Shell {
             worktree_drop: self.worktree_drop.clone(),
             tab_drop: self.tab_drop.clone(),
             ops: self.worktree_ops(cx),
+            landed: sidebar::merge::landed(&self.model),
+            still: cx.reduce_motion(),
             order: self.sidebar_order(),
             renaming: self
                 .renaming
@@ -881,6 +888,12 @@ impl Render for SidebarView {
         let now_ms = sidebar::now_ms();
         let wake = (focus.shown_agents())
             .filter_map(|a| sidebar::clock::next_change(a, now_ms))
+            .chain(
+                (inputs.ops.values())
+                    .filter_map(|op| op.merge.as_ref())
+                    .filter_map(|m| m.next_change(now_ms)),
+            )
+            .chain((inputs.landed.values()).filter_map(|c| c.next_change(now_ms, inputs.still)))
             .fold(now_ms + CLOCK.as_millis() as i64, i64::min);
         let peek = shell.peek.read(cx);
         let hooks = peek::Hooks {
@@ -1050,6 +1063,13 @@ impl SidebarView {
                 this.wake = None;
                 if crate::dev_control::shown(window) {
                     cx.notify();
+                    // The shell draws a heading's card, whose merge has a
+                    // clock too.
+                    let _ = this.shell.update(cx, |shell, cx| {
+                        if shell.merge_carded(cx) {
+                            cx.notify();
+                        }
+                    });
                 }
             });
         });
@@ -1104,6 +1124,8 @@ impl Rows {
             worktree_drop: inputs.worktree_drop.as_ref(),
             tab_drop: inputs.tab_drop.as_ref(),
             ops: &inputs.ops,
+            landed: &inputs.landed,
+            still: inputs.still,
             by_activity: inputs.order.sort == SidebarSort::Activity,
             renaming: inputs.renaming.as_ref(),
         };

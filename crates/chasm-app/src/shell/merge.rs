@@ -6,7 +6,9 @@
 //! the merge from that sheet instead, which removes the worktree after it.
 
 use super::*;
+use crate::sidebar::merge::{Follow, Merge};
 use crate::sidebar::{WorktreeOp, WorktreeOpState};
+use chasm_protocol::{DiffStat, MergeState, WorktreeMergeRow};
 
 /// How many conflicted files a notice names.
 const NAMED: usize = 3;
@@ -51,6 +53,60 @@ impl Shell {
         cx.notify();
     }
 
+    /// The merge of `worktree` chasmd tells of, unless there is nothing
+    /// left to say of it: the latest asked for that is still about what the
+    /// worktree holds, as one that landed stays for its target's count
+    /// while the next runs or the work goes on.
+    fn worktree_merge(&self, worktree: &WorktreeRef) -> Option<&WorktreeMergeRow> {
+        let (_, group) = self.model.worktree(worktree)?;
+        let clean = group.uncommitted.is_none_or(|d| d == DiffStat::default());
+        let stands = |m: &WorktreeMergeRow| match &m.state {
+            // Its rebase may have the branch detached.
+            MergeState::Running { .. } => true,
+            _ if group.label != m.branch => false,
+            MergeState::Queued { .. } => true,
+            // Its commits may have got there some other way since.
+            MergeState::Failed(_) => {
+                group.base.as_ref() != Some(&m.into)
+                    || group.diff.is_none()
+                    || group.commits > 0
+                    || !clean
+            }
+            // It holds nothing else yet.
+            MergeState::Landed { removed, head, .. } => {
+                let same = match (head, &group.head) {
+                    (Some(landed), Some(head)) => landed == head,
+                    _ => true,
+                };
+                !removed && same && clean
+            }
+        };
+        (self.model.merges.values())
+            .filter(|m| m.worktree == *worktree && stands(m))
+            .max_by_key(|m| (m.asked_ms, m.id))
+    }
+
+    fn merge_shown(&self, row: &WorktreeMergeRow) -> Merge {
+        Merge {
+            row: row.clone(),
+            follow: Follow::of(row, row.from.and_then(|id| self.model.agent(id))),
+        }
+    }
+
+    /// Whether `session` is a worker whose row's hover card tells of its
+    /// worktree's merge.
+    pub(super) fn merge_of(&self, session: SessionId, cx: &App) -> bool {
+        let merges = (self.model.agent(session))
+            .and_then(|a| a.worktree.as_ref())
+            .is_some_and(|w| self.worktree_merge(w).is_some());
+        merges
+            && (self.focus_model(cx).projects.iter())
+                .flat_map(|p| &p.cards)
+                .flat_map(|c| &c.workers)
+                .flat_map(|w| w.lines())
+                .any(|l| l.agent().is_some_and(|a| a.id == session))
+    }
+
     /// The merges and removals the sidebar shows on their worktrees'
     /// lines: chasmd's merges, wherever they were started, those
     /// this window sent before chasmd admits them, and the removals this
@@ -60,25 +116,51 @@ impl Shell {
             state: WorktreeOpState::Merging,
             detail,
             sheet: false,
+            merge: None,
         };
         let mut ops = HashMap::new();
         for m in self.model.merges.values() {
-            let detail = format!("Merging {} into {}", m.branch, m.into);
-            ops.insert(m.worktree.clone(), merging(detail));
+            if ops.contains_key(&m.worktree) {
+                continue;
+            }
+            if let Some(m) = self.worktree_merge(&m.worktree) {
+                let detail = format!("Merging {} into {}", m.branch, m.into);
+                let op = WorktreeOp {
+                    merge: Some(self.merge_shown(m)),
+                    ..merging(detail)
+                };
+                ops.insert(m.worktree.clone(), op);
+            }
         }
         for m in self.merging.values() {
-            ops.entry(m.worktree.clone())
-                .or_insert_with(|| merging(format!("Merging {}", m.label)));
+            let known = (ops.get(&m.worktree))
+                .and_then(|op| op.merge.as_ref())
+                .is_some_and(|m| m.row.active());
+            if !known {
+                let op = merging(format!("Merging {}", m.label));
+                ops.insert(m.worktree.clone(), op);
+            }
         }
+        // The merge a removal runs first shows as any other does.
+        let with_merge = |mut op: WorktreeOp, ops: &HashMap<WorktreeRef, WorktreeOp>, w| {
+            if op.state == WorktreeOpState::Merging {
+                op.merge = (ops.get(w))
+                    .and_then(|op| op.merge.clone())
+                    .filter(|m| m.row.active());
+            }
+            op
+        };
         for (worktree, (view, _)) in &self.background_removals {
-            ops.insert(worktree.clone(), view.read(cx).sidebar_op(cx));
+            let op = with_merge(view.read(cx).sidebar_op(cx), &ops, worktree);
+            ops.insert(worktree.clone(), op);
         }
         // One brought back to the sheet goes on under it.
         let shown =
             (self.sheet.as_ref()).and_then(|(v, _)| v.clone().downcast::<RemoveWorktree>().ok());
         if let Some(view) = shown.filter(|v| v.read(cx).in_progress()) {
             let view = view.read(cx);
-            ops.insert(view.worktree().clone(), view.sidebar_op(cx));
+            let op = with_merge(view.sidebar_op(cx), &ops, view.worktree());
+            ops.insert(view.worktree().clone(), op);
         }
         ops
     }
@@ -497,7 +579,7 @@ mod tests {
     #[gpui::test]
     fn workspace_shows_local_and_external_merges_until_they_end(cx: &mut TestAppContext) {
         use chasm_protocol::layout::WorkspaceSelection;
-        use chasm_protocol::{Op, ServerMsg, SubId, WorktreeMergeRow};
+        use chasm_protocol::{Op, ServerMsg, SubId};
         let (shell, cx) = mount(cx);
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let handle = hub.read_with(cx, |h, _| h.handle(&Topic::Index {}).unwrap());
@@ -528,9 +610,8 @@ mod tests {
         let start = |id| {
             Op::Upsert(Box::new(Row::WorktreeMerge(WorktreeMergeRow {
                 id,
-                worktree: worktree.clone(),
-                branch: "branch-001".into(),
                 into: "release".into(),
+                ..running()
             })))
         };
         let shown = |cx: &mut VisualTestContext| {
@@ -569,6 +650,114 @@ mod tests {
         delta(4, Op::Remove(Key::WorktreeMerge { id: local }), cx);
         ack(&hub, local, done(), cx);
         assert_eq!(shown(cx), None);
+    }
+
+    /// A merge of [`w1`] at work.
+    fn running() -> WorktreeMergeRow {
+        let state = MergeState::Running {
+            started_ms: 1,
+            rebased: false,
+            checks_ms: None,
+            hook: None,
+            usual_ms: None,
+        };
+        crate::sidebar::merge::tests::merge(state).row
+    }
+
+    /// One that failed shows until its commits are in its target some other
+    /// way; one that landed is counted on its target's line, and there
+    /// alone once its worktree is removed or holds newer work.
+    #[gpui::test]
+    fn an_ended_merge_shows_while_there_is_something_to_say(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |h, _| h.handle(&Topic::Index {}).unwrap());
+        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
+        hub.update(cx, |h, cx| h.apply_events(workspace, cx));
+        let id = chasm_client::new_action_id();
+        let mut seq = 0;
+        let mut show_in = |state: MergeState,
+                           commits: u64,
+                           into: Option<&str>,
+                           head: &str,
+                           dirty: u64,
+                           cx: &mut VisualTestContext| {
+            let mut all = rows(2, 0);
+            for row in &mut all {
+                if let Row::Worktree(w) = row
+                    && w.path == "/w/1"
+                {
+                    w.commits = commits;
+                    w.diff = Some(Default::default());
+                    w.uncommitted = Some(DiffStat {
+                        files: dirty,
+                        ..Default::default()
+                    });
+                    w.head = Some(head.into());
+                }
+            }
+            let main = (all.iter())
+                .find_map(|r| match r {
+                    Row::Worktree(w) if w.main => w.branch.clone(),
+                    _ => None,
+                })
+                .unwrap();
+            for row in &mut all {
+                if let Row::Worktree(w) = row
+                    && !w.main
+                {
+                    w.base = Some(main.clone());
+                }
+            }
+            let into = into.map_or(main, str::to_owned);
+            all.push(Row::WorktreeMerge(WorktreeMergeRow {
+                id,
+                state,
+                into,
+                ..running()
+            }));
+            hub.update(cx, |h, cx| {
+                h.apply_events(index_events(handle, seq == 0, seq, all), cx)
+            });
+            seq += 1;
+            cx.run_until_parked();
+            shell.update(cx, |s, cx| {
+                s.worktree = Some(w1());
+                let op = s.worktree_ops(cx).remove(&w1());
+                let landed = crate::sidebar::merge::landed(&s.model);
+                assert_eq!(s.merge_blocked(), None);
+                (
+                    op.and_then(|op| op.merge).is_some(),
+                    landed.values().map(|c| c.branches.len()).sum::<usize>(),
+                )
+            })
+        };
+        let mut show =
+            |state, commits, cx: &mut VisualTestContext| show_in(state, commits, None, "a", 0, cx);
+        let failed = || {
+            MergeState::Failed(chasm_protocol::MergeFailure {
+                at_ms: 1,
+                ran_ms: 1,
+                turn_over: false,
+                why: chasm_protocol::MergeFailed::Conflict { files: vec![] },
+            })
+        };
+        let landed = |removed| MergeState::Landed {
+            head: Some("a".into()),
+            commits: Some(1),
+            removed,
+            until_ms: None,
+        };
+        assert_eq!(show(failed(), 1, cx), (true, 0));
+        assert_eq!(show(failed(), 0, cx), (false, 0));
+        assert_eq!(show(landed(false), 0, cx), (true, 1));
+        assert_eq!(show(landed(true), 0, cx), (false, 1));
+        // The base having its commits says nothing of another target.
+        assert_eq!(show_in(failed(), 0, Some("release"), "a", 0, cx), (true, 0));
+        // It was refused for what isn't committed.
+        assert_eq!(show_in(failed(), 0, None, "a", 1, cx), (true, 0));
+        assert_eq!(show_in(landed(false), 1, None, "b", 0, cx), (false, 1));
+        assert_eq!(show_in(landed(false), 0, None, "a", 1, cx), (false, 1));
     }
 
     fn state(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<WorktreeOpState> {
@@ -726,14 +915,9 @@ mod tests {
         let (shell, hub, merge, cx) = start_merge(cx);
         hub.update(cx, |hub, cx| {
             let handle = hub.handle(&Topic::Index {}).unwrap();
-            let row = Row::WorktreeMerge(chasm_protocol::WorktreeMergeRow {
+            let row = Row::WorktreeMerge(WorktreeMergeRow {
                 id: merge,
-                worktree: WorktreeRef {
-                    project: ProjectId("p".into()),
-                    path: "/w/1".into(),
-                },
-                branch: "branch-001".into(),
-                into: "main".into(),
+                ..running()
             });
             hub.apply_events(index_events(handle, false, 1, vec![row]), cx);
         });

@@ -435,6 +435,8 @@ fn fixtures_cover_every_variant() {
             variants::<chasm_protocol::WatchRunOutcome>(),
         ),
         ("WatchScope", variants::<chasm_protocol::WatchScope>()),
+        ("MergeState", variants::<chasm_protocol::MergeState>()),
+        ("MergeFailed", variants::<chasm_protocol::MergeFailed>()),
         ("JobOwner", variants::<JobOwner>()),
         ("JobRole", variants::<JobRole>()),
         ("MemoryPressure", variants::<MemoryPressure>()),

@@ -268,8 +268,11 @@ pub enum GlobalMsg {
         id: ActionId,
         row: Option<Box<WorktreeOpRow>>,
     },
-    MergeStarted(WorktreeMergeRow),
-    MergeFinished(ActionId),
+    /// A merge's row changed, or with `None` is gone.
+    WorktreeMerge {
+        id: ActionId,
+        row: Option<Box<WorktreeMergeRow>>,
+    },
 }
 
 /// An action's `Ack`, for the actors that publish what the action changed
@@ -1291,14 +1294,16 @@ impl Actor {
                 }
                 self.push_op(folded.op);
             }
-            GlobalMsg::MergeStarted(row) => {
-                self.index.merges.insert(row.id, row.clone());
-                self.push(vec![Op::Upsert(Box::new(Row::WorktreeMerge(row)))]);
-            }
-            GlobalMsg::MergeFinished(id) => {
-                self.index.merges.remove(&id);
-                self.push(vec![Op::Remove(Key::WorktreeMerge { id })]);
-            }
+            GlobalMsg::WorktreeMerge { id, row } => match row {
+                Some(row) => {
+                    self.index.merges.insert(id, (*row).clone());
+                    self.push(vec![Op::Upsert(Box::new(Row::WorktreeMerge(*row)))]);
+                }
+                None => {
+                    self.index.merges.remove(&id);
+                    self.push(vec![Op::Remove(Key::WorktreeMerge { id })]);
+                }
+            },
             GlobalMsg::WorktreeOp { id, row } => match row {
                 Some(row) => {
                     if self.index.worktree_ops.get(&id) != Some(&*row) {

@@ -28,6 +28,7 @@ Usage:
   scripts/demo-app update --state DIR ARG...
   scripts/demo-app browser --state DIR URL|picker SESSION [right|down|left|up]
   scripts/demo-app page --state DIR SESSION -- COMMAND [ARG...]
+  scripts/demo-app cli --state DIR SESSION|none PATH -- ARG...
   scripts/demo-app drag --state DIR X Y X2 Y2 [hold]
   scripts/demo-app release --state DIR X Y
   scripts/demo-app paste --state DIR [--as-text] FILE
@@ -326,6 +327,9 @@ permission:
   page         Run `chasm browser COMMAND ARG...` as the agent of chat
                SESSION does, on the page beside it: snapshot, click, eval
                and the rest. A screenshot is left in the fixture's tmp.
+  cli          Run `chasm ARG...` in PATH under the fixture, as the agent of
+               chat SESSION does, or with none as a shell outside any agent.
+               It has ten minutes, as a merge waits its turn.
   drag         Move to X, Y, then press the left button, move to X2, Y2
                and release it there, with no frame between, as a quick
                flick does.
@@ -390,7 +394,7 @@ orig_args=("$@")
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | edited | clipboard | close | reopen | windows | update | browser | page | drag | release | paste | drop | pick | shot | frames | back | \
+  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | edited | clipboard | close | reopen | windows | update | browser | page | cli | drag | release | paste | drop | pick | shot | frames | back | \
     shoot | scene | undo-scene | scan | scan-shots | pause | play | __inner)
     command=$1
     shift
@@ -1363,6 +1367,19 @@ case "$command" in
     icli_timeout=60 icli browser "${args[@]:1}" --agent "${args[0]}"
     exit
     ;;
+  cli)
+    [[ -n "$state" && ${#args[@]} -ge 3 && ${args[0]} =~ ^[0-9A-Za-z]+$ ]] || {
+      usage >&2
+      exit 2
+    }
+    load "$state"
+    state="$(cd "$state" && pwd -P)"
+    isolation "$state"
+    [[ ${args[0]} == none ]] || iso+=(CHASM_SESSION="${args[0]}")
+    cd "$state/${args[1]}"
+    icli_timeout=600 icli "${args[@]:2}"
+    exit
+    ;;
   trigger)
     [[ -n "$state" && ${#args[@]} -ge 1 && ${#args[@]} -le 2 ]] || {
       usage >&2
@@ -1691,23 +1708,29 @@ SWIFT
 # Check fixture $1 and the named PNGs in $2 (all recursively if unnamed)
 # for needles' strings. Report how many matched, never which.
 scan() (
-  local fixture=$1 shots=${2:-} text="" path marker=lumen names='lumen|ferrite|handbook'
+  local fixture=$1 shots=${2:-} text="" path marker='lumen|acme' names='lumen|ferrite|handbook|acme'
   local -a files=()
   # The agents scenario's own names.
   if [[ -n "${story:-}" ]]; then
     marker="question card" names='question card|Tooltip hotkey|ui-dialog-redesign'
   fi
-  # The controls: the scan finds the demo's own names. The staged
-  # binaries hold their build's paths; everything else is the demo's
-  # data: repositories, chasm's database and logs, the agents' stores and
-  # records.
+  # The controls: the scan finds the demo's own names, of which acme is
+  # the lab's. The staged binaries hold their build's paths, and
+  # fontconfig's config and cache the user's font directories (see
+  # host_fonts); everything else is the demo's data: repositories, chasm's
+  # database and logs, the agents' stores and records.
   if [[ -n "$fixture" ]]; then
     shopt -s dotglob nullglob
-    for path in "$fixture"/*; do
-      [[ $path == "$fixture/bin" || -L $path ]] || files+=("$path")
+    for path in "$fixture"/* "$fixture"/home/* "$fixture"/home/.c{onfig,ache}/*; do
+      case ${path#"$fixture"/} in
+        # The last three are listed by what they hold.
+        bin | home/.config/fontconfig | home/.cache/fontconfig | \
+          home | home/.config | home/.cache) ;;
+        *) [[ -L $path ]] || files+=("$path") ;;
+      esac
     done
     ((${#files[@]})) || die "scan: empty fixture"
-    grep -rlaqF "$marker" "${files[@]}" 2>/dev/null ||
+    grep -rlaqE "$marker" "${files[@]}" 2>/dev/null ||
       die "scan: found no '$marker' in $fixture; can't trust it"
   fi
   if [[ -n "$shots" ]]; then
@@ -2552,6 +2575,8 @@ setup() {
   [[ $CHASM_DEMO_AGY == ready ]] ||
     die "CHASM_DEMO_AGY=$CHASM_DEMO_AGY: set up with ready, then start DIR again"
   mkdir -p "$fake"
+  # Git names its user in commits, rebases and reflogs.
+  printf '[user]\n\tname = demo\n\temail = demo@example.invalid\n' >"$fixture/home/.gitconfig"
   if $linux; then
     # A working turn can stay paused indefinitely on a shared worker.
     mkdir -p "$HOME/.config/chasm"
