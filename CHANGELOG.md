@@ -11,9 +11,13 @@
 - New: Collapse folders in the Changes file tree to see their file counts and total additions and deletions.
 - New: Click a Before or After thumbnail in Changes to open it full size. Use the arrow keys to step through the diff’s images.
 - New: Browse the Chasm guides and keyboard shortcuts at [chasm.raine.dev](https://chasm.raine.dev).
+- New: Open a project with ⌘O on macOS or Ctrl+Shift+O on Linux and Windows. Open in editor moves to ⇧⌘O on macOS and Choose window to Ctrl+Shift+Space on Linux and Windows.
+- Changed: The default prefix on Linux and Windows is now Ctrl+F. Press it twice to send Ctrl+F to a terminal. To keep the old prefix, set `keys.prefix_key: ctrl-shift-space`.
 - Changed: Linux and Windows now put window controls in Chasm’s top row by default. To keep the system title bar, set `ui.window_decorations: server` and restart Chasm.
 - Changed: `chasm docs` has new guides and page names. Run `chasm docs` to list them and update saved links, including `keys` → `keyboard-shortcuts` and `profiles` → `profiles-and-history`.
 - UX: Paste text, images or files directly into the composer while the chat transcript has focus.
+- UX: The agent picker explains why an agent can’t start. New sessions hide unavailable settings and keep your draft until the agent can run.
+- UX: Shortcut help separates direct shortcuts from prefix keys and shows how to use your configured prefix.
 - UX: Hover over a usage meter to see the signed-in account and plan when available.
 - UX: See heartbeat schedules, run counts and end dates at a glance. Click a long prompt to expand it.
 - UX: The status bar shows when Chasm is reconnecting, when sessions are read-only and when a restart is needed.
@@ -23,6 +27,8 @@
 - Fix: Keep menus, tooltips and dialogs visible and clickable over the browser preview on macOS.
 - Fix: Stop warning at startup when profiles share agent directories. Shared sessions still appear under the first matching profile. ([#6](https://github.com/raine/chasm/issues/6))
 - Fix: Check a worktree for removal in the background without briefly opening a dialog or taking keyboard focus.
+- Fix: Keep worktree change counts visible in the sidebar while they refresh after a commit.
+- Fix: With Ctrl+Shift+Space as the prefix, shortcuts like Ctrl+J now work even if you’re still holding Shift.
 - Fix: Use the image viewer’s arrow keys to step through image paths cited in inline code or plain text in chat.
 - Fix: Apply `ui.spinner_color` only to working indicators, leaving timers, counts and status text in the theme’s color.
 - Fix: Show the correct icon and group windows separately for each Chasm channel on Linux.
