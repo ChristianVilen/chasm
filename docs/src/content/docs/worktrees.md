@@ -23,14 +23,46 @@ Each worktree holds its own tabs, agents, and terminals, and displays its branch
 Open a new worktree from a project's menu or the command palette. You can:
 
 - **Start a new branch** from your repository's default base branch (or another branch you pick).
-- **Check out an existing local branch** into its own worktree.
+- **Check out an existing branch** by typing its local name or `origin/<branch>` in the branch field. Leave the base blank.
 - **Skip naming the branch:** if you create a worktree along with an initial agent prompt and leave the branch name blank, Chasm generates a short branch name from your prompt automatically.
+
+### From the terminal
+
+Run `chasm add <branch>` (short for `chasm worktree add <branch>`) in your repository. It opens a worktree with your default agent waiting for a prompt. Pass `-p` to start work right away.
+
+```sh
+chasm add fix-login
+chasm add update-docs -p "Document the login flow"
+```
+
+Choose a preset with `-a <preset>` or a harness with `--harness codex`. Use `--no-agent` to open a shell instead.
+
+The app switches to the worktree unless you pass `--background` or an agent runs the command. Only the worktree path goes to stdout.
+
+With a plain name like `fix-login`, Chasm checks out the local branch if it exists. Otherwise it creates a branch and prints a note if a remote has a branch with the same name.
+
+### Checking out a remote branch
+
+To work on a colleague's branch, fetch it first. Chasm doesn't fetch for you.
+
+```sh
+git fetch origin
+chasm add origin/search
+```
+
+This creates a local `search` branch that tracks `origin/search`. If you already have a local `search` branch, use `chasm add search`. Omit `--base` when checking out a remote branch. The default merge target is the project's main branch.
+
+You can use any remote in place of `origin`. If you haven't fetched the branch, Chasm stops for a configured `origin`. With other remotes, it creates a new local branch with the full name (such as `team/search`) and prints a note.
+
+The same syntax works in the app's branch field and with `chasm agent new --branch`. Branch checkout works on any git host. [Pull request checkout](#checking-out-pull-requests) requires GitHub.
+
+### Worktree setup
 
 By default, new worktrees are created in a sibling directory named `<project>__worktrees/<branch-slug>` next to your main checkout (customizable in [Configuration](/configuration/#worktree-defaults)).
 
 As Chasm creates the worktree, it runs through your repository's setup steps in order:
 
-1. Creates the git worktree and branch.
+1. Creates the git worktree and checks out the branch.
 2. Copies or symlinks any files listed in `.chasm.yaml` (such as `.env` files or shared notes).
 3. Runs your `post_create` hooks (such as installing dependencies).
 4. Opens any default pane layout configured for the project.
@@ -155,6 +187,8 @@ Hooks run in `bash -c` by default (customizable via `worktree.hook_shell`) with 
 See [Configuration](/configuration/#project-configuration-chasmyaml) for the full list of `.chasm.yaml` options and how they combine with your `config.yaml` defaults.
 
 ### Migrating from `.workmux.yaml`
+
+If you use `workmux add <branch>`, the Chasm equivalent is [`chasm add <branch>`](#from-the-terminal).
 
 Chasm does not read `.workmux.yaml` directly. Existing Workmux files stay inactive until you migrate them to `.chasm.yaml`. The structure is closely aligned:
 

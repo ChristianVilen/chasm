@@ -5,6 +5,7 @@ use chasm_core::channel::ChannelPaths;
 use clap::{Parser, Subcommand};
 
 mod act;
+mod add;
 mod agent;
 mod browser;
 mod chasmd;
@@ -40,6 +41,9 @@ enum Commands {
     /// Open a directory in the app as a project, starting the app if it
     /// isn't running and bringing it to the front if it is
     Open(open::Args),
+    /// Create a worktree with an agent in it, on a new branch, an existing
+    /// one or a remote's (`origin/<branch>`): short for `worktree add`
+    Add(add::Args),
     /// Request a temporary credential file from the current chat
     #[command(subcommand)]
     Secret(secret::Command),
@@ -57,7 +61,8 @@ enum Commands {
     /// Show a local web page in a chat split
     #[command(subcommand)]
     Browser(browser::Command),
-    /// List and restore removed worktrees
+    /// Create, list, rebase, merge and remove worktrees, and restore removed
+    /// ones
     #[command(subcommand)]
     Worktree(worktree::UserWorktree),
     /// Find, check and show the config file, `config.yaml`
@@ -208,6 +213,10 @@ fn run() -> Result<ExitCode> {
     match command {
         Commands::Open(args) => {
             open::run(&paths, args)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Add(args) => {
+            add::run(&paths, args)?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Ctl(cmd) => ctl::run(&paths, cmd),

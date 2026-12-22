@@ -10,7 +10,8 @@ use chasm_core::channel::ChannelPaths;
 use chasm_core::daemon;
 use chasm_model::ActionId;
 use chasm_protocol::{
-    ActResult, Action, FetchBody, FetchError, FetchReq, Row, ServerMsg, Topic, TopicSnapshot,
+    ActResult, Action, FetchBody, FetchError, FetchReq, Key, Row, ServerMsg, Topic, TopicSnapshot,
+    WorktreeOpRow,
 };
 
 /// How long to wait for an answer that should come at once.
@@ -186,6 +187,41 @@ impl<'a> Chasmd<'a> {
                 "Retry with chasm ctl act retry-worktree-op {op} --attempt {id}\nFor manual removals only, remove anyway with chasm ctl act remove-anyway {op} --attempt {id}. External resources may remain."
             );
         }
+        Ok(result)
+    }
+
+    /// Sends the worktree operation `action` and returns its result,
+    /// calling `on_row` with its row each time it may have changed.
+    pub fn act_worktree(
+        &mut self,
+        id: ActionId,
+        action: Action,
+        mut on_row: impl FnMut(&WorktreeOpRow),
+    ) -> Result<ActResult> {
+        let deadline = Instant::now() + act_timeout(&action);
+        let index = self.follow(Topic::Index {});
+        self.client.act_with_id(id, action);
+        let result = loop {
+            let stop = self.pump(Some(deadline), true, |e| match e {
+                Event::Ack { action_id, result } if *action_id == id => Some(result.clone()),
+                _ => None,
+            })?;
+            match stop {
+                Stop::Found(result) => break result,
+                Stop::Changed => {
+                    if let Some(View::Index(rows)) = self.view(index)
+                        && let Some(Row::WorktreeOp(op)) = rows.get(&Key::WorktreeOp { id })
+                    {
+                        on_row(op);
+                    }
+                }
+                Stop::Deadline => bail!(
+                    "no result for action {id} from chasmd on channel {}",
+                    self.paths.channel
+                ),
+            }
+        };
+        self.client.unsubscribe(index);
         Ok(result)
     }
 

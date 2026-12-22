@@ -2408,3 +2408,112 @@ fn legacy_alone_is_inert_and_bad_native_settings_stop_planning() {
     .unwrap();
     assert!(create::config(&sb.tools, &sb.project(), &sb.root).is_err());
 }
+
+/// A remote `name` whose `branch` has a commit no local branch has.
+fn fetched_branch(sb: &Sandbox, name: &str, branch: &str) {
+    let remote = sb.base().join(format!("{name}.git"));
+    let remote = remote.to_str().unwrap();
+    sb.git(&sb.base(), &["init", "-q", "--bare", remote]);
+    sb.git(&sb.root, &["remote", "add", name, remote]);
+    sb.git(&sb.root, &["checkout", "-q", "-b", "theirs"]);
+    sb.git(
+        &sb.root,
+        &["commit", "-q", "--allow-empty", "-m", "a colleague's"],
+    );
+    let to = format!("theirs:refs/heads/{branch}");
+    sb.git(&sb.root, &["push", "-q", name, "main", &to]);
+    sb.git(&sb.root, &["checkout", "-q", "main"]);
+    sb.git(&sb.root, &["branch", "-q", "-D", "theirs"]);
+}
+
+fn plan_named(sb: &Sandbox, branch: &str, base: Option<&str>) -> Result<CreatePlan, String> {
+    let request = CreateRequest {
+        branch: Some(branch),
+        generated: None,
+        base,
+        start: None,
+    };
+    create::plan(&sb.tools, &sb.project(), &request)
+}
+
+#[test]
+fn a_remotes_branch_is_checked_out_tracking_it() {
+    let sb = Sandbox::new("");
+    fetched_branch(&sb, "origin", "feat/topic");
+    // The base it lands on is the main branch, not the one checked out.
+    sb.git(&sb.root, &["checkout", "-q", "-b", "elsewhere"]);
+    let plan = plan_named(&sb, "origin/feat/topic", None).unwrap();
+    assert_eq!(plan.branch, "feat/topic");
+    assert_eq!(plan.path, sb.base().join("repo__worktrees/feat-topic"));
+    sb.create(&plan, 0).1.unwrap();
+    // Run again, as a retry does.
+    sb.create(&plan, 0).1.unwrap();
+    assert_eq!(
+        sb.git(&plan.path, &["rev-parse", "HEAD", "--abbrev-ref", "@{u}"]),
+        format!(
+            "{}\norigin/feat/topic",
+            sb.git(&sb.root, &["rev-parse", "origin/feat/topic"])
+        )
+    );
+    assert_eq!(sb.branch_base(&plan.path).as_deref(), Some("main"));
+    // A plain push goes back to it.
+    sb.git(
+        &plan.path,
+        &["commit", "-q", "--allow-empty", "-m", "reviewed"],
+    );
+    sb.git(&plan.path, &["push", "-q"]);
+    assert_eq!(
+        sb.git(&plan.path, &["rev-parse", "HEAD"]),
+        sb.git(
+            &sb.base().join("origin.git"),
+            &["rev-parse", "refs/heads/feat/topic"]
+        )
+    );
+    let err = plan_named(&sb, "origin/feat/topic", None).unwrap_err();
+    assert!(err.contains("already checked out"), "{err}");
+}
+
+#[test]
+fn a_remotes_branch_is_refused_where_it_would_be_another() {
+    let sb = Sandbox::new("");
+    fetched_branch(&sb, "origin", "topic");
+    let err = plan_named(&sb, "origin/topic", Some("main")).unwrap_err();
+    assert!(err.contains("takes no base"), "{err}");
+    let err = plan_named(&sb, "origin/typo", None).unwrap_err();
+    assert!(err.contains("git fetch origin"), "{err}");
+    sb.git(&sb.root, &["remote", "set-head", "origin", "main"]);
+    let err = plan_named(&sb, "origin/HEAD", None).unwrap_err();
+    assert!(err.contains("isn't a branch"), "{err}");
+
+    let note = |b: &str| create::new_branch_note(&sb.tools, &sb.root, b).unwrap();
+    assert!(note("topic").unwrap().contains("use origin/topic"));
+    assert_eq!(note("other"), None);
+    assert_eq!(note("origin/topic"), None);
+    sb.git(&sb.root, &["branch", "topic", "main"]);
+    assert_eq!(note("topic"), None);
+    let err = plan_named(&sb, "origin/topic", None).unwrap_err();
+    assert!(err.contains("local branch topic exists"), "{err}");
+}
+
+#[test]
+fn a_remotes_name_can_also_prefix_local_branches() {
+    let sb = Sandbox::new("");
+    fetched_branch(&sb, "team", "topic");
+    sb.git(&sb.root, &["remote", "rename", "team", "group/core"]);
+    fetched_branch(&sb, "team", "topic");
+    let plan = plan_named(&sb, "team/mine", None).unwrap();
+    assert_eq!(plan.branch, "team/mine");
+    let note = create::new_branch_note(&sb.tools, &sb.root, "team/mine").unwrap();
+    assert!(note.unwrap().contains("git fetch team"));
+    assert!(matches!(plan.source, create::Source::NewBranch { .. }));
+    let plan = plan_named(&sb, "group/core/topic", None).unwrap();
+    assert_eq!(plan.branch, "topic");
+    assert!(matches!(
+        plan.source,
+        create::Source::RemoteBranch { ref remote, .. } if remote == "group/core"
+    ));
+    // A local branch of the whole name is itself.
+    sb.git(&sb.root, &["branch", "team/topic", "main"]);
+    let plan = plan_named(&sb, "team/topic", None).unwrap();
+    assert_eq!(plan.source, create::Source::Existing);
+}

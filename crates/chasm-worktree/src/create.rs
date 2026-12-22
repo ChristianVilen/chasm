@@ -34,6 +34,8 @@ use crate::panes::PaneLayout;
 #[derive(Clone, Debug)]
 pub struct CreateRequest<'a> {
     /// The branch: checked out if it exists, else created from `base`.
+    /// `<remote>/<branch>`, as fetched from a remote, makes the local
+    /// `<branch>` tracking it.
     /// `None` makes a new branch named `generated`, else a temporary one,
     /// named later.
     pub branch: Option<&'a str>,
@@ -58,6 +60,12 @@ pub enum Source {
     NewBranch { base: String, commit: String },
     /// The existing local branch.
     Existing,
+    /// A new branch at `commit`, tracking `head_ref` of `remote`.
+    RemoteBranch {
+        remote: String,
+        head_ref: String,
+        commit: String,
+    },
     /// An existing local branch at a recorded path. No setup steps.
     Recreate,
     /// A new branch at a snapshot's HEAD, with its index and working files
@@ -263,7 +271,41 @@ pub fn plan_with_config(
     };
     git::run(tools, root, ["check-ref-format", "--branch", branch])
         .map_err(|_| format!("{branch:?} isn't a valid branch name"))?;
-    let source = if !unnamed && git::branch_exists(tools, root, branch)? {
+    let local = !unnamed && git::branch_exists(tools, root, branch)?;
+    let fetched = match unnamed || local {
+        true => None,
+        false => remote_branch(tools, root, branch)?,
+    };
+    let named = branch;
+    let branch = fetched.as_ref().map_or(branch, |f| f.head_ref.as_str());
+    let source = if let Some(RemoteBranch {
+        remote,
+        head_ref,
+        commit,
+    }) = &fetched
+    {
+        if request.base.is_some() {
+            return Err(format!(
+                "{named} is checked out as it is on {remote}, so it takes no base"
+            ));
+        }
+        if let Some(w) = worktrees.iter().find(|w| w.branch_name() == Some(branch)) {
+            return Err(format!(
+                "branch {branch} is already checked out at {}",
+                w.path.display()
+            ));
+        }
+        if git::branch_exists(tools, root, branch)? {
+            return Err(format!(
+                "a local branch {branch} exists already; name it without {remote}/ to check it out"
+            ));
+        }
+        Source::RemoteBranch {
+            remote: remote.clone(),
+            head_ref: head_ref.clone(),
+            commit: commit.clone(),
+        }
+    } else if local {
         if let Some(w) = worktrees.iter().find(|w| w.branch_name() == Some(branch)) {
             return Err(format!(
                 "branch {branch} is already checked out at {}",
@@ -301,6 +343,80 @@ pub fn plan_with_config(
         plan.steps.push(Step::Name);
     }
     Ok(plan)
+}
+
+/// A remote's branch, as last fetched.
+struct RemoteBranch {
+    remote: String,
+    head_ref: String,
+    commit: String,
+}
+
+/// The fetched branch `name` names as `<remote>/<branch>`. `None` if it
+/// starts with no remote's name, or that remote has no such branch: a
+/// remote may be called what the user also prefixes branches with. Only
+/// `origin/` is never taken for such a prefix, and fails.
+fn remote_branch(tools: &Tools, root: &Path, name: &str) -> Result<Option<RemoteBranch>, String> {
+    let remotes = git::text(tools, root, ["remote"])?;
+    let mut unfetched = None;
+    for remote in remotes.lines() {
+        let Some(head_ref) = name.strip_prefix(remote).and_then(|n| n.strip_prefix('/')) else {
+            continue;
+        };
+        // `<remote>/HEAD` points at a branch rather than being one.
+        let commit = match head_ref {
+            "HEAD" => None,
+            _ => git::commit(tools, root, &format!("refs/remotes/{name}"))?,
+        };
+        if let Some(commit) = commit {
+            return Ok(Some(RemoteBranch {
+                remote: remote.to_owned(),
+                head_ref: head_ref.to_owned(),
+                commit,
+            }));
+        }
+        if remote == "origin" {
+            unfetched = Some(head_ref);
+        }
+    }
+    match unfetched {
+        Some("HEAD") => Err("origin/HEAD isn't a branch; name the one it points to".into()),
+        Some(head_ref) => Err(format!(
+            "no branch {head_ref} was fetched from origin; run `git fetch origin` and try again"
+        )),
+        None => Ok(None),
+    }
+}
+
+/// What `branch` may have been meant as where it names a new branch: a
+/// remote's branch of that name, or one of the remote it starts with.
+/// `None` if it names a branch there is, or is like no remote's.
+pub fn new_branch_note(tools: &Tools, root: &Path, branch: &str) -> Result<Option<String>, String> {
+    if git::branch_exists(tools, root, branch)? {
+        return Ok(None);
+    }
+    let fetched = |name: &str| git::commit(tools, root, &format!("refs/remotes/{name}"));
+    if fetched(branch)?.is_some() {
+        return Ok(None);
+    }
+    for remote in git::text(tools, root, ["remote"])?.lines() {
+        let name = format!("{remote}/{branch}");
+        if fetched(&name)?.is_some() {
+            return Ok(Some(format!(
+                "{branch} is a new branch without {name}'s commits; use {name} to check that out"
+            )));
+        }
+        // `origin/` never names a new branch.
+        if remote != "origin"
+            && let Some(rest) = branch.strip_prefix(&format!("{remote}/"))
+        {
+            return Ok(Some(format!(
+                "{branch} is a new branch: no {rest} was fetched from {remote}; \
+                 if you meant that one, run `git fetch {remote}` first"
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// The prefix of a temporary branch's name.
@@ -705,6 +821,29 @@ impl CreatePlan {
                     ],
                 )?;
             }
+            Source::RemoteBranch {
+                remote,
+                head_ref,
+                commit,
+            } => {
+                (ctx.on_line)(&format!(
+                    "git worktree add -b {} from {remote}/{head_ref}",
+                    self.branch
+                ));
+                git::run_leased(
+                    tools,
+                    root,
+                    [
+                        "worktree".as_ref(),
+                        "add".as_ref(),
+                        "--no-track".as_ref(),
+                        "-b".as_ref(),
+                        self.branch.as_ref(),
+                        path,
+                        commit.as_ref(),
+                    ],
+                )?;
+            }
             Source::Existing | Source::Recreate => {
                 (ctx.on_line)(&format!("git worktree add {}", self.branch));
                 git::run_leased(
@@ -802,7 +941,9 @@ impl CreatePlan {
         self.configure(tools)
     }
 
-    /// The branch's config once it is checked out: a new branch's base,
+    /// The branch's config once it is checked out: a new branch's base, a
+    /// remote's branch's upstream (its base is the main branch, as for any
+    /// branch that records none),
     /// and a pull request's upstream, push remote and, under a name other
     /// than its head branch's, where a plain push goes.
     fn configure(&self, tools: &Tools) -> Result<(), String> {
@@ -829,6 +970,21 @@ impl CreatePlan {
         }
         match &self.source {
             Source::NewBranch { base, .. } => self.record_base(tools, base),
+            Source::RemoteBranch {
+                remote, head_ref, ..
+            } => {
+                let b = &self.branch;
+                for (key, value) in [
+                    (format!("branch.{b}.remote"), remote.clone()),
+                    (
+                        format!("branch.{b}.merge"),
+                        format!("refs/heads/{head_ref}"),
+                    ),
+                ] {
+                    git::run(tools, &self.main_root, ["config", "--local", &key, &value])?;
+                }
+                Ok(())
+            }
             Source::PullRequest {
                 remote,
                 push_remote,

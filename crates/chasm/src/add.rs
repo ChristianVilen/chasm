@@ -1,0 +1,190 @@
+//! `chasm add`, short for `chasm worktree add`: creates a worktree with an
+//! agent in it, for a person. `chasm agent new --branch` is the agents' and
+//! scripts' own: it takes a prompt and reports back to its caller.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, bail};
+use chasm_core::channel::ChannelPaths;
+use chasm_model::Harness;
+use chasm_protocol::{ActResult, Action, Created, Row, WorktreeOpRow, WorktreeRef};
+
+use crate::agent::start;
+use crate::chasmd::Chasmd;
+use crate::{act, layout};
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// The branch: an existing local one, `origin/<branch>` for a remote's
+    /// as last fetched, or the name of a new one
+    branch: String,
+    /// The revision a new branch starts from, such as a branch or
+    /// origin/main; by default the project's base_branch, else the current
+    /// branch
+    #[arg(long)]
+    base: Option<String>,
+    /// The agent's first prompt; without one it waits for yours
+    #[arg(short, long)]
+    prompt: Option<String>,
+    /// Start this preset of `agents.presets` in the config file
+    #[arg(short = 'a', long = "agent")]
+    preset: Option<String>,
+    /// The agent: claude, agy, pi, codex or opencode. By default the
+    /// preset's, else `agents.default_harness`, else claude
+    #[arg(long)]
+    harness: Option<Harness>,
+    /// Create the worktree without an agent; it opens on a shell
+    #[arg(long, conflicts_with_all = ["prompt", "preset", "harness"])]
+    no_agent: bool,
+    /// Leave the app on what it shows rather than switching to the
+    /// worktree, as always when an agent runs this
+    #[arg(long)]
+    background: bool,
+    /// Any path in the project's repository; the current directory by
+    /// default
+    #[arg(long, default_value = ".")]
+    project: PathBuf,
+}
+
+pub fn run(paths: &ChannelPaths, args: Args) -> Result<()> {
+    let name = args.branch.trim().to_owned();
+    let dir = Path::new(&name);
+    // No branch's name starts so.
+    if name.starts_with(['.', '/', '~']) {
+        bail!("{name:?} isn't a branch name; to open a folder as a project, run `chasm open`");
+    }
+    if dir.join(".git").exists() {
+        eprintln!(
+            "note: {name} is taken as a branch name; to open that folder as a project, \
+             run `chasm open {name}`"
+        );
+    }
+    let start = chasm_core::os::canonicalize(&args.project)?;
+    let chosen = match args.no_agent {
+        true => None,
+        false => {
+            let preset = args
+                .preset
+                .map(|p| anyhow::Ok((p.clone(), crate::config::agent_preset(paths, &p)?)))
+                .transpose()?;
+            let flags = start::Flags {
+                harness: args.harness,
+                ..start::Flags::default()
+            };
+            Some(start::resolve(flags, preset, None, || {
+                crate::config::default_harness(paths)
+            })?)
+        }
+    };
+    crate::daemon::ensure_started(paths)?;
+    let project = act::project_id(paths, &start)?;
+    note_new_branch(&start, &name);
+
+    let switch = !args.background && crate::agent::me().is_none();
+    let mut chasmd = Chasmd::connect(paths)?;
+    let prompt = (args.prompt)
+        .map(|text| crate::agent::detached_text(&mut chasmd, &text))
+        .transpose()?;
+    let id = chasm_client::new_action_id();
+    let action = Action::CreateWorktree {
+        start: Some(start.to_string_lossy().into_owned()),
+        project: project.clone(),
+        name,
+        pr: None,
+        base: args.base,
+        prompt,
+        attachments: Vec::new(),
+        agent: chosen.is_some(),
+        harness: chosen.as_ref().map_or(Harness::Claude, |c| c.harness.value),
+        from: None,
+        model: (chosen.as_ref()).and_then(|c| Some(c.model.as_ref()?.value.clone())),
+        effort: (chosen.as_ref()).and_then(|c| Some(c.effort.as_ref()?.value.clone())),
+    };
+    let show = |path: &str| {
+        let worktree = WorktreeRef {
+            project: project.clone(),
+            path: path.to_owned(),
+        };
+        if let Err(e) = layout::open_worktree(paths, worktree, None) {
+            eprintln!("chasm: created, but not shown in the app: {e:#}");
+        }
+    };
+    let mut told = 0;
+    let mut shown = false;
+    let result = chasmd.act_worktree(id, action, |op| {
+        tell_steps(op, &mut told);
+        // Its chat shows the rest of the setup.
+        if switch && !shown && op.session.is_some() {
+            shown = true;
+            show(&op.path);
+        }
+    })?;
+    match result {
+        ActResult::Done {
+            created: Some(Created::Worktree { path, .. }),
+            ..
+        } => {
+            if switch && !shown {
+                show(&path);
+            }
+            if let Some(chosen) = chosen {
+                eprintln!("agent: {}", chosen.describe());
+            }
+            println!("{path}");
+            Ok(())
+        }
+        ActResult::Done { created, .. } => bail!(crate::unexpected("result", created)),
+        ActResult::Rejected { reason } => {
+            let mut message = match &chosen {
+                Some(c)
+                    if matches!(reason, chasm_protocol::Rejection::HarnessUnavailable { .. }) =>
+                {
+                    c.unavailable(crate::fmt::rejection(&reason))
+                }
+                _ => crate::fmt::rejection(&reason),
+            };
+            // Kept where a step of the setup failed, not where it never
+            // began.
+            let kept = chasmd.index().ok().and_then(|rows| {
+                rows.into_iter().find_map(|row| match row {
+                    Row::WorktreeOp(op) if op.id == id => Some(op),
+                    _ => None,
+                })
+            });
+            if let Some(op) = kept {
+                message += &format!("\nthe setup waits: {}", retry_help(&op));
+            }
+            bail!("{message}")
+        }
+    }
+}
+
+/// Prints the steps `op` has reached since `told` of them were.
+fn tell_steps(op: &WorktreeOpRow, told: &mut usize) {
+    let reached = (op.step as usize + 1).min(op.steps.len());
+    for step in op.steps.iter().take(reached).skip(*told) {
+        eprintln!("{step}");
+    }
+    *told = reached.max(*told);
+}
+
+/// The commands that go on with a setup that stopped at a step.
+pub fn retry_help(op: &WorktreeOpRow) -> String {
+    let mut help = format!(
+        "`chasm ctl act retry-worktree-op {} --attempt {}` runs the step again",
+        op.id, op.attempt
+    );
+    if op.can_continue {
+        help += ", `continue-worktree-op` skips it";
+    }
+    help
+}
+
+/// Prints what else the new branch `name` of the repository at `root` may
+/// have been meant as.
+pub fn note_new_branch(root: &Path, name: &str) {
+    let tools = chasm_catalog::Tools::inherit();
+    if let Ok(Some(note)) = chasm_worktree::create::new_branch_note(&tools, root, name) {
+        eprintln!("note: {note}");
+    }
+}

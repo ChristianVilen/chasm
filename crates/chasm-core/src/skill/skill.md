@@ -94,11 +94,14 @@ chasm agent new --worktree feature-x "Document the new flag and stop before merg
 chasm agent new --harness codex "Review the diff on this branch. Report only."
 ```
 
-`--branch` creates a worktree on a new branch (running the project's setup
-hooks) and starts the agent there; `--worktree` starts it in an existing
-one; neither starts it in your worktree. Without `--harness` or `--agent` it
-runs your harness, with that harness's default model and effort rather than
-yours. It prints the new agent's address and what it runs, and where that
+`--branch` creates a worktree on a new or existing local branch, runs the
+project's setup hooks and starts the agent there. To track a remote branch,
+run `git fetch origin` first, then use `chasm agent new --branch origin/<branch>`
+with your prompt. Substitute the remote's name for `origin` as needed.
+
+`--worktree` starts the agent in an existing worktree; with neither flag it
+starts in yours. Without `--harness` or `--agent` it runs your harness, with
+that harness's default model and effort rather than yours. It prints the new agent's address and what it runs, and where that
 came from. Start agents only when the user asks for them.
 
 An agent you start is your worker: the turns your prompts start are

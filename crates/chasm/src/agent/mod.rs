@@ -53,7 +53,7 @@ mod list;
 mod remove;
 mod review;
 mod send;
-mod start;
+pub(crate) mod start;
 mod wait;
 
 pub use remove::RemoveOpts;
@@ -183,8 +183,10 @@ enum Command {
         /// Read the prompt from this file
         #[arg(long, conflicts_with = "prompt")]
         file: Option<PathBuf>,
-        /// Create a worktree on this new branch for it, running the
-        /// project's .chasm.yaml hooks
+        /// Create a worktree on this branch for it, running the project's
+        /// .chasm.yaml hooks: a new branch, unless a local one has the
+        /// name. `origin/<branch>` makes a local branch tracking the
+        /// remote's, as last fetched
         #[arg(long, conflicts_with = "worktree", group = "create")]
         branch: Option<String>,
         /// Create a worktree for this GitHub pull request instead (a
@@ -369,6 +371,16 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
 /// The calling agent's own session, if chasm runs it.
 pub(crate) fn me() -> Option<SessionId> {
     std::env::var(SESSION_ENV).ok()?.parse().ok()
+}
+
+/// `text` as a session of its own takes it from the agent session running
+/// this command: under a header naming that agent.
+pub(crate) fn detached_text(chasmd: &mut Chasmd<'_>, text: &str) -> Result<String> {
+    let Some(me) = me() else {
+        return Ok(text.to_owned());
+    };
+    let agents = Agents::of(&chasmd.index()?);
+    Ok(chasm_model::detached_message_header(&agents.name(me)) + text)
 }
 
 /// A command's connection and the agents as of its start.

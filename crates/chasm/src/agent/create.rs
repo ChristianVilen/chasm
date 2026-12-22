@@ -298,6 +298,9 @@ pub(super) fn new_worktree(
         .ok()
         .filter(|w| w.project == project && cwd.starts_with(&w.path))
         .map(|_| cwd.to_string_lossy().into_owned());
+    if let Some(root) = ctx.agents.roots.get(&project) {
+        crate::add::note_new_branch(std::path::Path::new(root), &name);
+    }
     let action = Action::CreateWorktree {
         start,
         project,
@@ -335,13 +338,9 @@ pub(super) fn new_worktree(
             });
             if let Some(op) = kept {
                 message += &format!(
-                    "\nthe setup and its first prompt wait: \
-                     `chasm ctl act retry-worktree-op {id} --attempt {}` runs the step again",
-                    op.attempt
+                    "\nthe setup and its first prompt wait: {}",
+                    crate::add::retry_help(&op)
                 );
-                if op.can_continue {
-                    message += ", `continue-worktree-op` skips it";
-                }
             }
             bail!("{message}")
         }

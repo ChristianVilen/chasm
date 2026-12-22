@@ -1,7 +1,7 @@
 //! `chasm ctl worktree`: inspects a worktree, lists a project's removed
 //! worktrees, and removes one after inspecting it, as the app does.
 //!
-//! `chasm worktree`: lists a project's removed worktrees and restores one,
+//! `chasm worktree`: creates a worktree ([`crate::add`]), lists a project's removed worktrees and restores one,
 //! and cleans up the worktrees that could go, for people.
 
 use std::path::{Path, PathBuf};
@@ -49,6 +49,11 @@ pub enum Worktree {
 /// `chasm worktree`.
 #[derive(Subcommand)]
 pub enum UserWorktree {
+    /// Create a worktree with an agent in it, and print its path. The
+    /// branch is checked out if it exists, `origin/<branch>` as a local
+    /// branch tracking the remote's, else created. Runs the project's
+    /// `.chasm.yaml` setup
+    Add(crate::add::Args),
     /// List the project's removed worktrees that can be restored, newest
     /// first; each is kept for 30 days
     Removed {
@@ -200,6 +205,7 @@ pub enum UserWorktree {
 /// Runs `chasm worktree`; `false` if it failed in a way chasmd reported.
 pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
     match command {
+        UserWorktree::Add(args) => crate::add::run(paths, args)?,
         UserWorktree::Removed { project } => {
             let project = act::project_id(paths, &project)?;
             let mut chasmd = Chasmd::connect(paths)?;
