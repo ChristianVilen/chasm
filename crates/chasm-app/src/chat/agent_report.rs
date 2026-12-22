@@ -22,7 +22,7 @@ const SHORT_BYTES: usize = 600;
 pub(crate) enum What {
     Finished,
     Failed,
-    NeedsYou,
+    Waiting,
     Merged,
 }
 
@@ -65,7 +65,9 @@ impl<'a> AgentReport<'a> {
         let (what, name) = [
             (What::Finished, " finished its turn"),
             (What::Failed, "'s turn failed"),
-            (What::NeedsYou, " needs you"),
+            (What::Waiting, " is waiting for the user"),
+            // How reports kept in older chats say it.
+            (What::Waiting, " needs you"),
             (What::Merged, " merged its worktree"),
         ]
         .into_iter()
@@ -81,7 +83,7 @@ impl<'a> AgentReport<'a> {
         let head = match what {
             What::Finished => format!("{name} finished its turn"),
             What::Failed => format!("{name}'s turn failed"),
-            What::NeedsYou => format!("{name} needs you"),
+            What::Waiting => format!("{name} is waiting for the user"),
             What::Merged => format!("{name} merged its worktree"),
         };
         let body = body.trim();
@@ -129,9 +131,14 @@ mod tests {
                 "worker-a's turn failed",
             ),
             (
+                "[Agent worker-a is waiting for the user, sent through chasm.]",
+                What::Waiting,
+                "worker-a is waiting for the user",
+            ),
+            (
                 "[Agent worker-a needs you, sent through chasm.]",
-                What::NeedsYou,
-                "worker-a needs you",
+                What::Waiting,
+                "worker-a is waiting for the user",
             ),
             (
                 "[Agent worker-a (01M9JANFQK) merged its worktree, sent through chasm.]",
@@ -164,8 +171,10 @@ mod tests {
             assert_eq!(AgentReport::folding(&text, source), None);
         }
         // A short report reads whole.
-        let short = "[Agent w needs you, sent through chasm.]\n\n\
-                     It waits on approval to run Bash. Look with: chasm agent read 01M9";
+        let short = "[Agent w is waiting for the user, sent through chasm.]\n\n\
+                     It waits on approval to run Bash. The user sees this in that agent's chat \
+                     and can answer there. Don't ask them again, or answer for them \
+                     unless they told you to. Look with: chasm agent read 01M9";
         assert_eq!(AgentReport::folding(short, Some(&report())), None);
         let failed = "[Agent w's turn failed, sent through chasm.]\n\n\
                       boom\n\nLook with: chasm agent read 01M9";

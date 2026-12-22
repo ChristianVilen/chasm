@@ -57,8 +57,9 @@ chasm agent send feature-x --file notes.md
   running isn't reported: its report waits for the turn that work wakes
   it for. Nor is a turn that arms a wake-up (`heartbeat add --in` or
   `--at`) due within 10 minutes; the turn the wake-up starts is reported
-  either way. You also get a report if the agent stops to wait on the user or
-  fails. Do independent work, then end your turn. Don't wait or poll. Check
+  either way. You also get a report if the agent fails or stops to
+  wait on the user, who sees its question in its own chat: don't ask it
+  again. Do independent work, then end your turn. Don't wait or poll. Check
   children only after interruptions, to recover context, for a missing
   report or before wrapping up.
 - To an agent you didn't start, a message reports nothing back: use that
@@ -104,13 +105,18 @@ starts in yours. Without `--harness` or `--agent` it runs your harness, with
 that harness's default model and effort rather than yours. It prints the new agent's address and what it runs, and where that
 came from. Start agents only when the user asks for them.
 
-An agent you start is your worker: the turns your prompts start are
-reported back to you and it lists under you. When the user asks for a separate session that they will
-continue themselves, such as "start a new session for the next ticket", add
-`--detach`. The new agent still sees that its first prompt came from you,
-but it isn't your child and reports nothing back to you. See `chasm skill coordinator` for dispatch examples. Include
-`chasm skill merge` and the cleanup choice in the initial implementation
-prompt unless the worker should stop earlier.
+When the user asks you to start an agent or session for some work, hand it
+off with `--detach`: the session is theirs to continue, isn't your child and
+reports nothing back to you. It still sees that its first prompt came from
+you. Tell the user where it runs and leave it to them.
+
+Leave `--detach` out only when you will act on the result: the user asked
+you to coordinate, follow, wait for or report on the agent, or its work
+feeds your own task. It is then your worker: it lists under you, and the
+turns your prompts start are reported back to you. See `chasm skill
+coordinator` for dispatch examples. Include `chasm skill merge` and the
+cleanup choice in the initial implementation prompt unless the worker should
+stop earlier.
 
 ### Requests and lifecycle
 

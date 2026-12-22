@@ -37,6 +37,8 @@ PROMPT
 - Quote the heredoc delimiter to preserve backticks and `$`. Use `--file`
   for an existing prompt, `--base` for another base or `--worktree` instead
   of `--branch` for an existing worktree.
+- These workers report to you. For work the user only wants handed off, add
+  `--detach`.
 - Without `--harness` or `--agent` the worker runs your harness. Its model
   and effort are that harness's defaults from the user's settings, not
   yours. Override with `--model` and `--effort` in the harness's own terms
@@ -63,7 +65,8 @@ reads and status checks after messages.
   isn't one you started, such as a session the user started, or its reply
   won't reach you. `chasm agent interrupt <agent>`
   stops one. Use `chasm agent approve`, `deny` or `answer` only as authorised
-  by the user. Otherwise raise the blocker with them.
+  by the user. Otherwise they answer in the worker's own chat: say which
+  worker waits, but don't ask its question again.
 - Check `chasm agent list --children` after an interruption, to recover
   context, for a missing report or before final wrap-up. Use
   `chasm agent read <agent>` only for missing details. Interrupted turns

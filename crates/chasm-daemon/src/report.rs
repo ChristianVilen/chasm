@@ -464,10 +464,19 @@ pub fn text(what: &What, name: &str, id: &str) -> Option<String> {
             "[Agent {name}'s turn failed, sent through chasm.]\n\n\
              Its agent is signed out and can't run until the user signs in again."
         ),
-        What::Waits { asks, .. } => format!(
-            "[Agent {name} needs you, sent through chasm.]\n\n\
-             It waits on {asks}. Look with: {read}"
-        ),
+        What::Waits { asks, .. } => {
+            let stop = if asks.ends_with(['.', '?', '!']) {
+                ""
+            } else {
+                "."
+            };
+            format!(
+                "[Agent {name} is waiting for the user, sent through chasm.]\n\n\
+                 It waits on {asks}{stop} The user sees this in that agent's chat and can \
+                 answer there. Don't ask them again, or answer for them unless they \
+                 told you to. Look with: {read}"
+            )
+        }
     })
 }
 
@@ -1469,8 +1478,19 @@ mod tests {
         assert_eq!(owed[0].prompts, [(action(2), boss), (action(3), boss)]);
         assert_eq!(
             text(&owed[0].what, "scene", "01M9JANFQK").unwrap(),
-            "[Agent scene needs you, sent through chasm.]\n\n\
-             It waits on approval to run Bash. Look with: chasm agent read 01M9JANFQK"
+            "[Agent scene is waiting for the user, sent through chasm.]\n\n\
+             It waits on approval to run Bash. The user sees this in that agent's chat and \
+             can answer there. Don't ask them again, or answer for them unless they \
+             told you to. Look with: chasm agent read 01M9JANFQK"
+        );
+        let question = What::Waits {
+            request: "1:r2".into(),
+            asks: "an answer: Which one?".into(),
+        };
+        let text = text(&question, "scene", "01M9JANFQK").unwrap();
+        assert!(
+            text.contains("an answer: Which one? The user sees"),
+            "{text}"
         );
     }
 

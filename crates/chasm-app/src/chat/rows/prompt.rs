@@ -401,7 +401,7 @@ impl ChatView {
             What::Finished => (Icon::ReportBack, style::run()),
             What::Merged => (Icon::Branch, style::run()),
             What::Failed => (Icon::StatusFailed, style::fail()),
-            What::NeedsYou => (Icon::StatusAsk, style::ask()),
+            What::Waiting => (Icon::StatusAsk, style::ask()),
         };
         let failed = report.what == What::Failed;
         let head = div()
