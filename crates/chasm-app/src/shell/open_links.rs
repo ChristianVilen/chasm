@@ -213,8 +213,7 @@ impl Shell {
             .is_some_and(|a| a.archived());
         match self.show_session_link(mention, cx) {
             Ok(()) => {
-                // A maximised changes panel would cover it.
-                self.unmaximise_changes(cx);
+                self.uncover_panes(cx);
                 let goal = match archived {
                     true => Goal::Archive(mention.session),
                     false => Goal::Session(mention.session),
@@ -364,7 +363,7 @@ impl Shell {
     /// for the profile of a project that has none.
     fn show_checkout(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
         self.set_stage(Stage::Showing(Goal::Worktree(worktree.clone())));
-        self.unmaximise_changes(cx);
+        self.uncover_panes(cx);
         let unplaced = self.all.multi() && self.all.worktree_profile(&worktree).is_none();
         if unplaced {
             let root = (self.all.projects.iter())

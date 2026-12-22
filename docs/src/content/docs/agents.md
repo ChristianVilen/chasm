@@ -91,6 +91,8 @@ To send a single comment right away, press `⌘↩` (`Ctrl+Enter` on Linux/Windo
 
 When you're building a web app, open the built-in browser preview beside your chat to view pages served from `localhost`. It includes standard navigation controls (address bar, back/forward, reload) without leaving your workspace.
 
+Drag the divider to share the space between the chat and the page. For more room, click the maximise button beside close (or run **Maximise the local page** from the command palette): the page fills the main area while the sidebar stays. The same button puts it back beside the chat at the share it had. Selecting a chat, tab or worktree also brings the chat back, as does opening the changes panel or sending notes. To give it a key, bind `maximise-browser` in your [configuration](/configuration/).
+
 To give visual feedback on what's rendered, click **Annotate** (or run **Annotate the local page** from the command palette). Chasm freezes the current frame so you can drag to select any region of the page and write a note about what should change.
 
 - Send a single note immediately, or keep multiple notes in the tray at the bottom of the pane and send them all together as one prompt.

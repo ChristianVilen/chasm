@@ -517,6 +517,7 @@ impl Shell {
             // until the draw is over: inserting here would draw the text
             // raw once, before its chip.
             let text = pending.text;
+            self.unmaximise_browser(cx);
             window.defer(cx, move |window, cx| {
                 chat.update(cx, |chat, cx| chat.insert_text(&text, window, cx));
             });

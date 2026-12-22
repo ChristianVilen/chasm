@@ -161,6 +161,30 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
     }
 }
 
+/// Whether `cmd` acts on what a maximised browser covers, so the browser
+/// goes back beside the chat first. What selects something else doesn't
+/// count: the browser goes back once that shows.
+fn needs_panes(cmd: Cmd) -> bool {
+    over_history(cmd) == OverHistory::Waits
+        && !matches!(
+            cmd,
+            Cmd::StepTab { .. }
+                | Cmd::Tab(_)
+                | Cmd::LastTab
+                | Cmd::CloseTab
+                | Cmd::Navigate { .. }
+                | Cmd::StopTurn
+                | Cmd::CopySessionLink
+                | Cmd::CopyDebugInfo
+                | Cmd::ToggleChanges
+                | Cmd::MaximiseChanges
+                | Cmd::AnnotatePage
+                | Cmd::ToggleBrowser
+                | Cmd::ToggleBrowserNotes
+                | Cmd::MaximiseBrowser
+        )
+}
+
 /// What a find command asks of the focused pane's find bar.
 #[derive(Clone, Copy)]
 enum Find {
@@ -237,10 +261,10 @@ impl Shell {
             {
                 return self.close_changes(cx);
             }
-            // So is the browser beside the chat when it has the keys,
+            // So is the browser when it has the keys or covers the tabs,
             // rather than the chat's pane.
-            Cmd::ClosePane if self.browser_has_keys(window, cx) => {
-                return self.close_browser_with_keys(window, cx);
+            Cmd::ClosePane if self.browser_maximised() || self.browser_has_keys(window, cx) => {
+                return self.close_shown_browser(cx);
             }
             // So is the open subagent's tab in the agent pane that has
             // the keys, rather than the chat's pane.
@@ -298,6 +322,9 @@ impl Shell {
         if self.page_open() && over_history(cmd) == OverHistory::Closes {
             self.close_page(cx);
         }
+        if needs_panes(cmd) {
+            self.unmaximise_browser(cx);
+        }
         // The app's own: it doesn't wait for chasmd.
         match cmd {
             Cmd::Script(i) => {
@@ -322,6 +349,7 @@ impl Shell {
             Cmd::AnnotatePage => return self.annotate_page(window, cx),
             Cmd::ToggleBrowserNotes => return self.show_browser_notes(window, cx),
             Cmd::ToggleBrowser => return self.toggle_browser(window, cx),
+            Cmd::MaximiseBrowser => return self.maximise_browser(None, window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
             Cmd::CommandPalette => return self.open_palette(None, window, cx),
@@ -1071,6 +1099,8 @@ impl Shell {
         });
         changes.open = true;
         let view = changes.view.clone();
+        // The panel takes the browser's place beside the chat.
+        self.unmaximise_browser(cx);
         view.update(cx, |view, cx| view.set_watching(true, cx));
         // Showing again, it reads the changes again.
         if !self.aim_changes(cx) {
@@ -1171,6 +1201,13 @@ impl Shell {
         window.focus(&view.focus_handle(cx), cx);
     }
 
+    /// Puts what is maximised over the tabs, the changes panel or a
+    /// browser, back beside them, so what's selected shows.
+    pub(super) fn uncover_panes(&mut self, cx: &mut Context<Self>) {
+        self.unmaximise_changes(cx);
+        self.unmaximise_browser(cx);
+    }
+
     /// Puts a maximised changes panel back beside the tabs, so what's
     /// selected shows.
     pub(super) fn unmaximise_changes(&mut self, cx: &mut Context<Self>) {
@@ -1229,11 +1266,11 @@ impl Shell {
         cx.notify();
     }
 
-    /// Whether History or the changes panel maximised takes the main
-    /// area, so no pane of the tabs, or shown by itself, is drawn. The
+    /// Whether History, or the changes panel or browser maximised, takes
+    /// the main area, so no pane of the tabs, or shown by itself, is drawn. The
     /// popup still shows over either.
     pub(super) fn panes_covered(&self) -> bool {
-        self.page_open() || self.changes_maximised()
+        self.page_open() || self.changes_maximised() || self.browser_maximised()
     }
 
     /// The changes panel covers the tabs.

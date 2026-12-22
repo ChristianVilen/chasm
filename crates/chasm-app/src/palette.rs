@@ -92,6 +92,7 @@ pub struct State {
     pub zoomed: bool,
     pub changes_open: bool,
     pub changes_max: bool,
+    pub browser_max: bool,
     pub project_focus: bool,
     pub sidebar_hidden: bool,
     /// The selection is a folder project's folder, which `open-in-editor`
@@ -385,6 +386,13 @@ const SPECS: &[Spec] = &[
         "Toggle the local page",
         Group::Panes,
         "browser web page localhost preview open hide show globe",
+    ),
+    toggle(
+        "maximise-browser",
+        "Maximise the local page",
+        "Put the local page beside the chat",
+        Group::Panes,
+        "browser web page localhost preview expand wider full",
     ),
     spec(
         "toggle-browser-notes",
@@ -918,6 +926,7 @@ pub fn items(
             "toggle-zoom" => state.zoomed,
             "toggle-changes" => state.changes_open,
             "maximise-changes" => state.changes_max,
+            "maximise-browser" => state.browser_max,
             "toggle-focus" => state.project_focus,
             "toggle-sidebar" => state.sidebar_hidden,
             "open-in-editor" => state.folder,

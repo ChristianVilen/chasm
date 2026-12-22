@@ -275,6 +275,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             cmd("Toggle Changes", "toggle-changes"),
             cmd("Maximize Changes", "maximise-changes"),
             cmd("Toggle Local Page", "toggle-browser"),
+            cmd("Maximize Local Page", "maximise-browser"),
             cmd("Zoom Pane", "toggle-zoom"),
             SEP,
             cmd("Command Palette…", "command-palette"),

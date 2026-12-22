@@ -226,6 +226,11 @@ impl Shell {
             )
     }
 
+    /// Ends a drag of the divider where it is, as its split goes.
+    pub(super) fn drop_browser_divider(&mut self) {
+        self.browser_divider.pressed = None;
+    }
+
     fn press_divider(
         &mut self,
         owner: SessionId,

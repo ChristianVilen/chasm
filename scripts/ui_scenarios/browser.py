@@ -362,6 +362,31 @@ def run(ui):
             page.wait("scroll", "0", after=mark)
             ui.shot("interacted", until=shows(ui, right, (100, 60, PRESSED), (236, 116, TYPED)))
 
+        with ui.step("maximise the page over the chat and put it back"):
+            mark = page.mark()
+            ui.demo("scroll", right.x + 300, right.y + 400, "--", 0, -300)
+            page.wait("scroll", "300", after=mark)
+            ui.demo("click-id", "browser-maximise")
+            over = ui.wait_id("browser-page")
+            ui.check(over.x < right.x - 200 and over.height == right.height
+                     and abs(over.x + over.width - right.x - right.width) <= 1,
+                     "the page didn't cover the chat")
+            page.wait("size", sized(over), after=mark)
+            ui.shot("maximised", until=shows(ui, over))
+            # The palette opens over it, and Esc closes the palette alone.
+            ui.demo("keys", "ctrl-shift-p", "escape")
+            ui.wait_id("browser-ready")
+            ui.check(ui.wait_id("browser-page") == over, "the palette put the page back")
+            restored = page.mark()
+            ui.demo("click-id", "browser-restore")
+            ui.check(ui.wait_id("browser-page") == right, "the split lost its share")
+            page.wait("size", sized(right), after=restored)
+            ui.demo("scroll", right.x + 300, right.y + 400, 0, 300)
+            page.wait("scroll", "0", after=restored)
+            ui.shot("restored", until=shows(ui, right, (100, 60, PRESSED), (236, 116, TYPED)))
+            ui.check(not page.seen("get", mark) and not page.seen("load", mark),
+                     "the page loaded again")
+
         with ui.step("annotate from the page and cancel"):
             mark = page.mark()
             ui.demo("keys", ANNOTATE)

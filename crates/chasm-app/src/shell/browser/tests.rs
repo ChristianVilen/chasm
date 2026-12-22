@@ -1746,4 +1746,184 @@ mod in_the_shell {
         assert!((pane.size.width / split.size.width - divider::SHARE).abs() < 0.01);
         let _ = browser;
     }
+
+    /// Lets the frames asked for draw.
+    fn settle(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|w, cx| w.simulate_next_frame(cx));
+        }
+        cx.run_until_parked();
+    }
+
+    fn run(shell: &Entity<Shell>, cmd: prefix::Cmd, cx: &mut VisualTestContext) {
+        shell.update_in(cx, |s, w, cx| s.run(cmd, w, cx));
+        settle(cx);
+    }
+
+    fn page_bounds(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Rect {
+        browser.read_with(cx, |b, _| b.bounds.get())
+    }
+
+    fn maximised(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+        shell.read_with(cx, |s, _| s.browser_maximised())
+    }
+
+    fn has_keys(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+        cx.update(|w, cx| shell.read(cx).browser_has_keys(w, cx))
+    }
+
+    /// The toolbar's button shows the page over the tabs, in a split of
+    /// either direction, and puts it back at its share. The page stays as
+    /// it was, and the covered chat has no keys and isn't in view.
+    #[gpui::test]
+    fn the_maximise_button_covers_the_tabs_and_restores_the_split(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        let press = |button: &'static str, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(button).expect("a button");
+            cx.simulate_click(at.center(), Modifiers::none());
+            settle(cx);
+        };
+        for (direction, across) in [(Direction::Right, true), (Direction::Down, false)] {
+            shell.update(cx, |s, cx| {
+                s.window_active = true;
+                s.window_visible = true;
+                s.browser_divider.shares.insert(id(0), (across, 0.6));
+                cx.notify();
+            });
+            browser.update(cx, |b, cx| b.request(None, Some(direction), cx));
+            settle(cx);
+            focus_composer(&shell, cx);
+            let before = page_bounds(&browser, cx);
+            let split = shell.read_with(cx, |s, _| s.browser_divider.laid_out.get().unwrap().split);
+            assert!(shell.read_with(cx, |s, _| !s.visible_leaves().is_empty()));
+
+            press("browser-maximise", cx);
+            assert!(maximised(&shell, cx) && has_keys(&shell, cx));
+            let over = page_bounds(&browser, cx);
+            assert_eq!(over.left(), split.left());
+            assert_eq!(over.bottom_right(), split.bottom_right());
+            assert!(shell.read_with(cx, |s, _| s.visible_leaves().is_empty()));
+
+            press("browser-restore", cx);
+            assert!(!maximised(&shell, cx));
+            assert_eq!(page_bounds(&browser, cx), before);
+            browser.read_with(cx, |b, _| {
+                assert!(matches!(b.mode, Mode::Live) && b.loaded && b.status.is_none());
+            });
+        }
+    }
+
+    /// What needs the chat brings it back, and what doesn't leaves the
+    /// page maximised with the keyboard.
+    #[gpui::test]
+    fn a_maximised_page_gives_way_to_what_needs_the_chat(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        let maximise = |cx: &mut VisualTestContext| {
+            if !maximised(&shell, cx) {
+                run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+            }
+            assert!(maximised(&shell, cx) && has_keys(&shell, cx));
+        };
+
+        // An agent opening a page here, and focus given back by an overlay.
+        maximise(cx);
+        let open = chasm_protocol::OpenBrowser {
+            session: id(0),
+            split: Some(Direction::Left),
+            url: None,
+        };
+        shell.update_in(cx, |s, w, cx| {
+            s.request_browser(&open, w, cx);
+            s.focus_selected = true;
+        });
+        settle(cx);
+        assert!(maximised(&shell, cx) && has_keys(&shell, cx));
+        // Esc is the page's.
+        cx.simulate_keystrokes("escape");
+        assert!(maximised(&shell, cx));
+
+        // The composer asked for.
+        run(&shell, prefix::Cmd::FocusComposer, cx);
+        assert!(!maximised(&shell, cx) && !has_keys(&shell, cx));
+
+        // The chat selected again, as by its sidebar line.
+        maximise(cx);
+        shell.update(cx, |s, cx| s.show(Selection::Agent(id(0)), cx));
+        settle(cx);
+        assert!(!maximised(&shell, cx) && !has_keys(&shell, cx));
+
+        // Notes the chat took.
+        maximise(cx);
+        browser.update(cx, |_, cx| cx.emit(NotesSent));
+        settle(cx);
+        assert!(!maximised(&shell, cx));
+
+        // Something else selected, whoever selected it.
+        maximise(cx);
+        shell.update(cx, |s, cx| {
+            s.loose = Some(Selection::Agent(id(7)));
+            cx.notify();
+        });
+        settle(cx);
+        assert!(!maximised(&shell, cx));
+        shell.update(cx, |s, cx| {
+            s.loose = None;
+            cx.notify();
+        });
+        settle(cx);
+        assert!(!maximised(&shell, cx));
+
+        // The changes panel takes its place, and it comes back beside.
+        maximise(cx);
+        run(&shell, prefix::Cmd::ToggleChanges, cx);
+        assert!(!maximised(&shell, cx));
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+        assert!(maximised(&shell, cx));
+        assert!(shell.read_with(cx, |s, _| s.shown_changes().is_none()));
+    }
+
+    /// `close-pane` closes a maximised browser rather than the chat under
+    /// it, and `maximise-browser` opens a hidden one.
+    #[gpui::test]
+    fn closing_a_maximised_browser_shows_the_chat(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert!(!shell.read_with(cx, |s, cx| s.browser_open(id(0), cx)));
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+        assert!(maximised(&shell, cx));
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert!(!maximised(&shell, cx));
+        assert!(!shell.read_with(cx, |s, cx| s.browser_open(id(0), cx)));
+
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+        run(&shell, prefix::Cmd::ClosePane, cx);
+        shell.read_with(cx, |s, _| {
+            assert!(s.browsers.is_empty() && !s.browser_maximised());
+            assert!(s.slots.contains_key(&id(1)) && !s.panes_covered());
+        });
+        assert!(!has_keys(&shell, cx));
+    }
+
+    /// A page held still to mark an area keeps its size.
+    #[gpui::test]
+    fn a_page_being_marked_is_not_maximised(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        browser.update(cx, |b, cx| {
+            b.mode = Mode::Frozen {
+                frame: Frame::new(1, 1, vec![255; 4], br#"{"width":300,"height":200}"#).unwrap(),
+                size: size(px(300.), px(200.)),
+                drag: None,
+                crop: None,
+            };
+            cx.notify();
+        });
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+        assert!(!maximised(&shell, cx));
+        assert!(hint(&shell, cx).is_some_and(|h| h.starts_with("An area of the page")));
+    }
 }

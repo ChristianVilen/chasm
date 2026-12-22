@@ -348,6 +348,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "annotate-page",
     "toggle-browser-notes",
     "toggle-browser",
+    "maximise-browser",
 ];
 
 /// The commands a key of `keys.composer` can name.

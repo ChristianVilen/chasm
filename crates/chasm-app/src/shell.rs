@@ -353,6 +353,8 @@ pub struct Shell {
     browsers: HashMap<SessionId, Entity<browser::Browser>>,
     browser_owner: Option<SessionId>,
     browser_divider: browser::Divider,
+    /// The browser shown over the tabs, if one is.
+    browser_max: Option<browser::Maximised>,
     hub: Entity<SyncHub>,
     paths: ChannelPaths,
     /// A press on the top rows' empty space, which moves the window.
@@ -999,6 +1001,7 @@ impl Shell {
             browsers: HashMap::new(),
             browser_owner: None,
             browser_divider: Default::default(),
+            browser_max: None,
             closing: HashMap::new(),
             opening: None,
             setting_up: None,
@@ -1368,8 +1371,8 @@ impl Shell {
 
     /// The agents and terminals the user can see now: the leaves of the
     /// tab on screen, a read-only split pane's too, or what shows by
-    /// itself; none under a sheet or the chooser, History or the changes
-    /// panel maximised, only the popup's terminal under the popup, and
+    /// itself; none under a sheet or the chooser, History, or the changes
+    /// panel or browser maximised, only the popup's terminal under the popup, and
     /// none while the window isn't key or is off screen.
     pub(crate) fn visible_leaves(&self) -> Vec<Selection> {
         // The popup shows over History and the changes panel.
@@ -1872,6 +1875,13 @@ impl Shell {
             return;
         }
         self.close_page(cx);
+        // Another selection puts a maximised browser back once it shows.
+        if self.loose.is_none()
+            && self.worktree.as_ref() == Some(&worktree)
+            && shows.is_none_or(|s| self.selected() == Some(s))
+        {
+            self.unmaximise_browser(cx);
+        }
         self.traversal = None;
         self.commit_rename(cx);
         self.leave_loose(cx);
@@ -2022,6 +2032,7 @@ impl Shell {
             self.unfold(&project);
             self.save_ui_state(cx);
         }
+        self.unmaximise_browser(cx);
         self.notice = None;
         self.showing = Some(selection);
         self.recovery = None;
@@ -2140,6 +2151,7 @@ impl Shell {
                 // another tab's pane takes it once it shows. It's sent even
                 // then: a selection on its way may be about to move away.
                 if self.place.as_ref().is_some_and(|p| p.window == id) {
+                    self.unmaximise_browser(cx);
                     self.focus_selected = true;
                 }
                 self.layout(LayoutAction::SelectTab { target, window: id }, cx);
@@ -2898,6 +2910,7 @@ impl Shell {
         if let Some(chat) = self.selected_chat().cloned()
             && chat.update(cx, |chat, cx| chat.toggle_new_worktree(cx))
         {
+            self.unmaximise_browser(cx);
             return;
         }
         self.new_agent_with_intent(AgentIntent::NewWorktree, cx);
@@ -3658,6 +3671,11 @@ impl Shell {
             self.focus_selected = false;
             let handle = open.view.focus_handle(cx);
             return window.focus(&handle, cx);
+        }
+        // What's selected is covered: its browser takes the keys instead.
+        if let Some(browser) = self.maximised_browser().cloned() {
+            self.focus_selected = false;
+            return browser.update(cx, |b, cx| b.take_keys(window, cx));
         }
         let handle = match self.selected() {
             Some(Selection::Terminal(id)) => match self.terminals.get(&id) {
@@ -4567,6 +4585,7 @@ impl Shell {
         self.open_edit_popup(window, cx);
         self.ask_place(window, cx);
         self.sync_showing(cx);
+        self.settle_maximised_browser(cx);
         #[cfg(test)]
         tests::FRAMES.with(|n| n.set(n.get() + 1));
         // A popup that ended gives input back to the chat in this frame.

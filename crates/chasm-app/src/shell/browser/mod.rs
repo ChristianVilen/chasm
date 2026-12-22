@@ -196,9 +196,23 @@ impl Shell {
     ) -> Entity<Browser> {
         let browser = cx.new(|cx| Browser::new(id, window, cx));
         cx.subscribe(&browser, move |shell, _, _: &Close, cx| {
+            if shell.browser_max.as_ref().is_some_and(|m| m.owner == id) {
+                shell.browser_max = None;
+            }
             shell.browsers.remove(&id);
             shell.focus_selected = true;
             cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&browser, window, |shell, _, &Maximise(max), window, cx| {
+            shell.maximise_browser(Some(max), window, cx)
+        })
+        .detach();
+        // The chat shows the notes it took.
+        cx.subscribe(&browser, move |shell, _, _: &NotesSent, cx| {
+            if shell.browser_max.as_ref().is_some_and(|m| m.owner == id) {
+                shell.unmaximise_browser(cx)
+            }
         })
         .detach();
         cx.subscribe(&browser, move |shell, _, NotesRemoved(count), cx| {
@@ -242,6 +256,7 @@ impl Shell {
         if cfg!(windows) {
             return;
         }
+        self.unmaximise_browser(cx);
         let replacing_changes = self.shown_changes().is_some();
         self.close_changes(cx);
         if let Some(browser) = self.browsers.get(&id) {
@@ -372,17 +387,95 @@ impl Shell {
         })
     }
 
-    /// Closes the browser that has the keyboard, as its × does, which asks
-    /// first while notes are kept. A page being marked waits for its note.
-    pub(super) fn close_browser_with_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.browser_shown_for(cx)
-            && self.browser_has_keys(window, cx)
-        {
+    /// Closes the browser shown, as its × does, which asks first while
+    /// notes are kept. A page being marked waits for its note.
+    pub(super) fn close_shown_browser(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.browser_shown_for(cx) {
             self.browsers[&id].clone().update(cx, |b, cx| {
                 if matches!(b.mode, Mode::Address | Mode::Live) {
                     b.close(cx)
                 }
             });
+        }
+    }
+
+    /// Whether a browser covers the tabs.
+    pub(super) fn browser_maximised(&self) -> bool {
+        self.browser_max.is_some()
+    }
+
+    /// The browser that covers the tabs.
+    pub(super) fn maximised_browser(&self) -> Option<&Entity<Browser>> {
+        self.browsers.get(&self.browser_max.as_ref()?.owner)
+    }
+
+    /// Why `maximise-browser` can't run now: it needs an agent's chat,
+    /// and a page being marked keeps its size until its note is done.
+    pub(super) fn browser_maximise_blocked(&self, cx: &App) -> Option<&'static str> {
+        if self.browser_maximised() {
+            return None;
+        }
+        let marking = (self.browser_shown_for(cx)).is_some_and(|id| {
+            let mode = &self.browsers[&id].read(cx).mode;
+            matches!(mode, Mode::Capturing | Mode::Frozen { .. })
+        });
+        match marking {
+            true => Some("An area of the page is being marked; send or cancel its note first."),
+            false => self.browser_toggle_blocked(cx),
+        }
+    }
+
+    /// Shows the local page over the tabs, the sidebar staying, or back
+    /// beside its chat as wide as it was; `None` toggles. It opens if
+    /// hidden.
+    pub(super) fn maximise_browser(
+        &mut self,
+        max: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !max.unwrap_or(!self.browser_maximised()) {
+            // A browser that has the keys keeps them.
+            if self.browser_maximised() && !self.browser_has_keys(window, cx) {
+                self.focus_selected = true;
+            }
+            return self.unmaximise_browser(cx);
+        }
+        let Some(owner) = self.browser_toggle_target(cx) else {
+            return;
+        };
+        if self.browser_shown_for(cx) != Some(owner) {
+            self.open_browser(owner, window, cx);
+        }
+        self.drop_browser_divider();
+        self.browser_max = Some(Maximised {
+            owner,
+            beside: self.selected(),
+        });
+        // What had the keys is covered.
+        if let Some(browser) = self.maximised_browser().cloned() {
+            browser.update(cx, |b, cx| b.take_keys(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Puts a maximised browser back beside its chat, so what's selected
+    /// shows.
+    pub(super) fn unmaximise_browser(&mut self, cx: &mut Context<Self>) {
+        if self.browser_max.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Puts a maximised browser back once something else is selected, or
+    /// it no longer shows. A page such as History only covers it.
+    pub(super) fn settle_maximised_browser(&mut self, cx: &mut Context<Self>) {
+        let Some(max) = &self.browser_max else {
+            return;
+        };
+        let shows = self.page_open() || self.browser_shown_for(cx) == Some(max.owner);
+        if !shows || self.selected() != max.beside {
+            self.unmaximise_browser(cx);
         }
     }
 
@@ -447,14 +540,32 @@ impl Shell {
         let row = self.all.agent(owner);
         let title = sidebar::model::agent_name(row);
         let worktree = row.and_then(|r| r.worktree.as_ref());
+        let maximised = (self.browser_max.as_ref()).is_some_and(|m| m.owner == owner);
         browser.update(cx, |b, cx| {
             b.title = title;
+            b.maximised = maximised;
             b.worktree = worktree.cloned();
             if !covered && let Some(url) = b.pending.take() {
                 b.navigate(url.as_str(), cx);
             }
         });
-        // Toasts belong above GPUI content. A native child would obscure them.
+        if maximised {
+            // The pane isn't laid out under it.
+            self.main_edge.set(None);
+            let over = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .children(self.title_row(cx))
+                .children(self.crash_banner(cx))
+                .children(self.banner(cx))
+                .child(div().flex_1().min_h_0().child(browser));
+            // The page is cut away under the toasts over it.
+            return (over.into_any_element(), toasts);
+        }
+        // Toasts show over the chat, clear of the page.
         let chat = div().relative().flex().child(pane).children(toasts);
         let direction = browser.read(cx).split;
         let split = self
@@ -464,8 +575,25 @@ impl Shell {
     }
 }
 
+/// A browser shown over the tabs.
+pub(super) struct Maximised {
+    /// Whose browser it is.
+    owner: SessionId,
+    /// What was selected then: the browser goes back once that changes.
+    beside: Option<Selection>,
+}
+
 struct Close;
 impl EventEmitter<Close> for Browser {}
+
+/// The toolbar asks to show the browser over the tabs, or back beside
+/// the chat.
+struct Maximise(bool);
+impl EventEmitter<Maximise> for Browser {}
+
+/// The chat took the notes sent to it.
+struct NotesSent;
+impl EventEmitter<NotesSent> for Browser {}
 
 /// Kept notes were removed, this many: a toast offers to put them back.
 struct NotesRemoved(usize);
@@ -506,6 +634,8 @@ pub(super) struct Browser {
     worktree: Option<WorktreeRef>,
     host: Rc<Host>,
     collapsed: bool,
+    /// Whether it covers the tabs, as last drawn.
+    maximised: bool,
     covered: Cell<bool>,
     /// Annotate was asked for while something covered the page: it
     /// starts once the page shows again, unless the chat changes first.
@@ -632,6 +762,7 @@ impl Browser {
                             b.restore = None;
                             b.resume(cx)
                         }
+                        cx.emit(NotesSent)
                     }
                     ActResult::Rejected { reason } => b.failed(describe(reason).to_string(), cx),
                 }
@@ -661,6 +792,7 @@ impl Browser {
             worktree: None,
             host,
             collapsed: false,
+            maximised: false,
             covered: Cell::new(false),
             annotate_when_shown: Cell::new(false),
             bounds: Default::default(),
@@ -1040,6 +1172,13 @@ impl Browser {
             _ => self.focus.clone(),
         };
         window.focus(&handle, cx);
+    }
+
+    /// Takes the keyboard, unless the page or a field here has it.
+    pub(super) fn take_keys(&self, window: &mut Window, cx: &mut App) {
+        if !self.focus.contains_focused(window, cx) {
+            self.focus(window, cx)
+        }
     }
 
     /// Loads the page again.

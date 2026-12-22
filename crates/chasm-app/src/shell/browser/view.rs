@@ -41,13 +41,12 @@ fn note_shadows() -> Vec<gpui::BoxShadow> {
     ]
 }
 
-/// A square button of the toolbar that is only an icon. A tooltip under
-/// the bar would lie beneath the native page, so the icons are ones that
-/// need no words.
+/// A square button of the toolbar that is only an icon.
 fn icon_button(id: &'static str, glyph: Icon) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .group(id)
+        .debug_selector(|| id.into())
         .relative()
         .flex_none()
         .size(style::height::H24)
@@ -269,6 +268,31 @@ impl Browser {
             icon_button("browser-close", Icon::X)
                 .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.close(cx)))
         };
+        // As the changes panel's own pair.
+        let ends = || {
+            let max = self.maximised;
+            // An id each, so neither shows the other's tooltip.
+            let maximise = match max {
+                true => icon_button("browser-restore", Icon::Restore),
+                false => icon_button("browser-maximise", Icon::Maximise),
+            }
+            .tooltip_beside(move |_, cx| {
+                let label = if max {
+                    "Back beside the chat"
+                } else {
+                    "Maximise over the chat"
+                };
+                crate::tooltip::command(label, crate::prefix::Cmd::MaximiseBrowser, cx)
+            })
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(Maximise(!max))));
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::space::S2)
+                .child(maximise)
+                .child(close())
+        };
         // With notes kept, leaving keeps them: it is done, not cancelled.
         let done = !self.notes.notes.is_empty();
         let cancel = || {
@@ -281,7 +305,7 @@ impl Browser {
         };
         let label = |text: &'static str| div().flex_1().min_w_0().truncate().child(text);
         match &self.mode {
-            Mode::Address => bar.child(self.address_field(window, cx)).child(close()),
+            Mode::Address => bar.child(self.address_field(window, cx)).child(ends()),
             Mode::Live => bar
                 .child(history_button(
                     "browser-back",
@@ -303,7 +327,7 @@ impl Browser {
                 )
                 .child(self.address_field(window, cx))
                 .child(self.annotate_button(window, cx))
-                .child(close()),
+                .child(ends()),
             Mode::Capturing => bar
                 .child(ui::spinner(style::icon::I12, style::accent()))
                 .child(label("Capturing the page…"))
@@ -327,7 +351,8 @@ impl Browser {
     }
 
     /// Freezes the page to mark an area of it, once the page has loaded,
-    /// with the key that does the same while the pane has room for it.
+    /// with its icon and the key that does the same while the pane has
+    /// room for them.
     fn annotate_button(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let ready = self.annotate_blocked().is_none();
         let narrow = self.bounds.get().size.width < style::r(NARROW).to_pixels(window.rem_size());
@@ -348,7 +373,9 @@ impl Browser {
             .ty(style::ty::LABEL)
             .font_weight(FontWeight::MEDIUM)
             .text_color(style::accent())
-            .child(icon(Icon::Region, style::icon::I13).text_color(style::accent()))
+            .children(
+                (!narrow).then(|| icon(Icon::Region, style::icon::I13).text_color(style::accent())),
+            )
             .child("Annotate")
             .children(key.map(|key| ui::kbd(key, ui::Cap::Outline)))
             .children(maybe_target(|| "browser-annotate"))

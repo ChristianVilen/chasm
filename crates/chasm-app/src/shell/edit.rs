@@ -305,8 +305,7 @@ impl Shell {
             }
             Place::Auto | Place::Tab | Place::App => None,
         };
-        // A maximised changes panel would cover it.
-        self.unmaximise_changes(cx);
+        self.uncover_panes(cx);
         // A split is of the pane in view, in the worktree it opens in.
         let beside = (self.loose.is_none() && self.worktree.as_ref() == Some(&worktree))
             .then_some(self.tab.as_ref())

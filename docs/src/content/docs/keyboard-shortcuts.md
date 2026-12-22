@@ -90,6 +90,7 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Show / hide sidebar | `⌃S` | `⌃⌘S` | `Ctrl+Shift+X` |
 | Show / hide changes (diff) panel | `d` | `⌘B` | `Ctrl+Shift+B` |
 | Maximise changes panel | `⌃E` | `⇧⌘B` | - |
+| Maximise browser preview | *(bind `maximise-browser` in config)* | - | - |
 | Open project | - | `⌘O` | `Ctrl+Shift+O` |
 | Open worktree in editor | `e` | `⇧⌘O` | - |
 | Rename session | `$` | `⌃⌘R` | - |

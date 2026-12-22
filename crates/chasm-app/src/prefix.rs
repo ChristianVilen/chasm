@@ -289,6 +289,8 @@ pub enum Cmd {
     /// Opens or hides the local page beside the selected chat, as the
     /// globe in its header does.
     ToggleBrowser,
+    /// Shows the local page over the tabs, or back beside its chat.
+    MaximiseBrowser,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     Script(usize),

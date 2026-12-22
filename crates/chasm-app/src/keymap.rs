@@ -702,6 +702,7 @@ impl Cmd {
             "annotate-page" => AnnotatePage,
             "toggle-browser-notes" => ToggleBrowserNotes,
             "toggle-browser" => ToggleBrowser,
+            "maximise-browser" => MaximiseBrowser,
             _ => return None,
         })
     }

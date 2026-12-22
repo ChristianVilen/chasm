@@ -354,6 +354,7 @@ impl Shell {
                     // The changes panel would cover the header.
                     self.maximise_changes(Some(false), window, cx);
                 }
+                self.unmaximise_browser(cx);
                 self.open_rename_editor(
                     RenameTarget::Session(session),
                     name,
