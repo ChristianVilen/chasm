@@ -333,6 +333,7 @@ impl ChangesView {
                     .child(SharedString::from(note.to_owned()))
                     .into_any_element()
             }
+            Item::Hunk(_, k) => self.hunk_bar(file, k, cx),
             Item::More(_) => {
                 let hidden = match self.patches.get(&path) {
                     Some(Patch::Ready { prepared, .. }) => prepared.hidden,
@@ -506,6 +507,7 @@ impl ChangesView {
                     .text_color(style::text())
                     .child(path),
             )
+            .children(self.discard_file_button(place, index, &group, cx))
             .child(self.copy_path_button(index, &group, cx))
             .when(commented > 0, |d| {
                 d.child(

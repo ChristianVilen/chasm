@@ -10,7 +10,7 @@ use super::drafts::patched_a;
 use super::*;
 use crate::changes::timeline::{Chosen, Row};
 
-fn oid(n: usize) -> String {
+pub(super) fn oid(n: usize) -> String {
     format!("{n:040x}")
 }
 
@@ -45,7 +45,7 @@ fn files(n: u64) -> Option<DiffStat> {
 
 /// A branch of `n` commits, 100 being the first, two to a turn and the last
 /// outside any; `dirty` files are uncommitted.
-fn history(n: usize, dirty: u64) -> WorktreeHistory {
+pub(super) fn history(n: usize, dirty: u64) -> WorktreeHistory {
     let turns = (0..n.div_ceil(2)).map(|t| HistoryTurn {
         session: recipient(false).id,
         prompt: prompt_id(10 + t),
@@ -85,7 +85,12 @@ fn history(n: usize, dirty: u64) -> WorktreeHistory {
     }
 }
 
-fn told(view: &Entity<ChangesView>, history: WorktreeHistory, cx: &mut VisualTestContext) {
+pub(super) fn told(
+    view: &Entity<ChangesView>,
+    history: WorktreeHistory,
+    cx: &mut VisualTestContext,
+) {
+    state_told(view, cx);
     let req = view.read_with(cx, |view, _| view.timeline.asked());
     let history = Box::new(history);
     let body = Ok(FetchBody::WorktreeHistory { history });
@@ -93,7 +98,7 @@ fn told(view: &Entity<ChangesView>, history: WorktreeHistory, cx: &mut VisualTes
 }
 
 /// A panel on `history`, over the whole branch's a.txt and b.txt.
-fn panel(
+pub(super) fn panel(
     history: WorktreeHistory,
     cx: &mut TestAppContext,
 ) -> (Entity<ChangesView>, &mut VisualTestContext) {
@@ -349,7 +354,7 @@ fn a_stopped_rebase_shows_first_with_its_conflicts(cx: &mut TestAppContext) {
         // What is in conflict comes first.
         assert_eq!(view.listed_order(), [1, 0]);
     });
-    assert!(cx.debug_bounds("changes-rebase").is_some());
+    assert!(cx.debug_bounds("changes-rebase-stopped").is_some());
     // It goes on, and everything shows.
     reread(&view, history(3, 0), cx);
     assert_eq!(picked(&view, cx), ChangeScope::Branch {});

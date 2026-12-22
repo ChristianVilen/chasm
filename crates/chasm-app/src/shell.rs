@@ -4934,8 +4934,8 @@ impl Shell {
             // The undo key past every field that keeps it: the newest
             // undo a toast offers.
             .when(menu_commands, |el| {
-                el.on_action(cx.listener(|this, _: &chasm_editor::Undo, _, cx| {
-                    if !this.undo_latest(cx) {
+                el.on_action(cx.listener(|this, _: &chasm_editor::Undo, window, cx| {
+                    if !this.undo_latest(window, cx) {
                         cx.propagate();
                     }
                 }))

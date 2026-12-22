@@ -129,6 +129,18 @@ impl Shell {
 
     /// Asks chasmd to rebase `worktree` onto its base.
     pub(super) fn rebase_worktree_in(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        self.start_rebase(worktree, None, cx);
+    }
+
+    /// [`Self::rebase_worktree_in`]; with `seen`, as the changes panel asks,
+    /// uncommitted changes are set aside meanwhile, and it can be undone.
+    pub(super) fn start_rebase(
+        &mut self,
+        worktree: WorktreeRef,
+        seen: Option<chasm_protocol::SeenRebase>,
+        cx: &mut Context<Self>,
+    ) {
+        let from_panel = seen.is_some();
         let label = self.model.worktree(&worktree).map_or_else(
             || crate::paths::basename(&worktree.path).to_owned(),
             |(_, group)| group.label.clone(),
@@ -138,7 +150,7 @@ impl Shell {
             worktree: worktree.clone(),
             onto: None,
             from: None,
-            set_aside: None,
+            set_aside: seen,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.rebasing.insert(
@@ -146,12 +158,17 @@ impl Shell {
             Rebasing {
                 worktree,
                 label: label.clone(),
+                from_panel,
             },
         );
         let this = cx.weak_entity();
         self.hub
             .update(cx, |hub, _| hub.on_acked(id, this, Self::worktree_rebased));
-        self.hint(format!("Rebasing {label}…"), cx);
+        // The panel says so itself.
+        if !from_panel {
+            self.hint(format!("Rebasing {label}…"), cx);
+        }
+        cx.notify();
     }
 
     /// chasmd answered the rebase `id`.
@@ -160,6 +177,9 @@ impl Shell {
             return;
         };
         self.hint = None;
+        if rebasing.from_panel && self.panel_rebased(id, &rebasing, &result, cx) {
+            return cx.notify();
+        }
         match &result {
             ActResult::Done {
                 created:
@@ -196,6 +216,67 @@ impl Shell {
         }
         cx.notify();
     }
+
+    /// Tells the changes panel how the rebase `id` it asked for ended, and
+    /// says that one that finished did; false if there is more to say.
+    fn panel_rebased(
+        &mut self,
+        id: ActionId,
+        rebasing: &Rebasing,
+        result: &ActResult,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(view) = self.changes.as_ref().map(|c| c.view.clone()) else {
+            return false;
+        };
+        let mut said = None;
+        let mut kept = None;
+        if let ActResult::Done {
+            created:
+                Some(Created::Rebased {
+                    onto,
+                    moved: true,
+                    commits,
+                    set_aside,
+                    ..
+                }),
+            ..
+        } = result
+        {
+            kept = set_aside.as_deref();
+            said = Some(crate::changes::rebased(*commits, onto));
+        }
+        view.update(cx, |view, cx| view.rebased(id, said.clone(), kept, cx));
+        if let Some(said) = said {
+            let text = match kept {
+                Some(chasm_protocol::Returned::Kept { .. }) => {
+                    format!("{said}, changes still set aside")
+                }
+                _ => said.clone(),
+            };
+            let undo = crate::changes::GitUndo {
+                worktree: rebasing.worktree.clone(),
+                id,
+                rebase: true,
+                said,
+            };
+            self.toast(text, Some(ToastAction::UndoGit(undo)), cx);
+            return true;
+        }
+        // The panel shows where it stopped, while it shows that worktree.
+        let stopped = matches!(
+            result,
+            ActResult::Rejected {
+                reason: Rejection::RebaseStopped { .. }
+            }
+        );
+        let shown = self.shown_changes().is_some()
+            && self.selected_worktree().as_ref() == Some(&rebasing.worktree);
+        if stopped && shown {
+            view.update(cx, |view, cx| view.rebase_stopped(cx));
+        }
+        stopped && shown
+    }
 }
 
 /// A rebase chasmd is running.
@@ -203,6 +284,8 @@ pub(super) struct Rebasing {
     worktree: WorktreeRef,
     /// What the sidebar calls the worktree.
     label: String,
+    /// The changes panel asked for it.
+    from_panel: bool,
 }
 
 /// What a finished rebase says.

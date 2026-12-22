@@ -36,6 +36,8 @@ impl ChangesView {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Close)));
         let changes = self.folder.is_none();
         let turns = changes && self.timeline_open() && self.shown().is_some_and(|s| s.has_turns());
+        // The menu has it too.
+        let turns = turns && !(self.has_pr() && self.tight());
         let by_turn = self.by_turn;
         let group = turns.then(|| {
             let tip = match by_turn {
@@ -75,6 +77,9 @@ impl ChangesView {
             .border_b_1()
             .border_color(style::border())
             .child(self.branch_label(cx))
+            .when(changes, |d| {
+                d.children(self.pr_pill()).children(self.push_pill(cx))
+            })
             .child(div().flex_1())
             .children(group)
             .when(changes, |d| d.child(self.header_more(cx)))

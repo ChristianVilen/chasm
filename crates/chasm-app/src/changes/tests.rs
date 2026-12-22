@@ -6,6 +6,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::*;
 use crate::sync::{Fetched, SyncHub};
 
+mod acting;
 mod drafts;
 mod file_list;
 mod reading;
@@ -37,14 +38,27 @@ fn answer(
     cx.run_until_parked();
 }
 
+/// Answers the read of the worktree's state, which the history and the list
+/// wait for.
+fn state_told(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
+    // One asked for again since is read again first.
+    while let Some(req) = view.read_with(cx, |view, _| view.acting.asked()) {
+        let state = Box::default();
+        answer(view, req, Ok(FetchBody::GitState { state }), cx);
+    }
+}
+
 fn listing(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<FetchId> {
+    state_told(view, cx);
     view.read_with(cx, |view, _| view.listing_req.as_ref().map(|(id, _)| *id))
 }
 
+#[track_caller]
 fn listed(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
     listed_files(view, &["a.txt"], cx);
 }
 
+#[track_caller]
 fn listed_files(view: &Entity<ChangesView>, paths: &[&str], cx: &mut VisualTestContext) {
     let req = listing(view, cx).expect("the list asked for");
     let changes = Changes {
@@ -102,7 +116,6 @@ fn a_link_selects_its_turn_file_after_the_listing_arrives(cx: &mut TestAppContex
         view.show_scope(scope.clone(), cx);
         view.show_turn_file("src/b.rs".into(), cx);
     });
-    listed(&view, cx);
     listed_files(&view, &["a.txt", "src/b.rs"], cx);
     view.read_with(cx, |view, _| {
         assert_eq!(view.scope, scope);
@@ -204,7 +217,6 @@ fn the_panel_reads_the_changes_again_as_they_change(cx: &mut TestAppContext) {
             }
         ]
     );
-    listed(&view, cx);
 
     // Hidden, it stops waiting; an answer still out is ignored.
     let (req, _) = watched(&view, cx).unwrap();
@@ -542,7 +554,7 @@ fn a_worktree_comes_back_as_it_was_while_read_again(cx: &mut TestAppContext) {
             Some(Patch::Ready { stale: true, .. })
         ));
         // It is read again.
-        assert!(view.listing_req.is_some());
+        assert!(view.reading_files());
     });
     listed_files(&view, &["a.txt", "b.txt"], cx);
     view.read_with(cx, |view, _| {

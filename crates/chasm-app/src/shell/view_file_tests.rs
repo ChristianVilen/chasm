@@ -282,3 +282,73 @@ fn back_forward_and_find_act_on_the_panel_with_the_keys(cx: &mut TestAppContext)
     assert!(!panel.read_with(cx, |panel, _| panel.finding()));
     assert!(shell.read_with(cx, |shell, _| shell.shown_changes().is_some()));
 }
+
+#[gpui::test]
+fn the_undo_key_leaves_a_branch_alone_while_a_field_has_the_keys(cx: &mut TestAppContext) {
+    use crate::changes::{ChangesEvent, GitUndo};
+    use chasm_protocol::{Action, GitAct};
+
+    cx.update(crate::changes::init);
+    let (shell, cx) = super::subagent_tests::shown(cx);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
+    let editor = chat.read_with(cx, |chat, _| chat.composer_editor().clone());
+    shell.update_in(cx, |shell, window, cx| shell.toggle_changes(window, cx));
+    cx.run_until_parked();
+    let panel = shell.read_with(cx, |shell, _| shell.shown_changes().cloned().unwrap());
+    let id: ActionId = format!("{:026}", 7).parse().unwrap();
+    let worktree = WorktreeRef {
+        project: chasm_protocol::ProjectId("p".into()),
+        path: "/w".into(),
+    };
+    let discarded = |cx: &mut gpui::VisualTestContext| {
+        let undo = GitUndo {
+            worktree: worktree.clone(),
+            id,
+            rebase: false,
+            said: "Discarded a.txt".into(),
+        };
+        panel.update(cx, |_, cx| {
+            cx.emit(ChangesEvent::Said {
+                text: "Discarded a.txt".into(),
+                undo: Some(undo),
+            })
+        });
+        cx.run_until_parked();
+    };
+    let undone = |cx: &mut gpui::VisualTestContext| {
+        hub.read_with(cx, |hub, _| {
+            let undoes = |a: &Action| {
+                matches!(a, Action::Git { act: GitAct::UndoDiscard { discard }, .. } if *discard == id)
+            };
+            hub.acted().iter().filter(|(_, a)| undoes(a)).count()
+        })
+    };
+    let press = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| window.dispatch_action(Box::new(chasm_editor::Undo), cx));
+        cx.run_until_parked();
+    };
+    let offers = |cx: &mut gpui::VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            let toasts = shell.toasts.toasts.iter();
+            (toasts.filter(|t| t.leaving.is_none() && t.action.is_some())).count()
+        })
+    };
+
+    discarded(cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    cx.run_until_parked();
+    press(cx);
+    assert_eq!((undone(cx), offers(cx)), (0, 1));
+
+    // Undone from elsewhere, its toast offers nothing any more.
+    panel.update(cx, |_, cx| cx.emit(ChangesEvent::Undone(id)));
+    cx.run_until_parked();
+    assert_eq!(offers(cx), 0);
+
+    discarded(cx);
+    cx.update(|window, cx| window.focus(&panel.focus_handle(cx), cx));
+    cx.run_until_parked();
+    press(cx);
+    assert_eq!((undone(cx), offers(cx)), (1, 0));
+}

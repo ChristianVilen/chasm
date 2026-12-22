@@ -28,6 +28,8 @@ pub(super) enum ToastAction {
     RestoreNotes(SessionId),
     /// Opens a chat's markup again with the marks it was cancelled with.
     ReopenMarkup(gpui::WeakEntity<ChatView>),
+    /// Undoes what the changes panel did to a branch.
+    UndoGit(crate::changes::GitUndo),
     /// Opens System Settings at Notifications.
     SystemNotifications,
 }
@@ -39,7 +41,9 @@ impl ToastAction {
             ToastAction::RecentlyRemoved(_) => "Restore…",
             ToastAction::Remove(_) => "Remove worktree…",
             ToastAction::WhatsNew => "What's new",
-            ToastAction::RestoreNotes(_) | ToastAction::ReopenMarkup(_) => "Undo",
+            ToastAction::RestoreNotes(_)
+            | ToastAction::ReopenMarkup(_)
+            | ToastAction::UndoGit(_) => "Undo",
             ToastAction::SystemNotifications => "Open System Settings",
         }
     }
@@ -48,7 +52,7 @@ impl ToastAction {
     fn undoes(&self) -> bool {
         matches!(
             self,
-            ToastAction::RestoreNotes(_) | ToastAction::ReopenMarkup(_)
+            ToastAction::RestoreNotes(_) | ToastAction::ReopenMarkup(_) | ToastAction::UndoGit(_)
         )
     }
 }
@@ -118,12 +122,32 @@ impl Shell {
         cx.notify();
     }
 
+    /// Sends away the toasts that offer to undo what the action `id` did to
+    /// a branch.
+    pub(super) fn retire_undo(&mut self, id: chasm_protocol::ActionId, cx: &mut Context<Self>) {
+        let offers = |a: &ToastAction| matches!(a, ToastAction::UndoGit(undo) if undo.id == id);
+        let stale: Vec<u64> = (self.toasts.toasts.iter())
+            .filter(|t| t.action.as_ref().is_some_and(|(_, a)| offers(a)))
+            .map(|t| t.id)
+            .collect();
+        for toast in stale {
+            self.dismiss_toast(toast, cx);
+        }
+    }
+
     /// Takes the newest undo on offer, the sidebar's or a toast's, as its
-    /// Undo button does. Returns false when none is.
-    pub(super) fn undo_latest(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Undo button does, else what the changes panel with the keys did
+    /// last. Returns false when there is nothing. Of a field with the keys,
+    /// the key undoes only its text: never what was done to a branch.
+    pub(super) fn undo_latest(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let typing = (window.context_stack().iter()).any(|c| c.contains("Editor"));
+        let git = |action: &ToastAction| matches!(action, ToastAction::UndoGit(_));
         let now = Instant::now();
         let toast = (self.toasts.toasts.iter())
-            .filter(|t| t.leaving.is_none() && t.action.as_ref().is_some_and(|(_, a)| a.undoes()))
+            .filter(|t| {
+                let undoes = |a: &ToastAction| a.undoes() && !(typing && git(a));
+                t.leaving.is_none() && t.action.as_ref().is_some_and(|(_, a)| undoes(a))
+            })
             .last()
             .map(|t| (t.id, t.shown));
         let focus = (Actions::global(cx).read(cx).focus().undo_offer())
@@ -134,7 +158,10 @@ impl Shell {
                 self.take_toast_action(id, cx)
             }
             (_, Some((session, token, _))) => self.undo_focus(session, token, cx),
-            (_, None) => return false,
+            (_, None) => {
+                let panel = self.shown_changes().filter(|_| !typing).cloned();
+                return panel.is_some_and(|p| p.update(cx, |p, cx| p.undo_key(window, cx)));
+            }
         }
         true
     }
@@ -156,6 +183,11 @@ impl Shell {
                     worktree,
                     merge: false,
                 })
+            }
+            Some(ToastAction::UndoGit(undo)) => {
+                if let Some(changes) = &self.changes {
+                    (changes.view.clone()).update(cx, |view, cx| view.undo(undo, cx));
+                }
             }
             Some(ToastAction::RestoreNotes(id)) => self.restore_browser_notes(id, cx),
             Some(ToastAction::ReopenMarkup(chat)) => {

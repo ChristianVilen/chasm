@@ -87,7 +87,7 @@ impl Shell {
     /// left to say of it: the latest asked for that is still about what the
     /// worktree holds, as one that landed stays for its target's count
     /// while the next runs or the work goes on.
-    fn worktree_merge(&self, worktree: &WorktreeRef) -> Option<&WorktreeMergeRow> {
+    pub(super) fn worktree_merge(&self, worktree: &WorktreeRef) -> Option<&WorktreeMergeRow> {
         let (_, group) = self.model.worktree(worktree)?;
         let clean = group.uncommitted.is_none_or(|d| d == DiffStat::default());
         let stands = |m: &WorktreeMergeRow| match &m.state {

@@ -26,6 +26,7 @@
 //! comments" sends them as one prompt ([`comments::prompt`]) to the agent,
 //! queued while it works, without touching its composer.
 
+mod acting;
 mod comment_cards;
 mod commenting;
 pub mod comments;
@@ -48,6 +49,7 @@ mod tray;
 pub mod tree;
 mod tree_split;
 
+pub use self::acting::{Discards, GitUndo, Standing, rebased};
 pub use self::kept::KeptComments;
 pub use self::prefs::ChangesPrefs;
 pub use self::timeline::CommitMenu;
@@ -156,6 +158,7 @@ pub fn init(cx: &mut App) {
         ),
         KeyBinding::new("escape", CancelComment, Some(comment.as_str())),
     ]);
+    cx.bind_keys(acting::bindings());
     cx.bind_keys(timeline::bindings());
     find::init(cx);
 }
@@ -185,6 +188,26 @@ pub enum ChangesEvent {
         prompt: ActionId,
         title: String,
     },
+    /// Say so, with an Undo if it can be undone.
+    Said {
+        text: String,
+        undo: Option<GitUndo>,
+    },
+    /// What this did is undone, so nothing offers to undo it any more.
+    Undone(chasm_protocol::ActionId),
+    /// Say why something wasn't done.
+    Failed(String),
+    /// Rebase the worktree onto its base, as they were seen.
+    Rebase(WorktreeRef, chasm_protocol::SeenRebase),
+    /// Merge the worktree into its base.
+    Merge(WorktreeRef),
+    /// Open the sheet that merges the worktree and removes it.
+    MergeAndRemove(WorktreeRef),
+    CreatePullRequest(WorktreeRef),
+    /// Choose another base for the worktree, there.
+    ChangeBase(WorktreeRef, gpui::Point<Pixels>),
+    /// Open this file of the worktree in the editor, at the line.
+    EditAt(std::path::PathBuf, Option<u32>, WorktreeRef),
 }
 
 /// The agent comments go to, whose turns the panel offers.
@@ -217,6 +240,9 @@ enum Patch {
         /// The files changed since it was read: it is read again when it
         /// next shows, and shown as it was meanwhile.
         stale: bool,
+        /// It as chasmd gave it, of uncommitted changes with whitespace
+        /// shown.
+        source: Option<std::rc::Rc<acting::Source>>,
     },
     /// Why there is no diff to show.
     Note(String),
@@ -247,6 +273,8 @@ struct Asked {
     what: FetchReq,
     /// [`ChangesView::generation`] when asked.
     generation: u64,
+    /// The worktree's state as told before.
+    seen: Option<std::rc::Rc<chasm_protocol::GitState>>,
 }
 
 /// Where in a file [`ChangesView::arrive`] brings the diff.
@@ -360,6 +388,8 @@ pub struct ChangesView {
     scope_default: bool,
     /// The branch's commits, and what is chosen of them.
     timeline: timeline::Timeline,
+    /// What is done to the branch, and what was seen of it.
+    acting: acting::Acting,
     /// What the card over the diff says.
     carded: Option<Card>,
     /// The commits are listed under the turns that made them.
@@ -603,6 +633,7 @@ impl ChangesView {
             next: None,
             scope_default: true,
             timeline: Default::default(),
+            acting: Default::default(),
             carded: None,
             by_turn: prefs.by_turn,
             open_beside: prefs.open_beside,
@@ -827,6 +858,7 @@ impl ChangesView {
         }
         if moved {
             self.reset_timeline();
+            self.reset_acting();
             self.collapsed.clear();
             self.outcome = None;
             self.moved = None;
@@ -944,6 +976,7 @@ impl ChangesView {
             self.going = None;
         }
         self.listing = Listing::Loading;
+        self.acting.listing_unseen();
         self.rows.clear();
         self.tree_shown.clear();
         self.selected = None;
@@ -1011,6 +1044,7 @@ impl ChangesView {
         }
         self.compares = kept.compares;
         self.listing = Listing::Ready(kept.changes);
+        self.acting.listing_unseen();
         self.selected = (kept.selected).and_then(|p| self.files().iter().position(|f| f.path == p));
         self.retree();
         self.relist();
@@ -1045,11 +1079,11 @@ impl ChangesView {
     /// is answered.
     fn refresh_files(&mut self, cx: &mut Context<Self>) {
         self.held = false;
-        let Some(what) = self.listing_want() else {
+        if self.listing_want().is_none() {
             self.failed("No worktree is selected.".into());
             self.turns.clear();
             return cx.notify();
-        };
+        }
         if self.listing_req.is_some() {
             // Its answer, if no longer wanted or older than a change,
             // asks again.
@@ -1059,12 +1093,25 @@ impl ChangesView {
         if matches!(self.listing, Listing::Failed(_)) {
             self.listing = Listing::Loading;
         }
+        self.files_after_state(cx);
+        cx.notify();
+    }
+
+    /// Asks for the scope's files, the worktree's state having been told.
+    fn ask_files(&mut self, cx: &mut Context<Self>) {
+        let Some(what) = self.listing_want() else {
+            return;
+        };
         let me = cx.weak_entity();
         let id = self
             .hub
             .update(cx, |hub, _| hub.fetch_to(what.clone(), me, Self::fetched));
         self.listing_req = Some((id, what));
-        cx.notify();
+    }
+
+    /// The scope's files are being read, or about to be.
+    fn reading_files(&self) -> bool {
+        self.listing_req.is_some() || self.acting.files_due()
     }
 
     /// Shows `scope`, as picked: the sidebar's stats open the scope they
@@ -1100,7 +1147,10 @@ impl ChangesView {
     }
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
-        if self.git_fetched(fetched, cx) || self.history_fetched(fetched, cx) {
+        if self.git_fetched(fetched, cx)
+            || self.state_fetched(fetched, cx)
+            || self.history_fetched(fetched, cx)
+        {
             return;
         }
         if self
@@ -1116,6 +1166,7 @@ impl ChangesView {
             if let Some(scope) = self.next.clone() {
                 self.enter_scope(scope, cx);
             }
+            self.acting.listing_told();
             match &fetched.body {
                 Ok(FetchBody::Changes { changes }) if self.await_history(changes) => {}
                 Ok(FetchBody::Changes { changes }) => self.listed(changes.clone(), cx),
@@ -1425,6 +1476,7 @@ impl ChangesView {
             id,
             what,
             generation: self.generation,
+            seen: self.acting.state(),
         });
     }
 
@@ -1485,8 +1537,14 @@ impl ChangesView {
         if self.patch_want(index).as_ref() != Some(&asked.what) {
             return;
         }
+        let mut from = None;
         let patch = match body {
-            Ok(FetchBody::ChangedFile { patch }) => prepare(path, patch),
+            Ok(FetchBody::ChangedFile { patch }) => {
+                if self.scope == (ChangeScope::Uncommitted {}) && !self.ignore_whitespace {
+                    from = acting::Source::of(patch, asked.seen.clone());
+                }
+                prepare(path, patch)
+            }
             Ok(other) => Patch::Note(format!("chasmd answered {other:?}")),
             Err(e) => Patch::Note(format!("It can't be shown: {}", fetch_error(e))),
         };
@@ -1497,6 +1555,7 @@ impl ChangesView {
                 prepared,
                 widest,
                 stale: asked.generation != self.generation && !settled(&self.scope),
+                source: from,
             },
             note => note,
         };
@@ -1603,7 +1662,7 @@ impl ChangesView {
         }
         let Some(index) = self.files().iter().position(|f| f.path == *path) else {
             // A list being read again may have it.
-            if matches!(self.listing, Listing::Ready(_)) && self.listing_req.is_none() {
+            if matches!(self.listing, Listing::Ready(_)) && !self.reading_files() {
                 self.going = None;
             }
             return;
@@ -1810,6 +1869,7 @@ fn ready(prepared: Prepared) -> Patch {
         prepared: Box::new(prepared),
         widest,
         stale: false,
+        source: None,
     }
 }
 
@@ -2199,7 +2259,7 @@ impl Render for ChangesView {
                         let tree = self.file_tree(cx);
                         let diff = self.searched(diff, window, cx);
                         let history = self.history_area(window, cx);
-                        let d = d.child(self.header(cx)).children(self.rebase_strip());
+                        let d = d.child(self.header(cx)).children(self.strips(cx));
                         match self.wide() {
                             true => d.child(
                                 div()

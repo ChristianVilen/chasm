@@ -131,7 +131,7 @@ impl Node {
 }
 
 /// The names of the files at `paths`, or how many there are.
-fn files_named(paths: &[String], total: usize) -> String {
+pub(in crate::changes) fn files_named(paths: &[String], total: usize) -> String {
     match paths {
         [one] if total <= 1 => basename(one).to_owned(),
         _ => plural(total.max(paths.len()), "file", "files"),
@@ -546,7 +546,10 @@ impl ChangesView {
                 let end = match row {
                     Row::Todo(_) => small("to do", cx),
                     Row::Stopped => {
-                        let conflicts = shown.rebase().is_some_and(|r| r.conflicts_total > 0);
+                        let conflicts = shown.rebase().is_some_and(|r| {
+                            r.conflicts_total as usize > r.conflicts.len()
+                                || r.conflicts.iter().any(|c| !c.resolved)
+                        });
                         small(if conflicts { "conflict" } else { "stopped" }, cx)
                             .text_color(style::wait())
                     }
@@ -779,8 +782,9 @@ impl ChangesView {
                 1 => "This commit is on no branch".to_owned(),
                 n => format!("These {} are on no branch", plural(n, "commit", "commits")),
             };
+            let what = subject(what).flex_1().text_color(style::wait());
             return row
-                .child(subject(what).flex_1().text_color(style::wait()))
+                .children(self.branch_maker(what.into_any_element(), cx))
                 .into_any_element();
         }
         let open = self.base_open(shown.history);
@@ -794,6 +798,7 @@ impl ChangesView {
             false => self.panel_size.get().width,
         };
         let has = match (new, &conflicts) {
+            (0, _) if own == 0 && self.has_landed() => "has everything".to_owned(),
             (0, _) => "has nothing new".to_owned(),
             (n, Some(_)) if width < px(380.) => format!("{n} new"),
             (n, Some(_)) if width < px(TIGHT) => format!("has {n} new"),
@@ -817,8 +822,9 @@ impl ChangesView {
                     .ty_beside(style::ty::LABEL.mono(), style::ty::UI, cx)
                     .text_color(style::text()),
             )
-            .child(
-                div()
+            .child(match self.base_busy() {
+                Some(busy) => busy,
+                None => div()
                     .min_w_0()
                     .flex()
                     .overflow_hidden()
@@ -830,8 +836,9 @@ impl ChangesView {
                         subject(format!("conflicts in {files}"))
                             .ml(style::space::S4)
                             .text_color(style::wait())
-                    })),
-            )
+                    }))
+                    .into_any_element(),
+            })
             .child(
                 icon(
                     if open {
@@ -841,8 +848,11 @@ impl ChangesView {
                     },
                     style::icon::I10,
                 )
+                .flex_none()
                 .text_color(style::faint()),
             )
+            .child(div().flex_1())
+            .children(self.base_actions(cx))
             .into_any_element()
     }
 
@@ -989,7 +999,10 @@ impl ChangesView {
             .debug_selector(|| "changes-history-closed".into())
             .child(self.opener(cx))
             .children(work)
-            .children(news)
+            .map(|d| match news {
+                Some(news) => d.child(news),
+                None => d.children(self.closed_merge(cx)),
+            })
             .children(self.steppers(cx))
             .into_any_element()
     }
@@ -1019,64 +1032,6 @@ impl ChangesView {
                 })
                 .into_any_element()
         })
-    }
-
-    /// The rebase that stopped, over the commits.
-    pub(in crate::changes) fn rebase_strip(&self) -> Option<AnyElement> {
-        let shown = self.shown()?;
-        let rebase = shown.rebase()?;
-        let at = rebase.done as usize + 1;
-        let of = at + rebase.left as usize;
-        let title = match rebase.commit {
-            Some(_) => format!("Rebase stopped at commit {at} of {of}"),
-            None => "Rebase stopped between two commits".to_owned(),
-        };
-        let base = (shown.history.base.as_ref()).map_or("the base", |b| b.name.as_str());
-        let mut says = Vec::new();
-        let files: Vec<String> = rebase.conflicts.iter().map(|c| c.path.clone()).collect();
-        if !files.is_empty() {
-            let named = files_named(&files, rebase.conflicts_total as usize);
-            says.push(format!("{named} changed on {base} too."));
-        }
-        if rebase.done > 0 {
-            says.push(format!(
-                "{} {} already moved over.",
-                plural(rebase.done as usize, "commit", "commits"),
-                if rebase.done == 1 { "is" } else { "are" }
-            ));
-        }
-        Some(
-            div()
-                .flex_none()
-                .px(style::space::S12)
-                .pt(style::space::S9)
-                .pb(style::space::S10)
-                .border_b_1()
-                .border_color(style::border())
-                .bg(style::mix(style::wait(), 0.09, style::bg()))
-                .debug_selector(|| "changes-rebase".into())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(style::space::S8)
-                        .ty(style::ty::UI)
-                        .text_color(style::strong())
-                        .child(icon(Icon::Warn, style::icon::I14).text_color(style::wait()))
-                        .child(subject(title)),
-                )
-                .when(!says.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .ml(style::r(22.))
-                            .mt(style::space::S2)
-                            .ty(style::ty::LABEL)
-                            .text_color(style::text2())
-                            .child(says.join(" ")),
-                    )
-                })
-                .into_any_element(),
-        )
     }
 }
 

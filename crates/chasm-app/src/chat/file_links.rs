@@ -1513,6 +1513,7 @@ mod tests {
             turn: None,
             line: Some(3),
             exists: true,
+            discards: None,
         };
         assert_eq!(asked.take(), [(cited, point(px(5.), px(6.)))]);
 

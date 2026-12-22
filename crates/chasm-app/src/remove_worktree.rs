@@ -2141,6 +2141,14 @@ mod tests {
     }
 
     #[gpui::test]
+    fn changes_a_rebase_set_aside_require_review(cx: &mut TestAppContext) {
+        let aside = inspection(serde_json::json!({"set_aside": ["notes.txt"]}));
+        let (_sheet, cx) = mount_with(cx, aside);
+        assert!(shown(cx));
+        assert!(acted(cx).is_empty());
+    }
+
+    #[gpui::test]
     fn outside_processes_require_review_with_branch_deletion_checked(cx: &mut TestAppContext) {
         let (sheet, cx) = mount(cx);
         assert!(acted(cx).is_empty());
@@ -2166,6 +2174,8 @@ mod tests {
         // Work only here: untracked files, or commits the merge didn't take.
         let untracked = inspection(serde_json::json!({"untracked": ["notes.txt"]}));
         assert!(!clear(&clean, &untracked, &[], &[]));
+        let aside = inspection(serde_json::json!({"set_aside": ["notes.txt"]}));
+        assert!(!clear(&clean, &aside, &[], &[]));
         let unmerged = inspection(serde_json::json!({"unpushed_count": 2}));
         assert!(!clear(&clean, &unmerged, &[], &[]));
         // Conflicts or dirty submodules: no token to remove it with.

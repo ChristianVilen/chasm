@@ -14,7 +14,9 @@ use gpui::{
     Subscription, Task, Window,
 };
 
-use super::{PendingSheet, Shell};
+use super::rebase::BranchBusy;
+use super::toasts::ToastAction;
+use super::{Notice, PendingSheet, Shell};
 use crate::actions::Actions;
 use crate::actions::focus::FocusOp;
 use crate::changes::{ChangesEvent, ChangesView, Recipient};
@@ -1104,6 +1106,35 @@ impl Shell {
                     prompt,
                     title,
                 } => this.show_prompt(*session, *prompt, title, cx),
+                ChangesEvent::Said { text, undo } => {
+                    let undo = undo.clone().map(ToastAction::UndoGit);
+                    this.toast(text.clone(), undo, cx);
+                }
+                ChangesEvent::Undone(id) => this.retire_undo(*id, cx),
+                ChangesEvent::Failed(why) => {
+                    this.notice = Some(Notice::Failed(why.clone()));
+                    cx.notify();
+                }
+                ChangesEvent::Rebase(worktree, seen) => {
+                    this.start_rebase(worktree.clone(), Some(seen.clone()), cx)
+                }
+                ChangesEvent::Merge(worktree) => this.merge_worktree_in(worktree.clone(), cx),
+                ChangesEvent::MergeAndRemove(worktree) => {
+                    this.pending_sheet = Some(PendingSheet::Remove {
+                        worktree: worktree.clone(),
+                        merge: true,
+                    });
+                    cx.notify();
+                }
+                ChangesEvent::CreatePullRequest(worktree) => {
+                    this.create_pull_request_in(worktree.clone(), cx)
+                }
+                ChangesEvent::ChangeBase(worktree, at) => {
+                    this.ask_base_branches(worktree.clone(), *at, cx)
+                }
+                ChangesEvent::EditAt(path, line, worktree) => {
+                    this.edit_file(path.clone(), *line, Some(worktree), cx)
+                }
             });
             Changes {
                 view,
@@ -1367,10 +1398,46 @@ impl Shell {
             .map(|a| (a.id, a.title.clone()))
             .collect();
         let chat = self.selected_chat().map(|chat| chat.downgrade());
+        let standing = (worktree.as_ref())
+            .map(|w| self.standing(w, cx))
+            .unwrap_or_default();
         view.update(cx, |view, cx| {
             view.set_agents(titles, chat, cx);
-            view.set_target(worktree, recipient, cx)
+            let asked = view.set_target(worktree, recipient, cx);
+            view.set_standing(standing, cx);
+            asked
         })
+    }
+
+    /// What the changes panel can't tell of `worktree` by itself.
+    fn standing(&self, worktree: &WorktreeRef, cx: &App) -> crate::changes::Standing {
+        use chasm_protocol::MergeState;
+        let merge = self.worktree_merge(worktree).map(|m| &m.state);
+        let busy = match (self.branch_busy(worktree), merge) {
+            (Some(BranchBusy::Rebasing), _) => Some("rebasing"),
+            (_, Some(MergeState::Queued { .. })) => Some("waiting to merge"),
+            (_, Some(MergeState::Running { hook: Some(_), .. })) => Some("running the checks"),
+            (Some(BranchBusy::Merging), _) | (_, Some(MergeState::Running { .. })) => {
+                Some("merging")
+            }
+            _ => None,
+        };
+        let group = self.model.worktree(worktree).map(|(_, group)| group);
+        let at_work = |a: &&AgentRow| {
+            matches!(
+                a.status,
+                SessionStatus::Working {} | SessionStatus::Blocked {}
+            )
+        };
+        crate::changes::Standing {
+            offline: !self.hub.read(cx).state().can_act(),
+            pr: group.and_then(|g| g.pr.clone()),
+            busy: busy.map(str::to_owned),
+            landed: matches!(merge, Some(MergeState::Landed { .. })),
+            working: group
+                .and_then(|g| g.agents.iter().find(at_work))
+                .map(|a| crate::harness::short_name(a.harness)),
+        }
     }
 
     /// Stops showing a page, so what's selected takes

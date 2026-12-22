@@ -505,6 +505,14 @@ impl Shell {
                             Box::new(crate::chat::ReferInChat(vec![reference])),
                             cx,
                         ),
+                        menu::Pick::Discard(worktree, path) => {
+                            if let Some(view) = this.shown_changes().cloned() {
+                                view.update(cx, |view, cx| match path {
+                                    Some(path) => view.discard_file(&worktree, &path, cx),
+                                    None => view.discard_all(&worktree, cx),
+                                });
+                            }
+                        }
                         menu::Pick::OpenDiff => {
                             if let Some(MenuTarget::File(file)) = target
                                 && let Some((session, prompt)) = file.turn

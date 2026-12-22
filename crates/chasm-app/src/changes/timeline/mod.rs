@@ -24,12 +24,13 @@ use super::*;
 use chasm_protocol::{HistoryCommit, WorktreeHistory};
 
 pub(super) use self::card::Card;
-pub(super) use self::draw::{bar_button, key_ring};
+pub(super) use self::draw::{bar_button, files_named, key_ring};
 pub(super) use self::keys::Area;
 pub(super) use self::keys::bindings;
 pub use self::menu::CommitMenu;
 pub(super) use self::rows::{Chosen, Row, Shown};
-use self::rows::{detached, dirty, find, own, successor};
+use self::rows::{detached, find, own, successor};
+pub(super) use self::rows::{dirty, own_total};
 
 /// The height of the row over the commits, in design pixels.
 const TOP: f32 = 34.;
@@ -91,6 +92,9 @@ pub(super) struct Timeline {
     /// is being read.
     emptied: Option<Changes>,
     wanted: Option<Wanted>,
+    /// A rebase asked for here stopped, and is to be shown once the history
+    /// tells where.
+    pub(super) stopping: bool,
     /// Asks for the scope picked to show though its files aren't read.
     switching: Option<Task<()>>,
     /// The base's row was opened or closed.
@@ -156,14 +160,22 @@ impl ChangesView {
     /// Asks for the history again, once the one asked for before is
     /// answered.
     pub(super) fn read_history(&mut self, cx: &mut Context<Self>) {
-        let Some(what) = self.history_want() else {
+        if self.history_want().is_none() {
             self.timeline.history = None;
             return;
-        };
+        }
         if self.timeline.req.is_some() {
             self.timeline.dirty = true;
             return;
         }
+        self.history_after_state(cx);
+    }
+
+    /// Asks for the history, the worktree's state having been told.
+    pub(super) fn ask_history(&mut self, cx: &mut Context<Self>) {
+        let Some(what) = self.history_want() else {
+            return;
+        };
         let me = cx.weak_entity();
         let id = self
             .hub
@@ -184,6 +196,7 @@ impl ChangesView {
         match &fetched.body {
             Ok(FetchBody::WorktreeHistory { history }) => {
                 self.timeline.failed = None;
+                self.acting.history_told();
                 self.take_history(history.clone(), cx);
             }
             Ok(other) => self.timeline.failed = Some(format!("chasmd answered {other:?}")),
@@ -243,7 +256,9 @@ impl ChangesView {
         };
         let everything = ChangeScope::Branch {};
         let scope = self.scope_picked().clone();
+        let stopped = now.rebase.is_some() && std::mem::take(&mut self.timeline.stopping);
         let to = match &scope {
+            _ if stopped => (scope != ChangeScope::Stopped {}).then_some(ChangeScope::Stopped {}),
             // A stopped rebase is what there is to see to.
             ChangeScope::Branch {} if self.scope_default && now.rebase.is_some() => {
                 Some(ChangeScope::Stopped {})
@@ -376,7 +391,7 @@ impl ChangesView {
             && self.next.is_none()
             && changes.files.is_empty()
             && !self.files().is_empty()
-            && self.timeline.req.is_some();
+            && (self.timeline.req.is_some() || self.acting.history_due());
         if wait {
             self.timeline.emptied = Some(changes.clone());
         }
@@ -418,6 +433,7 @@ impl ChangesView {
     pub(super) fn reset_timeline(&mut self) {
         self.timeline.base_open = None;
         self.timeline.wanted = None;
+        self.timeline.stopping = false;
         self.timeline.body_open = false;
     }
 }

@@ -34,6 +34,8 @@ pub struct FileTarget {
     pub line: Option<u32>,
     /// It was there when the menu opened, so it can be opened or revealed.
     pub exists: bool,
+    /// Its uncommitted changes show, which can be discarded.
+    pub discards: Option<crate::changes::Discards>,
 }
 
 impl FileTarget {
@@ -57,6 +59,7 @@ impl FileTarget {
             changed: true,
             turn: None,
             line: None,
+            discards: None,
         }
     }
 
@@ -79,6 +82,7 @@ impl FileTarget {
             turn: None,
             line,
             exists: path.exists(),
+            discards: None,
         }
     }
 

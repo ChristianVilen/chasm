@@ -348,6 +348,7 @@ impl ChangesView {
                                 dimmed
                             })),
                     )
+                    .children(self.discard_file_button("row", index, &group, cx))
                     .child(self.copy_path_button(index, &group, cx))
                     .when(commented > 0, |d| {
                         d.child(
@@ -418,7 +419,7 @@ impl ChangesView {
         let history =
             (self.timeline.history()).filter(|_| self.scope == (ChangeScope::Stopped {}))?;
         let conflicts = &history.rebase.as_ref()?.conflicts;
-        conflicts.iter().find(|c| c.path == path)
+        conflicts.iter().find(|c| c.path == path && !c.resolved)
     }
 
     /// What names each version of the lines in conflict in the file at
@@ -477,7 +478,10 @@ impl ChangesView {
             Some(Patch::Ready { prepared, .. }) => Some(prepared.unified(path)),
             _ => None,
         };
-        Some(FileTarget::at(root, root, path, diff))
+        Some(FileTarget {
+            discards: self.file_discards(index),
+            ..FileTarget::at(root, root, path, diff)
+        })
     }
 
     /// The button on the row of the file at `index` that copies its path,

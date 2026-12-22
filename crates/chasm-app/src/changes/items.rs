@@ -12,6 +12,8 @@ pub(super) enum Item {
     Note(usize),
     /// A row of its patch.
     Row(usize, usize),
+    /// Over hunk `1` of its uncommitted changes, which can be discarded.
+    Hunk(usize, usize),
     /// Its lines past what is shown.
     More(usize),
     /// Only its whitespace changed, and whitespace changes are hidden.
@@ -37,6 +39,7 @@ impl Item {
             Item::Header(_) => Item::Header(index),
             Item::Note(_) => Item::Note(index),
             Item::Row(_, row) => Item::Row(index, row),
+            Item::Hunk(_, k) => Item::Hunk(index, k),
             Item::More(_) => Item::More(index),
             Item::Whitespace(_) => Item::Whitespace(index),
             Item::Pair(_, k) => Item::Pair(index, k),
@@ -52,6 +55,7 @@ impl Item {
             Item::Header(f)
             | Item::Note(f)
             | Item::Row(f, _)
+            | Item::Hunk(f, _)
             | Item::More(f)
             | Item::Whitespace(f)
             | Item::Pair(f, _)
@@ -196,10 +200,25 @@ impl ChangesView {
                 None => Item::Draft(index),
             }));
         };
+        // Between hunks that can be discarded is their line, not a gap.
+        let bars = self.hunks_of(index).is_some();
+        let mut hunks = 0;
+        let mut bar = |items: &mut Vec<Item>, row: Option<usize>| {
+            let gap = row.is_none_or(|row| review::line(prepared, row).is_none());
+            if bars && gap {
+                items.push(Item::Hunk(index, hunks));
+                hunks += 1;
+            }
+            bars && gap
+        };
+        bar(&mut items, None);
         let mut pairs = None;
         if self.split_on {
             let split = review::pairs(prepared);
             for (k, pair) in split.iter().enumerate() {
+                if bar(&mut items, pair.old.or(pair.new)) {
+                    continue;
+                }
                 items.push(Item::Pair(index, k));
                 // A comment opens under the pair its last line is in.
                 let rows = if pair.old == pair.new {
@@ -212,6 +231,9 @@ impl ChangesView {
             pairs = Some(split);
         } else {
             for row in 0..prepared.rows.len() {
+                if bar(&mut items, Some(row)) {
+                    continue;
+                }
                 items.push(Item::Row(index, row));
                 cards(&mut items, [Some(row), None]);
             }

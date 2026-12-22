@@ -15,6 +15,8 @@ use crate::style::Pressable;
 pub struct CommitMenu {
     pub reference: GitReference,
     pub commit: Option<MenuCommit>,
+    /// It is the uncommitted changes', which can be discarded.
+    pub discards: Option<Discards>,
 }
 
 /// The commit a row's menu is for, when it is for one.
@@ -31,6 +33,8 @@ pub struct MenuCommit {
 /// What the header's menu does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeaderPick {
+    Undo,
+    DiscardAll,
     ByTurn,
     CopyBranch,
     Refresh,
@@ -143,6 +147,8 @@ impl ChangesView {
         let Some(reference) = self.reference_at(row, cx) else {
             return;
         };
+        let alone = row == Row::Work && reference == GitReference::uncommitted();
+        let discards = alone.then(|| self.all_discards()).flatten();
         let commit = (self.shown())
             .filter(|_| matches!(reference, GitReference::Commit(_)))
             .and_then(|s| s.commit_of(row))
@@ -157,7 +163,11 @@ impl ChangesView {
                 pushed: commit.pushed,
             });
         cx.emit(ChangesEvent::CommitMenu(
-            Box::new(CommitMenu { reference, commit }),
+            Box::new(CommitMenu {
+                discards,
+                reference,
+                commit,
+            }),
             at,
         ));
     }
@@ -175,23 +185,55 @@ impl ChangesView {
         };
         let branch = history.is_some_and(|h| h.branch.is_some());
         let diff = !self.items.is_empty();
-        vec![
+        let blocked = self.blocked();
+        let undo = match self.undoable() {
+            Some(undo) => MenuItem::action(format!("Undo: {}", undo.said), HeaderPick::Undo)
+                .enabled(blocked.is_none()),
+            None => MenuItem::action("Nothing to undo", HeaderPick::Undo).enabled(false),
+        };
+        let undo = match &blocked {
+            Some(why) => undo.detail(why.short.clone()),
+            None => undo.detail(chasm_editor::by_platform!("⌘Z", "Ctrl+Z")),
+        };
+        let mut items = vec![
+            undo,
+            MenuItem::separator(),
             MenuItem::action(by_turn, HeaderPick::ByTurn)
                 .detail("T")
                 .checked(self.by_turn && turns)
                 .enabled(turns),
             MenuItem::separator(),
+        ];
+        if self.discards() {
+            items.push(
+                MenuItem::action("Discard all uncommitted", HeaderPick::DiscardAll)
+                    .enabled(blocked.is_none())
+                    .when_some(blocked.map(|b| b.short), MenuItem::detail),
+            );
+        }
+        items.extend([
             MenuItem::action("Copy branch name", HeaderPick::CopyBranch).enabled(branch),
             MenuItem::action("Refresh", HeaderPick::Refresh),
             keyed("Find in the diff", HeaderPick::Find, Cmd::Find).enabled(diff),
             MenuItem::separator(),
             MenuItem::action("Keys", HeaderPick::Keys).detail("?"),
-        ]
+        ]);
+        items
     }
 
     fn header_picked(&mut self, pick: HeaderPick, window: &mut Window, cx: &mut Context<Self>) {
         self.timeline.menu_open = false;
         match pick {
+            HeaderPick::Undo => {
+                if let Some(undo) = self.undoable() {
+                    self.undo(undo, cx);
+                }
+            }
+            HeaderPick::DiscardAll => {
+                if let Some(worktree) = self.worktree.clone() {
+                    self.discard_all(&worktree, cx);
+                }
+            }
             HeaderPick::ByTurn => {
                 let open = self.timeline_open();
                 // Asked for with the list closed, it opens so grouped.

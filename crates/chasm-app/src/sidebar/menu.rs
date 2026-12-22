@@ -33,6 +33,9 @@ pub enum Pick {
     ActAll(Vec<SessionId>, FocusOp),
     /// Orders the sidebar so.
     Sort(chasm_model::config::SidebarSort),
+    /// Discards the uncommitted changes of the worktree's file at that
+    /// path, or all of them.
+    Discard(WorktreeRef, Option<String>),
     /// Opens the session.
     Show(SessionId),
     /// Hands the session over to an agent of that harness.
@@ -1377,7 +1380,19 @@ pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> 
     if file.turn.is_some() {
         items.push(item("Open diff", None, Pick::OpenDiff));
     }
+    if let Some(discards) = &file.discards {
+        items.push(separator());
+        items.push(discard("Discard changes", discards, Some(&file.path)));
+    }
     items
+}
+
+fn discard(label: &str, of: &crate::changes::Discards, path: Option<&str>) -> MenuItem<Pick> {
+    let pick = Pick::Discard(of.worktree.clone(), path.map(str::to_owned));
+    match &of.blocked {
+        Some(why) => disabled(label.to_owned(), Some(why.clone()), pick),
+        None => item(label.to_owned(), None, pick),
+    }
 }
 
 /// The menu of a row of the changes panel's timeline, `github` being the
@@ -1389,6 +1404,9 @@ pub fn commit_menu(of: &crate::changes::CommitMenu, github: Option<&str>) -> Vec
         Some(click.to_owned()),
         Pick::Refer(of.reference.clone()),
     )];
+    if let Some(discards) = &of.discards {
+        items.push(discard("Discard all", discards, None));
+    }
     let Some(commit) = &of.commit else {
         return items;
     };
@@ -2014,6 +2032,7 @@ pub(crate) mod tests {
             turn: None,
             line: None,
             exists: true,
+            discards: None,
         };
         let items = file_menu(&file);
         assert_eq!(items[0].action, Some(Pick::Copy("src/a.rs".into())));
@@ -2027,6 +2046,7 @@ pub(crate) mod tests {
         let gone = crate::file_actions::FileTarget {
             diff: None,
             exists: false,
+            discards: None,
             ..file
         };
         assert_eq!(
