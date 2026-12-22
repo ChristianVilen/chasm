@@ -2001,6 +2001,7 @@ impl ChatView {
                 .or(opens.then_some("Open"))
                 .or(own)
                 .unwrap_or(match (turn.running, mode) {
+                    (None, _) if self.setup_row().is_some() => "Send when ready",
                     (None, _) if follow_up => "Queue",
                     (None, _) => "Send",
                     (Some(_), SendMode::Steer) => "Steer",
@@ -2038,6 +2039,13 @@ impl ChatView {
                 .into_any_element()
         };
         let held = self.setup_row().is_some();
+        // While it runs, the button says when the prompt goes.
+        let setup_stopped = self.setup_row().is_some_and(|row| {
+            matches!(
+                row.state,
+                WorktreeOpState::Failed { .. } | WorktreeOpState::Interrupted {}
+            )
+        });
         let hint: Option<AnyElement> = if turn.unsupported {
             Some(hint_text(
                 "Deny the request or interrupt to go on",
@@ -2056,21 +2064,6 @@ impl ChatView {
             Some(hint_text(hint, style::wait()))
         } else if idle_goal {
             Some(hint_text(super::goal::idle_hint(harness), style::wait()))
-        } else if held {
-            let stopped = self.setup_row().is_some_and(|row| {
-                matches!(
-                    row.state,
-                    WorktreeOpState::Failed { .. } | WorktreeOpState::Interrupted {}
-                )
-            });
-            Some(hint_text(
-                if stopped {
-                    "Sends once setup is retried or continued"
-                } else {
-                    "Sends when the worktree is ready"
-                },
-                style::wait(),
-            ))
         } else if turn.running.is_some()
             && !empty
             && own.is_none()
@@ -2105,8 +2098,10 @@ impl ChatView {
                     let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
                     SharedString::from(if waiting {
                         "Add more while you wait"
+                    } else if setup_stopped {
+                        "Write the first prompt"
                     } else {
-                        "Write the first prompt while the worktree is set up"
+                        "Write the first prompt while the branch opens"
                     })
                 }
                 None => self.placeholder(follow_up, cx),

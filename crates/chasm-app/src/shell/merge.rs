@@ -152,26 +152,32 @@ impl Shell {
         for project in &self.model.projects {
             for w in &project.worktrees {
                 let Some(setup) = w.setup else { continue };
-                let (state, detail) = match setup {
-                    Setup::Running => (WorktreeOpState::SettingUp, "Its setup runs"),
-                    Setup::Failed => (WorktreeOpState::SetupFailed, "A step of its setup failed"),
-                    Setup::Interrupted => (
-                        WorktreeOpState::SetupInterrupted,
-                        "chasmd stopped during its setup",
-                    ),
+                let detail = match setup {
+                    Setup::Running(_) => "Its setup runs",
+                    Setup::Failed(_) => "A step of its setup failed",
+                    Setup::Interrupted => "chasmd stopped during its setup",
                 };
                 let worktree = WorktreeRef {
                     project: project.id.clone(),
                     path: w.path.clone(),
                 };
                 let op = WorktreeOp {
-                    state,
+                    state: WorktreeOpState::Setup(setup),
                     detail: detail.into(),
                     sheet: false,
                     merge: None,
                 };
                 ops.insert(worktree, op);
             }
+        }
+        for worktree in self.ready_setups() {
+            let op = || WorktreeOp {
+                state: WorktreeOpState::Ready,
+                detail: "Its setup is done".into(),
+                sheet: false,
+                merge: None,
+            };
+            ops.entry(worktree.clone()).or_insert_with(op);
         }
         for m in self.model.merges.values() {
             if (ops.get(&m.worktree)).is_some_and(|op: &WorktreeOp| op.merge.is_some()) {

@@ -1675,12 +1675,18 @@ impl ChatView {
             .collect();
         let queued = (!waiting.is_empty()).then(|| {
             let running = matches!(live.state.turn, TurnState::Running { .. });
+            let filled = self.setup_row().is_none_or(|row| !row.placed);
             let setup = self.setup_row().map(|row| &row.state);
             let held = setup.is_some();
             // A setup that stopped short holds the queue until the user
             // retries or continues it.
             let stopped = match setup {
-                Some(WorktreeOpState::Failed { .. }) => Some(("held: setup failed", style::fail())),
+                Some(WorktreeOpState::Failed { .. }) if filled => {
+                    Some(("held: setup failed", style::fail()))
+                }
+                Some(WorktreeOpState::Failed { .. }) => {
+                    Some(("held: the branch didn't open", style::fail()))
+                }
                 Some(WorktreeOpState::Interrupted {}) => {
                     Some(("held: setup interrupted", style::wait()))
                 }
@@ -1702,7 +1708,7 @@ impl ChatView {
                             if stopped.is_some() {
                                 " · "
                             } else if held {
-                                " · runs after setup"
+                                " · sends when the branch is ready"
                             } else if running {
                                 " · runs after this turn"
                             } else {

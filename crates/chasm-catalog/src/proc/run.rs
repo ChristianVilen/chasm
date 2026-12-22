@@ -64,6 +64,8 @@ pub struct Run {
 
 #[derive(Default)]
 struct Lines {
+    /// A carriage return ends a line too, as one drawn over does.
+    redrawn: bool,
     partial: [Vec<u8>; 2],
     ready: Vec<String>,
 }
@@ -71,7 +73,8 @@ struct Lines {
 impl Lines {
     fn push(&mut self, i: usize, mut bytes: &[u8]) {
         loop {
-            let at = bytes.iter().position(|&b| b == b'\n');
+            let ends = |b: &u8| *b == b'\n' || self.redrawn && *b == b'\r';
+            let at = bytes.iter().position(ends);
             let (line, rest) = match at {
                 Some(at) => (&bytes[..at], Some(&bytes[at + 1..])),
                 None => (bytes, None),
@@ -227,6 +230,17 @@ impl Run {
     pub fn spawn_lines(cmd: &mut Command) -> io::Result<Self> {
         let mut run = Self::spawn(cmd, 0)?;
         run.lines = Some(Lines::default());
+        Ok(run)
+    }
+
+    /// [`Run::spawn_lines`] for a command that redraws a line, such as one
+    /// showing its progress: each drawing of it is a line.
+    pub fn spawn_redrawn(cmd: &mut Command) -> io::Result<Self> {
+        let mut run = Self::spawn_lines(cmd)?;
+        run.lines = Some(Lines {
+            redrawn: true,
+            ..Lines::default()
+        });
         Ok(run)
     }
 

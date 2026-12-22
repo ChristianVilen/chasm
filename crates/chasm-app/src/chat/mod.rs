@@ -140,6 +140,8 @@ pub struct ChatView {
     /// drops, and nothing that acts on the session.
     archived: bool,
     checkout_missing: bool,
+    /// The branch it was opened on, as it was picked.
+    about: Option<crate::branch_picker::About>,
     /// Files chosen in the file picker while the chat wasn't active, taken
     /// into the composer once it is.
     picked: Vec<std::path::PathBuf>,
@@ -725,6 +727,7 @@ impl ChatView {
             mode,
             archived: false,
             checkout_missing: false,
+            about: None,
             picked: Vec::new(),
             hub,
             actions_shown: actions.read(cx).chat_shown(session),

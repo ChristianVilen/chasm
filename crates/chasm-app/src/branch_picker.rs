@@ -90,11 +90,25 @@ pub struct Pull {
     pub title: String,
 }
 
+/// What the picker knew of a branch or pull request that was picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct About {
+    /// The pull request's title, or the branch's name.
+    pub title: String,
+    pub number: Option<u64>,
+    pub author: String,
+    pub at_ms: Option<i64>,
+    /// `at_ms` is its last commit's time, not its pull request's last
+    /// change.
+    pub commit: bool,
+}
+
 pub enum PickerEvent {
     /// `other`: with a shell alone rather than an agent.
     Picked {
         project: ProjectId,
         what: Picked,
+        about: Option<Box<About>>,
         other: bool,
         key: Option<&'static str>,
     },
@@ -220,6 +234,8 @@ struct Row {
     pull: Option<OpenPullRequest>,
     author: String,
     at_ms: Option<i64>,
+    /// `at_ms` is its last commit's.
+    commit: bool,
     /// The characters of `name` the query matched.
     hits: Vec<usize>,
 }
@@ -234,8 +250,26 @@ impl Row {
             pull: None,
             author: String::new(),
             at_ms: None,
+            commit: false,
             hits: Vec::new(),
         }
+    }
+
+    /// `None` for a new branch, and for a pull request no list told of.
+    fn about(&self) -> Option<About> {
+        if self.is_new() || (self.author.is_empty() && self.at_ms.is_none()) {
+            return None;
+        }
+        Some(About {
+            title: match &self.pull {
+                Some(pull) => pull.title.clone(),
+                None => self.name[self.place..].to_owned(),
+            },
+            number: self.pull.as_ref().map(|p| p.number),
+            author: self.author.clone(),
+            at_ms: self.at_ms,
+            commit: self.commit,
+        })
     }
 
     fn is_new(&self) -> bool {
@@ -315,7 +349,11 @@ fn rows(project: &ProjectId, known: &Known, model: &SidebarModel) -> Vec<Row> {
             what,
             place: b.name.len() - b.short().len(),
             name: b.name.clone(),
-            author: b.author.clone(),
+            // One never fetched has no commit that names its author.
+            author: (pull.as_ref())
+                .filter(|_| b.author.is_empty())
+                .map_or_else(|| b.author.clone(), |p| p.author.clone()),
+            commit: b.at_ms.is_some(),
             at_ms: b.at_ms.or(pull.as_ref().and_then(|p| p.updated_ms)),
             pull,
             hits: Vec::new(),
@@ -345,6 +383,7 @@ fn rows(project: &ProjectId, known: &Known, model: &SidebarModel) -> Vec<Row> {
             name: branch,
             author: p.author.clone(),
             at_ms: p.updated_ms,
+            commit: false,
             pull: Some(p.clone()),
             hits: Vec::new(),
         });
@@ -752,6 +791,7 @@ impl BranchPicker {
         cx.emit(PickerEvent::Picked {
             project: self.project().clone(),
             what: row.what.clone(),
+            about: row.about().map(Box::new),
             other: other && self.mode == Mode::Open,
             key,
         });
@@ -1258,6 +1298,34 @@ mod tests {
         assert!(matches!(&found[0].2, Picked::Worktree(w) if w.path == "/topic"));
         assert!(matches!(&found[1].2, Picked::Branch(b) if b.pull == Some(2)));
         assert!(matches!(&found[4].2, Picked::Pull(p) if p.number == 3));
+    }
+
+    #[test]
+    fn what_was_picked_is_told_of_as_far_as_it_is_known() {
+        let unfetched = |name: &str| CheckoutBranch {
+            author: String::new(),
+            ..branch(name, Some("origin"), None)
+        };
+        let known = known(
+            vec![
+                unfetched("origin/fix"),
+                unfetched("origin/new"),
+                branch("origin/old", Some("origin"), Some(4)),
+            ],
+            vec![pull(2, "fix", "", None)],
+        );
+        let about = |name: &str| {
+            let rows = listed(&known);
+            rows.iter().find(|r| r.name == name).unwrap().about()
+        };
+        let fix = about("origin/fix").unwrap();
+        assert_eq!((fix.title.as_str(), fix.number), ("Uploads stall", Some(2)));
+        assert_eq!((fix.author.as_str(), fix.commit), ("mira", false));
+        // Nothing but its name is known before it is fetched.
+        assert_eq!(about("origin/new"), None);
+        let old = about("origin/old").unwrap();
+        assert_eq!((old.title.as_str(), old.commit), ("old", true));
+        assert_eq!(old.author, "Mira Kowalczyk");
     }
 
     #[test]

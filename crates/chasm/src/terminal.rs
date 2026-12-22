@@ -647,6 +647,7 @@ fn read(paths: &ChannelPaths, terminal: TerminalId, lines: u64, json: bool) -> R
 fn line(t: &TerminalRow) -> String {
     use chasm_protocol::TerminalLifecycle as L;
     let state = match &t.lifecycle {
+        L::Waiting {} => "waiting for setup".to_owned(),
         L::Starting {} => "starting".to_owned(),
         L::Running {} => "running".to_owned(),
         L::Exited {

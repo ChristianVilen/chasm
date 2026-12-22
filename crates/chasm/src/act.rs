@@ -287,7 +287,10 @@ enum Command {
     RemoveAnyway(OpRun),
     /// Skip the step a worktree creation stopped at and run the rest
     ContinueWorktreeOp(OpRun),
-    /// Stop a worktree operation's running step
+    /// End the running step of a worktree creation and run the rest
+    SkipWorktreeStep(OpRun),
+    /// Stop a worktree operation's running step. A creation still without
+    /// its files is undone
     StopWorktreeOp(OpRun),
     /// Forget a failed or interrupted worktree operation
     DismissWorktreeOp(OpRun),
@@ -310,6 +313,8 @@ enum Command {
     MergeWorktree(WorktreeArgs),
     /// End a terminal's shell and close it
     CloseTerminal { terminal: TerminalId },
+    /// Start a terminal that waits for its worktree's setup now
+    StartTerminal { terminal: TerminalId },
     /// Start an interactive shell again in a pane whose terminal's run
     /// `run` ended, in the directory that run was last in
     ReopenTerminal {
@@ -682,6 +687,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             rebase_busy: false,
         },
         Command::CloseTerminal { terminal } => Action::CloseTerminal { terminal },
+        Command::StartTerminal { terminal } => Action::StartTerminal { terminal },
         Command::DismissRunaway { pid, start_us } => Action::DismissRunaway { pid, start_us },
         Command::StopJob { pid, start_us } => Action::StopJob { pid, start_us },
         Command::StopAgent { session, run } => Action::StopAgent {
@@ -787,6 +793,9 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         Command::RetryWorktreeOp(OpRun { op, attempt }) => Action::RetryWorktreeOp { op, attempt },
         Command::ContinueWorktreeOp(OpRun { op, attempt }) => {
             Action::ContinueWorktreeOp { op, attempt }
+        }
+        Command::SkipWorktreeStep(OpRun { op, attempt }) => {
+            Action::SkipWorktreeStep { op, attempt }
         }
         Command::StopWorktreeOp(OpRun { op, attempt }) => Action::StopWorktreeOp { op, attempt },
         Command::DismissWorktreeOp(OpRun { op, attempt }) => {

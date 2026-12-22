@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use chasm_config::SpinnerStyle;
 use gpui::{
     AnyElement, App, Background, BorderStyle, Bounds, ContentMask, Corners, Div, Edges, ElementId,
-    EntityId, Font, Global, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Position,
-    Rgba, SharedString, Size, Style, Svg, TextAlign, TextRun, TransformationMatrix, Window, div,
-    fill, percentage, point, prelude::*, px, quad, size,
+    EntityId, Font, Global, GlobalElementId, Hsla, InspectorElementId, LayoutId, Length, Pixels,
+    Position, Rgba, SharedString, Size, Style, Svg, TextAlign, TextRun, TransformationMatrix,
+    Window, div, fill, percentage, point, prelude::*, px, quad, size,
 };
 
 use crate::tokens::motion;
@@ -976,8 +976,20 @@ pub fn pulse(
     period: Duration,
 ) -> AnyElement {
     Live::Pulse {
-        size,
+        size: Some(size),
         radius,
+        color,
+        low,
+        period,
+    }
+    .into_any_element()
+}
+
+/// A [`pulse`] that fills the element it is in.
+pub fn pulse_fill(color: Hsla, low: f32, period: Duration) -> AnyElement {
+    Live::Pulse {
+        size: None,
+        radius: Pixels::ZERO,
         color,
         low,
         period,
@@ -1062,7 +1074,8 @@ enum Live {
         color: Hsla,
     },
     Pulse {
-        size: Size<Pixels>,
+        /// `None` to fill its parent.
+        size: Option<Size<Pixels>>,
         radius: Pixels,
         color: Hsla,
         low: f32,
@@ -1125,14 +1138,17 @@ impl Element for Live {
                     .text_system()
                     .shape_line(text.text.clone(), font_size, &[run], None)
                     .width;
-                (size(width.ceil(), line_height), Ink::Shimmer(text))
+                (
+                    size(width.ceil(), line_height).map(Length::from),
+                    Ink::Shimmer(text),
+                )
             }
             Live::Caret {
                 size,
                 radius,
                 color,
             } => (
-                size.map(|d| d * (window.rem_size() / crate::tokens::REM)),
+                size.map(|d| (d * (window.rem_size() / crate::tokens::REM)).into()),
                 Ink::Caret {
                     color: *color,
                     radius: *radius,
@@ -1147,7 +1163,10 @@ impl Element for Live {
             } => {
                 let scale = window.rem_size() / crate::tokens::REM;
                 (
-                    size.map(|d| d * scale),
+                    match size {
+                        Some(size) => size.map(|d| (d * scale).into()),
+                        None => Size::full(),
+                    },
                     Ink::Pulse {
                         color: *color,
                         radius: *radius * scale,
@@ -1159,7 +1178,7 @@ impl Element for Live {
         };
         let style = Style {
             flex_shrink: 0.,
-            size: extent.map(Into::into),
+            size: extent,
             ..Style::default()
         };
         (window.request_layout(style, None, cx), ink)

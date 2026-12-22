@@ -1446,6 +1446,7 @@ fn decide(
         | Action::RemoveAnyway { .. }
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }
+        | Action::SkipWorktreeStep { .. }
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. }
         | Action::UnlockWorktree { .. }
@@ -1526,6 +1527,7 @@ fn decide(
         | Action::EnsurePopup { .. }
         | Action::EnsureGlobalPopup { .. }
         | Action::RunPopup { .. }
+        | Action::StartTerminal { .. }
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. } => {
             let (reopen, popup, global) = match prepared.kind {

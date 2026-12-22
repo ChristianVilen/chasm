@@ -16,11 +16,20 @@
 //! [`WorktreeOpRow`]: at once when a step starts or ends, and with new
 //! output lines at most every [`PUBLISH_INTERVAL`].
 //!
-//! A create with an agent makes its session as soon as the checkout
-//! exists, before files and hooks: one transaction writes the session, its
-//! tab, its first prompt and the row's `session_id`. While the row is
-//! there the session [`holds`]: the scheduler starts no run for its
-//! prompts. A removal of the worktree ends a setup that stopped short: the
+//! A create first [places](chasm_worktree::CreatePlan::place) its worktree,
+//! empty, so that it is listed while its branch is fetched and its files
+//! are written; the row is `placed` until they are. With an agent it makes
+//! its session then: one transaction writes the session, its tab laid out
+//! as the config's `panes` say, its first prompt and the row's
+//! `session_id`. While the row is there the session [`holds`]: the
+//! scheduler starts no run for its prompts. No other session starts in the
+//! worktree while it is placed, and the terminals made in it wait
+//! ([`crate::terminal::hold`]): shells until it has its files, the panes'
+//! commands until setup ends. A placed create that is stopped or
+//! dismissed, or whose branch the remote doesn't have, is undone: its
+//! worktree goes, and its session is archived with what was queued for it
+//! stashed, or leaves no trace if nothing was typed.
+//! A removal of the worktree ends a setup that stopped short: the
 //! row goes and the session's queued prompts are stashed as drafts in the
 //! transaction that admits the removal, so none is sent. A create without a branch name has its branch named by
 //! `claude` from the prompt before it is planned, for at most
@@ -33,9 +42,8 @@
 //! for the global actor, then one transaction stores the receipt and
 //! either deletes the row (success, or a removal stopped by a change) or
 //! keeps it as failed, at the step that failed, with what a create was
-//! asked to start in the worktree once it is made. A create that succeeds
-//! lays out its session's tab as the config's `panes` say, in the same
-//! transaction, and its session's prompts go.
+//! asked to start in the worktree once it is made. Once a create succeeds,
+//! the commands its panes run start and its session's prompts go.
 //!
 //! A running row found when chasmd starts belongs to an operation it
 //! stopped during: what its hooks left running is stopped, and the row is
@@ -63,12 +71,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::{Catalog, Project, Tools};
-use chasm_model::{ActionId, Attachment, Harness, SessionId, TerminalId};
+use chasm_model::{ActionId, Attachment, Harness, SessionId};
 use chasm_protocol::{
     ActResult, Action, BusyReason, Created, FetchBody, FetchError, FetchReq, OpenPullRequest,
     ProjectId, Rejection, RemovalPolicy, RemovalReason, RemovedBranch, RemovedWorktree, SendMode,
-    ServerMsg, WorktreeAgentState, WorktreeFailure, WorktreeInspection, WorktreeOpKind,
-    WorktreeOpRow, WorktreeOpState, WorktreeStage,
+    ServerMsg, SetupStage, StepProgress, WorktreeAgentState, WorktreeFailure, WorktreeInspection,
+    WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeStage,
 };
 use chasm_run::session_dir::RUN_TOKEN_ENV;
 use chasm_shim_protocol::MAX_WRITE;
@@ -121,6 +129,8 @@ pub(crate) use store::{
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a running operation's new output is published.
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(250);
+/// How often how far its step is is published.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 /// The most lines, and bytes of them, an operation's row keeps.
 const LOG_LINES: usize = 200;
 const LOG_BYTES: usize = 32 * 1024;
@@ -206,6 +216,8 @@ struct Waiters {
 /// wake a [`Namer`] waiting on its condition variable without polling.
 struct Stop {
     flag: AtomicBool,
+    /// The flag ends the running step alone, for the next to run.
+    skip: AtomicBool,
     namer: Mutex<Option<Arc<NamingState>>>,
 }
 
@@ -213,6 +225,7 @@ impl Stop {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             flag: AtomicBool::new(false),
+            skip: AtomicBool::new(false),
             namer: Mutex::new(None),
         })
     }
@@ -226,8 +239,30 @@ impl Stop {
     }
 
     fn trigger(&self) {
+        self.set(false);
+    }
+
+    /// Ends the running step, which [`Self::skipped`] tells.
+    fn skip(&self) {
+        self.set(true);
+    }
+
+    /// Whether the running step is to be skipped, once: the next is not.
+    fn skipped(&self) -> bool {
+        let _namer = self.namer.lock().unwrap_or_else(|e| e.into_inner());
+        let skip = self.skip.swap(false, Ordering::AcqRel);
+        if skip {
+            self.flag.store(false, Ordering::Release);
+        }
+        skip
+    }
+
+    fn set(&self, skip: bool) {
         let state = {
             let namer = self.namer.lock().unwrap_or_else(|e| e.into_inner());
+            // A stop asked for stays one.
+            let stopped = self.is_stopped() && !self.skip.load(Ordering::Acquire);
+            self.skip.store(skip && !stopped, Ordering::Release);
             self.flag.store(true, Ordering::Release);
             namer.clone()
         };
@@ -362,6 +397,10 @@ struct Op {
     started_ms: i64,
     /// The session a create made in its worktree.
     session: Option<SessionId>,
+    /// A create's worktree is listed and doesn't have its files yet.
+    placed: bool,
+    /// This run undoes it.
+    undo: bool,
 }
 
 impl Op {
@@ -378,6 +417,27 @@ impl Op {
             Plan::Create(p) => &p.path,
             Plan::Remove(p) => &p.path,
         }
+    }
+
+    /// What a create's step `step` does.
+    fn stage(&self, step: usize) -> Option<SetupStage> {
+        use chasm_worktree::{Source, Step};
+        let Plan::Create(plan) = &self.plan else {
+            return None;
+        };
+        Some(match plan.steps.get(step)? {
+            Step::Fetch { .. } | Step::FetchBranch { .. } => SetupStage::Fetch {
+                remote: match &plan.source {
+                    Source::RemoteBranch { remote, .. } | Source::PullRequest { remote, .. } => {
+                        remote.clone()
+                    }
+                    _ => String::new(),
+                },
+            },
+            Step::Worktree | Step::Restore => SetupStage::Checkout {},
+            Step::Hook { .. } => SetupStage::Hook {},
+            Step::Files | Step::Name => SetupStage::Setup {},
+        })
     }
 
     fn row(&self, step: usize, state: WorktreeOpState) -> WorktreeOpRow {
@@ -412,6 +472,10 @@ impl Op {
             step: step as u32,
             state,
             attempt: self.action,
+            stage: self.stage(step),
+            progress: None,
+            step_started_ms: self.started_ms,
+            placed: self.placed,
             session: self.session,
             can_continue,
             log: Vec::new(),
@@ -434,6 +498,9 @@ struct ProgressState {
     log: VecDeque<String>,
     log_bytes: usize,
     dirty: bool,
+    /// How far the step is changed since the row was published.
+    moved: bool,
+    published: Instant,
     done: bool,
 }
 
@@ -446,6 +513,8 @@ impl Progress {
                 log,
                 row,
                 dirty: false,
+                moved: false,
+                published: Instant::now(),
                 done: false,
             }),
             wake: Condvar::new(),
@@ -462,6 +531,13 @@ impl Progress {
             st.row.log_truncated = true;
         }
         st.dirty = true;
+    }
+
+    /// Notes how far the running step is.
+    fn moved(&self, progress: StepProgress) {
+        let mut st = self.state.lock().unwrap();
+        st.row.progress = Some(progress);
+        st.moved = true;
     }
 
     /// The row now.
@@ -481,23 +557,28 @@ impl Progress {
         }
         change(&mut st.row);
         st.dirty = false;
+        st.moved = false;
+        st.published = Instant::now();
         let mut row = st.row.clone();
         row.log = st.log.iter().cloned().collect();
         publish(shared, row.id, Some(row));
     }
 
-    /// Publishes the row whenever lines arrived, at most every
+    /// Publishes the row whenever the step moved on, at most every
+    /// [`PROGRESS_INTERVAL`], or lines arrived, at most every
     /// [`PUBLISH_INTERVAL`], until [`Self::finish`].
     fn publish_until_done(&self, shared: &Shared) {
         let mut st = self.state.lock().unwrap();
         while !st.done {
-            if st.dirty {
+            if st.moved || st.dirty && st.published.elapsed() >= PUBLISH_INTERVAL {
                 st.dirty = false;
+                st.moved = false;
+                st.published = Instant::now();
                 let mut row = st.row.clone();
                 row.log = st.log.iter().cloned().collect();
                 publish(shared, row.id, Some(row));
             }
-            st = self.wake.wait_timeout(st, PUBLISH_INTERVAL).unwrap().0;
+            st = self.wake.wait_timeout(st, PROGRESS_INTERVAL).unwrap().0;
         }
     }
 
@@ -620,6 +701,20 @@ fn act_now(
             drop(running);
             return ack(shared, conn, action_id, result);
         }
+        Action::SkipWorktreeStep { op, attempt } => {
+            let result = skip(shared, &running, action_id, &hash, *op, *attempt);
+            drop(running);
+            return ack(shared, conn, action_id, result);
+        }
+        Action::DismissWorktreeOp { op, attempt } if undoes(shared, *op) => resume(
+            shared,
+            &running,
+            action_id,
+            &hash,
+            *op,
+            *attempt,
+            store::Resume::Undo,
+        ),
         Action::DismissWorktreeOp { op, attempt } => {
             let result = dismiss(shared, &running, action_id, &hash, *op, *attempt);
             drop(running);

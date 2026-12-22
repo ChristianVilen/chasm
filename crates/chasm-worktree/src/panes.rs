@@ -101,10 +101,9 @@ pub fn native(panes: &[chasm_config::worktree::Pane]) -> Option<PaneLayout> {
 /// The shell command a [`PaneKind::Command`] pane runs: the command, then
 /// the user's login shell in its place, so the pane stays usable after it
 /// ends, as a tmux pane workmux typed it into does. The terminal runs it
-/// with the login shell's `-c` and sets `SHELL`; `"$SHELL"` reads the same
-/// in POSIX shells and fish.
+/// with the login shell's `-c` and sets `SHELL`.
 pub fn interactive(command: &str) -> String {
-    format!("{command}\nexec \"$SHELL\" -l")
+    format!("{command}{}", chasm_config::worktree::THEN_SHELL)
 }
 
 #[cfg(test)]

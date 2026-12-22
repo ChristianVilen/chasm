@@ -346,6 +346,7 @@ fn fixtures_cover_every_variant() {
         ("WorktreeUpstream", variants::<WorktreeUpstream>()),
         ("WorktreeAgentState", variants::<WorktreeAgentState>()),
         ("WorktreeOpKind", variants::<WorktreeOpKind>()),
+        ("SetupStage", variants::<chasm_protocol::SetupStage>()),
         ("WorktreeOpState", variants::<WorktreeOpState>()),
         ("OutboxStatus", variants::<OutboxStatus>()),
         ("AttentionRank", variants::<AttentionRank>()),

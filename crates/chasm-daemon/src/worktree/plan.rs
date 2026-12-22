@@ -343,6 +343,8 @@ pub(super) fn plan(
             from: 0,
             started_ms: now_ms(),
             session: None,
+            placed: false,
+            undo: false,
         }),
         namer_asked.filter(|_| renames),
     ))

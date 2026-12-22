@@ -522,6 +522,10 @@ fn launch_progress_consumes_the_draft_once_even_offscreen(cx: &mut TestAppContex
         state: WorktreeOpState::Running {},
         attempt: op,
         session: Some(id(3)),
+        stage: Some(chasm_protocol::SetupStage::Hook {}),
+        progress: None,
+        step_started_ms: 0,
+        placed: false,
         can_continue: false,
         log: vec![],
         log_truncated: false,
@@ -902,6 +906,147 @@ fn an_exited_slot_gives_its_keys_to_the_new_run_unless_focus_moved(cx: &mut Test
     shell.update_in(cx, |s, w, cx| w.focus(&s.focus, cx));
     publish(cx, 10, 5, Life::Running {});
     shell.update_in(cx, |s, w, _| assert!(s.focus.is_focused(w)));
+}
+
+/// A tab of `/repo` beside its chat, whose terminal, running `command`,
+/// waits for the worktree's setup, and is selected.
+fn waiting<'a>(
+    cx: &'a mut TestAppContext,
+    command: Option<&str>,
+) -> (
+    Entity<Shell>,
+    chasm_protocol::TerminalRow,
+    &'a mut VisualTestContext,
+) {
+    use crate::sidebar::model::tests::terminal;
+    use chasm_protocol::layout::{Axis, Side};
+    use chasm_protocol::{TerminalKind, TerminalLifecycle};
+    cx.update(chasm_ui::theme::init);
+    let (shell, cx) = shown(cx, Start::Placed);
+    let (_, mut layout) = placement(cx);
+    let Row::Terminal(mut t) = terminal(3, "p", "/repo", TerminalKind::Shell) else {
+        unreachable!()
+    };
+    t.lifecycle = TerminalLifecycle::Waiting {};
+    t.command = command.map(|command| chasm_protocol::TerminalCommand {
+        command: command.into(),
+        name: None,
+    });
+    t.foreground = None;
+    index(
+        cx,
+        false,
+        vec![agent(2, SessionStatus::New {}), Row::Terminal(t.clone())],
+    );
+    layout
+        .split_background(
+            id(10),
+            id(11),
+            id(12),
+            id(13),
+            Binding::Terminal { terminal: t.id },
+            Axis::LeftRight,
+            Side::After,
+        )
+        .unwrap();
+    layout.select_pane(id(10), id(12)).unwrap();
+    layout.rev = LayoutRev(3);
+    workspace(cx, layout);
+    (shell, t, cx)
+}
+
+fn publish(cx: &mut VisualTestContext, seq: u64, row: Row) {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let topic = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(topic, false, seq, vec![row]), cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn what_is_typed_before_a_shell_runs_is_kept_for_it(cx: &mut TestAppContext) {
+    let (shell, mut t, cx) = waiting(cx, None);
+    assert!(cx.debug_bounds("shell-waits").is_some());
+    cx.simulate_keystrokes("l s x backspace enter p");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("wd".into()));
+    cx.simulate_keystrokes(chasm_editor::secondary!("v"));
+    cx.run_until_parked();
+    let typed = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| s.typed.get(&t.id).cloned())
+    };
+    assert_eq!(typed(&shell, cx).as_deref(), Some("ls\npwd"));
+    assert!(cx.debug_bounds("shell-typed").is_some());
+    t.lifecycle = chasm_protocol::TerminalLifecycle::Running {};
+    publish(cx, 2, Row::Terminal(t.clone()));
+    assert_eq!(shell.read_with(cx, |s, _| s.typed.len()), 0);
+    shell.update_in(cx, |s, w, cx| {
+        assert!(s.terminals[&t.id].pane.focus_handle(cx).is_focused(w))
+    });
+}
+
+#[gpui::test]
+fn a_command_that_waits_can_start_once_the_setup_failed(cx: &mut TestAppContext) {
+    use chasm_protocol::{
+        SetupStage, WorktreeFailure, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeStage,
+    };
+    let (shell, t, cx) = waiting(cx, Some("npm run dev"));
+    assert!(cx.debug_bounds("command-waits").is_some());
+    // It is no shell: nothing typed is kept for it.
+    cx.simulate_keystrokes("l s");
+    assert_eq!(shell.read_with(cx, |s, _| s.typed.len()), 0);
+    let start: &'static str = Box::leak(format!("start-{}", t.id).into_boxed_str());
+    let op = WorktreeOpRow {
+        id: id(20),
+        kind: WorktreeOpKind::Create,
+        project: repo().project,
+        path: repo().path,
+        branch: None,
+        steps: vec!["npm install".into()],
+        step: 0,
+        attempt: id(20),
+        state: WorktreeOpState::Running {},
+        session: None,
+        stage: Some(SetupStage::Hook {}),
+        progress: None,
+        step_started_ms: 0,
+        placed: false,
+        can_continue: true,
+        log: Vec::new(),
+        log_truncated: false,
+        warning: None,
+        started_ms: 0,
+    };
+    publish(cx, 2, Row::WorktreeOp(Box::new(op.clone())));
+    assert!(cx.debug_bounds(start).is_none());
+    let failure = WorktreeFailure {
+        stage: WorktreeStage::Hook,
+        message: "npm install failed".into(),
+        exit_code: Some(1),
+        output: String::new(),
+        truncated: false,
+    };
+    let state = WorktreeOpState::Failed { failure };
+    // Without its files there is nothing to start in.
+    let placed = WorktreeOpRow {
+        state: state.clone(),
+        placed: true,
+        ..op.clone()
+    };
+    publish(cx, 3, Row::WorktreeOp(Box::new(placed)));
+    assert!(cx.debug_bounds(start).is_none());
+    publish(
+        cx,
+        4,
+        Row::WorktreeOp(Box::new(WorktreeOpRow { state, ..op })),
+    );
+    let at = cx.debug_bounds(start).expect("a start button").center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+    let asked = last_acted(
+        cx,
+        |a| matches!(a, Action::StartTerminal { terminal } if *terminal == t.id),
+    );
+    assert!(asked.is_some());
 }
 
 #[gpui::test]

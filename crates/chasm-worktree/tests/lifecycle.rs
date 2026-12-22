@@ -150,6 +150,17 @@ impl Sandbox {
         plan: &CreatePlan,
         from: usize,
     ) -> (Vec<String>, Result<(), (usize, chasm_worktree::StepError)>) {
+        if from == 0 {
+            plan.place(&self.tools).unwrap();
+        }
+        self.run_steps(plan, from)
+    }
+
+    fn run_steps(
+        &self,
+        plan: &CreatePlan,
+        from: usize,
+    ) -> (Vec<String>, Result<(), (usize, chasm_worktree::StepError)>) {
         let stop = AtomicBool::new(false);
         let mut lines = Vec::new();
         let mut on_line = |l: &str| lines.push(l.to_owned());
@@ -158,6 +169,7 @@ impl Sandbox {
             timeout: Duration::from_secs(30),
             stop: &stop,
             on_line: &mut on_line,
+            on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
         for i in from..plan.steps.len() {
@@ -188,6 +200,7 @@ impl Sandbox {
             timeout: Duration::from_secs(30),
             stop: &stop,
             on_line: &mut |_| {},
+            on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
         land::rebase(&project, worktree, None, &mut ctx)
@@ -210,6 +223,7 @@ impl Sandbox {
             timeout: Duration::from_secs(30),
             stop: &stop,
             on_line: &mut |_| {},
+            on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
         let options = land::MergeOptions {
@@ -245,6 +259,7 @@ impl Sandbox {
             timeout: Duration::from_secs(30),
             stop: &stop,
             on_line: &mut on_line,
+            on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
         let options = land::MergeOptions::default();
@@ -284,6 +299,7 @@ impl Sandbox {
             timeout: Duration::from_secs(30),
             stop: &stop,
             on_line: &mut on_line,
+            on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
         land::land(
@@ -312,6 +328,7 @@ impl Sandbox {
             timeout: Duration::from_secs(30),
             stop: &stop,
             on_line: &mut on_line,
+            on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
         plan.run(token, NOW, &mut ctx, &mut |_| {})
@@ -415,6 +432,7 @@ fn a_hook_is_stopped_by_its_flag_and_its_timeout() {
         timeout: Duration::from_secs(60),
         stop: &stop,
         on_line: &mut on_line,
+        on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
     };
     plan.run(0, &mut ctx).unwrap();
@@ -426,6 +444,7 @@ fn a_hook_is_stopped_by_its_flag_and_its_timeout() {
         timeout: Duration::from_millis(300),
         stop: &never,
         on_line: &mut quiet,
+        on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
     };
     assert_eq!(plan.run(1, &mut ctx).unwrap_err().kind, FailKind::TimedOut);
@@ -1827,6 +1846,7 @@ fn merge_stopped(sb: &Sandbox, path: &Path, when: &str) -> FailKind {
         timeout: Duration::from_secs(30),
         stop: &stop,
         on_line: &mut |l| saw(l),
+        on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
     };
     let mut progress = |p: land::Progress<'_>| {
@@ -1931,6 +1951,7 @@ fn merge_beside(
         timeout: Duration::from_secs(30),
         stop: &stop,
         on_line: &mut |_| {},
+        on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
     };
     let options = land::MergeOptions {
@@ -2518,6 +2539,7 @@ fn merge_prepares_once_running_git_worktree_list_only_once() {
         timeout: Duration::from_secs(30),
         stop: &stop,
         on_line: &mut |_| {},
+        on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
     };
     let merged = land::merge(
@@ -2744,8 +2766,6 @@ fn a_remotes_branch_is_refused_where_it_would_be_another() {
     fetched_branch(&sb, "origin", "topic");
     let err = plan_named(&sb, "origin/topic", Some("main")).unwrap_err();
     assert!(err.contains("takes no base"), "{err}");
-    let err = plan_named(&sb, "origin/typo", None).unwrap_err();
-    assert!(err.contains("origin has no branch typo"), "{err}");
     sb.git(&sb.root, &["remote", "set-head", "origin", "main"]);
     let err = plan_named(&sb, "origin/HEAD", None).unwrap_err();
     assert!(err.contains("isn't a branch"), "{err}");
@@ -2812,8 +2832,10 @@ fn a_remotes_branch_is_fetched_before_it_is_checked_out() {
     // isn't it.
     let origin = sb.base().join("origin.git");
     sb.git(&origin, &["branch", "nested/late", &tip]);
-    let err = plan_named(&sb, "origin/late", None).unwrap_err();
-    assert!(err.contains("has no branch late"), "{err}");
+    let plan = plan_named(&sb, "origin/late", None).unwrap();
+    let (step, err) = sb.create(&plan, 0).1.unwrap_err();
+    assert_eq!((step, err.kind), (0, FailKind::Missing));
+    assert_eq!(err.message, "origin has no branch late");
     let plan = plan_named(&sb, "origin/nested/late", None).unwrap();
     sb.create(&plan, 0).1.unwrap();
     assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), tip);
@@ -2841,12 +2863,120 @@ fn an_unreachable_remotes_branch_is_the_copy_fetched_before() {
     );
 
     // With no copy there is nothing to check out, and git says why.
-    let err = plan_named(&sb, "origin/other", None).unwrap_err();
-    assert!(err.contains("gone.git"), "{err}");
+    let plan = plan_named(&sb, "origin/other", None).unwrap();
+    let (step, err) = sb.create(&plan, 0).1.unwrap_err();
+    assert_eq!((step, err.kind), (0, FailKind::Failed));
+    assert!(err.message.contains("gone.git"), "{err}");
     // Under another remote's name, it is a new branch as ever.
     sb.git(&sb.root, &["remote", "rename", "origin", "team"]);
     let plan = plan_named(&sb, "team/other", None).unwrap();
     assert!(matches!(plan.source, create::Source::NewBranch { .. }));
+}
+
+/// What `git worktree list` says of the worktree at `path`.
+fn listed(sb: &Sandbox, path: &Path) -> Option<chasm_catalog::Worktree> {
+    let all = chasm_catalog::list_worktrees(&sb.tools, &sb.project()).unwrap();
+    all.into_iter().find(|w| w.path == path)
+}
+
+#[test]
+fn a_worktree_is_listed_before_it_has_its_files() {
+    let sb = Sandbox::new("");
+    let log = sb.base().join("checkouts");
+    let hook = sb.root.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    sb.git(&sb.root, &["branch", "there", "main"]);
+    let main = sb.git(&sb.root, &["rev-parse", "main"]);
+    for (branch, shown) in [("new", "new"), ("there", "chasm-opening-there")] {
+        let _ = fs::remove_file(&log);
+        let plan = sb.plan(branch);
+        assert!(plan.place(&sb.tools).unwrap());
+        assert!(plan.place(&sb.tools).unwrap(), "placed once");
+        let w = listed(&sb, &plan.path).unwrap();
+        assert_eq!(w.branch_name(), Some(shown));
+        assert!(!plan.path.join("README").exists());
+        assert!(!log.exists(), "no checkout yet");
+
+        // git stopped as it wrote the files leaves some, and its lock.
+        fs::write(plan.path.join("README"), "ha").unwrap();
+        let git_dir = sb.git(&plan.path, &["rev-parse", "--absolute-git-dir"]);
+        fs::write(Path::new(&git_dir).join("index.lock"), "").unwrap();
+        sb.run_steps(&plan, 0).1.unwrap();
+        let w = listed(&sb, &plan.path).unwrap();
+        assert_eq!(w.branch_name(), Some(branch));
+        assert_eq!(w.head.as_deref(), Some(main.as_str()));
+        assert_eq!(sb.git(&plan.path, &["status", "--porcelain"]), "");
+        // As `git worktree add` tells the hook.
+        let told = format!("{} {main} 1\n", "0".repeat(40));
+        assert_eq!(fs::read_to_string(&log).unwrap(), told);
+        assert!(!plan.place(&sb.tools).unwrap(), "it has its files");
+        let branches = sb.git(&sb.root, &["branch", "--list", "chasm-opening-*"]);
+        assert_eq!(branches, "");
+    }
+
+    // git that can't make an empty one makes it whole in the step.
+    let plan = sb.plan("whole");
+    sb.run_steps(&plan, 0).1.unwrap();
+    let w = listed(&sb, &plan.path).unwrap();
+    assert_eq!(w.branch_name(), Some("whole"));
+    assert!(plan.path.join("README").exists());
+}
+
+#[test]
+fn a_worktree_without_its_files_is_undone() {
+    let sb = Sandbox::new("");
+    sb.git(&sb.root, &["branch", "there", "main"]);
+    for branch in ["new", "there"] {
+        let plan = sb.plan(branch);
+        assert!(plan.place(&sb.tools).unwrap());
+        fs::write(plan.path.join("README"), "ha").unwrap();
+        plan.unplace(&sb.tools).unwrap();
+        assert!(!plan.path.exists());
+        assert_eq!(listed(&sb, &plan.path), None);
+        plan.unplace(&sb.tools).unwrap();
+        // It can be made again.
+        sb.create(&plan, 0).1.unwrap();
+        plan.unplace(&sb.tools).unwrap();
+    }
+    let left = sb.git(&sb.root, &["branch", "--format=%(refname:short)"]);
+    assert_eq!(left, "main\nthere", "only the branch made for it went");
+}
+
+#[test]
+fn fetching_and_checking_out_tell_how_far_they_are() {
+    use chasm_worktree::hooks::Counted;
+    let sb = Sandbox::new("");
+    fetched_branch(&sb, "origin", "topic");
+    push_elsewhere(&sb, "origin", "topic");
+    // Git counts what it keeps as a pack, not the few objects it unpacks.
+    sb.git(&sb.root, &["config", "fetch.unpackLimit", "1"]);
+    let plan = plan_named(&sb, "origin/topic", None).unwrap();
+    plan.place(&sb.tools).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut told = Vec::new();
+    let mut lines = Vec::new();
+    let mut ctx = StepCtx {
+        tools: &sb.tools,
+        timeout: Duration::from_secs(30),
+        stop: &stop,
+        on_line: &mut |l| lines.push(l.to_owned()),
+        on_progress: &mut |p| told.push(p),
+        on_spawn: &mut |_| {},
+    };
+    plan.run(0, &mut ctx).unwrap();
+    plan.run(1, &mut ctx).unwrap();
+    for what in [Counted::Objects, Counted::Files] {
+        let last = told.iter().rfind(|p| p.what == what);
+        let last = last.unwrap_or_else(|| panic!("no {what:?} in {told:?}"));
+        assert_eq!(last.done, last.total);
+    }
+    assert!(!lines.iter().any(|l| l.contains('%')), "{lines:?}");
 }
 
 #[test]

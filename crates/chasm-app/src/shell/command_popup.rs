@@ -402,7 +402,7 @@ impl Shell {
                     self.notice = Some(Notice::Failed(notice));
                     return;
                 }
-                TerminalLifecycle::Starting {} => None,
+                TerminalLifecycle::Waiting {} | TerminalLifecycle::Starting {} => None,
             },
             (None, None) if index => {
                 self.hide_popup(cx);

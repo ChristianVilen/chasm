@@ -180,8 +180,8 @@ pub fn spinner_preview(style: chasm_config::SpinnerStyle, size: Rems, color: Rgb
 }
 
 pub use chasm_ui::spin::{
-    Spinners, caret, forget_spin_scope, ink_frame, paint_caret, pulse, shimmer, spin_scope,
-    visible_spinners,
+    Spinners, caret, forget_spin_scope, ink_frame, paint_caret, pulse, pulse_fill, shimmer,
+    spin_scope, visible_spinners,
 };
 
 /// The app's icons, then `chasm-ui`'s.

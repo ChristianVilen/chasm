@@ -674,7 +674,7 @@ pub enum Action {
     /// the step it stopped at; a removal starts again with its check. The
     /// `Ack` comes once it ends, as the operation's own would.
     ///
-    /// This and the four actions after it name the run of `op` they were
+    /// This and the five actions after it name the run of `op` they were
     /// shown, its row's [`attempt`](crate::WorktreeOpRow::attempt), and
     /// are rejected as `AlreadyResolved` once another has taken its place.
     RetryWorktreeOp { op: ActionId, attempt: ActionId },
@@ -684,15 +684,23 @@ pub enum Action {
     /// Skips the step a create stopped at and runs the rest. Rejected as
     /// `Unsupported` for a removal.
     ContinueWorktreeOp { op: ActionId, attempt: ActionId },
+    /// Ends the running step of the create `op` and goes on with the next,
+    /// so that the agent starts without it. Rejected as `Unsupported` for
+    /// one that makes the worktree and its files.
+    SkipWorktreeStep { op: ActionId, attempt: ActionId },
     /// Stops the running step of worktree operation `op`, which then fails
-    /// as stopped, or a create naming its branch before it starts, whose
+    /// as stopped. A create whose worktree doesn't have its files yet is
+    /// undone: the worktree goes, and what was queued for its agent is
+    /// stashed. It also stops a create naming its branch before it starts, whose
     /// `Ack` is then a rejection as stopped, with no operation; `attempt`
     /// is the create's ID then. Rejected as `AlreadyResolved` for a run
     /// that ended.
     StopWorktreeOp { op: ActionId, attempt: ActionId },
     /// Forgets the failed or interrupted worktree operation `op`, and the
-    /// prompt it held. The worktree stays as it is. `Unsupported` for one
-    /// whose session waits on it: `ContinueWorktreeOp` releases that.
+    /// prompt it held. The worktree stays as it is, unless it is a create's
+    /// that doesn't have its files yet, which is undone as by
+    /// `StopWorktreeOp`. `Unsupported` for another whose session waits on
+    /// it: `ContinueWorktreeOp` releases that.
     DismissWorktreeOp { op: ActionId, attempt: ActionId },
     /// Replaces the app's stored UI state, the [`Topic::Workspace`] blob,
     /// of `profile`, else of the active profile. Rejected as `NotFound` for
@@ -811,6 +819,10 @@ pub enum Action {
     /// Ends the terminal's shell and removes its row and its pane, if a
     /// window shows it.
     CloseTerminal { terminal: TerminalId },
+    /// Starts a terminal that waits for its worktree's setup now. Rejected
+    /// as `AlreadyResolved` for one that waits no more, and `WorktreeBusy`
+    /// while the worktree doesn't have its files.
+    StartTerminal { terminal: TerminalId },
     /// Starts a new run of a terminal shown in a pane whose run
     /// `expected_run` ended: an interactive login shell, whatever the
     /// terminal ran before, in the directory that run last reported, else

@@ -445,6 +445,10 @@ pub enum TerminalKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminalLifecycle {
+    /// Made while its worktree is set up, and not started yet: a shell
+    /// starts once the worktree has its files, and a command once setup
+    /// ends, or with [`crate::Action::StartTerminal`].
+    Waiting {},
     /// Reserved; the shell isn't running yet.
     Starting {},
     Running {},
@@ -786,7 +790,8 @@ pub enum MergeFailed {
 /// plan of steps, keyed by the action that started it. Published while it
 /// runs, and after it fails or is interrupted until it is retried,
 /// continued or dismissed; removed once it succeeds. Updated when a step
-/// starts or ends, and with new output at most a few times a second.
+/// starts or ends, and with new output or progress at most ten times a
+/// second.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeOpRow {
     pub id: ActionId,
@@ -806,8 +811,22 @@ pub struct WorktreeOpRow {
     /// own, or a retry or continue of it. Retry, Continue, Stop and
     /// Dismiss name it, so they act on the run they were shown.
     pub attempt: ActionId,
-    /// The session a create made in the worktree once it existed; its
-    /// prompts wait while this row is there.
+    /// What a create's step is, or was when it stopped; absent once every
+    /// step is done, and for a removal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<SetupStage>,
+    /// How far the running step is, where git says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<StepProgress>,
+    /// When the running step started.
+    #[serde(default)]
+    pub step_started_ms: i64,
+    /// The worktree is listed and doesn't have its files yet: stopping or
+    /// dismissing the create undoes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placed: bool,
+    /// The session a create made in the worktree; its prompts wait while
+    /// this row is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
     /// The step it stopped at may be skipped with
@@ -825,6 +844,30 @@ pub struct WorktreeOpRow {
     pub warning: Option<String>,
     /// When its current or last run started.
     pub started_ms: i64,
+}
+
+/// What a step of a create does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SetupStage {
+    /// Fetches the branch from `remote`.
+    Fetch { remote: String },
+    /// Writes the branch's files into the worktree.
+    Checkout {},
+    /// Runs a `post_create` hook, which the step's name in
+    /// [`WorktreeOpRow::steps`] is.
+    Hook {},
+    /// Copies and links files, or names the branch.
+    Setup {},
+}
+
+/// How far a step is, as git counts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepProgress {
+    pub done: u64,
+    pub total: u64,
+    /// The bytes received so far by a fetch, which has no known total.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

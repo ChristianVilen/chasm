@@ -12,7 +12,39 @@
             "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
             "branch": "fix-sidebar",
             "steps": [
-              "Create worktree",
+              "Check out files",
+              "Copy and link files",
+              "pnpm install"
+            ],
+            "step": 1,
+            "log": [
+              "Progress: resolved 412, reused 410",
+              "Done in 3.1s"
+            ],
+            "log_truncated": true,
+            "warning": "may be out of date: couldn't fetch origin/topic",
+            "state": {
+              "Running": {}
+            },
+            "attempt": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+            "stage": {
+              "Setup": {}
+            },
+            "step_started_ms": 1764850002000,
+            "started_ms": 1764850000000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "WorktreeOp": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F0",
+            "kind": "Create",
+            "project": "p-chasm",
+            "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
+            "branch": "fix-sidebar",
+            "steps": [
+              "Check out files",
               "Copy and link files",
               "pnpm install"
             ],
@@ -27,6 +59,10 @@
               "Running": {}
             },
             "attempt": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+            "stage": {
+              "Hook": {}
+            },
+            "step_started_ms": 1764850002000,
             "started_ms": 1764850000000
           }
         }
@@ -47,6 +83,15 @@
               "Stopping": {}
             },
             "attempt": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+            "stage": {
+              "Checkout": {}
+            },
+            "progress": {
+              "done": 13336,
+              "total": 28571
+            },
+            "step_started_ms": 1764850001000,
+            "placed": true,
             "started_ms": 1764850000000
           }
         }
@@ -83,6 +128,7 @@
               }
             },
             "attempt": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+            "step_started_ms": 1764850001000,
             "started_ms": 1764850000000
           }
         }
@@ -95,7 +141,8 @@
             "project": "p-chasm",
             "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
             "steps": [
-              "Create worktree"
+              "Fetch origin/fix-sidebar",
+              "Check out files"
             ],
             "step": 0,
             "state": {
@@ -104,6 +151,18 @@
             "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
             "can_continue": true,
             "attempt": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+            "stage": {
+              "Fetch": {
+                "remote": "origin"
+              }
+            },
+            "progress": {
+              "done": 11920,
+              "total": 20202,
+              "bytes": 1939865
+            },
+            "step_started_ms": 1764850001000,
+            "placed": true,
             "started_ms": 1764850000000
           }
         }

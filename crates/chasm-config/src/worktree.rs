@@ -34,6 +34,10 @@ pub enum Split {
     Down,
 }
 
+/// What a pane's terminal runs after the pane's command: the user's login
+/// shell in its place. `"$SHELL"` reads the same in POSIX shells and fish.
+pub const THEN_SHELL: &str = "\nexec \"$SHELL\" -l";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pane {
     pub kind: PaneKind,

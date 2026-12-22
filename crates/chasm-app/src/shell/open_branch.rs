@@ -1,18 +1,19 @@
 //! Open branch or PR…: goes to the worktree that has what was picked, or
-//! makes one and shows it as soon as it is checked out, while its setup
-//! goes on: an idle agent, or a shell alone.
+//! makes one and shows its tab at once, an agent's or a shell's, while the
+//! branch is fetched and checked out; its header says how far that is, and
+//! what failed (see [`super::setup`]).
 //!
-//! A checkout that can't be made says why in the banner, and leaves
-//! nothing behind; a step after it failing is the setup strip's to say.
+//! One that never got a worktree says why in the banner, and leaves
+//! nothing behind.
 
 use super::*;
 use crate::actions::worktree::operation;
-use crate::branch_picker::{BranchPicker, Mode, Picked, PickerEvent};
+use crate::branch_picker::{About, BranchPicker, Mode, Picked, PickerEvent};
 use chasm_protocol::{FetchBody, FetchReq, WorktreeUpstream};
 
-/// How long the hint that a branch is being opened may show: fetching it
-/// takes as long as its remote does.
-const OPENING: Duration = Duration::from_secs(120);
+/// How long the hint that a pull request is looked up may show, whose
+/// worktree can't be named before GitHub answers.
+const LOOKUP: Duration = Duration::from_secs(120);
 
 /// A branch being opened, until its worktree shows.
 pub(super) struct Opening {
@@ -21,6 +22,8 @@ pub(super) struct Opening {
     name: String,
     /// With an agent, rather than a shell alone.
     agent: bool,
+    /// What the picker knew of it.
+    about: Option<About>,
     /// A local branch, which may be behind what it tracks.
     local: bool,
     /// The selection it was picked over. One the user moved on from isn't
@@ -110,13 +113,20 @@ impl Shell {
                         PickerEvent::Picked {
                             project,
                             what,
+                            about,
                             other,
                             ..
                         },
                         None,
                     ) => {
                         this.focus_selected = true;
-                        this.open_branch(project.clone(), what.clone(), !other, cx);
+                        this.open_branch(
+                            project.clone(),
+                            what.clone(),
+                            about.as_deref().cloned(),
+                            !other,
+                            cx,
+                        );
                     }
                     (PickerEvent::Dismissed(_), _) => match back {
                         Some(handle) => this.refocus = Some(handle),
@@ -141,6 +151,7 @@ impl Shell {
         &mut self,
         project: ProjectId,
         what: Picked,
+        about: Option<About>,
         agent: bool,
         cx: &mut Context<Self>,
     ) {
@@ -179,12 +190,16 @@ impl Shell {
             effort: None,
         };
         self.notice = None;
-        self.hint_for(format!("Opening {label}…"), OPENING, cx);
+        if matches!(&action, Action::CreateWorktree { pr: Some(_), .. }) {
+            self.hint_for(format!("Looking up {label}…"), LOOKUP, cx);
+        }
         let id = self.act_then(action, cx, Self::branch_opened);
+        self.note_create(id);
         let opening = Opening {
             project,
             name: label,
             agent,
+            about,
             local,
             over: (self.worktree.clone(), self.selected()),
             shown: false,
@@ -192,7 +207,7 @@ impl Shell {
         self.branches_opening.insert(id, opening);
     }
 
-    /// Shows the branches being opened whose checkout is there now.
+    /// Shows the branches being opened whose worktree is listed now.
     pub(super) fn show_opened_branches(&mut self, cx: &mut Context<Self>) {
         if self.branches_opening.is_empty() {
             return;
@@ -206,8 +221,6 @@ impl Shell {
                     project: o.project.clone(),
                     path: row.path.clone(),
                 };
-                // The agent's session, and the listed worktree, are made
-                // once the checkout is.
                 let made = match o.agent {
                     true => row.session.is_some(),
                     false => self.model.worktree(&worktree).is_some(),
@@ -236,6 +249,9 @@ impl Shell {
             return;
         }
         let (agent, local) = (opening.agent, opening.local);
+        if let (Some(session), Some(about)) = (session, opening.about.take()) {
+            self.about.insert(session, about);
+        }
         let stayed = opening.over == here && !paged;
         let name = opening.name.clone();
         self.hint = None;
@@ -244,9 +260,15 @@ impl Shell {
             if !agent {
                 self.place_shell(&worktree, None, cx);
             }
-            self.toast(format!("Opened {name}"), None, cx);
+            self.toast(format!("Opening {name}"), None, cx);
         } else {
             self.focus_selected = true;
+            let line = match session {
+                Some(session) => sidebar::RevealTarget::Selection(Selection::Agent(session)),
+                None => sidebar::RevealTarget::Worktree(worktree.clone()),
+            };
+            let line = sidebar::Reveal::of(line).under(worktree.project.clone());
+            self.reveal_in_project(line, cx);
             match (agent, session) {
                 (true, Some(session)) => self.show(Selection::Agent(session), cx),
                 (true, None) => self.select_worktree(worktree.clone(), cx),
@@ -271,8 +293,9 @@ impl Shell {
                 ..
             } => self.show_opened(id, WorktreeRef { project, path }, session, cx),
             ActResult::Done { .. } => self.hint = None,
-            // Past the checkout, the strip over the worktree says it.
-            ActResult::Rejected { .. } if shown => {}
+            // The header of its tab says it, unless the worktree went for
+            // it: then nothing is left to say it.
+            ActResult::Rejected { .. } if shown && self.setup_kept(id, cx) => {}
             ActResult::Rejected { reason } => {
                 self.hint = None;
                 let failed = operation(self.hub.read(cx), &self.index, id)
@@ -331,7 +354,7 @@ impl Shell {
 mod tests {
     use chasm_protocol::layout::{LayoutRev, WorkspaceSelection};
     use chasm_protocol::{
-        CheckoutBranch, FetchError, FetchId, OpenPullRequest, ProjectKind, ServerMsg, SubId,
+        CheckoutBranch, FetchError, FetchId, Key, OpenPullRequest, ProjectKind, ServerMsg, SubId,
         TopicSnapshot, WorktreeFailure, WorktreeOpKind, WorktreeOpRow, WorktreeOpState,
         WorktreeStage,
     };
@@ -692,6 +715,10 @@ mod tests {
             attempt: id,
             state,
             session: None,
+            stage: Some(chasm_protocol::SetupStage::Hook {}),
+            progress: None,
+            step_started_ms: 0,
+            placed: false,
             can_continue: true,
             log: Vec::new(),
             log_truncated: false,
@@ -717,6 +744,18 @@ mod tests {
         cx.run_until_parked();
     }
 
+    fn remove(cx: &mut VisualTestContext, seq: u64, keys: Vec<Key>) {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            let ops = keys.into_iter().map(chasm_protocol::Op::Remove).collect();
+            let sub = SubId(1);
+            let msg = ServerMsg::Delta { sub, seq, ops };
+            hub.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx);
+        });
+        cx.run_until_parked();
+    }
+
     fn shell_in(cx: &mut VisualTestContext, path: &str) -> bool {
         last_acted(cx, |a| {
             matches!(a, Action::Layout(LayoutAction::Place {
@@ -729,7 +768,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_shell_opens_once_checked_out_and_a_later_failure_is_the_strip_s(cx: &mut TestAppContext) {
+    fn a_shell_opens_at_once_and_a_later_failure_is_its_header_s(cx: &mut TestAppContext) {
         let (shell, cx) = shown(cx);
         open(&shell, cx);
         tell(cx, false, false, branches(), &[]);
@@ -789,6 +828,49 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    /// Its tab was shown, then the worktree went, as when the remote no
+    /// longer has the branch: no header is left to say it.
+    #[gpui::test]
+    fn a_shown_one_that_was_undone_says_why_unless_the_user_did_it(cx: &mut TestAppContext) {
+        let (shell, cx) = shown(cx);
+        for (seq, cancelled) in [(1, false), (4, true)] {
+            open(&shell, cx);
+            tell(cx, false, false, branches(), &[]);
+            press(cx, OTHER);
+            let (create, ..) = created(cx).unwrap();
+            let Row::WorktreeOp(mut op) = setup_row(create, WorktreeOpState::Running {}) else {
+                unreachable!()
+            };
+            op.placed = true;
+            let line = worktree("p", "/new", Some("fix/search"), false);
+            deliver(cx, seq, vec![Row::WorktreeOp(op.clone()), line]);
+            assert!(shell_in(cx, "/new"));
+            if cancelled {
+                shell.update(cx, |s, cx| s.undo_create(&op, cx));
+            }
+            let gone = [
+                Key::WorktreeOp { id: create },
+                Key::Worktree {
+                    project: ProjectId("p".into()),
+                    path: "/new".into(),
+                },
+            ];
+            remove(cx, seq + 1, gone.to_vec());
+            let failure = WorktreeFailure {
+                stage: WorktreeStage::Create,
+                message: "origin has no fix/search".into(),
+                exit_code: None,
+                output: String::new(),
+                truncated: false,
+            };
+            let reason = Rejection::WorktreeFailed(failure);
+            ack(cx, create, ActResult::Rejected { reason });
+            let why = "Couldn't open origin/fix/search: origin has no fix/search";
+            let said = (!cancelled).then(|| Notice::Failed(why.into()));
+            shell.read_with(cx, |s, _| assert_eq!(s.notice, said));
+        }
     }
 
     #[gpui::test]

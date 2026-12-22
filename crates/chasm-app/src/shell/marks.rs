@@ -86,6 +86,7 @@ mod tests {
             cwd: None,
             foreground: None,
             program: None,
+            waits_to_run: None,
             bell_seq: bell,
             command_seq: command,
             created_ms: 0,

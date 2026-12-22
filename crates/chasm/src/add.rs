@@ -117,8 +117,9 @@ pub fn run(paths: &ChannelPaths, args: Args) -> Result<()> {
     let result = chasmd.act_worktree(id, action, |op| {
         tell_steps(op, &mut steps);
         told.warn(op);
-        // Its chat shows the rest of the setup.
-        if switch && !shown && op.session.is_some() {
+        // Its tab shows how far it is.
+        let there = op.session.is_some() || chosen.is_none() && op.placed;
+        if switch && !shown && there {
             shown = true;
             show(&op.path);
         }
@@ -138,6 +139,7 @@ pub fn run(paths: &ChannelPaths, args: Args) -> Result<()> {
             println!("{path}");
             Ok(())
         }
+        ActResult::Done { created: None, .. } => bail!(UNDONE),
         ActResult::Done { created, .. } => bail!(crate::unexpected("result", created)),
         ActResult::Rejected { reason } => {
             let mut message = match &chosen {
@@ -163,6 +165,10 @@ pub fn run(paths: &ChannelPaths, args: Args) -> Result<()> {
         }
     }
 }
+
+/// Why a create another client stopped before its worktree had its files
+/// made nothing.
+pub const UNDONE: &str = "stopped before its files were checked out, so there is no worktree";
 
 /// Prints the steps `op` has reached since `told` of them were.
 fn tell_steps(op: &WorktreeOpRow, told: &mut usize) {

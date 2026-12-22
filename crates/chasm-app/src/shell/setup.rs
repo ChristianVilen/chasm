@@ -1,71 +1,68 @@
-//! The setup of the worktree in view, in a strip over its tab: the step
-//! running or the one it stopped at, with Retry, Continue anyway and Stop,
-//! and what the user should know of how it was made, which stays until
-//! dismissed. The steps and the hook's output open under it.
+//! The setup of a new worktree, in the headers its tab has anyway: the
+//! step running and how far it is, or the one it stopped at, with what to do
+//! about it, over a thin line along the header's bottom edge. Nothing is
+//! laid out for it alone, so nothing moves when it starts or ends.
 //!
-//! It stands for the worktree rather than a tab, so it shows over a shell
-//! as over an agent, and whichever of them is closed.
+//! One header of a tab says it: its session's, else the first. What the user
+//! should know of how the worktree was made shows there too, until
+//! dismissed. The steps and the running one's output open over the pane.
 
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
-use chasm_client::View;
 use chasm_model::{ActionId, SessionId};
+use chasm_protocol::layout::Binding;
 use chasm_protocol::{
-    ActResult, Action, Key, Rejection, Row, Topic, WorktreeOpKind, WorktreeOpRow, WorktreeOpState,
-    WorktreeRef, WorktreeStage,
+    ActResult, Action, Rejection, SetupStage, WorktreeOpRow, WorktreeOpState, WorktreeRef,
+    WorktreeStage,
 };
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FontWeight, SharedString, Window, div,
-    prelude::*, relative,
+    AnyElement, App, Context, Div, Rgba, SharedString, Stateful, Task, div, prelude::*, relative,
 };
 
+use super::Shell;
+use super::split::At;
 use crate::chat::ui::{self, Tone};
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, icon, status_icon};
+use crate::sidebar;
 use crate::style;
 use crate::style::Typed as _;
-use crate::sync::{Lease, SyncHub};
+use crate::workspace::Selection;
 
-/// Lines of output shown once a step failed, and while the details are
-/// open.
+/// Lines of output the panel shows.
 const LINES: usize = 10;
 
-/// What the strip stands over.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Over {
-    Worktree(WorktreeRef),
-    /// A session shown by itself: the worktree it was made in.
-    Session(SessionId),
-}
+/// A step that ends within this long shows no numbers.
+const BRIEF_MS: i64 = 500;
 
-impl Over {
-    fn is(&self, row: &WorktreeOpRow) -> bool {
-        match self {
-            Over::Worktree(w) => {
-                row.kind == WorktreeOpKind::Create && row.project == w.project && row.path == w.path
-            }
-            Over::Session(session) => row.session == Some(*session),
-        }
-    }
-}
+/// How long a remote may take to answer before that is said.
+const SLOW_MS: i64 = 5_000;
 
-/// The strip asks for a shell in the worktree: in `cwd`, where its session
-/// and its hooks run, or at its root.
-pub(super) struct OpenShell {
-    pub worktree: WorktreeRef,
-    pub cwd: Option<String>,
-}
-
-pub(super) struct SetupStrip {
-    hub: Entity<SyncHub>,
-    index: Lease,
-    over: Option<Over>,
-    row: Option<Box<WorktreeOpRow>>,
-    /// The setup whose details the user opened.
-    open: Option<ActionId>,
+/// What the window keeps of setups besides their rows.
+#[derive(Default)]
+pub(super) struct Setups {
+    /// The worktree whose steps, or warning, are open.
+    open: Option<WorktreeRef>,
+    /// The pointer is on what opens them, whose press toggles them.
+    toggle_hovered: bool,
     acted: Option<Acted>,
-    /// What the user should know of worktrees, by worktree, until
-    /// dismissed.
+    /// What the user should know of worktrees, until dismissed.
     warnings: HashMap<WorktreeRef, SharedString>,
+    /// Worktrees whose setup ended while the user was elsewhere.
+    ready: HashSet<WorktreeRef>,
+    /// Where the user was when they asked for a create, to go back to if
+    /// they stop it.
+    from: HashMap<ActionId, From>,
+    /// Redraws once a running step has taken long enough to say more.
+    wake: Option<(i64, Task<()>)>,
+}
+
+/// Where a create was asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct From {
+    pub worktree: Option<WorktreeRef>,
+    pub shows: Option<Selection>,
 }
 
 /// The last action on a setup, and why chasmd refused it.
@@ -77,81 +74,315 @@ struct Acted {
     why: Option<String>,
 }
 
-impl EventEmitter<OpenShell> for SetupStrip {}
+/// What a header shows of a worktree's setup.
+pub(super) struct Head {
+    /// The step, with its glyph, which opens the panel.
+    pub status: Option<AnyElement>,
+    /// How far it is and what to do about it, at the header's end.
+    pub end: AnyElement,
+    /// Along the header's bottom edge, over everything in it.
+    pub line: Option<AnyElement>,
+    /// Under the header, over the pane.
+    pub panel: Option<AnyElement>,
+    /// It waits for the user: `end` holds several buttons.
+    pub stopped: bool,
+}
 
-impl SetupStrip {
-    pub fn new(hub: Entity<SyncHub>, cx: &mut Context<Self>) -> Self {
-        let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
-        cx.observe(index.cell(), |this, _, cx| this.refresh(cx))
-            .detach();
-        Self {
-            hub,
-            index,
-            over: None,
-            row: None,
-            open: None,
-            acted: None,
-            warnings: HashMap::new(),
+impl Head {
+    /// A bar of its own, over the top of a page without a header.
+    pub fn bar(self) -> Div {
+        let bar = div()
+            .h(style::height::H32)
+            .px(style::space::S12)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(style::space::S10)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(div().min_w_0().children(self.status))
+            .child(self.end);
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .child(bar)
+            .children(self.line)
+            .children(self.panel.map(|panel| {
+                div()
+                    .absolute()
+                    .top(style::r(38.))
+                    .right(style::space::S12)
+                    .child(panel)
+            }))
+    }
+}
+
+/// The step `row` is at, or stopped at, in words, with its glyph.
+fn status(row: &WorktreeOpRow) -> (Icon, Rgba, String, Rgba) {
+    let step = || {
+        row.steps
+            .get(row.step as usize)
+            .cloned()
+            .unwrap_or_default()
+    };
+    match &row.state {
+        WorktreeOpState::Running {} => {
+            let text = match &row.stage {
+                Some(SetupStage::Fetch { remote }) if remote.is_empty() => "Fetching".into(),
+                Some(SetupStage::Fetch { remote }) => format!("Fetching from {remote}"),
+                Some(SetupStage::Checkout {}) => "Checking out files".into(),
+                Some(SetupStage::Hook {}) => format!("Running {}", step()),
+                Some(SetupStage::Setup {}) => step(),
+                None => "Setting up".into(),
+            };
+            let (glyph, tone) = (Icon::StatusRunning, style::working());
+            (glyph, tone, text, style::working_text())
+        }
+        WorktreeOpState::Stopping {} => (
+            Icon::StatusRunning,
+            style::soft(),
+            "Stopping…".into(),
+            style::soft(),
+        ),
+        WorktreeOpState::Interrupted {} => (
+            Icon::StatusStopped,
+            style::wait(),
+            "Setup interrupted".into(),
+            style::wait(),
+        ),
+        WorktreeOpState::Failed { failure } if failure.stage == WorktreeStage::Stopped => (
+            Icon::StatusStopped,
+            style::wait(),
+            "Setup stopped".into(),
+            style::wait(),
+        ),
+        WorktreeOpState::Failed { .. } => {
+            let text = match &row.stage {
+                Some(SetupStage::Fetch { remote }) if remote.is_empty() => "Couldn't fetch".into(),
+                Some(SetupStage::Fetch { remote }) => format!("Couldn't fetch from {remote}"),
+                Some(SetupStage::Checkout {}) => "Couldn't check out the files".into(),
+                Some(_) => format!("{} failed", step()),
+                None => "Setup failed".into(),
+            };
+            (Icon::StatusFailed, style::fail(), text, style::fail())
         }
     }
+}
 
-    /// Stands over `over` from now on.
-    pub fn show(&mut self, over: Option<Over>, cx: &mut Context<Self>) {
-        if self.over != over {
-            self.over = over;
-            self.refresh(cx);
-            cx.notify();
+/// How far the step `row` is at is, in its own numbers, or why it failed.
+fn detail(row: &WorktreeOpRow, now_ms: i64) -> String {
+    match &row.state {
+        WorktreeOpState::Running {} => {}
+        WorktreeOpState::Failed { failure } if failure.stage == WorktreeStage::Create => {
+            return failure.message.clone();
         }
+        _ => return String::new(),
     }
+    let took = now_ms - row.step_started_ms;
+    if took < BRIEF_MS {
+        return String::new();
+    }
+    match (&row.stage, &row.progress) {
+        (Some(SetupStage::Fetch { .. }), Some(p)) => {
+            let percent = format!("{}%", percent(p.done, p.total));
+            match p.bytes {
+                Some(bytes) => format!("{percent} · {}", crate::fmt::bytes(bytes)),
+                None => percent,
+            }
+        }
+        (Some(SetupStage::Fetch { remote }), None) if took >= SLOW_MS => {
+            let remote = if remote.is_empty() {
+                "The remote"
+            } else {
+                remote
+            };
+            format!("{remote} is slow to answer")
+        }
+        (Some(SetupStage::Fetch { .. }), None) => "connecting".into(),
+        (Some(SetupStage::Checkout {}), Some(p)) => {
+            format!("{} of {}", grouped(p.done), grouped(p.total))
+        }
+        (Some(SetupStage::Checkout {}), None) => String::new(),
+        _ => row.log.last().cloned().unwrap_or_default(),
+    }
+}
 
+fn percent(done: u64, total: u64) -> u64 {
+    (done * 100 / total.max(1)).min(100)
+}
+
+/// `n` with its thousands apart.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A stretch for each step, those done filled, the one running as far as
+/// it is, or breathing where nothing counts it. Red once it failed.
+fn line(row: &WorktreeOpRow) -> AnyElement {
+    let bar = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(style::r(2.))
+        .flex()
+        .gap(style::r(3.));
+    let stopped = match &row.state {
+        WorktreeOpState::Failed { failure } if failure.stage != WorktreeStage::Stopped => {
+            Some(style::fail())
+        }
+        WorktreeOpState::Failed { .. } | WorktreeOpState::Interrupted {} => Some(style::wait()),
+        WorktreeOpState::Running {} | WorktreeOpState::Stopping {} => None,
+    };
+    if let Some(tone) = stopped {
+        return bar
+            .debug_selector(|| "setup-line-stopped".into())
+            .child(div().flex_1().bg(style::alpha(tone, 0.6)))
+            .into_any_element();
+    }
+    let at = row.step as usize;
+    bar.debug_selector(|| "setup-line".into())
+        .children((0..row.steps.len().max(1)).map(|k| {
+            let part = div().flex_1().bg(style::edge());
+            let filled = |w: f32| div().h_full().w(relative(w)).bg(style::run());
+            match (k.cmp(&at), &row.progress) {
+                (Ordering::Less, _) => part.child(filled(1.)),
+                (Ordering::Equal, Some(p)) => {
+                    part.child(filled((p.done as f32 / p.total.max(1) as f32).min(1.)))
+                }
+                (Ordering::Equal, None) => part.child(crate::icons::pulse_fill(
+                    style::run().into(),
+                    0.25,
+                    Duration::from_millis(2200),
+                )),
+                (Ordering::Greater, _) => part,
+            }
+        }))
+        .into_any_element()
+}
+
+impl Shell {
     /// Keeps saying `text` of `worktree` until dismissed.
-    pub fn warn(&mut self, worktree: WorktreeRef, text: SharedString, cx: &mut Context<Self>) {
-        self.warnings.insert(worktree, text);
+    pub(super) fn warn_of_setup(
+        &mut self,
+        worktree: WorktreeRef,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let text = SharedString::from(capitalised(text));
+        self.setups.warnings.insert(worktree, text);
         cx.notify();
     }
 
-    fn worktree(&self) -> Option<WorktreeRef> {
-        match (&self.over, &self.row) {
-            (Some(Over::Worktree(w)), _) => Some(w.clone()),
-            (_, Some(row)) => Some(WorktreeRef {
-                project: row.project.clone(),
-                path: row.path.clone(),
-            }),
-            _ => None,
-        }
-    }
-
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        let row = match (self.hub.read(cx).view(&self.index), &self.over) {
-            (Some((View::Index(rows), _)), Some(over)) => rows
-                .values()
-                .filter_map(|row| match row {
-                    Row::WorktreeOp(op) if over.is(op) => Some(op),
-                    _ => None,
-                })
-                .max_by_key(|op| op.started_ms)
-                .cloned(),
-            _ => None,
+    /// The user asked for the create `id` from where they are.
+    pub(super) fn note_create(&mut self, id: ActionId) {
+        let from = From {
+            worktree: self.worktree.clone(),
+            shows: self.selected(),
         };
-        if self.row != row {
-            self.row = row;
-            cx.notify();
-        }
+        self.setups.from.insert(id, from);
     }
 
-    fn act(&mut self, action: Action, cx: &mut Context<Self>) {
-        let Some(row) = &self.row else {
+    /// Takes in that the setups `before` are now the model's: `carried_on`
+    /// unless the view started over.
+    pub(super) fn setups_changed(
+        &mut self,
+        before: &[WorktreeOpRow],
+        carried_on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for row in before.iter().filter(|_| carried_on) {
+            let worktree = worktree_of(row);
+            if !self.model.setups.iter().any(|now| now.id == row.id)
+                && self.model.worktree(&worktree).is_some()
+                && self.worktree.as_ref() != Some(&worktree)
+            {
+                self.setups.ready.insert(worktree);
+            }
+        }
+        let gone = |op: &ActionId| !self.model.setups.iter().any(|row| row.id == *op);
+        let ended = |op: &ActionId| gone(op) && before.iter().any(|row| row.id == *op);
+        let ended: Vec<_> = self.setups.from.keys().copied().filter(ended).collect();
+        // One being stopped is gone before chasmd says so.
+        let stopping = self.setups.acted.as_ref().map(|acted| acted.op);
+        for op in ended.into_iter().filter(|op| Some(*op) != stopping) {
+            self.setups.from.remove(&op);
+        }
+        self.wake_for_setups(cx);
+    }
+
+    /// Whether the create `id` can still go on or be put away, as one that
+    /// was undone can't.
+    pub(super) fn setup_kept(&self, id: ActionId, cx: &App) -> bool {
+        let hub = self.hub.read(cx);
+        crate::actions::worktree::operation(hub, &self.index, id).is_some()
+    }
+
+    /// The worktrees whose setup ended while they weren't in view, which
+    /// they weren't since.
+    pub(super) fn ready_setups(&self) -> impl Iterator<Item = &WorktreeRef> {
+        self.setups.ready.iter()
+    }
+
+    /// `worktree` came into view.
+    pub(super) fn setup_seen(&mut self, worktree: &WorktreeRef) {
+        self.setups.ready.remove(worktree);
+    }
+
+    /// Redraws once a running step passes the next length of time that
+    /// changes what is said of it.
+    fn wake_for_setups(&mut self, cx: &mut Context<Self>) {
+        let now = sidebar::now_ms();
+        let next = (self.model.setups.iter())
+            .filter(|row| row.state == WorktreeOpState::Running {})
+            .flat_map(|row| [BRIEF_MS, SLOW_MS].map(|after| row.step_started_ms + after))
+            .filter(|at| *at > now)
+            .min();
+        let Some(at) = next else {
+            self.setups.wake = None;
             return;
         };
-        let (op, state) = (row.id, row.state.clone());
-        let me = cx.weak_entity();
-        let id = self
-            .hub
-            .update(cx, |hub, _| hub.act_then(action, me, Self::acked));
-        self.acted = Some(Acted {
+        if self.setups.wake.as_ref().is_some_and(|(t, _)| *t == at) {
+            return;
+        }
+        let wait = Duration::from_millis((at - now).unsigned_abs());
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.setups.wake = None;
+                this.wake_for_setups(cx);
+                cx.notify();
+            });
+        });
+        self.setups.wake = Some((at, task));
+    }
+
+    fn act_on_setup(
+        &mut self,
+        row: &WorktreeOpRow,
+        action: Action,
+        cx: &mut Context<Self>,
+        reply: impl FnOnce(&mut Self, &ActResult, &mut Context<Self>) + 'static,
+    ) {
+        let worktree = worktree_of(row);
+        let id = self.act_then(action, cx, move |this, id, result, cx| {
+            this.setup_acked(&worktree, id, &result, cx);
+            reply(this, &result, cx);
+        });
+        self.setups.acted = Some(Acted {
             id,
-            op,
-            state,
+            op: row.id,
+            state: row.state.clone(),
             why: None,
         });
         cx.notify();
@@ -159,11 +390,17 @@ impl SetupStrip {
 
     /// Notes why chasmd refused the last action. A failed step shows its
     /// own failure, so a retry failing again adds none.
-    fn acked(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
-        let Some(acted) = self.acted.as_mut().filter(|acted| acted.id == id) else {
+    fn setup_acked(
+        &mut self,
+        worktree: &WorktreeRef,
+        id: ActionId,
+        result: &ActResult,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(acted) = self.setups.acted.as_mut().filter(|acted| acted.id == id) else {
             return;
         };
-        acted.why = match &result {
+        acted.why = match result {
             ActResult::Rejected {
                 reason: Rejection::WorktreeFailed(_),
             }
@@ -173,327 +410,500 @@ impl SetupStrip {
             } => Some("setup already ended".into()),
             ActResult::Rejected { reason } => Some(crate::actions::draft::describe(reason)),
         };
+        // The panel is what says it.
+        if acted.why.is_some() && self.model.setup_in(worktree).is_some() {
+            self.setups.open = Some(worktree.clone());
+        }
         cx.notify();
     }
 
-    /// The directory the setup's session runs in.
-    fn cwd(&self, row: &WorktreeOpRow, cx: &App) -> Option<String> {
-        let (View::Index(rows), _) = self.hub.read(cx).view(&self.index)? else {
-            return None;
+    /// Why the last action on `row` was refused, while it is as it was
+    /// then.
+    fn setup_refused(&self, row: &WorktreeOpRow) -> Option<SharedString> {
+        let acted = self.setups.acted.as_ref()?;
+        let why = (acted.op == row.id && acted.state == row.state)
+            .then_some(acted.why.as_ref())
+            .flatten()?;
+        Some(SharedString::from(format!("{}.", capitalised(why))))
+    }
+
+    /// Stops the create `row` before its worktree has its files, or puts
+    /// it away once it stopped short: the worktree goes, and the user goes
+    /// back to where they asked for it.
+    pub(super) fn undo_create(&mut self, row: &WorktreeOpRow, cx: &mut Context<Self>) {
+        let (op, attempt) = (row.id, row.attempt);
+        let action = match row.state {
+            WorktreeOpState::Running {} => Action::StopWorktreeOp { op, attempt },
+            WorktreeOpState::Stopping {} => return,
+            _ => Action::DismissWorktreeOp { op, attempt },
         };
-        match rows.get(&Key::Session { id: row.session? })? {
-            Row::Session(s) => Some(s.cwd.clone()).filter(|c| !c.is_empty()),
-            _ => None,
+        let name = row.branch.clone().unwrap_or_else(|| {
+            let name = crate::paths::basename(&row.path);
+            name.to_owned()
+        });
+        // What was written for its agent stays in the archived session.
+        let prompted = row.session.is_some_and(|id| {
+            let kept = (self.model.agent(id)).is_some_and(|a| a.queued > 0 || a.draft);
+            kept || (self.chat_of(id, cx)).is_some_and(|chat| chat.read(cx).written(cx))
+        });
+        let worktree = worktree_of(row);
+        // The toast says how it ended; the create's own answer, that git was
+        // stopped, isn't news.
+        self.branches_opening.remove(&op);
+        self.act_on_setup(row, action, cx, move |this, result, cx| {
+            if !matches!(result, ActResult::Done { .. }) {
+                return;
+            }
+            let from = this.setups.from.remove(&op);
+            if this.worktree.as_ref() == Some(&worktree) {
+                this.leave_undone(&worktree, from, cx);
+            }
+            let kept = if prompted {
+                " Your prompt is in Archived."
+            } else {
+                ""
+            };
+            this.toast(format!("Stopped opening {name}.{kept}"), None, cx);
+        });
+    }
+
+    /// Goes back to `from`, or to the project's main worktree, from the
+    /// undone `worktree`.
+    fn leave_undone(&mut self, worktree: &WorktreeRef, from: Option<From>, cx: &mut Context<Self>) {
+        let from = from.unwrap_or(From {
+            worktree: None,
+            shows: None,
+        });
+        self.focus_selected = true;
+        let there = from.shows.filter(|shows| match shows {
+            Selection::Agent(id) => self.model.agent(*id).is_some_and(|a| !a.archived()),
+            Selection::Terminal(id) => self.model.shell(*id).is_some(),
+        });
+        if let Some(shows) = there {
+            return self.show(shows, cx);
+        }
+        let back = (from.worktree)
+            .filter(|w| w != worktree && self.model.worktree(w).is_some())
+            .or_else(|| self.main_worktree(&worktree.project));
+        if let Some(back) = back {
+            self.select_worktree(back, cx);
         }
     }
 
-    fn setup(&self, row: &WorktreeOpRow, cx: &Context<Self>) -> Div {
-        let can_act = self.hub.read(cx).state().can_act();
-        let failure = match &row.state {
-            WorktreeOpState::Failed { failure } => Some(failure),
-            _ => None,
+    /// Whether the header of what `shows`, in the pane `at`, is the one of
+    /// its tab that says how the worktree's setup is.
+    fn says_setup(&self, shows: Selection, at: Option<&At>) -> Option<WorktreeRef> {
+        let Some(at) = at else {
+            let row = self.model.setup_of(shows.agent()?)?;
+            return Some(worktree_of(row));
         };
-        let halted = failure.is_some_and(|f| f.stage == WorktreeStage::Stopped);
-        let stopped = failure.is_some() || row.state == WorktreeOpState::Interrupted {};
-        let total = row.steps.len().max(1);
-        let at = (row.step as usize).min(row.steps.len());
-        let (mark, title, tone) = match &row.state {
-            WorktreeOpState::Failed { .. } if halted => (
-                icon(Icon::StatusStopped, style::icon::I13)
-                    .text_color(style::wait())
-                    .into_any_element(),
-                "Setup stopped",
-                style::wait(),
-            ),
-            WorktreeOpState::Failed { .. } => (
-                icon(Icon::StatusFailed, style::icon::I13)
-                    .text_color(style::fail())
-                    .into_any_element(),
-                "Setup failed",
-                style::fail(),
-            ),
-            WorktreeOpState::Interrupted {} => (
-                icon(Icon::StatusStopped, style::icon::I13)
-                    .text_color(style::wait())
-                    .into_any_element(),
-                "Setup interrupted",
-                style::wait(),
-            ),
-            WorktreeOpState::Stopping {} => (
-                ui::spinner(style::icon::I13, style::working()),
-                "Stopping setup",
-                style::strong(),
-            ),
-            WorktreeOpState::Running {} => (
-                ui::spinner(style::icon::I13, style::working()),
-                "Setting up",
-                style::strong(),
-            ),
-        };
-        let says = match failure {
-            Some(f) if !halted => f.message.clone(),
-            _ => row.steps.get(at).cloned().unwrap_or_default(),
-        };
-        // Why the last Retry, Continue anyway or Stop was refused, while
-        // the setup is as it was then.
-        let refused = (self.acted.as_ref())
-            .filter(|acted| acted.op == row.id && acted.state == row.state)
-            .and_then(|acted| acted.why.clone())
-            .map(|why| {
-                div()
-                    .px(style::space::S14)
-                    .pb(style::space::S8)
-                    .ty(style::ty::LABEL)
-                    .text_color(style::fail())
-                    .debug_selector(|| "setup-refused".into())
-                    .child(SharedString::from(format!("{}.", capitalised(&why))))
-            });
-        let open = self.open == Some(row.id);
-        let skip = row.log.len().saturating_sub(LINES);
-        let log = &row.log[skip..];
-        let well = || (!log.is_empty()).then(|| log_well(log, row.log_truncated || skip > 0));
-        let details = if open {
-            let mut steps: Vec<AnyElement> = Vec::new();
-            for (k, label) in row.steps.iter().enumerate() {
-                let failed = failure.is_some();
-                steps.push(setup_step(label, k.cmp(&at), failed, stopped, cx));
-                if k == at {
-                    steps.extend(well().map(|w| w.ml(style::r(20.)).into_any_element()));
-                }
-            }
-            steps
-        } else if failure.is_some() && !halted {
-            well()
-                .map(IntoElement::into_any_element)
-                .into_iter()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let id = row.id;
-        let line = line()
-            .child(div().flex_none().flex().child(mark))
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tone)
-                    .debug_selector(|| "setup-title".into())
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_color(style::text2())
-                    .child(SharedString::from(says)),
-            )
-            .when(!stopped, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
-                        .text_color(style::faint())
-                        .child(SharedString::from(format!(
-                            "{} of {total}",
-                            (at + 1).min(total)
-                        ))),
-                )
-            })
-            .child(
-                ui::text_button(
-                    "setup-details",
-                    if open { "Hide details" } else { "Details" },
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open = (this.open != Some(id)).then_some(id);
-                    cx.notify();
-                })),
-            )
-            .child(self.buttons(row, stopped, can_act, cx));
-        div()
-            .relative()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .bg(style::panel())
-            .border_b_1()
-            .border_color(match failure.is_some() && !halted {
-                true => style::alpha(style::fail(), 0.45),
-                false => style::border(),
-            })
-            .child(line)
-            .children(refused)
-            .when(!details.is_empty(), |d| {
-                d.child(
-                    // A long list scrolls; the buttons stay in view.
-                    chasm_ui::scroll_edges::shaded(
-                        div()
-                            .id("setup-steps")
-                            .max_h(style::r(280.))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap(style::r(2.))
-                            .px(style::space::S14)
-                            .pb(style::space::S10)
-                            .ty(style::ty::LABEL)
-                            .children(details),
-                    ),
-                )
-            })
-            .when(!stopped, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .bottom_0()
-                        .h(style::r(2.))
-                        .bg(style::run())
-                        .w(relative(at as f32 / total as f32)),
-                )
-            })
+        let worktree = at.tab.worktree.clone();
+        let session = self.model.setup_in(&worktree).and_then(|row| row.session);
+        let panes = at.tab.visible();
+        let owner = panes.iter().find(
+            |(_, binding)| matches!(binding, Binding::Agent { session: s } if Some(*s) == session),
+        );
+        let (pane, _) = owner.or(panes.first())?;
+        (*pane == at.pane).then_some(worktree)
     }
 
-    /// Retry, Continue anyway and a shell once it stopped, Stop while it
-    /// runs. One no session waits on can also be put away as it is.
-    fn buttons(
+    /// What the header of what `shows` says of the worktree's setup.
+    pub(super) fn setup_head(
         &self,
-        row: &WorktreeOpRow,
-        stopped: bool,
-        can_act: bool,
+        shows: Selection,
+        at: Option<&At>,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Option<Head> {
+        let worktree = self.says_setup(shows, at)?;
+        self.setup_head_of(&worktree, cx)
+    }
+
+    pub(super) fn setup_head_of(&self, worktree: &WorktreeRef, cx: &Context<Self>) -> Option<Head> {
+        let row = self.model.setup_in(worktree);
+        let warning = self.setups.warnings.get(worktree);
+        if row.is_none() && warning.is_none() {
+            return None;
+        }
+        // Without room for it all, its start is cut: how far it is, then the
+        // output's button, which the status is too.
+        let end = div()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .justify_end()
+            .items_center()
+            .gap(style::space::S8)
+            .children(warning.map(|text| self.setup_warning(worktree, text, row.is_none(), cx)))
+            .children(row.map(|row| self.setup_buttons(row, cx)));
+        Some(Head {
+            status: row.map(|row| self.setup_status(worktree, row, cx)),
+            end: end.into_any_element(),
+            line: row.map(line),
+            stopped: row.is_some_and(|row| {
+                !matches!(
+                    row.state,
+                    WorktreeOpState::Running {} | WorktreeOpState::Stopping {}
+                )
+            }),
+            panel: (self.setups.open.as_ref() == Some(worktree))
+                .then(|| self.setup_panel(worktree, row, warning, cx)),
+        })
+    }
+
+    /// Esc closes the panel of steps before it means anything else, unless
+    /// something over the window has the keys.
+    pub(super) fn esc_closes_setup(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        _: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if key.key != "escape"
+            || key.modifiers.modified()
+            || self.setups.open.is_none()
+            || self.setups.open != self.worktree
+            || self.holds_focus()
+        {
+            return;
+        }
+        self.setups.open = None;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// An element that opens the panel of `worktree`, or closes it.
+    fn toggles_setup(
+        &self,
+        what: Stateful<Div>,
+        worktree: &WorktreeRef,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let worktree = worktree.clone();
+        what.cursor_pointer()
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                this.setups.toggle_hovered = *hovered;
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let open = this.setups.open.as_ref() == Some(&worktree);
+                this.setups.open = (!open).then(|| worktree.clone());
+                cx.notify();
+            }))
+    }
+
+    fn setup_status(
+        &self,
+        worktree: &WorktreeRef,
+        row: &WorktreeOpRow,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (glyph, tone, text, color) = status(row);
+        let status = div()
+            .id("setup-status")
+            .debug_selector(|| "setup-status".into())
+            .children(crate::dev_control::maybe_target(|| "setup-status"))
+            .min_w_0()
+            .max_w_full()
+            .flex()
+            .items_center()
+            .gap(style::space::S7)
+            .px(style::space::S4)
+            .rounded(style::radius::R4)
+            .ty(style::ty::LABEL)
+            .text_color(color)
+            .hover(|s| s.bg(style::hover()))
+            .child(crate::icons::beside_text(
+                status_icon(glyph, style::icon::I14, tone),
+                style::ty::LABEL,
+                cx,
+            ))
+            .child(div().min_w_0().truncate().child(SharedString::from(text)));
+        self.toggles_setup(status, worktree, cx).into_any_element()
+    }
+
+    fn setup_warning(
+        &self,
+        worktree: &WorktreeRef,
+        text: &SharedString,
+        alone: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let tip = text.clone();
+        let warning = div()
+            .id("setup-warning")
+            .debug_selector(|| "setup-warning".into())
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .px(style::space::S6)
+            .py(style::space::S2)
+            .rounded(style::radius::R5)
+            .ty(style::ty::CAPTION)
+            .text_color(style::wait())
+            .hover(|s| s.bg(style::hover()))
+            .child(icon(Icon::Warn, style::icon::I13).flex_none())
+            // The step running beside it is the news.
+            .when(alone, |d| {
+                d.child(div().max_w(style::r(260.)).truncate().child(text.clone()))
+            })
+            .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx));
+        self.toggles_setup(warning, worktree, cx)
+    }
+
+    /// How far the step is, and what to do: Cancel until the files are
+    /// there, Skip after, and once it stopped, the ways to go on.
+    fn setup_buttons(&self, row: &WorktreeOpRow, cx: &Context<Self>) -> Div {
+        let can_act = self.hub.read(cx).state().can_act();
         let (op, attempt) = (row.id, row.attempt);
-        let hook = matches!(&row.state, WorktreeOpState::Failed { failure }
-            if matches!(failure.stage, WorktreeStage::Hook | WorktreeStage::Timeout));
+        let detail = Some(detail(row, sidebar::now_ms())).filter(|d| !d.is_empty());
+        let detail = detail.map(|text| {
+            div()
+                .max_w(style::r(240.))
+                .truncate()
+                .debug_selector(|| "setup-detail".into())
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child(SharedString::from(text))
+        });
         let buttons = div()
             .flex_none()
             .flex()
             .items_center()
-            .gap(style::space::S8);
-        let act = |button: gpui::Stateful<Div>, action: Action| {
-            button.when(can_act, |b| {
-                b.on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx)))
+            .gap(style::space::S6)
+            .children(detail);
+        let act = |button: Stateful<Div>, id: &'static str, action: Action| {
+            let row = row.clone();
+            named(button, id).when(can_act, |b| {
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    this.act_on_setup(&row, action.clone(), cx, |_, _, _| {})
+                }))
             })
         };
-        if row.state == (WorktreeOpState::Running {}) {
-            return buttons.child(act(
-                ui::text_button("setup-stop", "Stop", can_act),
-                Action::StopWorktreeOp { op, attempt },
-            ));
-        }
-        if !stopped {
-            return buttons;
-        }
-        let shell = OpenShell {
-            worktree: WorktreeRef {
-                project: row.project.clone(),
-                path: row.path.clone(),
-            },
-            cwd: self.cwd(row, cx),
+        let undo = |id: &'static str, label: &'static str| {
+            let row = row.clone();
+            named(ui::text_button(id, label, can_act), id).when(can_act, |b| {
+                b.on_click(cx.listener(move |this, _, _, cx| this.undo_create(&row, cx)))
+            })
         };
-        let retry = if hook { "Retry hook" } else { "Retry" };
-        buttons
-            .child(
-                ui::text_button("setup-terminal", "Open shell", can_act).when(can_act, |b| {
-                    b.on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(OpenShell {
-                            worktree: shell.worktree.clone(),
-                            cwd: shell.cwd.clone(),
-                        })
-                    }))
-                }),
-            )
-            .when(row.can_continue, |d| {
-                d.child(act(
-                    ui::button(
-                        "setup-continue",
-                        "Continue anyway",
-                        Tone::Secondary,
-                        can_act,
-                    ),
-                    Action::ContinueWorktreeOp { op, attempt },
-                ))
-            })
-            .when(!row.can_continue && row.session.is_none(), |d| {
-                d.child(act(
-                    ui::button("setup-dismiss", "Dismiss", Tone::Secondary, can_act),
-                    Action::DismissWorktreeOp { op, attempt },
-                ))
-            })
-            .child(act(
-                ui::button("setup-retry", retry, Tone::Primary, can_act),
+        let filling = !matches!(
+            row.stage,
+            None | Some(SetupStage::Hook {} | SetupStage::Setup {})
+        );
+        let small = |id: &'static str, label: &'static str, tone| {
+            ui::button(id, label, tone, can_act).h(style::r(24.))
+        };
+        match &row.state {
+            WorktreeOpState::Stopping {} => buttons,
+            WorktreeOpState::Running {} if filling || row.placed => {
+                buttons.child(undo("setup-cancel", "Cancel"))
+            }
+            WorktreeOpState::Running {} => buttons.child(act(
+                ui::text_button("setup-skip", "Skip", can_act),
+                "setup-skip",
+                Action::SkipWorktreeStep { op, attempt },
+            )),
+            _ if row.placed => buttons.child(undo("setup-remove", "Remove")).child(act(
+                small("setup-retry", "Try again", Tone::Primary),
+                "setup-retry",
                 Action::RetryWorktreeOp { op, attempt },
-            ))
+            )),
+            _ => {
+                let worktree = worktree_of(row);
+                let shown = self.setups.open.as_ref() == Some(&worktree);
+                let label = if shown { "Hide output" } else { "Output" };
+                let output = self.toggles_setup(
+                    named(ui::text_button("setup-output", label, true), "setup-output"),
+                    &worktree,
+                    cx,
+                );
+                buttons
+                    .child(output)
+                    .when(row.can_continue, |d| {
+                        d.child(act(
+                            small("setup-continue", "Continue anyway", Tone::Secondary),
+                            "setup-continue",
+                            Action::ContinueWorktreeOp { op, attempt },
+                        ))
+                    })
+                    .when(!row.can_continue && row.session.is_none(), |d| {
+                        d.child(act(
+                            small("setup-dismiss", "Dismiss", Tone::Secondary),
+                            "setup-dismiss",
+                            Action::DismissWorktreeOp { op, attempt },
+                        ))
+                    })
+                    .child(act(
+                        small("setup-retry", "Retry", Tone::Primary),
+                        "setup-retry",
+                        Action::RetryWorktreeOp { op, attempt },
+                    ))
+            }
+        }
     }
 
-    fn warning(&self, worktree: WorktreeRef, text: SharedString, cx: &Context<Self>) -> Div {
-        div()
-            .flex_none()
-            .bg(style::mix(style::wait(), 0.09, style::panel()))
-            .border_b_1()
-            .border_color(style::border())
-            .child(
-                line()
-                    .debug_selector(|| "setup-warning".into())
-                    .child(
-                        icon(Icon::Warn, style::icon::I13)
-                            .flex_none()
-                            .text_color(style::wait()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_color(style::text())
-                            .child(text),
-                    )
+    /// The steps, with the output of the one running or stopped at, and
+    /// what the user should know of the worktree.
+    fn setup_panel(
+        &self,
+        worktree: &WorktreeRef,
+        row: Option<&WorktreeOpRow>,
+        warning: Option<&SharedString>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mut body: Vec<AnyElement> = Vec::new();
+        if let Some(row) = row {
+            body.extend(self.setup_steps(row, cx));
+        }
+        if let Some(text) = warning {
+            let worktree = worktree.clone();
+            body.push(
+                div()
+                    .flex_none()
+                    .py(style::space::S4)
+                    .flex()
+                    .items_start()
+                    .gap(style::space::S8)
+                    .child(crate::icons::beside_text(
+                        icon(Icon::Warn, style::icon::I12).text_color(style::wait()),
+                        style::ty::LABEL,
+                        cx,
+                    ))
+                    .child(div().flex_1().min_w_0().child(text.clone()))
                     .child(
                         ui::text_button("setup-warning-dismiss", "Dismiss", true).on_click(
                             cx.listener(move |this, _, _, cx| {
-                                this.warnings.remove(&worktree);
+                                this.setups.warnings.remove(&worktree);
+                                if this.model.setup_in(&worktree).is_none() {
+                                    this.setups.open = None;
+                                }
                                 cx.notify();
                             }),
                         ),
-                    ),
-            )
+                    )
+                    .into_any_element(),
+            );
+        }
+        let panel = chasm_ui::menu::panel()
+            .id("setup-panel")
+            .debug_selector(|| "setup-panel".into())
+            .w(style::r(400.))
+            .max_w_full()
+            .whitespace_normal()
+            .px(style::space::S12)
+            .py(style::space::S6)
+            // A press on what opens it toggles it instead.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if !this.setups.toggle_hovered {
+                    this.setups.open = None;
+                    cx.notify();
+                }
+            }))
+            .child(chasm_ui::scroll_edges::shaded(
+                div()
+                    .id("setup-steps")
+                    .max_h(style::r(320.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(style::r(2.))
+                    .ty(style::ty::LABEL)
+                    .children(body),
+            ));
+        gpui::deferred(panel).with_priority(1).into_any_element()
+    }
+
+    fn setup_steps(&self, row: &WorktreeOpRow, cx: &Context<Self>) -> Vec<AnyElement> {
+        let failure = match &row.state {
+            WorktreeOpState::Failed { failure } => Some(failure),
+            _ => None,
+        };
+        let failed = failure.is_some_and(|f| f.stage != WorktreeStage::Stopped);
+        let stopped = failure.is_some() || row.state == WorktreeOpState::Interrupted {};
+        let at = row.step as usize;
+        let skip = row.log.len().saturating_sub(LINES);
+        let log = &row.log[skip..];
+        let mut out: Vec<AnyElement> = Vec::new();
+        for (k, label) in row.steps.iter().enumerate() {
+            out.push(setup_step(label, k.cmp(&at), failed, stopped, cx));
+            if k != at {
+                continue;
+            }
+            if let Some(failure) = failure.filter(|_| failed) {
+                out.push(
+                    div()
+                        .flex_none()
+                        .pl(style::r(20.))
+                        .text_color(style::text2())
+                        .child(SharedString::from(failure.message.clone()))
+                        .into_any_element(),
+                );
+            }
+            if !log.is_empty() {
+                let well = log_well(log, row.log_truncated || skip > 0);
+                out.push(well.ml(style::r(20.)).into_any_element());
+            }
+        }
+        out.extend(self.setup_refused(row).map(|why| {
+            div()
+                .flex_none()
+                .py(style::space::S4)
+                .text_color(style::fail())
+                .debug_selector(|| "setup-refused".into())
+                .child(why)
+                .into_any_element()
+        }));
+        let can_act = self.hub.read(cx).state().can_act();
+        if stopped && !row.placed {
+            let worktree = worktree_of(row);
+            // Where its session and its hooks run.
+            let cwd = (row.session)
+                .and_then(|id| Some(self.model.agent(id)?.cwd.clone()))
+                .filter(|cwd| !cwd.is_empty());
+            out.push(
+                div()
+                    .flex_none()
+                    .pt(style::space::S4)
+                    .flex()
+                    .child(
+                        ui::text_button("setup-terminal", "Open shell", can_act).when(
+                            can_act,
+                            |b| {
+                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.setups.open = None;
+                                    this.new_shell_at(worktree.clone(), cwd.clone(), cx)
+                                }))
+                            },
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    /// The chat of `session` in the tab on screen, if it is open.
+    fn chat_of(&self, session: SessionId, cx: &App) -> Option<gpui::Entity<crate::chat::ChatView>> {
+        let mut chats =
+            (self.slots.values().filter_map(|slot| slot.chat.as_ref())).chain(&self.loose_chat);
+        chats
+            .find(|chat| chat.read(cx).session() == session)
+            .cloned()
     }
 }
 
-impl Render for SetupStrip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let warning = self
-            .worktree()
-            .and_then(|w| Some((w.clone(), self.warnings.get(&w)?.clone())));
-        div()
-            .flex_none()
-            .w_full()
-            .flex()
-            .flex_col()
-            .children(self.row.as_ref().map(|row| self.setup(row, cx)))
-            .children(warning.map(|(w, text)| self.warning(w, text, cx)))
+/// The worktree `row` sets up.
+fn worktree_of(row: &WorktreeOpRow) -> WorktreeRef {
+    WorktreeRef {
+        project: row.project.clone(),
+        path: row.path.clone(),
     }
 }
 
-/// A line of the strip.
-fn line() -> Div {
-    div()
-        .min_h(style::r(36.))
-        .py(style::space::S4)
-        .pl(style::space::S14)
-        .pr(style::space::S10)
-        .flex()
-        .items_center()
-        .gap(style::space::S8)
-        .ty(style::ty::LABEL)
+/// `button`, for tests and demos to find as `id`.
+fn named(button: Stateful<Div>, id: &'static str) -> Stateful<Div> {
+    button
+        .debug_selector(move || id.into())
+        .children(crate::dev_control::maybe_target(|| id))
 }
 
 pub(super) fn capitalised(text: &str) -> String {
@@ -593,14 +1003,18 @@ fn setup_step(
 #[cfg(test)]
 mod tests {
     use chasm_protocol::layout::{LayoutRev, WorkspaceSelection};
-    use chasm_protocol::{Op, ProjectId, ServerMsg, SubId, TopicSnapshot, WorktreeFailure};
-    use gpui::{TestAppContext, VisualTestContext};
+    use chasm_protocol::{
+        Key, Op, ProjectId, Row, ServerMsg, StepProgress, SubId, Topic, TopicSnapshot,
+        WorktreeFailure, WorktreeOpKind,
+    };
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::super::Shell;
     use super::super::sidebar_view::tests::{index_events, mount};
     use super::super::tests::{ack, last_acted, workspace_events};
     use super::*;
     use crate::sidebar::model::tests::{project, worktree};
+    use crate::sync::SyncHub;
 
     fn op_id() -> ActionId {
         "01JEB6Q8Z3M4N5P6Q7R8S9T0VX".parse().unwrap()
@@ -618,6 +1032,10 @@ mod tests {
             attempt: op_id(),
             state,
             session: None,
+            stage: Some(chasm_protocol::SetupStage::Hook {}),
+            progress: None,
+            step_started_ms: 0,
+            placed: false,
             can_continue: true,
             log: vec!["added 3 packages".into()],
             log_truncated: false,
@@ -727,33 +1145,182 @@ mod tests {
         cx.debug_bounds(selector).is_some()
     }
 
+    /// The setup at step `stage`, running since `ago` ms.
+    fn at(stage: SetupStage, step: u32, ago: i64, progress: Option<StepProgress>) -> WorktreeOpRow {
+        WorktreeOpRow {
+            steps: ["Fetch origin/new", "Check out files", "npm install"]
+                .map(str::to_owned)
+                .to_vec(),
+            step,
+            stage: Some(stage),
+            progress,
+            step_started_ms: sidebar::now_ms() - ago,
+            ..setup(WorktreeOpState::Running {})
+        }
+    }
+
+    fn origin() -> SetupStage {
+        SetupStage::Fetch {
+            remote: "origin".into(),
+        }
+    }
+
+    #[test]
+    fn a_step_says_what_git_counts_and_nothing_it_does_not() {
+        let said = |row: &WorktreeOpRow| (status(row).2, detail(row, sidebar::now_ms()));
+        let counts = |done, total, bytes| Some(StepProgress { done, total, bytes });
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        let fetching = "Fetching from origin";
+        assert_eq!(said(&at(origin(), 0, 100, None)), pair(fetching, ""));
+        assert_eq!(
+            said(&at(origin(), 0, 900, None)),
+            pair(fetching, "connecting")
+        );
+        assert_eq!(
+            said(&at(origin(), 0, 6_000, None)),
+            pair(fetching, "origin is slow to answer")
+        );
+        let half = counts(11_920, 23_840, Some(943_718));
+        assert_eq!(
+            said(&at(origin(), 0, 6_000, half)),
+            pair(fetching, "50% · 922 KB")
+        );
+        let files = counts(13_336, 28_571, None);
+        assert_eq!(
+            said(&at(SetupStage::Checkout {}, 1, 900, files)),
+            pair("Checking out files", "13,336 of 28,571")
+        );
+        assert_eq!(
+            said(&at(SetupStage::Hook {}, 2, 900, None)),
+            pair("Running npm install", "added 3 packages")
+        );
+        let failed = |stage, step| WorktreeOpRow {
+            state: failed(),
+            ..at(stage, step, 900, None)
+        };
+        assert_eq!(status(&failed(origin(), 0)).2, "Couldn't fetch from origin");
+        assert_eq!(
+            status(&failed(SetupStage::Hook {}, 2)).2,
+            "npm install failed"
+        );
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1_234_567), "1,234,567");
+    }
+
     #[gpui::test]
-    fn a_worktree_without_a_session_shows_its_setup(cx: &mut TestAppContext) {
+    fn a_worktree_without_a_tab_shows_its_setup(cx: &mut TestAppContext) {
         let (shell, cx) = shown(cx, WorktreeOpState::Running {});
-        assert!(drawn(cx, "setup-title"));
+        assert!(drawn(cx, "setup-status"));
+        assert!(drawn(cx, "setup-line"));
         let tag = "worktree-op-/new";
         assert!(drawn(cx, tag));
         let state = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
             shell.read_with(cx, |s, cx| s.worktree_ops(cx).get(&new()).map(|o| o.state))
         };
         use crate::sidebar::WorktreeOpState as Shown;
-        assert_eq!(state(&shell, cx), Some(Shown::SettingUp));
+        use crate::sidebar::model::{Setup, SetupAt};
+        let running = Shown::Setup(Setup::Running(SetupAt::Rest));
+        assert_eq!(state(&shell, cx), Some(running));
+        let top = cx.debug_bounds("empty-worktree-body").unwrap();
         deliver(cx, 1, row(setup(failed())));
-        assert_eq!(state(&shell, cx), Some(Shown::SetupFailed));
-        assert!(drawn(cx, "setup-title"));
+        let failed = Shown::Setup(Setup::Failed(SetupAt::Rest));
+        assert_eq!(state(&shell, cx), Some(failed));
+        assert!(drawn(cx, "setup-line-stopped"));
         // Another worktree's tab doesn't show it.
         let other = WorktreeRef {
             path: "/repo".into(),
             ..new()
         };
         select(cx, 1, other);
-        assert!(!drawn(cx, "setup-title"));
-        select(cx, 2, new());
-        assert!(drawn(cx, "setup-title"));
+        assert!(!drawn(cx, "setup-status"));
+        // One that ends meanwhile is ready until the user gets there.
         let ended = vec![Op::Remove(Key::WorktreeOp { id: op_id() })];
         deliver(cx, 2, ended);
-        assert!(!drawn(cx, "setup-title"));
+        assert_eq!(state(&shell, cx), Some(Shown::Ready));
+        select(cx, 2, new());
+        assert!(!drawn(cx, "setup-status"));
         assert_eq!(state(&shell, cx), None);
+        // Nothing moved for it.
+        assert_eq!(cx.debug_bounds("empty-worktree-body"), Some(top));
+    }
+
+    #[gpui::test]
+    fn what_can_be_done_goes_with_how_far_it_is(cx: &mut TestAppContext) {
+        let (_, cx) = shown(cx, WorktreeOpState::Running {});
+        let buttons = |cx: &mut VisualTestContext| {
+            [
+                "setup-cancel",
+                "setup-skip",
+                "setup-remove",
+                "setup-output",
+                "setup-continue",
+                "setup-retry",
+            ]
+            .into_iter()
+            .filter(|b| cx.debug_bounds(b).is_some())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(buttons(cx), ["setup-skip"]);
+        let placed = |state| WorktreeOpRow {
+            placed: true,
+            state,
+            can_continue: false,
+            ..at(origin(), 0, 0, None)
+        };
+        deliver(cx, 1, row(placed(WorktreeOpState::Running {})));
+        assert_eq!(buttons(cx), ["setup-cancel"]);
+        deliver(cx, 2, row(placed(failed())));
+        assert_eq!(buttons(cx), ["setup-remove", "setup-retry"]);
+        deliver(cx, 3, row(setup(failed())));
+        assert_eq!(
+            buttons(cx),
+            ["setup-output", "setup-continue", "setup-retry"]
+        );
+        deliver(cx, 4, row(setup(WorktreeOpState::Stopping {})));
+        assert!(buttons(cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn cancelling_goes_back_and_says_so(cx: &mut TestAppContext) {
+        let (shell, cx) = shown(cx, WorktreeOpState::Running {});
+        let placed = WorktreeOpRow {
+            placed: true,
+            ..at(origin(), 0, 0, None)
+        };
+        deliver(cx, 1, row(placed.clone()));
+        click(cx, "setup-cancel");
+        let (id, _) = last_acted(cx, |a| matches!(a, Action::StopWorktreeOp { .. })).unwrap();
+        ack(
+            cx,
+            id,
+            ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+        );
+        shell.read_with(cx, |s, _| {
+            let said: Vec<_> = s.toasts.toasts.iter().map(|t| t.text.clone()).collect();
+            assert_eq!(said, ["Stopped opening new."]);
+        });
+        let went = last_acted(cx, |a| {
+            matches!(a, Action::Layout(chasm_protocol::layout::LayoutAction::SelectWorktree { worktree, .. })
+                if worktree.path == "/repo")
+        });
+        assert!(went.is_some());
+        // Refused, as when the files came first, nothing is said to have
+        // stopped.
+        click(cx, "setup-cancel");
+        let (id, _) = last_acted(cx, |a| matches!(a, Action::StopWorktreeOp { .. })).unwrap();
+        let reason = Rejection::AlreadyResolved {};
+        ack(cx, id, ActResult::Rejected { reason });
+        shell.read_with(cx, |s, _| assert_eq!(s.toasts.toasts.iter().count(), 1));
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        cx.run_until_parked();
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
     }
 
     #[gpui::test]
@@ -766,32 +1333,50 @@ mod tests {
         deliver(cx, 1, row(warned));
         assert!(drawn(cx, "setup-warning"));
         deliver(cx, 2, vec![Op::Remove(Key::WorktreeOp { id: op_id() })]);
-        assert!(!drawn(cx, "setup-title"));
-        assert!(drawn(cx, "setup-warning"));
+        assert!(!drawn(cx, "setup-status"));
+        click(cx, "setup-warning");
+        assert!(drawn(cx, "setup-panel"));
+        // The same press closes it again.
+        click(cx, "setup-warning");
+        assert!(!drawn(cx, "setup-panel"));
         shell.update(cx, |s, cx| {
-            s.setup.update(cx, |setup, cx| {
-                setup.warnings.remove(&new());
-                cx.notify();
-            })
+            s.setups.warnings.remove(&new());
+            cx.notify();
         });
         assert!(!drawn(cx, "setup-warning"));
+    }
+
+    #[gpui::test]
+    fn esc_closes_the_panel(cx: &mut TestAppContext) {
+        let (shell, cx) = shown(cx, failed());
+        click(cx, "setup-output");
+        assert!(drawn(cx, "setup-panel"));
+        cx.simulate_keystrokes("escape");
+        assert!(!drawn(cx, "setup-panel"));
+        // Another worktree's, left open, doesn't take the key.
+        shell.update(cx, |s, _| {
+            s.setups.open = Some(WorktreeRef {
+                path: "/repo".into(),
+                ..new()
+            })
+        });
+        cx.simulate_keystrokes("escape");
+        shell.read_with(cx, |s, _| assert!(s.setups.open.is_some()));
     }
 
     /// A failed setup's Retry that chasmd refuses says why; a retry that
     /// ran and failed again doesn't.
     #[gpui::test]
     fn a_refused_setup_action_says_why(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, failed());
+        let (_, cx) = shown(cx, failed());
+        click(cx, "setup-output");
+        assert!(drawn(cx, "setup-panel"));
         assert!(!drawn(cx, "setup-refused"));
         let retry = |cx: &mut VisualTestContext, reason: Rejection| {
-            shell.update(cx, |s, cx| {
-                s.setup.update(cx, |setup, cx| {
-                    let (op, attempt) = (op_id(), op_id());
-                    setup.act(Action::RetryWorktreeOp { op, attempt }, cx);
-                })
-            });
+            click(cx, "setup-retry");
             let (id, _) = last_acted(cx, |a| matches!(a, Action::RetryWorktreeOp { .. })).unwrap();
             ack(cx, id, ActResult::Rejected { reason });
+            cx.run_until_parked();
         };
         retry(cx, Rejection::WorktreeBusy {});
         assert!(drawn(cx, "setup-refused"));
@@ -799,8 +1384,6 @@ mod tests {
         deliver(cx, 1, row(setup(WorktreeOpState::Running {})));
         assert!(!drawn(cx, "setup-refused"));
         deliver(cx, 2, row(setup(failed())));
-        retry(cx, Rejection::WorktreeBusy {});
-        assert!(drawn(cx, "setup-refused"));
         let WorktreeOpState::Failed { failure } = failed() else {
             unreachable!()
         };

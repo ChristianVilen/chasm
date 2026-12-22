@@ -552,6 +552,7 @@ impl Side {
             timeout: Duration::from_secs(30),
             stop: &stop,
             on_line: &mut |_| {},
+            on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
         for i in 0..plan.steps.len() {
@@ -571,6 +572,7 @@ impl Side {
             timeout: Duration::from_secs(30),
             stop: &stop,
             on_line: &mut |_| {},
+            on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
         let removed = plan

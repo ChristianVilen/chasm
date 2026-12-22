@@ -17,6 +17,72 @@ use crate::prefix::Cmd;
 use crate::style;
 use crate::style::Typed as _;
 
+/// A pull request's title and number, or a branch's name, over who wrote it
+/// and when.
+fn branch_about(about: &crate::branch_picker::About, cx: &App) -> Div {
+    let age = about.at_ms.map(|at| {
+        let ago = match crate::sidebar::ago(at, crate::sidebar::now_ms()).as_str() {
+            "now" => "just now".to_owned(),
+            ago => format!("{ago} ago"),
+        };
+        match about.commit {
+            true => format!("last commit {ago}"),
+            false => format!("updated {ago}"),
+        }
+    });
+    let by: Vec<String> = (Some(about.author.clone())
+        .filter(|a| !a.is_empty())
+        .into_iter())
+    .chain(age)
+    .collect();
+    let pull = about.number.is_some();
+    div()
+        .w_full()
+        .max_w(style::column::MAX_WIDTH)
+        .pt(style::space::S16)
+        .flex()
+        .flex_col()
+        .gap(style::space::S4)
+        .debug_selector(|| "branch-about".into())
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
+                .ty(style::ty::UI)
+                .child(crate::icons::beside_text(
+                    icon(if pull { Icon::Pr } else { Icon::Branch }, style::icon::I14)
+                        .text_color(if pull { style::run() } else { style::muted() }),
+                    style::ty::UI,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(style::strong())
+                        .child(SharedString::from(about.title.clone())),
+                )
+                .children(about.number.map(|n| {
+                    div()
+                        .flex_none()
+                        .ty_beside(style::ty::CAPTION.mono(), style::ty::UI, cx)
+                        .text_color(style::run())
+                        .child(format!("#{n}"))
+                })),
+        )
+        .when(!by.is_empty(), |d| {
+            d.child(
+                div()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::muted())
+                    .child(by.join(" · ")),
+            )
+        })
+}
+
 impl ChatView {
     /// The pane of a session that never ran and shows nothing yet: one
     /// line over the composer saying where its agent works. While the
@@ -38,15 +104,17 @@ impl ChatView {
         let new_worktree = (facts.place == Some(Place::Main) && !choosing)
             .then(|| crate::keymap::shortcut(Cmd::NewWorktree, cx))
             .flatten();
+        let about = self.about.as_ref().filter(|_| !choosing);
         Some(
             div()
                 .size_full()
                 .flex()
                 .flex_col()
-                .justify_end()
                 .items_center()
                 .px(style::column::GUTTER)
                 .pb(style::space::S12)
+                .children(about.map(|about| branch_about(about, cx)))
+                .child(div().flex_1())
                 .child(
                     div()
                         .max_w(style::column::MAX_WIDTH)
@@ -72,6 +140,19 @@ impl ChatView {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Says what it was opened on while it never ran.
+    pub(crate) fn set_about(&mut self, about: crate::branch_picker::About) {
+        self.about = Some(about);
+    }
+
+    /// Whether anything is written for its agent that wasn't sent: a
+    /// draft, or a prompt that waits.
+    pub(crate) fn written(&self, cx: &App) -> bool {
+        !self.editor.read(cx).text().trim().is_empty()
+            || !self.draft_text(cx).trim().is_empty()
+            || self.live_ref(cx).is_some_and(|l| !l.queued.is_empty())
     }
 
     /// The composer's first rows while the session never ran: why it

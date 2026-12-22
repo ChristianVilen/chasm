@@ -211,6 +211,7 @@ struct Mounted {
     pane: Entity<TerminalPane>,
     _events: Subscription,
     /// A popup's: follows its pane so the popup ends when its shell does.
+    /// A shell's typed for before it ran: gives it that.
     _observe: Option<Subscription>,
 }
 
@@ -672,8 +673,13 @@ pub struct Shell {
     /// first render, which has the shell's entity.
     sidebar: Option<(Entity<SidebarView>, Entity<Spinners>)>,
     peekable: Peekable,
-    /// The setup of the worktree in view, over its tab.
-    setup: Entity<setup::SetupStrip>,
+    /// What it keeps of the setups of new worktrees; see [`setup`].
+    setups: setup::Setups,
+    /// What was typed for shells that wait for their worktree's files,
+    /// given to each once it runs.
+    typed: HashMap<TerminalId, String>,
+    /// What the branches opened for these sessions are.
+    about: HashMap<SessionId, crate::branch_picker::About>,
     /// What the pane was last rendered for.
     pane_drawn: Option<PaneStamp>,
     /// Whether the chats and terminals in the pane, which is cached in
@@ -731,10 +737,7 @@ impl Shell {
         cx.subscribe(&hub, |this: &mut Self, _, edges: &AttentionEdges, cx| {
             for edge in &edges.0 {
                 if let AttentionEdge::WorktreeWarning { worktree, text } = edge {
-                    let text = SharedString::from(setup::capitalised(text));
-                    this.setup.update(cx, |setup, cx| {
-                        setup.warn(worktree.clone(), text, cx);
-                    });
+                    this.warn_of_setup(worktree.clone(), text, cx);
                 }
                 if let AttentionEdge::WorktreeRemoved {
                     worktree,
@@ -912,11 +915,6 @@ impl Shell {
         .detach();
         let crash = crash_banner::CrashNotice::scan(paths.crashes_dir());
         let status_bar = cx.new(StatusBar::new);
-        let setup = cx.new(|cx| setup::SetupStrip::new(hub.clone(), cx));
-        cx.subscribe(&setup, |this: &mut Self, _, open: &setup::OpenShell, cx| {
-            this.new_shell_at(open.worktree.clone(), open.cwd.clone(), cx);
-        })
-        .detach();
         cx.subscribe_in(
             &status_bar,
             window,
@@ -1095,7 +1093,9 @@ impl Shell {
             chosen_worktrees: Default::default(),
             refocus: None,
             sidebar: None,
-            setup,
+            setups: setup::Setups::default(),
+            typed: HashMap::new(),
+            about: HashMap::new(),
             peekable: Peekable::default(),
             pane_drawn: None,
             pane_replay: replay::ReplayGuard::default(),
@@ -1205,7 +1205,9 @@ impl Shell {
             crate::status_fade::note_changes(&self.all, &model);
         }
         self.all = Rc::new(model);
+        let before = self.model.setups.clone();
         self.model = self.scoped(reuse.then_some(&self.model));
+        self.setups_changed(&before, self.loaded && !fresh_snapshot, cx);
         self.jobs_model_changed(cx);
         self.refresh_switcher(cx);
         self.loaded = true;
@@ -1665,6 +1667,9 @@ impl Shell {
             self.unfold_workers_showing(selection, cx);
         }
         self.worktree = worktree;
+        if let Some(worktree) = self.worktree.clone() {
+            self.setup_seen(&worktree);
+        }
         self.recorded = recorded;
         self.place = place;
         self.tab = tab;
@@ -3065,6 +3070,11 @@ impl Shell {
                 if self.show_background_removal(&worktree, window, cx) {
                     return;
                 }
+                // One without its files has nothing to check or keep.
+                let filling = self.model.setup_in(&worktree).filter(|row| row.placed);
+                if let Some(row) = filling.cloned() {
+                    return self.undo_create(&row, cx);
+                }
                 let group = self.model.worktree(&worktree).map(|(_, group)| group);
                 if group.is_some_and(|w| w.main) {
                     return;
@@ -3572,6 +3582,20 @@ impl Shell {
                 }
             },
         );
+        // What was typed before it ran goes to it once it takes input.
+        let ahead = (self.typed.remove(&id)).filter(|text| !popup && !text.is_empty());
+        let mut ahead = ahead.map(|text| {
+            cx.observe(&pane, {
+                let mut text = Some(text);
+                move |_, pane, cx| {
+                    if matches!(pane.read(cx).status(), Status::Ready(_))
+                        && let Some(text) = text.take()
+                    {
+                        pane.update(cx, |pane, cx| pane.type_text(&text, cx));
+                    }
+                }
+            })
+        });
         let observe = popup.then(|| {
             cx.observe(&pane, move |this, pane, cx| {
                 let shown = this.popup.as_ref().and_then(|p| p.shown) == Some((id, run));
@@ -3586,7 +3610,7 @@ impl Shell {
                 run,
                 pane,
                 _events: events,
-                _observe: observe,
+                _observe: observe.or_else(|| ahead.take()),
             },
         );
     }
@@ -3639,6 +3663,11 @@ impl Shell {
         let handle = match self.selected() {
             Some(Selection::Terminal(id)) => match self.terminals.get(&id) {
                 Some(mounted) => mounted.pane.focus_handle(cx),
+                // It may wait for minutes: its pane takes the keys, and
+                // gives them to the shell once that is mounted.
+                None if self.waits(id) => self
+                    .selected_slot()
+                    .map_or_else(|| self.focus.clone(), |s| s.focus.clone()),
                 // Waits for the shell to start or for its Index row, with
                 // the window's keys, not the last terminal's.
                 None if self.model.shell(id).is_none_or(|s| s.is_live())
@@ -4036,15 +4065,6 @@ impl Shell {
             .children(self.crash_banner(cx))
             .children(self.banner(cx))
             .child(edge(self.main_edge.clone()));
-        self.setup.update(cx, |setup, cx| {
-            let over = match (self.loose, &worktree) {
-                (Some(Selection::Agent(session)), _) => Some(setup::Over::Session(session)),
-                (Some(_), _) => None,
-                (None, worktree) => worktree.clone().map(setup::Over::Worktree),
-            };
-            setup.show(over, cx);
-        });
-        let area = area.child(self.setup.clone());
         if let Some(loose) = self.loose {
             return area
                 .child(self.loose_leaf(loose, cx))
@@ -4082,7 +4102,17 @@ impl Shell {
         };
         match &self.tab {
             Some(tab) => area.child(self.render_tab(tab, cx)),
-            None => area.child(self.empty_worktree(&worktree, cx)),
+            None => area.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.empty_worktree(&worktree, cx))
+                    // Over the space above its name.
+                    .children(self.setup_head_of(&worktree, cx).map(setup::Head::bar)),
+            ),
         }
     }
 
@@ -4300,6 +4330,7 @@ impl Shell {
             .flex_col()
             .child(header)
             .children(self.worktree_status(worktree).map(|s| s.pt(style::r(18.))))
+            .debug_selector(|| "empty-worktree-body".into())
             .child(actions)
             .children(self.worktree_commits(worktree))
             .children(self.recent_sessions(worktree, cx));
@@ -4789,6 +4820,7 @@ impl Shell {
                         .update(cx, |pane, cx| pane.modifiers_changed(cx));
                 }
             }))
+            .capture_key_down(cx.listener(Self::esc_closes_setup))
             .on_key_down(cx.listener(Self::unclaimed_esc))
             .on_action(|_: &Quit, window, cx| crate::app_window::quit(window, cx))
             .relative()

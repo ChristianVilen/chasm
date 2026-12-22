@@ -13,8 +13,8 @@ use chasm_model::{ActionId, ApprovalMode, Harness, RunSeq, SessionId, TerminalId
 use chasm_protocol::{
     AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProfileRow,
     ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionStatus, SessionSummary,
-    SubagentSummary, TerminalKind, TerminalLifecycle, TerminalRow, TurnClock, WorktreeRef,
-    WorktreeRow,
+    SubagentSummary, TerminalKind, TerminalLifecycle, TerminalRow, TurnClock, WorktreeOpRow,
+    WorktreeRef, WorktreeRow,
 };
 
 use crate::paths::basename;
@@ -25,6 +25,8 @@ pub struct SidebarModel {
     pub projects: Vec<ProjectGroup>,
     pub(crate) origins: BTreeMap<SessionId, WorktreeRef>,
     pub merges: BTreeMap<ActionId, chasm_protocol::WorktreeMergeRow>,
+    /// The setups of new worktrees that run or stopped short, oldest first.
+    pub setups: Vec<WorktreeOpRow>,
     /// Agents outside every registered project.
     pub other: Vec<AgentRow>,
     /// Shells of projects no longer registered.
@@ -244,7 +246,7 @@ pub struct WorktreeGroup {
     /// The latest activity of any session chasmd places in it, archived
     /// ones and side chats included, but not those never prompted.
     pub sessions_ms: Option<i64>,
-    /// Its setup, while no session is in it to say so.
+    /// Its setup, while that runs or once it stopped short.
     pub setup: Option<Setup>,
     pub agents: Vec<AgentRow>,
     /// The shells created in it, wherever they `cd` to.
@@ -293,6 +295,8 @@ pub struct ShellRow {
     pub foreground: Option<String>,
     /// Program label for command runs, even if they exit before reporting a title.
     pub program: Option<String>,
+    /// The whole command, while its terminal waits for the worktree's setup.
+    pub waits_to_run: Option<String>,
     pub bell_seq: u64,
     /// The run's count of finished commands, 0 before the first.
     pub command_seq: u64,
@@ -328,6 +332,12 @@ fn command_label(command: &str) -> &str {
 impl ShellRow {
     fn new(t: &TerminalRow) -> Self {
         let text = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
+        let waits = (t.command.as_ref())
+            .filter(|_| t.lifecycle == TerminalLifecycle::Waiting {})
+            .map(|cmd| {
+                let shell = chasm_config::worktree::THEN_SHELL;
+                cmd.command.strip_suffix(shell).unwrap_or(&cmd.command)
+            });
         Self {
             id: t.id,
             worktree: t.worktree.clone(),
@@ -336,10 +346,9 @@ impl ShellRow {
             title: text(&t.title),
             cwd: text(&t.cwd),
             foreground: text(&t.foreground),
-            program: t
-                .command
-                .as_ref()
-                .map(|cmd| command_label(&cmd.command).to_owned()),
+            program: (waits.or(t.command.as_ref().map(|cmd| cmd.command.as_str())))
+                .map(|command| command_label(command).to_owned()),
+            waits_to_run: waits.map(str::to_owned),
             bell_seq: t.bell_seq,
             command_seq: t.last_command.map_or(0, |c| c.seq),
             created_ms: t.created_ms,
@@ -360,7 +369,8 @@ impl ShellRow {
     pub fn is_live(&self) -> bool {
         matches!(
             self.lifecycle,
-            TerminalLifecycle::Starting {}
+            TerminalLifecycle::Waiting {}
+                | TerminalLifecycle::Starting {}
                 | TerminalLifecycle::Running {}
                 | TerminalLifecycle::Blocked { .. }
         )
@@ -376,7 +386,7 @@ impl ShellRow {
                         .is_some_and(|f| chasm_protocol::project_close_command(f).is_some())
             }
             TerminalLifecycle::Blocked { .. } | TerminalLifecycle::Failed { .. } => true,
-            TerminalLifecycle::Exited { .. } => false,
+            TerminalLifecycle::Waiting {} | TerminalLifecycle::Exited { .. } => false,
         }
     }
 }
@@ -385,20 +395,60 @@ impl ShellRow {
 /// session's prompts until it ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setup {
-    Running,
+    Running(SetupAt),
     /// A step failed; it waits for a retry or to be continued.
-    Failed,
+    Failed(SetupAt),
     /// chasmd stopped while it ran; it waits likewise.
     Interrupted,
 }
 
 impl Setup {
-    fn of(state: &chasm_protocol::WorktreeOpState) -> Self {
+    fn of(op: &WorktreeOpRow) -> Self {
         use chasm_protocol::WorktreeOpState as State;
-        match state {
-            State::Running {} | State::Stopping {} => Self::Running,
-            State::Failed { .. } => Self::Failed,
+        match op.state {
+            State::Running {} | State::Stopping {} => Self::Running(SetupAt::of(op)),
+            State::Failed { .. } => Self::Failed(SetupAt::of(op)),
             State::Interrupted {} => Self::Interrupted,
+        }
+    }
+
+    /// What it is at, in as few words as a sidebar line has room for.
+    pub fn tag(self) -> String {
+        match self {
+            Self::Running(SetupAt::Fetch) => "fetching…".into(),
+            Self::Running(SetupAt::Files(None)) => "checking out…".into(),
+            Self::Running(SetupAt::Files(Some(percent))) => format!("{percent}%"),
+            Self::Running(SetupAt::Rest) => "setting up…".into(),
+            Self::Failed(SetupAt::Fetch) => "couldn't fetch".into(),
+            Self::Failed(SetupAt::Files(_)) => "couldn't check out".into(),
+            Self::Failed(SetupAt::Rest) => "setup failed".into(),
+            Self::Interrupted => "setup interrupted".into(),
+        }
+    }
+}
+
+/// The step a [`Setup`] is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupAt {
+    /// Fetching the branch.
+    Fetch,
+    /// Checking out its files, so many percent of them once git counts.
+    Files(Option<u8>),
+    /// A hook, or another step after the checkout.
+    Rest,
+}
+
+impl SetupAt {
+    fn of(op: &WorktreeOpRow) -> Self {
+        use chasm_protocol::SetupStage;
+        match op.stage {
+            Some(SetupStage::Fetch { .. }) => Self::Fetch,
+            Some(SetupStage::Checkout {}) => {
+                let percent =
+                    |p: &chasm_protocol::StepProgress| (p.done * 100 / p.total.max(1)).min(100);
+                Self::Files(op.progress.as_ref().map(percent).map(|p| p as u8))
+            }
+            Some(SetupStage::Hook {} | SetupStage::Setup {}) | None => Self::Rest,
         }
     }
 }
@@ -594,6 +644,19 @@ pub fn agent_name(row: Option<&AgentRow>) -> String {
 }
 
 impl SidebarModel {
+    /// The setup of the worktree `session` was made in, while its prompts
+    /// wait for it.
+    pub fn setup_of(&self, session: SessionId) -> Option<&WorktreeOpRow> {
+        let mut setups = self.setups.iter().rev();
+        setups.find(|op| op.session == Some(session))
+    }
+
+    /// The setup of `worktree`, while that runs or once it stopped short.
+    pub fn setup_in(&self, worktree: &WorktreeRef) -> Option<&WorktreeOpRow> {
+        let mut setups = self.setups.iter().rev();
+        setups.find(|op| op.project == worktree.project && op.path == worktree.path)
+    }
+
     /// Builds the model from `Index` rows.
     #[cfg(test)]
     pub fn build<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Self {
@@ -613,15 +676,12 @@ impl SidebarModel {
         let mut daemon = None;
         let mut harnesses = Vec::new();
         let mut profiles = Vec::new();
-        let mut setups = BTreeMap::new();
-        let mut bare_setups = Vec::new();
+        let mut setups = Vec::new();
         for row in rows {
             match row {
                 Row::WorktreeOp(op) => {
-                    if let Some(session) = op.session {
-                        setups.insert(session, Setup::of(&op.state));
-                    } else if op.kind == chasm_protocol::WorktreeOpKind::Create {
-                        bare_setups.push(op);
+                    if op.kind != chasm_protocol::WorktreeOpKind::Remove {
+                        setups.push((**op).clone());
                     }
                 }
                 Row::Project(p) => {
@@ -664,17 +724,25 @@ impl SidebarModel {
                 _ => {}
             }
         }
+        setups.sort_by_key(|op| (op.started_ms, op.id));
         for w in worktrees {
             if let Some(project) = projects.get_mut(&w.project) {
                 let folder = project.kind.is_folder();
+                let setup =
+                    (setups.iter().rev()).find(|op| op.project == w.project && op.path == w.path);
+                // Until it has its files, git has it on a branch that
+                // stands in for the one it is for.
+                let branch = (setup.filter(|op| op.placed))
+                    .and_then(|op| op.branch.as_ref())
+                    .or(w.branch.as_ref());
                 project.worktrees.push(WorktreeGroup {
                     path: w.path.clone(),
-                    label: match (&w.branch, folder) {
+                    label: match (branch, folder) {
                         (_, true) => crate::paths::tilde(&w.path),
                         (Some(branch), false) => branch.clone(),
                         (None, false) => basename(&w.path).to_owned(),
                     },
-                    detached: w.branch.is_none(),
+                    detached: branch.is_none(),
                     folder,
                     main: w.main,
                     head: w.head.clone(),
@@ -693,9 +761,7 @@ impl SidebarModel {
                     sessions_ms: reuse.and_then(|archive| {
                         archive.0.latest.get(&w.project)?.get(&w.path).copied()
                     }),
-                    setup: (bare_setups.iter())
-                        .find(|op| op.project == w.project && op.path == w.path)
-                        .map(|op| Setup::of(&op.state)),
+                    setup: setup.map(Setup::of),
                     agents: Vec::new(),
                     shells: Vec::new(),
                 });
@@ -723,7 +789,9 @@ impl SidebarModel {
             .collect();
         for s in sessions {
             let mut row = AgentRow::new(s);
-            row.setup = setups.get(&s.id).copied();
+            row.setup = (setups.iter().rev())
+                .find(|op| op.session == Some(s.id))
+                .map(Setup::of);
             let Some(project) = s
                 .project
                 .as_ref()
@@ -812,6 +880,7 @@ impl SidebarModel {
         Self {
             projects,
             merges,
+            setups,
             other,
             other_shells,
             popups,
@@ -936,6 +1005,10 @@ impl SidebarModel {
                 .collect()
         };
         Self {
+            setups: (self.setups.iter())
+                .filter(|op| projects.iter().any(|p| p.id == op.project))
+                .cloned()
+                .collect(),
             merges: self
                 .merges
                 .iter()
@@ -1342,6 +1415,10 @@ pub(crate) mod tests {
                 state,
                 attempt: action,
                 session: session.map(id),
+                stage: Some(chasm_protocol::SetupStage::Hook {}),
+                progress: None,
+                step_started_ms: 0,
+                placed: false,
                 can_continue: false,
                 log: Vec::new(),
                 log_truncated: false,
@@ -1358,19 +1435,17 @@ pub(crate) mod tests {
             session(3, "/a", Some("p"), SessionStatus::Idle {}),
             op(1, Some(1), WorktreeOpState::Stopping {}),
             op(2, Some(2), WorktreeOpState::Interrupted {}),
-            // One that made no session holds none; its worktree says it.
+            // One that made no session holds none. A worktree says its latest.
             op(3, None, WorktreeOpState::Running {}),
         ];
         let model = SidebarModel::build_placed(&rows);
+        let running = Setup::Running(SetupAt::Rest);
         let setups: Vec<_> = model.agents().map(|a| a.setup).collect();
-        assert_eq!(
-            setups,
-            [Some(Setup::Running), Some(Setup::Interrupted), None]
-        );
+        assert_eq!(setups, [Some(running), Some(Setup::Interrupted), None]);
         let bare: Vec<_> = (model.projects[0].worktrees.iter())
             .map(|w| w.setup)
             .collect();
-        assert_eq!(bare, [None, Some(Setup::Running)]);
+        assert_eq!(bare, [None, Some(running)]);
     }
 
     #[test]

@@ -107,6 +107,8 @@ pub enum Step {
     FetchBranch {
         name: String,
     },
+    /// The worktree with its files, in the one [`CreatePlan::place`] made
+    /// if it did.
     Worktree,
     /// A snapshot's working files and index, written into the new
     /// worktree; run again on a retry, so a restore cut short completes.
@@ -127,7 +129,7 @@ impl Step {
         match self {
             Step::Fetch { number } => format!("Fetch #{number}"),
             Step::FetchBranch { name } => format!("Fetch {name}"),
-            Step::Worktree => "Create worktree".into(),
+            Step::Worktree => "Check out files".into(),
             Step::Restore => "Restore files".into(),
             Step::Files => "Copy and link files".into(),
             Step::Name => "Name the branch".into(),
@@ -360,7 +362,8 @@ struct RemoteBranch {
 /// else one the remote says it has. `None` if it starts with no remote's
 /// name, or that remote has no such branch or doesn't answer: a remote may
 /// be called what the user also prefixes branches with. Only `origin/` is
-/// never taken for such a prefix, and fails.
+/// never taken for such a prefix: whether origin has the branch is left
+/// for the fetch to find.
 fn remote_branch(tools: &Tools, root: &Path, name: &str) -> Result<Option<RemoteBranch>, String> {
     for remote in git::text(tools, root, ["remote"])?.lines() {
         let Some(head_ref) = name.strip_prefix(remote).and_then(|n| n.strip_prefix('/')) else {
@@ -369,7 +372,7 @@ fn remote_branch(tools: &Tools, root: &Path, name: &str) -> Result<Option<Remote
         // `<remote>/HEAD` points at a branch rather than being one.
         let found = if head_ref == "HEAD" {
             Err("origin/HEAD isn't a branch; name the one it points to".to_owned())
-        } else if tracked(tools, root, remote, head_ref)? {
+        } else if remote == "origin" || tracked(tools, root, remote, head_ref)? {
             Ok(true)
         } else {
             has_branch(tools, root, remote, head_ref)
@@ -380,9 +383,6 @@ fn remote_branch(tools: &Tools, root: &Path, name: &str) -> Result<Option<Remote
                     remote: remote.to_owned(),
                     head_ref: head_ref.to_owned(),
                 }));
-            }
-            Ok(false) if remote == "origin" => {
-                return Err(format!("origin has no branch {head_ref}"));
             }
             Err(e) if remote == "origin" => return Err(e),
             Ok(false) | Err(_) => {}
@@ -673,6 +673,16 @@ pub(crate) fn main_branch_by(
     Err("no main branch found; set main_branch".into())
 }
 
+/// Starts the name of the unborn branch that stands in for one there is
+/// already, in a worktree without its files yet.
+const PLACED_PREFIX: &str = "chasm-opening-";
+
+/// Whether `worktree` has no commit checked out: [`CreatePlan::place`]
+/// made it, and it doesn't have its files yet.
+fn unborn(worktree: &chasm_catalog::Worktree) -> bool {
+    (worktree.head.as_deref()).is_some_and(|head| head.bytes().all(|b| b == b'0'))
+}
+
 impl CreatePlan {
     /// Where files go, hooks run and an agent starts: the config's
     /// directory in the new worktree, else its root when it has no such
@@ -697,7 +707,7 @@ impl CreatePlan {
         match &self.steps[index] {
             Step::Fetch { .. } => self.fetch(ctx),
             Step::FetchBranch { .. } => return self.fetch_branch(ctx),
-            Step::Worktree => self.worktree(ctx).map_err(StepError::failed),
+            Step::Worktree => self.worktree(ctx),
             Step::Restore => self.restore(ctx).map_err(StepError::failed),
             Step::Files => self.files(ctx).map_err(StepError::failed),
             Step::Hook { command, .. } => {
@@ -800,172 +810,236 @@ impl CreatePlan {
         )))
     }
 
-    /// Adds the worktree, or finds the one an earlier run of this step
-    /// added.
-    fn worktree(&self, ctx: &mut StepCtx<'_>) -> Result<(), String> {
-        let tools = ctx.tools;
+    /// Registers the worktree with nothing in it yet, so that it is listed,
+    /// and sessions and terminals can be made in it, while its branch is
+    /// fetched and its files are written. Its branch is unborn until the
+    /// [`Step::Worktree`] that fills it. Whether it is there, empty: git
+    /// before 2.42 can't, and the step makes it whole then.
+    pub fn place(&self, tools: &Tools) -> Result<bool, String> {
+        match self.registered(tools)? {
+            Some(w) if unborn(&w) => return Ok(true),
+            Some(_) => return Ok(false),
+            None => {}
+        }
+        if matches!(self.source, Source::Recreate) {
+            check_recreation(tools, &self.main_root, &self.path, &self.branch)?;
+        }
+        self.make_room()?;
+        // A branch there is can't be unborn: another name stands in.
+        let stand_in;
+        let branch = if self.new_commit().is_some() {
+            self.branch.as_str()
+        } else {
+            stand_in = format!("{PLACED_PREFIX}{}", self.handle);
+            stand_in.as_str()
+        };
+        let added = git::run_leased(
+            tools,
+            &self.main_root,
+            [
+                "worktree".as_ref(),
+                "add".as_ref(),
+                "--orphan".as_ref(),
+                "-b".as_ref(),
+                branch.as_ref(),
+                self.path.as_os_str(),
+            ],
+        );
+        Ok(added.is_ok())
+    }
+
+    /// Removes a worktree [`Self::place`] made that never got its files,
+    /// or not all of them, and the branch if it was made just before.
+    pub fn unplace(&self, tools: &Tools) -> Result<(), String> {
+        let Some(w) = self.registered(tools)? else {
+            // Only an empty directory is left, if anything.
+            let _ = fs::remove_dir(&self.path);
+            return Ok(());
+        };
+        let path = self.path.as_os_str();
+        git::run_leased(
+            tools,
+            &self.main_root,
+            [
+                "worktree".as_ref(),
+                "remove".as_ref(),
+                "--force".as_ref(),
+                "--force".as_ref(),
+                path,
+            ],
+        )?;
+        if let Some(commit) = self.new_commit()
+            && !unborn(&w)
+            && w.branch_name() == Some(self.branch.as_str())
+            && w.head == git::commit(tools, &self.main_root, &commit)?
+        {
+            git::run(tools, &self.main_root, ["branch", "-D", &self.branch])?;
+        }
+        Ok(())
+    }
+
+    /// The worktree at the plan's path, as git lists it.
+    fn registered(&self, tools: &Tools) -> Result<Option<chasm_catalog::Worktree>, String> {
         let project = Project {
             git_dir: self.git_dir.clone(),
             root: self.main_root.clone(),
         };
         let worktrees =
             chasm_catalog::list_worktrees(tools, &project).map_err(|e| e.to_string())?;
-        if let Some(w) = worktrees.iter().find(|w| w.path == self.path) {
-            if matches!(self.source, Source::Recreate) && (w.prunable.is_some() || !w.path.is_dir())
-            {
-                return Err(format!(
-                    "{} is registered but unavailable",
-                    self.path.display()
-                ));
-            }
-            if w.branch_name() == Some(self.branch.as_str()) {
-                (ctx.on_line)("the worktree exists already");
-                return self.configure(tools);
-            }
-            return Err(format!("{} is another worktree", self.path.display()));
-        }
-        if matches!(self.source, Source::Recreate) {
-            check_recreation(tools, &self.main_root, &self.path, &self.branch)?;
-        }
-        check_free(&self.path, &worktrees)?;
+        Ok(worktrees.into_iter().find(|w| w.path == self.path))
+    }
+
+    /// Checks that nothing is at the path, and makes the directory above.
+    fn make_room(&self) -> Result<(), String> {
+        check_free(&self.path, &[])?;
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
-        let path = self.path.as_os_str();
-        let root = &self.main_root;
+        Ok(())
+    }
+
+    /// What a branch the plan makes starts at; `None` where the branch is
+    /// there already.
+    fn new_commit(&self) -> Option<String> {
         match &self.source {
-            Source::NewBranch { base, commit } => {
-                (ctx.on_line)(&format!("git worktree add -b {} from {base}", self.branch));
-                git::run_leased(
-                    tools,
-                    root,
-                    [
-                        "worktree".as_ref(),
-                        "add".as_ref(),
-                        "--no-track".as_ref(),
-                        "-b".as_ref(),
-                        self.branch.as_ref(),
-                        path,
-                        commit.as_ref(),
-                    ],
-                )?;
+            Source::NewBranch { commit, .. } => Some(commit.clone()),
+            Source::Snapshot { head, .. } => Some(head.clone()),
+            Source::RemoteBranch { remote, head_ref }
+            | Source::PullRequest {
+                remote,
+                head_ref,
+                existing: false,
+                ..
+            } => Some(format!("refs/remotes/{remote}/{head_ref}")),
+            Source::Existing | Source::Recreate | Source::PullRequest { .. } => None,
+        }
+    }
+
+    /// Writes the files of the worktree [`Self::place`] made, making it
+    /// first where that couldn't, or finds the one an earlier run of this
+    /// step completed.
+    fn worktree(&self, ctx: &mut StepCtx<'_>) -> Result<(), StepError> {
+        let tools = ctx.tools;
+        let root = &self.main_root;
+        let there = self.registered(tools)?;
+        if let Some(w) = &there {
+            if matches!(self.source, Source::Recreate) && (w.prunable.is_some() || !w.path.is_dir())
+            {
+                return Err(StepError::failed(format!(
+                    "{} is registered but unavailable",
+                    self.path.display()
+                )));
             }
-            Source::RemoteBranch { remote, head_ref } => {
-                let commit = format!("refs/remotes/{remote}/{head_ref}");
-                (ctx.on_line)(&format!(
-                    "git worktree add -b {} from {remote}/{head_ref}",
-                    self.branch
-                ));
-                git::run_leased(
-                    tools,
-                    root,
-                    [
-                        "worktree".as_ref(),
-                        "add".as_ref(),
-                        "--no-track".as_ref(),
-                        "-b".as_ref(),
-                        self.branch.as_ref(),
-                        path,
-                        commit.as_ref(),
-                    ],
-                )?;
+            if !unborn(w) {
+                if w.branch_name() == Some(self.branch.as_str()) {
+                    (ctx.on_line)("the worktree exists already");
+                    return Ok(self.configure(tools)?);
+                }
+                return Err(StepError::failed(format!(
+                    "{} is another worktree",
+                    self.path.display()
+                )));
             }
-            Source::Existing | Source::Recreate => {
-                (ctx.on_line)(&format!("git worktree add {}", self.branch));
-                git::run_leased(
-                    tools,
-                    root,
-                    [
-                        "worktree".as_ref(),
-                        "add".as_ref(),
-                        path,
-                        self.branch.as_ref(),
-                    ],
-                )?;
+        } else {
+            if matches!(self.source, Source::Recreate) {
+                check_recreation(tools, root, &self.path, &self.branch)?;
             }
-            Source::Snapshot {
-                reference, head, ..
-            } => {
-                (ctx.on_line)(&format!("restoring {reference} as branch {}", self.branch));
-                git::run_leased(
-                    tools,
-                    root,
-                    [
-                        "worktree".as_ref(),
-                        "add".as_ref(),
-                        "--no-track".as_ref(),
-                        "-b".as_ref(),
-                        self.branch.as_ref(),
-                        path,
-                        head.as_ref(),
-                    ],
-                )?;
-            }
+            self.make_room()?;
+        }
+        let mut behind = None;
+        let from = match &self.source {
+            Source::NewBranch { base, .. } => Some(base.clone()),
+            Source::Snapshot { reference, .. } => Some(reference.clone()),
+            Source::RemoteBranch { remote, head_ref } => Some(format!("{remote}/{head_ref}")),
             Source::PullRequest {
                 remote,
                 head_ref,
                 existing,
                 ..
             } => {
-                let tracking = format!("refs/remotes/{remote}/{head_ref}");
+                let name = format!("{remote}/{head_ref}");
                 if *existing {
-                    let local = format!("refs/heads/{}", self.branch);
-                    let ancestor = |a: &str, b: &str| {
-                        git::maybe(tools, root, ["merge-base", "--is-ancestor", a, b])
-                            .map(|found| found.is_some())
-                    };
-                    // As gh does: up to date where that loses nothing.
-                    let behind = ancestor(&local, &tracking)?;
-                    if !behind && !ancestor(&tracking, &local)? {
-                        return Err(format!(
-                            "{} and {remote}/{head_ref} have diverged: bring {0} up to date, \
-                             or remove it, and try again",
-                            self.branch
-                        ));
-                    }
-                    (ctx.on_line)(&format!("git worktree add {}", self.branch));
-                    git::run_leased(
-                        tools,
-                        root,
-                        [
-                            "worktree".as_ref(),
-                            "add".as_ref(),
-                            path,
-                            self.branch.as_ref(),
-                        ],
-                    )?;
-                    if behind {
-                        git::run_leased(tools, &self.path, ["merge", "--ff-only", &tracking])?;
-                        (ctx.on_line)(&format!("up to date with {remote}/{head_ref}"));
-                    } else {
-                        (ctx.on_line)(&format!(
-                            "kept {}: it is ahead of {remote}/{head_ref}",
-                            self.branch
-                        ));
-                    }
-                } else {
-                    (ctx.on_line)(&format!(
-                        "git worktree add -b {} from {remote}/{head_ref}",
-                        self.branch
-                    ));
-                    git::run_leased(
-                        tools,
-                        root,
-                        [
-                            "worktree".as_ref(),
-                            "add".as_ref(),
-                            "--no-track".as_ref(),
-                            "-b".as_ref(),
-                            self.branch.as_ref(),
-                            path,
-                            tracking.as_ref(),
-                        ],
-                    )?;
+                    behind = self.behind(tools, &name)?;
                 }
+                (!existing).then_some(name)
+            }
+            Source::Existing | Source::Recreate => None,
+        };
+        (ctx.on_line)(&match &from {
+            Some(from) => format!("checking out {} from {from}", self.branch),
+            None => format!("checking out {}", self.branch),
+        });
+        let commit = self.new_commit();
+        let placed = there.is_some();
+        let mut cmd = git::leased(tools, if placed { &self.path } else { root });
+        if placed {
+            // The one git was stopped with.
+            self.unlock_index(tools)?;
+            // One cut short left some of the files.
+            cmd.args(["checkout", "--force", "--no-recurse-submodules"]);
+            // No remote's branch or file of the name is meant.
+            cmd.args(["--progress", "--no-guess"]);
+        } else {
+            cmd.args(["worktree", "add"]);
+        }
+        match (&commit, placed) {
+            (Some(commit), true) => cmd.args(["--no-track", "-b", &self.branch, commit, "--"]),
+            (Some(commit), false) => (cmd.args(["--no-track", "-b", &self.branch]))
+                .arg(&self.path)
+                .arg(commit),
+            (None, true) => cmd.args([&self.branch, "--"]),
+            (None, false) => cmd.arg(&self.path).arg(&self.branch),
+        };
+        // As long as it takes: a hook's limit isn't a checkout's.
+        hooks::watch_git(cmd, "git checkout", Duration::MAX, ctx)?;
+        if let Some((name, behind)) = behind {
+            let tracking = format!("refs/remotes/{name}");
+            if behind {
+                git::run_leased(tools, &self.path, ["merge", "--ff-only", &tracking])
+                    .map_err(String::from)?;
+                (ctx.on_line)(&format!("up to date with {name}"));
+            } else {
+                (ctx.on_line)(&format!("kept {}: it is ahead of {name}", self.branch));
             }
         }
-        self.configure(tools)
+        Ok(self.configure(tools)?)
+    }
+
+    /// Removes the index lock a git stopped while it filled the worktree
+    /// left: nothing else writes there before it has its files.
+    fn unlock_index(&self, tools: &Tools) -> Result<(), String> {
+        let dir = git::text(tools, &self.path, ["rev-parse", "--absolute-git-dir"])?;
+        match fs::remove_file(Path::new(&dir).join("index.lock")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                Err(format!("cannot remove a leftover index.lock: {e}"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `name`, the pull request's branch of its remote, and whether the
+    /// local branch, there already, is behind it. As gh does, it is brought
+    /// up to date where that loses nothing.
+    fn behind(&self, tools: &Tools, name: &str) -> Result<Option<(String, bool)>, String> {
+        let local = format!("refs/heads/{}", self.branch);
+        let tracking = format!("refs/remotes/{name}");
+        let ancestor = |a: &str, b: &str| {
+            git::maybe(
+                tools,
+                &self.main_root,
+                ["merge-base", "--is-ancestor", a, b],
+            )
+            .map(|found| found.is_some())
+        };
+        let behind = ancestor(&local, &tracking)?;
+        if !behind && !ancestor(&tracking, &local)? {
+            return Err(format!(
+                "{} and {name} have diverged: bring {0} up to date, or remove it, and try again",
+                self.branch
+            ));
+        }
+        Ok(Some((name.to_owned(), behind)))
     }
 
     /// The branch's config once it is checked out: a new branch's base, a
@@ -1130,10 +1204,19 @@ impl CreatePlan {
         let mut cmd = git::command(ctx.tools, &self.main_root);
         // A remote asking for credentials fails rather than waits.
         cmd.env("GIT_TERMINAL_PROMPT", "0")
-            .args(["fetch", "--no-tags", remote])
-            .args(refspecs)
-            .stdin(std::process::Stdio::null());
-        crate::hooks::watch(cmd, &label, ctx)
+            .args(["fetch", "--progress", "--no-tags", remote])
+            .args(refspecs);
+        let timeout = ctx.timeout;
+        hooks::watch_git(cmd, &label, timeout, ctx).map_err(|mut e| {
+            if e.kind == hooks::FailKind::Missing {
+                // Git names the first it doesn't find.
+                let missing = (branches.iter())
+                    .find(|b| e.message.ends_with(&format!("refs/heads/{b}")))
+                    .unwrap_or(&branches[0]);
+                e.message = format!("{remote} has no branch {missing}");
+            }
+            e
+        })
     }
 
     /// What workmux records as the branch's base, for diffs and merges.

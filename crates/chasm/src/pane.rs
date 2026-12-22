@@ -584,6 +584,7 @@ fn describe(r: &Row) -> (&'static str, &'static str) {
     (
         if t.command { "command" } else { "shell" },
         match t.lifecycle {
+            Life::Waiting { .. } => "waiting",
             Life::Starting { .. } => "starting",
             Life::Running { .. } => "running",
             Life::Exited { .. } => "exited",

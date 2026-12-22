@@ -8,6 +8,9 @@ pub(super) enum Outcome {
         session: Option<SessionId>,
     },
     Removed(Box<remove::Removed>),
+    /// A create was undone before its worktree had its files, for the
+    /// failure if one ended it.
+    Undone(Option<WorktreeFailure>),
     /// A removal found the worktree changed: nothing was deleted.
     Changed {
         changes: Vec<String>,
@@ -89,11 +92,6 @@ pub(super) fn run(
     if matches!(op.plan, Plan::Create(_)) {
         shared.publish(GlobalMsg::IssueLinks(op.project.clone()));
     }
-    let mut launches = Vec::with_capacity(terminals.len());
-    for (terminal, effect) in terminals {
-        shared.publish(GlobalMsg::Terminal(terminal));
-        launches.push(effect);
-    }
     if session.is_some() {
         shared.publish(GlobalMsg::Workspace);
     }
@@ -118,7 +116,7 @@ pub(super) fn run(
     }
     drop(running);
     held_changed(shared, held);
-    for effect in launches {
+    for effect in terminals {
         crate::terminal::apply(shared, effect);
     }
     if let Some(session) = session {
@@ -149,7 +147,7 @@ pub(super) fn failure(
 /// The failure of a step at `stage`, unless it timed out or was stopped.
 pub(super) fn step_failure(stage: WorktreeStage, e: StepError) -> WorktreeFailure {
     let stage = match e.kind {
-        FailKind::Failed => stage,
+        FailKind::Failed | FailKind::Missing => stage,
         FailKind::TimedOut => WorktreeStage::Timeout,
         FailKind::Stopped => WorktreeStage::Stopped,
     };
@@ -166,7 +164,12 @@ pub(super) fn steps(
 ) -> Outcome {
     let id = op.id.to_string();
     let on_step = |index: usize| {
-        progress.update(shared, |row| row.step = index as u32);
+        progress.update(shared, |row| {
+            row.step = index as u32;
+            row.stage = op.stage(index);
+            row.progress = None;
+            row.step_started_ms = now_ms();
+        });
         let row = progress.row();
         let log = serde_json::to_string(&row.log).expect("lines encode");
         let saved = shared.with_db(|db| {
@@ -181,6 +184,17 @@ pub(super) fn steps(
         }
     };
     let mut on_line = |line: &str| progress.line(line);
+    let mut on_progress = |p: chasm_worktree::hooks::Progress| {
+        // Received objects are put together from their differences in a
+        // moment: no measure of the fetch.
+        if p.what != chasm_worktree::hooks::Counted::Deltas {
+            progress.moved(StepProgress {
+                done: p.done,
+                total: p.total,
+                bytes: p.bytes,
+            });
+        }
+    };
     let mut on_spawn = |pid: Option<u32>| {
         let started = pid.and_then(|p| chasm_worktree::procs::start_us(p as i32));
         let saved = shared.with_db(|db| {
@@ -198,14 +212,67 @@ pub(super) fn steps(
         timeout: shared.settings.config().worktree.hook_timeout,
         stop: stop.flag(),
         on_line: &mut on_line,
+        on_progress: &mut on_progress,
         on_spawn: &mut on_spawn,
     };
     match &op.plan {
         Plan::Create(plan) => {
             let mut session = op.session;
+            let mut placed = op.placed;
+            // What ends it before the worktree has its files.
+            let undone = |step: usize, session, failure, ctx: &mut StepCtx<'_>| {
+                progress.update(shared, |row| {
+                    row.state = WorktreeOpState::Stopping {};
+                    row.progress = None;
+                });
+                match undo(shared, op, plan, session, ctx) {
+                    Ok(()) => {
+                        progress.update(shared, |row| row.session = None);
+                        Outcome::Undone(failure)
+                    }
+                    Err(e) => Outcome::Failed {
+                        step,
+                        failure: self::failure(
+                            WorktreeStage::Create,
+                            format!("cannot remove {}: {e}", plan.path.display()),
+                            None,
+                        ),
+                    },
+                }
+            };
+            if op.undo {
+                return undone(op.from, session, None, &mut ctx);
+            }
+            let fills = (plan.steps.iter()).position(|s| *s == chasm_worktree::Step::Worktree);
+            if !placed && fills.is_some_and(|at| op.from <= at) {
+                match plan.place(tools) {
+                    Ok(there) => placed = there,
+                    // The step that needs it says why.
+                    Err(e) => progress.line(&e),
+                }
+                if placed {
+                    set_placed(shared, op, true);
+                    progress.update(shared, |row| row.placed = true);
+                }
+            }
+            if placed && session.is_none() {
+                if op.request.agent {
+                    match attach(shared, op, plan, progress) {
+                        Ok(made) => session = Some(made),
+                        // Tried again once the worktree has its files.
+                        Err(e) => {
+                            eprintln!("chasmd: no session in {} yet: {e}", plan.path.display())
+                        }
+                    }
+                } else {
+                    refresh(shared, &plan.main_root);
+                }
+            }
             for index in op.from..plan.steps.len() {
                 on_step(index);
                 let step = &plan.steps[index];
+                // One asked for as the last step ended is over.
+                stop.skipped();
                 let ran = match step {
                     // A stop between steps ends setup there.
                     _ if stop.is_stopped() => Err(StepError {
@@ -221,6 +288,10 @@ pub(super) fn steps(
                 };
                 let warning = match ran {
                     Ok(warning) => warning,
+                    Err(e) if e.kind == FailKind::Stopped && stop.skipped() => {
+                        progress.line(&format!("skipped {}", step.label()));
+                        None
+                    }
                     Err(e) => {
                         let stage = match step {
                             chasm_worktree::Step::Fetch { .. }
@@ -231,24 +302,36 @@ pub(super) fn steps(
                             chasm_worktree::Step::Files => WorktreeStage::Files,
                             chasm_worktree::Step::Hook { .. } => WorktreeStage::Hook,
                         };
+                        let gone = matches!(e.kind, FailKind::Stopped | FailKind::Missing);
+                        let failure = step_failure(stage, e);
+                        if placed && gone {
+                            return undone(index, session, Some(failure), &mut ctx);
+                        }
                         return Outcome::Failed {
                             step: index,
-                            failure: step_failure(stage, e),
+                            failure,
                         };
                     }
                 };
                 if warning.is_some() {
                     progress.update(shared, |row| row.warning = warning);
                 }
-                // The Index lists the worktree while hooks run, so a shell
-                // can open in it.
-                if *step == chasm_worktree::Step::Worktree && !op.request.agent {
-                    refresh(shared, &plan.main_root);
+                if *step == chasm_worktree::Step::Worktree {
+                    placed = false;
+                    filled(shared, op, plan, session, progress);
+                    // The Index lists the worktree on its branch while hooks
+                    // run, so a shell can open in it.
+                    if session.is_some() || !op.request.agent {
+                        refresh(shared, &plan.main_root);
+                    }
                 }
                 if *step == chasm_worktree::Step::Worktree && op.request.agent && session.is_none()
                 {
                     match attach(shared, op, plan, progress) {
-                        Ok(made) => session = Some(made),
+                        Ok(made) => {
+                            session = Some(made);
+                            filled(shared, op, plan, session, progress);
+                        }
                         Err(message) => {
                             return Outcome::Failed {
                                 step: index,
@@ -431,8 +514,8 @@ pub(super) struct Concluded {
     pub(super) released: Option<SessionId>,
     /// The row to publish; `None` once it is deleted.
     pub(super) row: Option<WorktreeOpRow>,
-    /// Terminals its panes made, to start.
-    pub(super) terminals: Vec<(TerminalId, crate::terminal::Effect)>,
+    /// What starts the terminals that waited for it.
+    pub(super) terminals: Vec<crate::terminal::Effect>,
 }
 
 /// Stores the run's result: the receipt, and the row deleted or failed.
@@ -460,6 +543,16 @@ pub(super) fn conclude(
                 draft_rev: None,
             };
             (result, session)
+        }
+        Outcome::Undone(failure) => {
+            let result = match failure {
+                Some(failure) => rejected(Rejection::WorktreeFailed(fail(0, failure).1)),
+                None => ActResult::Done {
+                    created: None,
+                    draft_rev: None,
+                },
+            };
+            (result, None)
         }
         Outcome::Removed(removed) => {
             let branch = match removed.branch {
@@ -663,8 +756,121 @@ pub(super) fn reopen(
     }
 }
 
-/// Makes `op`'s session in the worktree `plan` just made: in one
-/// transaction, its row, its tab, its first prompt and the operation's
+/// Records whether `op`'s worktree is listed without its files.
+fn set_placed(shared: &Shared, op: &Op, placed: bool) {
+    let saved = shared.with_db(|db| {
+        db.execute(
+            "UPDATE worktree_ops SET placed = ?2 WHERE op_id = ?1",
+            params![op.id.to_string(), placed],
+        )
+    });
+    if let Err(e) = saved {
+        eprintln!(
+            "chasmd: cannot record worktree operation {}'s worktree: {e}",
+            op.id
+        );
+    }
+}
+
+/// The worktree of `op` has its files now: its session moves to the
+/// config's directory in it, and the shells that waited for them start.
+fn filled(
+    shared: &Arc<Shared>,
+    op: &Op,
+    plan: &CreatePlan,
+    session: Option<SessionId>,
+    progress: &Progress,
+) {
+    let id = op.id.to_string();
+    let (from, to) = (
+        plan.path.to_string_lossy(),
+        plan.working_dir().to_string_lossy(),
+    );
+    let released = (|| {
+        let mut db = shared.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("UPDATE worktree_ops SET placed = 0 WHERE op_id = ?1", [&id])?;
+        if let Some(session) = session
+            && from != to
+        {
+            tx.execute(
+                "UPDATE sessions SET cwd = ?2 WHERE session_id = ?1 AND cwd = ?3",
+                params![session.to_string(), to, from],
+            )?;
+            tx.execute(
+                "UPDATE terminal_runs SET launch_cwd = ?2 WHERE launch_cwd = ?3 AND terminal_id IN \
+                 (SELECT terminal_id FROM held_terminals WHERE op_id = ?1)",
+                params![id, to, from],
+            )?;
+        }
+        let released = crate::terminal::release(&tx, &id, crate::terminal::Until::Files)?;
+        tx.commit()?;
+        Ok::<_, rusqlite::Error>(released)
+    })();
+    progress.update(shared, |row| row.placed = false);
+    match released {
+        Ok(effects) => {
+            for effect in effects {
+                crate::terminal::apply(shared, effect);
+            }
+        }
+        Err(e) => eprintln!(
+            "chasmd: cannot start the shells in {}: {e}",
+            plan.path.display()
+        ),
+    }
+    if let Some(session) = session {
+        shared.publish(GlobalMsg::Session(session));
+    }
+    // Other sessions made in it waited too.
+    shared.engine().poke_all();
+}
+
+/// Undoes `op` before its worktree has its files: what was queued for its
+/// session is stashed, its session archived, or gone if nothing was typed
+/// into it, its terminals closed and the worktree removed.
+fn undo(
+    shared: &Arc<Shared>,
+    op: &Op,
+    plan: &CreatePlan,
+    session: Option<SessionId>,
+    ctx: &mut StepCtx<'_>,
+) -> Result<(), String> {
+    if let Some(session) = session {
+        let id = session.to_string();
+        let mut db = shared.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        (|| {
+            command::stash_queued(&tx, &id, now_ms())?;
+            crate::discard::mark(&tx, session)?;
+            tx.execute(
+                "UPDATE worktree_ops SET session_id = NULL WHERE op_id = ?1",
+                [op.id.to_string()],
+            )
+        })()
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    // A stop asked for is this undoing.
+    let never = AtomicBool::new(false);
+    crate::removal::archive_and_close(shared, op.id, &plan.path, &never, ctx.on_line)
+        .map_err(|e| e.message)?;
+    plan.unplace(ctx.tools)?;
+    if let Err(e) = shared.with_db(|db| {
+        db.execute(
+            "UPDATE checkout_history SET removed = 1 WHERE project_id = ?1 AND path = ?2",
+            params![op.project.0, plan.path.to_string_lossy()],
+        )
+    }) {
+        eprintln!("chasmd: recording the undone worktree: {e}");
+    }
+    Ok(())
+}
+
+/// Makes `op`'s session in its worktree: in one transaction, its row, its
+/// tab with the panes of the config, its first prompt and the operation's
 /// `session_id`, which holds its prompts until setup ends.
 pub(super) fn attach(
     shared: &Shared,
@@ -673,6 +879,7 @@ pub(super) fn attach(
     progress: &Progress,
 ) -> Result<SessionId, String> {
     // The Index lists the new worktree, so the session gets a tab in it.
+    let panes = plan.panes.as_ref().filter(|p| !p.is_agent_alone());
     refresh(shared, &plan.main_root);
     let profile = crate::profile::of_project(shared, &op.project)?;
     let (session, cwd, profile) = allocate(shared, &plan.working_dir().to_string_lossy(), &profile)
@@ -686,6 +893,7 @@ pub(super) fn attach(
     });
     let harness = op.request.harness.unwrap_or(Harness::Claude);
     let mode = command::default_mode(shared, harness);
+    let mut made = Vec::new();
     let stored = (|| {
         let mut db = shared.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -702,6 +910,10 @@ pub(super) fn attach(
         )?;
         if let Some(owner) = &owner {
             crate::layout::place_new_session(&tx, owner, session)?;
+            if let Some(panes) = panes {
+                let id = op.id.to_string();
+                made = crate::layout::lay_out_panes(&tx, owner, session, panes, &cwd, &id, now)?;
+            }
         }
         if let Some((text, attachments)) = op.request.first() {
             // Its first prompt, as a send's would.
@@ -735,6 +947,9 @@ pub(super) fn attach(
     })();
     stored.map_err(|e: rusqlite::Error| e.to_string())?;
     shared.publish(GlobalMsg::Session(session));
+    for terminal in made {
+        shared.publish(GlobalMsg::Terminal(terminal));
+    }
     shared.publish(GlobalMsg::Workspace);
     shared.publish(GlobalMsg::Projects);
     progress.update(shared, |row| row.session = Some(session));

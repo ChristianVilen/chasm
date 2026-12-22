@@ -166,9 +166,9 @@ impl Shell {
             .filter(|m| m.run == row.run)
             .map(|m| m.pane.read(cx).status());
         match row.lifecycle {
-            TerminalLifecycle::Starting {} | TerminalLifecycle::Running {} => {
-                !matches!(status, Some(Status::Exited { .. }))
-            }
+            TerminalLifecycle::Waiting {}
+            | TerminalLifecycle::Starting {}
+            | TerminalLifecycle::Running {} => !matches!(status, Some(Status::Exited { .. })),
             TerminalLifecycle::Blocked { .. } => matches!(status, Some(Status::Ready(_))),
             TerminalLifecycle::Exited { .. } | TerminalLifecycle::Failed { .. } => false,
         }

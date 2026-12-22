@@ -1349,21 +1349,22 @@ pub(crate) fn place_side_chat(
     })
 }
 
-/// Lays out a new worktree's tab as its config's `panes` say, once its
-/// setup ended: the agent pane is `session`, whose own lone tab it
-/// replaces, the others new terminals in `cwd`, made in `tx`. Without an
-/// agent pane, or once the session's tab was split or closed, the panes
-/// open in a tab of their own beside it. A layout that can't take them
-/// is left as it was. Returns the terminals made, to start once `tx`
-/// commits.
+/// Lays out the tab of a new worktree the create `op` sets up as its
+/// config's `panes` say: the agent pane is `session`, whose own lone tab
+/// it replaces, the others new terminals in `cwd`, made in `tx`. Without
+/// an agent pane the panes open in a tab of their own beside it. A layout
+/// that can't take them is left as it was. Returns the terminals made: a
+/// command waits for setup to end, a shell for the worktree's files
+/// ([`terminal::release`]).
 pub(crate) fn lay_out_panes(
     tx: &Connection,
     worktree: &WorktreeRef,
     session: SessionId,
     panes: &chasm_worktree::panes::PaneLayout,
     cwd: &str,
+    op: &str,
     now: i64,
-) -> rusqlite::Result<Vec<(TerminalId, terminal::Effect)>> {
+) -> rusqlite::Result<Vec<TerminalId>> {
     use chasm_protocol::layout::{Node, Ratio, Side};
     use chasm_worktree::panes::PaneKind;
     let target = LayoutTarget {
@@ -1410,7 +1411,7 @@ pub(crate) fn lay_out_panes(
             let binding = match command {
                 None => agent.clone(),
                 Some(command) => {
-                    let (terminal, _, effect) = terminal::create(
+                    let (terminal, ..) = terminal::create(
                         tx,
                         &worktree.project.0,
                         &worktree.path,
@@ -1419,7 +1420,12 @@ pub(crate) fn lay_out_panes(
                         command.as_ref(),
                         now,
                     )?;
-                    made.push((terminal, effect));
+                    let until = match command {
+                        Some(_) => terminal::Until::Setup,
+                        None => terminal::Until::Files,
+                    };
+                    terminal::hold(tx, terminal, op, until)?;
+                    made.push(terminal);
                     Binding::Terminal { terminal }
                 }
             };
@@ -1451,7 +1457,12 @@ pub(crate) fn lay_out_panes(
                         })
                 }
             };
-            if let Err(e) = placed {
+            // The program in a pane changes; what the config calls it doesn't.
+            let named = match clean_name(pane.name.clone()) {
+                Ok(Some(name)) => placed.and_then(|()| layout.name_pane(ids[i], Some(name))),
+                _ => placed,
+            };
+            if let Err(e) = named {
                 return Ok(Err(layout_rejection(e)));
             }
         }

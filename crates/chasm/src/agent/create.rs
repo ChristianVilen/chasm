@@ -325,6 +325,7 @@ pub(super) fn new_worktree(
                 }),
             ..
         } => session,
+        ActResult::Done { created: None, .. } => bail!(crate::add::UNDONE),
         ActResult::Done { created, .. } => bail!(crate::unexpected("result", created)),
         ActResult::Rejected { reason } => {
             let mut message = start_rejection(&chosen, &reason);

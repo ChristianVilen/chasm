@@ -558,7 +558,8 @@ pub(super) fn terminal_line(
     let live = lifecycle.as_ref().is_none_or(|l| {
         matches!(
             l,
-            TerminalLifecycle::Starting {}
+            TerminalLifecycle::Waiting {}
+                | TerminalLifecycle::Starting {}
                 | TerminalLifecycle::Running {}
                 | TerminalLifecycle::Blocked { .. }
         )

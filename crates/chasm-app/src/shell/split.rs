@@ -219,7 +219,11 @@ impl Shell {
             let unread = self.all.agent(session).is_some_and(|a| {
                 (a.unseen && (a.completed || a.last_turn_failed)) || a.open_request.is_some()
             });
-            Self::new_chat(session, mode, departure, unread, window, cx)
+            let chat = Self::new_chat(session, mode, departure, unread, window, cx);
+            if let Some(about) = self.about.get(&session) {
+                chat.update(cx, |chat, _| chat.set_about(about.clone()));
+            }
+            chat
         };
         for (pane, binding) in &leaves {
             let slot = self.slots.entry(*pane).or_insert_with(|| Slot {
@@ -522,7 +526,8 @@ impl Shell {
             Some(program) => program,
         };
         Some(match &row.lifecycle {
-            TerminalLifecycle::Starting {}
+            TerminalLifecycle::Waiting {}
+            | TerminalLifecycle::Starting {}
             | TerminalLifecycle::Running {}
             | TerminalLifecycle::Blocked { .. } => return None,
             TerminalLifecycle::Exited { status, signal } => match (status, signal) {
@@ -820,6 +825,7 @@ impl Shell {
             .terminal()
             .filter(|id| self.ended(*id).is_some())
             .and_then(|id| Some((id, self.model.shell(id)?.run)));
+        let types_ahead = shows.terminal().filter(|id| self.types_ahead(*id));
         div()
             .id(SharedString::from(format!("pane-{pane}")))
             .flex_1()
@@ -847,8 +853,71 @@ impl Shell {
                     }
                 }))
             })
+            .when_some(types_ahead, |el, id| {
+                el.capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if this.type_ahead(id, &event.keystroke, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .child(content)
             .into_any_element()
+    }
+
+    /// Whether what is typed in terminal `id`'s pane waits for its shell:
+    /// one that starts once its worktree has its files, until its screen
+    /// is there.
+    fn types_ahead(&self, id: TerminalId) -> bool {
+        let Some(row) = self.model.shell(id).filter(|row| row.program.is_none()) else {
+            return false;
+        };
+        match row.lifecycle {
+            TerminalLifecycle::Waiting {} => true,
+            TerminalLifecycle::Starting {} => self.typed.contains_key(&id),
+            _ => false,
+        }
+    }
+
+    /// Whether terminal `id` starts only once its worktree's setup is far
+    /// enough.
+    pub(super) fn waits(&self, id: TerminalId) -> bool {
+        (self.model.shell(id)).is_some_and(|row| row.lifecycle == TerminalLifecycle::Waiting {})
+    }
+
+    /// Takes `key`, typed for the shell `id` before it runs. Returns false
+    /// for one that isn't text or edits it.
+    fn type_ahead(
+        &mut self,
+        id: TerminalId,
+        key: &gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mods = key.modifiers;
+        let paste = gpui::Modifiers {
+            shift: false,
+            ..mods
+        } == gpui::Modifiers::secondary_key(cx);
+        let typed = self.typed.entry(id).or_default();
+        if key.key == "v" && paste {
+            let text = chasm_editor::take_clipboard(cx).and_then(|item| item.text());
+            typed.push_str(&text.unwrap_or_default());
+        } else if mods.platform || mods.control {
+            return false;
+        } else {
+            match key.key.as_str() {
+                "enter" => typed.push('\n'),
+                "tab" => typed.push('\t'),
+                "backspace" => {
+                    typed.pop();
+                }
+                _ => match &key.key_char {
+                    Some(text) => typed.push_str(text),
+                    None => return false,
+                },
+            }
+        }
+        cx.notify();
+        true
     }
 
     /// The main area showing one agent or shell outside every worktree.
@@ -1078,7 +1147,45 @@ impl Shell {
             .and_then(|r| r.cwd.clone().or_else(|| Some(r.worktree.path.clone())))
             .map(|p| crate::paths::tilde(&p))
             .unwrap_or_default();
-        let tag = row.and_then(|r| sidebar::shell_tag(&r.lifecycle));
+        // One that waits says so in its place.
+        let waits = row.is_some_and(|r| r.lifecycle == TerminalLifecycle::Waiting {});
+        let tag = (row.filter(|_| !waits)).and_then(|r| sidebar::shell_tag(&r.lifecycle));
+        let setup = self.setup_head(Selection::Terminal(id), at.as_ref(), cx);
+        let setup_stopped = row
+            .and_then(|r| self.model.setup_in(&r.worktree))
+            .is_some_and(|op| {
+                use chasm_protocol::WorktreeOpState as State;
+                matches!(op.state, State::Failed { .. } | State::Interrupted {})
+            });
+        let start = (waits && setup_stopped)
+            .then(|| row.filter(|r| r.waits_to_run.is_some()))
+            .flatten()
+            .filter(|r| {
+                self.model
+                    .setup_in(&r.worktree)
+                    .is_some_and(|op| !op.placed)
+            })
+            .map(|_| {
+                let can_act = self.hub.read(cx).state().can_act();
+                let name = format!("start-{id}");
+                crate::chat::ui::button(
+                    name.clone(),
+                    "Start anyway",
+                    crate::chat::ui::Tone::Secondary,
+                    can_act,
+                )
+                .h(style::r(22.))
+                .debug_selector(move || name)
+                .when(can_act, |b| {
+                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.act_then(
+                            Action::StartTerminal { terminal: id },
+                            cx,
+                            |this, _, result, cx| this.pane_started(&result, cx),
+                        );
+                    }))
+                })
+            });
         let lead = div()
             .flex_1()
             .min_w_0()
@@ -1117,8 +1224,9 @@ impl Shell {
                     .ty(style::ty::CAPTION)
                     .text_color(color)
                     .child(SharedString::from(tag))
-            }));
-        let header = self.header(at.as_ref(), lead.into_any_element(), Some(id), cx);
+            }))
+            .children(start);
+        let header = self.header(at.as_ref(), lead.into_any_element(), setup, Some(id), cx);
         let dim = at.as_ref().is_some_and(|a| a.multi && !a.selected);
         // What it says once its run ended: the reason, and how to go on.
         let ended = self.ended(id).map(|reason| {
@@ -1194,6 +1302,9 @@ impl Shell {
                 .px(style::r(12.))
                 .pt(style::r(8.))
                 .child(ended_line(reason, next)),
+            (None, None) if waits || self.types_ahead(id) => {
+                self.waiting_terminal(id, setup_stopped)
+            }
             (None, None) => {
                 let text = match row.map(|r| &r.lifecycle) {
                     _ if !self.loaded => "Loading…".into(),
@@ -1229,12 +1340,27 @@ impl Shell {
         &self,
         at: Option<&At>,
         lead: AnyElement,
+        setup: Option<super::setup::Head>,
         terminal: Option<TerminalId>,
         cx: &Context<Self>,
     ) -> Div {
+        let terse = setup.as_ref().is_some_and(|head| head.stopped) && at.is_some_and(|a| a.multi);
+        let (setup, line, panel) = match setup {
+            Some(head) => {
+                let says = div()
+                    .flex_none()
+                    .max_w(relative(0.75))
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S10)
+                    .children(head.status)
+                    .child(head.end);
+                (Some(says), head.line, head.panel)
+            }
+            None => (None, None, None),
+        };
         let lifted = at.is_some_and(|a| a.multi && a.selected);
-        div()
-            .flex_none()
+        let bar = div()
             .h(style::height::H32)
             .pl(style::space::S12)
             .pr(style::space::S6)
@@ -1251,7 +1377,90 @@ impl Shell {
             })
             .whitespace_nowrap()
             .child(lead)
-            .child(self.controls(at, terminal, cx))
+            .children(setup)
+            .child(self.controls(at, terminal, terse, cx));
+        let panel = panel.map(|panel| {
+            div()
+                .absolute()
+                .top(style::r(38.))
+                .right(style::space::S12)
+                .child(panel)
+        });
+        div()
+            .relative()
+            .flex_none()
+            .child(bar)
+            .children(line)
+            .children(panel)
+    }
+
+    /// A pane whose terminal starts once its worktree's setup is far
+    /// enough: a shell's, with what was typed for it, or a command's. It
+    /// is no terminal yet, and doesn't look like one.
+    fn waiting_terminal(&self, id: TerminalId, stopped: bool) -> Div {
+        let command = (self.model.shell(id)).and_then(|row| row.waits_to_run.clone());
+        let pane = div().flex_1().min_h_0().overflow_hidden().bg(style::bg());
+        let Some(command) = command else {
+            let typed = self.typed.get(&id).filter(|text| !text.is_empty());
+            return pane
+                .px(style::r(14.))
+                .pt(style::r(12.))
+                .flex()
+                .flex_col()
+                .gap(style::space::S12)
+                .debug_selector(|| "shell-waits".into())
+                .child(
+                    div()
+                        .ty(style::ty::UI)
+                        .text_color(style::muted())
+                        .child("The shell starts here once the files are checked out.")
+                        .child(div().child("You can type already.")),
+                )
+                .children(typed.map(|text| {
+                    div()
+                        .ty(style::ty::CODE)
+                        .text_color(style::text2())
+                        .debug_selector(|| "shell-typed".into())
+                        .child(SharedString::from(text.clone()))
+                }));
+        };
+        pane.flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(style::space::S6)
+            .px(style::r(20.))
+            .debug_selector(|| "command-waits".into())
+            .child(
+                div()
+                    .max_w_full()
+                    .text_center()
+                    .ty(style::ty::CODE)
+                    .text_color(style::muted())
+                    .child(SharedString::from(command)),
+            )
+            .child(
+                div()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(if stopped {
+                        "Waiting for setup"
+                    } else {
+                        "Starts when setup is done"
+                    }),
+            )
+    }
+
+    /// chasmd answered a `StartTerminal`.
+    fn pane_started(&mut self, result: &chasm_protocol::ActResult, cx: &mut Context<Self>) {
+        // One that waits no more has started by itself.
+        if let chasm_protocol::ActResult::Rejected { reason } = result
+            && !matches!(reason, Rejection::AlreadyResolved {})
+        {
+            let why = crate::actions::draft::describe(reason);
+            self.notice = Some(Notice::Failed(format!("Couldn't start it: {why}")));
+            cx.notify();
+        }
     }
 
     pub(super) fn header_title(
@@ -1285,6 +1494,17 @@ impl Shell {
         let pane_label = at.and_then(|a| a.chat_label(&title));
         let live = chat.and_then(|c| c.read(cx).subagent_status(cx));
         let status = sidebar::status_label(agent, self.loaded, live);
+        let setup = self.setup_head(Selection::Agent(id), at, cx);
+        // What a stopped setup asks takes the room of what opens more panes.
+        let terse = setup.as_ref().is_some_and(|head| head.stopped) && at.is_some_and(|a| a.multi);
+        let (setup, setup_end, setup_line, setup_panel) = match setup {
+            Some(head) => (head.status, Some(head.end), head.line, head.panel),
+            None => (None, None, None, None),
+        };
+        // The setup its prompts wait on is what the agent is at; another
+        // agent's is said beside it.
+        let own = self.model.setup_of(id).is_some();
+        let (setup, setup_aside) = if own { (setup, None) } else { (None, setup) };
         let sep = || {
             div()
                 .flex_none()
@@ -1352,6 +1572,15 @@ impl Shell {
                 let tip = SharedString::from(tip);
                 d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
             });
+        let status = match setup {
+            // Its hover pill reaches past its text.
+            Some(setup) => div()
+                .flex_none()
+                .max_w_full()
+                .mx(-style::space::S4)
+                .child(setup),
+            None => div().flex_none().max_w_full().flex().child(status),
+        };
         // It opens the menu that hands the agent over to another harness.
         let harness = agent.map(|a| {
             let model = chat.and_then(|c| c.read(cx).model_name(cx));
@@ -1640,8 +1869,10 @@ impl Shell {
                     .text_color(style::strong())
                     .child(title),
             )
-            .children(self.side_chats_button(id, cx));
-        let top = top.when(chat.is_some(), |top| {
+            .children(self.side_chats_button(id, cx))
+            .children(setup_aside)
+            .children(setup_end);
+        let top = top.when(chat.is_some() && !terse, |top| {
             let open = self.browser_open(id, cx);
             let label = if open {
                 "Hide the local page"
@@ -1661,8 +1892,9 @@ impl Shell {
         });
         let top = top
             .children((!can_act).then(read_only))
-            .child(self.controls(at, None, cx));
+            .child(self.controls(at, None, terse, cx));
         div()
+            .relative()
             .flex_none()
             .pt(style::space::S9)
             .pb(style::space::S10)
@@ -1676,6 +1908,16 @@ impl Shell {
             .whitespace_nowrap()
             .child(top)
             .child(meta)
+            .children(setup_line)
+            .children(setup_panel.map(|panel| {
+                div()
+                    .absolute()
+                    .top(relative(1.))
+                    .left(style::space::S16)
+                    .right(style::space::S16)
+                    .pt(style::space::S6)
+                    .child(panel)
+            }))
     }
 
     /// A side chat pane's header: what it is, a dot while it works or
@@ -1753,7 +1995,7 @@ impl Shell {
             .child(lead)
             .children((!can_act).then(read_only))
             .child(delete)
-            .child(self.controls(at, None, cx))
+            .child(self.controls(at, None, false, cx))
     }
 
     /// The button that lists `parent`'s side chats whose panes were
@@ -1793,7 +2035,13 @@ impl Shell {
 
     /// A pane's buttons: split, zoom and close it. A shell outside every
     /// worktree only closes.
-    fn controls(&self, at: Option<&At>, terminal: Option<TerminalId>, cx: &Context<Self>) -> Div {
+    fn controls(
+        &self,
+        at: Option<&At>,
+        terminal: Option<TerminalId>,
+        terse: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let can_act = self.hub.read(cx).state().can_act();
         let controls = div()
             .flex_none()
@@ -1897,30 +2145,32 @@ impl Shell {
                         .on_click(cx.listener(zoom.clone())),
                 )
             })
-            .child(
-                button(
-                    "split-right",
-                    Icon::SplitRight,
-                    "Open a terminal to the right",
-                    Cmd::Split {
-                        agent: false,
-                        axis: Axis::LeftRight,
-                    },
+            .when(!terse, |h| {
+                h.child(
+                    button(
+                        "split-right",
+                        Icon::SplitRight,
+                        "Open a terminal to the right",
+                        Cmd::Split {
+                            agent: false,
+                            axis: Axis::LeftRight,
+                        },
+                    )
+                    .when(can_act, |b| b.on_click(cx.listener(split(Axis::LeftRight)))),
                 )
-                .when(can_act, |b| b.on_click(cx.listener(split(Axis::LeftRight)))),
-            )
-            .child(
-                button(
-                    "split-down",
-                    Icon::SplitDown,
-                    "Open a terminal below",
-                    Cmd::Split {
-                        agent: false,
-                        axis: Axis::TopBottom,
-                    },
+                .child(
+                    button(
+                        "split-down",
+                        Icon::SplitDown,
+                        "Open a terminal below",
+                        Cmd::Split {
+                            agent: false,
+                            axis: Axis::TopBottom,
+                        },
+                    )
+                    .when(can_act, |b| b.on_click(cx.listener(split(Axis::TopBottom)))),
                 )
-                .when(can_act, |b| b.on_click(cx.listener(split(Axis::TopBottom)))),
-            )
+            })
             .when(leaves > 1, |h| {
                 let (glyph, tip) = if zoomed {
                     (Icon::Unzoom, "Show every pane again")
@@ -2016,9 +2266,9 @@ pub(super) fn pane_button(
 }
 
 /// A leaf's place in the tab on screen.
-struct At<'a> {
-    tab: &'a Tab,
-    pane: PaneId,
+pub(super) struct At<'a> {
+    pub tab: &'a Tab,
+    pub pane: PaneId,
     selected: bool,
     /// More than one leaf is on screen.
     multi: bool,

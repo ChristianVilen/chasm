@@ -114,6 +114,9 @@ pub(crate) enum Effect {
         /// `(cols, rows)` the program starts at; [`SIZE`] if none.
         size: Option<(u16, u16)>,
     },
+    /// Nothing: the run starts once its worktree has its files, or its
+    /// setup ends ([`release`]).
+    Wait,
     /// End the run of a closed terminal.
     Close { terminal: String, run: String },
 }
@@ -466,6 +469,27 @@ pub(crate) fn decide(
                 }
             }
         }
+        Action::StartTerminal { terminal } => {
+            let id = terminal.to_string();
+            let placed: Option<bool> = tx
+                .query_row(
+                    "SELECT COALESCE(o.placed, 0) FROM held_terminals h \
+                     LEFT JOIN worktree_ops o USING (op_id) \
+                     WHERE h.terminal_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match placed {
+                None => return Ok(rejected(Rejection::AlreadyResolved {})),
+                Some(true) => return Ok(rejected(Rejection::WorktreeBusy {})),
+                Some(false) => effects.extend(let_go(tx, &id)?),
+            }
+            Ok(ActResult::Done {
+                created: None,
+                draft_rev: None,
+            })
+        }
         Action::CloseTerminal { terminal } => {
             if !mark_closed(tx, *terminal, now, effects)? {
                 return Ok(rejected(Rejection::NotFound {}));
@@ -555,7 +579,15 @@ pub(crate) fn mark_closed(
             "UPDATE terminals SET closed_at = ?2 WHERE terminal_id = ?1",
             params![terminal, now],
         )?;
-        if seal::ended(tx, &terminal, &run)?.is_none() {
+        let waited = tx.execute(
+            "DELETE FROM held_terminals WHERE terminal_id = ?1",
+            [&terminal],
+        )?;
+        if waited > 0 {
+            // Its run never starts.
+            let why = "closed before it started";
+            seal::record_failed(tx, &terminal, &run, why, now)?;
+        } else if seal::ended(tx, &terminal, &run)?.is_none() {
             effects.push(Effect::Close { terminal, run });
         }
     }
@@ -701,7 +733,100 @@ fn create_in(
         env: Vec::new(),
         size: None,
     };
+    // A shell in a worktree without its files yet starts once it has them.
+    // A popup is asked for to be used now.
+    if kind == "shell" && !one_shot {
+        let placed: Option<String> = tx
+            .query_row(
+                "SELECT op_id FROM worktree_ops WHERE placed AND path = ?1",
+                [worktree],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(op) = placed {
+            hold(tx, terminal, &op, Until::Files)?;
+            return Ok((terminal, run, Effect::Wait));
+        }
+    }
     Ok((terminal, run, effect))
+}
+
+/// What a terminal made while its worktree is set up waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Until {
+    /// The worktree has its files.
+    Files,
+    /// Setup ended.
+    Setup,
+}
+
+/// Keeps `terminal`, just made, from starting `until` the create `op`
+/// comes that far.
+pub(crate) fn hold(
+    tx: &Connection,
+    terminal: TerminalId,
+    op: &str,
+    until: Until,
+) -> rusqlite::Result<()> {
+    let until = match until {
+        Until::Files => "files",
+        Until::Setup => "setup",
+    };
+    tx.execute(
+        "INSERT INTO held_terminals (terminal_id, op_id, until) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (terminal_id) DO UPDATE SET until = excluded.until",
+        params![terminal.to_string(), op, until],
+    )
+    .map(drop)
+}
+
+/// Lets the terminals go that waited for the create `op` to come as far as
+/// `until`: the effects that start them.
+pub(crate) fn release(tx: &Connection, op: &str, until: Until) -> rusqlite::Result<Vec<Effect>> {
+    let ids: Vec<String> = tx
+        .prepare(
+            "SELECT terminal_id FROM held_terminals \
+             WHERE op_id = ?1 AND (?2 OR until = 'files') ORDER BY rowid",
+        )?
+        .query_map(params![op, until == Until::Setup], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut effects = Vec::new();
+    for id in ids {
+        effects.extend(let_go(tx, &id)?);
+    }
+    Ok(effects)
+}
+
+/// Lets `terminal` go, if it waits for its worktree's setup: the effect
+/// that starts the run it was made with.
+fn let_go(tx: &Connection, terminal: &str) -> rusqlite::Result<Option<Effect>> {
+    if tx.execute(
+        "DELETE FROM held_terminals WHERE terminal_id = ?1",
+        [terminal],
+    )? == 0
+    {
+        return Ok(None);
+    }
+    let row: Option<(String, String, Option<String>)> = tx
+        .query_row(
+            "SELECT t.current_run, r.launch_cwd, r.command FROM terminals t \
+             JOIN terminal_runs r ON r.terminal_id = t.terminal_id AND r.run_id = t.current_run \
+             WHERE t.terminal_id = ?1 AND t.closed_at IS NULL",
+            [terminal],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(run, cwd, command)| {
+        Ok(Effect::Launch {
+            terminal: terminal.to_owned(),
+            run: parse_run(&run)?,
+            cwd: cwd.into(),
+            program: command.map_or(Program::Shell, Program::Command),
+            env: Vec::new(),
+            size: None,
+        })
+    })
+    .transpose()
 }
 
 /// A terminal ID as stored.
@@ -976,6 +1101,7 @@ pub(crate) fn apply(shared: &Arc<Shared>, effect: Effect) {
             env,
             size,
         } => launch(shared, &terminal, run, &cwd, &program, &env, size),
+        Effect::Wait => {}
         Effect::Close { terminal, run } => close(shared, &terminal, &run),
     }
 }
@@ -1223,9 +1349,12 @@ pub(crate) fn attached(shared: &Arc<Shared>, terminal: &str, run: &str) {
     }
 }
 
-/// Every terminal's current run.
+/// Every terminal's current run, but those not to be started yet.
 pub(crate) fn current_runs(db: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
-    let mut stmt = db.prepare("SELECT terminal_id, current_run FROM terminals")?;
+    let mut stmt = db.prepare(
+        "SELECT terminal_id, current_run FROM terminals \
+         WHERE terminal_id NOT IN (SELECT terminal_id FROM held_terminals)",
+    )?;
     stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
 }

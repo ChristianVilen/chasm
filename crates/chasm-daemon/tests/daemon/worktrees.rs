@@ -15,8 +15,9 @@ use chasm_daemon::worktree::NAMING_BIN_ENV;
 use chasm_model::{ActionId, SessionId, TerminalId};
 use chasm_protocol::{
     ActResult, Action, CleanupReason, ClientKind, Created, FetchBody, FetchReq, Hold, ProjectId,
-    Rejection, RemovalPolicy, RemovedBranch, Row, SendMode, Topic, WorktreeAgentState,
-    WorktreeFailure, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeRef, WorktreeStage,
+    Rejection, RemovalPolicy, RemovedBranch, Row, SendMode, SetupStage, TerminalLifecycle,
+    TerminalRow, Topic, WorktreeAgentState, WorktreeFailure, WorktreeOpKind, WorktreeOpRow,
+    WorktreeOpState, WorktreeRef, WorktreeStage,
 };
 use support::app::App;
 use support::live::{Live, link_script};
@@ -1757,6 +1758,306 @@ fn the_configs_panes_lay_out_the_new_worktrees_tab_once_setup_ends() {
         .query_row("SELECT count(*) FROM terminals", [], |r| r.get(0))
         .unwrap();
     assert_eq!(terminals, 2);
+}
+
+/// Stands in for `origin`'s end of a fetch: logs each call, waits for
+/// `answer` beside it, then fails while `refuse` is there.
+const UPLOAD_PACK: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+echo asked >> "$dir/asked"
+while [ ! -e "$dir/answer" ]; do sleep 0.02; done
+[ -e "$dir/refuse" ] && { echo "fatal: no route" >&2; exit 1; }
+exec git upload-pack "$@"
+"#;
+
+impl Fixture {
+    /// With an `origin` that answers a fetch once told to, and has a
+    /// branch `name` this repository never fetched. Its `asked` counts
+    /// from here.
+    fn with_origin(extra: &str, name: &str) -> Self {
+        let fx = Self::with_config(30_000, extra);
+        let origin = fx.dir.join("origin.git");
+        let pack = fx.dir.join("upload-pack");
+        link_script(&pack, UPLOAD_PACK);
+        git(&fx.dir, &["init", "-q", "--bare", "origin.git"]);
+        let url = origin.to_str().unwrap();
+        fx.push_unseen(name);
+        git(&fx.root, &["remote", "add", "origin", url]);
+        let pack = pack.to_str().unwrap();
+        git(&fx.root, &["config", "remote.origin.uploadpack", pack]);
+        fx
+    }
+
+    /// Gives `origin` a branch `name` without this repository noting it.
+    fn push_unseen(&self, name: &str) {
+        let head = format!("HEAD:refs/heads/{name}");
+        git(&self.root, &["push", "-q", "../origin.git", &head]);
+        // Git notes a push to a remote's own address.
+        let noted = format!("refs/remotes/origin/{name}");
+        git(&self.root, &["update-ref", "-d", &noted]);
+    }
+
+    fn touch(&self, name: &str) {
+        fs::write(self.dir.join(name), "").unwrap();
+    }
+
+    /// Sends the create of `branch` and waits until its worktree, without
+    /// its files yet, has what it opens with.
+    fn open(&self, app: &mut App, index: TopicHandle, branch: &str, agent: bool) -> ActionId {
+        let id = chasm_client::new_action_id();
+        app.client.act_with_id(id, self.create(branch, agent));
+        app.wait("the worktree to be there", |app| {
+            op_row(app, index, id).is_some_and(|r| r.placed && r.session.is_some() == agent)
+        });
+        id
+    }
+
+    fn stop(&self, app: &mut App, op: ActionId) {
+        done(&app.act(Action::StopWorktreeOp { op, attempt: op }));
+    }
+
+    fn worktrees(&self) -> usize {
+        let listed = git(&self.root, &["worktree", "list", "--porcelain"]);
+        listed.matches("worktree ").count()
+    }
+}
+
+const PANES: &str = "panes:\n  - command: <agent>\n    focus: true\n  - command: sleep 97\n    \
+                     split: horizontal\n  - split: vertical\n";
+
+#[test]
+fn a_branch_opens_at_once_and_its_panes_start_as_its_setup_allows() {
+    let fx = Fixture::with_origin(PANES, "gate-topic");
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let workspace = app.subscribe(Topic::Workspace {});
+    let id = fx.open(&mut app, index, "origin/gate-topic", true);
+    let op = op_row(&app, index, id).unwrap();
+    assert_eq!(op.branch.as_deref(), Some("gate-topic"));
+    let origin = SetupStage::Fetch {
+        remote: "origin".into(),
+    };
+    assert_eq!(op.stage, Some(origin));
+    let session = op.session.unwrap();
+    let worktree = fx.worktree("gate-topic");
+    app.wait("its tab, laid out", |app| {
+        matches!(&app.store.get(workspace).map(|t| &t.view),
+            Some(View::Workspace(w)) if w.layouts.get(&worktree)
+                .is_some_and(|l| l.windows.iter().any(|w| w.root.leaves().len() == 3)))
+    });
+    app.wait("the terminals", |app| terminals(app, index).len() == 2);
+    let of = |app: &App, command: bool| {
+        let mut rows = terminals(app, index).into_iter();
+        rows.find(|t| t.command.is_some() == command).unwrap()
+    };
+    let (command, shell) = (of(&app, true), of(&app, false));
+    for t in [&command, &shell] {
+        assert_eq!(t.lifecycle, TerminalLifecycle::Waiting {});
+        let start = Action::StartTerminal { terminal: t.id };
+        let busy = ActResult::Rejected {
+            reason: Rejection::WorktreeBusy {},
+        };
+        assert_eq!(app.act(start), busy, "it has no files to run in");
+    }
+    assert_eq!(fx.queued(session), ["go"]);
+    assert_eq!(fx.run_of(session), None);
+
+    // With its files there the shell starts. The command waits on.
+    fx.touch("answer");
+    wait_for_pid("the hook to start", &fx.dir.join("hook.pid"));
+    let running = TerminalLifecycle::Running {};
+    app.wait("the shell", |app| of(app, false).lifecycle == running);
+    assert_eq!(of(&app, true).lifecycle, TerminalLifecycle::Waiting {});
+    let op = op_row(&app, index, id).unwrap();
+    assert!(!op.placed);
+    assert_eq!(op.stage, Some(SetupStage::Hook {}));
+    let path = fx.path("gate-topic");
+    assert!(path.join("README").exists());
+    assert_eq!(git(&path, &["branch", "--show-current"]), "gate-topic");
+    assert_eq!(fx.run_of(session), None, "the prompt waits for the setup");
+    let asked = fs::read_to_string(fx.dir.join("asked")).unwrap();
+    assert_eq!(asked.lines().count(), 1, "one fetch, and nothing before it");
+
+    // Started by hand, the command is on its own.
+    let start = Action::StartTerminal {
+        terminal: command.id,
+    };
+    done(&app.act(start.clone()));
+    app.wait("the command", |app| of(app, true).lifecycle == running);
+    let again = ActResult::Rejected {
+        reason: Rejection::AlreadyResolved {},
+    };
+    assert_eq!(app.act(start), again);
+
+    fx.touch("release");
+    app.wait("the setup to end", |app| op_row(app, index, id).is_none());
+    wait_until("the prompt to start the agent", || {
+        fx.run_of(session).is_some()
+    });
+}
+
+#[test]
+fn a_command_starts_by_itself_once_setup_ends_or_is_skipped() {
+    let fx = Fixture::with_origin(PANES, "gate-skip");
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = fx.open(&mut app, index, "origin/gate-skip", true);
+    let skip = Action::SkipWorktreeStep {
+        op: id,
+        attempt: id,
+    };
+    let fetching = ActResult::Rejected {
+        reason: Rejection::Unsupported {},
+    };
+    assert_eq!(app.act(skip.clone()), fetching);
+    fx.touch("answer");
+    let hook = wait_for_pid("the hook to start", &fx.dir.join("hook.pid"));
+    app.wait("the hook's step", |app| {
+        op_row(app, index, id).is_some_and(|r| r.step + 1 == r.steps.len() as u32)
+    });
+    done(&app.act(skip));
+    app.wait("the setup to end", |app| op_row(app, index, id).is_none());
+    assert!(!alive(hook));
+    let running = TerminalLifecycle::Running {};
+    app.wait("both terminals", |app| {
+        let rows = terminals(app, index);
+        rows.len() == 2 && rows.iter().all(|t| t.lifecycle == running)
+    });
+}
+
+#[test]
+fn stopping_before_the_files_are_there_undoes_it_and_keeps_the_prompt() {
+    let fx = Fixture::with_origin(PANES, "topic");
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = fx.open(&mut app, index, "origin/topic", true);
+    let session = op_row(&app, index, id).unwrap().session.unwrap();
+    fx.stop(&mut app, id);
+    app.wait("the operation to go", |app| {
+        op_row(app, index, id).is_none() && terminals(app, index).is_empty()
+    });
+    assert_eq!(fx.worktrees(), 1);
+    assert!(!fx.path("topic").exists());
+    assert_eq!(git(&fx.root, &["branch", "--list", "topic"]), "");
+    assert_eq!(git(&fx.root, &["branch", "--list", "chasm-opening-*"]), "");
+    // What was asked of its agent isn't lost.
+    assert!(archived(&fx, session));
+    assert_eq!(fx.run_of(session), None);
+    let stashed: i64 = (fx.live.env.db())
+        .query_row(
+            "SELECT count(*) FROM draft_stash WHERE session_id = ?1",
+            [session.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stashed, 1);
+
+    // A shell alone leaves nothing.
+    let sessions = fx.sessions();
+    let id = fx.open(&mut app, index, "origin/topic", false);
+    fx.stop(&mut app, id);
+    app.wait("the operation to go", |app| {
+        op_row(app, index, id).is_none()
+    });
+    assert_eq!((fx.worktrees(), fx.sessions()), (1, sessions));
+
+    // The branch opens as if never tried.
+    fx.touch("answer");
+    created(&app.act(fx.create("origin/topic", false)));
+}
+
+#[test]
+fn a_branch_the_remote_lacks_leaves_nothing() {
+    let fx = Fixture::with_origin("", "topic");
+    fx.touch("answer");
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let failed = failure(app.act(fx.create("origin/gone", false)));
+    assert_eq!(failed.message, "origin has no branch gone");
+    app.wait("no operation", |app| {
+        !(index_rows(app, index).iter()).any(|r| matches!(r, Row::WorktreeOp(_)))
+    });
+    assert_eq!(fx.worktrees(), 1);
+}
+
+#[test]
+fn a_fetch_that_fails_is_tried_again_or_put_away() {
+    let fx = Fixture::with_origin("", "topic");
+    fx.touch("answer");
+    fx.touch("refuse");
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = chasm_client::new_action_id();
+    failure(app.act_as(id, fx.create("origin/topic", true)));
+    let op = op_row(&app, index, id).expect("it waits for the user");
+    assert!(matches!(op.state, WorktreeOpState::Failed { .. }));
+    assert!(op.placed && !op.can_continue);
+    let session = op.session.unwrap();
+    assert_eq!(fx.queued(session), ["go"]);
+    fs::remove_file(fx.dir.join("refuse")).unwrap();
+    let retry = Action::RetryWorktreeOp {
+        op: id,
+        attempt: op.attempt,
+    };
+    assert_eq!(created(&app.act(retry)).1, Some(session));
+    assert!(fx.path("topic").join("README").exists());
+
+    fx.touch("refuse");
+    fx.push_unseen("other");
+    let id = chasm_client::new_action_id();
+    failure(app.act_as(id, fx.create("origin/other", false)));
+    let attempt = op_row(&app, index, id).unwrap().attempt;
+    done(&app.act(Action::DismissWorktreeOp { op: id, attempt }));
+    app.wait("the operation to go", |app| {
+        op_row(app, index, id).is_none()
+    });
+    assert_eq!(fx.worktrees(), 2);
+    assert!(!fx.path("other").exists());
+}
+
+#[test]
+fn a_restart_mid_fetch_keeps_the_tab_and_what_waits_in_it() {
+    let mut fx = Fixture::with_origin(PANES, "topic");
+    let id = {
+        let mut app = App::new(&fx.live);
+        let index = app.subscribe(Topic::Index {});
+        let id = fx.open(&mut app, index, "origin/topic", true);
+        app.wait("the terminals", |app| terminals(app, index).len() == 2);
+        id
+    };
+    fx.live.kill9();
+    fx.live.start();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("the interrupted row", |app| {
+        op_row(app, index, id).is_some_and(|r| r.state == WorktreeOpState::Interrupted {})
+    });
+    let op = op_row(&app, index, id).unwrap();
+    assert!(op.placed);
+    let waiting = TerminalLifecycle::Waiting {};
+    let rows = terminals(&app, index);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|t| t.lifecycle == waiting), "{rows:?}");
+    fx.touch("answer");
+    let retry = Action::RetryWorktreeOp {
+        op: id,
+        attempt: op.attempt,
+    };
+    assert_eq!(created(&app.act(retry)).1, op.session);
+    let running = TerminalLifecycle::Running {};
+    app.wait("both terminals", |app| {
+        let rows = terminals(app, index);
+        rows.len() == 2 && rows.iter().all(|t| t.lifecycle == running)
+    });
+}
+
+fn terminals(app: &App, index: TopicHandle) -> Vec<TerminalRow> {
+    let rows = index_rows(app, index).into_iter();
+    rows.filter_map(|r| match r {
+        Row::Terminal(t) => Some(t),
+        _ => None,
+    })
+    .collect()
 }
 
 const SYSTEM: &str = r#"{"type":"system","subtype":"init","cwd":"/tmp/project","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","tools":["Bash"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}"#;

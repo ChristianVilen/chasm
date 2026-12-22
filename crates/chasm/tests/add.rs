@@ -164,7 +164,7 @@ fn a_failed_hook_says_how_to_go_on() {
     assert!(!out.status.success());
     let err = stderr(&out);
     assert!(out.stdout.is_empty(), "{}", text(&out));
-    assert!(err.contains("Create worktree\n"), "{err}");
+    assert!(err.contains("Check out files\n"), "{err}");
     assert!(err.contains("no network"), "{err}");
     assert!(err.contains("retry-worktree-op"), "{err}");
     // Its chat, which offers the retry, shows already.

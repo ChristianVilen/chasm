@@ -278,14 +278,17 @@ pub enum WorktreeOpState {
     Review,
     MergeFailed,
     RemoveFailed,
-    SettingUp,
-    SetupFailed,
-    SetupInterrupted,
+    Setup(Setup),
+    /// Its setup ended while the user was elsewhere.
+    Ready,
 }
 
 impl WorktreeOpState {
     fn running(self) -> bool {
-        matches!(self, Self::Merging | Self::Removing | Self::SettingUp)
+        matches!(
+            self,
+            Self::Merging | Self::Removing | Self::Setup(Setup::Running(_))
+        )
     }
 }
 
@@ -2104,13 +2107,14 @@ fn op_glyph(op: &WorktreeOp) -> Option<AnyElement> {
         return merge.glyph(style::icon::I13);
     }
     Some(match op.state {
+        WorktreeOpState::Ready => return None,
         state if state.running() => {
             status_icon(Icon::StatusRunning, style::icon::I13, style::working())
         }
         WorktreeOpState::Review => icon(Icon::Warn, style::icon::I13)
             .text_color(style::wait())
             .into_any_element(),
-        WorktreeOpState::SetupInterrupted => icon(Icon::StatusStopped, style::icon::I13)
+        WorktreeOpState::Setup(Setup::Interrupted) => icon(Icon::StatusStopped, style::icon::I13)
             .text_color(style::wait())
             .into_any_element(),
         _ => icon(Icon::StatusFailed, style::icon::I13)
@@ -2125,15 +2129,23 @@ fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
     let (text, color) = match (&op.merge, op.state) {
         (Some(merge), _) => merge.tag(cx.now_ms),
         (None, state) => {
+            let setup;
             let (text, color) = match state {
+                WorktreeOpState::Setup(at) => {
+                    setup = at.tag();
+                    let color = match at {
+                        Setup::Running(_) => style::muted(),
+                        Setup::Failed(_) => style::fail(),
+                        Setup::Interrupted => style::wait(),
+                    };
+                    (setup.as_str(), color)
+                }
+                WorktreeOpState::Ready => ("ready", style::run()),
                 WorktreeOpState::Merging => ("merging…", style::muted()),
                 WorktreeOpState::Removing => ("removing…", style::muted()),
                 WorktreeOpState::Review => ("review", style::wait()),
                 WorktreeOpState::MergeFailed => ("merge failed", style::fail()),
                 WorktreeOpState::RemoveFailed => ("removal failed", style::fail()),
-                WorktreeOpState::SettingUp => ("setting up…", style::muted()),
-                WorktreeOpState::SetupFailed => ("setup failed", style::fail()),
-                WorktreeOpState::SetupInterrupted => ("setup interrupted", style::wait()),
             };
             (text.to_owned(), color)
         }
@@ -2210,8 +2222,8 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
         !row.subagents.is_empty() || (row.status == SessionStatus::Idle {} && row.queued > 0);
     // Nothing runs in a session whose worktree is still being set up.
     match row.setup {
-        Some(Setup::Running) => return (Icon::StatusRunning, GlyphTone::Run),
-        Some(Setup::Failed) => return (Icon::StatusFailed, GlyphTone::Fail),
+        Some(Setup::Running(_)) => return (Icon::StatusRunning, GlyphTone::Run),
+        Some(Setup::Failed(_)) => return (Icon::StatusFailed, GlyphTone::Fail),
         Some(Setup::Interrupted) => return (Icon::StatusStopped, GlyphTone::Wait),
         None => {}
     }
@@ -2584,8 +2596,8 @@ pub fn status_label(
     }
     if let Some(setup) = row.setup {
         let (label, color) = match setup {
-            Setup::Running => ("Setting up the worktree", style::working_text()),
-            Setup::Failed => ("Setup failed", style::fail()),
+            Setup::Running(_) => ("Setting up the worktree", style::working_text()),
+            Setup::Failed(_) => ("Setup failed", style::fail()),
             Setup::Interrupted => ("Setup interrupted", style::wait()),
         };
         return StatusLabel::plain(glyph, label.into(), color);
@@ -2710,6 +2722,7 @@ pub(crate) fn detail(row: &AgentRow) -> Option<String> {
 pub fn shell_tag(lifecycle: &TerminalLifecycle) -> Option<(String, Rgba)> {
     match lifecycle {
         TerminalLifecycle::Running {} => None,
+        TerminalLifecycle::Waiting {} => Some(("waiting".into(), style::faint())),
         TerminalLifecycle::Starting {} => Some(("starting".into(), style::faint())),
         TerminalLifecycle::Exited {
             signal: Some(signal),
@@ -3158,11 +3171,15 @@ mod tests {
         // session's new worktree, and once that stopped short.
         for (setup, glyph, text) in [
             (
-                Setup::Running,
+                Setup::Running(super::model::SetupAt::Rest),
                 Icon::StatusRunning,
                 "Setting up the worktree",
             ),
-            (Setup::Failed, Icon::StatusFailed, "Setup failed"),
+            (
+                Setup::Failed(super::model::SetupAt::Rest),
+                Icon::StatusFailed,
+                "Setup failed",
+            ),
             (Setup::Interrupted, Icon::StatusStopped, "Setup interrupted"),
         ] {
             idle.setup = Some(setup);

@@ -185,8 +185,8 @@ pub(super) fn read_op(
 ) -> rusqlite::Result<Option<Result<Stored, String>>> {
     db.query_row(
         "SELECT kind, project_id, state, plan, request, step, log, log_truncated, failure, \
-         started_at, pending_action, pending_hash, session_id, attempt FROM worktree_ops \
-         WHERE op_id = ?1",
+         started_at, pending_action, pending_hash, session_id, attempt, placed \
+         FROM worktree_ops WHERE op_id = ?1",
         [id.to_string()],
         |r| {
             let kind: String = r.get(0)?;
@@ -198,6 +198,7 @@ pub(super) fn read_op(
             let hash: Option<Vec<u8>> = r.get(11)?;
             let session: Option<String> = r.get(12)?;
             let attempt: Option<String> = r.get(13)?;
+            let placed: bool = r.get(14)?;
             let parsed = (|| -> Result<Stored, String> {
                 Ok(Stored {
                     op: Op {
@@ -216,6 +217,8 @@ pub(super) fn read_op(
                         session: session
                             .map(|s| s.parse().map_err(|_| format!("bad session {s}")))
                             .transpose()?,
+                        placed,
+                        undo: false,
                     },
                     state: r.get(2).map_err(|e| e.to_string())?,
                     step: r.get::<_, i64>(5).map_err(|e| e.to_string())? as usize,
@@ -285,6 +288,8 @@ pub(super) enum Resume {
     Retry,
     Continue,
     RemoveAnyway,
+    /// Not to run it: to undo it, before its worktree has its files.
+    Undo,
 }
 
 impl Stored {
@@ -367,6 +372,9 @@ pub(super) fn resume(
         {
             Err(rejected(Rejection::Unsupported {}))
         }
+        Some(Ok(stored)) if mode == Resume::Undo && !stored.op.placed => {
+            Err(rejected(Rejection::Unsupported {}))
+        }
         Some(Ok(mut stored)) => {
             if mode == Resume::RemoveAnyway && !stored.waive_hook() {
                 Err(rejected(Rejection::Unsupported {}))
@@ -389,6 +397,7 @@ pub(super) fn resume(
     if let Some(Policy::OnMerge { .. }) = op.request.policy {
         op.request.policy = Some(Policy::Cleanup {});
     }
+    op.undo = mode == Resume::Undo;
     op.action = action_id;
     op.hash = hash.to_vec();
     // What a removal's run took is told apart by when the run started.
@@ -413,6 +422,54 @@ pub(super) fn resume(
     .map_err(internal)?;
     tx.commit().map_err(internal)?;
     Ok(op)
+}
+
+/// Whether dismissing operation `id` undoes it: a create that stopped
+/// before its worktree had its files.
+pub(super) fn undoes(shared: &Shared, id: ActionId) -> bool {
+    let placed = shared.with_db(|db| {
+        db.query_row(
+            "SELECT placed FROM worktree_ops WHERE op_id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()
+    });
+    placed.ok().flatten().unwrap_or(false)
+}
+
+/// Ends the step run `attempt` of the create `id` is at, for the next to
+/// run, if it is one that may be skipped.
+pub(super) fn skip(
+    shared: &Shared,
+    running: &HashMap<ActionId, Waiters>,
+    action_id: ActionId,
+    hash: &[u8],
+    id: ActionId,
+    attempt: ActionId,
+) -> ActResult {
+    if let Err(result) = decided(&shared.db(), shared, action_id, hash) {
+        return result;
+    }
+    let result = match running.get(&id) {
+        Some(waiters) if waiters.action == attempt => {
+            let row = waiters.progress.row();
+            use chasm_protocol::SetupStage;
+            if matches!(row.stage, Some(SetupStage::Hook {} | SetupStage::Setup {}))
+                && row.state == (WorktreeOpState::Running {})
+            {
+                waiters.stop.skip();
+                ActResult::Done {
+                    created: None,
+                    draft_rev: None,
+                }
+            } else {
+                rejected(Rejection::Unsupported {})
+            }
+        }
+        _ => rejected(Rejection::AlreadyResolved {}),
+    };
+    store_rejection(shared, action_id, hash, result)
 }
 
 /// Stops run `attempt` of operation `id`, if it still runs.
@@ -547,9 +604,9 @@ pub(crate) fn pending(db: &Connection, action_id: ActionId) -> rusqlite::Result<
     .optional()
 }
 
-/// In one transaction: the receipt; the row deleted on `Ok`, with
-/// `session`'s tab laid out as the config's panes say, or failed at the
-/// step of an `Err`, with `log`.
+/// In one transaction: the receipt; the row deleted on `Ok`, with the
+/// terminals that waited for it let go, or failed at the step of an `Err`,
+/// with `log`.
 pub(super) fn store(
     shared: &Shared,
     op: &Op,
@@ -557,24 +614,6 @@ pub(super) fn store(
     result: Result<ActResult, (usize, WorktreeFailure)>,
     session: Option<SessionId>,
 ) -> Result<Concluded, String> {
-    let panes = match (&op.plan, session, &result) {
-        (Plan::Create(plan), Some(session), Ok(_)) => plan
-            .panes
-            .as_ref()
-            .filter(|p| !p.is_agent_alone())
-            .map(|panes| (plan, session, panes)),
-        _ => None,
-    };
-    // The worktree's key, as the Index lists it, for its layout.
-    let owner = match panes {
-        Some((plan, ..)) => {
-            crate::layout::owner_of_dir(shared, plan.working_dir()).unwrap_or_else(|e| {
-                eprintln!("chasmd: no layout for {}: {e}", plan.path.display());
-                None
-            })
-        }
-        None => None,
-    };
     let mut db = shared.db();
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -615,17 +654,6 @@ pub(super) fn store(
             (rejected(Rejection::WorktreeFailed(failure)), row, None)
         }
         Ok(result) => {
-            if let (Some((plan, session, panes)), Some(owner)) = (panes, &owner) {
-                terminals = crate::layout::lay_out_panes(
-                    &tx,
-                    owner,
-                    session,
-                    panes,
-                    &plan.working_dir().to_string_lossy(),
-                    now,
-                )
-                .map_err(|e| e.to_string())?;
-            }
             // A create leaves the issue it was asked for, or none, in
             // place of whatever its path had; a removal leaves none.
             let link = match (&op.plan, &result) {
@@ -643,6 +671,9 @@ pub(super) fn store(
                 crate::github_inbox::link_issue(&tx, &op.project, &path.to_string_lossy(), issue)
                     .map_err(|e| e.to_string())?;
             }
+            terminals =
+                crate::terminal::release(&tx, &op.id.to_string(), crate::terminal::Until::Setup)
+                    .map_err(|e| e.to_string())?;
             tx.execute(
                 "DELETE FROM worktree_ops WHERE op_id = ?1",
                 [op.id.to_string()],
@@ -662,10 +693,14 @@ pub(super) fn store(
 }
 
 /// Whether `session`'s worktree is being set up, or its setup failed and
-/// waits: its prompts wait too.
+/// waits: its prompts wait too. A session made in a worktree without its
+/// files yet waits for them.
 pub(crate) fn holds(db: &Connection, session: &str) -> rusqlite::Result<bool> {
     db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE session_id = ?1)",
+        "SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE session_id = ?1) \
+         OR EXISTS (SELECT 1 FROM worktree_ops o JOIN sessions s \
+           ON s.cwd = o.path OR substr(s.cwd, 1, length(o.path) + 1) = o.path || '/' \
+           WHERE o.placed AND s.session_id = ?1)",
         [session],
         |r| r.get(0),
     )

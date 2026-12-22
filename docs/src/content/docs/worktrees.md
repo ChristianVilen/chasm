@@ -72,7 +72,9 @@ If nothing matches, `Enter` does nothing. To create a branch with the name you t
 
 The list starts with the branches you've already fetched, then adds new ones from your remotes. If a remote doesn't answer, the list says so and you can still open the branches you have. Pull requests need a GitHub remote and the `gh` CLI. Branches work with any git host.
 
-With just a shell, setup hooks still run, but your configured panes don't open. The shell is ready as soon as the branch is checked out, while the hooks run.
+The new tab opens right away, while Chasm still fetches the branch. You can write the agent's first prompt and press `Enter`. It's queued and sent once the branch is ready. The tab's header shows [how far the setup is](#worktree-setup).
+
+With just a shell, setup hooks still run, but your configured panes don't open. The shell starts as soon as the branch is checked out, while the hooks run. What you type before that is passed to the shell when it starts.
 
 To give the agent a first prompt instead, press `⌘N` on macOS or `Ctrl+Alt+N` on Linux. Click the project's name in the composer, or press `⌥L` (`Alt+L` on Linux), and choose **From branch or PR…**. Pick from the same list, then write your prompt and press `Enter`. You can leave the prompt empty to open an agent that waits.
 
@@ -124,9 +126,16 @@ As Chasm creates the worktree, it runs through your repository's setup steps in 
 1. Creates the git worktree and checks out the branch.
 2. Copies or symlinks any files listed in `.chasm.yaml` (such as `.env` files or shared notes).
 3. Runs your `post_create` hooks (such as installing dependencies).
-4. Applies the project's configured pane layout only when you open the worktree with an agent.
+4. Starts the commands of the project's configured panes, if you opened the worktree with an agent.
 
-A strip under the worktree's tabs shows the step that is running. If a step fails, Chasm keeps what succeeded. You can review the output and retry the failed step. The **Continue anyway** button lets you skip a failed file copy or symlink step, a hook, or automatic branch naming.
+The header of the worktree's tab shows the step that is running and, while git fetches or checks out files, how much is done. Click the step to see its output. The worktree's line in the sidebar shows the progress too, and says **ready** if the setup finishes while you're elsewhere.
+
+- **Cancel**, until the files are checked out, removes the worktree again and takes you back to where you were. A prompt you've written stays in the archived session.
+- **Skip**, while a hook runs, stops that hook and goes on with the next step.
+
+If the branch can't be fetched or checked out, choose **Try again** or **Remove**. If a later step fails, Chasm keeps what succeeded. You can review the output and retry the failed step. The **Continue anyway** button lets you skip a failed file copy or symlink step, a hook, or automatic branch naming.
+
+Your configured panes are laid out from the start. Plain shells start once the files are checked out, and panes with a command wait for the hooks, so a dev server doesn't start before its dependencies are installed. If a hook fails, **Start anyway** in such a pane runs its command without waiting.
 
 ## Checking out pull requests
 

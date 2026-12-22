@@ -480,7 +480,8 @@ pub(crate) fn lifecycle(state: &RunState, detail: &str) -> Option<TerminalLifecy
 
 const TERMINAL_COLUMNS: &str = "t.terminal_id, t.project_id, t.worktree, \
      CASE WHEN t.one_shot THEN 'command-popup' ELSE t.kind END, t.current_run, \
-     t.created_at, r.reported_cwd, r.command, r.command_name, r.last_activity_at, t.profile \
+     t.created_at, r.reported_cwd, r.command, r.command_name, r.last_activity_at, t.profile, \
+     EXISTS (SELECT 1 FROM held_terminals h WHERE h.terminal_id = t.terminal_id) \
      FROM terminals t \
      LEFT JOIN terminal_runs r \
      ON r.terminal_id = t.terminal_id AND r.run_id = t.current_run WHERE t.closed_at IS NULL";
@@ -520,7 +521,7 @@ pub(crate) fn terminal_row(db: &Connection, id: &str) -> rusqlite::Result<Option
     .transpose()
 }
 
-/// A `terminals` row's terminal row, starting, with the directory its
+/// A `terminals` row's terminal row, starting or waiting to, with the directory its
 /// current run last reported and the command it runs; `None` for a row
 /// chasmd didn't write.
 fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>> {
@@ -546,7 +547,10 @@ fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>>
         },
         profile,
         run,
-        lifecycle: TerminalLifecycle::Starting {},
+        lifecycle: match r.get(11)? {
+            true => TerminalLifecycle::Waiting {},
+            false => TerminalLifecycle::Starting {},
+        },
         title: None,
         cwd: r.get(6)?,
         foreground: None,

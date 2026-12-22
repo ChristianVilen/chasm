@@ -76,6 +76,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::RemoveAnyway { .. }
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }
+        | Action::SkipWorktreeStep { .. }
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. }
         | Action::UnlockWorktree { .. }
@@ -105,6 +106,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::EnsurePopup { .. }
         | Action::EnsureGlobalPopup { .. }
         | Action::RunPopup { .. }
+        | Action::StartTerminal { .. }
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. }
         | Action::DiscardUntouched {}
@@ -153,6 +155,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         | Action::RemoveAnyway { .. }
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }
+        | Action::SkipWorktreeStep { .. }
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. } => Route::Worktree,
         Action::UnlockWorktree { .. }
@@ -257,6 +260,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         | Action::EnsurePopup { .. }
         | Action::EnsureGlobalPopup { .. }
         | Action::RunPopup { .. }
+        | Action::StartTerminal { .. }
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. }
         | Action::DiscardUntouched {}

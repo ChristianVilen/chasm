@@ -482,6 +482,7 @@ pub(super) fn rebase(
         timeout: REBASE_TIMEOUT,
         stop: &stop,
         on_line: &mut |line| tail.push(line),
+        on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
     };
     let rebased = chasm_worktree::land::rebase(&catalog.project, &found, onto, &mut ctx);
@@ -607,6 +608,7 @@ pub(super) fn merge(
             tail.push(line);
             row.line(line);
         },
+        on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
     };
     // The agent last found at work.

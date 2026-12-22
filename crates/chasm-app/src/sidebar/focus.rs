@@ -557,7 +557,7 @@ impl WindowLine<'_> {
     pub fn lifecycle(&self) -> Option<&TerminalLifecycle> {
         let rank = |l: &TerminalLifecycle| match l {
             TerminalLifecycle::Running {} => 0,
-            TerminalLifecycle::Starting {} => 1,
+            TerminalLifecycle::Waiting {} | TerminalLifecycle::Starting {} => 1,
             TerminalLifecycle::Blocked { .. } | TerminalLifecycle::Failed { .. } => 2,
             TerminalLifecycle::Exited { .. } => 3,
         };
