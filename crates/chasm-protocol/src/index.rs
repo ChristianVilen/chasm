@@ -846,6 +846,23 @@ pub struct WorktreeOpRow {
     pub started_ms: i64,
 }
 
+impl WorktreeOpRow {
+    pub fn worktree(&self) -> WorktreeRef {
+        WorktreeRef {
+            project: self.project.clone(),
+            path: self.path.clone(),
+        }
+    }
+
+    /// Whether it stopped short, and waits for what the user makes of it.
+    pub fn stopped(&self) -> bool {
+        matches!(
+            self.state,
+            WorktreeOpState::Failed { .. } | WorktreeOpState::Interrupted {}
+        )
+    }
+}
+
 /// What a step of a create does.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SetupStage {
@@ -868,6 +885,12 @@ pub struct StepProgress {
     /// The bytes received so far by a fetch, which has no known total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+}
+
+impl StepProgress {
+    pub fn percent(&self) -> u64 {
+        (self.done * 100 / self.total.max(1)).min(100)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

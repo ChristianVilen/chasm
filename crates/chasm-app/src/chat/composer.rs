@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
-use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode, WorktreeOpState};
+use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, Div, Entity, Focusable, FollowMode, FontWeight,
@@ -2040,12 +2040,7 @@ impl ChatView {
         };
         let held = self.setup_row().is_some();
         // While it runs, the button says when the prompt goes.
-        let setup_stopped = self.setup_row().is_some_and(|row| {
-            matches!(
-                row.state,
-                WorktreeOpState::Failed { .. } | WorktreeOpState::Interrupted {}
-            )
-        });
+        let setup_stopped = self.setup_row().is_some_and(|row| row.stopped());
         let hint: Option<AnyElement> = if turn.unsupported {
             Some(hint_text(
                 "Deny the request or interrupt to go on",

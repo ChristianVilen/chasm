@@ -261,7 +261,7 @@ pub enum ChooseBy {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorktreeOp {
     pub state: WorktreeOpState,
-    /// What its tooltip says.
+    /// What its tooltip says, or of a setup, what its line does.
     pub detail: String,
     /// A sheet shows it, which a click on it opens.
     pub sheet: bool,
@@ -287,7 +287,7 @@ impl WorktreeOpState {
     fn running(self) -> bool {
         matches!(
             self,
-            Self::Merging | Self::Removing | Self::Setup(Setup::Running(_))
+            Self::Merging | Self::Removing | Self::Setup(Setup::Running)
         )
     }
 }
@@ -2129,17 +2129,10 @@ fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
     let (text, color) = match (&op.merge, op.state) {
         (Some(merge), _) => merge.tag(cx.now_ms),
         (None, state) => {
-            let setup;
             let (text, color) = match state {
-                WorktreeOpState::Setup(at) => {
-                    setup = at.tag();
-                    let color = match at {
-                        Setup::Running(_) => style::muted(),
-                        Setup::Failed(_) => style::fail(),
-                        Setup::Interrupted => style::wait(),
-                    };
-                    (setup.as_str(), color)
-                }
+                WorktreeOpState::Setup(Setup::Running) => (op.detail.as_str(), style::muted()),
+                WorktreeOpState::Setup(Setup::Failed) => (op.detail.as_str(), style::fail()),
+                WorktreeOpState::Setup(Setup::Interrupted) => (op.detail.as_str(), style::wait()),
                 WorktreeOpState::Ready => ("ready", style::run()),
                 WorktreeOpState::Merging => ("merging…", style::muted()),
                 WorktreeOpState::Removing => ("removing…", style::muted()),
@@ -2151,7 +2144,12 @@ fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
         }
     };
     let id = format!("worktree-op-{}", worktree.path);
-    let tip = SharedString::from(op.detail.clone());
+    let tip = match op.state {
+        WorktreeOpState::Setup(Setup::Running) => "Its setup runs".into(),
+        WorktreeOpState::Setup(Setup::Failed) => "A step of its setup failed".into(),
+        WorktreeOpState::Setup(Setup::Interrupted) => "chasmd stopped during its setup".into(),
+        _ => SharedString::from(op.detail.clone()),
+    };
     let tag = div()
         .id(SharedString::from(id.clone()))
         .debug_selector(move || id.clone())
@@ -2222,8 +2220,8 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
         !row.subagents.is_empty() || (row.status == SessionStatus::Idle {} && row.queued > 0);
     // Nothing runs in a session whose worktree is still being set up.
     match row.setup {
-        Some(Setup::Running(_)) => return (Icon::StatusRunning, GlyphTone::Run),
-        Some(Setup::Failed(_)) => return (Icon::StatusFailed, GlyphTone::Fail),
+        Some(Setup::Running) => return (Icon::StatusRunning, GlyphTone::Run),
+        Some(Setup::Failed) => return (Icon::StatusFailed, GlyphTone::Fail),
         Some(Setup::Interrupted) => return (Icon::StatusStopped, GlyphTone::Wait),
         None => {}
     }
@@ -2596,8 +2594,8 @@ pub fn status_label(
     }
     if let Some(setup) = row.setup {
         let (label, color) = match setup {
-            Setup::Running(_) => ("Setting up the worktree", style::working_text()),
-            Setup::Failed(_) => ("Setup failed", style::fail()),
+            Setup::Running => ("Setting up the worktree", style::working_text()),
+            Setup::Failed => ("Setup failed", style::fail()),
             Setup::Interrupted => ("Setup interrupted", style::wait()),
         };
         return StatusLabel::plain(glyph, label.into(), color);
@@ -3171,15 +3169,11 @@ mod tests {
         // session's new worktree, and once that stopped short.
         for (setup, glyph, text) in [
             (
-                Setup::Running(super::model::SetupAt::Rest),
+                Setup::Running,
                 Icon::StatusRunning,
                 "Setting up the worktree",
             ),
-            (
-                Setup::Failed(super::model::SetupAt::Rest),
-                Icon::StatusFailed,
-                "Setup failed",
-            ),
+            (Setup::Failed, Icon::StatusFailed, "Setup failed"),
             (Setup::Interrupted, Icon::StatusStopped, "Setup interrupted"),
         ] {
             idle.setup = Some(setup);

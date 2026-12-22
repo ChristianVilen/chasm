@@ -2950,7 +2950,6 @@ fn a_worktree_without_its_files_is_undone() {
 
 #[test]
 fn fetching_and_checking_out_tell_how_far_they_are() {
-    use chasm_worktree::hooks::Counted;
     let sb = Sandbox::new("");
     fetched_branch(&sb, "origin", "topic");
     push_elsewhere(&sb, "origin", "topic");
@@ -2959,21 +2958,19 @@ fn fetching_and_checking_out_tell_how_far_they_are() {
     let plan = plan_named(&sb, "origin/topic", None).unwrap();
     plan.place(&sb.tools).unwrap();
     let stop = AtomicBool::new(false);
-    let mut told = Vec::new();
     let mut lines = Vec::new();
-    let mut ctx = StepCtx {
-        tools: &sb.tools,
-        timeout: Duration::from_secs(30),
-        stop: &stop,
-        on_line: &mut |l| lines.push(l.to_owned()),
-        on_progress: &mut |p| told.push(p),
-        on_spawn: &mut |_| {},
-    };
-    plan.run(0, &mut ctx).unwrap();
-    plan.run(1, &mut ctx).unwrap();
-    for what in [Counted::Objects, Counted::Files] {
-        let last = told.iter().rfind(|p| p.what == what);
-        let last = last.unwrap_or_else(|| panic!("no {what:?} in {told:?}"));
+    for step in [0, 1] {
+        let mut last = None;
+        let mut ctx = StepCtx {
+            tools: &sb.tools,
+            timeout: Duration::from_secs(30),
+            stop: &stop,
+            on_line: &mut |l| lines.push(l.to_owned()),
+            on_progress: &mut |p| last = Some(p),
+            on_spawn: &mut |_| {},
+        };
+        plan.run(step, &mut ctx).unwrap();
+        let last = last.unwrap_or_else(|| panic!("step {step} told nothing"));
         assert_eq!(last.done, last.total);
     }
     assert!(!lines.iter().any(|l| l.contains('%')), "{lines:?}");

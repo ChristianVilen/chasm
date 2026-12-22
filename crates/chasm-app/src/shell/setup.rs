@@ -24,6 +24,7 @@ use gpui::{
 use super::Shell;
 use super::split::At;
 use crate::chat::ui::{self, Tone};
+use crate::fmt::{capitalised, thousands};
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar;
 use crate::style;
@@ -80,12 +81,12 @@ pub(super) struct Head {
     pub status: Option<AnyElement>,
     /// How far it is and what to do about it, at the header's end.
     pub end: AnyElement,
-    /// Along the header's bottom edge, over everything in it.
-    pub line: Option<AnyElement>,
-    /// Under the header, over the pane.
-    pub panel: Option<AnyElement>,
-    /// It waits for the user: `end` holds several buttons.
-    pub stopped: bool,
+    /// Over the header, which is `relative`: the line along its bottom
+    /// edge, and the open panel under it.
+    pub over: Vec<AnyElement>,
+    /// `end` holds the buttons of a setup that waits for the user, which
+    /// take the room of those that open more panes.
+    pub terse: bool,
 }
 
 impl Head {
@@ -108,14 +109,7 @@ impl Head {
             .left_0()
             .right_0()
             .child(bar)
-            .children(self.line)
-            .children(self.panel.map(|panel| {
-                div()
-                    .absolute()
-                    .top(style::r(38.))
-                    .right(style::space::S12)
-                    .child(panel)
-            }))
+            .children(self.over)
     }
 }
 
@@ -186,7 +180,7 @@ fn detail(row: &WorktreeOpRow, now_ms: i64) -> String {
     }
     match (&row.stage, &row.progress) {
         (Some(SetupStage::Fetch { .. }), Some(p)) => {
-            let percent = format!("{}%", percent(p.done, p.total));
+            let percent = format!("{}%", p.percent());
             match p.bytes {
                 Some(bytes) => format!("{percent} · {}", crate::fmt::bytes(bytes)),
                 None => percent,
@@ -202,28 +196,11 @@ fn detail(row: &WorktreeOpRow, now_ms: i64) -> String {
         }
         (Some(SetupStage::Fetch { .. }), None) => "connecting".into(),
         (Some(SetupStage::Checkout {}), Some(p)) => {
-            format!("{} of {}", grouped(p.done), grouped(p.total))
+            format!("{} of {}", thousands(p.done), thousands(p.total))
         }
         (Some(SetupStage::Checkout {}), None) => String::new(),
         _ => row.log.last().cloned().unwrap_or_default(),
     }
-}
-
-fn percent(done: u64, total: u64) -> u64 {
-    (done * 100 / total.max(1)).min(100)
-}
-
-/// `n` with its thousands apart.
-fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
 }
 
 /// A stretch for each step, those done filled, the one running as far as
@@ -302,7 +279,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         for row in before.iter().filter(|_| carried_on) {
-            let worktree = worktree_of(row);
+            let worktree = row.worktree();
             if !self.model.setups.iter().any(|now| now.id == row.id)
                 && self.model.worktree(&worktree).is_some()
                 && self.worktree.as_ref() != Some(&worktree)
@@ -319,13 +296,6 @@ impl Shell {
             self.setups.from.remove(&op);
         }
         self.wake_for_setups(cx);
-    }
-
-    /// Whether the create `id` can still go on or be put away, as one that
-    /// was undone can't.
-    pub(super) fn setup_kept(&self, id: ActionId, cx: &App) -> bool {
-        let hub = self.hub.read(cx);
-        crate::actions::worktree::operation(hub, &self.index, id).is_some()
     }
 
     /// The worktrees whose setup ended while they weren't in view, which
@@ -374,7 +344,7 @@ impl Shell {
         cx: &mut Context<Self>,
         reply: impl FnOnce(&mut Self, &ActResult, &mut Context<Self>) + 'static,
     ) {
-        let worktree = worktree_of(row);
+        let worktree = row.worktree();
         let id = self.act_then(action, cx, move |this, id, result, cx| {
             this.setup_acked(&worktree, id, &result, cx);
             reply(this, &result, cx);
@@ -424,7 +394,7 @@ impl Shell {
         let why = (acted.op == row.id && acted.state == row.state)
             .then_some(acted.why.as_ref())
             .flatten()?;
-        Some(SharedString::from(format!("{}.", capitalised(why))))
+        Some(SharedString::from(crate::sheet::sentence_case(why)))
     }
 
     /// Stops the create `row` before its worktree has its files, or puts
@@ -446,7 +416,7 @@ impl Shell {
             let kept = (self.model.agent(id)).is_some_and(|a| a.queued > 0 || a.draft);
             kept || (self.chat_of(id, cx)).is_some_and(|chat| chat.read(cx).written(cx))
         });
-        let worktree = worktree_of(row);
+        let worktree = row.worktree();
         // The toast says how it ended; the create's own answer, that git was
         // stopped, isn't news.
         self.branches_opening.remove(&op);
@@ -495,7 +465,7 @@ impl Shell {
     fn says_setup(&self, shows: Selection, at: Option<&At>) -> Option<WorktreeRef> {
         let Some(at) = at else {
             let row = self.model.setup_of(shows.agent()?)?;
-            return Some(worktree_of(row));
+            return Some(row.worktree());
         };
         let worktree = at.tab.worktree.clone();
         let session = self.model.setup_in(&worktree).and_then(|row| row.session);
@@ -515,10 +485,16 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<Head> {
         let worktree = self.says_setup(shows, at)?;
-        self.setup_head_of(&worktree, cx)
+        self.setup_head_of(&worktree, Some(shows), at, cx)
     }
 
-    pub(super) fn setup_head_of(&self, worktree: &WorktreeRef, cx: &Context<Self>) -> Option<Head> {
+    pub(super) fn setup_head_of(
+        &self,
+        worktree: &WorktreeRef,
+        shows: Option<Selection>,
+        at: Option<&At>,
+        cx: &Context<Self>,
+    ) -> Option<Head> {
         let row = self.model.setup_in(worktree);
         let warning = self.setups.warnings.get(worktree);
         if row.is_none() && warning.is_none() {
@@ -535,18 +511,30 @@ impl Shell {
             .gap(style::space::S8)
             .children(warning.map(|text| self.setup_warning(worktree, text, row.is_none(), cx)))
             .children(row.map(|row| self.setup_buttons(row, cx)));
+        // Under the step, which a chat's header starts with and others end
+        // with.
+        let chat = shows.is_some_and(|shows| shows.agent().is_some());
+        let panel = (self.setups.open.as_ref() == Some(worktree)).then(|| {
+            div()
+                .absolute()
+                .top(relative(1.))
+                .left(style::space::S16)
+                .right(if chat {
+                    style::space::S16
+                } else {
+                    style::space::S12
+                })
+                .pt(style::space::S6)
+                .flex()
+                .when(!chat, |d| d.justify_end())
+                .child(self.setup_panel(worktree, row, warning, cx))
+                .into_any_element()
+        });
         Some(Head {
             status: row.map(|row| self.setup_status(worktree, row, cx)),
             end: end.into_any_element(),
-            line: row.map(line),
-            stopped: row.is_some_and(|row| {
-                !matches!(
-                    row.state,
-                    WorktreeOpState::Running {} | WorktreeOpState::Stopping {}
-                )
-            }),
-            panel: (self.setups.open.as_ref() == Some(worktree))
-                .then(|| self.setup_panel(worktree, row, warning, cx)),
+            over: row.map(line).into_iter().chain(panel).collect(),
+            terse: at.is_some_and(|at| at.multi) && row.is_some_and(|row| row.stopped()),
         })
     }
 
@@ -710,7 +698,7 @@ impl Shell {
                 Action::RetryWorktreeOp { op, attempt },
             )),
             _ => {
-                let worktree = worktree_of(row);
+                let worktree = row.worktree();
                 let shown = self.setups.open.as_ref() == Some(&worktree);
                 let label = if shown { "Hide output" } else { "Output" };
                 let output = self.toggles_setup(
@@ -856,7 +844,7 @@ impl Shell {
         }));
         let can_act = self.hub.read(cx).state().can_act();
         if stopped && !row.placed {
-            let worktree = worktree_of(row);
+            let worktree = row.worktree();
             // Where its session and its hooks run.
             let cwd = (row.session)
                 .and_then(|id| Some(self.model.agent(id)?.cwd.clone()))
@@ -893,27 +881,11 @@ impl Shell {
     }
 }
 
-/// The worktree `row` sets up.
-fn worktree_of(row: &WorktreeOpRow) -> WorktreeRef {
-    WorktreeRef {
-        project: row.project.clone(),
-        path: row.path.clone(),
-    }
-}
-
 /// `button`, for tests and demos to find as `id`.
 fn named(button: Stateful<Div>, id: &'static str) -> Stateful<Div> {
     button
         .debug_selector(move || id.into())
         .children(crate::dev_control::maybe_target(|| id))
-}
-
-pub(super) fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    (chars.next().into_iter())
-        .flat_map(char::to_uppercase)
-        .chain(chars)
-        .collect()
 }
 
 /// The latest lines of a step's output in a monospace well, the newest at
@@ -1007,15 +979,15 @@ mod tests {
     use chasm_protocol::layout::{LayoutRev, WorkspaceSelection};
     use chasm_protocol::{
         Key, Op, ProjectId, Row, ServerMsg, StepProgress, SubId, Topic, TopicSnapshot,
-        WorktreeFailure, WorktreeOpKind,
+        WorktreeFailure,
     };
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::super::Shell;
     use super::super::sidebar_view::tests::{index_events, mount};
-    use super::super::tests::{ack, last_acted, workspace_events};
+    use super::super::tests::{ack, index_delta as deliver, last_acted, workspace_events};
     use super::*;
-    use crate::sidebar::model::tests::{project, worktree};
+    use crate::sidebar::model::tests::{project, setup_row, worktree};
     use crate::sync::SyncHub;
 
     fn op_id() -> ActionId {
@@ -1024,25 +996,11 @@ mod tests {
 
     fn setup(state: WorktreeOpState) -> WorktreeOpRow {
         WorktreeOpRow {
-            id: op_id(),
-            kind: WorktreeOpKind::Create,
-            project: ProjectId("p".into()),
-            path: "/new".into(),
-            branch: Some("new".into()),
             steps: vec!["Create worktree".into(), "npm install".into()],
             step: 1,
-            attempt: op_id(),
-            state,
-            session: None,
-            stage: Some(chasm_protocol::SetupStage::Hook {}),
-            progress: None,
-            step_started_ms: 0,
-            placed: false,
             can_continue: true,
             log: vec!["added 3 packages".into()],
-            log_truncated: false,
-            warning: None,
-            started_ms: 0,
+            ..setup_row(op_id(), "/new", state)
         }
     }
 
@@ -1056,17 +1014,6 @@ mod tests {
                 truncated: false,
             },
         }
-    }
-
-    fn deliver(cx: &mut VisualTestContext, seq: u64, ops: Vec<Op>) {
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        hub.update(cx, |hub, cx| {
-            let handle = hub.handle(&Topic::Index {}).unwrap();
-            let sub = SubId(1);
-            let msg = ServerMsg::Delta { sub, seq, ops };
-            hub.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx);
-        });
-        cx.run_until_parked();
     }
 
     fn select(cx: &mut VisualTestContext, seq: u64, worktree: WorktreeRef) {
@@ -1205,8 +1152,6 @@ mod tests {
             status(&failed(SetupStage::Hook {}, 2)).2,
             "npm install failed"
         );
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1_234_567), "1,234,567");
     }
 
     #[gpui::test]
@@ -1220,12 +1165,12 @@ mod tests {
             shell.read_with(cx, |s, cx| s.worktree_ops(cx).get(&new()).map(|o| o.state))
         };
         use crate::sidebar::WorktreeOpState as Shown;
-        use crate::sidebar::model::{Setup, SetupAt};
-        let running = Shown::Setup(Setup::Running(SetupAt::Rest));
+        use crate::sidebar::model::Setup;
+        let running = Shown::Setup(Setup::Running);
         assert_eq!(state(&shell, cx), Some(running));
         let top = cx.debug_bounds("empty-worktree-body").unwrap();
         deliver(cx, 1, row(setup(failed())));
-        let failed = Shown::Setup(Setup::Failed(SetupAt::Rest));
+        let failed = Shown::Setup(Setup::Failed);
         assert_eq!(state(&shell, cx), Some(failed));
         assert!(drawn(cx, "setup-line-stopped"));
         // Another worktree's tab doesn't show it.

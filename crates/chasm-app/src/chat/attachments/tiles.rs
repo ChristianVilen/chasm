@@ -344,7 +344,7 @@ pub(in crate::chat) fn text_tile(
                 .truncate()
                 .child(SharedString::from(format!(
                     "{} {}",
-                    super::thousands(lines),
+                    crate::fmt::thousands(lines.into()),
                     if lines == 1 { "line" } else { "lines" }
                 ))),
         )

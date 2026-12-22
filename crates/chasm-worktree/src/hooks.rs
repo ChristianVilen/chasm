@@ -167,8 +167,13 @@ pub fn watch_git(
         }
         // A remote pads what it draws over.
         let line = line.trim_end();
-        // Progress of what isn't counted ahead, or of a remote's part.
-        if line.is_empty() || line.starts_with("remote: ") && line.contains("objects: ") {
+        // Progress of what isn't counted ahead, of a remote's part, or of
+        // putting received objects together from their differences, which
+        // takes a moment and measures no fetch.
+        if line.is_empty()
+            || line.starts_with("Resolving deltas: ")
+            || line.starts_with("remote: ") && line.contains("objects: ")
+        {
             return;
         }
         if line.starts_with("ssh: ") {
@@ -194,33 +199,20 @@ pub fn watch_git(
 /// How far a git command is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
-    pub what: Counted,
     pub done: u64,
     pub total: u64,
     /// The bytes received so far, of objects.
     pub bytes: Option<u64>,
 }
 
-/// What a [`Progress`] counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Counted {
-    /// Objects received from a remote.
-    Objects,
-    /// Received objects put together from their differences.
-    Deltas,
-    /// Files written into a checkout.
-    Files,
-}
-
 /// The progress `line` of git's stderr tells, such as
 /// `Receiving objects:  59% (11920/20202), 1.85 MiB | 3.69 MiB/s`.
 fn progress(line: &str) -> Option<Progress> {
     let (title, rest) = line.split_once(": ")?;
-    let what = match title {
+    let objects = match title {
         // A few objects are unpacked as they come.
-        "Receiving objects" | "Unpacking objects" => Counted::Objects,
-        "Resolving deltas" => Counted::Deltas,
-        "Updating files" | "Filtering content" => Counted::Files,
+        "Receiving objects" | "Unpacking objects" => true,
+        "Updating files" | "Filtering content" => false,
         _ => return None,
     };
     let (counts, rest) = rest.split_once('(')?.1.split_once(')')?;
@@ -241,10 +233,9 @@ fn progress(line: &str) -> Option<Progress> {
         Some((size.parse::<f64>().ok()? * scale) as u64)
     };
     Some(Progress {
-        what,
         done: done.parse().ok()?,
         total: total.parse().ok()?,
-        bytes: bytes().filter(|_| what == Counted::Objects),
+        bytes: bytes().filter(|_| objects),
     })
 }
 
@@ -296,42 +287,26 @@ mod tests {
 
     #[test]
     fn what_git_says_of_its_progress_is_read() {
-        let of = |what, done, total, bytes| {
-            Some(Progress {
-                what,
-                done,
-                total,
-                bytes,
-            })
-        };
+        let of = |done, total, bytes| Some(Progress { done, total, bytes });
         for (line, read) in [
             (
                 "Receiving objects:  59% (11920/20202), 1.50 MiB | 3.69 MiB/s",
-                of(Counted::Objects, 11920, 20202, Some(1_572_864)),
+                of(11920, 20202, Some(1_572_864)),
             ),
             (
                 "Receiving objects: 100% (3/3), 214 bytes | 214.00 KiB/s, done.",
-                of(Counted::Objects, 3, 3, Some(214)),
+                of(3, 3, Some(214)),
             ),
-            (
-                "Receiving objects: 100% (3/3), done.",
-                of(Counted::Objects, 3, 3, None),
-            ),
+            ("Receiving objects: 100% (3/3), done.", of(3, 3, None)),
             (
                 "Unpacking objects: 100% (3/3), 227 bytes | 113.00 KiB/s, done.",
-                of(Counted::Objects, 3, 3, Some(227)),
+                of(3, 3, Some(227)),
             ),
-            (
-                "Resolving deltas:   7% (1/14)",
-                of(Counted::Deltas, 1, 14, None),
-            ),
-            (
-                "Updating files:  43% (8600/20000)",
-                of(Counted::Files, 8600, 20000, None),
-            ),
+            ("Resolving deltas:   7% (1/14)", None),
+            ("Updating files:  43% (8600/20000)", of(8600, 20000, None)),
             (
                 "Filtering content:  50% (1/2), 9.00 MiB | 1.00 MiB/s",
-                of(Counted::Files, 1, 2, None),
+                of(1, 2, None),
             ),
             ("remote: Counting objects:  50% (1/2)", None),
             ("Receiving objects: many", None),

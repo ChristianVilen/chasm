@@ -1151,41 +1151,31 @@ impl Shell {
         let waits = row.is_some_and(|r| r.lifecycle == TerminalLifecycle::Waiting {});
         let tag = (row.filter(|_| !waits)).and_then(|r| sidebar::shell_tag(&r.lifecycle));
         let setup = self.setup_head(Selection::Terminal(id), at.as_ref(), cx);
-        let setup_stopped = row
-            .and_then(|r| self.model.setup_in(&r.worktree))
-            .is_some_and(|op| {
-                use chasm_protocol::WorktreeOpState as State;
-                matches!(op.state, State::Failed { .. } | State::Interrupted {})
-            });
-        let start = (waits && setup_stopped)
-            .then(|| row.filter(|r| r.waits_to_run.is_some()))
-            .flatten()
-            .filter(|r| {
-                self.model
-                    .setup_in(&r.worktree)
-                    .is_some_and(|op| !op.placed)
+        let stopped =
+            (row.and_then(|r| self.model.setup_in(&r.worktree))).filter(|op| op.stopped());
+        let setup_stopped = stopped.is_some();
+        let runs = row.is_some_and(|r| r.waits_to_run.is_some());
+        let start = (stopped.filter(|op| waits && runs && !op.placed)).map(|_| {
+            let can_act = self.hub.read(cx).state().can_act();
+            let name = format!("start-{id}");
+            crate::chat::ui::button(
+                name.clone(),
+                "Start anyway",
+                crate::chat::ui::Tone::Secondary,
+                can_act,
+            )
+            .h(style::r(22.))
+            .debug_selector(move || name)
+            .when(can_act, |b| {
+                b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.act_then(
+                        Action::StartTerminal { terminal: id },
+                        cx,
+                        |this, _, result, cx| this.pane_started(&result, cx),
+                    );
+                }))
             })
-            .map(|_| {
-                let can_act = self.hub.read(cx).state().can_act();
-                let name = format!("start-{id}");
-                crate::chat::ui::button(
-                    name.clone(),
-                    "Start anyway",
-                    crate::chat::ui::Tone::Secondary,
-                    can_act,
-                )
-                .h(style::r(22.))
-                .debug_selector(move || name)
-                .when(can_act, |b| {
-                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.act_then(
-                            Action::StartTerminal { terminal: id },
-                            cx,
-                            |this, _, result, cx| this.pane_started(&result, cx),
-                        );
-                    }))
-                })
-            });
+        });
         let lead = div()
             .flex_1()
             .min_w_0()
@@ -1344,8 +1334,8 @@ impl Shell {
         terminal: Option<TerminalId>,
         cx: &Context<Self>,
     ) -> Div {
-        let terse = setup.as_ref().is_some_and(|head| head.stopped) && at.is_some_and(|a| a.multi);
-        let (setup, line, panel) = match setup {
+        let terse = setup.as_ref().is_some_and(|head| head.terse);
+        let (setup, over) = match setup {
             Some(head) => {
                 let says = div()
                     .flex_none()
@@ -1355,9 +1345,9 @@ impl Shell {
                     .gap(style::space::S10)
                     .children(head.status)
                     .child(head.end);
-                (Some(says), head.line, head.panel)
+                (Some(says), head.over)
             }
-            None => (None, None, None),
+            None => (None, Vec::new()),
         };
         let lifted = at.is_some_and(|a| a.multi && a.selected);
         let bar = div()
@@ -1379,19 +1369,7 @@ impl Shell {
             .child(lead)
             .children(setup)
             .child(self.controls(at, terminal, terse, cx));
-        let panel = panel.map(|panel| {
-            div()
-                .absolute()
-                .top(style::r(38.))
-                .right(style::space::S12)
-                .child(panel)
-        });
-        div()
-            .relative()
-            .flex_none()
-            .child(bar)
-            .children(line)
-            .children(panel)
+        div().relative().flex_none().child(bar).children(over)
     }
 
     /// A pane whose terminal starts once its worktree's setup is far
@@ -1495,11 +1473,10 @@ impl Shell {
         let live = chat.and_then(|c| c.read(cx).subagent_status(cx));
         let status = sidebar::status_label(agent, self.loaded, live);
         let setup = self.setup_head(Selection::Agent(id), at, cx);
-        // What a stopped setup asks takes the room of what opens more panes.
-        let terse = setup.as_ref().is_some_and(|head| head.stopped) && at.is_some_and(|a| a.multi);
-        let (setup, setup_end, setup_line, setup_panel) = match setup {
-            Some(head) => (head.status, Some(head.end), head.line, head.panel),
-            None => (None, None, None, None),
+        let terse = setup.as_ref().is_some_and(|head| head.terse);
+        let (setup, setup_end, setup_over) = match setup {
+            Some(head) => (head.status, Some(head.end), head.over),
+            None => (None, None, Vec::new()),
         };
         // The setup its prompts wait on is what the agent is at; another
         // agent's is said beside it.
@@ -1908,16 +1885,7 @@ impl Shell {
             .whitespace_nowrap()
             .child(top)
             .child(meta)
-            .children(setup_line)
-            .children(setup_panel.map(|panel| {
-                div()
-                    .absolute()
-                    .top(relative(1.))
-                    .left(style::space::S16)
-                    .right(style::space::S16)
-                    .pt(style::space::S6)
-                    .child(panel)
-            }))
+            .children(setup_over)
     }
 
     /// A side chat pane's header: what it is, a dot while it works or
@@ -2271,7 +2239,7 @@ pub(super) struct At<'a> {
     pub pane: PaneId,
     selected: bool,
     /// More than one leaf is on screen.
-    multi: bool,
+    pub(super) multi: bool,
 }
 
 impl At<'_> {

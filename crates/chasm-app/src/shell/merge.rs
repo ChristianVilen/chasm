@@ -8,7 +8,7 @@
 use super::rebase::BranchBusy;
 use super::*;
 use crate::sidebar::merge::{Follow, Merge};
-use crate::sidebar::model::Setup;
+use crate::sidebar::model::{Setup, setup_tag};
 use crate::sidebar::{WorktreeOp, WorktreeOpState};
 use chasm_protocol::{BusyAgent, BusyReason, DiffStat, MergeState, WorktreeMergeRow};
 use std::time::{Duration, Instant};
@@ -148,28 +148,18 @@ impl Shell {
             sheet: false,
             merge: None,
         };
-        let mut ops = HashMap::new();
-        for project in &self.model.projects {
-            for w in &project.worktrees {
-                let Some(setup) = w.setup else { continue };
-                let detail = match setup {
-                    Setup::Running(_) => "Its setup runs",
-                    Setup::Failed(_) => "A step of its setup failed",
-                    Setup::Interrupted => "chasmd stopped during its setup",
-                };
-                let worktree = WorktreeRef {
-                    project: project.id.clone(),
-                    path: w.path.clone(),
-                };
+        // Oldest first: a worktree says its latest.
+        let mut ops: HashMap<_, _> = (self.model.setups.iter())
+            .map(|row| {
                 let op = WorktreeOp {
-                    state: WorktreeOpState::Setup(setup),
-                    detail: detail.into(),
+                    state: WorktreeOpState::Setup(Setup::of(row)),
+                    detail: setup_tag(row),
                     sheet: false,
                     merge: None,
                 };
-                ops.insert(worktree, op);
-            }
-        }
+                (row.worktree(), op)
+            })
+            .collect();
         for worktree in self.ready_setups() {
             let op = || WorktreeOp {
                 state: WorktreeOpState::Ready,

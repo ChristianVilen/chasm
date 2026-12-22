@@ -201,7 +201,7 @@ pub(super) fn summary(log: &WorktreeLog, pr: Option<&PullRequest>, now_ms: i64) 
     if let Some(head) = head {
         parts.push(Part::new(
             "Last commit",
-            sentence(ago(head.committed_ms, now_ms)),
+            crate::fmt::capitalised(&ago(head.committed_ms, now_ms)),
             Tone::Plain,
         ));
     }
@@ -250,15 +250,6 @@ pub(crate) fn ago(ms: i64, now_ms: i64) -> String {
     match age(ms, now_ms).as_str() {
         "now" => "just now".to_owned(),
         a => format!("{a} ago"),
-    }
-}
-
-/// `text` with its first letter a capital, to stand by itself.
-fn sentence(text: String) -> String {
-    let mut letters = text.chars();
-    match letters.next() {
-        Some(first) => first.to_uppercase().chain(letters).collect(),
-        None => text,
     }
 }
 
@@ -720,6 +711,6 @@ mod tests {
         assert_eq!(age(NOW - 120 * DAY, NOW), "4mo");
         assert_eq!(age(NOW - 800 * DAY, NOW), "2y");
         assert_eq!(ago(NOW, NOW), "just now");
-        assert_eq!(sentence(ago(NOW, NOW)), "Just now");
+        assert_eq!(crate::fmt::capitalised(&ago(NOW, NOW)), "Just now");
     }
 }

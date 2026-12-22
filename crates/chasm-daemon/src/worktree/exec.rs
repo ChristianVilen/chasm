@@ -185,15 +185,11 @@ pub(super) fn steps(
     };
     let mut on_line = |line: &str| progress.line(line);
     let mut on_progress = |p: chasm_worktree::hooks::Progress| {
-        // Received objects are put together from their differences in a
-        // moment: no measure of the fetch.
-        if p.what != chasm_worktree::hooks::Counted::Deltas {
-            progress.moved(StepProgress {
-                done: p.done,
-                total: p.total,
-                bytes: p.bytes,
-            });
-        }
+        progress.moved(StepProgress {
+            done: p.done,
+            total: p.total,
+            bytes: p.bytes,
+        });
     };
     let mut on_spawn = |pid: Option<u32>| {
         let started = pid.and_then(|p| chasm_worktree::procs::start_us(p as i32));

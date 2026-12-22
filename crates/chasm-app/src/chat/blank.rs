@@ -21,10 +21,7 @@ use crate::style::Typed as _;
 /// and when.
 fn branch_about(about: &crate::branch_picker::About, cx: &App) -> Div {
     let age = about.at_ms.map(|at| {
-        let ago = match crate::sidebar::ago(at, crate::sidebar::now_ms()).as_str() {
-            "now" => "just now".to_owned(),
-            ago => format!("{ago} ago"),
-        };
+        let ago = crate::shell::ago(at, crate::sidebar::now_ms());
         match about.commit {
             true => format!("last commit {ago}"),
             false => format!("updated {ago}"),

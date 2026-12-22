@@ -302,7 +302,6 @@ mod tests {
             committed_ms: None,
             created_ms: None,
             sessions_ms: None,
-            setup: None,
             agents: Vec::new(),
             shells: Vec::new(),
         }

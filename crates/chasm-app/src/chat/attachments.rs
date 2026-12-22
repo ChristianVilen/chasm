@@ -591,18 +591,6 @@ pub fn with_summary(text: &str, attachments: &[Attachment]) -> String {
     }
 }
 
-pub(super) fn thousands(n: u32) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// An image attachment's picture, or a video's still, `w`×`h` design
 /// pixels with corners of `radius`, or a placeholder for one whose file is
 /// gone or a video without a still.
@@ -774,7 +762,11 @@ fn text_parts(bytes: u64, lines: u32) -> (AnyElement, String, String) {
             .text_color(style::faint())
             .into_any_element(),
         "Pasted text".to_owned(),
-        format!("{} lines · {}", thousands(lines), crate::fmt::bytes(bytes)),
+        format!(
+            "{} lines · {}",
+            crate::fmt::thousands(lines.into()),
+            crate::fmt::bytes(bytes)
+        ),
     )
 }
 
@@ -1007,7 +999,7 @@ pub fn inline_chip(a: &Attachment, named: bool, window: &Window, cx: &mut App) -
                 .into_any_element(),
             format!(
                 "Pasted text · {} {}",
-                thousands(*lines),
+                crate::fmt::thousands((*lines).into()),
                 if *lines == 1 { "line" } else { "lines" }
             ),
         ),
@@ -1626,6 +1618,5 @@ mod tests {
             "why · 2 videos"
         );
         assert_eq!(with_summary("", &[video]), "video");
-        assert_eq!(thousands(1284), "1,284");
     }
 }

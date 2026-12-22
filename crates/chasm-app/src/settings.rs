@@ -1243,7 +1243,7 @@ impl SettingsPage {
                         .child(SharedString::from(shown.clone())),
                 )
                 .children(root.of_profile.as_ref().map(|profile| {
-                    caption(style::faint(), format!("· {} profile", capitalised(profile)))
+                    caption(style::faint(), format!("· {} profile", crate::fmt::capitalised(profile)))
                 }))
                 .child(div().flex_1().min_w_0().truncate().child(caption(tone, status)))
                 .when(removable && !confirming, |d| {
@@ -1942,7 +1942,7 @@ impl SettingsPage {
                 let shown = match setting.unset {
                     // The family in use, not the stack it was picked from.
                     true if setting.key == "terminal.font_family" => style::code_mono().to_string(),
-                    true => capitalised(value),
+                    true => crate::fmt::capitalised(value),
                     false => value.to_owned(),
                 };
                 div()
@@ -2334,14 +2334,6 @@ fn mode_label(mode: &str) -> &str {
         "auto" => "Auto mode",
         "bypassPermissions" => "Bypass permissions",
         other => other,
-    }
-}
-
-fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
 

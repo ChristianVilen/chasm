@@ -4111,7 +4111,10 @@ impl Shell {
                     .flex_col()
                     .child(self.empty_worktree(&worktree, cx))
                     // Over the space above its name.
-                    .children(self.setup_head_of(&worktree, cx).map(setup::Head::bar)),
+                    .children(
+                        self.setup_head_of(&worktree, None, None, cx)
+                            .map(setup::Head::bar),
+                    ),
             ),
         }
     }
@@ -5454,6 +5457,18 @@ pub(crate) mod tests {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         hub.update(cx, |hub, cx| {
             hub.apply_events(vec![Event::Ack { action_id, result }], cx)
+        });
+        cx.run_until_parked();
+    }
+
+    /// Applies `ops` to the index, as chasmd's delta `seq` does.
+    pub(super) fn index_delta(cx: &mut VisualTestContext, seq: u64, ops: Vec<chasm_protocol::Op>) {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            let sub = SubId(1);
+            let msg = ServerMsg::Delta { sub, seq, ops };
+            hub.apply_events(vec![Event::Topic { handle, msg }], cx);
         });
         cx.run_until_parked();
     }

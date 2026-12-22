@@ -927,7 +927,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_worktrees_warning_is_raised_once() {
-        use chasm_protocol::{WorktreeOpKind, WorktreeOpRow, WorktreeOpState};
+        use crate::sidebar::model::tests::setup_row;
+        use chasm_protocol::{WorktreeOpRow, WorktreeOpState};
         let op: ActionId = "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap();
         let update = |seq: u64, step: u32, warning: Option<&str>| Event::Topic {
             handle: TopicHandle(1),
@@ -936,25 +937,9 @@ pub(crate) mod tests {
                 seq,
                 ops: vec![Op::Upsert(Box::new(Row::WorktreeOp(Box::new(
                     WorktreeOpRow {
-                        id: op,
-                        kind: WorktreeOpKind::Create,
-                        project: chasm_protocol::ProjectId("p".into()),
-                        path: "/w".into(),
-                        branch: None,
-                        steps: vec!["Fetch origin/topic".into(), "Create worktree".into()],
                         step,
-                        state: WorktreeOpState::Running {},
-                        attempt: op,
-                        session: None,
-                        stage: Some(chasm_protocol::SetupStage::Hook {}),
-                        progress: None,
-                        step_started_ms: 0,
-                        placed: false,
-                        can_continue: false,
-                        log: vec![],
-                        log_truncated: false,
                         warning: warning.map(str::to_owned),
-                        started_ms: 0,
+                        ..setup_row(op, "/w", WorktreeOpState::Running {})
                     },
                 ))))],
             },

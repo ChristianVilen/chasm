@@ -509,28 +509,12 @@ fn a_launch_reply_before_the_next_frame_respects_navigation(cx: &mut TestAppCont
 
 #[gpui::test]
 fn launch_progress_consumes_the_draft_once_even_offscreen(cx: &mut TestAppContext) {
-    use chasm_protocol::{WorktreeOpKind, WorktreeOpRow, WorktreeOpState};
+    use crate::sidebar::model::tests::setup_row;
+    use chasm_protocol::{WorktreeOpRow, WorktreeOpState};
     let (shell, cx, op) = send_and_switch(cx);
     let row = Row::WorktreeOp(Box::new(WorktreeOpRow {
-        id: op,
-        kind: WorktreeOpKind::Create,
-        project: repo().project,
-        path: "/other".into(),
-        branch: Some("fix".into()),
-        steps: vec!["Run hook".into()],
-        step: 0,
-        state: WorktreeOpState::Running {},
-        attempt: op,
         session: Some(id(3)),
-        stage: Some(chasm_protocol::SetupStage::Hook {}),
-        progress: None,
-        step_started_ms: 0,
-        placed: false,
-        can_continue: false,
-        log: vec![],
-        log_truncated: false,
-        warning: None,
-        started_ms: 0,
+        ..setup_row(op, "/other", WorktreeOpState::Running {})
     }));
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| {
@@ -987,36 +971,15 @@ fn what_is_typed_before_a_shell_runs_is_kept_for_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_command_that_waits_can_start_once_the_setup_failed(cx: &mut TestAppContext) {
-    use chasm_protocol::{
-        SetupStage, WorktreeFailure, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeStage,
-    };
+    use crate::sidebar::model::tests::setup_row;
+    use chasm_protocol::{WorktreeFailure, WorktreeOpRow, WorktreeOpState, WorktreeStage};
     let (shell, t, cx) = waiting(cx, Some("npm run dev"));
     assert!(cx.debug_bounds("command-waits").is_some());
     // It is no shell: nothing typed is kept for it.
     cx.simulate_keystrokes("l s");
     assert_eq!(shell.read_with(cx, |s, _| s.typed.len()), 0);
     let start: &'static str = Box::leak(format!("start-{}", t.id).into_boxed_str());
-    let op = WorktreeOpRow {
-        id: id(20),
-        kind: WorktreeOpKind::Create,
-        project: repo().project,
-        path: repo().path,
-        branch: None,
-        steps: vec!["npm install".into()],
-        step: 0,
-        attempt: id(20),
-        state: WorktreeOpState::Running {},
-        session: None,
-        stage: Some(SetupStage::Hook {}),
-        progress: None,
-        step_started_ms: 0,
-        placed: false,
-        can_continue: true,
-        log: Vec::new(),
-        log_truncated: false,
-        warning: None,
-        started_ms: 0,
-    };
+    let op = setup_row(id(20), "/repo", WorktreeOpState::Running {});
     publish(cx, 2, Row::WorktreeOp(Box::new(op.clone())));
     assert!(cx.debug_bounds(start).is_none());
     let failure = WorktreeFailure {

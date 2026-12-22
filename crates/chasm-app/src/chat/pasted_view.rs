@@ -295,7 +295,7 @@ impl ChatView {
         };
         let detail = format!(
             "{} {}{}{}{by_file}",
-            attachments::thousands(*lines),
+            crate::fmt::thousands((*lines).into()),
             if *lines == 1 { "line" } else { "lines" },
             rows::DOT,
             crate::fmt::bytes(*bytes)

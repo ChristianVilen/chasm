@@ -246,8 +246,6 @@ pub struct WorktreeGroup {
     /// The latest activity of any session chasmd places in it, archived
     /// ones and side chats included, but not those never prompted.
     pub sessions_ms: Option<i64>,
-    /// Its setup, while that runs or once it stopped short.
-    pub setup: Option<Setup>,
     pub agents: Vec<AgentRow>,
     /// The shells created in it, wherever they `cd` to.
     pub shells: Vec<ShellRow>,
@@ -395,62 +393,39 @@ impl ShellRow {
 /// session's prompts until it ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setup {
-    Running(SetupAt),
+    Running,
     /// A step failed; it waits for a retry or to be continued.
-    Failed(SetupAt),
+    Failed,
     /// chasmd stopped while it ran; it waits likewise.
     Interrupted,
 }
 
 impl Setup {
-    fn of(op: &WorktreeOpRow) -> Self {
+    pub fn of(op: &WorktreeOpRow) -> Self {
         use chasm_protocol::WorktreeOpState as State;
         match op.state {
-            State::Running {} | State::Stopping {} => Self::Running(SetupAt::of(op)),
-            State::Failed { .. } => Self::Failed(SetupAt::of(op)),
+            State::Running {} | State::Stopping {} => Self::Running,
+            State::Failed { .. } => Self::Failed,
             State::Interrupted {} => Self::Interrupted,
         }
     }
-
-    /// What it is at, in as few words as a sidebar line has room for.
-    pub fn tag(self) -> String {
-        match self {
-            Self::Running(SetupAt::Fetch) => "fetching…".into(),
-            Self::Running(SetupAt::Files(None)) => "checking out…".into(),
-            Self::Running(SetupAt::Files(Some(percent))) => format!("{percent}%"),
-            Self::Running(SetupAt::Rest) => "setting up…".into(),
-            Self::Failed(SetupAt::Fetch) => "couldn't fetch".into(),
-            Self::Failed(SetupAt::Files(_)) => "couldn't check out".into(),
-            Self::Failed(SetupAt::Rest) => "setup failed".into(),
-            Self::Interrupted => "setup interrupted".into(),
-        }
-    }
 }
 
-/// The step a [`Setup`] is at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SetupAt {
-    /// Fetching the branch.
-    Fetch,
-    /// Checking out its files, so many percent of them once git counts.
-    Files(Option<u8>),
-    /// A hook, or another step after the checkout.
-    Rest,
-}
-
-impl SetupAt {
-    fn of(op: &WorktreeOpRow) -> Self {
-        use chasm_protocol::SetupStage;
-        match op.stage {
-            Some(SetupStage::Fetch { .. }) => Self::Fetch,
-            Some(SetupStage::Checkout {}) => {
-                let percent =
-                    |p: &chasm_protocol::StepProgress| (p.done * 100 / p.total.max(1)).min(100);
-                Self::Files(op.progress.as_ref().map(percent).map(|p| p as u8))
-            }
-            Some(SetupStage::Hook {} | SetupStage::Setup {}) | None => Self::Rest,
-        }
-    }
+/// What the setup `op` is at, in as few words as a sidebar line has room
+/// for.
+pub fn setup_tag(op: &WorktreeOpRow) -> String {
+    use chasm_protocol::SetupStage as Stage;
+    let tag = match (Setup::of(op), &op.stage, &op.progress) {
+        (Setup::Running, Some(Stage::Fetch { .. }), _) => "fetching…",
+        (Setup::Running, Some(Stage::Checkout {}), Some(p)) => return format!("{}%", p.percent()),
+        (Setup::Running, Some(Stage::Checkout {}), None) => "checking out…",
+        (Setup::Running, ..) => "setting up…",
+        (Setup::Failed, Some(Stage::Fetch { .. }), _) => "couldn't fetch",
+        (Setup::Failed, Some(Stage::Checkout {}), _) => "couldn't check out",
+        (Setup::Failed, ..) => "setup failed",
+        (Setup::Interrupted, ..) => "setup interrupted",
+    };
+    tag.to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -761,7 +736,6 @@ impl SidebarModel {
                     sessions_ms: reuse.and_then(|archive| {
                         archive.0.latest.get(&w.project)?.get(&w.path).copied()
                     }),
-                    setup: setup.map(Setup::of),
                     agents: Vec::new(),
                     shells: Vec::new(),
                 });
@@ -1399,31 +1373,44 @@ pub(crate) mod tests {
         }
     }
 
+    /// The create `op` of the worktree at `path` in project `p`, at its
+    /// hook.
+    pub(crate) fn setup_row(
+        op: ActionId,
+        path: &str,
+        state: chasm_protocol::WorktreeOpState,
+    ) -> WorktreeOpRow {
+        WorktreeOpRow {
+            id: op,
+            kind: chasm_protocol::WorktreeOpKind::Create,
+            project: ProjectId("p".into()),
+            path: path.into(),
+            branch: Some("new".into()),
+            steps: vec!["Run hook".into()],
+            step: 0,
+            state,
+            attempt: op,
+            session: None,
+            stage: Some(chasm_protocol::SetupStage::Hook {}),
+            progress: None,
+            step_started_ms: 0,
+            placed: false,
+            can_continue: false,
+            log: Vec::new(),
+            log_truncated: false,
+            warning: None,
+            started_ms: 0,
+        }
+    }
+
     #[test]
     fn an_agent_says_the_setup_its_prompts_wait_on() {
-        use chasm_protocol::{WorktreeOpKind, WorktreeOpRow, WorktreeOpState};
+        use chasm_protocol::WorktreeOpState;
         let op = |n: u8, session: Option<u8>, state| {
             let action: ActionId = format!("01JEB6Q8Z3M4N5P6Q7R8S9T1{n:02}").parse().unwrap();
             Row::WorktreeOp(Box::new(WorktreeOpRow {
-                id: action,
-                kind: WorktreeOpKind::Create,
-                project: ProjectId("p".into()),
-                path: "/a/fix".into(),
-                branch: Some("fix".into()),
-                steps: vec!["Run hook".into()],
-                step: 0,
-                state,
-                attempt: action,
                 session: session.map(id),
-                stage: Some(chasm_protocol::SetupStage::Hook {}),
-                progress: None,
-                step_started_ms: 0,
-                placed: false,
-                can_continue: false,
-                log: Vec::new(),
-                log_truncated: false,
-                warning: None,
-                started_ms: 0,
+                ..setup_row(action, "/a/fix", state)
             }))
         };
         let rows = [
@@ -1439,13 +1426,16 @@ pub(crate) mod tests {
             op(3, None, WorktreeOpState::Running {}),
         ];
         let model = SidebarModel::build_placed(&rows);
-        let running = Setup::Running(SetupAt::Rest);
         let setups: Vec<_> = model.agents().map(|a| a.setup).collect();
-        assert_eq!(setups, [Some(running), Some(Setup::Interrupted), None]);
-        let bare: Vec<_> = (model.projects[0].worktrees.iter())
-            .map(|w| w.setup)
-            .collect();
-        assert_eq!(bare, [None, Some(running)]);
+        assert_eq!(
+            setups,
+            [Some(Setup::Running), Some(Setup::Interrupted), None]
+        );
+        let latest = model.setup_in(&WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/a/fix".into(),
+        });
+        assert_eq!(latest.map(Setup::of), Some(Setup::Running));
     }
 
     #[test]

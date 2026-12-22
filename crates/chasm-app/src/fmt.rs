@@ -15,6 +15,28 @@ pub(crate) fn duration(secs: i64) -> String {
     }
 }
 
+/// `n` with its thousands apart: "13,336".
+pub(crate) fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// `text` with its first letter a capital.
+pub(crate) fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    (chars.next().into_iter())
+        .flat_map(char::to_uppercase)
+        .chain(chars)
+        .collect()
+}
+
 const KIB: f64 = 1024.;
 const MIB: f64 = KIB * 1024.;
 const GIB: f64 = MIB * 1024.;
@@ -46,6 +68,13 @@ pub(crate) fn bytes(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thousands_are_set_apart() {
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1284), "1,284");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+    }
 
     #[test]
     fn bytes_picks_a_unit() {

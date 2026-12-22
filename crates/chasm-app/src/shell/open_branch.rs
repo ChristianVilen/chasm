@@ -293,13 +293,16 @@ impl Shell {
                 ..
             } => self.show_opened(id, WorktreeRef { project, path }, session, cx),
             ActResult::Done { .. } => self.hint = None,
-            // The header of its tab says it, unless the worktree went for
-            // it: then nothing is left to say it.
-            ActResult::Rejected { .. } if shown && self.setup_kept(id, cx) => {}
             ActResult::Rejected { reason } => {
-                self.hint = None;
                 let failed = operation(self.hub.read(cx), &self.index, id)
                     .map(|row| (row.path.clone(), row.attempt, row.session));
+                // The header of its tab says it, unless the worktree went
+                // for it: then nothing is left to say it.
+                if shown && failed.is_some() {
+                    self.branches_opening.remove(&id);
+                    return;
+                }
+                self.hint = None;
                 if let Some((path, attempt, session)) = failed {
                     let worktree = WorktreeRef { project, path };
                     if self.model.worktree(&worktree).is_some() {
@@ -354,16 +357,15 @@ impl Shell {
 mod tests {
     use chasm_protocol::layout::{LayoutRev, WorkspaceSelection};
     use chasm_protocol::{
-        CheckoutBranch, FetchError, FetchId, Key, OpenPullRequest, ProjectKind, ServerMsg, SubId,
-        TopicSnapshot, WorktreeFailure, WorktreeOpKind, WorktreeOpRow, WorktreeOpState,
-        WorktreeStage,
+        CheckoutBranch, FetchError, FetchId, Key, OpenPullRequest, ProjectKind, ServerMsg,
+        TopicSnapshot, WorktreeFailure, WorktreeOpState, WorktreeStage,
     };
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{index_events, mount};
-    use super::super::tests::{ack, id, last_acted, workspace_events};
+    use super::super::tests::{ack, id, index_delta, last_acted, workspace_events};
     use super::*;
-    use crate::sidebar::model::tests::{project, worktree};
+    use crate::sidebar::model::tests::{self as model_tests, project, worktree};
 
     fn at(path: &str) -> WorktreeRef {
         WorktreeRef {
@@ -704,56 +706,20 @@ mod tests {
     }
 
     fn setup_row(id: ActionId, state: WorktreeOpState) -> Row {
-        Row::WorktreeOp(Box::new(WorktreeOpRow {
-            id,
-            kind: WorktreeOpKind::Create,
-            project: ProjectId("p".into()),
-            path: "/new".into(),
-            branch: Some("fix/search".into()),
-            steps: vec!["Create worktree".into(), "npm install".into()],
-            step: 1,
-            attempt: id,
-            state,
-            session: None,
-            stage: Some(chasm_protocol::SetupStage::Hook {}),
-            progress: None,
-            step_started_ms: 0,
-            placed: false,
-            can_continue: true,
-            log: Vec::new(),
-            log_truncated: false,
-            warning: None,
-            started_ms: 0,
-        }))
+        Row::WorktreeOp(Box::new(model_tests::setup_row(id, "/new", state)))
     }
 
     fn deliver(cx: &mut VisualTestContext, seq: u64, rows: Vec<Row>) {
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        hub.update(cx, |hub, cx| {
-            let handle = hub.handle(&Topic::Index {}).unwrap();
-            let ops = (rows.into_iter())
-                .map(|r| chasm_protocol::Op::Upsert(Box::new(r)))
-                .collect();
-            let msg = ServerMsg::Delta {
-                sub: SubId(1),
-                seq,
-                ops,
-            };
-            hub.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx);
-        });
-        cx.run_until_parked();
+        let upsert = |row| chasm_protocol::Op::Upsert(Box::new(row));
+        index_delta(cx, seq, rows.into_iter().map(upsert).collect());
     }
 
     fn remove(cx: &mut VisualTestContext, seq: u64, keys: Vec<Key>) {
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        hub.update(cx, |hub, cx| {
-            let handle = hub.handle(&Topic::Index {}).unwrap();
-            let ops = keys.into_iter().map(chasm_protocol::Op::Remove).collect();
-            let sub = SubId(1);
-            let msg = ServerMsg::Delta { sub, seq, ops };
-            hub.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx);
-        });
-        cx.run_until_parked();
+        index_delta(
+            cx,
+            seq,
+            keys.into_iter().map(chasm_protocol::Op::Remove).collect(),
+        );
     }
 
     fn shell_in(cx: &mut VisualTestContext, path: &str) -> bool {
