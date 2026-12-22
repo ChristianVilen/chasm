@@ -461,6 +461,7 @@ impl ChangesView {
             return;
         }
         self.acting.doing.insert(worktree.clone(), doing.clone());
+        cx.emit(ChangesEvent::Acting);
         let action = Action::Git {
             worktree: worktree.clone(),
             act,

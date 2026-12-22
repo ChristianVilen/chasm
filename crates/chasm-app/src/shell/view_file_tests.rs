@@ -352,3 +352,40 @@ fn the_undo_key_leaves_a_branch_alone_while_a_field_has_the_keys(cx: &mut TestAp
     press(cx);
     assert_eq!((undone(cx), offers(cx)), (1, 0));
 }
+
+/// Whether the banner that says why something wasn't done is drawn.
+fn told(cx: &mut gpui::VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.debug_bounds("dismiss-notice").is_some()
+}
+
+#[gpui::test]
+fn a_refusal_shows_over_a_maximised_panel_until_the_next_try(cx: &mut TestAppContext) {
+    use crate::changes::ChangesEvent;
+
+    cx.update(crate::changes::init);
+    let (shell, cx) = super::subagent_tests::shown(cx);
+    for max in [false, true] {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.maximise_changes(Some(true), window, cx);
+            shell.maximise_changes(Some(max), window, cx);
+        });
+        let panel = shell.read_with(cx, |shell, _| shell.shown_changes().cloned().unwrap());
+        assert!(!told(cx));
+        panel.update(cx, |_, cx| {
+            cx.emit(ChangesEvent::Failed("Nothing was pushed.".into()))
+        });
+        assert!(told(cx), "maximised: {max}");
+        panel.update(cx, |_, cx| cx.emit(ChangesEvent::Acting));
+        assert!(!told(cx), "maximised: {max}");
+    }
+
+    // What something else failed at stays.
+    shell.update(cx, |shell, cx| {
+        shell.notice = Some(Notice::Failed("Script build: exit 1".into()));
+        cx.notify();
+    });
+    let panel = shell.read_with(cx, |shell, _| shell.shown_changes().cloned().unwrap());
+    panel.update(cx, |_, cx| cx.emit(ChangesEvent::Acting));
+    assert!(told(cx));
+}

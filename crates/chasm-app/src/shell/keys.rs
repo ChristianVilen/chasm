@@ -1111,8 +1111,14 @@ impl Shell {
                     this.toast(text.clone(), undo, cx);
                 }
                 ChangesEvent::Undone(id) => this.retire_undo(*id, cx),
+                ChangesEvent::Acting => {
+                    if matches!(this.notice, Some(Notice::Refused(_))) {
+                        this.notice = None;
+                        cx.notify();
+                    }
+                }
                 ChangesEvent::Failed(why) => {
-                    this.notice = Some(Notice::Failed(why.clone()));
+                    this.notice = Some(Notice::Refused(why.clone()));
                     cx.notify();
                 }
                 ChangesEvent::Rebase(worktree, seen) => {

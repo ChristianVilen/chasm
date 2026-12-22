@@ -195,6 +195,9 @@ pub enum ChangesEvent {
     },
     /// What this did is undone, so nothing offers to undo it any more.
     Undone(chasm_protocol::ActionId),
+    /// Something is asked of a branch: why the last thing wasn't done is
+    /// no longer news.
+    Acting,
     /// Say why something wasn't done.
     Failed(String),
     /// Rebase the worktree onto its base, as they were seen.

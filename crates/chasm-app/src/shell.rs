@@ -229,6 +229,9 @@ struct Mounted {
 enum Notice {
     /// Something failed or was refused.
     Failed(String),
+    /// Why the changes panel didn't do something to a branch. It goes as
+    /// the panel does the next thing.
+    Refused(String),
     /// A rebase stopped at a conflict, left in its worktree, where the
     /// banner offers a terminal.
     RebaseStopped { text: String, worktree: WorktreeRef },
@@ -240,7 +243,9 @@ enum Notice {
 impl Notice {
     fn into_text(self) -> String {
         match self {
-            Notice::Failed(text) | Notice::RebaseStopped { text, .. } => text,
+            Notice::Failed(text) | Notice::Refused(text) | Notice::RebaseStopped { text, .. } => {
+                text
+            }
             Notice::RebaseBusy(asked) => asked.waiting(),
         }
     }
@@ -4058,7 +4063,7 @@ impl Shell {
             let asks = matches!(notice, Notice::RebaseBusy(_));
             let tone = if asks { style::wait() } else { style::fail() };
             let action = match &notice {
-                Notice::Failed(_) => None,
+                Notice::Failed(_) | Notice::Refused(_) => None,
                 Notice::RebaseStopped { worktree, .. } => {
                     let worktree = worktree.clone();
                     Some(
@@ -4229,6 +4234,8 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .children(self.title_row(cx))
+                .children(self.crash_banner(cx))
+                .children(self.banner(cx))
                 .child(div().flex_1().min_h_0().child(changes.clone()));
         }
         let main = self.main_area(window, cx);
@@ -4624,6 +4631,8 @@ fn strip(
 ) -> gpui::Stateful<Div> {
     div()
         .id("banner")
+        .relative()
+        .children(crate::dev_control::maybe_target(|| "banner"))
         .flex_none()
         .flex()
         .items_center()
