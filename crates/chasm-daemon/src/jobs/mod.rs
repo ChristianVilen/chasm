@@ -1472,7 +1472,7 @@ impl Worker {
 
     /// Whether a job is not to be flagged, whatever it uses.
     fn spared(&self, g: &Grouped, anchor: &Proc, now: Now) -> bool {
-        let started_ms = (anchor.start_us / 1000) as i64;
+        let started_ms = chasm_run::procs::started_wall_ms(anchor.start_us);
         match (&g.role, &g.owner) {
             (JobRole::Shell {}, _) => true,
             (JobRole::Foreground {}, _) => now.wall_ms - started_ms < FOREGROUND_GRACE_MS,

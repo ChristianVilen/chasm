@@ -118,7 +118,7 @@ fn claude_task(shared: &Shared, session: SessionId, t: &Target) -> Option<(RunSe
     if !matches!(live.run, RunState::Running { run: r } if r == run) {
         return None;
     }
-    let started_ms = (t.start_us / 1000) as i64;
+    let started_ms = procs::started_wall_ms(t.start_us);
     let near: Vec<_> = (live.tasks.iter())
         .filter(|task| task.kind == TaskKind::Bash)
         .filter(|task| (task.started_ms).is_some_and(|s| (s - started_ms).abs() <= TASK_WINDOW_MS))

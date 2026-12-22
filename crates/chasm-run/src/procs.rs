@@ -41,11 +41,23 @@ pub fn boot_time_us() -> Option<u64> {
 /// fall behind the wall clock by whenever that is stepped forward, so the
 /// bound is moved back by as much.
 pub fn earliest_start_us(wall_us: u64) -> u64 {
+    earliest_start_after(wall_us, clock_stepped_us())
+}
+
+/// When a process whose recorded start is `start_us` started by the wall
+/// clock, in Unix milliseconds, to compare with other times of day. Two
+/// starts compare as recorded.
+pub fn started_wall_ms(start_us: u64) -> i64 {
+    ((start_us + clock_stepped_us()) / 1000) as i64
+}
+
+/// How far the wall clock is ahead of recorded starts.
+fn clock_stepped_us() -> u64 {
     #[cfg(target_os = "linux")]
     let stepped_us = os::clock_stepped_us();
     #[cfg(not(target_os = "linux"))]
     let stepped_us = 0;
-    earliest_start_after(wall_us, stepped_us)
+    stepped_us
 }
 
 /// [`earliest_start_us`] with the wall clock `stepped_us` ahead of the
