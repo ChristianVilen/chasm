@@ -66,7 +66,10 @@ pub enum AttentionEdge {
     },
     /// Something the user should know of a worktree operation that went on
     /// regardless, once each.
-    WorktreeWarning { text: String },
+    WorktreeWarning {
+        worktree: chasm_protocol::WorktreeRef,
+        text: String,
+    },
 }
 
 /// A fetch's result.
@@ -267,8 +270,13 @@ impl SyncState {
                 _ => false,
             };
             if !known {
-                self.edges
-                    .push(AttentionEdge::WorktreeWarning { text: text.clone() });
+                self.edges.push(AttentionEdge::WorktreeWarning {
+                    worktree: chasm_protocol::WorktreeRef {
+                        project: new.project.clone(),
+                        path: new.path.clone(),
+                    },
+                    text: text.clone(),
+                });
             }
         }
     }
@@ -954,6 +962,10 @@ pub(crate) mod tests {
         assert_eq!(
             state.take_changes().edges,
             [AttentionEdge::WorktreeWarning {
+                worktree: chasm_protocol::WorktreeRef {
+                    project: chasm_protocol::ProjectId("p".into()),
+                    path: "/w".into(),
+                },
                 text: "old copy".into()
             }]
         );

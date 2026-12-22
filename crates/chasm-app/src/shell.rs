@@ -47,6 +47,7 @@ mod relaunch;
 mod rename;
 mod replay;
 mod session_commands;
+mod setup;
 mod side_chat;
 mod sidebar_toggle;
 mod sidebar_view;
@@ -646,6 +647,8 @@ pub struct Shell {
     /// first render, which has the shell's entity.
     sidebar: Option<(Entity<SidebarView>, Entity<Spinners>)>,
     peekable: Peekable,
+    /// The setup of the worktree in view, over its tab.
+    setup: Entity<setup::SetupStrip>,
     /// What the pane was last rendered for.
     pane_drawn: Option<PaneStamp>,
     /// Whether the chats and terminals in the pane, which is cached in
@@ -702,10 +705,11 @@ impl Shell {
         .detach();
         cx.subscribe(&hub, |this: &mut Self, _, edges: &AttentionEdges, cx| {
             for edge in &edges.0 {
-                if let AttentionEdge::WorktreeWarning { text } = edge {
-                    let mut chars = text.chars();
-                    let first = chars.next().into_iter().flat_map(char::to_uppercase);
-                    this.toast(first.chain(chars).collect::<String>(), None, cx);
+                if let AttentionEdge::WorktreeWarning { worktree, text } = edge {
+                    let text = SharedString::from(setup::capitalised(text));
+                    this.setup.update(cx, |setup, cx| {
+                        setup.warn(worktree.clone(), text, cx);
+                    });
                 }
                 if let AttentionEdge::WorktreeRemoved {
                     worktree,
@@ -883,6 +887,11 @@ impl Shell {
         .detach();
         let crash = crash_banner::CrashNotice::scan(paths.crashes_dir());
         let status_bar = cx.new(StatusBar::new);
+        let setup = cx.new(|cx| setup::SetupStrip::new(hub.clone(), cx));
+        cx.subscribe(&setup, |this: &mut Self, _, open: &setup::OpenShell, cx| {
+            this.new_shell_at(open.worktree.clone(), open.cwd.clone(), cx);
+        })
+        .detach();
         cx.subscribe_in(
             &status_bar,
             window,
@@ -1058,6 +1067,7 @@ impl Shell {
             chosen_worktrees: Default::default(),
             refocus: None,
             sidebar: None,
+            setup,
             peekable: Peekable::default(),
             pane_drawn: None,
             pane_replay: replay::ReplayGuard::default(),
@@ -3918,6 +3928,15 @@ impl Shell {
             .children(self.crash_banner(cx))
             .children(self.banner(cx))
             .child(edge(self.main_edge.clone()));
+        self.setup.update(cx, |setup, cx| {
+            let over = match (self.loose, &worktree) {
+                (Some(Selection::Agent(session)), _) => Some(setup::Over::Session(session)),
+                (Some(_), _) => None,
+                (None, worktree) => worktree.clone().map(setup::Over::Worktree),
+            };
+            setup.show(over, cx);
+        });
+        let area = area.child(self.setup.clone());
         if let Some(loose) = self.loose {
             return area
                 .child(self.loose_leaf(loose, cx))

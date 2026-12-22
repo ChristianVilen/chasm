@@ -251,7 +251,7 @@ pub enum ChooseBy {
     Range,
 }
 
-/// A merge or removal of a worktree, as the worktree's line shows it
+/// A merge, removal or setup of a worktree, as the worktree's line shows it
 /// while it runs and once it stops short.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorktreeOp {
@@ -273,11 +273,14 @@ pub enum WorktreeOpState {
     Review,
     MergeFailed,
     RemoveFailed,
+    SettingUp,
+    SetupFailed,
+    SetupInterrupted,
 }
 
 impl WorktreeOpState {
     fn running(self) -> bool {
-        matches!(self, Self::Merging | Self::Removing)
+        matches!(self, Self::Merging | Self::Removing | Self::SettingUp)
     }
 }
 
@@ -2050,17 +2053,18 @@ fn op_glyph(op: &WorktreeOp) -> Option<AnyElement> {
         return merge.glyph(style::icon::I13);
     }
     Some(match op.state {
-        WorktreeOpState::Merging | WorktreeOpState::Removing => {
+        state if state.running() => {
             status_icon(Icon::StatusRunning, style::icon::I13, style::working())
         }
         WorktreeOpState::Review => icon(Icon::Warn, style::icon::I13)
             .text_color(style::wait())
             .into_any_element(),
-        WorktreeOpState::MergeFailed | WorktreeOpState::RemoveFailed => {
-            icon(Icon::StatusFailed, style::icon::I13)
-                .text_color(style::fail())
-                .into_any_element()
-        }
+        WorktreeOpState::SetupInterrupted => icon(Icon::StatusStopped, style::icon::I13)
+            .text_color(style::wait())
+            .into_any_element(),
+        _ => icon(Icon::StatusFailed, style::icon::I13)
+            .text_color(style::fail())
+            .into_any_element(),
     })
 }
 
@@ -2076,6 +2080,9 @@ fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
                 WorktreeOpState::Review => ("review", style::wait()),
                 WorktreeOpState::MergeFailed => ("merge failed", style::fail()),
                 WorktreeOpState::RemoveFailed => ("removal failed", style::fail()),
+                WorktreeOpState::SettingUp => ("setting up…", style::muted()),
+                WorktreeOpState::SetupFailed => ("setup failed", style::fail()),
+                WorktreeOpState::SetupInterrupted => ("setup interrupted", style::wait()),
             };
             (text.to_owned(), color)
         }

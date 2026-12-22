@@ -24,6 +24,16 @@ fn close_drafts(plan: &ProjectClosePlan) -> BTreeSet<SessionId> {
 impl Shell {
     /// Opens a new shell in a new tab of `worktree`, and shows it.
     pub(super) fn new_shell(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        self.new_shell_at(worktree, None, cx);
+    }
+
+    /// Opens a shell in a new tab of `worktree`, in `cwd` or at its root.
+    pub(super) fn new_shell_at(
+        &mut self,
+        worktree: WorktreeRef,
+        cwd: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.commit_rename(cx);
         if !self.hub.read(cx).state().can_act() {
             return;
@@ -31,7 +41,7 @@ impl Shell {
         self.layout(
             LayoutAction::Place {
                 target: workspace::target(&worktree),
-                resource: PlaceResource::Shell { cwd: None },
+                resource: PlaceResource::Shell { cwd },
                 at: Placement::NewTab {
                     name: None,
                     activate: true,

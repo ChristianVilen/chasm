@@ -123,6 +123,13 @@ pub(super) fn recall_sessions(rows: &HashMap<Key, Row>, session: SessionId) -> V
         .collect()
 }
 
+impl super::ChatView {
+    /// The setup of the worktree the session waits on, if it does.
+    pub(super) fn setup_row(&self) -> Option<&WorktreeOpRow> {
+        self.facts.as_ref()?.setup.as_deref()
+    }
+}
+
 impl Facts {
     pub fn of(rows: &HashMap<Key, Row>, session: SessionId) -> Option<Self> {
         let Row::Session(s) = rows.get(&Key::Session { id: session })? else {

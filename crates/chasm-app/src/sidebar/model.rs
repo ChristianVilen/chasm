@@ -240,6 +240,8 @@ pub struct WorktreeGroup {
     /// The latest activity of any session chasmd places in it, archived
     /// ones and side chats included, but not those never prompted.
     pub sessions_ms: Option<i64>,
+    /// Its setup, while no session is in it to say so.
+    pub setup: Option<Setup>,
     pub agents: Vec<AgentRow>,
     /// The shells created in it, wherever they `cd` to.
     pub shells: Vec<ShellRow>,
@@ -600,11 +602,14 @@ impl SidebarModel {
         let mut harnesses = Vec::new();
         let mut profiles = Vec::new();
         let mut setups = BTreeMap::new();
+        let mut bare_setups = Vec::new();
         for row in rows {
             match row {
                 Row::WorktreeOp(op) => {
                     if let Some(session) = op.session {
                         setups.insert(session, Setup::of(&op.state));
+                    } else if op.kind == chasm_protocol::WorktreeOpKind::Create {
+                        bare_setups.push(op);
                     }
                 }
                 Row::Project(p) => {
@@ -670,6 +675,9 @@ impl SidebarModel {
                     sessions_ms: reuse.and_then(|archive| {
                         archive.0.latest.get(&w.project)?.get(&w.path).copied()
                     }),
+                    setup: (bare_setups.iter())
+                        .find(|op| op.project == w.project && op.path == w.path)
+                        .map(|op| Setup::of(&op.state)),
                     agents: Vec::new(),
                     shells: Vec::new(),
                 });
@@ -1324,12 +1332,13 @@ pub(crate) mod tests {
         let rows = [
             project("p", "alpha", "/a"),
             worktree("p", "/a", Some("main"), true),
+            worktree("p", "/a/fix", Some("fix"), false),
             session(1, "/a", Some("p"), SessionStatus::Idle {}),
             session(2, "/a", Some("p"), SessionStatus::Idle {}),
             session(3, "/a", Some("p"), SessionStatus::Idle {}),
             op(1, Some(1), WorktreeOpState::Stopping {}),
             op(2, Some(2), WorktreeOpState::Interrupted {}),
-            // One that made no session yet holds none.
+            // One that made no session holds none; its worktree says it.
             op(3, None, WorktreeOpState::Running {}),
         ];
         let model = SidebarModel::build_placed(&rows);
@@ -1338,6 +1347,10 @@ pub(crate) mod tests {
             setups,
             [Some(Setup::Running), Some(Setup::Interrupted), None]
         );
+        let bare: Vec<_> = (model.projects[0].worktrees.iter())
+            .map(|w| w.setup)
+            .collect();
+        assert_eq!(bare, [None, Some(Setup::Running)]);
     }
 
     #[test]

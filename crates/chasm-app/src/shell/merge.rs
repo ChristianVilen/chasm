@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::sidebar::merge::{Follow, Merge};
+use crate::sidebar::model::Setup;
 use crate::sidebar::{WorktreeOp, WorktreeOpState};
 use chasm_protocol::{DiffStat, MergeState, WorktreeMergeRow};
 
@@ -107,7 +108,7 @@ impl Shell {
                 .any(|l| l.agent().is_some_and(|a| a.id == session))
     }
 
-    /// The merges and removals the sidebar shows on their worktrees'
+    /// The merges, removals and setups the sidebar shows on their worktrees'
     /// lines: chasmd's merges, wherever they were started, those
     /// this window sent before chasmd admits them, and the removals this
     /// window runs, which may merge first.
@@ -119,8 +120,32 @@ impl Shell {
             merge: None,
         };
         let mut ops = HashMap::new();
+        for project in &self.model.projects {
+            for w in &project.worktrees {
+                let Some(setup) = w.setup else { continue };
+                let (state, detail) = match setup {
+                    Setup::Running => (WorktreeOpState::SettingUp, "Its setup runs"),
+                    Setup::Failed => (WorktreeOpState::SetupFailed, "A step of its setup failed"),
+                    Setup::Interrupted => (
+                        WorktreeOpState::SetupInterrupted,
+                        "chasmd stopped during its setup",
+                    ),
+                };
+                let worktree = WorktreeRef {
+                    project: project.id.clone(),
+                    path: w.path.clone(),
+                };
+                let op = WorktreeOp {
+                    state,
+                    detail: detail.into(),
+                    sheet: false,
+                    merge: None,
+                };
+                ops.insert(worktree, op);
+            }
+        }
         for m in self.model.merges.values() {
-            if ops.contains_key(&m.worktree) {
+            if (ops.get(&m.worktree)).is_some_and(|op: &WorktreeOp| op.merge.is_some()) {
                 continue;
             }
             if let Some(m) = self.worktree_merge(&m.worktree) {

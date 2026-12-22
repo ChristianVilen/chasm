@@ -592,6 +592,7 @@ impl ChatView {
             if let Ok(FetchBody::CheckoutBranches {
                 branches,
                 unreachable,
+                ..
             }) = &fetched.body
             {
                 new.branches = Remote {

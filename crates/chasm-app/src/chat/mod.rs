@@ -69,7 +69,6 @@ pub mod output_view;
 mod pasted_view;
 mod session_mention;
 mod settings;
-mod setup;
 mod side_chat;
 mod sign_in;
 mod skill;
@@ -333,7 +332,6 @@ pub struct ChatView {
     /// When this view was made.
     opened: std::time::Instant,
     swapped: std::cell::Cell<Option<(bool, std::time::Instant)>>,
-    setup_acted: Option<setup::SetupActed>,
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
     markup_plain: Rc<MarkupStyle>,
@@ -644,7 +642,6 @@ impl ChatView {
         })
         .detach();
         cx.subscribe(&hub, |this, _, acked: &crate::sync::Acked, cx| {
-            this.setup_acked(acked, cx);
             this.default_acked(acked, cx);
             this.choice_acked(acked, cx);
             this.goal_acked(acked, cx);
@@ -813,7 +810,6 @@ impl ChatView {
             landing: HashMap::new(),
             opened: std::time::Instant::now(),
             swapped: std::cell::Cell::new(None),
-            setup_acted: None,
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
             tables: chasm_markup_view::Tables::default(),
@@ -2618,8 +2614,7 @@ impl Render for ChatView {
             )
             .child(div().flex_1().min_h_0().child(body))
             .children(pasted_view)
-            .children(self.provider_wait_line(cx))
-            .children(self.setup_card(cx));
+            .children(self.provider_wait_line(cx));
         // Of no height, right above the composer.
         let edge = crate::shell::edge(self.composer_edge.clone());
         let show_composer = !self.checkout_missing || self.answering.is_some();
