@@ -46,7 +46,7 @@ Images can be SVG, PNG, JPEG, WebP or ICO files up to 4 MB, and square ones look
 
 If an icon in the repository comes in a light and a dark version, such as `icon.svg` and `icon-dark.svg`, Chasm shows the one that suits your theme. An SVG that follows `prefers-color-scheme` follows it too.
 
-To hide the icons of all projects, turn off **Project icons** under Appearance in Settings. The icons you chose come back when you turn it on again.
+To hide the icons of all projects, turn off **Project icons** under Sidebar in Settings. The icons you chose come back when you turn it on again.
 
 ## Creating a worktree
 

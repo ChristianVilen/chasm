@@ -1007,7 +1007,7 @@ impl Shell {
         self.diagnostics = None;
         self.archive = None;
         let hub = self.hub.clone();
-        let view = cx.new(|cx| SettingsPage::new(hub, cx));
+        let view = cx.new(|cx| SettingsPage::new(hub, window, cx));
         let events = cx.subscribe_in(
             &view,
             window,

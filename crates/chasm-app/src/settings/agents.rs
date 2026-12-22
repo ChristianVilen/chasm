@@ -39,6 +39,9 @@ pub(super) const KEYS: &[&str] = &[
     "agents.default_mode.agy",
 ];
 
+/// The list's hover group, and its name among what holds focus.
+const LIST: &str = "settings-agents";
+
 /// The key of the mode `harness`'s new sessions start in; `None` for one
 /// without modes.
 fn mode_key(harness: Harness) -> Option<&'static str> {
@@ -252,18 +255,28 @@ impl SettingsPage {
                 .text_color(tone)
                 .child(SharedString::from(text))
         };
-        // The keys of the list, those of modes only once the file sets
-        // them, each with its place in the file and Reset.
-        let shown_keys = KEYS.iter().filter_map(|&key| {
-            let setting = find(key)?;
-            let mode = key.starts_with("agents.default_mode.");
-            let wrong = problem(&config.diagnostics, key).is_some();
-            let quiet = setting.source == chasm_config::Source::Default && !wrong;
-            if mode && quiet {
-                return None;
-            }
+        // The keys the file sets or has wrong, each with its place in the
+        // file and Reset, then the order's and the default's while they are
+        // neither. Those of modes and older models are said in their lines.
+        let (quiet, loud): (Vec<_>, Vec<_>) = (KEYS.iter())
+            .filter_map(|&key| Some((key, find(key)?)))
+            .partition(|(key, setting)| self.quiet(key, setting, config));
+        let loud = loud.into_iter().map(|(key, setting)| {
             let locked = lock_reason(away, setting);
-            Some(self.key_line(key, setting, config, locked.is_none(), cx))
+            (self.key_line(key, setting, config, locked.is_none(), cx)).pt(style::r(3.))
+        });
+        let quiet: Vec<_> = (quiet.into_iter())
+            .filter(|(key, _)| [ORDER, DEFAULT].contains(key))
+            .map(|(key, setting)| self.key_line(key, setting, config, false, cx).flex_none())
+            .collect();
+        let quiet = (!quiet.is_empty()).then(|| {
+            let line = div()
+                .pt(style::r(3.))
+                .flex()
+                .gap(style::r(20.))
+                .overflow_hidden()
+                .children(quiet);
+            self.on_approach(line, &LIST.into(), LIST)
         });
         let problems = KEYS.iter().filter_map(|&key| {
             let d = problem(&config.diagnostics, key)?;
@@ -282,8 +295,12 @@ impl SettingsPage {
         let locked = order_lock.map(|why| note(style::faint(), format!("{ORDER}: {why}")));
         Some(
             div()
-                .pt(style::r(11.))
-                .pb(style::r(14.))
+                .track_focus(&self.handle(LIST, cx))
+                .group(LIST)
+                .relative()
+                .child(Hover::probe(LIST))
+                .pt(style::r(12.))
+                .pb(style::r(7.))
                 .flex()
                 .flex_col()
                 .border_b_1()
@@ -306,7 +323,14 @@ impl SettingsPage {
                         ),
                 )
                 .child(card)
-                .child(div().pt(style::r(6.)).flex().flex_col().children(shown_keys))
+                .child(
+                    div()
+                        .pt(style::r(3.))
+                        .flex()
+                        .flex_col()
+                        .children(loud)
+                        .children(quiet),
+                )
                 .children(problems)
                 .children(refused)
                 .children(locked),
@@ -499,8 +523,7 @@ impl SettingsPage {
                 d.opacity(0.5)
                     .tooltip(|_, cx| crate::tooltip::text("At least one agent stays shown", cx))
             });
-        div()
-            .id(group.clone())
+        self.hold(&group, div().id(group.clone()), cx)
             .group(group.clone())
             .relative()
             .h(style::r(40.))
@@ -553,6 +576,11 @@ impl SettingsPage {
             .when_some(locked, |d, why| {
                 d.tooltip(move |_, cx| crate::tooltip::text(why, cx))
             });
+        let group = SharedString::from(format!("settings-row-{key}"));
+        let meta = self.quiet(key, setting, config).then(|| {
+            let line = self.key_line(key, setting, config, false, cx).flex_none();
+            self.on_approach(line, &group, key)
+        });
         // Indented to the agent's name, past the grip and the mark.
         let text = div()
             .flex_1()
@@ -561,9 +589,18 @@ impl SettingsPage {
             .flex_col()
             .child(
                 div()
-                    .ty(style::ty::LABEL)
-                    .text_color(style::text())
-                    .child("Newest models only"),
+                    .flex()
+                    .items_center()
+                    .gap(style::r(12.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .ty(style::ty::LABEL)
+                            .text_color(style::text())
+                            .child("Newest models only"),
+                    )
+                    .children(meta),
             )
             .child(
                 div()
@@ -572,7 +609,9 @@ impl SettingsPage {
                     .child(hint),
             );
         Some(
-            div()
+            self.hold(key, div(), cx)
+                .group(group.clone())
+                .child(Hover::probe(group))
                 .pl(style::r(52.))
                 .pr(style::r(10.))
                 .pb(style::r(8.))

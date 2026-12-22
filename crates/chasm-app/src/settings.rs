@@ -12,7 +12,9 @@
 //! settings are lists and mappings with their own grammar are shown as
 //! they are in force, to be edited in the file.
 
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use chasm_client::View;
 use chasm_config::{
@@ -21,11 +23,12 @@ use chasm_config::{
 };
 use chasm_model::Harness;
 use chasm_protocol::{ActResult, Action, AppConfig, FetchError, FetchReq, RootStatus, Topic};
+use chasm_ui::fade::Hover;
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyBinding, ScrollHandle, SharedString, Stateful, Subscription, Window, div,
-    prelude::*,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, KeyBinding, Pixels, ScrollHandle, SharedString, Stateful, Subscription,
+    Window, actions, canvas, div, point, prelude::*, px,
 };
 
 use crate::chooser::{Dismiss, key_hint};
@@ -38,10 +41,16 @@ use crate::sync::{Fetched, Lease, SyncHub};
 
 mod agents;
 
+actions!(settings, [FocusNext, FocusPrevious]);
+
 pub const KEY_CONTEXT: &str = "Settings";
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
+        KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrevious, Some(KEY_CONTEXT)),
+    ]);
 }
 
 pub enum SettingsEvent {
@@ -97,51 +106,85 @@ const fn row(key: &'static str, label: &'static str, about: &'static str, contro
     }
 }
 
+/// Rows that belong together, under a heading on a page long enough to
+/// need one.
+struct Group {
+    title: Option<&'static str>,
+    rows: &'static [Row],
+}
+
 const SWITCH: Control = Control::Toggle {
     on: "true",
     off: "false",
 };
 
-const AGENTS: &[Row] = &[
-    row(
-        "agents.idle_stop",
-        "Stop idle agents after",
-        "An agent waiting for a prompt this long has its process stopped to free memory. Its next prompt resumes the conversation.",
-        Control::Select(&[
-            ("off", "Never"),
-            ("15m", "15 minutes"),
-            ("30m", "30 minutes"),
-            ("1h", "1 hour"),
-            ("2h", "2 hours"),
-            ("4h", "4 hours"),
-            ("8h", "8 hours"),
-            ("1d", "1 day"),
-        ]),
-    ),
-    row(
-        "agents.auto_continue",
-        "Continue after a rate limit",
-        "When a rate limit ends a turn, send a short prompt to go on once the limit resets.",
-        SWITCH,
-    ),
-    row(
-        "titles.generate",
-        "Name sessions with a model",
-        "Ask a model for a short title once a session has its first prompt. Without it the prompt is the title.",
-        SWITCH,
-    ),
-    row(
-        "titles.harness",
-        "Agent for titles",
-        "The agent that writes titles and names branches. Unset, the first of Claude Code, Codex and Pi installed.",
-        Control::Segments(&[("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi")]),
-    ),
-    row(
-        "titles.model",
-        "Model for titles",
-        "What the agent for titles is given as --model. Unset, haiku for Claude Code and the agent's default model for Codex and Pi.",
-        Control::Select(&[("haiku", "haiku"), ("sonnet", "sonnet"), ("opus", "opus")]),
-    ),
+/// The heading of the group that holds the list of agents.
+const NEW_SESSIONS: &str = "New sessions";
+
+const AGENTS: &[Group] = &[
+    // The list of agents and the presets, which are not rows.
+    Group {
+        title: Some(NEW_SESSIONS),
+        rows: &[],
+    },
+    Group {
+        title: Some("While running"),
+        rows: &[
+            row(
+                "agents.idle_stop",
+                "Stop idle agents after",
+                "An agent waiting for a prompt this long has its process stopped to free memory. Its next prompt resumes the conversation.",
+                Control::Select(&[
+                    ("off", "Never"),
+                    ("15m", "15 minutes"),
+                    ("30m", "30 minutes"),
+                    ("1h", "1 hour"),
+                    ("2h", "2 hours"),
+                    ("4h", "4 hours"),
+                    ("8h", "8 hours"),
+                    ("1d", "1 day"),
+                ]),
+            ),
+            row(
+                "agents.auto_continue",
+                "Continue after a rate limit",
+                "When a rate limit ends a turn, send a short prompt to go on once the limit resets.",
+                SWITCH,
+            ),
+            row(
+                "power.keep_awake",
+                "Keep the machine awake while agents work",
+                "While any agent's turn runs. The display may still sleep.",
+                Control::Toggle {
+                    on: "while_working",
+                    off: "off",
+                },
+            ),
+        ],
+    },
+    Group {
+        title: Some("Session names"),
+        rows: &[
+            row(
+                "titles.generate",
+                "Name sessions with a model",
+                "Ask a model for a short title once a session has its first prompt. Without it the prompt is the title.",
+                SWITCH,
+            ),
+            row(
+                "titles.harness",
+                "Agent for titles",
+                "The agent that writes titles and names branches. Unset, the first of Claude Code, Codex and Pi installed.",
+                Control::Segments(&[("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi")]),
+            ),
+            row(
+                "titles.model",
+                "Model for titles",
+                "What the agent for titles is given as --model. Unset, haiku for Claude Code and the agent's default model for Codex and Pi.",
+                Control::Select(&[("haiku", "haiku"), ("sonnet", "sonnet"), ("opus", "opus")]),
+            ),
+        ],
+    },
 ];
 
 /// What the sound menus' "Choose a file…" writes, never a sound's name.
@@ -188,229 +231,251 @@ fn sound_rows(value: &str) -> Vec<MenuItem<Option<String>>> {
     rows
 }
 
-const NOTIFICATIONS: &[Row] = &[
-    row(
-        "notifications.sound.needs_you",
-        "An agent needs you",
-        "A question, an approval or a failure.",
-        Control::Sound,
-    ),
-    row(
-        "notifications.sound.finished",
-        "An agent finished",
-        "A turn that ended while you weren't looking at it.",
-        Control::Sound,
-    ),
-    row(
-        "notifications.sound.shell",
-        "A terminal program notifies",
-        "A notification from a program in a terminal.",
-        Control::Sound,
-    ),
-];
+const NOTIFICATIONS: &[Group] = &[Group {
+    title: None,
+    rows: &[
+        row(
+            "notifications.sound.needs_you",
+            "An agent needs you",
+            "A question, an approval or a failure.",
+            Control::Sound,
+        ),
+        row(
+            "notifications.sound.finished",
+            "An agent finished",
+            "A turn that ended while you weren't looking at it.",
+            Control::Sound,
+        ),
+        row(
+            "notifications.sound.shell",
+            "A terminal program notifies",
+            "A notification from a program in a terminal.",
+            Control::Sound,
+        ),
+    ],
+}];
 
-const APPEARANCE: &[Row] = &[
-    row(
-        "ui.theme",
-        "Theme",
-        "The app's colour theme, or Follow system to switch with the OS.",
-        Control::Theme,
-    ),
-    row(
-        "ui.light_theme",
-        "Light theme",
-        "Used when Theme is Follow system and the OS is in light mode.",
-        Control::ThemeId { prefer_dark: false },
-    ),
-    row(
-        "ui.dark_theme",
-        "Dark theme",
-        "Used when Theme is Follow system and the OS is in dark mode.",
-        Control::ThemeId { prefer_dark: true },
-    ),
-    row(
-        "ui.text_size",
-        "Text size",
-        "The size of the app's body text in pixels. The rest of the interface scales with it; terminals have their own size.",
-        Control::Step {
-            step: 1.,
-            min: chasm_config::Ui::MIN_TEXT_SIZE as f32,
-            max: chasm_config::Ui::MAX_TEXT_SIZE as f32,
-        },
-    ),
-    row(
-        "ui.usage_meters",
-        "Plan usage meters",
-        "How the status bar draws each provider's plan usage.",
-        Control::Segments(&[("columns", "Columns"), ("stacked", "Stacked")]),
-    ),
-    row(
-        "ui.spinner",
-        "Working indicator",
-        "How working agents and spinners animate.",
-        Control::Spinner,
-    ),
-    row(
-        "ui.spinner_color",
-        "Working indicator colour",
-        "Colour of the working indicator: spinners and running status icons. Named colours adapt to the active theme; config.yaml also accepts #rrggbb.",
-        Control::SpinnerColor,
-    ),
-    row(
-        "ui.inactive_pane_opacity",
-        "Unselected pane opacity",
-        "How opaque a split's panes other than the selected one are drawn, from 0 to 1. At 1 they aren't faded.",
-        Control::Step {
-            step: 0.1,
-            min: 0.,
-            max: 1.,
-        },
-    ),
-    row(
-        "sidebar.outside_processes",
-        "List processes Chasm didn't start",
-        "A process found working in a worktree gets a line in its card.",
-        Control::Toggle {
-            on: "all",
-            off: "none",
-        },
-    ),
-    row(
-        "sidebar.sort",
-        "Sidebar order",
-        "As you arranged projects and worktrees, or each project's most recently active worktrees and rows first, projects keeping your order: an agent moves up when its turn starts or ends, or when it starts waiting on you. The sidebar's sort button overrides this until it changes.",
-        Control::Segments(&[("manual", "Manual"), ("activity", "By activity")]),
-    ),
-    row(
-        "ui.project_icons",
-        "Project icons",
-        "Shows an icon beside each project in the sidebar. The icons you chose are kept while this is off.",
-        SWITCH,
-    ),
-    row(
-        "sidebar.hide_project_chevrons",
-        "Hide project chevrons",
-        "Leaves out the chevron before each project. Click the project's icon to fold it. Has no effect while project icons are off.",
-        Control::Toggle {
-            on: "true",
-            off: "false",
-        },
-    ),
-    row(
-        "github.show_new",
-        "New on GitHub",
-        "The issues and pull requests counted beside a project. Automatic is Everything for repositories you own, For me for others. Off never checks. A project's own menu can override this.",
-        Control::Segments(&[
-            ("auto", "Automatic"),
-            ("everything", "Everything"),
-            ("for_me", "For me"),
-            ("off", "Off"),
-        ]),
-    ),
-];
+const APPEARANCE: &[Group] = &[Group {
+    title: None,
+    rows: &[
+        row(
+            "ui.theme",
+            "Theme",
+            "The app's colour theme, or Follow system to switch with the OS.",
+            Control::Theme,
+        ),
+        row(
+            "ui.light_theme",
+            "Light theme",
+            "Used when Theme is Follow system and the OS is in light mode.",
+            Control::ThemeId { prefer_dark: false },
+        ),
+        row(
+            "ui.dark_theme",
+            "Dark theme",
+            "Used when Theme is Follow system and the OS is in dark mode.",
+            Control::ThemeId { prefer_dark: true },
+        ),
+        row(
+            "ui.text_size",
+            "Text size",
+            "The size of the app's body text in pixels. The rest of the interface scales with it; terminals have their own size.",
+            Control::Step {
+                step: 1.,
+                min: chasm_config::Ui::MIN_TEXT_SIZE as f32,
+                max: chasm_config::Ui::MAX_TEXT_SIZE as f32,
+            },
+        ),
+        row(
+            "ui.spinner",
+            "Working indicator",
+            "How working agents and spinners animate.",
+            Control::Spinner,
+        ),
+        row(
+            "ui.spinner_color",
+            "Working indicator colour",
+            "Colour of the working indicator: spinners and running status icons. Named colours adapt to the active theme; config.yaml also accepts #rrggbb.",
+            Control::SpinnerColor,
+        ),
+        row(
+            "ui.usage_meters",
+            "Plan usage meters",
+            "How the status bar draws each provider's plan usage.",
+            Control::Segments(&[("columns", "Columns"), ("stacked", "Stacked")]),
+        ),
+        row(
+            "ui.inactive_pane_opacity",
+            "Unselected pane opacity",
+            "How opaque a split's panes other than the selected one are drawn, from 0 to 1. At 1 they aren't faded.",
+            Control::Step {
+                step: 0.1,
+                min: 0.,
+                max: 1.,
+            },
+        ),
+    ],
+}];
 
-const TERMINAL: &[Row] = &[
-    row(
-        "terminal.theme",
-        "Colours",
-        "The app theme's terminal colours, or Ghostty's config with its theme, font size and cursor, kept in step as it changes. Keys set here win over Ghostty's.",
-        Control::Segments(&[("app", "App theme"), ("ghostty", "Ghostty")]),
-    ),
-    row(
-        "terminal.font_family",
-        "Font",
-        "A monospaced family, or a list tried in order. Also the font of code, diffs and tool output.",
-        Control::Fixed,
-    ),
-    row(
-        "terminal.font_size",
-        "Font size",
-        "In points.",
-        Control::Step {
-            step: 1.,
-            min: chasm_config::TerminalFont::MIN_SIZE,
-            max: chasm_config::TerminalFont::MAX_SIZE,
-        },
-    ),
-    row(
-        "terminal.line_height",
-        "Line height",
-        "As a multiple of the font size.",
-        Control::Step {
-            step: 0.1,
-            min: chasm_config::TerminalFont::MIN_LINE_HEIGHT,
-            max: chasm_config::TerminalFont::MAX_LINE_HEIGHT,
-        },
-    ),
-    row(
-        "terminal.copy_on_select",
-        "Copy on select",
-        "Selecting text with the mouse copies it.",
-        SWITCH,
-    ),
-    row(
-        "terminal.cursor_blink",
-        "Blinking cursor",
-        "A program can still ask for one when this is off.",
-        SWITCH,
-    ),
-    row(
-        "terminal.option_as_meta",
-        "Option as Meta",
-        "Option chords reach the terminal's program as Meta instead of typing characters.",
-        SWITCH,
-    ),
-    row(
-        "terminal.remain_on_exit",
-        "Keep a pane whose program exits",
-        "The pane stays, showing how it ended, instead of closing.",
-        SWITCH,
-    ),
-    row(
-        "terminal.padding_color",
-        "Padding colour",
-        "What colours the space round a terminal's grid.",
-        Control::Select(&[
-            ("background", "Background"),
-            ("extend", "Extend"),
-            ("extend-always", "Extend always"),
-        ]),
-    ),
-    row(
-        "terminal.popup_scope",
-        "Popup shell",
-        "One popup shell for each worktree, or one shared by all of them.",
-        Control::Segments(&[("worktree", "Per worktree"), ("global", "Shared")]),
-    ),
-    row(
-        "terminal.popup_size",
-        "Popup shell size",
-        "A preset's name, a share of the window, or a width and height.",
-        Control::Fixed,
-    ),
-    row(
-        "terminal.shell",
-        "Shell",
-        "The shell terminals run.",
-        Control::Fixed,
-    ),
-    row(
-        "terminal.scrollback",
-        "Scrollback",
-        "Lines of history a terminal keeps.",
-        Control::Fixed,
-    ),
-];
+const SIDEBAR: &[Group] = &[Group {
+    title: None,
+    rows: &[
+        row(
+            "sidebar.sort",
+            "Sidebar order",
+            "As you arranged projects and worktrees, or each project's most recently active worktrees and rows first, projects keeping your order: an agent moves up when its turn starts or ends, or when it starts waiting on you. The sidebar's sort button overrides this until it changes.",
+            Control::Segments(&[("manual", "Manual"), ("activity", "By activity")]),
+        ),
+        row(
+            "ui.project_icons",
+            "Project icons",
+            "Shows an icon beside each project in the sidebar. The icons you chose are kept while this is off.",
+            SWITCH,
+        ),
+        row(
+            "sidebar.hide_project_chevrons",
+            "Hide project chevrons",
+            "Leaves out the chevron before each project. Click the project's icon to fold it. Has no effect while project icons are off.",
+            Control::Toggle {
+                on: "true",
+                off: "false",
+            },
+        ),
+        row(
+            "github.show_new",
+            "New on GitHub",
+            "The issues and pull requests counted beside a project. Automatic is Everything for repositories you own, For me for others. Off never checks. A project's own menu can override this.",
+            Control::Segments(&[
+                ("auto", "Automatic"),
+                ("everything", "Everything"),
+                ("for_me", "For me"),
+                ("off", "Off"),
+            ]),
+        ),
+        row(
+            "sidebar.outside_processes",
+            "List processes Chasm didn't start",
+            "A process found working in a worktree gets a line in its card.",
+            Control::Toggle {
+                on: "all",
+                off: "none",
+            },
+        ),
+    ],
+}];
 
-const SYSTEM: &[Row] = &[row(
-    "power.keep_awake",
-    "Keep the machine awake while agents work",
-    "While any agent's turn runs. The display may still sleep.",
-    Control::Toggle {
-        on: "while_working",
-        off: "off",
+const TERMINAL: &[Group] = &[
+    Group {
+        title: Some("Text and colours"),
+        rows: &[
+            row(
+                "terminal.theme",
+                "Colours",
+                "The app theme's terminal colours, or Ghostty's config with its theme, font size and cursor, kept in step as it changes. Keys set here win over Ghostty's.",
+                Control::Segments(&[("app", "App theme"), ("ghostty", "Ghostty")]),
+            ),
+            row(
+                "terminal.font_family",
+                "Font",
+                "A monospaced family, or a list tried in order. Also the font of code, diffs and tool output.",
+                Control::Fixed,
+            ),
+            row(
+                "terminal.font_size",
+                "Font size",
+                "In points.",
+                Control::Step {
+                    step: 1.,
+                    min: chasm_config::TerminalFont::MIN_SIZE,
+                    max: chasm_config::TerminalFont::MAX_SIZE,
+                },
+            ),
+            row(
+                "terminal.line_height",
+                "Line height",
+                "As a multiple of the font size.",
+                Control::Step {
+                    step: 0.1,
+                    min: chasm_config::TerminalFont::MIN_LINE_HEIGHT,
+                    max: chasm_config::TerminalFont::MAX_LINE_HEIGHT,
+                },
+            ),
+            row(
+                "terminal.padding_color",
+                "Padding colour",
+                "What colours the space round a terminal's grid.",
+                Control::Select(&[
+                    ("background", "Background"),
+                    ("extend", "Extend"),
+                    ("extend-always", "Extend always"),
+                ]),
+            ),
+        ],
     },
-)];
+    Group {
+        title: Some("Behaviour"),
+        rows: &[
+            row(
+                "terminal.copy_on_select",
+                "Copy on select",
+                "Selecting text with the mouse copies it.",
+                SWITCH,
+            ),
+            row(
+                "terminal.option_as_meta",
+                "Option as Meta",
+                "Option chords reach the terminal's program as Meta instead of typing characters.",
+                SWITCH,
+            ),
+            row(
+                "terminal.cursor_blink",
+                "Blinking cursor",
+                "A program can still ask for one when this is off.",
+                SWITCH,
+            ),
+            row(
+                "terminal.scrollback",
+                "Scrollback",
+                "Lines of history a terminal keeps.",
+                Control::Fixed,
+            ),
+        ],
+    },
+    Group {
+        title: Some("Shell"),
+        rows: &[
+            row(
+                "terminal.shell",
+                "Shell",
+                "The shell terminals run.",
+                Control::Fixed,
+            ),
+            row(
+                "terminal.remain_on_exit",
+                "Keep a pane whose program exits",
+                "The pane stays, showing how it ended, instead of closing.",
+                SWITCH,
+            ),
+        ],
+    },
+    Group {
+        title: Some("Popup shell"),
+        rows: &[
+            row(
+                "terminal.popup_scope",
+                "Popup shell",
+                "One popup shell for each worktree, or one shared by all of them.",
+                Control::Segments(&[("worktree", "Per worktree"), ("global", "Shared")]),
+            ),
+            row(
+                "terminal.popup_size",
+                "Popup shell size",
+                "A preset's name, a share of the window, or a width and height.",
+                Control::Fixed,
+            ),
+        ],
+    },
+];
 
 /// A section of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -418,31 +483,26 @@ pub enum Section {
     Agents,
     Notifications,
     Appearance,
+    Sidebar,
     Terminal,
-    System,
+    Projects,
     Profiles,
     Keys,
     Commands,
-    Projects,
     All,
 }
 
 impl Section {
-    /// Those with controls, then those edited in the file.
-    const FORMS: [Self; 5] = [
+    /// Those changed on the page, then those mostly edited in the file.
+    const ORDINARY: [Self; 6] = [
         Self::Agents,
         Self::Notifications,
         Self::Appearance,
+        Self::Sidebar,
         Self::Terminal,
-        Self::System,
-    ];
-    const FILE: [Self; 5] = [
-        Self::Profiles,
-        Self::Keys,
-        Self::Commands,
         Self::Projects,
-        Self::All,
     ];
+    const ADVANCED: [Self; 4] = [Self::Profiles, Self::Keys, Self::Commands, Self::All];
 
     fn id(self) -> &'static str {
         match self {
@@ -450,7 +510,7 @@ impl Section {
             Self::Notifications => "notifications",
             Self::Appearance => "appearance",
             Self::Terminal => "terminal",
-            Self::System => "system",
+            Self::Sidebar => "sidebar",
             Self::Profiles => "profiles",
             Self::Keys => "keys",
             Self::Commands => "commands",
@@ -465,7 +525,7 @@ impl Section {
             Self::Notifications => "Notifications",
             Self::Appearance => "Appearance",
             Self::Terminal => "Terminal",
-            Self::System => "Power",
+            Self::Sidebar => "Sidebar",
             Self::Profiles => "Profiles",
             Self::Keys => "Keys",
             Self::Commands => "Scripts and popups",
@@ -482,7 +542,7 @@ impl Section {
             Self::Notifications => {
                 "Banners when an agent or a terminal program wants you while you aren't looking, and the sound of each kind."
             }
-            Self::Appearance | Self::Terminal | Self::System => "",
+            Self::Appearance | Self::Sidebar | Self::Terminal => "",
             Self::Profiles => {
                 "Profiles separate your accounts, such as work and personal, within one Chasm. Each has its own harness sign-ins, credentials and project roots, and the sidebar shows the active profile's projects."
             }
@@ -511,15 +571,19 @@ impl Section {
         }
     }
 
-    fn rows(self) -> &'static [Row] {
+    fn groups(self) -> &'static [Group] {
         match self {
             Self::Agents => AGENTS,
             Self::Notifications => NOTIFICATIONS,
             Self::Appearance => APPEARANCE,
             Self::Terminal => TERMINAL,
-            Self::System => SYSTEM,
+            Self::Sidebar => SIDEBAR,
             _ => &[],
         }
+    }
+
+    fn rows(self) -> impl Iterator<Item = &'static Row> {
+        self.groups().iter().flat_map(|group| group.rows)
     }
 
     /// The settings a section lists as they are in force, after its rows.
@@ -572,6 +636,7 @@ pub struct SettingsPage {
     /// The key whose menu is open.
     menu: Option<&'static str>,
     scroll: ScrollHandle,
+    nav_scroll: ScrollHandle,
     /// The key chasmd last refused to write, and why.
     refused: Option<(String, String)>,
     /// In-flight writes keyed by setting key, until chasmd publishes or refuses
@@ -586,6 +651,12 @@ pub struct SettingsPage {
     roots: Roots,
     /// Counts sound previews, the latest the one to play.
     preview_seq: u64,
+    /// The focus of what the page draws, by name: see [`Self::handle`].
+    handles: RefCell<HashMap<SharedString, FocusHandle>>,
+    /// The names in `handles` the keyboard's focus is on or within.
+    keyed: HashSet<SharedString>,
+    /// Whether what has focus is still to be scrolled into view.
+    reveal: Rc<Cell<bool>>,
     _observe: Vec<Subscription>,
 }
 
@@ -618,7 +689,7 @@ impl SettingsPage {
         (self.roots.sheet.as_ref()).is_some_and(|(sheet, _)| sheet.read(cx).has_path(cx))
     }
 
-    pub fn new(hub: Entity<SyncHub>, cx: &mut Context<Self>) -> Self {
+    pub fn new(hub: Entity<SyncHub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workspace = hub.update(cx, |hub, cx| hub.acquire(Topic::Workspace {}, cx));
         let last_config = match hub.read(cx).view(&workspace) {
             Some((View::Workspace(view), _)) => view.config.clone(),
@@ -632,6 +703,8 @@ impl SettingsPage {
             }),
             cx.observe(&hub, |_, _, cx| cx.notify()),
             style::observe_theme_colors(cx),
+            // A control can go while it has focus, as Reset does.
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
         ];
         if let Some(notifier) = Notifier::try_global(cx) {
             observe.push(cx.observe(&notifier, |_, _, cx| cx.notify()));
@@ -643,6 +716,7 @@ impl SettingsPage {
             section: Section::Agents,
             menu: None,
             scroll: ScrollHandle::new(),
+            nav_scroll: ScrollHandle::new(),
             refused: None,
             pending: HashMap::new(),
             next_pending: 0,
@@ -650,6 +724,9 @@ impl SettingsPage {
             config_rev: 0,
             roots: Roots::default(),
             preview_seq: 0,
+            handles: RefCell::default(),
+            keyed: HashSet::new(),
+            reveal: Rc::default(),
             _observe: observe,
         }
     }
@@ -847,6 +924,77 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// The focus of what the page calls `name`, kept from frame to frame.
+    fn handle(&self, name: &str, cx: &App) -> FocusHandle {
+        (self.handles.borrow_mut())
+            .entry(name.to_owned().into())
+            .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(false))
+            .clone()
+    }
+
+    /// `el`, a part of a section that holds controls: [`Self::keyed`] says
+    /// whether the keyboard is on one of them, and it scrolls into view as
+    /// Tab reaches one. Tab goes on from it after a click in it.
+    fn hold<E>(&self, name: &str, el: E, cx: &App) -> E
+    where
+        E: InteractiveElement + Styled + ParentElement,
+    {
+        self.hold_in(&self.scroll, self.handle(name, cx), el)
+    }
+
+    /// `el`, with `handle` its focus, scrolling into view in `scroll` as
+    /// Tab reaches it or something in it.
+    fn hold_in<E>(&self, scroll: &ScrollHandle, handle: FocusHandle, el: E) -> E
+    where
+        E: InteractiveElement + Styled + ParentElement,
+    {
+        let scroll = scroll.clone();
+        let reveal = self.reveal.clone();
+        el.relative().track_focus(&handle).child(
+            canvas(
+                move |bounds, window, cx| {
+                    if !reveal.get()
+                        || !window.last_input_was_keyboard()
+                        || !handle.contains_focused(window, cx)
+                    {
+                        return;
+                    }
+                    reveal.set(false);
+                    let by = scroll_by(
+                        bounds,
+                        scroll.bounds(),
+                        style::r(24.).to_pixels(window.rem_size()),
+                    );
+                    if by != px(0.) {
+                        let at = scroll.offset();
+                        let y = (at.y + by).clamp(-scroll.max_offset().y, px(0.));
+                        scroll.set_offset(point(at.x, y));
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+    }
+
+    /// Moves the focus to the next control or the one before. An open menu
+    /// or sheet keeps it.
+    fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() || self.roots.sheet.is_some() {
+            return cx.propagate();
+        }
+        match forward {
+            true => window.focus_next(cx),
+            false => window.focus_prev(cx),
+        }
+        self.reveal.set(true);
+        cx.notify();
+    }
+
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         match self.menu.take() {
             Some(_) => cx.notify(),
@@ -991,10 +1139,10 @@ impl SettingsPage {
         )
     }
 
-    fn nav(&self, config: &AppConfig, cx: &Context<Self>) -> Div {
+    fn nav(&self, config: &AppConfig, cx: &Context<Self>) -> Stateful<Div> {
         let item = |section: Section| {
             let on = self.section == section;
-            let marked = (section.rows().iter())
+            let marked = (section.rows())
                 .any(|row| problem(&config.diagnostics, row.key).is_some())
                 || (section == Section::Agents
                     && (agents::KEYS.iter())
@@ -1003,10 +1151,14 @@ impl SettingsPage {
                     && (config.settings.iter()).any(|s| {
                         section.lists(s) && problem(&config.diagnostics, &s.key).is_some()
                     }));
-            div()
-                .id(SharedString::from(format!("settings-nav-{}", section.id())))
+            let name = format!("settings-nav-{}", section.id());
+            let handle = self.handle(&name, cx).tab_stop(true);
+            self.hold_in(&self.nav_scroll, handle, div())
+                .id(SharedString::from(name))
+                .map(stop)
                 .relative()
                 .children(target(|| format!("settings-nav-{}", section.id())))
+                .flex_none()
                 .h(style::r(26.))
                 .px(style::r(8.))
                 .flex()
@@ -1025,27 +1177,31 @@ impl SettingsPage {
                 })
         };
         div()
-            .flex_none()
+            .id("settings-nav")
+            .track_scroll(&self.nav_scroll)
             .w(style::r(200.))
+            .min_w(style::r(150.))
             .h_full()
+            .overflow_y_scroll()
             .p(style::r(8.))
             .flex()
             .flex_col()
             .gap(style::r(2.))
             .border_r_1()
             .border_color(style::border())
-            .children(Section::FORMS.map(item))
+            .children(Section::ORDINARY.map(item))
             .child(
                 div()
+                    .flex_none()
                     .px(style::r(8.))
                     .pt(style::r(14.))
                     .pb(style::r(4.))
                     .ty(style::ty::MICRO)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::faint())
-                    .child("EDITED IN THE FILE"),
+                    .child("ADVANCED"),
             )
-            .children(Section::FILE.map(item))
+            .children(Section::ADVANCED.map(item))
     }
 
     fn row_visible(&self, row: &'static Row, setting: &Setting, config: &AppConfig) -> bool {
@@ -1075,23 +1231,26 @@ impl SettingsPage {
         let section = self.section;
         let away = self.away(config, cx);
         let find = |key: &str| config.settings.iter().find(|s| s.key == key);
-        let rows = (section.rows().iter()).filter_map(|row| {
-            let setting = find(row.key)?;
-            self.row_visible(row, setting, config)
-                .then(|| self.row(row, setting, config, away, cx))
+        let groups = section.groups().iter().enumerate().map(|(at, group)| {
+            let shown: Vec<_> = (group.rows.iter())
+                .filter_map(|row| Some((row, find(row.key)?)))
+                .filter(|(row, setting)| self.row_visible(row, setting, config))
+                .collect();
+            let last = shown.len().saturating_sub(1);
+            let rows = (shown.into_iter().enumerate()).map(|(at, (row, setting))| {
+                self.row(row, setting, config, away, cx)
+                    .when(at < last, |d| d.border_b_1())
+            });
+            div()
+                .flex()
+                .flex_col()
+                .children(group.title.map(|title| group_heading(title, at == 0)))
+                .when(group.title == Some(NEW_SESSIONS), |d| {
+                    d.children(self.agents(config, away, cx))
+                        .child(self.listed(config, cx).pb(style::r(12.)))
+                })
+                .children(rows)
         });
-        let listed: Vec<&Setting> = (config.settings.iter())
-            .filter(|s| section.lists(s))
-            .collect();
-        let list_title = match section {
-            Section::Agents => Some("Agent presets"),
-            _ => None,
-        };
-        let line = (listed.iter())
-            .filter(|s| s.source != Source::Default)
-            .find_map(|s| s.line);
-        let has_list = !section.rows().is_empty() || !listed.is_empty();
-        let in_file = section.rows().is_empty() || !listed.is_empty();
         div()
             .w_full()
             .max_w(style::r(760.))
@@ -1121,6 +1280,7 @@ impl SettingsPage {
                 div().pt(style::r(4.)).flex().child(
                     div()
                         .id("settings-docs")
+                        .map(stop)
                         .relative()
                         .children(target(|| "settings-docs"))
                         .cursor_pointer()
@@ -1147,47 +1307,63 @@ impl SettingsPage {
                 d.child(self.project_roots(config, away, cx))
             })
             .when(section == Section::Notifications, |d| {
-                d.children(Notifier::banner_state(cx).map(|banners| banners_row(banners, cx)))
+                d.children(Notifier::banner_state(cx).map(|banners| {
+                    self.hold("notifications.banners", banners_row(banners, cx), cx)
+                }))
             })
-            .when(section == Section::Agents, |d| {
-                d.children(self.agents(config, away, cx))
+            .children(groups)
+            .when(section.groups().is_empty(), |d| {
+                d.child(self.listed(config, cx))
             })
-            .children(rows)
-            .when(in_file, |d| {
-                d.child(
-                    div()
-                        .pt(style::r(if section.rows().is_empty() { 4. } else { 22. }))
-                        .pb(style::r(8.))
-                        .flex()
-                        .items_center()
-                        .gap(style::r(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .ty(style::ty::UI)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(style::text())
-                                .children(list_title),
-                        )
-                        .child(
-                            button(
-                                "settings-edit-section",
-                                if listed.is_empty() {
-                                    "Add in config.yaml"
-                                } else {
-                                    "Edit in config.yaml"
-                                },
-                            )
-                            .on_click(cx.listener(
-                                move |_, _: &ClickEvent, _, cx| {
-                                    cx.emit(SettingsEvent::OpenConfig(line))
-                                },
-                            )),
-                        ),
-                )
-                .child(self.table(&listed, has_list, &config.diagnostics, cx))
-            })
+    }
+
+    /// The settings the section lists as they are in force, with the way
+    /// to edit them in the file.
+    fn listed(&self, config: &AppConfig, cx: &Context<Self>) -> Div {
+        let section = self.section;
+        let listed: Vec<&Setting> = (config.settings.iter())
+            .filter(|s| section.lists(s))
+            .collect();
+        let title = (section == Section::Agents).then_some("Agent presets");
+        let line = (listed.iter())
+            .filter(|s| s.source != Source::Default)
+            .find_map(|s| s.line);
+        let edit = button(
+            "settings-edit-section",
+            match listed.is_empty() {
+                true => "Add in config.yaml",
+                false => "Edit in config.yaml",
+            },
+        )
+        .on_click(
+            cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::OpenConfig(line))),
+        );
+        let head = div()
+            .pt(style::r(if title.is_some() { 16. } else { 4. }))
+            .pb(style::r(8.))
+            .flex()
+            .items_center()
+            .gap(style::r(10.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .ty(style::ty::UI)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::text())
+                    .children(title),
+            )
+            .child(edit);
+        div()
+            .flex()
+            .flex_col()
+            .child(self.hold("listed", head, cx))
+            .child(self.table(
+                &listed,
+                title.is_some() || !listed.is_empty(),
+                &config.diagnostics,
+                cx,
+            ))
     }
 
     /// The roots chasmd lists repositories in, each with what scanning it
@@ -1287,6 +1463,7 @@ impl SettingsPage {
                 .when(at > 0, |d| d.border_t_1().border_color(style::border()))
                 .child(line)
                 .children(confirm)
+                .map(|d| self.hold(&format!("root-{at}"), d, cx))
         });
         let empty = if !self.roots.listed && roots.is_empty() {
             Some("Scanning…")
@@ -1361,7 +1538,7 @@ impl SettingsPage {
                 caption(style::fail(), format!("Not written: {why}")).pt(style::r(6.))
             }))
             .children(locked.map(|why| caption(style::faint(), why.to_owned()).pt(style::r(6.))))
-            .child(buttons)
+            .child(self.hold("roots-buttons", buttons, cx))
     }
 
     /// Settings as they are in force: the key, the value and where it
@@ -1463,13 +1640,14 @@ impl SettingsPage {
         let locked = lock_reason(away, setting);
         let wrong = problem(&config.diagnostics, key);
         let refused = self.refused_for(key);
-        let meta = self.key_line(
-            key,
-            setting,
-            config,
-            locked.is_none() && !matches!(row.control, Control::Fixed),
-            cx,
-        );
+        let group = SharedString::from(format!("settings-row-{key}"));
+        let resets = locked.is_none() && !matches!(row.control, Control::Fixed);
+        let meta = self
+            .key_line(key, setting, config, resets, cx)
+            .pt(style::r(1.))
+            .when(self.quiet(key, setting, config), |d| {
+                self.on_approach(d, &group, key)
+            });
         let note = |tone: gpui::Rgba, text: String| {
             div()
                 .pt(style::r(4.))
@@ -1477,16 +1655,25 @@ impl SettingsPage {
                 .text_color(tone)
                 .child(SharedString::from(text))
         };
-        div()
-            .py(style::r(11.))
+        self.hold(key, div(), cx)
+            .group(group.clone())
+            .child(Hover::probe(group))
+            .pt(style::r(13.))
+            // The key's line, kept free while it is hidden, is most of the
+            // room below.
+            .pb(style::r(7.))
             .flex()
             .items_start()
-            .gap(style::r(20.))
-            .border_b_1()
+            // The control goes under the text where both don't fit.
+            .flex_wrap()
+            .gap_x(style::r(20.))
+            .gap_y(style::r(6.))
             .border_color(style::border())
             .child(
                 div()
-                    .flex_1()
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .flex_basis(style::r(170.))
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -1525,8 +1712,10 @@ impl SettingsPage {
             .child(
                 div()
                     .flex_none()
+                    .max_w_full()
                     .min_h(style::r(26.))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(style::r(8.))
                     .children(locked.map(|why| {
@@ -1562,6 +1751,23 @@ impl SettingsPage {
             .map(|(_, why)| why.clone())
     }
 
+    /// Whether nothing about `key` needs saying unasked: the file leaves it
+    /// alone, and nothing is wrong with it.
+    fn quiet(&self, key: &str, setting: &Setting, config: &AppConfig) -> bool {
+        !matches!(setting.source, Source::File | Source::Channel)
+            && problem(&config.diagnostics, key).is_none()
+            && self.refused_for(key).is_none()
+    }
+
+    /// `el`, shown only while the pointer is on `group` or the keyboard in
+    /// what [`Self::hold`] calls `name`. It takes up its room throughout.
+    fn on_approach(&self, el: Div, group: &SharedString, name: &str) -> Div {
+        match self.keyed.contains(name) {
+            true => el,
+            false => Hover::revealed(el, group),
+        }
+    }
+
     /// The line under a setting: its key, where its value comes from, a
     /// click away from its line in the file, and Reset when `resets` and
     /// the file sets it.
@@ -1595,10 +1801,11 @@ impl SettingsPage {
             (Source::Default, _) => "default".to_owned(),
         };
         div()
-            .pt(style::r(3.))
+            .debug_selector(move || format!("settings-key-{key}"))
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(style::r(8.))
+            .gap_x(style::r(8.))
             .ty(style::ty::CAPTION)
             .text_color(style::faint())
             .child(div().ty(style::ty::CAPTION.mono()).child(key))
@@ -1607,7 +1814,8 @@ impl SettingsPage {
                     .id(SharedString::from(format!("settings-place-{key}")))
                     .text_color(source_tone(source))
                     .when(line.is_some(), |d| {
-                        d.cursor_pointer()
+                        d.map(stop)
+                            .cursor_pointer()
                             .hover(|s| s.text_color(style::text()))
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                 cx.emit(SettingsEvent::OpenConfig(line))
@@ -1619,6 +1827,7 @@ impl SettingsPage {
                 d.child(
                     div()
                         .id(SharedString::from(format!("settings-reset-{key}")))
+                        .map(stop)
                         .relative()
                         .children(target(|| format!("settings-reset-{key}")))
                         .cursor_pointer()
@@ -1629,9 +1838,11 @@ impl SettingsPage {
                                 cx,
                             )
                         })
-                        .on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| this.set(key, None, cx)),
-                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            // Reset goes with the key's line.
+                            window.focus(&this.handle(key, cx), cx);
+                            this.set(key, None, cx)
+                        }))
                         .child("Reset"),
                 )
             })
@@ -1671,9 +1882,10 @@ impl SettingsPage {
                     .into_any_element()
             }
             Control::Segments(options) => div()
-                .h(style::r(26.))
+                .min_h(style::r(26.))
                 .p(style::r(2.))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(style::r(2.))
                 .rounded(style::radius::R7)
@@ -1685,9 +1897,10 @@ impl SettingsPage {
                     let on = value == option;
                     div()
                         .id(SharedString::from(format!("settings-{key}-{option}")))
+                        .when(!locked, stop)
                         .relative()
                         .children(target(|| format!("settings-{key}-{option}")))
-                        .h_full()
+                        .h(style::r(20.))
                         .px(style::r(9.))
                         .flex()
                         .items_center()
@@ -1886,6 +2099,10 @@ impl SettingsPage {
                     let ok = !locked && to != now;
                     div()
                         .id(SharedString::from(format!("settings-{key}-{name}")))
+                        // The ring would be cut off by the stepper's edge.
+                        .when(!locked, |d| {
+                            d.tab_index(0).focus_visible(|s| s.bg(style::sel()))
+                        })
                         .relative()
                         .children(target(|| format!("settings-{key}-{name}")))
                         .h_full()
@@ -2106,10 +2323,14 @@ impl SettingsPage {
     ) -> AnyElement {
         let open = self.menu == Some(key) && !locked;
         let owner = (cx.entity_id(), key);
+        let trigger = format!("{key}-menu");
+        let focus = self.handle(&trigger, cx).tab_stop(!locked);
         let menu = open.then(|| {
             let rows = rows();
             let this = cx.entity().downgrade();
             let dismiss = this.clone();
+            let back = trigger.clone();
+            let trigger = trigger.clone();
             anchored_menu(
                 menu_panel(
                     &rows,
@@ -2117,14 +2338,14 @@ impl SettingsPage {
                         let this = this.clone();
                         move |pick: Option<String>, window, cx| {
                             let _ = this.update(cx, |this, cx| {
-                                window.focus(&this.focus, cx);
+                                window.focus(&this.handle(&trigger, cx), cx);
                                 this.pick(key, pick, cx);
                             });
                         }
                     },
                     move |window, cx| {
                         let _ = dismiss.update(cx, |this, cx| {
-                            window.focus(&this.focus, cx);
+                            window.focus(&this.handle(&back, cx), cx);
                             this.menu = None;
                             cx.notify();
                         });
@@ -2149,10 +2370,13 @@ impl SettingsPage {
                 div()
                     .id(SharedString::from(format!("settings-{key}")))
                     .debug_selector(move || format!("settings-{key}"))
+                    .track_focus(&focus)
+                    .focus_visible(|s| s.border_color(style::accent()))
                     .relative()
                     .children(target(|| format!("settings-{key}")))
                     .h(style::r(26.))
                     .min_w(style::r(120.))
+                    .max_w(style::r(240.))
                     .pl(style::r(10.))
                     .pr(style::r(8.))
                     .flex()
@@ -2195,11 +2419,26 @@ impl SettingsPage {
 }
 
 impl Render for SettingsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keyed = match window.last_input_was_keyboard() {
+            true => (self.handles.borrow().iter())
+                .filter(|(_, handle)| handle.contains_focused(window, cx))
+                .map(|(name, _)| name.clone())
+                .collect(),
+            false => HashSet::new(),
+        };
         let page = div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .on_action(
+                cx.listener(|this, _: &FocusNext, window, cx| this.step_focus(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusPrevious, window, cx| {
+                    this.step_focus(false, window, cx)
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -2231,7 +2470,8 @@ impl Render for SettingsPage {
                         div()
                             .relative()
                             .flex_1()
-                            .min_w_0()
+                            // The list of pages gives way first.
+                            .min_w(style::r(230.))
                             .h_full()
                             .child(
                                 div()
@@ -2357,7 +2597,6 @@ fn number(value: f32) -> String {
     }
 }
 
-/// A switch, on or off.
 /// Why a setting can't be changed from the page, if it can't.
 fn lock_reason(away: Option<Away>, setting: &Setting) -> Option<&'static str> {
     match (away, setting.lock) {
@@ -2379,6 +2618,7 @@ fn toggle(name: &str, on: bool, locked: bool) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("settings-{name}")))
         .debug_selector(move || selector.clone())
+        .when(!locked, stop)
         .relative()
         .children(target(|| format!("settings-{name}")))
         .flex_none()
@@ -2499,6 +2739,42 @@ fn banners_row(banners: Banners, cx: &Context<SettingsPage>) -> Div {
         )
 }
 
+/// The heading of a group of rows; `first` on its page or below others.
+fn group_heading(title: &'static str, first: bool) -> Div {
+    div()
+        .pt(style::r(if first { 8. } else { 16. }))
+        .pb(style::r(2.))
+        .ty(style::ty::MICRO)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::faint())
+        .child(SharedString::from(title.to_uppercase()))
+}
+
+/// `el`, a control Tab stops at, ringed while the keyboard is on it. Enter
+/// and Space click it.
+fn stop(el: Stateful<Div>) -> Stateful<Div> {
+    el.tab_index(0).focus_visible(|s| {
+        s.shadow(vec![
+            chasm_ui::shadow(style::accent().into(), 0., 0., 3.),
+            chasm_ui::shadow(style::bg().into(), 0., 0., 1.5),
+        ])
+    })
+}
+
+/// How far to scroll for `item` to be in `view`, `margin` from its edges;
+/// the top of one too tall for it.
+fn scroll_by(item: Bounds<Pixels>, view: Bounds<Pixels>, margin: Pixels) -> Pixels {
+    let above = view.top() + margin - item.top();
+    let below = item.bottom() + margin - view.bottom();
+    if above > px(0.) {
+        above
+    } else if below > px(0.) {
+        -below.min(-above)
+    } else {
+        px(0.)
+    }
+}
+
 /// The dev control's target for a control, its ID spelt with `-` where a
 /// key has `.`.
 fn target<S: Into<SharedString>>(id: impl FnOnce() -> S) -> Option<impl IntoElement> {
@@ -2510,6 +2786,7 @@ fn button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
     let named = id.clone();
     div()
         .id(id)
+        .map(stop)
         .relative()
         .children(target(|| named))
         .flex_none()
@@ -2570,7 +2847,14 @@ mod tests {
 
     #[test]
     fn every_row_names_a_key_of_its_own() {
-        let mut keys: Vec<_> = (Section::FORMS.iter())
+        // Every section is in the page's list, once.
+        let mut ids: Vec<_> = (Section::ORDINARY.iter().chain(&Section::ADVANCED))
+            .map(|s| s.id())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 10);
+        let mut keys: Vec<_> = (Section::ORDINARY.iter())
             .flat_map(|s| s.rows())
             .map(|r| r.key)
             .chain(agents::KEYS.iter().copied())
@@ -2702,7 +2986,8 @@ mod tests {
                 init(cx);
             });
             let hub = cx.update(|cx| SyncHub::global(cx));
-            let (page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
+            let (page, cx) =
+                cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
             publish_config(&hub, "", 1, cx);
             page.update(cx, |page, cx| page.show(Section::Notifications, cx));
             cx.run_until_parked();
@@ -2734,7 +3019,8 @@ mod tests {
             init(cx);
         });
         let hub = cx.update(|cx| SyncHub::global(cx));
-        let (_page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
+        let (_page, cx) =
+            cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
         publish_config(
             &hub,
             "agents:\n  order: [codex]\n  default_harness: codex\n",
@@ -2790,7 +3076,8 @@ mod tests {
             init(cx);
         });
         let hub = cx.update(|cx| SyncHub::global(cx));
-        let (_page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
+        let (_page, cx) =
+            cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
         publish_config(&hub, "", 1, cx);
         for id in [
             "settings-agents.hide_older_models.claude",
@@ -2818,6 +3105,91 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_control_scrolls_just_into_view() {
+        let at = |y: f32, h: f32| Bounds::new(point(px(0.), px(y)), gpui::size(px(10.), px(h)));
+        let view = at(100., 200.);
+        let by = |y, h| scroll_by(at(y, h), view, px(10.));
+        assert_eq!(by(150., 40.), px(0.));
+        assert_eq!(by(90., 40.), px(20.));
+        assert_eq!(by(280., 40.), px(-30.));
+        // The top of one taller than the view.
+        assert_eq!(by(150., 400.), px(-40.));
+    }
+
+    /// A setting's key is said unasked once the file sets it or has it
+    /// wrong, and otherwise only while the pointer or the keyboard is on
+    /// it, which moves nothing. Tab reaches the controls, and Space works
+    /// them.
+    #[gpui::test]
+    fn a_default_settings_key_waits_for_the_pointer_or_the_keyboard(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            chasm_ui::menu::init(cx);
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let hub = cx.update(|cx| SyncHub::global(cx));
+        let (page, cx) =
+            cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
+        publish_config(
+            &hub,
+            "sidebar:\n  sort: activity\n  outside_processes: 3\n",
+            1,
+            cx,
+        );
+        page.update_in(cx, |page, window, cx| {
+            page.show(Section::Sidebar, cx);
+            window.focus(&page.focus, cx);
+        });
+        cx.run_until_parked();
+        let quiet = |key: &str, cx: &mut gpui::VisualTestContext| {
+            page.read_with(cx, |page, cx| {
+                let config = page.config(cx).unwrap();
+                let setting = config.settings.iter().find(|s| s.key == key).unwrap();
+                page.quiet(key, setting, config)
+            })
+        };
+        assert!(!quiet("sidebar.sort", cx));
+        assert!(!quiet("sidebar.outside_processes", cx));
+        assert!(quiet("ui.project_icons", cx));
+
+        let below = "settings-sidebar.hide_project_chevrons";
+        let before = cx.debug_bounds(below).unwrap();
+        let keyed = |cx: &mut gpui::VisualTestContext| {
+            page.read_with(cx, |page, _| page.keyed.contains("ui.project_icons"))
+        };
+        assert!(!keyed(cx));
+        for _ in 0..40 {
+            if keyed(cx) {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        assert!(keyed(cx), "Tab reaches the row");
+        assert_eq!(cx.debug_bounds(below).unwrap(), before);
+        cx.simulate_keystrokes("shift-tab");
+        assert!(!keyed(cx));
+        cx.simulate_keystrokes("tab");
+        assert!(keyed(cx));
+
+        let space = gpui::Keystroke::parse("space").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: space.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: space });
+        let last = hub.read_with(cx, |hub, _| hub.acted().last().map(|(_, a)| a.clone()));
+        assert_eq!(
+            last,
+            Some(Action::SetConfig {
+                key: "ui.project_icons".to_owned(),
+                value: Some("false".to_owned()),
+            })
+        );
+    }
+
     #[gpui::test]
     fn theme_settings_rows_visibility_and_set_config(cx: &mut gpui::TestAppContext) {
         use chasm_client::Event;
@@ -2831,7 +3203,8 @@ mod tests {
             init(cx);
         });
         let hub = cx.update(|cx| SyncHub::global(cx));
-        let (page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
+        let (page, cx) =
+            cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
         let push_config = |yaml: &str, rev: u32, cx: &mut gpui::VisualTestContext| {
             use chasm_client::ConnState;
             use chasm_protocol::DaemonPhase;
@@ -2999,7 +3372,8 @@ mod tests {
             init(cx);
         });
         let hub = cx.update(|cx| SyncHub::global(cx));
-        let (page, cx) = cx.add_window_view(|_, cx| SettingsPage::new(hub.clone(), cx));
+        let (page, cx) =
+            cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
         let push_workspace = |yaml: &str, rev: u32, cx: &mut gpui::VisualTestContext| {
             let config = app_config_from_yaml(yaml);
             hub.update(cx, |hub, cx| {
