@@ -46,7 +46,8 @@ pub const SKILL_MD: &str = concat!(
      Use when the user wants a preview or a project icon, \
      mentions other agents, worktrees or terminal tabs, asks what an \
      agent did or said, wants work handed to another agent, or a process \
-     should outlive your turn; or when you must wait on CI, a deploy or a \
+     should outlive your turn; when a source should be checked periodically \
+     for matches; or when you must wait on CI, a deploy or a \
      long job and want chasm to wake you later instead of polling.\n",
     "---\n\n",
     include_str!("skill.md"),

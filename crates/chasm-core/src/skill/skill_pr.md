@@ -56,7 +56,8 @@ and pushing are visible to others, so the user confirms both first.
    user wants that, run:
 
    ```sh
-   chasm agent ci watch --success
+   chasm agent ci watch --head <full-sha-just-pushed> --success
    ```
 
-   Chasm wakes you when the checks finish; handle the result then.
+   Handle the signup result at once, including any failures, then yield.
+   Chasm wakes you when a check fails or all are green.

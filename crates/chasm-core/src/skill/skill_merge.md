@@ -16,7 +16,12 @@ another agent asked for the merge, and use `--keep` if the user did.
 2. Check `git status --porcelain`. If there are changes, stage them with
    `git add -A`, review the staged diff and commit using the project's
    commit conventions.
-3. Merge directly. Rely on the project's configured `pre_merge` hooks
+3. If the merge will remove the worktree, first write your report as a
+   message: what was wrong, what changed, and what you verified with the
+   results. Removal stops you mid-command. Chasm forwards the message you
+   wrote before your first merge attempt to your parent agent, and your
+   last message after it if you retried.
+4. Merge directly. Rely on the project's configured `pre_merge` hooks
    for merge checks. Don't run those checks separately.
 
    ```sh
@@ -33,12 +38,12 @@ another agent asked for the merge, and use `--keep` if the user did.
    it runs, it rebases and runs the hooks again on its own. If the user
    explicitly passed `--no-verify` or `-n`, use `--no-verify` only if the
    project permits it.
-   The merge lasts as long as this command: if the command is stopped or
-   times out, the merge is canceled and nothing lands. Give it a timeout
-   long enough for the hooks and the queue, or run it in the background.
-   If it had landed by then, Chasm tells you with your next prompt. Run
-   the command again to merge, or to remove a worktree left behind.
-4. If the merge fails, address the cause and retry step 3.
+   Stopping the command, or letting it time out, cancels the merge unless
+   it is already landing. Give it a timeout long enough for the hooks and
+   the queue, or run it in the background. If a stopped merge landed
+   anyway, Chasm tells you with your next prompt. Run the command again
+   to merge, or to remove a worktree left behind.
+5. If the merge fails, address the cause and retry step 4.
 
    - If a check fails, investigate it. For a genuine failure, fix it and
      commit the fix as in step 2.
@@ -52,8 +57,3 @@ another agent asked for the merge, and use `--keep` if the user did.
 With `--keep`, briefly report what landed. Removal stops the worktree's
 agents, closes its terminals and deletes its branch. Chasm keeps a snapshot
 for 30 days and automatically reports the merge to your parent agent.
-Removal stops you mid-command, so before running a removing merge, write
-your report as a message: what was wrong, what changed, and what you
-verified with the results. Chasm forwards the message you wrote before your
-first merge attempt in the merge report, and your last message after it if
-you retried.

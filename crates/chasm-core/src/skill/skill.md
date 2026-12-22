@@ -53,13 +53,10 @@ chasm agent send feature-x --file notes.md
 - The receiver sees who sent it. When you started the receiver, or you pass
   `--report`, Chasm sends you the last reply of the turn that took your
   prompt once it ends: into your turn if you are working, else starting
-  one. A Claude agent's turn that leaves a background subagent or command
-  running isn't reported: its report waits for the turn that work wakes
-  it for. Nor is a turn that arms a wake-up (`heartbeat add --in` or
-  `--at`) due within 10 minutes; the turn the wake-up starts is reported
-  either way. You also get a report if the agent fails or stops to
-  wait on the user, who sees its question in its own chat: don't ask it
-  again. Do independent work, then end your turn. Don't wait or poll. Check
+  one. Background work or a wake-up the agent armed can delay it. You also
+  get a report if the agent fails or stops to wait on the user, who sees its
+  question in its own chat: don't ask it again. Do independent work, then
+  end your turn. Don't wait or poll. Check
   children only after interruptions, to recover context, for a missing
   report or before wrapping up.
 - To an agent you didn't start, a message reports nothing back: use that
@@ -257,12 +254,14 @@ chasm agent heartbeat rm deploy
   wake you with reports.
 - A wake-up you arm while working on another agent's prompt carries that
   agent's report: the turn it starts is reported to it. A heartbeat
-  (`--every`) doesn't.
+  (`--every` or `--cron`) doesn't.
 
 ## Watch for something in the background
 
-When the user asks you to keep checking a source for something, propose a
-watch rather than a heartbeat: run `chasm skill watch` first and follow it.
+When the user wants a source checked periodically and to be told of
+matches, propose a watch: run `chasm skill watch` first and follow it. Use a
+heartbeat when you must act on the result yourself, or the check needs your
+tools or this conversation.
 
 ## History
 
