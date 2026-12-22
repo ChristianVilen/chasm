@@ -126,7 +126,9 @@ async function frames({ args, every }: Options): Promise<void> {
   mkdirSync(dir, { recursive: true });
   if (/\s/.test(dir)) die(`${dir}: a path with spaces can't be sent`);
   const out = logical(dir);
-  await ask(`capture-keys ${out} ${count} ${every} ${keys.join(" ")}`);
+  const [first, ...point] = keys;
+  if (first === "click") await ask(`capture-click ${out} ${count} ${every} ${point.join(" ")}`);
+  else await ask(`capture-keys ${out} ${count} ${every} ${keys.join(" ")}`);
   const drawn = readdirSync(out).filter((name) => /^[0-9][0-9]\.png$/.test(name)).sort();
   for (const name of drawn.length > 0 ? drawn : ["[0-9][0-9].png"]) print(`${out}/${name}`);
 }
