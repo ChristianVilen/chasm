@@ -42,7 +42,8 @@ pub const SKILL_MD: &str = concat!(
      watchers and other commands in terminal tabs or splits, and read \
      running terminals' screen and scrollback. Open local web \
      previews beside your chat, and read, click through and script them \
-     to check your work. Use when the user wants a preview, \
+     to check your work. Set a project's icon in the sidebar. \
+     Use when the user wants a preview or a project icon, \
      mentions other agents, worktrees or terminal tabs, asks what an \
      agent did or said, wants work handed to another agent, or a process \
      should outlive your turn; or when you must wait on CI, a deploy or a \

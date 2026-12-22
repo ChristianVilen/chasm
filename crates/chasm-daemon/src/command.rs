@@ -343,6 +343,8 @@ enum Prep {
     /// A `StopAgent`'s writes to the agent as of before its state was
     /// read, and whether chasm continues turns a rate limit failed.
     StopAgent(Option<StopAgentSeen>),
+    /// A `SetProjectIcon`'s icon as it is stored.
+    ProjectIcon(Result<Option<chasm_protocol::ProjectIcon>, Rejection>),
     ProjectWork(project_close::Owners),
     CloseProject(project_close::PreparedClose),
     /// The reports an `AddHeartbeat`'s wake-up carries on from the turn
@@ -466,6 +468,14 @@ fn prepare(
         prepared.default_modes = prepared.config.agents.default_mode.clone();
     }
     match action {
+        Action::SetProjectIcon { project, icon } => {
+            // Copies the image, or finds it in the repository.
+            let icon = (icon.as_ref())
+                .map(|icon| crate::project_icon::lasting(shared, project, icon))
+                .transpose()
+                .map_err(|reason| Rejection::BadProjectIcon { reason });
+            prepared.kind = Prep::ProjectIcon(icon);
+        }
         Action::CloseProject { plan, .. } => {
             prepared.kind = Prep::CloseProject(project_close::prepare_close(shared, plan)?);
         }
@@ -1580,7 +1590,10 @@ fn decide(
                 Err(reason) => rejected(reason),
             }
         }
-        Action::SetProjectIcon { project, icon } => {
+        Action::SetProjectIcon { project, .. } => {
+            let Prep::ProjectIcon(icon) = prepared.kind else {
+                unreachable!("the icon prepared before deciding")
+            };
             let kind: Option<String> = tx
                 .query_row(
                     "SELECT kind FROM projects WHERE project_id = ?1",
@@ -1592,6 +1605,10 @@ fn decide(
                 None => rejected(Rejection::NotFound {}),
                 Some(chasm_protocol::ProjectKind::Home) => rejected(Rejection::Unsupported {}),
                 Some(_) => {
+                    let icon = match icon {
+                        Ok(icon) => icon,
+                        Err(reason) => return Ok(rejected(reason)),
+                    };
                     let icon = (icon.as_ref())
                         .map(|icon| serde_json::to_string(icon).expect("an icon encodes"));
                     tx.execute(

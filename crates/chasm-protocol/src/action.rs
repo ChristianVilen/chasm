@@ -870,8 +870,10 @@ pub enum Action {
     /// for an unknown project and as `Unsupported` for Home.
     RenameProject { project: ProjectId, name: String },
     /// Gives the project `icon`, or without one lets it follow the images
-    /// in its repository again. Rejected as `NotFound` for an unknown
-    /// project and as `Unsupported` for Home.
+    /// in its repository again. An image that isn't one of those is copied,
+    /// so its file can go. Rejected as `NotFound` for an unknown project, as
+    /// `Unsupported` for Home and as `BadProjectIcon` for a file that isn't
+    /// an image.
     SetProjectIcon {
         project: ProjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1227,6 +1229,10 @@ pub enum Rejection {
     /// A prompt's attachment can't be sent, for `reason`: its file is
     /// missing from the store, say.
     BadAttachment {
+        reason: String,
+    },
+    /// The file can't be a project's icon, for `reason`.
+    BadProjectIcon {
         reason: String,
     },
     /// A heartbeat can't be added, for `reason`.

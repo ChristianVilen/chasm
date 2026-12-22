@@ -1531,6 +1531,57 @@ fn a_project_lists_the_images_its_repository_could_be_known_by() {
     assert_eq!(project(&app, index, &id).icon, Some(ProjectIcon::Letter {}));
     set(&mut app, None);
 
+    // The repository's own image is used where it is.
+    let image = |path: &Path| ProjectIcon::Image {
+        path: path.to_string_lossy().into_owned(),
+    };
+    set(&mut app, Some(image(&repo.join("logo.svg"))));
+
+    // Another is copied, and again once edited.
+    let drawn = repo.join("drawn.svg");
+    let copy = |app: &mut App, content: &str| {
+        let before = project(app, index, &id).icon;
+        fs::write(&drawn, content).unwrap();
+        let result = app.act(Action::SetProjectIcon {
+            project: id.clone(),
+            icon: Some(image(&drawn)),
+        });
+        assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+        app.wait("the copy", |app| project(app, index, &id).icon != before);
+        fs::remove_file(&drawn).unwrap();
+        let Some(ProjectIcon::Image { path }) = project(app, index, &id).icon else {
+            panic!("no image");
+        };
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        path
+    };
+    let first = copy(&mut app, "<svg/>");
+    let second = copy(&mut app, "<svg></svg>");
+    assert_ne!(first, second);
+
+    // A file that is no image, or gone, changes nothing.
+    fs::write(&drawn, "text").unwrap();
+    for path in [drawn.clone(), repo.join("gone.svg")] {
+        let result = app.act(Action::SetProjectIcon {
+            project: id.clone(),
+            icon: Some(image(&path)),
+        });
+        assert!(
+            matches!(
+                result,
+                ActResult::Rejected {
+                    reason: Rejection::BadProjectIcon { .. },
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+    }
+    assert_eq!(
+        project(&app, index, &id).icon,
+        Some(image(Path::new(&second)))
+    );
+
     let home = open(&mut app, live.env.home.path());
     let result = app.act(Action::SetProjectIcon {
         project: home,

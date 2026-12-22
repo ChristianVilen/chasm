@@ -184,6 +184,25 @@ pub(crate) enum Project {
         #[arg(long, conflicts_with = "name")]
         reset: bool,
     },
+    /// Set the icon a project has in the sidebar: an image, or the first
+    /// letter of its name
+    #[command(group = clap::ArgGroup::new("icon").required(true))]
+    Icon {
+        /// An SVG, PNG, JPEG, WebP or ICO file, best square. chasm keeps a
+        /// copy, unless it is a favicon or logo in the project's main
+        /// checkout, whose changes it follows
+        #[arg(group = "icon")]
+        image: Option<PathBuf>,
+        /// Show the first letter of the project's name
+        #[arg(long, group = "icon")]
+        letter: bool,
+        /// Go back to the image chasm finds in the repository
+        #[arg(long, group = "icon")]
+        reset: bool,
+        /// Any path inside the project; the current directory by default
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
     /// Make a new project: a new directory with git set up in it and an
     /// empty first commit, registered as a project. Prints it as `add`
     /// does
@@ -451,7 +470,9 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
                     },
                     init,
                 },
-                Project::Rename { .. } | Project::Refresh => unreachable!("matched above"),
+                Project::Rename { .. } | Project::Icon { .. } | Project::Refresh => {
+                    unreachable!("matched below")
+                }
             };
             match request(paths, asked)? {
                 Response::ProjectAdded {
@@ -499,6 +520,12 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
                 other => bail!(crate::unexpected("response", other)),
             }
         }
+        Ctl::Project(Project::Icon {
+            image,
+            letter,
+            reset: _,
+            project,
+        }) => return set_project_icon(paths, image, letter, &project),
         Ctl::Project(Project::Refresh) => match request(paths, ctl::Request::ProjectRefresh)? {
             Response::Done => {}
             other => bail!(crate::unexpected("response", other)),
@@ -683,6 +710,46 @@ fn print_profiles(report: &ctl::ProfileReport) {
     if !report.unknown.is_empty() {
         println!("{}", report.unknown);
     }
+}
+
+/// `chasm ctl project icon`: gives the project containing `project` `image`,
+/// its letter or, with neither, the automatic icon.
+fn set_project_icon(
+    paths: &ChannelPaths,
+    image: Option<PathBuf>,
+    letter: bool,
+    project: &std::path::Path,
+) -> Result<ExitCode> {
+    use chasm_protocol::{ActResult, Action, ProjectIcon, Rejection};
+    let icon = match image {
+        Some(image) => {
+            let path = chasm_core::os::canonicalize(&image)
+                .with_context(|| format!("cannot find {}", image.display()))?;
+            Some(ProjectIcon::Image {
+                path: path
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("the path is not UTF-8"))?,
+            })
+        }
+        None => letter.then_some(ProjectIcon::Letter {}),
+    };
+    let done = match &icon {
+        Some(ProjectIcon::Image { .. }) => "the project's icon is that image",
+        Some(ProjectIcon::Letter {}) => "the project's icon is its first letter",
+        None => "the project's icon is automatic",
+    };
+    let project = crate::act::project_id(paths, project)?;
+    let action = Action::SetProjectIcon { project, icon };
+    match crate::chasmd::Chasmd::connect(paths)?.act(action)? {
+        ActResult::Done { .. } => println!("{done}"),
+        ActResult::Rejected {
+            reason: Rejection::Unsupported {},
+            ..
+        } => bail!("Home's icon can't be changed"),
+        ActResult::Rejected { reason, .. } => bail!(crate::fmt::rejection(&reason)),
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn print_project_fields(

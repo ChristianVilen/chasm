@@ -675,6 +675,7 @@ pub fn describe(reason: &Rejection) -> String {
         }
         Rejection::Unsupported {} => "chasmd doesn't support this".into(),
         Rejection::BadAttachment { reason }
+        | Rejection::BadProjectIcon { reason }
         | Rejection::BadHeartbeat { reason }
         | Rejection::BadWatch { reason } => reason.clone(),
         Rejection::WatchChanged { reason, .. } => format!("the watch changed: {reason}"),

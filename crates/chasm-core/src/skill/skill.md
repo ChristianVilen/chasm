@@ -173,6 +173,24 @@ to rebase elsewhere. The agent stashes and restores local edits.
 `/worktree <tasks>` starts each task in a new worktree with its own
 agent, and `/coordinator` makes the agent coordinate the project's work.
 
+### Project icon
+
+When the user asks for an icon for a project in the sidebar, set it with:
+
+```sh
+chasm ctl project icon path/to/icon.svg   # an image, for the project you are in
+chasm ctl project icon --letter           # the first letter of its name
+chasm ctl project icon --reset            # the image found in its repository
+```
+
+`--project <path>` names another project by any path in it. Use an image the
+user names or one that stands for the project, such as an app icon in its
+repository. If they ask you to make one, write an SVG with a square
+`viewBox` in a temporary directory: Chasm keeps a copy. The icon is drawn 18
+px wide on light and dark backgrounds, so use one simple, bold shape on a
+filled, rounded background and no text. After editing the file, run the
+command again.
+
 ## Watch CI checks
 
 When asked to monitor CI or when the task depends on checks, finish pushing

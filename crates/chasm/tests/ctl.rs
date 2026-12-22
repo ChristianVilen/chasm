@@ -800,6 +800,23 @@ fn ctl_project_rename_and_add_name_cli() {
     assert!(ok, "{out}");
     assert!(out.contains("name=master\n"), "{out}");
     assert!(!out.contains("renamed="), "{out}");
+
+    // The icon takes an image, the letter or neither, and one of them.
+    let at = ["--project", repo.to_str().unwrap()];
+    let icon = |args: &[&str]| ctl(&[&["project", "icon"], args, &at].concat());
+    let image = repo.join("drawn.svg");
+    std::fs::write(&image, "<svg/>").unwrap();
+    let (ok, out) = icon(&[image.to_str().unwrap()]);
+    assert!(ok && out.contains("that image"), "{out}");
+    let (ok, out) = icon(&["--letter"]);
+    assert!(ok && out.contains("first letter"), "{out}");
+    let (ok, out) = icon(&["--reset"]);
+    assert!(ok && out.contains("automatic"), "{out}");
+    assert!(!icon(&[]).0);
+    assert!(!icon(&["--letter", "--reset"]).0);
+    std::fs::write(&image, "not an image").unwrap();
+    let (ok, out) = icon(&[image.to_str().unwrap()]);
+    assert!(!ok && out.contains("isn't an SVG"), "{out}");
 }
 
 /// The `chasm` under test; see [`chasm_fake::locate::own_bin`].

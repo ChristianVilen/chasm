@@ -39,6 +39,7 @@ pub fn rejection(reason: &Rejection) -> String {
         }
         Rejection::Unsupported {} => "the agent's harness doesn't support that".to_owned(),
         Rejection::BadAttachment { reason }
+        | Rejection::BadProjectIcon { reason }
         | Rejection::BadHeartbeat { reason }
         | Rejection::BadWatch { reason }
         | Rejection::CannotFork { reason }

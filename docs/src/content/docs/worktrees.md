@@ -14,7 +14,7 @@ Chasm organizes your workspace as a two-level hierarchy:
 
 Each worktree holds its own tabs, agents, and terminals, and displays its branch name, live agent status, and pull request status when a GitHub PR is open for that branch. You can drag projects and worktrees into any order you prefer, or switch the sidebar to sort worktrees by recent activity so branches that need your attention float to the top. Opening a new session leaves its worktree where it is; sending the first prompt moves it up.
 
-Each project has an icon beside its name. Chasm looks for a favicon, app icon or logo among the files in the repository, and uses the first letter of the project's name if there isn't one. If a logo comes with a `-dark` version, such as `icon.svg` and `icon-dark.svg`, Chasm shows the one that suits your theme. To pick another image from the repository, a file of your own or the letter, right-click the project and choose **Change icon…**.
+Each project has an icon beside its name. Chasm looks for a favicon, app icon or logo among the files in the repository, and uses the first letter of the project's name if there isn't one. If a logo comes with a `-dark` version, such as `icon.svg` and `icon-dark.svg`, Chasm shows the one that suits your theme. To pick another image from the repository, a file of your own or the letter, right-click the project and choose **Change icon…**. You can also ask an agent in the project to set or draw one, or run `chasm ctl project icon <image>` yourself. Chasm keeps a copy of an image that isn't one of those it found in the repository.
 
 ![Focused project in the sidebar showing worktrees, branches, PR status, and active sessions](../../assets/screenshots/sidebar-worktrees-narrow.png)
 
