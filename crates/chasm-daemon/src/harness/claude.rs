@@ -812,6 +812,16 @@ fn transcript(
     }
 }
 
+/// Whether the transcript of `sid` is on disk, or was put back there.
+pub(super) fn has_transcript(
+    shared: &Shared,
+    profile: &crate::profile::Profile,
+    session: &str,
+    sid: &str,
+) -> bool {
+    transcript(shared, profile, session, sid).is_ok()
+}
+
 /// [`claude_jsonl::restore`] of `copy`, its error said.
 fn restore(copy: &claude_jsonl::Recorded) -> Result<claude_jsonl::Restore, String> {
     claude_jsonl::restore(copy).map_err(|e| {

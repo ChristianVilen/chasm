@@ -9180,3 +9180,121 @@ fn history_leaves_out_what_side_chats_ran() {
         assert_eq!(found(&browsed), parents, "hidden: {hidden}");
     }
 }
+
+/// The file `name` of the fake Claude process that is run `run` of the
+/// only session: processes count from 0, runs from 1.
+fn process_file(live: &Live, name: &str, run: u32) -> PathBuf {
+    live.fake.path().join(format!("{name}-{}", run - 1))
+}
+
+/// The prompts run `run` of the only session read, in order.
+fn prompts_read(live: &Live, run: u32) -> Vec<String> {
+    fs::read_to_string(process_file(live, "received", run))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|v| v["type"] == "user")
+        .map(|v| match &v["message"]["content"] {
+            serde_json::Value::String(text) => text.clone(),
+            parts => parts[0]["text"].as_str().unwrap().to_owned(),
+        })
+        .collect()
+}
+
+/// Waits for `session`'s turn `n` of run `run` to end, and gives how.
+fn turn_end(live: &Live, session: SessionId, run: u32, n: u32) -> chasm_model::TurnOutcome {
+    let id = session.to_string();
+    let turn = chasm_model::TurnId {
+        run: RunSeq(run),
+        n,
+    };
+    let ended = || {
+        live.live_state(&id)
+            .last_turn_end
+            .filter(|e| e.turn == turn)
+    };
+    wait_until(&format!("turn {n} of run {run} to end"), || {
+        ended().is_some()
+    });
+    ended().unwrap().outcome
+}
+
+/// A Claude process that refuses prompts as signed out while `claude auth
+/// status` says it is signed in is replaced for the next prompt by one
+/// resuming the same conversation. The refused prompt isn't sent again by
+/// chasm, the next one goes out once, and a new process that is refused
+/// too isn't replaced until another prompt.
+#[test]
+fn a_claude_stuck_signed_out_is_restarted_for_the_next_prompt_once() {
+    use chasm_model::TurnOutcome;
+    let live = Live::new(&["### respond"; 3]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    app.act(send(session, "say one", SendMode::Queue));
+    assert_eq!(turn_end(&live, session, 1, 1), TurnOutcome::Completed {});
+    let provider = live.live_state(&id).provider_session.unwrap();
+
+    for run in [1, 2] {
+        fs::write(process_file(&live, "lost-login", run), "").unwrap();
+    }
+    app.act(send(session, "say two", SendMode::Queue));
+    assert_eq!(turn_end(&live, session, 1, 2), TurnOutcome::SignedOut {});
+    assert!(!process_file(&live, "record", 2).exists());
+
+    app.act(send(session, "say three", SendMode::Queue));
+    assert_eq!(turn_end(&live, session, 2, 1), TurnOutcome::SignedOut {});
+    assert_eq!(prompts_read(&live, 1), ["say one", "say two"]);
+    assert_eq!(prompts_read(&live, 2), ["say three"]);
+    // Refused again, it waits for the user.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!process_file(&live, "record", 3).exists());
+
+    app.act(send(session, "say four", SendMode::Queue));
+    assert_eq!(turn_end(&live, session, 3, 1), TurnOutcome::Completed {});
+    assert_eq!(prompts_read(&live, 2), ["say three"]);
+    assert_eq!(prompts_read(&live, 3), ["say four"]);
+    for run in [2, 3] {
+        let record = fs::read_to_string(process_file(&live, "record", run)).unwrap();
+        let record: serde_json::Value = serde_json::from_str(&record).unwrap();
+        let args: Vec<&str> = (record["args"].as_array().unwrap().iter())
+            .filter_map(|a| a.as_str())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--resume", provider.as_str()]),
+            "{args:?}"
+        );
+    }
+    assert_eq!(live.live_state(&id).provider_session, Some(provider));
+    assert_eq!(
+        user_texts(&live.timeline(&id)),
+        ["say one", "say two", "say three", "say four"]
+    );
+}
+
+/// A Claude that is signed out keeps its process, which refuses each
+/// prompt; once the user signs in, the next prompt reaches a new process,
+/// though the old one never finds the login.
+#[test]
+fn a_signed_out_claude_keeps_its_process_until_the_user_signs_in() {
+    use chasm_model::TurnOutcome;
+    let live = Live::new(&["### respond"; 2]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let marker = live.fake.path().join("signed-out");
+    fs::write(&marker, "").unwrap();
+    fs::write(process_file(&live, "lost-login", 1), "").unwrap();
+    for (n, text) in [(1, "say one"), (2, "say two")] {
+        app.act(send(session, text, SendMode::Queue));
+        assert_eq!(turn_end(&live, session, 1, n), TurnOutcome::SignedOut {});
+    }
+    assert_eq!(prompts_read(&live, 1), ["say one", "say two"]);
+    assert!(!process_file(&live, "record", 2).exists());
+
+    fs::remove_file(&marker).unwrap();
+    app.act(send(session, "say two", SendMode::Queue));
+    assert_eq!(turn_end(&live, session, 2, 1), TurnOutcome::Completed {});
+    assert_eq!(prompts_read(&live, 1), ["say one", "say two"]);
+    assert_eq!(prompts_read(&live, 2), ["say two"]);
+}

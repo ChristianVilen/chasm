@@ -316,6 +316,8 @@ struct Agent<'a, W: Write> {
     last: Option<String>,
     /// Where prompts read are logged.
     received: Option<std::path::PathBuf>,
+    /// Which process of its directory this is.
+    process: usize,
     /// Numbers ids, so each turn's are new.
     n: u64,
     open: Option<Open>,
@@ -406,10 +408,14 @@ fn settings() -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-/// Runs the loop for process `n` of its directory.
 /// The file in fake-claude's directory whose presence signs it out.
 pub const SIGNED_OUT: &str = "signed-out";
 
+/// `lost-login-<n>` in the fake's directory has the n-th process answer
+/// every prompt as signed out, whatever `claude auth status` says.
+const LOST_LOGIN: &str = "lost-login";
+
+/// Runs the loop for process `n` of its directory.
 pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Write) -> ! {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| {
@@ -496,6 +502,7 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
         transcript,
         last,
         received,
+        process: n,
         n: n as u64 * 1_000_000,
         open: None,
         prompt: None,
@@ -2111,10 +2118,14 @@ impl<W: Write> Agent<'_, W> {
             "cache_read_input_tokens": context.saturating_sub(903), "output_tokens": 60})
     }
 
-    /// Whether the directory says claude is signed out.
+    /// Whether the directory says claude is signed out, or that this
+    /// process alone lost its login.
     fn signed_out(&self) -> bool {
-        std::env::var_os("FAKE_CLAUDE_DIR")
-            .is_some_and(|dir| std::path::Path::new(&dir).join(SIGNED_OUT).exists())
+        std::env::var_os("FAKE_CLAUDE_DIR").is_some_and(|dir| {
+            let dir = std::path::Path::new(&dir);
+            dir.join(SIGNED_OUT).exists()
+                || dir.join(format!("{LOST_LOGIN}-{}", self.process)).exists()
+        })
     }
 
     /// What claude 2.1.325 answers any prompt with no login: a synthetic
@@ -2122,14 +2133,16 @@ impl<W: Write> Agent<'_, W> {
     fn not_logged_in(&mut self) {
         let n = self.next();
         let text = "Not logged in · Please run /login";
-        self.emit(json!({"type": "assistant", "message": {
+        let message = json!({"type": "assistant", "message": {
             "model": "<synthetic>", "id": format!("msg_{n}"), "type": "message",
             "role": "assistant", "content": [{"type": "text", "text": text}],
             "stop_reason": "stop_sequence",
             "usage": {"input_tokens": 0, "output_tokens": 0,
                 "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
         }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("msg_{n}-u"),
-            "error": "authentication_failed", "is_api_error_message": true}));
+            "error": "authentication_failed", "is_api_error_message": true});
+        self.record(&message);
+        self.emit(message);
         self.open = None;
         self.emit(
             json!({"type": "result", "subtype": "success", "is_error": true,

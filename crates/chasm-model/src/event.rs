@@ -671,7 +671,8 @@ pub enum RunOutcome {
     /// The agent process ended in response to a user-requested stop.
     Stopped {},
     /// The agent process exited because chasm stopped it to start it again
-    /// in a new run, to apply a change of the session's approvals mode.
+    /// in a new run, to apply a change of the session's approvals mode or
+    /// to have it find a login it couldn't use.
     Restarted {},
     /// The agent process exited because chasm stopped it after it waited
     /// too long for a prompt, to free its memory. The session goes on: the

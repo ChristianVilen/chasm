@@ -92,6 +92,10 @@ fn body(row: &SessionSummary, reason: &AttentionReason, preview: Option<&PeekPre
             let label = crate::chat::error_label::error_label(message);
             with("Turn failed", Some(label.as_deref().unwrap_or(message)))
         }
+        // Claude can say so while its profile is signed in.
+        AttentionReason::SignedOut {} if row.harness == chasm_model::Harness::Claude => {
+            crate::harness::signed_out_label(row.harness)
+        }
         AttentionReason::SignedOut {} => "Signed out: sign in to continue".to_owned(),
         AttentionReason::SpawnFailed { message } => with("Failed to start", Some(message)),
         AttentionReason::RunLost { .. } => "Stopped unexpectedly".to_owned(),
@@ -392,7 +396,7 @@ mod tests {
             ),
             (
                 AttentionReason::SignedOut {},
-                "Signed out: sign in to continue",
+                "Claude said it was signed out",
             ),
             (
                 AttentionReason::SetupStopped {

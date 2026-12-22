@@ -213,7 +213,6 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let harness = self.harness();
-        let name = harness.display_name();
         let can_act = self.mode == crate::chat::Mode::Active && self.hub.read(cx).state().can_act();
         let retry = self.retry_prompt(notice, cx).filter(|_| can_act);
         // Once chasmd finds it signed in, Try again is what's left to do.
@@ -246,6 +245,7 @@ impl ChatView {
             chasm_model::Harness::Pi => "type /login in Pi to sign in to a provider",
             _ => "sign in",
         };
+        let (title, detail) = signed_out_text(harness, signed_in, how);
         div()
             .flex()
             .flex_col()
@@ -266,17 +266,14 @@ impl ChatView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::strong())
                     .child(icon(Icon::Warn, style::icon::I13).text_color(style::fail()))
-                    .child(format!("Not signed in to {name}")),
+                    .child(title),
             )
             .child(
                 div()
                     .pl(style::r(21.))
                     .ty(style::ty::LABEL)
                     .text_color(style::text2())
-                    .child(format!(
-                        "{name} has no account to send the prompt with, so the turn didn't \
-                         start. Sign in opens a terminal where you {how}; then try again."
-                    )),
+                    .child(detail),
             )
             .child(
                 div()
@@ -745,9 +742,7 @@ pub(in crate::chat::rows) fn run_ended(outcome: &RunOutcome) -> String {
         } => format!("Agent ended by signal {s}"),
         RunOutcome::Exited { .. } => "Agent exited".to_owned(),
         RunOutcome::Stopped {} => "Agent stopped".to_owned(),
-        RunOutcome::Restarted {} => {
-            "Agent stopped to restart with the new approvals mode".to_owned()
-        }
+        RunOutcome::Restarted {} => "Agent stopped to restart".to_owned(),
         RunOutcome::IdleStopped {} => "Agent stopped while idle".to_owned(),
         RunOutcome::Interrupted {
             reason: InterruptReason::HostRestart,
@@ -814,9 +809,47 @@ pub(in crate::chat::rows) fn rewound(
     format!("Rewound to before “{prompt}”{files}{context}")
 }
 
+/// What the signed-out notice says: its title, and what to do, where `how`
+/// says how the harness's terminal signs in. Claude, unless chasmd finds it
+/// signed out (`signed_in` is false), isn't said to have no account: one of
+/// its processes can refuse a prompt for want of a login the profile has.
+fn signed_out_text(harness: chasm_model::Harness, signed_in: bool, how: &str) -> (String, String) {
+    let name = harness.display_name();
+    if signed_in && harness == chasm_model::Harness::Claude {
+        return (
+            format!("{name} couldn't use its sign-in"),
+            format!(
+                "{name} said it was signed out, so the turn didn't start. Try again; if it \
+                 says so again, sign in."
+            ),
+        );
+    }
+    (
+        format!("Not signed in to {name}"),
+        format!(
+            "{name} has no account to send the prompt with, so the turn didn't start. Sign in \
+             opens a terminal where you {how}; then try again."
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_claude_found_signed_out_is_said_to_have_no_account() {
+        use chasm_model::Harness;
+        let text = |harness, signed_in| signed_out_text(harness, signed_in, "sign in");
+        let (title, detail) = text(Harness::Claude, false);
+        assert_eq!(title, "Not signed in to Claude Code");
+        assert!(detail.contains("has no account"), "{detail}");
+        let (title, detail) = text(Harness::Claude, true);
+        assert_eq!(title, "Claude Code couldn't use its sign-in");
+        assert!(!detail.contains("no account"), "{detail}");
+        // Pi is never checked, so taken as signed in says nothing of it.
+        assert!(text(Harness::Pi, true).0.starts_with("Not signed in to"));
+    }
 
     #[test]
     fn a_rewind_lists_kept_rules_alongside_the_file_and_context_outcomes() {

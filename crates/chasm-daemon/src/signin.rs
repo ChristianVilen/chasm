@@ -155,7 +155,7 @@ pub(crate) fn signed_out(harness: Harness, success: bool, text: &str) -> bool {
         // `{"loggedIn": false, "authMethod": "none", …}`, exiting 1. It
         // counts an API key, a token in the environment and a cloud
         // provider as a login.
-        Harness::Claude => claude_logged_out(text),
+        Harness::Claude => claude_logged_in(text) == Some(false),
         // `Not logged in`, exiting 1.
         Harness::Codex => !success && text.lines().any(|l| l.trim() == "Not logged in"),
         // `Error: not signed in; run 'agy login' to sign in`, exiting 1.
@@ -164,14 +164,19 @@ pub(crate) fn signed_out(harness: Harness, success: bool, text: &str) -> bool {
     }
 }
 
-fn claude_logged_out(text: &str) -> bool {
-    let start = text.find('{');
-    let end = text.rfind('}');
-    let (Some(start), Some(end)) = (start, end) else {
-        return false;
-    };
-    serde_json::from_str::<Value>(&text[start..=end])
-        .is_ok_and(|v| v["loggedIn"] == Value::Bool(false))
+/// What `claude auth status --json` printed as `text` says, if it says.
+fn claude_logged_in(text: &str) -> Option<bool> {
+    let json = text.get(text.find('{')?..=text.rfind('}')?)?;
+    serde_json::from_str::<Value>(json).ok()?["loggedIn"].as_bool()
+}
+
+/// Whether Claude's status command, run now, says outright that it is
+/// signed in: unlike [`Logins::signed_out`], a failure or an unknown
+/// answer doesn't count as signed in. Waits for the command.
+pub(crate) fn claude_signed_in(check: &Check) -> bool {
+    status_args(Harness::Claude)
+        .and_then(|args| output(check, args))
+        .is_some_and(|(_, text)| claude_logged_in(&text) == Some(true))
 }
 
 /// Runs `check.program` with `args`, and gives whether it exited 0 and
@@ -359,6 +364,14 @@ echo 'Logged in using ChatGPT'"#,
             env: BTreeMap::new(),
         };
         assert_eq!(run(&check("/nonexistent/claude".into())), Login::In);
-        assert_eq!(run(&check(script(dir.path(), "exit 1"))), Login::In);
+        let failing = check(script(dir.path(), "exit 1"));
+        assert_eq!(run(&failing), Login::In);
+        assert!(!claude_signed_in(&failing), "taken as, not said to be");
+        let says = |answer: &str| {
+            claude_signed_in(&check(script(dir.path(), &format!("echo '{answer}'"))))
+        };
+        assert!(says(r#"{"loggedIn": true}"#));
+        assert!(!says(r#"{"loggedIn": false}"#));
+        assert!(!says("{}"));
     }
 }

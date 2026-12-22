@@ -653,6 +653,20 @@ fn located(harness: Harness, profile: &Profile) -> Option<crate::signin::Check> 
     })
 }
 
+/// Whether a new Claude process could go on with `session`'s conversation
+/// `native` signed in: its status command says now that its profile is,
+/// and its transcript is there to resume. Waits for the command.
+pub(crate) fn claude_can_restart(
+    shared: &Shared,
+    session: &str,
+    native: &str,
+) -> Result<bool, String> {
+    let (_, profile) = session_launcher(&shared.db(), &shared.settings.config(), session)?;
+    Ok(claude::has_transcript(shared, &profile, session, native)
+        && located(Harness::Claude, &profile)
+            .is_some_and(|check| crate::signin::claude_signed_in(&check)))
+}
+
 /// Checks again whether each harness is signed in, in every profile, and
 /// waits for the answers.
 pub(crate) fn recheck_logins(shared: &Shared) {

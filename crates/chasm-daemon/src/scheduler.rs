@@ -39,6 +39,10 @@
 //! queue for the new run; a turn running when the mode is switched
 //! finishes first, taking steers.
 //!
+//! A Claude process that ended its last turn signed out while Claude's
+//! status command says it is signed in is restarted the same way before
+//! the next prompt goes out ([`restart_for_login`]).
+//!
 //! A prompt, steer or not, goes out with the agent's notes ahead of it:
 //! each command of the agent's that the user stopped since a prompt last
 //! told it so ([`crate::stop_job`]). The notes are marked carried in the
@@ -424,6 +428,9 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             session,
             "chasmd-dispatch",
             move |shared, session, slot| {
+                if restart_for_login(shared, session, &run)? {
+                    return Ok(());
+                }
                 let committed = dispatch(shared, session, &run, &turn)?;
                 slot.again = !matches!(committed, Committed::No);
                 Ok(())
@@ -735,6 +742,27 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
     {
         return Ok(false);
     }
+    stop_to_restart(
+        shared,
+        session,
+        (&run, seq),
+        "for its approvals mode",
+        |tx| Ok(approvals(tx, session)?.is_some_and(|a| a.restart)),
+    )
+}
+
+/// Stops the session's current run `run`, found idle, to resume the
+/// session in a new one ([`resume_restarted`]), if `wanted` still holds in
+/// the transaction that records the stop and nothing is on its way to the
+/// run. Whether the run is being stopped.
+fn stop_to_restart(
+    shared: &Shared,
+    session: &str,
+    (run, seq): (&str, RunSeq),
+    why: &str,
+    wanted: impl FnOnce(&Connection) -> rusqlite::Result<bool>,
+) -> Result<bool, String> {
+    let sql = |e: rusqlite::Error| e.to_string();
     let requested = {
         let mut db = shared.db();
         let tx = db
@@ -745,14 +773,12 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
                  AND status = 'pending' AND kind IN ('user', 'raw'))",
-                [session, &run],
+                [session, run],
                 |r| r.get(0),
             )
             .map_err(sql)?;
         if on_its_way
-            || !approvals(&tx, session)
-                .map_err(sql)?
-                .is_some_and(|a| a.restart)
+            || !wanted(&tx).map_err(sql)?
             || crate::disposition::is_archived(&tx, session).map_err(sql)?
             || !matches!(
                 writable(&tx, &st, session, seq).map_err(sql)?,
@@ -761,15 +787,71 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
         {
             return Ok(false);
         }
-        let requested = crate::stop::request_restart(&tx, session, &run, now_ms())?;
+        let requested = crate::stop::request_restart(&tx, session, run, now_ms())?;
         tx.commit().map_err(sql)?;
         requested
     };
     if matches!(requested, crate::stop::Requested::Accepted) {
-        eprintln!("chasmd: session {session}: restarting run {run} for its approvals mode");
-        crate::stop::requested(shared, session, &run);
+        eprintln!("chasmd: session {session}: restarting run {run} {why}");
+        crate::stop::requested(shared, session, run);
     }
     Ok(true)
+}
+
+/// Whether `live`'s run `run` is idle after a turn it ended signed out,
+/// with nothing open that a new process would lose the answer to; its
+/// provider session, which a new run would resume.
+fn refused_signed_out(live: &LiveState, run: RunSeq) -> Option<&str> {
+    let end = live.last_turn_end.as_ref()?;
+    let refused = live.run == (RunState::Running { run })
+        && matches!(live.turn, TurnState::Idle {})
+        && live.open_requests.is_empty()
+        && end.turn.run == run
+        && Some(end.turn) == live.last_turn
+        && matches!(end.outcome, chasm_model::TurnOutcome::SignedOut {});
+    live.provider_session.as_deref().filter(|_| refused)
+}
+
+/// Restarts Claude's run `run` in a new one, for the queued prompts to go
+/// to, if its last turn ended signed out while Claude's status command says
+/// the profile is signed in: a Claude process can go on refusing prompts
+/// for want of a login that a new process finds. `true` while the run is
+/// being restarted, when nothing more goes to it.
+///
+/// Only a prompt queued after the refused one brings this about, and the
+/// new run has no refused turn of its own, so each prompt restarts Claude
+/// at most once; the refused prompt itself isn't sent again. Signed out for
+/// real, or when that can't be told, the prompt goes to the run as it is.
+/// The status command may take seconds, so this isn't for the scheduler's
+/// own thread.
+fn restart_for_login(shared: &Shared, session: &str, run: &str) -> Result<bool, String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    if crate::harness::session_harness(&shared.db(), session).map_err(sql)?
+        != chasm_model::Harness::Claude
+    {
+        return Ok(false);
+    }
+    let seq = crate::source::parse_run(run).ok_or_else(|| format!("bad run {run}"))?;
+    let live = shared.engine().live(session)?;
+    let Some(native) = refused_signed_out(&live, seq) else {
+        return Ok(false);
+    };
+    if !crate::harness::claude_can_restart(shared, session, native)? {
+        return Ok(false);
+    }
+    // The run may have moved on while the status command ran.
+    if !shared.state().session_blockers(session).is_empty()
+        || refused_signed_out(&shared.engine().live(session)?, seq).is_none()
+    {
+        return Ok(false);
+    }
+    stop_to_restart(shared, session, (run, seq), "to pick up its login", |tx| {
+        tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",
+            [session],
+            |r| r.get(0),
+        )
+    })
 }
 
 /// Resumes `session` from run `run`, which chasm stopped to restart it, on

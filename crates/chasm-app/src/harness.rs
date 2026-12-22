@@ -159,6 +159,27 @@ pub fn unavailable(harness: Harness, availability: &Availability) -> Option<(Str
     })
 }
 
+/// What an agent's row says once `harness` ended its turn signed out. A
+/// Claude process can say so while its profile is signed in, so that is
+/// put as what it said.
+pub fn signed_out_label(harness: Harness) -> String {
+    let name = short_name(harness);
+    match harness {
+        Harness::Claude => format!("{name} said it was signed out"),
+        _ => format!("Not signed in to {name}"),
+    }
+}
+
+/// What Chasm stops `harness`'s process to start it again for: a new
+/// approvals mode where the agent takes one only at launch, else a login
+/// the process couldn't use.
+pub fn restarted_to(harness: Harness) -> &'static str {
+    match harness.approvals_require_restart() {
+        true => "apply a new approvals mode",
+        false => "pick up its sign-in",
+    }
+}
+
 /// The command that signs in to `harness` in a terminal, as chasmd names
 /// it in `rows`, else its plain command on `PATH`.
 pub fn sign_in_command(rows: &[HarnessRow], harness: Harness) -> String {
