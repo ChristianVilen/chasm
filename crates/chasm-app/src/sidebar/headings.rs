@@ -493,7 +493,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         Some(GithubCounts::New { .. }) => (counts, None),
         _ => (None, counts),
     };
-    let git = project.group.kind.is_git() && cx.props.can_act;
+    let git = project.group.kind.is_git() && cx.props.lists_current;
     // What the button that shows on hover takes of the end.
     let branch = if git { BRANCH_ROOM } else { 0. };
     let heat = folded
@@ -679,6 +679,10 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             "project-{}",
             project.group.id.0
         )))
+        .debug_selector({
+            let id = heading_id.clone();
+            move || format!("project-{id}")
+        })
         .children(crate::dev_control::maybe_target(|| {
             format!("project-heading-{heading_id}")
         }))
@@ -1187,7 +1191,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
     };
     let tip = SharedString::from(tip);
     let group_name = SharedString::from(format!("zz-{id}"));
-    let actions = cx.props.can_act.then(|| {
+    let actions = cx.props.lists_current.then(|| {
         let wake = row_button(SharedString::from(format!("wake-{id}")), Icon::Undo, "Wake")
             .on_click(move |_: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -1199,7 +1203,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
     });
     // The hover strip covers the row's end; what it covers hides.
     let covered = |d: Div| {
-        d.when(cx.props.can_act, |d| {
+        d.when(cx.props.lists_current, |d| {
             d.group_hover(group_name.clone(), |s| s.invisible())
         })
     };

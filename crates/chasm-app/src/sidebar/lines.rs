@@ -605,20 +605,20 @@ pub(super) fn terminal_line(
     });
     let tag = lifecycle.as_ref().and_then(shell_tag);
     let flag = mark_flag(mark);
-    let can_act = cx.props.can_act;
+    let acts = cx.props.lists_current;
     let on_close = cx.on_event.clone();
     let group_name = SharedString::from(format!("ln-{id}"));
-    // The room kept for the close button doesn't depend on `can_act`, so the
+    // The room kept for the close button doesn't depend on `acts`, so the
     // name is cut at the same place whether or not the app can act.
     let reserves = close.is_some();
-    let covers = can_act && reserves;
+    let covers = acts && reserves;
     // The close button covers the line's end; what it covers hides.
     let covered = |d: Div| {
         d.when(covers, |d| {
             d.group_hover(group_name.clone(), |s| s.invisible())
         })
     };
-    let close = close.filter(|_| can_act).map(|terminal| {
+    let close = close.filter(|_| acts).map(|terminal| {
         row_actions(&group_name, selected, gpui::Rems::ZERO).child(
             row_button(
                 SharedString::from(format!("close-{terminal}")),

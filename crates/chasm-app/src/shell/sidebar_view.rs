@@ -54,7 +54,7 @@ pub(super) struct SidebarInputs {
     pub chosen_worktrees: Vec<WorktreeRef>,
     pub worktree: Option<WorktreeRef>,
     pub can_act: bool,
-    /// What acts on a listed session shows: chasmd takes actions and what
+    /// The buttons of rows and headings show: chasmd takes actions and what
     /// the sidebar lists is current, whatever chat still loads.
     pub lists_current: bool,
     /// The shells' marks other than none.
@@ -780,7 +780,7 @@ impl Shell {
             chosen_worktrees: self.chosen_worktrees.ids().to_vec(),
             worktree: self.shown_worktree().cloned(),
             can_act: self.hub.read(cx).state().can_act(),
-            lists_current: (self.hub.read(cx)).current(&[&self.index, &self.workspace]),
+            lists_current: self.lists_current(cx),
             marks,
             actions: self.actions_shown.sidebar.clone(),
             peek,

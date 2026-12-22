@@ -486,6 +486,8 @@ pub struct Shell {
     leaving: leaving::Leaving,
     /// The lines [`leaving`] tells are gone.
     gone: sidebar::focus::Gone,
+    /// Clicks on the sidebar's buttons that wait until the app can act.
+    waiting_clicks: Vec<SidebarEvent>,
     /// A repository being registered, to open a shell or an agent in
     /// once it is.
     opening: Option<(ActionId, Opens)>,
@@ -782,6 +784,7 @@ impl Shell {
             this.resume_checkout(cx);
             this.save_ui_state(cx);
             this.refresh_status(cx);
+            this.take_waiting_clicks(cx);
             cx.notify()
         })
         .detach();
@@ -1024,6 +1027,7 @@ impl Shell {
             closing: HashMap::new(),
             leaving: Default::default(),
             gone: Default::default(),
+            waiting_clicks: Vec::new(),
             opening: None,
             setting_up: None,
             notice: None,
@@ -2217,7 +2221,32 @@ impl Shell {
         }
     }
 
+    /// Whether chasmd takes actions and what the sidebar lists is current,
+    /// whatever chat loads.
+    fn lists_current(&self, cx: &App) -> bool {
+        (self.hub.read(cx)).current(&[&self.index, &self.workspace])
+    }
+
+    /// Does what the clicks made while a chat loaded asked for, once it
+    /// has. Those the connection was lost under are dropped.
+    fn take_waiting_clicks(&mut self, cx: &mut Context<Self>) {
+        if self.waiting_clicks.is_empty() {
+            return;
+        }
+        if !self.lists_current(cx) {
+            self.waiting_clicks.clear();
+        } else if self.hub.read(cx).state().can_act() {
+            for event in std::mem::take(&mut self.waiting_clicks) {
+                self.sidebar_event(event, cx);
+            }
+        }
+    }
+
     fn sidebar_event(&mut self, event: SidebarEvent, cx: &mut Context<Self>) {
+        if event.waits_to_act() && !self.hub.read(cx).state().can_act() && self.lists_current(cx) {
+            self.waiting_clicks.push(event);
+            return;
+        }
         match event {
             SidebarEvent::Select(selection) => {
                 self.chosen.clear();

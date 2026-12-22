@@ -300,3 +300,55 @@ fn a_closed_terminal_goes_with_the_first_word_of_it(cx: &mut TestAppContext) {
     index_delta(cx, 1, vec![Op::Remove(Key::Terminal { id: terminal })]);
     assert_eq!(count(cx), 3);
 }
+
+/// Archiving the session in view shows a chat that isn't loaded. The
+/// buttons of the headings and of the other terminals stay meanwhile, and
+/// a click on one waits for the chat.
+#[gpui::test]
+fn headings_and_terminals_keep_their_buttons_while_a_chat_loads(cx: &mut TestAppContext) {
+    let shell_row = terminal(9, "p", "/repo", TerminalKind::Shell);
+    let Row::Terminal(t) = &shell_row else {
+        unreachable!()
+    };
+    let terminal = t.id;
+    let tabs = vec![Binding::Terminal { terminal }];
+    let (_, cx) = shown(cx, vec![shell_row], tabs.clone());
+    layout(cx, 2, &[tabs.clone(), agents(&[1, 2, 3])].concat());
+    serve_chats(cx);
+    // Each shows with the pointer on its row.
+    let close = format!("close-{terminal}");
+    let line = format!("window-{}", id::<WindowId>(29));
+    let buttons = |cx: &mut VisualTestContext| {
+        [
+            (line.as_str(), close.as_str()),
+            ("worktree-/repo", "new-agent-/repo"),
+            ("worktree-/repo", "new-shell-/repo"),
+            ("project-p", "open-branch-p"),
+        ]
+        .map(|(row, button)| {
+            let row = bounds(cx, row.into()).unwrap_or_else(|| panic!("no {row}"));
+            let at = point(row.left() + px(30.), row.center().y);
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.run_until_parked();
+            bounds(cx, button.into()).unwrap_or_else(|| panic!("no {button}"))
+        })
+    };
+    let before = buttons(cx);
+    archive(cx, 3);
+    layout(cx, 3, &[tabs, agents(&[1, 2])].concat());
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    assert!(!hub.read_with(cx, |hub, _| hub.state().can_act()));
+    let during = buttons(cx);
+    assert_eq!(during[1..], before[1..]);
+    let closes = |cx: &mut VisualTestContext| {
+        (acted(cx).into_iter())
+            .filter(|(_, a)| matches!(a, Action::CloseTerminal { .. }))
+            .count()
+    };
+    let at = during[0].center();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    press(cx, at, 1);
+    assert_eq!(closes(cx), 0, "sent before the app can act");
+    serve_chats(cx);
+    assert_eq!(closes(cx), 1);
+}

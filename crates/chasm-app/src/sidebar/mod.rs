@@ -256,6 +256,15 @@ impl SidebarEvent {
             Self::Act(_, FocusOp::Archive | FocusOp::Wake) | Self::CloseShell(_)
         )
     }
+
+    /// Whether it is of a button that shows while a chat loads and does
+    /// what needs the app able to act. An [`Self::Act`] waits by itself.
+    pub fn waits_to_act(&self) -> bool {
+        matches!(
+            self,
+            Self::NewAgentIn(_) | Self::NewShell(_) | Self::CloseShell(_)
+        )
+    }
 }
 
 /// How a click chooses a session's line with others.
@@ -322,9 +331,10 @@ pub struct Props<'a> {
     pub chosen_worktrees: &'a [WorktreeRef],
     /// The worktree in view.
     pub worktree: Option<&'a WorktreeRef>,
-    /// Shells can be created and closed.
+    /// The app can act now, which it can't while a chat loads.
     pub can_act: bool,
-    /// The buttons of listed sessions show.
+    /// The buttons of rows and headings show, whatever chat loads. A click
+    /// on one waits for it.
     pub lists_current: bool,
     pub mark: &'a dyn Fn(TerminalId) -> Mark,
     /// What besides its row decides what a session's buttons offer.
@@ -1863,7 +1873,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let group = card.group;
     let on = cx.props.worktree == Some(worktree);
     let quiet = card.lines.is_empty();
-    let can_act = cx.props.can_act;
+    let acts = cx.props.lists_current;
     let chosen = cx.props.chosen_worktrees.contains(worktree);
     let name_color = match () {
         // Its name alone tells the worktree in view among the chosen.
@@ -1932,7 +1942,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     // While hovered, the row makes room for the strip: its inset and
     // buttons, then the row's own gap, so the name truncates sooner and
     // the diff stats stay clear of it.
-    let strip_room = 4. + 20. + if can_act { 2. * (1. + 20.) } else { 0. } + 7.;
+    let strip_room = 4. + 20. + if acts { 2. * (1. + 20.) } else { 0. } + 7.;
     let strip = Hover::revealed(
         div()
             .absolute()
@@ -1942,7 +1952,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             .gap(style::r(1.)),
         &group_name,
     )
-    .when(can_act, |strip| {
+    .when(acts, |strip| {
         strip
             .child(launch(
                 "new-agent",
