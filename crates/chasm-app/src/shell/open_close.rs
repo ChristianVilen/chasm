@@ -38,9 +38,21 @@ impl Shell {
         if !self.hub.read(cx).state().can_act() {
             return;
         }
+        self.place_shell(&worktree, cwd, cx);
+        self.select_worktree(worktree, cx);
+    }
+
+    /// Opens a shell in a new tab of `worktree`, which stays out of view
+    /// unless it is the selected one.
+    pub(super) fn place_shell(
+        &mut self,
+        worktree: &WorktreeRef,
+        cwd: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.layout(
             LayoutAction::Place {
-                target: workspace::target(&worktree),
+                target: workspace::target(worktree),
                 resource: PlaceResource::Shell { cwd },
                 at: Placement::NewTab {
                     name: None,
@@ -49,7 +61,6 @@ impl Shell {
             },
             cx,
         );
-        self.select_worktree(worktree, cx);
     }
 
     /// The main worktree of `project`, where its menu starts things.

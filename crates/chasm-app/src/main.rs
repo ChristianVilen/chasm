@@ -1,5 +1,6 @@
 mod actions;
 mod app_window;
+mod branch_picker;
 #[cfg(target_os = "linux")]
 mod browser_engine;
 mod changes;

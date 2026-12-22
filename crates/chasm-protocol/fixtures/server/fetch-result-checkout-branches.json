@@ -5,6 +5,7 @@
       "Ok": {
         "CheckoutBranches": {
           "github": true,
+          "base": "main",
           "branches": [
             {
               "name": "origin/search",

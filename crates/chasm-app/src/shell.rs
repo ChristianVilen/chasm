@@ -35,6 +35,7 @@ mod menu_command_tests;
 mod menu_commands;
 pub(crate) mod merge;
 mod navigation;
+mod open_branch;
 mod open_close;
 mod open_links;
 mod popup;
@@ -274,6 +275,15 @@ struct Ensuring {
 
 /// A sheet a menu asked for.
 enum PendingSheet {
+    /// The picker of a project's branches and pull requests.
+    Branches(ProjectId),
+    /// The same, to fill in a chat's form of a new worktree, filtered by
+    /// what was typed there.
+    BranchForForm {
+        chat: gpui::WeakEntity<ChatView>,
+        project: ProjectId,
+        query: String,
+    },
     /// The remove sheet, merging the worktree into its base first if
     /// `merge`.
     Remove {
@@ -484,6 +494,8 @@ pub struct Shell {
     sheet: Option<(gpui::AnyView, Subscription)>,
     /// Confirmed removals shown in the workspace while their sheet is closed.
     background_removals: HashMap<WorktreeRef, (Entity<RemoveWorktree>, Subscription)>,
+    /// The branches being opened, by the action that makes the worktree.
+    branches_opening: HashMap<ActionId, open_branch::Opening>,
     /// The cleanup sheet, kept while its removals run hidden.
     cleanup: Option<(Entity<Cleanup>, Subscription)>,
     /// A sheet a menu asked for, opened at the next render, which has the
@@ -990,6 +1002,7 @@ impl Shell {
             interaction: Interaction::default(),
             sheet: None,
             background_removals: HashMap::new(),
+            branches_opening: HashMap::new(),
             pending_sheet: None,
             edit_popup: None,
             #[cfg(test)]
@@ -1250,6 +1263,7 @@ impl Shell {
         self.note_visit();
         self.keep_live_projects(cx);
         self.save_ui_state(cx);
+        self.show_opened_branches(cx);
         // The project shown went to another profile: it stops showing.
         if (self.worktree.as_ref()).is_some_and(|w| !self.in_scope(&w.project)) {
             self.workspace_changed(cx);
@@ -2165,6 +2179,10 @@ impl Shell {
                 }
             }
             SidebarEvent::NewShell(worktree) => self.new_shell(worktree, cx),
+            SidebarEvent::OpenBranch(project) => {
+                self.pending_sheet = Some(PendingSheet::Branches(project));
+                cx.notify();
+            }
             SidebarEvent::CloseShell(id) => self.close_shell(id, cx),
             SidebarEvent::ToggleFold(project) => {
                 self.folds.toggle_fold(&project);
@@ -2995,6 +3013,14 @@ impl Shell {
             return;
         }
         let sheet: (gpui::AnyView, Subscription) = match pending {
+            PendingSheet::Branches(project) => {
+                return self.open_branches(Some(project), window, cx);
+            }
+            PendingSheet::BranchForForm {
+                chat,
+                project,
+                query,
+            } => return self.branch_for_form(chat, project, &query, window, cx),
             PendingSheet::Remove { worktree, merge } => {
                 if self.show_background_removal(&worktree, window, cx) {
                     return;

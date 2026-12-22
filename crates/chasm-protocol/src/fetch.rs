@@ -350,6 +350,10 @@ pub enum FetchBody {
         /// has something to read.
         #[serde(default, skip_serializing_if = "is_false")]
         github: bool,
+        /// What a new branch starts from when a create names no base;
+        /// none when that needs one, as on a detached HEAD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
         /// Those not fetched yet first, then the latest commit's first. A
         /// remote's branch is left out where a local one has its name.
         branches: Vec<CheckoutBranch>,

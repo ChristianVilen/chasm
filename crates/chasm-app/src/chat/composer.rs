@@ -1994,16 +1994,17 @@ impl ChatView {
                 || turn.unsupported
                 || idle_goal
                 || compact_hint.is_some();
-            let enabled = can_act && !empty && !blocked;
-            let label =
-                (login.then_some("Sign in"))
-                    .or(own)
-                    .unwrap_or(match (turn.running, mode) {
-                        (None, _) if follow_up => "Queue",
-                        (None, _) => "Send",
-                        (Some(_), SendMode::Steer) => "Steer",
-                        (Some(_), SendMode::Queue) => "Queue",
-                    });
+            let opens = empty && self.starts_without_prompt(cx);
+            let enabled = can_act && (!empty || opens) && !blocked;
+            let label = (login.then_some("Sign in"))
+                .or(opens.then_some("Open"))
+                .or(own)
+                .unwrap_or(match (turn.running, mode) {
+                    (None, _) if follow_up => "Queue",
+                    (None, _) => "Send",
+                    (Some(_), SendMode::Steer) => "Steer",
+                    (Some(_), SendMode::Queue) => "Queue",
+                });
             // An empty composer's button is plain rather than dimmed.
             let press = if enabled {
                 Press::Live

@@ -1,13 +1,15 @@
 //! Where a blank session's agent runs, besides where it is: in a new
 //! worktree, whose branch and base are two fields in the composer's head,
-//! or on a branch that exists or a pull request's. ⌘N turns the fields on and off; the
-//! project before them opens a menu of where else the agent can run (the
-//! main checkout, another worktree, a pull request, a branch), and a chevron after
-//! the base one of the branches to start from. Sending creates the
+//! or on a branch that exists or a pull request's. ⌘N turns the fields on
+//! and off; the project before them opens a menu of where else the agent
+//! can run (the main checkout, another worktree, a branch or pull request
+//! picked in [`crate::branch_picker`]), and a chevron after the base one of
+//! the branches to start from. Sending creates the
 //! worktree with the draft as its agent's first prompt, and the new
 //! agent's chat takes over while the setup goes on in it. A branch left
 //! empty is named from the prompt by chasmd before the worktree is made,
-//! which the head shows, with a way to stop it and keep the draft.
+//! which the head shows, with a way to stop it and keep the draft. With
+//! what to check out chosen, no prompt is needed: the agent waits for one.
 //!
 //! The branch field also takes `#123` or a pull request's URL, which start
 //! the agent on that pull request instead.
@@ -15,8 +17,7 @@
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    Action, CheckoutBranch, Checks, FetchBody, FetchError, FetchId, FetchReq, OpenPullRequest,
-    ProjectId, WorktreeRef,
+    Action, CheckoutBranch, FetchBody, FetchError, FetchId, FetchReq, ProjectId, WorktreeRef,
 };
 use chasm_ui::float::Floats as _;
 use chasm_ui::menu::MenuTrigger as _;
@@ -30,6 +31,7 @@ use super::facts::{Place, ProjectWorktree};
 use super::ui::text_button;
 use super::{ChatView, Mode};
 use crate::actions::worktree::{self, Outcome};
+use crate::branch_picker::{Picked, invalid_name};
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
@@ -52,11 +54,18 @@ actions!(
 const CONTEXT: &str = "LaunchField";
 /// The key context of the menu's filter.
 const PICKER: &str = "LaunchPicker";
+/// The entry that opens the picker of branches and pull requests.
+const FROM_PICKER: &str = "From branch or PR…";
+
+/// Whether `query` is typed to find the entry [`FROM_PICKER`], not a branch.
+fn names_from_picker(query: &str) -> bool {
+    let query = query.to_lowercase();
+    query.starts_with("from") && FROM_PICKER.to_lowercase().starts_with(&query)
+}
+
 /// Rows the menu shows before it scrolls.
 const ROWS: f32 = 9.;
 const ROW_HEIGHT: f32 = 28.;
-/// The most branches the menu of branches lists; typing narrows them.
-const BRANCHES: usize = 100;
 /// The most branches the location menu's filter finds.
 const BRANCHES_FOUND: usize = 5;
 
@@ -105,6 +114,15 @@ pub struct WorktreeFormChanged(pub bool);
 
 impl EventEmitter<WorktreeFormChanged> for ChatView {}
 
+/// The form asks its host for a branch or pull request to start on, from
+/// the picker filtered by `query`; [`ChatView::branch_picked`] takes it.
+pub struct PickBranch {
+    pub project: ProjectId,
+    pub query: String,
+}
+
+impl EventEmitter<PickBranch> for ChatView {}
+
 /// What the chat keeps of where its blank session starts.
 #[derive(Default)]
 pub(super) struct Launch {
@@ -143,6 +161,54 @@ struct Existing {
     name: String,
     /// It is a remote's.
     remote: bool,
+    /// Who wrote its latest commit and when, and its open pull request, as
+    /// they were when it was picked.
+    #[serde(default)]
+    author: String,
+    #[serde(default)]
+    at_ms: Option<i64>,
+    #[serde(default)]
+    pull: Option<u64>,
+}
+
+impl Existing {
+    fn local(name: String) -> Self {
+        Self {
+            name,
+            remote: false,
+            author: String::new(),
+            at_ms: None,
+            pull: None,
+        }
+    }
+
+    fn of(b: &CheckoutBranch) -> Self {
+        Self {
+            name: b.name.clone(),
+            remote: b.remote.is_some(),
+            author: b.author.clone(),
+            at_ms: b.at_ms,
+            pull: None,
+        }
+    }
+
+    /// What the worktree checks out: "checks out the remote branch · Ada,
+    /// 25m ago".
+    fn says(&self, now_ms: i64) -> String {
+        let what = match self.remote {
+            true => "checks out the remote branch",
+            false => "checks out the local branch",
+        };
+        let ago = self.at_ms.map(|at| crate::shell::ago(at, now_ms));
+        let last: Vec<String> = [Some(self.author.clone()).filter(|a| !a.is_empty()), ago]
+            .into_iter()
+            .flatten()
+            .collect();
+        match last.is_empty() {
+            true => what.to_owned(),
+            false => format!("{what} · {}", last.join(", ")),
+        }
+    }
 }
 
 /// A pull request the agent starts on, as the create asks for it.
@@ -158,8 +224,6 @@ struct Chosen {
 enum Kind {
     Location,
     Base,
-    Pulls,
-    Branches,
 }
 
 struct Picker {
@@ -186,11 +250,8 @@ struct NewWorktree {
     stopping: bool,
     error: Option<String>,
     branches: Remote<Vec<CheckoutBranch>>,
-    /// The remotes are being asked which branches they have.
-    asking: Option<FetchId>,
-    /// The remotes that didn't answer that.
-    unreachable: Vec<String>,
-    pulls: Remote<(String, Vec<OpenPullRequest>)>,
+    /// What an empty base means, once chasmd said.
+    default: Option<String>,
 }
 
 /// What a row of the menu does when picked.
@@ -198,9 +259,8 @@ struct NewWorktree {
 enum Pick {
     Worktree(WorktreeRef),
     NewWorktree,
-    FromPull,
-    /// The menu of branches, filtered by this.
-    FromBranch(String),
+    /// The picker of branches and pull requests, filtered by this.
+    FromPicker(String),
     Existing(Existing),
     /// The base.
     Branch(String),
@@ -216,10 +276,6 @@ struct PickRow {
     label: String,
     detail: Option<String>,
     checked: bool,
-    review: bool,
-    checks: Option<Checks>,
-    /// A problem, drawn as a band rather than a faint line.
-    alert: bool,
 }
 
 impl PickRow {
@@ -231,9 +287,6 @@ impl PickRow {
             label: label.into(),
             detail: None,
             checked: false,
-            review: false,
-            checks: None,
-            alert: false,
         }
     }
 
@@ -243,24 +296,6 @@ impl PickRow {
             pick: None,
             icon: None,
             ..Self::new(Pick::NewWorktree, Icon::Plus, label)
-        }
-    }
-
-    /// Why the list can't be shown: a band the eye catches.
-    fn alert(text: impl Into<String>) -> Self {
-        Self {
-            alert: true,
-            ..Self::note(text)
-        }
-    }
-
-    /// A choice that isn't available, with the reason on its right.
-    fn off(icon: Icon, label: impl Into<String>, why: impl Into<String>) -> Self {
-        Self {
-            pick: None,
-            icon: Some(icon),
-            detail: Some(why.into()),
-            ..Self::new(Pick::NewWorktree, icon, label)
         }
     }
 
@@ -293,53 +328,12 @@ fn filter_style() -> EditorStyle {
 
 /// A pull request typed: `#123`, or a GitHub pull request's URL.
 fn typed_pull(text: &str) -> Option<Chosen> {
-    let text = text.trim();
-    let number = match text.strip_prefix('#') {
-        Some(n) => n,
-        None => {
-            // `host/owner/name/pull/45` on github.com or an Enterprise
-            // host, then perhaps `/files`, `?w=1` or `#issuecomment-2`.
-            let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
-            let rest = rest.split(['?', '#']).next().unwrap_or_default();
-            let mut parts = rest.split('/');
-            match (
-                parts.next(),
-                parts.next(),
-                parts.next(),
-                parts.next(),
-                parts.next(),
-            ) {
-                (Some(host), Some(owner), Some(name), Some("pull"), Some(n))
-                    if host.contains('.') && !owner.is_empty() && !name.is_empty() =>
-                {
-                    n
-                }
-                _ => return None,
-            }
-        }
-    };
-    let number: u64 = number.parse().ok()?;
+    let typed = crate::branch_picker::typed_pull(text)?;
     Some(Chosen {
-        arg: text.to_owned(),
-        label: format!("#{number}"),
+        arg: text.trim().to_owned(),
+        label: format!("#{}", typed.number),
         title: String::new(),
     })
-}
-
-/// Whether git would refuse the name for a branch.
-fn invalid_name(name: &str) -> bool {
-    name.chars()
-        .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
-        || name.contains("..")
-        || name.contains("//")
-        || name.contains("@{")
-        || name.starts_with(['-', '/'])
-        || name.ends_with(['/', '.'])
-        || name.ends_with(".lock")
-        || name == "@"
-        || name.starts_with('.')
-        || name.contains("/.")
-        || name.contains(".lock/")
 }
 
 /// What is wrong with the branch typed.
@@ -423,9 +417,7 @@ impl ChatView {
                     stopping: false,
                     error: None,
                     branches: Remote::default(),
-                    asking: None,
-                    unreachable: Vec::new(),
-                    pulls: Remote::default(),
+                    default: None,
                 });
                 cx.emit(WorktreeFormChanged(true));
                 self.ask_branches(cx);
@@ -530,47 +522,7 @@ impl ChatView {
         }
     }
 
-    /// Has the remotes say which branches they have now. The list shows
-    /// what was fetched until they do.
-    fn ask_remotes(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = self.project_id() else {
-            return;
-        };
-        if self.launch.new.as_ref().is_none_or(|n| n.asking.is_some()) {
-            return;
-        }
-        let me = cx.weak_entity();
-        let id = self.hub.update(cx, |hub, _| {
-            let what = FetchReq::CheckoutBranches {
-                project,
-                ask_remotes: true,
-            };
-            hub.fetch_to(what, me, Self::launch_fetched)
-        });
-        if let Some(new) = &mut self.launch.new {
-            new.asking = Some(id);
-        }
-    }
-
-    fn ask_pulls(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = self.project_id() else {
-            return;
-        };
-        let me = cx.weak_entity();
-        let id = self.hub.update(cx, |hub, _| {
-            hub.fetch_to(FetchReq::PullRequests { project }, me, Self::launch_fetched)
-        });
-        if let Some(new) = &mut self.launch.new {
-            new.pulls = Remote {
-                req: Some(id),
-                answer: None,
-            };
-        }
-    }
-
     fn launch_fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
-        // Rows that come in above the selected one leave it selected.
-        let selected = self.selected_branch(cx);
         let Some(new) = &mut self.launch.new else {
             return;
         };
@@ -579,6 +531,9 @@ impl ChatView {
             other => format!("{other:?}"),
         };
         if Some(fetched.req) == new.branches.req {
+            if let Ok(FetchBody::CheckoutBranches { base, .. }) = &fetched.body {
+                new.default = base.clone();
+            }
             new.branches = Remote {
                 req: None,
                 answer: Some(match &fetched.body {
@@ -587,59 +542,8 @@ impl ChatView {
                     Err(e) => Err(why(e)),
                 }),
             };
-        } else if Some(fetched.req) == new.asking {
-            new.asking = None;
-            if let Ok(FetchBody::CheckoutBranches {
-                branches,
-                unreachable,
-                ..
-            }) = &fetched.body
-            {
-                new.branches = Remote {
-                    req: None,
-                    answer: Some(Ok(branches.clone())),
-                };
-                new.unreachable = unreachable.clone();
-            }
-        } else if Some(fetched.req) == new.pulls.req {
-            new.pulls = Remote {
-                req: None,
-                answer: Some(match &fetched.body {
-                    Ok(FetchBody::PullRequests { repo, pulls, .. }) => {
-                        Ok((repo.clone(), pulls.clone()))
-                    }
-                    Ok(other) => Err(format!("unexpected answer {other:?}")),
-                    Err(e) => Err(why(e)),
-                }),
-            };
-        } else {
-            return;
-        }
-        if let Some(name) = selected {
-            let at = (self.picker_rows(cx).iter())
-                .filter_map(|r| r.pick.as_ref())
-                .position(|p| matches!(p, Pick::Existing(b) if b.name == name));
-            if let (Some(at), Some(picker)) =
-                (at, self.launch.new.as_mut().and_then(|n| n.picker.as_mut()))
-            {
-                picker.selected = at;
-                picker.scroll.scroll_to_item(at);
-            }
         }
         cx.notify();
-    }
-
-    /// The branch the user moved the menu's selection to.
-    fn selected_branch(&self, cx: &App) -> Option<String> {
-        let at = self.launch.new.as_ref()?.picker.as_ref()?.selected;
-        if at == 0 {
-            return None;
-        }
-        let mut picks = self.picker_rows(cx).into_iter().filter_map(|r| r.pick);
-        match picks.nth(at) {
-            Some(Pick::Existing(branch)) => Some(branch.name),
-            _ => None,
-        }
     }
 
     // ---- the menu ----
@@ -682,22 +586,11 @@ impl ChatView {
         });
         new.filter.update(cx, |f, cx| f.set_text("", cx));
         let handle = new.filter.read(cx).focus_handle(cx);
-        let stale = match kind {
-            Kind::Pulls => new.pulls.answer.is_none() && new.pulls.req.is_none(),
-            Kind::Base | Kind::Branches => matches!(new.branches.answer, Some(Err(_))),
-            // The menu's pull request row and typed numbers depend on it.
-            Kind::Location => new.pulls.answer.is_none() && new.pulls.req.is_none(),
-        };
+        // The menu's typed names and the base's list depend on them.
+        let stale = matches!(new.branches.answer, Some(Err(_)));
         window.focus(&handle, cx);
         if stale {
-            match kind {
-                Kind::Pulls | Kind::Location => self.ask_pulls(cx),
-                _ => self.ask_branches(cx),
-            }
-        }
-        // Not for the location menu: a remote may ask for a key's touch.
-        if kind == Kind::Branches {
-            self.ask_remotes(cx);
+            self.ask_branches(cx);
         }
         cx.notify();
     }
@@ -790,15 +683,9 @@ impl ChatView {
                 new.existing = None;
                 self.close_picker(window, cx);
             }
-            Pick::FromPull => {
-                new.picker = None;
-                self.open_picker(Kind::Pulls, window, cx);
-            }
-            Pick::FromBranch(query) => {
-                new.picker = None;
-                let filter = new.filter.clone();
-                self.open_picker(Kind::Branches, window, cx);
-                filter.update(cx, |f, cx| f.set_text(&query, cx));
+            Pick::FromPicker(query) => {
+                self.close_picker(window, cx);
+                self.ask_for_branch(query, cx);
             }
             Pick::Existing(branch) => {
                 new.pull = None;
@@ -835,9 +722,12 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The branch the project's main checkout is on: what an empty base
-    /// means.
+    /// The branch an empty base means; until chasmd says, the one the
+    /// project's main checkout is on.
     fn default_branch(&self) -> Option<String> {
+        if let Some(base) = self.launch.new.as_ref().and_then(|n| n.default.clone()) {
+            return Some(base);
+        }
         self.facts
             .as_ref()?
             .worktrees
@@ -901,11 +791,7 @@ impl ChatView {
                 }
             }
         };
-        let existing = Existing {
-            name: b.name.clone(),
-            remote: b.remote.is_some(),
-        };
-        PickRow::new(Pick::Existing(existing), Icon::Branch, &b.name)
+        PickRow::new(Pick::Existing(Existing::of(b)), Icon::Branch, &b.name)
             .mono()
             .detail(detail)
     }
@@ -940,18 +826,9 @@ impl ChatView {
                         PickRow::new(Pick::NewWorktree, Icon::Plus, "New worktree")
                             .detail("named from your prompt"),
                     );
-                    rows.push(match &new.pulls.answer {
-                        Some(Err(why)) => PickRow::off(Icon::Pr, "From pull request…", why),
-                        _ => PickRow::new(Pick::FromPull, Icon::Pr, "From pull request…")
-                            .detail("a branch of a PR, forks too"),
-                    });
                     rows.push(
-                        PickRow::new(
-                            Pick::FromBranch(String::new()),
-                            Icon::Branch,
-                            "From branch…",
-                        )
-                        .detail("a local or remote branch"),
+                        PickRow::new(Pick::FromPicker(String::new()), Icon::Branch, FROM_PICKER)
+                            .detail("one that exists, forks too"),
                     );
                     let others: Vec<_> = facts.worktrees.iter().filter(|w| !w.main).collect();
                     if !others.is_empty() {
@@ -975,23 +852,8 @@ impl ChatView {
                             .and_then(|n| typed_pull(&format!("#{n}")))
                     });
                     if let Some(chosen) = typed.clone() {
-                        let listed = match &new.pulls.answer {
-                            Some(Ok((_, pulls))) if !query.contains('/') => Some(
-                                pulls
-                                    .iter()
-                                    .any(|p| format!("#{}", p.number) == chosen.label),
-                            ),
-                            _ => None,
-                        };
-                        if listed == Some(false) {
-                            rows.push(PickRow::note(format!(
-                                "No open pull request {}",
-                                chosen.label
-                            )));
-                        } else {
-                            let label = format!("Pull request {}", chosen.label);
-                            rows.push(PickRow::new(Pick::Pull(chosen), Icon::Pr, label));
-                        }
+                        let label = format!("Pull request {}", chosen.label);
+                        rows.push(PickRow::new(Pick::Pull(chosen), Icon::Pr, label));
                     }
                     rows.extend(hits.into_iter().map(shown));
                     // Only those with the text itself in them: a new name
@@ -1012,16 +874,15 @@ impl ChatView {
                                 .detail(query.clone()),
                         );
                     }
-                    if typed.is_none() {
-                        rows.push(
-                            PickRow::new(
-                                Pick::FromBranch(query.clone()),
-                                Icon::Branch,
-                                "From branch…",
-                            )
+                    let find = match &typed {
+                        _ if names_from_picker(&query) => String::new(),
+                        Some(chosen) if !query.contains('/') => chosen.label.clone(),
+                        _ => query.clone(),
+                    };
+                    rows.push(
+                        PickRow::new(Pick::FromPicker(find), Icon::Branch, FROM_PICKER)
                             .detail("look on the remotes too"),
-                        );
-                    }
+                    );
                 }
             }
             Kind::Base => {
@@ -1043,101 +904,6 @@ impl ChatView {
                     rows.push(row);
                 }
             }
-            Kind::Branches => match &new.branches.answer {
-                None => rows.push(PickRow::note("Loading branches…")),
-                Some(Err(e)) => rows.push(PickRow::alert(e.clone())),
-                Some(Ok(all)) => {
-                    let mut shown: Vec<_> = (all.iter().enumerate())
-                        .filter_map(|(at, b)| {
-                            let score = if query.is_empty() {
-                                Some(0)
-                            } else {
-                                chasm_core::fuzzy::score(
-                                    &query,
-                                    &format!("{} {}", b.name, b.author),
-                                )
-                            }?;
-                            Some((b, score, at))
-                        })
-                        .collect();
-                    shown.sort_by_key(|(_, score, at)| (-score, *at));
-                    let more = shown.len().saturating_sub(BRANCHES);
-                    rows.extend(
-                        (shown.into_iter().take(BRANCHES)).map(|(b, ..)| self.branch_row(b)),
-                    );
-                    if rows.is_empty() {
-                        rows.push(PickRow::note(if new.asking.is_some() {
-                            "No branch matches yet"
-                        } else {
-                            "No branch matches"
-                        }));
-                    } else if more > 0 {
-                        rows.push(PickRow::note(format!("{more} more: type to narrow them")));
-                    }
-                }
-            },
-            Kind::Pulls => match &new.pulls.answer {
-                None => rows.push(PickRow::note("Loading pull requests…")),
-                Some(Err(e)) => rows.push(PickRow::alert(e.clone())),
-                Some(Ok((repo, pulls))) => {
-                    let number = bare.parse::<u64>().ok();
-                    let mut shown: Vec<_> = pulls
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(at, p)| {
-                            let text = format!("{} {} {}", p.number, p.title, p.author);
-                            let score = if query.is_empty() {
-                                Some(0)
-                            } else {
-                                chasm_core::fuzzy::score(&bare, &text)
-                            }?;
-                            Some((p, score, at))
-                        })
-                        .collect();
-                    shown.sort_by_key(|(p, score, at)| {
-                        (Some(p.number) != number, !p.review_requested, -score, *at)
-                    });
-                    if shown.is_empty() {
-                        if let Some(chosen) = typed_pull(&query) {
-                            let label = format!("Pull request {}", chosen.label);
-                            rows.push(PickRow::new(Pick::Pull(chosen), Icon::Pr, label));
-                        } else if pulls.is_empty() {
-                            rows.push(PickRow::note(format!("{repo} has no open pull requests")));
-                        } else {
-                            rows.push(PickRow::note("No pull request matches"));
-                        }
-                    }
-                    for (p, ..) in shown {
-                        let chosen = Chosen {
-                            arg: p.url.clone(),
-                            label: format!("#{}", p.number),
-                            title: p.title.clone(),
-                        };
-                        let has = facts.worktrees.iter().any(|w| w.pr == Some(p.number));
-                        let mut tags = Vec::new();
-                        if p.draft {
-                            tags.push("draft".to_owned());
-                        }
-                        if !p.fork.is_empty() {
-                            tags.push(format!("fork · {}", p.fork));
-                        }
-                        if has {
-                            tags.push("has a worktree · opens it".to_owned());
-                        } else if !p.branch.is_empty() {
-                            tags.push(p.local_branch());
-                        }
-                        let mut row = PickRow::new(
-                            Pick::Pull(chosen),
-                            Icon::Pr,
-                            format!("#{} {}", p.number, p.title),
-                        )
-                        .detail(tags.join(" · "));
-                        row.review = p.review_requested;
-                        row.checks = p.checks;
-                        rows.push(row);
-                    }
-                }
-            },
         }
         rows
     }
@@ -1160,21 +926,6 @@ impl ChatView {
                     .rounded(style::radius::R5)
                     .ty(style::ty::LABEL);
                 let Some(pick) = row.pick.clone() else {
-                    if row.alert {
-                        return d
-                            .h_auto()
-                            .min_h(style::r(ROW_HEIGHT))
-                            .py(style::space::S6)
-                            .bg(style::alpha(style::wait(), 0.12))
-                            .text_color(style::text())
-                            .child(
-                                icon(Icon::Info, style::icon::I12)
-                                    .flex_none()
-                                    .text_color(style::wait()),
-                            )
-                            .child(div().min_w_0().child(SharedString::from(row.label)))
-                            .into_any_element();
-                    }
                     return d
                         .text_color(style::faint())
                         .children(row.icon.map(|i| {
@@ -1195,14 +946,6 @@ impl ChatView {
                 };
                 let selected = at == picker.selected;
                 at += 1;
-                let mark = row.checks.map(|checks| {
-                    let (glyph, color) = match checks {
-                        Checks::Passing => (Icon::ChecksPassing, style::run()),
-                        Checks::Failing => (Icon::ChecksFailing, style::fail()),
-                        Checks::Pending => (Icon::ChecksPending, style::wait()),
-                    };
-                    icon(glyph, style::icon::I9).text_color(color)
-                });
                 d.cursor_pointer()
                     .text_color(style::text())
                     .when(selected, |d| d.bg(style::sel()))
@@ -1226,19 +969,6 @@ impl ChatView {
                             .when(row.mono, |d| d.ty(style::ty::CODE))
                             .child(SharedString::from(row.label)),
                     )
-                    .children(mark)
-                    .when(row.review, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .px(style::space::S6)
-                                .rounded(style::radius::R4)
-                                .bg(style::alpha(style::accent(), 0.16))
-                                .ty(style::ty::CAPTION)
-                                .text_color(style::accent())
-                                .child("Review"),
-                        )
-                    })
                     .child(div().flex_1())
                     .children(row.detail.map(|t| {
                         div()
@@ -1259,23 +989,6 @@ impl ChatView {
                 "Find a worktree, or type a branch name, #123 or a PR link",
             ),
             Kind::Base => (Some("Start from".to_owned()), "Filter branches"),
-            Kind::Branches => (
-                Some(if new.asking.is_some() {
-                    "Branches · checking the remotes…".to_owned()
-                } else if !new.unreachable.is_empty() {
-                    format!(
-                        "Branches · couldn't reach {}, may be out of date",
-                        new.unreachable.join(", ")
-                    )
-                } else {
-                    "Branches".to_owned()
-                }),
-                "Filter by branch or author",
-            ),
-            Kind::Pulls => (
-                Some("Pull requests".to_owned()),
-                "Filter, or paste a number or link",
-            ),
         };
         let empty = new.filter.read(cx).text().is_empty();
         let panel = div()
@@ -1313,20 +1026,7 @@ impl ChatView {
                     )
                     .on_action(cx.listener(Self::picker_pick))
                     .on_action(cx.listener(|this, _: &PickerClose, window, cx| {
-                        let inner = this
-                            .launch
-                            .new
-                            .as_ref()
-                            .and_then(|n| n.picker.as_ref())
-                            .is_some_and(|p| matches!(p.kind, Kind::Pulls | Kind::Branches));
-                        if inner {
-                            if let Some(new) = &mut this.launch.new {
-                                new.picker = None;
-                            }
-                            this.open_picker(Kind::Location, window, cx);
-                        } else {
-                            this.close_picker(window, cx);
-                        }
+                        this.close_picker(window, cx)
                     }))
                     .m(style::space::S8)
                     .h(style::r(30.))
@@ -1393,14 +1093,7 @@ impl ChatView {
                     .child(hint(&["↑", "↓"], "choose"))
                     .child(hint(&["↵"], "use"))
                     .child(div().flex_1())
-                    .child(hint(
-                        &["esc"],
-                        if matches!(picker.kind, Kind::Pulls | Kind::Branches) {
-                            "back"
-                        } else {
-                            "close"
-                        },
-                    ))
+                    .child(hint(&["esc"], "close"))
             });
         deferred(
             anchored()
@@ -1414,6 +1107,70 @@ impl ChatView {
         )
         .with_priority(1)
         .into_any_element()
+    }
+
+    /// Asks the host for a branch or pull request from the picker.
+    fn ask_for_branch(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.launching() {
+            return;
+        }
+        if let Some(project) = self.project_id() {
+            cx.emit(PickBranch { project, query });
+        }
+    }
+
+    /// Fills the form in with what was picked. What has a worktree starts
+    /// an agent there instead.
+    pub fn branch_picked(&mut self, what: &Picked, cx: &mut Context<Self>) {
+        let Some(new) = self.launch.new.as_mut().filter(|n| n.op.is_none()) else {
+            return;
+        };
+        let mut named = String::new();
+        (new.pull, new.existing) = (None, None);
+        match what {
+            Picked::Worktree(at) => {
+                self.dismiss_worktree_form(cx);
+                cx.emit(WorktreeChosen(at.clone()));
+                return cx.notify();
+            }
+            Picked::Branch(b) => {
+                new.existing = Some(Existing {
+                    name: b.name.clone(),
+                    remote: b.remote.is_some(),
+                    author: b.author.clone(),
+                    at_ms: b.at_ms,
+                    pull: b.pull,
+                });
+            }
+            Picked::Pull(p) => {
+                new.pull = Some(Chosen {
+                    arg: p.url.clone(),
+                    label: format!("#{}", p.number),
+                    title: p.title.clone(),
+                });
+            }
+            Picked::New(name) => named = name.clone(),
+        }
+        new.error = None;
+        new.branch.update(cx, |e, cx| e.set_text(&named, cx));
+        cx.notify();
+    }
+
+    /// Whether the form says what to check out, so that it can start
+    /// without a prompt.
+    pub(super) fn starts_without_prompt(&self, cx: &App) -> bool {
+        self.launch.new.as_ref().is_some_and(|new| {
+            new.pull.is_some()
+                || new.existing.is_some()
+                || Self::types_remote_branch(new, cx)
+                || typed_pull(new.branch.read(cx).text()).is_some()
+        })
+    }
+
+    fn change_branch(&self, can_act: bool, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        text_button("launch-change-branch", "Change", can_act).when(can_act, |b| {
+            b.on_click(cx.listener(|this, _, _, cx| this.ask_for_branch(String::new(), cx)))
+        })
     }
 
     // ---- send ----
@@ -1492,7 +1249,8 @@ impl ChatView {
             .map(|d| d.attachments().to_vec())
             .unwrap_or_default();
         // The problem under the head says what, when there is one.
-        let error = if prompt.is_empty() && attachments.is_empty() {
+        let chosen = as_is || pull.is_some();
+        let error = if prompt.is_empty() && attachments.is_empty() && !chosen {
             Some("Write a prompt to start with.")
         } else if self.problem(cx).is_some() {
             Some("")
@@ -1728,16 +1486,7 @@ impl ChatView {
                         .child(SharedString::from(chosen.title.clone())),
                 )
                 .child(div().flex_1())
-                .child(
-                    text_button("launch-change-pull", "Change", can_act).when(can_act, |b| {
-                        b.on_menu_click(
-                            self.picker_owner(cx),
-                            cx.listener(|this, _, window, cx| {
-                                this.open_picker(Kind::Pulls, window, cx)
-                            }),
-                        )
-                    }),
-                )
+                .child(self.change_branch(can_act, cx))
                 .into_any_element()
         } else if let Some(branch) = &new.existing {
             div()
@@ -1754,27 +1503,21 @@ impl ChatView {
                         .text_color(style::accent())
                         .child(SharedString::from(branch.name.clone())),
                 )
-                .child(
+                .children(branch.pull.map(|n| {
                     div()
                         .flex_none()
+                        .text_color(style::run())
+                        .child(SharedString::from(format!("#{n}")))
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
                         .text_color(style::faint())
-                        .child(if branch.remote {
-                            "remote branch, fetched on send"
-                        } else {
-                            "existing branch"
-                        }),
+                        .child(SharedString::from(branch.says(crate::sidebar::now_ms()))),
                 )
                 .child(div().flex_1())
-                .child(
-                    text_button("launch-change-branch", "Change", can_act).when(can_act, |b| {
-                        b.on_menu_click(
-                            self.picker_owner(cx),
-                            cx.listener(|this, _, window, cx| {
-                                this.open_picker(Kind::Branches, window, cx)
-                            }),
-                        )
-                    }),
-                )
+                .child(self.change_branch(can_act, cx))
                 .into_any_element()
         } else {
             let typed = typed_pull(new.branch.read(cx).text());
@@ -1859,7 +1602,7 @@ impl ChatView {
                     div()
                         .flex_none()
                         .text_color(style::faint())
-                        .child("remote branch, fetched on send"),
+                        .child("checks out the remote branch"),
                 )
             } else {
                 row.child(div().flex_none().text_color(style::faint()).child("from"))
@@ -1959,10 +1702,7 @@ impl ChatView {
                 vec![
                     link("launch-reuse", "Use that branch")
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            let branch = Existing {
-                                name: name.clone(),
-                                remote: false,
-                            };
+                            let branch = Existing::local(name.clone());
                             this.launch_pick(Pick::Existing(branch), window, cx)
                         }))
                         .into_any_element(),
@@ -2105,128 +1845,127 @@ mod tests {
         }
     }
 
+    fn blank(chat: &mut ChatView, cx: &mut Context<ChatView>) {
+        let mut session = crate::chat::tests::facts(chasm_model::Harness::Claude, "/repo".into());
+        session.blank = true;
+        session.project = Some(ProjectId("p".into()));
+        session.place = Some(Place::Main);
+        chat.facts = Some(session);
+        assert!(chat.toggle_new_worktree(cx));
+    }
+
     #[gpui::test]
-    fn a_picked_branch_is_checked_out_as_it_is(cx: &mut gpui::TestAppContext) {
-        use crate::chat::tests::{asked, facts, live};
+    fn a_picked_branch_is_checked_out_as_it_is_and_needs_no_prompt(cx: &mut gpui::TestAppContext) {
+        use crate::chat::tests::{asked, live};
         let (chat, cx) = asked(cx, live(1, ""));
-        let branch = |name: &str, remote: Option<&str>, at_ms| CheckoutBranch {
-            name: name.into(),
-            remote: remote.map(str::to_owned),
-            author: "Ada".into(),
-            at_ms,
-        };
-        let answer = |chat: &mut ChatView, req, branches, cx: &mut Context<ChatView>| {
-            let body = Ok(FetchBody::CheckoutBranches {
-                github: false,
-                branches,
-                unreachable: vec![],
-            });
-            chat.launch_fetched(&Fetched { req, body }, cx);
-        };
-        let picks = |chat: &ChatView, cx: &App| -> Vec<String> {
-            (chat.picker_rows(cx).into_iter())
-                .filter(|r| r.pick.is_some())
-                .map(|r| r.label)
-                .collect()
-        };
-        let fetched = vec![
-            branch("origin/fix/search", Some("origin"), Some(2)),
-            branch("main", None, Some(1)),
-            branch("old", None, Some(0)),
-        ];
-        chat.update_in(cx, |chat, window, cx| {
-            let mut session = facts(chasm_model::Harness::Claude, "/repo".into());
-            session.blank = true;
-            session.project = Some(ProjectId("p".into()));
-            session.place = Some(Place::Main);
-            chat.facts = Some(session);
-            assert!(chat.toggle_new_worktree(cx));
-            let req = chat.launch.new.as_ref().unwrap().branches.req.unwrap();
-            answer(chat, req, fetched.clone(), cx);
-            assert_eq!(
-                chat.base_branches(chat.launch.new.as_ref().unwrap()),
-                ["main", "old"]
-            );
-
-            // The location menu finds branches by what is typed.
-            chat.open_picker(Kind::Location, window, cx);
-            let filter = chat.launch.new.as_ref().unwrap().filter.clone();
-            filter.update(cx, |f, cx| f.set_text("search", cx));
-            assert_eq!(
-                picks(chat, cx),
-                ["origin/fix/search", "New worktree", "From branch…"]
-            );
-
-            // The selected branch stays so when the remotes add one.
-            chat.launch_pick(Pick::FromBranch(String::new()), window, cx);
-            chat.picker_move(2, cx);
-            assert_eq!(chat.selected_branch(cx).as_deref(), Some("old"));
-            let req = chat.launch.new.as_ref().unwrap().asking.unwrap();
-            let mut now = fetched.clone();
-            now.insert(0, branch("origin/late", Some("origin"), None));
-            answer(chat, req, now, cx);
-            assert_eq!(picks(chat, cx)[0], "origin/late");
-            assert_eq!(chat.selected_branch(cx).as_deref(), Some("old"));
+        chat.update(cx, |chat, cx| {
+            blank(chat, cx);
+            // Nothing says what to start on yet.
+            assert!(!chat.starts_without_prompt(cx));
+            assert!(chat.start_worktree(cx));
+            let new = chat.launch.new.as_ref().unwrap();
+            assert_eq!(new.error.as_deref(), Some("Write a prompt to start with."));
 
             // A base set before is not sent with a branch that exists.
-            let base = chat.launch.new.as_ref().unwrap().base.clone();
+            let base = new.base.clone();
             base.update(cx, |e, cx| e.set_text("old", cx));
-            chat.picker_move(-2, cx);
-            chat.picker_pick(&PickerPick, window, cx);
-            let session = chat.session;
-            chat.actions
-                .update(cx, |a, cx| a.edited(session, "Review it", cx));
+            let picked = Picked::Branch(crate::branch_picker::Branch {
+                name: "origin/fix/search".into(),
+                remote: Some("origin".into()),
+                author: "Ada".into(),
+                at_ms: None,
+                pull: Some(7),
+            });
+            chat.branch_picked(&picked, cx);
+            assert!(chat.starts_without_prompt(cx));
+            let shown = chat.launch.new.as_ref().unwrap().existing.clone().unwrap();
+            assert_eq!(shown.says(0), "checks out the remote branch · Ada");
             assert!(chat.start_worktree(cx));
         });
         let acted = cx.update(|_, cx| crate::sync::SyncHub::global(cx).read(cx).acted().to_vec());
         match acted.last().map(|(_, a)| a) {
-            Some(Action::CreateWorktree { name, base, pr, .. }) => {
+            Some(Action::CreateWorktree {
+                name,
+                base,
+                pr,
+                prompt,
+                agent,
+                ..
+            }) => {
                 assert_eq!(name, "origin/fix/search");
-                assert_eq!((base, pr), (&None, &None));
+                assert_eq!((base, pr, prompt), (&None, &None, &None));
+                assert!(agent);
             }
             other => panic!("{other:?}"),
         }
     }
 
-    #[test]
-    fn a_pull_request_is_a_number_or_a_url() {
-        assert_eq!(typed_pull("#123").map(|c| c.label), Some("#123".into()));
-        assert_eq!(
-            typed_pull("https://github.com/o/r/pull/45/").map(|c| c.label),
-            Some("#45".into())
-        );
-        for url in [
-            "https://github.com/o/r/pull/45/files",
-            "https://github.com/o/r/pull/45#issuecomment-1",
-            "https://github.com/o/r/pull/45?w=1",
-        ] {
+    #[gpui::test]
+    fn the_menu_finds_branches_and_hands_what_is_typed_to_the_picker(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::chat::tests::{asked, live};
+        let (chat, cx) = asked(cx, live(1, ""));
+        let queries = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let queries = queries.clone();
+            cx.subscribe(&chat, move |_, pick: &PickBranch, _| {
+                queries.borrow_mut().push(pick.query.clone())
+            })
+            .detach();
+        });
+        let branch = |name: &str, remote: Option<&str>| CheckoutBranch {
+            name: name.into(),
+            remote: remote.map(str::to_owned),
+            author: "Ada".into(),
+            at_ms: Some(0),
+        };
+        let labels = |chat: &ChatView, cx: &App| -> Vec<String> {
+            (chat.picker_rows(cx).into_iter())
+                .filter(|r| r.pick.is_some())
+                .map(|r| r.label)
+                .collect()
+        };
+        chat.update_in(cx, |chat, window, cx| {
+            blank(chat, cx);
+            let req = chat.launch.new.as_ref().unwrap().branches.req.unwrap();
+            let body = Ok(FetchBody::CheckoutBranches {
+                github: false,
+                base: Some("main".into()),
+                branches: vec![
+                    branch("origin/fix/search", Some("origin")),
+                    branch("main", None),
+                ],
+                unreachable: vec![],
+            });
+            chat.launch_fetched(&Fetched { req, body }, cx);
             assert_eq!(
-                typed_pull(url).map(|c| c.label),
-                Some("#45".into()),
-                "{url}"
+                chat.base_branches(chat.launch.new.as_ref().unwrap()),
+                ["main"]
             );
-        }
-        assert_eq!(
-            typed_pull("https://ghe.acme.test/o/r/pull/45").map(|c| c.label),
-            Some("#45".into())
-        );
-        assert!(typed_pull("https://github.com/o/r/pull/").is_none());
-        assert!(typed_pull("feature/pull/45").is_none());
-        assert!(typed_pull("https://github.com/o/r/pull/files").is_none());
-        assert!(typed_pull("123").is_none());
-        assert!(typed_pull("feature/x").is_none());
+            chat.open_picker(Kind::Location, window, cx);
+            let filter = chat.launch.new.as_ref().unwrap().filter.clone();
+            filter.update(cx, |f, cx| f.set_text("search", cx));
+            assert_eq!(
+                labels(chat, cx),
+                ["origin/fix/search", "New worktree", FROM_PICKER]
+            );
+            filter.update(cx, |f, cx| f.set_text("12", cx));
+            assert_eq!(labels(chat, cx), ["Pull request #12", FROM_PICKER]);
+            chat.picker_move(1, cx);
+            chat.picker_pick(&PickerPick, window, cx);
+            assert!(chat.launch.new.as_ref().unwrap().picker.is_none());
+        });
+        assert_eq!(*queries.borrow(), ["#12"]);
     }
 
     #[test]
-    fn git_refuses_these_names() {
-        for bad in [
-            "a b", "a..b", "-a", "a/", "a.lock", "a~1", "a//b", "a@{1}", "@", ".a", "a/.b",
-            "a.lock/b",
-        ] {
-            assert!(invalid_name(bad), "{bad}");
-        }
-        for good in ["fix/utf8-paths", "a.b", "v1"] {
-            assert!(!invalid_name(good), "{good}");
-        }
+    fn the_branch_pickers_entry_is_found_by_its_own_words() {
+        assert!(names_from_picker("from"));
+        assert!(names_from_picker("From branch"));
+        assert!(!names_from_picker("f"));
+        assert!(!names_from_picker("from-cache"));
+        assert!(!names_from_picker("branch"));
+        assert!(!names_from_picker(""));
     }
 }

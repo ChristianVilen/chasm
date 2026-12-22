@@ -414,6 +414,9 @@ impl Shell {
                                 crate::cleanup::Scope::Project(project),
                             ));
                         }
+                        menu::Pick::OpenBranch(project) => {
+                            this.open_branches(Some(project), window, cx)
+                        }
                         menu::Pick::SetUpGit(project) => this.set_up_git(&project, cx),
                         menu::Pick::NewAgent(project) => {
                             if let Some(worktree) = this.main_worktree(&project) {

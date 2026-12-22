@@ -173,6 +173,8 @@ pub enum Cmd {
     MaximiseChanges,
     /// Asks for the name of a project's new worktree.
     NewWorktree,
+    /// The picker of a project's branches and pull requests.
+    OpenBranch,
     /// Opens the config file in the user's editor.
     OpenConfig,
     /// Looks for a newer release, or shows the one found.
@@ -437,6 +439,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["next-attention"], &["Space"], "next agent that needs you"),
             row(&["rename-session"], &["$"], "rename session"),
             row(&["archive-session"], &["⌃A"], "archive session"),
+            row(&["open-branch"], &["g"], "open branch or PR…"),
             row(&["toggle-changes"], &["d"], "show changes"),
             row(&["toggle-sidebar"], &["⌃S"], "show / hide sidebar"),
             row(&["maximise-changes"], &["⌃E"], "maximise changes"),
@@ -541,6 +544,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
         "Project",
         &[
             row(&["new-worktree"], &["⌘N"], "new worktree"),
+            row(&["open-branch"], &["⇧⌘N"], "open branch or PR…"),
             row(
                 &[
                     "line-1", "line-2", "line-3", "line-4", "line-5", "line-6", "line-7", "line-8",

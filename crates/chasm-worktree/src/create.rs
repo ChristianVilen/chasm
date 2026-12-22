@@ -617,6 +617,13 @@ pub(crate) fn check_free(path: &Path, worktrees: &[chasm_catalog::Worktree]) -> 
     }
 }
 
+/// What a new branch of `project` starts from when no base is given, if
+/// that can be told.
+pub fn base(tools: &Tools, project: &Project) -> Option<String> {
+    let config = config(tools, project, &project.root).ok()?;
+    default_base(tools, &project.root, &config).ok()
+}
+
 /// The base of a new branch when none is given: the config's
 /// `base_branch` (`auto` being the main branch), else the branch checked
 /// out in `start`.

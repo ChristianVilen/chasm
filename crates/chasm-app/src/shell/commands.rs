@@ -147,7 +147,7 @@ impl Shell {
             Cmd::NewShellTab if self.selected_worktree().is_none() => {
                 why("No worktree is selected")
             }
-            Cmd::NewWorktree => {
+            Cmd::NewWorktree | Cmd::OpenBranch => {
                 let in_view = self
                     .selected_worktree()
                     .and_then(|w| self.model.projects.iter().find(|p| p.id == w.project));

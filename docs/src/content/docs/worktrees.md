@@ -25,25 +25,38 @@ Each project has an icon beside its name. Chasm looks for a favicon, app icon or
 Open a new worktree from a project's menu or the command palette. You can:
 
 - **Start a new branch** from your repository's default base branch (or another branch you pick).
-- **Check out an existing branch** with **From branch…**, which lists local and [remote branches](#checking-out-a-remote-branch).
+- **Check out an existing branch or pull request** with [**Open branch or PR…**](#opening-a-branch-or-pull-request).
 - **Skip naming the branch:** if you create a worktree along with an initial agent prompt and leave the branch name blank, Chasm generates a short branch name from your prompt automatically.
 
-### Checking out a remote branch
+### Opening a branch or pull request
 
-1. Press `⌘N` on macOS or `Ctrl+Alt+N` on Linux, or choose **New worktree** from the command palette.
-2. Click the project's name in the composer, or press `⌥L` on macOS or `Alt+L` on Linux, and choose **From branch…**.
-3. Pick the branch. You can filter by its name or its latest commit's author.
-4. Write your first prompt and press `Enter`.
+Press `⇧⌘N` on macOS or `<prefix> g` on any platform to list your project's branches and open pull requests, newest first. **Open branch or PR…** is also in the command palette and the project's menu, and behind the **+** that appears when you point at the project in the sidebar.
 
-The list opens with the branches you've already fetched, then adds new ones from your remotes. Choosing a branch that already has a worktree opens that worktree. If you know the name, you can also type `origin/search` in the field that says **named on send**.
+Type part of a branch name, an author or a pull request's title. You can also type `#123` or paste a pull request link.
 
-Chasm opens a worktree on a local `search` branch that tracks `origin/search`. The default merge target is the project's main branch. If you already have a local `search` branch, the list shows that one instead.
+| Highlighted row | `Enter` | `⌘Enter` (`Ctrl+Enter` on Linux and Windows) |
+| --- | --- | --- |
+| A branch or PR without a worktree | Opens it in a new worktree with an agent waiting for a prompt, plus any panes you've configured | Opens it in a new worktree with just a shell |
+| One tagged **open** | Goes to its worktree | Opens a new shell there |
+| **Create new branch** | Creates the branch from the one named on the right, then opens it with an agent | The same, with just a shell |
+
+If nothing matches, `Enter` does nothing. To create a branch with the name you typed, press `↓` to reach **Create new branch**, then `Enter`. `Tab` switches to your next project.
+
+The list starts with the branches you've already fetched, then adds new ones from your remotes. If a remote doesn't answer, the list says so and you can still open the branches you have. Pull requests need a GitHub remote and the `gh` CLI. Branches work with any git host.
+
+With just a shell, setup hooks still run, but your configured panes don't open. The shell is ready as soon as the branch is checked out, while the hooks run.
+
+To give the agent a first prompt instead, press `⌘N` on macOS or `Ctrl+Alt+N` on Linux. Click the project's name in the composer, or press `⌥L` (`Alt+L` on Linux), and choose **From branch or PR…**. Pick from the same list, then write your prompt and press `Enter`. You can leave the prompt empty to open an agent that waits.
+
+#### Remote branches
+
+Opening `origin/search` creates a worktree on a local `search` branch that tracks it. The default merge target is the project's main branch. If you already have a local `search` branch, the list shows that one instead.
 
 Chasm fetches the branch first, so you get its latest commits. If the fetch fails, such as when you're offline, Chasm uses the copy you fetched before and warns that it may be out of date.
 
-You can replace `origin` with any remote. If `origin` has no such branch, Chasm stops. With other remotes, it creates a local branch with the full name, such as `team/search`.
+Opening a local branch leaves it as it is. If it's behind the remote branch it tracks, Chasm tells you by how many commits.
 
-Branch checkout works on any git host. [Pull request checkout](#checking-out-pull-requests) requires GitHub.
+You can replace `origin` with any remote. If `origin` has no such branch, Chasm stops. With other remotes, it creates a local branch with the full name, such as `team/search`.
 
 ### From the terminal
 
@@ -85,11 +98,11 @@ As Chasm creates the worktree, it runs through your repository's setup steps in 
 3. Runs your `post_create` hooks (such as installing dependencies).
 4. Opens any default pane layout configured for the project.
 
-If a step fails (for example, a dependency install fails while offline), Chasm keeps what succeeded and lets you retry from the failed step without starting over.
+A strip under the worktree's tabs shows the step that is running. If a step fails (for example, a dependency install fails while offline), Chasm keeps what succeeded. The strip shows the step's output and lets you retry from there or continue without it.
 
 ## Checking out pull requests
 
-When a project has a GitHub remote, you can open any open pull request directly in its own worktree:
+When a project has a GitHub remote, you can [open any open pull request](#opening-a-branch-or-pull-request) directly in its own worktree:
 
 - If a worktree already has that PR's branch checked out, Chasm switches straight to it instead of creating a duplicate.
 - For PRs from a fork, Chasm automatically adds a `fork-<owner>` remote, fetches the branch, and sets up upstream tracking.

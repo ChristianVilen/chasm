@@ -556,6 +556,12 @@ const SPECS: &[Spec] = &[
         Group::Worktrees,
         "branch create",
     ),
+    spec(
+        "open-branch",
+        "Open branch or PR…",
+        Group::Worktrees,
+        "pull request checkout check out switch remote worktree review",
+    ),
     // Not a toggle: titled by what is selected.
     toggle(
         "open-in-editor",

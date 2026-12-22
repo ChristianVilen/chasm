@@ -360,6 +360,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .map(|(_, editor)| editor.clone());
     let tip = SharedString::from(tilde(&project.group.root));
     let heading_id = project.group.id.0.clone();
+    let git = project.group.kind.is_git() && cx.props.can_act;
     let mut frame = heading_frame()
         .relative()
         .id(SharedString::from(format!(
@@ -373,7 +374,11 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .rounded(style::radius::R6)
         .when(editing.is_none(), |d| {
             d.cursor_pointer()
-                .hover(|s| s.bg(style::hover()))
+                // Hovered, it makes room for its button.
+                .hover(move |s| {
+                    let s = s.bg(style::hover());
+                    if git { s.pr(style::r(28.)) } else { s }
+                })
                 // A click goes to the project; a double click folds or unfolds it,
                 // the project having been gone to by its first click.
                 .on_click(move |event: &ClickEvent, window, cx| {
@@ -425,6 +430,28 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                 .hover(|s| s.bg(style::stripe()));
             d.child(folds(chevron)).children(image)
         });
+    if git && editing.is_none() {
+        let group = SharedString::from(format!("project-hover-{}", project.group.id.0));
+        let id = SharedString::from(format!("open-branch-{}", project.group.id.0));
+        let on_open = cx.on_event.clone();
+        let project = project.group.id.clone();
+        let button = row_button(id.clone(), Icon::Plus, "Open branch or PR…")
+            .debug_selector(move || id.to_string())
+            .on_click(move |_: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                on_open(SidebarEvent::OpenBranch(project.clone()), window, cx)
+            });
+        frame = frame
+            .group(group.clone())
+            .child(Hover::probe(group.clone()))
+            .child(
+                Hover::revealed(
+                    div().absolute().top(style::r(7.)).right(style::r(4.)),
+                    &group,
+                )
+                .child(button),
+            );
+    }
     frame = match editing {
         Some(editor) => frame.child(heading_editor(editor, cx)),
         None => frame

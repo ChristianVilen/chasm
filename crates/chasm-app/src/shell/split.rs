@@ -372,6 +372,15 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(&chat, |this, chat, pick: &chat::launch::PickBranch, cx| {
+            this.pending_sheet = Some(super::PendingSheet::BranchForForm {
+                chat: chat.downgrade(),
+                project: pick.project.clone(),
+                query: pick.query.clone(),
+            });
+            cx.notify();
+        })
+        .detach();
         // Navigation can precede the frame that drops the old chat.
         let still_selected = move |shell: &Self, chat: &Entity<ChatView>| {
             shell.selected() == Some(Selection::Agent(session))

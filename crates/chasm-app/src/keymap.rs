@@ -651,6 +651,7 @@ impl Cmd {
             "previous-theme" => StepTheme { forward: false },
             "maximise-changes" => MaximiseChanges,
             "new-worktree" => NewWorktree,
+            "open-branch" => OpenBranch,
             "open-config" => OpenConfig,
             "check-for-updates" => CheckForUpdates,
             "whats-new" => WhatsNew,

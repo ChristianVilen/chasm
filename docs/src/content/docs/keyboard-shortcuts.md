@@ -82,6 +82,7 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Next / previous sidebar row | `)` / `(` | `⌥⌘J` / `⌥⌘K` | - |
 | Next agent needing attention | `Space` | `⇧⌘A` | `Ctrl+Shift+A` |
 | New worktree (with agent) | `a n` | `⌘N` | `Ctrl+Alt+N` (Linux only) |
+| Open branch or PR | `g` | `⇧⌘N` | - |
 | Switch project | `⌃J` | `⌘J` | - |
 | Last project | `⌃L` | - | - |
 | Focus on current project | `⌃O` | `⌥⌘F` | - |

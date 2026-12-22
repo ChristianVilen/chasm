@@ -79,6 +79,8 @@ pub enum Pick {
     RecentlyRemoved(ProjectId),
     /// Opens cleanup for the project's worktrees.
     CleanUp(ProjectId),
+    /// The picker of its branches and pull requests.
+    OpenBranch(ProjectId),
     /// Sets git up in the folder project's folder.
     SetUpGit(ProjectId),
     /// Starts an agent in the project's main worktree.
@@ -1423,6 +1425,7 @@ pub fn project_menu(
         .then(|| crate::paths::tilde(project.root));
     let worktrees = match project.kind {
         ProjectKind::Git => vec![
+            entry("Open branch or PR…", None, Pick::OpenBranch(id.clone())),
             // The sheets fetch their lists themselves and say when they
             // can't.
             item("Clean up worktrees…", None, Pick::CleanUp(id.clone())),
@@ -2156,6 +2159,7 @@ pub(crate) mod tests {
             [
                 "New agent",
                 "New shell",
+                "Open branch or PR…",
                 "Clean up worktrees…",
                 "Recently removed…",
                 "Focus on this project",

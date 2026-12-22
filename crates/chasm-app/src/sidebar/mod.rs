@@ -179,6 +179,8 @@ pub enum SidebarEvent {
     OpenChanges(WorktreeRef, chasm_protocol::ChangeScope),
     NewAgentIn(WorktreeRef),
     NewShell(WorktreeRef),
+    /// The + of a project's heading.
+    OpenBranch(ProjectId),
     CloseShell(TerminalId),
     ToggleFold(ProjectId),
     /// Folds or unfolds the workers of the lead with this session.

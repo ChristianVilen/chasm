@@ -115,6 +115,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::Script(_)
         | Cmd::Popup(_)
         | Cmd::NewWorktree
+        | Cmd::OpenBranch
         | Cmd::OpenConfig
         | Cmd::CheckForUpdates
         | Cmd::WhatsNew
@@ -381,6 +382,7 @@ impl Shell {
             Cmd::NewAgentTab => self.new_agent(cx),
             Cmd::ReopenSideChat => self.reopen_last_side_chat(cx),
             Cmd::NewWorktree => self.new_worktree(window, cx),
+            Cmd::OpenBranch => self.open_branches(None, window, cx),
             Cmd::ArchiveSession
             | Cmd::RestoreSession
             | Cmd::SnoozeSession
@@ -1605,8 +1607,18 @@ impl Shell {
 
     /// Says `text` in the bar's place for a moment.
     pub(super) fn hint(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.hint_for(text, HINT, cx);
+    }
+
+    /// Says `text` in the bar's place for as long as `time`.
+    pub(super) fn hint_for(
+        &mut self,
+        text: impl Into<SharedString>,
+        time: Duration,
+        cx: &mut Context<Self>,
+    ) {
         let task: Task<()> = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(HINT).await;
+            cx.background_executor().timer(time).await;
             let _ = this.update(cx, |this, cx| {
                 this.hint = None;
                 cx.notify();

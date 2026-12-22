@@ -2660,6 +2660,24 @@ fn an_unreachable_remotes_branch_is_the_copy_fetched_before() {
 }
 
 #[test]
+fn a_new_branch_s_base_is_the_one_configured_else_the_one_checked_out() {
+    let sb = Sandbox::new("");
+    let base = || create::base(&sb.tools, &sb.project());
+    assert_eq!(base().as_deref(), Some("main"));
+    sb.git(&sb.root, &["checkout", "-q", "-b", "side"]);
+    assert_eq!(base().as_deref(), Some("side"));
+    std::fs::write(
+        sb.root.join(".chasm.yaml"),
+        "worktree:\n  base_branch: main\n",
+    )
+    .unwrap();
+    assert_eq!(base().as_deref(), Some("main"));
+    std::fs::remove_file(sb.root.join(".chasm.yaml")).unwrap();
+    sb.git(&sb.root, &["checkout", "-q", "--detach"]);
+    assert_eq!(base(), None);
+}
+
+#[test]
 fn branches_to_check_out_are_local_ones_and_what_remotes_have() {
     let sb = Sandbox::new("");
     fetched_branch(&sb, "origin", "topic");

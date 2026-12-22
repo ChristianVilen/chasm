@@ -116,6 +116,7 @@ pub(crate) fn fetch(
                 .map_err(internal)?;
             Ok(FetchBody::CheckoutBranches {
                 github: chasm_worktree::pr::base(&tools, shared.settings.hosts(), &project).is_ok(),
+                base: chasm_worktree::create::base(&tools, &project),
                 branches: (found.branches.into_iter())
                     .map(|b| chasm_protocol::CheckoutBranch {
                         name: b.name,
