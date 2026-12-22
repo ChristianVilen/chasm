@@ -1603,7 +1603,6 @@ fn decide(
                 .optional()?;
             match kind.as_deref().map(crate::folder::kind_of) {
                 None => rejected(Rejection::NotFound {}),
-                Some(chasm_protocol::ProjectKind::Home) => rejected(Rejection::Unsupported {}),
                 Some(_) => {
                     let icon = match icon {
                         Ok(icon) => icon,

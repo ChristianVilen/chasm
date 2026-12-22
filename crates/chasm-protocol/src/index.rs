@@ -549,6 +549,8 @@ pub enum ProjectIcon {
     Image { path: String },
     /// The first letter of its name.
     Letter {},
+    /// A single emoji.
+    Emoji { emoji: String },
 }
 
 /// An image file that could stand for a project.

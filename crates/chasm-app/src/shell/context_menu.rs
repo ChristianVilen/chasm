@@ -157,10 +157,14 @@ impl Shell {
                 let items = menu::with_listing(items, id, empty, ends);
                 Some(menu::with_finished(items, finished, can_act))
             }
+            MenuTarget::Emoji(id) => {
+                let group = self.model.projects.iter().find(|p| p.id == *id)?;
+                Some(menu::emoji_menu(group, can_act))
+            }
             MenuTarget::Icon(id) => {
                 let group = self.model.projects.iter().find(|p| p.id == *id)?;
                 let dark = chasm_ui::theme::is_dark(cx);
-                let automatic = self.project_icons.automatic(&group.images, dark);
+                let automatic = self.project_icons.automatic(group, dark);
                 Some(menu::icon_menu(group, can_act, automatic, |image| {
                     self.project_icons.picture(image, dark)
                 }))
@@ -314,6 +318,11 @@ impl Shell {
                             if let Some(at) = at {
                                 this.project_icons.choose(project.clone());
                                 this.open_menu_at(MenuTarget::Icon(project), at, cx);
+                            }
+                        }
+                        menu::Pick::ChooseEmoji(project) => {
+                            if let Some(at) = at {
+                                this.open_menu_at(MenuTarget::Emoji(project), at, cx);
                             }
                         }
                         menu::Pick::SetIcon(project, icon) => {

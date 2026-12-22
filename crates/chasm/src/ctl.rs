@@ -196,6 +196,9 @@ pub(crate) enum Project {
         /// Show the first letter of the project's name
         #[arg(long, group = "icon")]
         letter: bool,
+        /// Show an emoji
+        #[arg(long, group = "icon")]
+        emoji: Option<String>,
         /// Go back to the image chasm finds in the repository
         #[arg(long, group = "icon")]
         reset: bool,
@@ -523,9 +526,10 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
         Ctl::Project(Project::Icon {
             image,
             letter,
+            emoji,
             reset: _,
             project,
-        }) => return set_project_icon(paths, image, letter, &project),
+        }) => return set_project_icon(paths, image, letter, emoji, &project),
         Ctl::Project(Project::Refresh) => match request(paths, ctl::Request::ProjectRefresh)? {
             Response::Done => {}
             other => bail!(crate::unexpected("response", other)),
@@ -713,14 +717,15 @@ fn print_profiles(report: &ctl::ProfileReport) {
 }
 
 /// `chasm ctl project icon`: gives the project containing `project` `image`,
-/// its letter or, with neither, the automatic icon.
+/// its letter, `emoji` or, with none, the automatic icon.
 fn set_project_icon(
     paths: &ChannelPaths,
     image: Option<PathBuf>,
     letter: bool,
+    emoji: Option<String>,
     project: &std::path::Path,
 ) -> Result<ExitCode> {
-    use chasm_protocol::{ActResult, Action, ProjectIcon, Rejection};
+    use chasm_protocol::{ActResult, Action, ProjectIcon};
     let icon = match image {
         Some(image) => {
             let path = chasm_core::os::canonicalize(&image)
@@ -732,21 +737,19 @@ fn set_project_icon(
                     .map_err(|_| anyhow::anyhow!("the path is not UTF-8"))?,
             })
         }
-        None => letter.then_some(ProjectIcon::Letter {}),
+        None if letter => Some(ProjectIcon::Letter {}),
+        None => emoji.map(|emoji| ProjectIcon::Emoji { emoji }),
     };
     let done = match &icon {
         Some(ProjectIcon::Image { .. }) => "the project's icon is that image",
         Some(ProjectIcon::Letter {}) => "the project's icon is its first letter",
+        Some(ProjectIcon::Emoji { .. }) => "the project's icon is that emoji",
         None => "the project's icon is automatic",
     };
     let project = crate::act::project_id(paths, project)?;
     let action = Action::SetProjectIcon { project, icon };
     match crate::chasmd::Chasmd::connect(paths)?.act(action)? {
         ActResult::Done { .. } => println!("{done}"),
-        ActResult::Rejected {
-            reason: Rejection::Unsupported {},
-            ..
-        } => bail!("Home's icon can't be changed"),
         ActResult::Rejected { reason, .. } => bail!(crate::fmt::rejection(&reason)),
     }
     Ok(ExitCode::SUCCESS)

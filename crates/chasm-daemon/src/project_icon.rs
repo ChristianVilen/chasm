@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime};
 use chasm_protocol::{ProjectIcon, ProjectId};
 use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::Shared;
 
@@ -31,8 +32,12 @@ pub(crate) fn lasting(
     project: &ProjectId,
     icon: &ProjectIcon,
 ) -> Result<ProjectIcon, String> {
-    let ProjectIcon::Image { path } = icon else {
-        return Ok(icon.clone());
+    let path = match icon {
+        ProjectIcon::Image { path } => path,
+        ProjectIcon::Emoji { emoji } if !is_emoji(emoji) => {
+            return Err(format!("{emoji:?} isn't a single emoji"));
+        }
+        ProjectIcon::Emoji { .. } | ProjectIcon::Letter {} => return Ok(icon.clone()),
     };
     let path = Path::new(path);
     let bytes = read(path)?;
@@ -63,6 +68,14 @@ pub(crate) fn lasting(
     }
     Ok(ProjectIcon::Image {
         path: kept.to_string_lossy().into_owned(),
+    })
+}
+
+/// Whether `text` is one emoji, which can be several characters joined.
+fn is_emoji(text: &str) -> bool {
+    text.graphemes(true).count() == 1 && text.chars().any(|c| {
+        matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{2300}'..='\u{23ff}' | '\u{2600}'..='\u{27bf}'
+                | '\u{2b00}'..='\u{2bff}' | '\u{20e3}' | '\u{fe0f}')
     })
 }
 
@@ -144,7 +157,7 @@ fn prune(db: &Connection, dir: &Path, kept: &Path) -> Result<(), String> {
         .iter()
         .filter_map(|icon| match serde_json::from_str(icon).ok()? {
             ProjectIcon::Image { path } => Some(path.into()),
-            ProjectIcon::Letter {} => None,
+            ProjectIcon::Letter {} | ProjectIcon::Emoji { .. } => None,
         })
         .collect();
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
@@ -170,6 +183,16 @@ mod tests {
         assert_eq!(extension(b"<?xml version=\"1.0\"?>\n<svg/>"), Some("svg"));
         assert_eq!(extension(b"# Notes"), None);
         assert_eq!(extension(b""), None);
+    }
+
+    #[test]
+    fn one_emoji_is_taken() {
+        for emoji in ["🏠", "🏗️", "🧑‍🚀", "🇫🇮", "👍🏽", "1️⃣", "⚡"] {
+            assert!(is_emoji(emoji), "{emoji}");
+        }
+        for text in ["", "a", "1", "ä", "🏠🏠", "🏠 ", "home"] {
+            assert!(!is_emoji(text), "{text}");
+        }
     }
 
     #[test]

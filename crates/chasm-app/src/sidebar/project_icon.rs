@@ -57,6 +57,8 @@ impl PartialEq for Shown {
 pub enum Automatic<'a> {
     Image(&'a ProjectImage),
     Letter,
+    /// Home's house.
+    House,
 }
 
 /// The images that stand for projects; one that isn't here has its letter.
@@ -151,11 +153,12 @@ impl ProjectIcons {
         let mut shown = BTreeMap::new();
         for project in &model.projects {
             let icon = match &project.icon {
-                Some(ProjectIcon::Letter {}) => Shown::Letter,
+                // Drawn without a read.
+                Some(ProjectIcon::Letter {} | ProjectIcon::Emoji { .. }) => Shown::Letter,
                 chosen => {
                     let chosen = chosen.as_ref().and_then(|icon| match icon {
                         ProjectIcon::Image { path } => Some(listed(path, &project.images)),
-                        ProjectIcon::Letter {} => None,
+                        ProjectIcon::Letter {} | ProjectIcon::Emoji { .. } => None,
                     });
                     self.find(chosen, &project.images, dark, pixels, &mut used, cx)
                 }
@@ -200,8 +203,11 @@ impl ProjectIcons {
 
     /// Which of `images` a project without a choice shows, once those before
     /// it are read.
-    pub fn automatic<'a>(&self, images: &'a [ProjectImage], dark: bool) -> Option<Automatic<'a>> {
-        for image in images {
+    pub fn automatic<'a>(&self, project: &'a ProjectGroup, dark: bool) -> Option<Automatic<'a>> {
+        if project.kind == ProjectKind::Home {
+            return Some(Automatic::House);
+        }
+        for image in &project.images {
             match self.reads.get(&FileKey::of(image, dark, self.pixels))? {
                 Read::Reading { .. } => return None,
                 Read::Ready { fit: true, .. } => return Some(Automatic::Image(image)),
@@ -501,8 +507,8 @@ pub(super) fn project_icon(project: &ProjectGroup, icons: &Icons, faded: bool) -
         .items_center()
         .justify_center()
         .when(faded, |d| d.opacity(0.6));
-    if project.kind == ProjectKind::Home {
-        return slot.child(icon(Icon::Home, style::r(16.)).text_color(style::muted()));
+    if let Some(ProjectIcon::Emoji { emoji }) = &project.icon {
+        return slot.ty(style::ty::TITLE).child(emoji.clone());
     }
     match icons.get(&project.id).unwrap_or(&Shown::Letter) {
         Shown::Image { image, plate } => slot
@@ -515,6 +521,12 @@ pub(super) fn project_icon(project: &ProjectGroup, icons: &Icons, faded: bool) -
                     .object_fit(ObjectFit::Contain),
             ),
         Shown::Reading => slot,
+        Shown::Letter
+            if project.kind == ProjectKind::Home
+                && project.icon != Some(ProjectIcon::Letter {}) =>
+        {
+            slot.child(icon(Icon::Home, style::r(16.)).text_color(style::muted()))
+        }
         Shown::Letter => {
             let (tile, ink) = letter_colors(&project.name, style::panel(), style::strong());
             slot.rounded(style::radius::R4)

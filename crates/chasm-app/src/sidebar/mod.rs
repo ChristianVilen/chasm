@@ -5,6 +5,7 @@
 pub mod archived;
 pub mod clock;
 pub mod close;
+mod emoji;
 pub mod focus;
 pub mod folds;
 mod headings;

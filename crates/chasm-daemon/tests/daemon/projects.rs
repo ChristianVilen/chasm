@@ -1582,19 +1582,15 @@ fn a_project_lists_the_images_its_repository_could_be_known_by() {
         Some(image(Path::new(&second)))
     );
 
+    // Home takes one too.
     let home = open(&mut app, live.env.home.path());
-    let result = app.act(Action::SetProjectIcon {
-        project: home,
-        icon: Some(ProjectIcon::Letter {}),
+    let icon = Some(ProjectIcon::Emoji {
+        emoji: "🏠".into()
     });
-    assert!(
-        matches!(
-            result,
-            ActResult::Rejected {
-                reason: Rejection::Unsupported {},
-                ..
-            }
-        ),
-        "{result:?}"
-    );
+    let result = app.act(Action::SetProjectIcon {
+        project: home.clone(),
+        icon: icon.clone(),
+    });
+    assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+    app.wait("Home's icon", |app| project(app, index, &home).icon == icon);
 }

@@ -810,6 +810,10 @@ fn ctl_project_rename_and_add_name_cli() {
     assert!(ok && out.contains("that image"), "{out}");
     let (ok, out) = icon(&["--letter"]);
     assert!(ok && out.contains("first letter"), "{out}");
+    let (ok, out) = icon(&["--emoji", "🏠"]);
+    assert!(ok && out.contains("that emoji"), "{out}");
+    let (ok, out) = icon(&["--emoji", "home"]);
+    assert!(!ok && out.contains("isn't a single emoji"), "{out}");
     let (ok, out) = icon(&["--reset"]);
     assert!(ok && out.contains("automatic"), "{out}");
     assert!(!icon(&[]).0);

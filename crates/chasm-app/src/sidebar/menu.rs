@@ -49,6 +49,8 @@ pub enum Pick {
     ChangeIcon(ProjectId),
     /// Gives the project that icon, or one from its repository.
     SetIcon(ProjectId, Option<ProjectIcon>),
+    /// Opens the list of emoji to choose from.
+    ChooseEmoji(ProjectId),
     /// Asks for an image file to be the project's icon.
     ChooseIcon(ProjectId),
     /// Copies what chasmd knows of the session for a bug report.
@@ -180,6 +182,8 @@ pub enum MenuTarget {
     Project(ProjectId),
     /// The icons a project can have.
     Icon(ProjectId),
+    /// The emoji a project can have as its icon.
+    Emoji(ProjectId),
     /// The agents waiting on the user outside the focused project.
     Elsewhere(ProjectId),
     /// A job, by the process that names it: a runaway's chip, or a
@@ -971,11 +975,17 @@ pub fn icon_menu(
     row.detail = automatic.map(|shown| match shown {
         Automatic::Image(image) => inside(image).to_string_lossy().into_owned().into(),
         Automatic::Letter => "first letter".into(),
+        Automatic::House => "house".into(),
     });
+    let mut emoji = item("Emoji…", None, Pick::ChooseEmoji(id.clone()));
+    if let Some(ProjectIcon::Emoji { emoji: chosen }) = chosen {
+        emoji = emoji.checked(true).detail(chosen.clone());
+    }
     let mut items = vec![
         heading(format!("Icon of {}", project.name)),
         row,
         set("First letter".into(), Some(ProjectIcon::Letter {})),
+        emoji,
     ];
     if !project.images.is_empty() {
         items.push(separator());
@@ -1003,6 +1013,21 @@ pub fn icon_menu(
         item.enabled = can_act;
     }
     items
+}
+
+/// The emoji `project` can have as its icon, the one it has checked.
+pub fn emoji_menu(project: &ProjectGroup, can_act: bool) -> Vec<MenuItem<Pick>> {
+    let listed = super::emoji::EMOJI.iter().map(|(emoji, name)| {
+        let icon = ProjectIcon::Emoji {
+            emoji: (*emoji).into(),
+        };
+        let checked = project.icon.as_ref() == Some(&icon);
+        let pick = Pick::SetIcon(project.id.clone(), Some(icon));
+        item(format!("{emoji}  {name}"), None, pick)
+            .checked(checked)
+            .enabled(can_act)
+    });
+    listed.collect()
 }
 
 /// The branches `branch` can take as its base, `base` checked, to pick
@@ -1446,14 +1471,16 @@ pub fn project_menu(
         },
     ]);
     // Home is each profile's own, which a link to its folder isn't.
+    let offline = (!can_act).then(|| "chasmd isn't available".into());
     if project.kind != ProjectKind::Home {
-        let offline = (!can_act).then(|| "chasmd isn't available".into());
         items.push(entry(
             "Rename",
             offline.clone(),
             Pick::RenameProject(id.clone()),
         ));
-        items.push(entry("Change icon…", offline, Pick::ChangeIcon(id.clone())));
+    }
+    items.push(entry("Change icon…", offline, Pick::ChangeIcon(id.clone())));
+    if project.kind != ProjectKind::Home {
         items.push(link_item("Copy project link", project.root));
     }
     items.extend([
@@ -1549,6 +1576,7 @@ pub fn overlay(
     let panel = match target {
         MenuTarget::Base(_) => panel.filterable("Filter branches"),
         MenuTarget::Archived => panel.searching("Filter archived sessions", query, on_query),
+        MenuTarget::Emoji(_) => panel.filterable("Filter emoji"),
         _ => panel,
     };
     anchored_menu(panel)
@@ -2060,6 +2088,7 @@ pub(crate) mod tests {
                 "New agent (~)",
                 "New shell (~)",
                 "Focus on this project",
+                "Change icon…",
                 "-Close project (nothing to close)",
             ]
         );
@@ -2870,6 +2899,12 @@ pub(crate) mod tests {
         let file = |path: &str| Some(ProjectIcon::Image { path: path.into() });
         assert_eq!(checked(None), ["Automatic"]);
         assert_eq!(checked(Some(ProjectIcon::Letter {})), ["First letter"]);
+        let emoji = |emoji: &str| {
+            Some(ProjectIcon::Emoji {
+                emoji: emoji.into(),
+            })
+        };
+        assert_eq!(checked(emoji("🏠")), ["Emoji…"]);
         assert_eq!(checked(file("/src/app/icon.png")), ["icon.png"]);
         assert_eq!(checked(file("/elsewhere/a.png")), ["Choose image…"]);
     }

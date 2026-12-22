@@ -871,9 +871,9 @@ pub enum Action {
     RenameProject { project: ProjectId, name: String },
     /// Gives the project `icon`, or without one lets it follow the images
     /// in its repository again. An image that isn't one of those is copied,
-    /// so its file can go. Rejected as `NotFound` for an unknown project, as
-    /// `Unsupported` for Home and as `BadProjectIcon` for a file that isn't
-    /// an image.
+    /// so its file can go. Rejected as `NotFound` for an unknown project and
+    /// as `BadProjectIcon` for a file that isn't an image or text that isn't
+    /// one emoji.
     SetProjectIcon {
         project: ProjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]

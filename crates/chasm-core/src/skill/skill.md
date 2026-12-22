@@ -179,6 +179,7 @@ When the user asks for an icon for a project in the sidebar, set it with:
 
 ```sh
 chasm ctl project icon path/to/icon.svg   # an image, for the project you are in
+chasm ctl project icon --emoji 🚀         # any emoji
 chasm ctl project icon --letter           # the first letter of its name
 chasm ctl project icon --reset            # the image found in its repository
 ```
