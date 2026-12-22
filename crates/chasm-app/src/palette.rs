@@ -12,9 +12,7 @@
 //!
 //! "Open port…" lists the ports Chasm's processes and the others in its
 //! worktrees listen on instead, to open or copy one; "Stop process…" lists
-//! the jobs, runaways first and then by memory, to stop one; "Select
-//! theme…" lists the themes and shows each as it is highlighted
-//! ([`crate::themes`]); "Watches…" lists the profile's watches, paused
+//! the jobs, runaways first and then by memory, to stop one; "Watches…" lists the profile's watches, paused
 //! ones too, to open the chat each checks for, and counts the paused ones
 //! beside its entry. Esc goes back to the commands.
 //!
@@ -29,9 +27,7 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*,
 };
 
-use chasm_config::ThemeId;
 use chasm_editor::{Editor, EditorEvent};
-use chasm_ui::theme::Preview;
 
 use crate::chooser::{self, Complete, Confirm, Dismiss, Next, Previous};
 use crate::icons::Icon;
@@ -1208,7 +1204,7 @@ pub fn port_lines(ports: &[PortItem], query: &str) -> Vec<usize> {
 }
 
 /// Whether every term of `query` starts a word of `text`.
-fn words_match(text: &str, query: &str) -> bool {
+pub fn words_match(text: &str, query: &str) -> bool {
     let text = text.to_lowercase();
     let split = |c: char| c.is_whitespace() || c == ':' || c == '/';
     let words: Vec<&str> = text.split(split).collect();
@@ -1303,24 +1299,6 @@ pub fn job_lines(jobs: &[JobItem], query: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The themes listed for `query`, by index: those whose name, config
-/// name, polarity or being custom every term starts a word of.
-pub fn theme_lines(themes: &[ThemeId], query: &str) -> Vec<usize> {
-    (0..themes.len())
-        .filter(|at| {
-            let id = themes[*at];
-            let text = format!(
-                "{} {} {} {}",
-                id.label(),
-                id.as_str().replace('-', " "),
-                crate::themes::polarity(id),
-                if id.is_custom() { "Custom" } else { "" }
-            );
-            words_match(&text, query)
-        })
-        .collect()
-}
-
 /// What the palette lists instead of the commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum List {
@@ -1328,8 +1306,6 @@ pub enum List {
     Ports,
     /// "Stop process…"'s jobs.
     Jobs,
-    /// "Select theme…"'s themes.
-    Themes,
     /// "Watches…"'s watches.
     Watches,
 }
@@ -1343,8 +1319,6 @@ pub enum PaletteEvent {
     Port(PortItem, Option<&'static str>, bool),
     /// A job of "Stop process…", likewise.
     Stop(JobItem, Option<&'static str>, bool),
-    /// The theme "Select theme…" keeps, likewise. It stays shown.
-    Theme(ThemeId, Option<&'static str>, bool),
     /// A watch of "Watches…", likewise.
     Watch(WatchItem, Option<&'static str>, bool),
     Dismissed(Option<&'static str>),
@@ -1358,14 +1332,7 @@ pub struct Palette {
     /// The profile's watches, once fetched: why they couldn't be, if
     /// they couldn't.
     watches: Option<Result<Vec<WatchItem>, String>>,
-    /// The themes in [`crate::themes::order`].
-    themes: Vec<ThemeId>,
-    /// The theme shown when the themes were listed, which is marked.
-    theme_shown: ThemeId,
-    /// While the themes are listed, what was previewed before: ending
-    /// the list without keeping one puts it back.
-    trial: Option<Option<Preview>>,
-    /// It lists [`Self::ports`], [`Self::jobs`] or [`Self::themes`]
+    /// It lists [`Self::ports`] or [`Self::jobs`]
     /// rather than the commands, by index.
     listing: Option<(List, Vec<usize>)>,
     /// It opened on that list, so Esc closes it.
@@ -1384,7 +1351,6 @@ pub struct Palette {
     scroll: ScrollHandle,
     focus: FocusHandle,
     _edits: Subscription,
-    _release: Subscription,
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -1412,17 +1378,12 @@ impl Palette {
             }
         });
         window.focus(&query.read(cx).focus_handle(cx), cx);
-        // However it goes, a theme tried and not kept goes with it.
-        let release = cx.on_release(|this, cx| this.end_trial(cx));
         let mut this = Self {
             origin,
             items,
             ports,
             jobs,
             watches: None,
-            themes: crate::themes::order(chasm_ui::theme::custom_themes(cx)),
-            theme_shown: chasm_ui::theme::resolved(cx),
-            trial: None,
             listing: None,
             straight: false,
             recent,
@@ -1436,7 +1397,6 @@ impl Palette {
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _edits: edits,
-            _release: release,
         };
         this.lines = lines(&this.items, "", &this.recent);
         this.selected = this.first_item();
@@ -1473,27 +1433,13 @@ impl Palette {
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text().to_owned();
         if let Some((list, listed)) = &mut self.listing {
-            let was = listed.get(self.selected).copied();
             *listed = match list {
                 List::Ports => port_lines(&self.ports, &query),
                 List::Jobs => job_lines(&self.jobs, &query),
-                List::Themes => theme_lines(&self.themes, &query),
                 List::Watches => watch_lines(fetched(&self.watches), &query),
             };
-            // The theme shown stays highlighted while it is listed.
-            self.selected = match list {
-                List::Themes => was
-                    .or_else(|| {
-                        self.themes
-                            .iter()
-                            .position(|t| t.same_name(self.theme_shown))
-                    })
-                    .and_then(|was| listed.iter().position(|i| *i == was))
-                    .unwrap_or(0),
-                _ => 0,
-            };
+            self.selected = 0;
             self.lines.clear();
-            self.preview_selected(cx);
         } else {
             self.lines = lines(&self.items, &query, &self.recent);
             self.selected = self.first_item();
@@ -1537,41 +1483,10 @@ impl Palette {
 
     /// Lists `list`, or the commands again, with nothing typed.
     pub fn show(&mut self, list: Option<List>, cx: &mut Context<Self>) {
-        if list == Some(List::Themes) {
-            if self.trial.is_none() {
-                self.trial = Some(chasm_ui::theme::preview(cx));
-                self.theme_shown = chasm_ui::theme::resolved(cx);
-                self.themes = crate::themes::order(chasm_ui::theme::custom_themes(cx));
-            }
-        } else {
-            self.end_trial(cx);
-        }
         self.listing = list.map(|l| (l, Vec::new()));
         self.refused = None;
         self.query.update(cx, |q, cx| q.set_text("", cx));
         self.refilter(cx);
-    }
-
-    /// Shows the highlighted theme while the themes are listed.
-    fn preview_selected(&self, cx: &mut gpui::App) {
-        let Some((List::Themes, listed)) = &self.listing else {
-            return;
-        };
-        if self.trial.is_none() {
-            return;
-        }
-        if let Some(i) = listed.get(self.selected) {
-            let id = self.themes[*i];
-            chasm_ui::theme::set_preview(Some(Preview { id, saving: false }), cx);
-        }
-    }
-
-    /// Puts back what showed before the themes were listed, if one was
-    /// tried and not kept.
-    fn end_trial(&mut self, cx: &mut gpui::App) {
-        if let Some(before) = self.trial.take() {
-            chasm_ui::theme::set_preview(before, cx);
-        }
     }
 
     /// The list shown, if not the commands.
@@ -1592,11 +1507,6 @@ impl Palette {
             List::Ports => PaletteEvent::Port(self.ports[i].clone(), key, from_commands),
             List::Jobs => PaletteEvent::Stop(self.jobs[i].clone(), key, from_commands),
             List::Watches => PaletteEvent::Watch(self.watch_items()[i].clone(), key, from_commands),
-            List::Themes => {
-                // Kept: it stays shown.
-                self.trial = None;
-                PaletteEvent::Theme(self.themes[i], key, from_commands)
-            }
         });
     }
 
@@ -1612,7 +1522,6 @@ impl Palette {
                 let n = listed.len() as isize;
                 self.selected = (self.selected as isize + by).rem_euclid(n) as usize;
                 self.scroll_to_selected();
-                self.preview_selected(cx);
                 cx.notify();
             }
             return;
@@ -1650,7 +1559,6 @@ impl Palette {
         match item.run {
             Run::Cmd(Cmd::OpenPort) => return self.show(Some(List::Ports), cx),
             Run::Cmd(Cmd::StopProcess) => return self.show(Some(List::Jobs), cx),
-            Run::Cmd(Cmd::SelectTheme) => return self.show(Some(List::Themes), cx),
             Run::Watches => return self.show(Some(List::Watches), cx),
             _ => {}
         }
@@ -2001,67 +1909,6 @@ impl Palette {
             )
     }
 
-    /// A theme's row: its name, and a check on the one shown when the
-    /// themes were listed.
-    fn theme_row(&self, at: usize, id: ThemeId, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let selected = at == self.selected;
-        let shown = id.same_name(self.theme_shown);
-        div()
-            .id(("palette-theme", at))
-            .flex_none()
-            .h(style::r(32.))
-            .px(style::r(10.))
-            .flex()
-            .items_center()
-            .gap(style::r(10.))
-            .rounded(style::radius::R7)
-            .cursor_pointer()
-            .when(selected, |d| d.bg(style::sel()))
-            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.selected = at;
-                    this.choose_listed(at, None, cx);
-                }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .ty(style::ty::UI)
-                    .text_color(style::text())
-                    .child(id.label()),
-            )
-            .when(id.is_custom(), |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child("custom"),
-                )
-            })
-            .when(shown, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(style::r(4.))
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child(
-                            crate::icons::icon(Icon::Check, style::icon::I12)
-                                .text_color(style::faint()),
-                        )
-                        .child("current"),
-                )
-            })
-    }
-
     /// What Enter does to the highlighted row.
     fn enter_does(&self) -> &'static str {
         let Some((list, listed)) = &self.listing else {
@@ -2070,7 +1917,6 @@ impl Palette {
         match (list, listed.get(self.selected).copied()) {
             (List::Jobs, _) => "stop",
             (List::Watches, _) => "open",
-            (List::Themes, _) => "keep",
             (List::Ports, Some(i)) if !self.ports[i].target.can_open() => "copy",
             (List::Ports, _) => "open",
         }
@@ -2093,7 +1939,6 @@ impl Palette {
                 }
             }
             List::Jobs => format!("Stops {} and what it started", self.jobs[i].command),
-            List::Themes => format!("Saves ui.theme: {}", self.themes[i].as_str()),
             List::Watches => {
                 let watch = &self.watch_items()[i];
                 match watch.paused {
@@ -2215,21 +2060,6 @@ impl Render for Palette {
             Some((List::Watches, listed)) => (listed.iter().enumerate())
                 .map(|(at, i)| (self.watch_row(at, &self.watch_items()[*i], cx)).into_any_element())
                 .collect(),
-            Some((List::Themes, listed)) => (listed.iter().enumerate())
-                .map(|(at, i)| {
-                    // A polarity's name over its first theme, in the
-                    // row's element so rows and elements count alike.
-                    let id = self.themes[*i];
-                    let first = at == 0 || self.themes[listed[at - 1]].is_dark() != id.is_dark();
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .when(first, |d| d.child(list_header(crate::themes::polarity(id))))
-                        .child(self.theme_row(at, id, cx))
-                        .into_any_element()
-                })
-                .collect(),
             None => self.command_rows(cx),
         };
         let none = rows.is_empty();
@@ -2237,7 +2067,6 @@ impl Render for Palette {
         let placeholder = match list {
             Some(List::Ports) => "Open a port",
             Some(List::Jobs) => "Stop a process",
-            Some(List::Themes) => "Select a theme",
             Some(List::Watches) => "Open a watch's chat",
             None => "Run a command",
         };
@@ -2292,7 +2121,6 @@ impl Render for Palette {
                                                 "Nothing Chasm can stop is running."
                                             }
                                             Some(List::Jobs) => "No process matches.",
-                                            Some(List::Themes) => "No theme matches.",
                                             Some(List::Watches) => match &self.watches {
                                                 None => "Loading watches…",
                                                 Some(Err(_)) => "Couldn't load the watches.",
@@ -2355,17 +2183,13 @@ impl Render for Palette {
             if this.listing.is_some() && !this.straight {
                 this.show(None, cx)
             } else {
-                this.end_trial(cx);
                 cx.emit(PaletteEvent::Dismissed(Some("escape")))
             }
         }))
         .on_action(cx.listener(|_, _: &Complete, _, _| {}))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.end_trial(cx);
-                cx.emit(PaletteEvent::Dismissed(None))
-            }),
+            cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed(None))),
         )
     }
 }

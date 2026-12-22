@@ -15,6 +15,7 @@ use super::keys::{OverHistory, over_history};
 use crate::palette::{self, Item, List, Palette, PaletteEvent, Run as Chosen, State};
 use crate::prefix::{Cmd, Held};
 use crate::sidebar::model::AgentRow;
+use crate::themes::Target;
 
 /// Said where a key or a row would run what needs chasmd, when it's away.
 pub(super) const CHASMD_AWAY: &str = "chasmd isn't connected; the layout can't change now.";
@@ -542,7 +543,6 @@ impl Shell {
                 let (PaletteEvent::Chose(_, key)
                 | PaletteEvent::Port(_, key, _)
                 | PaletteEvent::Stop(_, key, _)
-                | PaletteEvent::Theme(_, key, _)
                 | PaletteEvent::Watch(_, key, _)
                 | PaletteEvent::Dismissed(key)) = event;
                 // The key that ended it is still down: its repeats aren't
@@ -561,7 +561,6 @@ impl Shell {
                         PaletteEvent::Chose(..)
                         | PaletteEvent::Port(..)
                         | PaletteEvent::Stop(..)
-                        | PaletteEvent::Theme(..)
                         | PaletteEvent::Watch(..),
                     ) => window.focus(&handle, cx),
                     (Some(handle), PaletteEvent::Dismissed(_)) => this.refocus = Some(handle),
@@ -574,9 +573,6 @@ impl Shell {
                     }
                     PaletteEvent::Stop(_, _, true) => {
                         palette::remember(&mut this.palette_recent, "stop-process")
-                    }
-                    PaletteEvent::Theme(_, _, true) => {
-                        palette::remember(&mut this.palette_recent, "select-theme")
                     }
                     PaletteEvent::Watch(_, _, true) => {
                         palette::remember(&mut this.palette_recent, "watches")
@@ -604,7 +600,6 @@ impl Shell {
                     PaletteEvent::Stop(job, ..) => {
                         this.stop_job(job.pid, job.start_us, job.command.clone(), cx)
                     }
-                    PaletteEvent::Theme(id, ..) => this.keep_theme(*id, cx),
                     PaletteEvent::Watch(watch, ..) => this.open_watch(watch, cx),
                     PaletteEvent::Dismissed(_) => {}
                 }
@@ -760,6 +755,8 @@ impl Shell {
     fn run_item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         palette::remember(&mut self.palette_recent, &item.name);
         match &item.run {
+            // Esc in the picker comes back to the palette.
+            Chosen::Cmd(Cmd::SelectTheme) => self.pick_theme(Target::Theme, true, window, cx),
             Chosen::Cmd(cmd) => self.run(*cmd, window, cx),
             Chosen::Script(Some(call)) => self.run_script(call.clone(), cx),
             Chosen::Script(None) => {}

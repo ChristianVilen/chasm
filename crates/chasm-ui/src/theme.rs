@@ -75,8 +75,8 @@ impl Global for Theme {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preview {
     pub id: ThemeId,
-    /// A write of `ui.theme: id` is on its way: the preview gives way
-    /// once the config names that theme.
+    /// The config is being written to show this theme: the preview gives
+    /// way once it does.
     pub saving: bool,
 }
 
@@ -236,11 +236,6 @@ pub fn set_custom_themes(themes: Vec<ThemeId>, cx: &mut App) {
     re_resolve(cx);
 }
 
-/// Whether `setting` is the theme `id`, before or after an edit of its file.
-fn names(setting: ThemeSetting, id: ThemeId) -> bool {
-    matches!(setting, ThemeSetting::Fixed(fixed) if fixed.same_name(id))
-}
-
 /// Installs the user's theme configuration and updates the active colour
 /// scheme if resolution changes; no-op before [`init`].
 pub fn set_theme_config(theme: ThemeSetting, light: ThemeId, dark: ThemeId, cx: &mut App) {
@@ -290,7 +285,8 @@ fn apply_resolved(
     cx: &mut App,
 ) {
     let old = get(cx);
-    let preview = old.preview.filter(|p| !(p.saving && names(setting, p.id)));
+    let configured = setting.resolve(system_dark, light_theme, dark_theme);
+    let preview = (old.preview).filter(|p| !(p.saving && configured.same_name(p.id)));
     if old.setting == setting
         && old.light_theme == light_theme
         && old.dark_theme == dark_theme
@@ -311,6 +307,13 @@ fn apply_resolved(
     re_resolve(cx);
 }
 
+/// The theme the config shows now, whatever is tried in its place.
+pub fn configured(cx: &App) -> ThemeId {
+    cx.try_global::<Theme>().map_or(ThemeId::Default, |t| {
+        (t.setting).resolve(t.system_dark, t.light_theme, t.dark_theme)
+    })
+}
+
 /// The theme shown in place of the configured one, if one is tried.
 pub fn preview(cx: &App) -> Option<Preview> {
     cx.try_global::<Theme>().and_then(|t| t.preview)
@@ -318,14 +321,14 @@ pub fn preview(cx: &App) -> Option<Preview> {
 
 /// Shows `preview`'s theme in place of the configured one, or the
 /// configured one again; nothing before [`init`]. A saving preview of the
-/// theme the config already names isn't needed, so it ends at once.
+/// theme the config already shows isn't needed, so it ends at once.
 pub fn set_preview(preview: Option<Preview>, cx: &mut App) {
     if !cx.has_global::<Theme>() {
         return;
     }
-    let setting = get(cx).setting;
+    let configured = configured(cx);
     let preview = preview
-        .filter(|p| !(p.saving && names(setting, p.id)))
+        .filter(|p| !(p.saving && configured.same_name(p.id)))
         .map(|p| p.as_read(&get(cx).custom_themes));
     if get(cx).preview == preview {
         return;
@@ -764,7 +767,10 @@ mod tests {
             assert_eq!(terminal(cx), light);
             assert_eq!(color_revision(cx), before + 2);
             crate::tokens::color::with_scheme(ThemeId::Nord, || {
-                assert_eq!(crate::tokens::color::terminal(), scheme::NORD.terminal);
+                assert_eq!(
+                    crate::tokens::color::terminal(),
+                    scheme::presets::NORD.terminal
+                );
             });
 
             set_terminal_colors(None, cx);

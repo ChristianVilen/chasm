@@ -19,13 +19,15 @@ purple: "#caabff"
 cyan: "#70d6d3"
 ```
 
-Run `chasm config check`. In the command palette, open **Select theme…** and type `custom`. Highlight **Harbour Night** to preview it. Press Enter to save it as `ui.theme` or Esc to cancel. Once you select it, edit the file and save to see the colours change.
+Run `chasm config check`. In the command palette, open **Select theme…**. Your own themes come first, under **Yours**. Highlight **Harbour Night** to preview it, then press Enter to save it as `ui.theme` or Esc to cancel. Once you select it, edit the file and save to see the colours change.
 
 ## Choose a theme
 
-In **Settings → Appearance**, choose a **Theme** or select **Follow system** and set **Light theme** and **Dark theme**.
+Open **Select theme…** in the command palette. Type part of a name to narrow the list, and press Tab to see only dark or only light themes. The app takes on the highlighted theme's colours until you press Enter to keep it or Esc to go back.
 
-The picker lists dark themes first, then light ones, with custom themes last in each group. **Next theme** and **Previous theme** cycle through that list and save the theme you stop on.
+In **Settings → Appearance**, choose **One theme**, or **Follow system** to set a **Light theme** and a **Dark theme** that change with the OS.
+
+**Next theme** and **Previous theme** in the command palette cycle through the same list and save the theme you stop on.
 
 In `config.yaml`, use the filename without its extension, matching the case exactly. Set `ui.theme` to `harbour` to use Harbour Night all the time. This example uses it only when the OS is in dark mode.
 
@@ -38,8 +40,10 @@ ui:
 
 ### Built-in names
 
-- **Dark** — `default` (Default Dark), `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `tokyo-night`, `tokyo-night-storm`, `gruvbox-dark`, `nord`, `dracula`, `rose-pine`, `rose-pine-moon`, `one-dark`, `solarized-dark`, `github-dark`, `kanagawa`.
-- **Light** — `catppuccin-latte`, `tokyo-night-day`, `gruvbox-light`, `rose-pine-dawn`, `solarized-light`, `github-light`.
+Chasm comes with 101 themes. Each takes its colours from the original theme for editors.
+
+- **Dark** — `default` (Default Dark), `0x96f`, `abyss`, `andromeda`, `apprentice`, `aura`, `ayu-dark`, `ayu-mirage`, `carbonfox`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `cobalt2`, `cyberdream`, `doom-one`, `dracula`, `duskfox`, `everforest-dark`, `flexoki-dark`, `github-dark`, `github-dark-dimmed`, `github-dark-high-contrast`, `gruvbox-dark`, `gruvbox-material-dark`, `halcyon`, `horizon`, `houston`, `iceberg-dark`, `kanagawa`, `kanagawa-dragon`, `kimbie-dark`, `material-darker`, `material-ocean`, `material-palenight`, `melange-dark`, `monokai`, `moonfly`, `moonlight`, `night-owl`, `nightfly`, `nightfox`, `noctis`, `nord`, `nordic`, `oceanic-next`, `one-dark`, `one-half-dark`, `oxocarbon`, `railscasts`, `rose-pine`, `rose-pine-moon`, `selenized-dark`, `seti`, `shades-of-purple`, `snazzy`, `solarized-dark`, `sonokai`, `spacegray`, `srcery`, `synthwave-84`, `tender`, `terafox`, `tokyo-night`, `tokyo-night-moon`, `tokyo-night-storm`, `tomorrow-night`, `tomorrow-night-blue`, `tomorrow-night-eighties`, `vague`, `vesper`, `vitesse-dark`, `vs-code-dark`, `xcode-dark`, `zenbones-dark`.
+- **Light** — `alabaster`, `ayu-light`, `catppuccin-latte`, `dawnfox`, `dayfox`, `everforest-light`, `flexoki-light`, `github-light`, `gruvbox-light`, `gruvbox-material-light`, `iceberg-light`, `kanagawa-lotus`, `light-owl`, `melange-light`, `noctis-lux`, `one-half-light`, `one-light`, `quiet-light`, `rose-pine-dawn`, `selenized-light`, `solarized-light`, `tokyo-night-day`, `tomorrow`, `vitesse-light`, `vs-code-light`, `xcode-light`, `zenbones-light`.
 
 ## Theme file format
 
@@ -84,19 +88,26 @@ syntax:
 
 | Key | Colours | Default |
 | --- | --- | --- |
-| `keyword` | `if`, `return`, `let` | Purple |
+| `keyword` | `if`, `for`, `await` | Purple |
+| `import` | `use`, `import`, `export` | `keyword` |
+| `return` | `return` | `keyword` |
+| `declaration` | `let`, `pub`, `struct` | `keyword` |
+| `function_keyword` | `fn`, `def`, `function` | `declaration` |
 | `operator` | `+`, `=>` | A shade of the foreground |
 | `punctuation` | Brackets, commas, semicolons | Muted text |
+| `tag_punctuation` | The angle brackets of tags | `punctuation` |
 | `string` | Strings | Green |
 | `escape` | `\n`, and placeholders such as `{}` | Cyan |
 | `regexp` | Regular expressions | `escape` |
 | `number` | Numbers | Orange |
-| `constant` | `true`, `null`, `MAX_SIZE` | `number` |
+| `constant` | Names in capitals, such as `MAX_SIZE` | `number` |
+| `boolean` | `true`, `null` | `constant` |
 | `type` | Types and classes | Yellow |
 | `builtin_type` | The language's own types, such as `u32` | `type` |
 | `function` | Functions and links | Accent |
 | `builtin_function` | Built-in functions | `function` |
 | `macro` | Macros | `builtin_function` |
+| `identifier` | Other names, such as local variables | Foreground |
 | `variable` | Variables marked by a sign, such as `$HOME` | Foreground |
 | `builtin_variable` | `self`, `this` | Red |
 | `parameter` | Parameters and command options | Foreground |
@@ -148,7 +159,7 @@ The keys from `black` through `bright_white` are ANSI colours 0–15 in order. *
 
 Chasm classifies a theme as dark if the background is darker than the foreground, and light if it's lighter. The two must have a contrast ratio of at least 1.5:1. The same minimum and light/dark direction apply to an explicit `panel`, `raised`, `hover` or `selected` against `foreground` and an explicit `terminal.background` against `terminal.foreground` (or `foreground` if omitted).
 
-Chasm can lighten text and accents in dark themes or darken them in light themes for readability. This includes code colours, the terminal foreground and cursor, and the hues used to generate ANSI colours. It leaves the specified backgrounds and terminal selection colour unchanged.
+Chasm can lighten text and accents in dark themes or darken them in light themes for readability. This includes code colours, which it moves less than text, the terminal foreground and cursor, and the hues used to generate ANSI colours. It leaves the specified backgrounds and terminal selection colour unchanged.
 
 ## Errors and deletion
 

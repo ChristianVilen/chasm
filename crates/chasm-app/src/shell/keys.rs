@@ -31,6 +31,7 @@ use crate::sidebar::menu::OpenIn;
 use crate::sidebar::model::AgentRow;
 use crate::sidebar::traversal::{self, Step};
 use crate::tabs::TabEvent;
+use crate::themes;
 use crate::workspace::{self, AgentIntent, Selection};
 
 /// How long a hint shows in the bar's place.
@@ -358,12 +359,7 @@ impl Shell {
             Cmd::SwitchProfile => return self.toggle_switcher(window, cx),
             Cmd::OpenPort => return self.open_palette(Some(List::Ports), window, cx),
             Cmd::StopProcess => return self.open_palette(Some(List::Jobs), window, cx),
-            Cmd::SelectTheme => {
-                // A step not yet written is the theme the picker starts
-                // from, and stays if the picker is left.
-                self.save_stepped_theme(cx);
-                return self.open_palette(Some(List::Themes), window, cx);
-            }
+            Cmd::SelectTheme => return self.pick_theme(themes::Target::Theme, false, window, cx),
             Cmd::StepTheme { forward } => return self.step_theme(forward, cx),
             Cmd::OpenConfig => return self.open_config(None, cx),
             Cmd::CheckForUpdates | Cmd::WhatsNew => {
@@ -1022,7 +1018,7 @@ impl Shell {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Diagnostics => this.open_diagnostics(window, cx),
-                SettingsEvent::SelectTheme => this.run(Cmd::SelectTheme, window, cx),
+                SettingsEvent::SelectTheme(target) => this.pick_theme(*target, false, window, cx),
                 SettingsEvent::OpenConfig(line) => this.open_config(*line, cx),
                 SettingsEvent::OpenProblem(problem) => this.open_config_problem(problem, cx),
                 SettingsEvent::Close => this.close_page(cx),

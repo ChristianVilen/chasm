@@ -1,0 +1,740 @@
+//! The theme picker: every theme with a few of its colours, to search or
+//! narrow to the dark or the light ones, beside a sample of the app in the
+//! highlighted one.
+//!
+//! The app itself shows the highlighted theme while it is tried
+//! ([`crate::themes`]), so the sample is drawn with the app's own styles
+//! and shows the theme as it will be. Leaving the picker any way but by
+//! keeping a theme puts back what showed before.
+
+use std::ops::Range;
+
+use chasm_config::ThemeId;
+use chasm_editor::{Editor, EditorEvent};
+use chasm_ui::scheme::{self, ColorScheme};
+use chasm_ui::theme::{self, Preview};
+use gpui::{
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight,
+    KeyBinding, MouseButton, Pixels, Rgba, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
+};
+use markup::Document;
+
+use crate::chat::ui::{Tone, button};
+use crate::chooser::{self, Complete, Confirm, Dismiss, Next, Previous};
+use crate::icons::{Icon, icon};
+use crate::style::{self, Pressable as _, Typed as _};
+use crate::themes::{self, Kinds, Target};
+
+actions!(theme_picker, [NextPage, PreviousPage, PreviousKinds]);
+
+/// A chooser with keys of its own.
+const KEY_CONTEXT: &str = "Chooser ThemePicker";
+
+/// The height of a row, a heading's included.
+const ROW: f32 = 30.;
+
+/// How many rows a page key moves.
+const PAGE: isize = 10;
+
+/// The list's width beside a sample.
+const LIST_W: f32 = 296.;
+
+/// The picker's width with a sample, and without where the window has no
+/// room for one.
+const WIDTH: f32 = 880.;
+const WIDTH_ALONE: f32 = 460.;
+
+/// The reply in the sample. It has every common kind of token.
+const SAMPLE: &str = r#"Failed calls now wait before trying again, in `client.rs`:
+
+```rust
+pub fn next(&mut self) -> Option<Duration> {
+    if self.tries >= MAX { return None } // give up
+    info!("try {} of {MAX}\n", self.tries);
+    Some(Duration::from_millis(250 * self.tries))
+}
+```
+
+```diff
+-    sleep(SECOND).await;
++    sleep(backoff.next()?).await;
+```
+"#;
+
+/// After the editor's and the chooser's bindings, so these win in its
+/// search field.
+pub fn init(cx: &mut App) {
+    for ctx in ["ThemePicker", "ThemePicker > Editor"] {
+        cx.bind_keys([
+            KeyBinding::new("pagedown", NextPage, Some(ctx)),
+            KeyBinding::new("pageup", PreviousPage, Some(ctx)),
+            KeyBinding::new("shift-tab", PreviousKinds, Some(ctx)),
+        ]);
+    }
+}
+
+/// What ended the picker, with the key that did, if one did: it is still
+/// down when the picker goes.
+pub enum ThemePickerEvent {
+    /// The theme to keep for the picker's target. It stays shown.
+    Keep(ThemeId, Option<&'static str>),
+    Dismissed(Option<&'static str>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Row {
+    Heading(&'static str),
+    Theme(ThemeId),
+}
+
+pub struct ThemePicker {
+    target: Target,
+    /// Whether Esc goes back to the command palette, which opened it.
+    from_palette: bool,
+    /// Every theme, in [`themes::order`].
+    themes: Vec<ThemeId>,
+    /// The theme chosen for the target when it opened, which is marked.
+    chosen: ThemeId,
+    kinds: Kinds,
+    query: Entity<Editor>,
+    /// The themes listed, under their headings.
+    rows: Vec<Row>,
+    /// The highlighted theme's row; `None` while no theme is listed.
+    selected: Option<usize>,
+    /// What was previewed before: leaving puts it back, unless a theme is
+    /// kept.
+    before: Option<Option<Preview>>,
+    sample: Document,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+    _subscriptions: [Subscription; 3],
+}
+
+impl EventEmitter<ThemePickerEvent> for ThemePicker {}
+
+impl ThemePicker {
+    pub fn new(
+        target: Target,
+        from_palette: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let query = cx.new(|cx| theme::editor("", |_| chooser::query_style(), cx));
+        let edits = cx.subscribe(&query, |this: &mut Self, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                this.refilter(cx);
+            }
+        });
+        // An edited theme file changes the list, and its theme's colours.
+        let colors = cx.observe_global::<theme::Theme>(|this, cx| {
+            let themes = themes::order(theme::custom_themes(cx));
+            if themes != this.themes {
+                this.themes = themes;
+                this.refilter(cx);
+            }
+            cx.notify();
+        });
+        // However it goes, a theme tried and not kept goes with it.
+        let release = cx.on_release(|this, cx| this.end_trial(cx));
+        window.focus(&query.read(cx).focus_handle(cx), cx);
+        let set = theme::get(cx);
+        let chosen = match target {
+            Target::Theme => set.resolved,
+            Target::Light => set.light_theme,
+            Target::Dark => set.dark_theme,
+        };
+        // The chosen theme is always listed at first.
+        let kinds = match target.kinds() {
+            kinds if kinds.has(chosen) => kinds,
+            _ => Kinds::All,
+        };
+        let mut this = Self {
+            target,
+            from_palette,
+            themes: themes::order(theme::custom_themes(cx)),
+            chosen,
+            kinds,
+            query,
+            rows: Vec::new(),
+            selected: None,
+            before: Some(theme::preview(cx)),
+            sample: markup::github::parse(SAMPLE),
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
+            _subscriptions: [edits, colors, release],
+        };
+        this.refilter(cx);
+        this
+    }
+
+    pub fn target(&self) -> Target {
+        self.target
+    }
+
+    pub fn came_from_palette(&self) -> bool {
+        self.from_palette
+    }
+
+    /// The theme highlighted.
+    pub fn highlighted(&self) -> Option<ThemeId> {
+        self.theme_at(self.selected?)
+    }
+
+    fn theme_at(&self, at: usize) -> Option<ThemeId> {
+        match self.rows.get(at) {
+            Some(Row::Theme(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The themes the query finds, of every kind.
+    fn found(&self, cx: &App) -> Vec<ThemeId> {
+        let query = self.query.read(cx).text();
+        (self.themes.iter().copied())
+            .filter(|t| themes::found(*t, query))
+            .collect()
+    }
+
+    /// Lists what the query and the kinds leave. The highlighted theme
+    /// stays highlighted while it is listed, else the chosen one is.
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        let was = self.highlighted();
+        self.rows.clear();
+        for id in self.found(cx) {
+            if !self.kinds.has(id) {
+                continue;
+            }
+            let heading = Row::Heading(themes::section(id));
+            if self.rows.iter().rfind(|r| matches!(r, Row::Heading(_))) != Some(&heading) {
+                self.rows.push(heading);
+            }
+            self.rows.push(Row::Theme(id));
+        }
+        let row_of = |id: ThemeId| {
+            (self.rows.iter()).position(|r| matches!(r, Row::Theme(t) if t.same_name(id)))
+        };
+        // The first row is a heading.
+        let first = (!self.rows.is_empty()).then_some(1);
+        self.selected = (was.and_then(row_of))
+            .or_else(|| row_of(self.chosen))
+            .or(first);
+        self.highlight(self.selected, ScrollStrategy::Center, cx);
+    }
+
+    fn show_kinds(&mut self, kinds: Kinds, cx: &mut Context<Self>) {
+        if self.kinds != kinds {
+            self.kinds = kinds;
+            self.refilter(cx);
+        }
+    }
+
+    /// Highlights the theme at `at` and shows it.
+    fn highlight(&mut self, at: Option<usize>, scroll: ScrollStrategy, cx: &mut Context<Self>) {
+        self.selected = at;
+        if let Some((at, id)) = at.and_then(|at| Some((at, self.theme_at(at)?))) {
+            // A section's first theme comes into view with its heading.
+            let above = at.saturating_sub(1);
+            let first = matches!(self.rows[above], Row::Heading(_));
+            self.scroll
+                .scroll_to_item(if first { above } else { at }, scroll);
+            theme::set_preview(Some(Preview { id, saving: false }), cx);
+        }
+        cx.notify();
+    }
+
+    /// Moves `by` themes on, wrapping by one but stopping at the ends by
+    /// more.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let at: Vec<usize> = (0..self.rows.len())
+            .filter(|at| self.theme_at(*at).is_some())
+            .collect();
+        let Some(now) = at.iter().position(|at| Some(*at) == self.selected) else {
+            return;
+        };
+        let (to, n) = (now as isize + by, at.len() as isize);
+        let to = match by.abs() {
+            1 => to.rem_euclid(n),
+            _ => to.clamp(0, n - 1),
+        };
+        self.highlight(Some(at[to as usize]), ScrollStrategy::Nearest, cx);
+    }
+
+    fn keep(&mut self, key: Option<&'static str>, cx: &mut Context<Self>) {
+        if let Some(id) = self.highlighted() {
+            // Kept: it stays shown.
+            self.before = None;
+            cx.emit(ThemePickerEvent::Keep(id, key));
+        }
+    }
+
+    fn dismiss(&mut self, key: Option<&'static str>, cx: &mut Context<Self>) {
+        self.end_trial(cx);
+        cx.emit(ThemePickerEvent::Dismissed(key));
+    }
+
+    /// Puts back what showed before, unless a theme was kept.
+    fn end_trial(&mut self, cx: &mut App) {
+        if let Some(before) = self.before.take() {
+            theme::set_preview(before, cx);
+        }
+    }
+
+    /// All, Dark and Light, each with how many themes the query finds.
+    fn kinds_control(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let found = self.found(cx);
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::r(2.))
+            .children(Kinds::EACH.map(|kinds| {
+                let on = kinds == self.kinds;
+                let count = found.iter().filter(|t| kinds.has(**t)).count();
+                div()
+                    .id(kinds.label())
+                    .debug_selector(move || format!("themes-{}", kinds.label()))
+                    .h(style::r(24.))
+                    .px(style::r(9.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(6.))
+                    .rounded(style::radius::R6)
+                    .ty(style::ty::LABEL)
+                    .text_color(if on { style::text() } else { style::muted() })
+                    .when(on, |d| d.bg(style::sel()))
+                    .when(!on, |d| {
+                        d.cursor_pointer()
+                            .tinted_with(style::hover(), style::sel())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.show_kinds(kinds, cx)
+                            }))
+                    })
+                    .child(kinds.label())
+                    .child(
+                        div()
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child(SharedString::from(count.to_string())),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    fn row(&self, at: usize, cx: &Context<Self>) -> gpui::AnyElement {
+        let id = match self.rows[at] {
+            Row::Theme(id) => id,
+            Row::Heading(name) => {
+                return div()
+                    .h(style::r(ROW))
+                    .px(style::r(10.))
+                    .pb(style::r(4.))
+                    .flex()
+                    .items_end()
+                    .ty(style::ty::CAPTION)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::muted())
+                    .child(name)
+                    .into_any_element();
+            }
+        };
+        let selected = self.selected == Some(at);
+        div()
+            .id(("theme", at))
+            .debug_selector(move || format!("theme-{}", id.as_str()))
+            .w_full()
+            .h(style::r(ROW))
+            .px(style::r(10.))
+            .flex()
+            .items_center()
+            .gap(style::r(10.))
+            .rounded(style::radius::R7)
+            .cursor_pointer()
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.highlight(Some(at), ScrollStrategy::Nearest, cx);
+                if event.click_count() > 1 {
+                    this.keep(None, cx);
+                }
+            }))
+            .child(swatch(id))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .ty(style::ty::UI)
+                    .text_color(style::text())
+                    .child(id.label()),
+            )
+            .when(id.same_name(self.chosen), |d| {
+                d.child(icon(Icon::Check, style::icon::I12).text_color(style::muted()))
+            })
+            .into_any_element()
+    }
+
+    fn list(&self, cx: &Context<Self>) -> gpui::Div {
+        let none = self.rows.is_empty();
+        div()
+            .relative()
+            .flex_none()
+            .h_full()
+            .p(style::r(6.))
+            .when(none, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "themes-empty".to_owned())
+                        .px(style::r(10.))
+                        .py(style::r(14.))
+                        .ty(style::ty::LABEL)
+                        .text_color(style::faint())
+                        .child("No theme matches."),
+                )
+            })
+            .when(!none, |d| {
+                d.child(
+                    uniform_list(
+                        "themes",
+                        self.rows.len(),
+                        cx.processor(|this, range: Range<usize>, _, cx| {
+                            range.map(|at| this.row(at, cx)).collect::<Vec<_>>()
+                        }),
+                    )
+                    .track_scroll(&self.scroll)
+                    .size_full(),
+                )
+                .child(chasm_ui::scroll_edges::scroll_edges(
+                    "themes-edges",
+                    &self.scroll,
+                ))
+            })
+    }
+
+    /// The highlighted theme's name, what keeping it does, and the app in
+    /// its colours.
+    fn sample(&self, id: ThemeId, cx: &Context<Self>) -> gpui::Div {
+        let origin = match id {
+            ThemeId::Custom(theme) => format!("themes/{}.yaml", theme.slug),
+            _ => "built in".to_owned(),
+        };
+        let about = format!("{} · {origin}", themes::polarity(id));
+        let keep = match self.target {
+            Target::Theme => "Use theme",
+            Target::Light => "Use in light mode",
+            Target::Dark => "Use in dark mode",
+        };
+        let saves = format!("{}: {}", self.target.key(), id.as_str());
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p(style::r(14.))
+            .flex()
+            .flex_col()
+            .gap(style::r(12.))
+            .border_l_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .ty(style::ty::BODY)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(style::strong())
+                                    .child(id.label()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .ty(style::ty::CAPTION)
+                                    .text_color(style::muted())
+                                    .child(SharedString::from(about)),
+                            ),
+                    )
+                    .child(
+                        button("theme-keep", keep, Tone::Primary, true)
+                            .debug_selector(|| "theme-keep".to_owned())
+                            .tooltip(move |_, cx| {
+                                crate::tooltip::text(format!("Saves {saves}"), cx)
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.keep(None, cx);
+                            })),
+                    ),
+            )
+            .child(app_sample(&self.sample))
+    }
+}
+
+/// A theme's background with a few of its colours on it: its accent, then
+/// what most code is made of.
+pub fn swatch(id: ThemeId) -> gpui::Div {
+    let s: &ColorScheme = scheme::get(id);
+    let code = &s.syntax;
+    div()
+        .flex_none()
+        .h(style::r(18.))
+        .px(style::r(5.))
+        .flex()
+        .items_center()
+        .gap(style::r(3.))
+        .rounded(style::radius::R5)
+        .border_1()
+        .border_color(s.edge)
+        .bg(s.bg)
+        .children(
+            [s.accent, code.keyword, code.function, code.string, code.ty].map(|color| {
+                div()
+                    .flex_none()
+                    .size(style::r(6.))
+                    .rounded_full()
+                    .bg(color)
+            }),
+        )
+}
+
+/// A small window of the app: the sidebar, a chat with code and a diff,
+/// and a terminal. What doesn't fit is cut off at the terminal's top.
+fn app_sample(reply: &Document) -> gpui::Div {
+    let agent = |name: &'static str, color: Rgba, selected: bool| {
+        div()
+            .h(style::r(24.))
+            .px(style::r(8.))
+            .flex()
+            .items_center()
+            .gap(style::r(7.))
+            .rounded(style::radius::R5)
+            .when(selected, |d| d.bg(style::sel()))
+            .ty(style::ty::CAPTION)
+            .text_color(if selected {
+                style::text()
+            } else {
+                style::text2()
+            })
+            .child(crate::sidebar::status_dot(color, false))
+            .child(div().min_w_0().truncate().child(name))
+    };
+    let sidebar = div()
+        .flex_none()
+        .w(style::r(116.))
+        .p(style::r(6.))
+        .flex()
+        .flex_col()
+        .gap(style::r(2.))
+        .border_r_1()
+        .border_color(style::border())
+        .bg(style::panel())
+        .child(
+            div()
+                .px(style::r(8.))
+                .py(style::r(4.))
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child("webshop"),
+        )
+        .child(agent("retries", style::run(), true))
+        .child(agent("login-form", style::wait(), false))
+        .child(agent("search", style::fail(), false))
+        .child(agent("docs", style::done(), false));
+    let mut markup = style::chat_markup(true, 1.);
+    markup.code_copy = None;
+    markup.code_wraps = false;
+    let chat = div()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .px(style::r(14.))
+        .pt(style::r(12.))
+        .flex()
+        .flex_col()
+        .gap(style::r(12.))
+        .child(
+            div().flex_none().flex().justify_end().child(
+                div()
+                    .px(style::r(12.))
+                    .py(style::r(7.))
+                    .rounded(style::radius::R10)
+                    .bg(style::panel2())
+                    .ty(style::ty::BODY)
+                    .text_color(style::text())
+                    .child("Back off between retries"),
+            ),
+        )
+        .child(div().flex_none().child(chasm_markup_view::render(
+            reply,
+            &markup,
+            "theme-sample",
+            None,
+        )));
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .overflow_hidden()
+        .rounded(style::radius::R8)
+        .border_1()
+        .border_color(style::edge())
+        .bg(style::bg())
+        .child(sidebar)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(chat)
+                .child(terminal_sample()),
+        )
+}
+
+/// A command and the terminal's sixteen colours, dark over bright.
+fn terminal_sample() -> gpui::Div {
+    let t = style::terminal();
+    let color = |[r, g, b]: [u8; 3]| gpui::rgb(u32::from_be_bytes([0, r, g, b]));
+    let line = |parts: Vec<(&'static str, [u8; 3])>| {
+        div()
+            .flex()
+            .children((parts.into_iter()).map(|(text, c)| div().text_color(color(c)).child(text)))
+    };
+    div()
+        .flex_none()
+        .px(style::r(14.))
+        .py(style::r(9.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(style::r(12.))
+        .overflow_hidden()
+        .border_t_1()
+        .border_color(style::border())
+        .bg(color(t.background))
+        .child(
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .ty(style::ty::CAPTION.mono())
+                .child(line(vec![
+                    ("~/webshop ", t.ansi[4]),
+                    ("$ ", t.ansi[5]),
+                    ("cargo test", t.foreground),
+                ]))
+                .child(line(vec![
+                    ("test result: ", t.foreground),
+                    ("ok", t.ansi[2]),
+                    (". 42 passed", t.foreground),
+                ])),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(style::r(3.))
+                .children(t.ansi.chunks(8).map(|half| {
+                    div()
+                        .flex()
+                        .gap(style::r(3.))
+                        .children(half.iter().map(|c| {
+                            div()
+                                .size(style::r(11.))
+                                .rounded(style::radius::R3)
+                                .bg(color(*c))
+                        }))
+                })),
+        )
+}
+
+/// How tall the list and the sample are.
+fn body_h(window: &Window) -> Pixels {
+    let most = style::r(620.).to_pixels(window.rem_size());
+    (window.viewport_size().height * 0.66).min(most)
+}
+
+impl Render for ThemePicker {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = style::r(WIDTH).to_pixels(window.rem_size());
+        let beside = window.viewport_size().width - px(48.) >= wide * 0.8;
+        let highlighted = self.highlighted().filter(|_| beside);
+        self.query.update(cx, |e, _| {
+            e.sync_placeholder(match self.target {
+                Target::Theme => "Select a theme",
+                Target::Light => "Select the light mode theme",
+                Target::Dark => "Select the dark mode theme",
+            })
+        });
+        let kinds = self.kinds_control(cx);
+        let field = self.query.clone().into_any_element();
+        crate::sheet::modal_shell(
+            crate::sheet::ModalShell {
+                backdrop_id: "theme-picker-backdrop".into(),
+                panel_id: "theme-picker".into(),
+                key_context: KEY_CONTEXT,
+                focus: &self.focus,
+                width: style::r(if beside { WIDTH } else { WIDTH_ALONE }),
+                align: crate::sheet::ModalAlign::Top(0.1),
+                clip: true,
+                stop_panel_click: true,
+            },
+            window,
+            |panel| {
+                panel
+                    .child(crate::sheet::picker_header(
+                        Icon::Search,
+                        field,
+                        Some(kinds),
+                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(body_h(window))
+                            .flex()
+                            .border_t_1()
+                            .border_color(style::border())
+                            .child(self.list(cx).map(|d| match beside {
+                                true => d.w(style::r(LIST_W)),
+                                false => d.w_full(),
+                            }))
+                            .children(highlighted.map(|id| self.sample(id, cx))),
+                    )
+                    .child(
+                        crate::sheet::picker_footer()
+                            .child(chooser::key_hint(&["↑", "↓"], "choose"))
+                            .child(chooser::key_hint(&["↵"], "use"))
+                            .child(chooser::key_hint(&["tab"], "dark or light"))
+                            .child(div().flex_1())
+                            .child(chooser::key_hint(
+                                &["esc"],
+                                if self.from_palette { "back" } else { "close" },
+                            )),
+                    )
+                    .into_any_element()
+            },
+        )
+        .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+        .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+        .on_action(cx.listener(|this, _: &NextPage, _, cx| this.step(PAGE, cx)))
+        .on_action(cx.listener(|this, _: &PreviousPage, _, cx| this.step(-PAGE, cx)))
+        .on_action(cx.listener(|this, _: &Complete, _, cx| {
+            this.show_kinds(this.kinds.step(true), cx);
+        }))
+        .on_action(cx.listener(|this, _: &PreviousKinds, _, cx| {
+            this.show_kinds(this.kinds.step(false), cx);
+        }))
+        .on_action(cx.listener(|this, _: &Confirm, _, cx| this.keep(Some("enter"), cx)))
+        .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(Some("escape"), cx)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.dismiss(None, cx)),
+        )
+    }
+}

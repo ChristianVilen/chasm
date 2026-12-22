@@ -57,6 +57,7 @@ mod switcher;
 mod sync;
 mod tabs;
 mod text_size;
+mod theme_picker;
 mod themes;
 mod titlebar;
 mod toast;

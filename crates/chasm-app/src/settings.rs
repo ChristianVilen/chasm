@@ -38,6 +38,7 @@ use crate::root_sheet::{RootSheet, RootSheetEvent};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Fetched, Lease, SyncHub};
+use crate::themes::Target;
 
 mod agents;
 
@@ -61,7 +62,7 @@ pub enum SettingsEvent {
     Diagnostics,
     /// Asks for the theme picker, which shows each theme as it is
     /// highlighted.
-    SelectTheme,
+    SelectTheme(Target),
     Close,
 }
 
@@ -77,11 +78,10 @@ enum Control {
     Select(&'static [(&'static str, &'static str)]),
     /// A notification sound: none or one of macOS's.
     Sound,
-    /// `ui.theme`: Default Dark, Follow system, or any other theme.
+    /// `ui.theme`: the system's appearance, or one theme and which.
     Theme,
-    /// `ui.light_theme` / `ui.dark_theme`: any theme, grouping the
-    /// matching polarity first.
-    ThemeId { prefer_dark: bool },
+    /// `ui.light_theme` / `ui.dark_theme`: any theme.
+    ThemeId(Target),
     /// `ui.spinner`: working indicator animation style, with live previews.
     Spinner,
     /// `ui.spinner_color`: theme-aware colour presets (or a custom `#rrggbb`).
@@ -263,20 +263,20 @@ const APPEARANCE: &[Group] = &[Group {
         row(
             "ui.theme",
             "Theme",
-            "The app's colour theme, or Follow system to switch with the OS.",
+            "The app's colours: one theme, or one for light and one for dark mode as the system switches.",
             Control::Theme,
         ),
         row(
             "ui.light_theme",
             "Light theme",
-            "Used when Theme is Follow system and the OS is in light mode.",
-            Control::ThemeId { prefer_dark: false },
+            "Used while the system is in light mode.",
+            Control::ThemeId(Target::Light),
         ),
         row(
             "ui.dark_theme",
             "Dark theme",
-            "Used when Theme is Follow system and the OS is in dark mode.",
-            Control::ThemeId { prefer_dark: true },
+            "Used while the system is in dark mode.",
+            Control::ThemeId(Target::Dark),
         ),
         row(
             "ui.text_size",
@@ -1720,6 +1720,8 @@ impl SettingsPage {
                     .flex_none()
                     .max_w_full()
                     .min_h(style::r(26.))
+                    // Off the next row where it is under the text.
+                    .pb(style::r(6.))
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -1731,21 +1733,6 @@ impl SettingsPage {
                             .tooltip(move |_, cx| crate::tooltip::text(why, cx))
                             .child(icon(Icon::Lock, style::icon::I12).text_color(style::faint()))
                     }))
-                    .when(key == "ui.theme" && locked.is_none(), |d| {
-                        d.child(
-                            button("settings-preview-themes", "Preview…")
-                                .tooltip(|_, cx| {
-                                    crate::tooltip::command(
-                                        "Try each theme before keeping one",
-                                        crate::prefix::Cmd::SelectTheme,
-                                        cx,
-                                    )
-                                })
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SelectTheme)),
-                                ),
-                        )
-                    })
                     .child(self.control(row, setting, locked.is_some(), cx)),
             )
     }
@@ -1887,43 +1874,10 @@ impl SettingsPage {
                     })
                     .into_any_element()
             }
-            Control::Segments(options) => div()
-                .min_h(style::r(26.))
-                .p(style::r(2.))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(style::r(2.))
-                .rounded(style::radius::R7)
-                .border_1()
-                .border_color(style::edge())
-                .bg(style::panel_low())
-                .when(locked, |d| d.opacity(0.5))
-                .children(options.iter().map(|&(option, label)| {
-                    let on = value == option;
-                    div()
-                        .id(SharedString::from(format!("settings-{key}-{option}")))
-                        .when(!locked, stop)
-                        .relative()
-                        .children(target(|| format!("settings-{key}-{option}")))
-                        .h(style::r(20.))
-                        .px(style::r(9.))
-                        .flex()
-                        .items_center()
-                        .rounded(style::radius::R5)
-                        .ty(style::ty::LABEL)
-                        .text_color(if on { style::text() } else { style::muted() })
-                        .when(on, |d| d.bg(style::sel()))
-                        .when(!locked && !on, |d| {
-                            d.cursor_pointer()
-                                .hover(|s| s.text_color(style::text()))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.set(key, Some(option.to_owned()), cx)
-                                }))
-                        })
-                        .child(label)
-                }))
-                .into_any_element(),
+            Control::Segments(options) => {
+                let options = options.iter().map(|&(v, label)| (v, v.to_owned(), label));
+                self.segments(key, options, value, locked, cx)
+            }
             Control::Select(options) => {
                 let mut items: Vec<(Option<String>, String)> = (options.iter())
                     .map(|&(option, label)| (Some(option.to_owned()), label.to_owned()))
@@ -1941,96 +1895,30 @@ impl SettingsPage {
                 self.select_menu(key, label.to_owned(), locked, || sound_rows(value), cx)
             }
             Control::Theme => {
-                let custom = chasm_ui::theme::custom_themes(cx);
-                let label = ThemeSetting::find(value, custom)
-                    .map_or_else(|| value.to_owned(), |t| t.label().to_owned());
-                self.select_menu(
-                    key,
-                    label,
-                    locked,
-                    || {
-                        let mut rows =
-                            Vec::with_capacity(ThemeSetting::ALL.len() + custom.len() + 4);
-                        let mut found = false;
-                        let custom_settings = (crate::themes::order(custom)
-                            .into_iter()
-                            .filter(|t| t.is_custom()))
-                        .map(ThemeSetting::Fixed);
-                        let built_in = ThemeSetting::ALL.iter().copied();
-                        for (at, setting) in built_in.chain(custom_settings).enumerate() {
-                            if at == ThemeSetting::ALL.len() {
-                                rows.push(MenuItem::heading("Custom"));
-                            }
-                            let slug = setting.as_str();
-                            let is_chosen = value == slug;
-                            found |= is_chosen;
-                            let mut item = MenuItem::action(setting.label(), Some(slug.to_owned()))
-                                .checked(is_chosen);
-                            if let ThemeSetting::Fixed(id) = setting {
-                                item = item.detail(if id.is_dark() { "Dark" } else { "Light" });
-                            }
-                            rows.push(item);
-                            if setting == ThemeSetting::System {
-                                rows.push(MenuItem::separator());
-                            }
-                        }
-                        if !found {
-                            rows.push(MenuItem::separator());
-                            rows.push(
-                                MenuItem::action(value.to_owned(), Some(value.to_owned()))
-                                    .checked(true),
-                            );
-                        }
-                        rows
-                    },
-                    cx,
-                )
+                let system = ThemeSetting::System.as_str();
+                let follows = value == system;
+                // The one theme starts as what shows now.
+                let one = match follows {
+                    true => chasm_ui::theme::configured(cx).as_str(),
+                    false => value,
+                };
+                let modes = [
+                    ("one", one.to_owned(), "One theme"),
+                    (system, system.to_owned(), ThemeSetting::System.label()),
+                ];
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap(style::r(8.))
+                    .child(self.segments(key, modes, value, locked, cx))
+                    .when(!follows, |d| {
+                        d.child(self.theme_trigger(key, Target::Theme, value, locked, cx))
+                    })
+                    .into_any_element()
             }
-            Control::ThemeId { prefer_dark } => {
-                let custom = chasm_ui::theme::custom_themes(cx);
-                let label = ThemeId::find(value, custom)
-                    .map_or_else(|| value.to_owned(), |t| t.label().to_owned());
-                self.select_menu(
-                    key,
-                    label,
-                    locked,
-                    || {
-                        let mut rows = Vec::with_capacity(ThemeId::ALL.len() + custom.len() + 4);
-                        let mut found = false;
-                        let order = if prefer_dark {
-                            [("Dark", true), ("Light", false)]
-                        } else {
-                            [("Light", false), ("Dark", true)]
-                        };
-                        for (heading, dark) in order {
-                            rows.push(MenuItem::heading(heading));
-                            for id in crate::themes::order(custom) {
-                                if id.is_dark() != dark {
-                                    continue;
-                                }
-                                let slug = id.as_str();
-                                let is_chosen = value == slug;
-                                found |= is_chosen;
-                                let mut item = MenuItem::action(id.label(), Some(slug.to_owned()))
-                                    .checked(is_chosen);
-                                if id.is_custom() {
-                                    item = item.detail("Custom");
-                                }
-                                rows.push(item);
-                            }
-                        }
-                        if !found {
-                            rows.push(MenuItem::separator());
-                            rows.push(
-                                MenuItem::action(value.to_owned(), Some(value.to_owned()))
-                                    .checked(true),
-                            );
-                        }
-                        rows
-                    },
-                    cx,
-                )
-            }
+            Control::ThemeId(target) => self.theme_trigger(key, target, value, locked, cx),
             Control::Spinner => {
                 let parsed = SpinnerStyle::parse(value);
                 let label = parsed.map_or_else(|| value.to_owned(), |s| s.label().to_owned());
@@ -2331,6 +2219,125 @@ impl SettingsPage {
         self.select_menu_with_lead(key, label, None, locked, rows, cx)
     }
 
+    /// A few values side by side: each one's name in the control's id, the
+    /// value, and its label.
+    fn segments(
+        &self,
+        key: &'static str,
+        options: impl IntoIterator<Item = (&'static str, String, &'static str)>,
+        value: &str,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        div()
+            .min_h(style::r(26.))
+            .p(style::r(2.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(style::r(2.))
+            .rounded(style::radius::R7)
+            .border_1()
+            .border_color(style::edge())
+            .bg(style::panel_low())
+            .when(locked, |d| d.opacity(0.5))
+            .children(options.into_iter().map(|(name, option, label)| {
+                let on = value == option;
+                div()
+                    .id(SharedString::from(format!("settings-{key}-{name}")))
+                    .debug_selector(move || format!("settings-{key}-{name}"))
+                    .when(!locked, stop)
+                    .relative()
+                    .children(target(|| format!("settings-{key}-{name}")))
+                    .h(style::r(20.))
+                    .px(style::r(9.))
+                    .flex()
+                    .items_center()
+                    .rounded(style::radius::R5)
+                    .ty(style::ty::LABEL)
+                    .text_color(if on { style::text() } else { style::muted() })
+                    .when(on, |d| d.bg(style::sel()))
+                    .when(!locked && !on, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.text_color(style::text()))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.set(key, Some(option.clone()), cx)
+                            }))
+                    })
+                    .child(label)
+            }))
+            .into_any_element()
+    }
+
+    /// The theme `key` is set to, which opens the picker for `pick`.
+    fn theme_trigger(
+        &self,
+        key: &'static str,
+        pick: Target,
+        value: &str,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = ThemeId::find(value, chasm_ui::theme::custom_themes(cx));
+        let label = id.map_or_else(|| value.to_owned(), |t| t.label().to_owned());
+        let swatch = id.map(|id| crate::theme_picker::swatch(id).into_any_element());
+        self.select_trigger(key, label, swatch, false, locked, cx)
+            .when(!locked, |d| {
+                d.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(SettingsEvent::SelectTheme(pick));
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// The button showing what a list of values has chosen, `lead` before
+    /// its name. Callers attach what opens the list.
+    fn select_trigger(
+        &self,
+        key: &'static str,
+        label: String,
+        lead: Option<AnyElement>,
+        open: bool,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let focus = self.handle(&format!("{key}-menu"), cx).tab_stop(!locked);
+        div()
+            .id(SharedString::from(format!("settings-{key}")))
+            .debug_selector(move || format!("settings-{key}"))
+            .track_focus(&focus)
+            .focus_visible(|s| s.border_color(style::accent()))
+            .relative()
+            .children(target(|| format!("settings-{key}")))
+            .h(style::r(26.))
+            .min_w(style::r(120.))
+            .max_w(style::r(240.))
+            .pl(style::r(10.))
+            .pr(style::r(8.))
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .rounded(style::radius::R7)
+            .border_1()
+            .border_color(if open { style::accent() } else { style::edge() })
+            .bg(style::panel_low())
+            .ty(style::ty::LABEL)
+            .text_color(style::text())
+            .when(locked, |d| d.opacity(0.5))
+            .when(!locked, |d| {
+                d.cursor_pointer().hover(|s| s.bg(style::hover()))
+            })
+            .children(lead)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(label)),
+            )
+            .child(icon(Icon::ChevronDown, style::icon::I11).text_color(style::faint()))
+    }
+
     fn select_menu_with_lead(
         &self,
         key: &'static str,
@@ -2343,7 +2350,6 @@ impl SettingsPage {
         let open = self.menu == Some(key) && !locked;
         let owner = (cx.entity_id(), key);
         let trigger = format!("{key}-menu");
-        let focus = self.handle(&trigger, cx).tab_stop(!locked);
         let menu = open.then(|| {
             let rows = rows();
             let this = cx.entity().downgrade();
@@ -2386,51 +2392,19 @@ impl SettingsPage {
             .relative()
             .flex_none()
             .child(
-                div()
-                    .id(SharedString::from(format!("settings-{key}")))
-                    .debug_selector(move || format!("settings-{key}"))
-                    .track_focus(&focus)
-                    .focus_visible(|s| s.border_color(style::accent()))
-                    .relative()
-                    .children(target(|| format!("settings-{key}")))
-                    .h(style::r(26.))
-                    .min_w(style::r(120.))
-                    .max_w(style::r(240.))
-                    .pl(style::r(10.))
-                    .pr(style::r(8.))
-                    .flex()
-                    .items_center()
-                    .gap(style::r(8.))
-                    .rounded(style::radius::R7)
-                    .border_1()
-                    .border_color(if open { style::accent() } else { style::edge() })
-                    .bg(style::panel_low())
-                    .ty(style::ty::LABEL)
-                    .text_color(style::text())
-                    .when(locked, |d| d.opacity(0.5))
+                self.select_trigger(key, label, lead, open, locked, cx)
                     .when(!locked, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(style::hover()))
-                            .on_menu_click(
-                                owner,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.menu = match this.menu {
-                                        Some(open) if open == key => None,
-                                        _ => Some(key),
-                                    };
-                                    cx.notify();
-                                }),
-                            )
-                    })
-                    .children(lead)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(label)),
-                    )
-                    .child(icon(Icon::ChevronDown, style::icon::I11).text_color(style::faint())),
+                        d.on_menu_click(
+                            owner,
+                            cx.listener(move |this, _, _, cx| {
+                                this.menu = match this.menu {
+                                    Some(open) if open == key => None,
+                                    _ => Some(key),
+                                };
+                                cx.notify();
+                            }),
+                        )
+                    }),
             )
             .children(menu.map(|m| div().absolute().bottom_0().right_0().child(m)))
             .into_any_element()
@@ -3295,15 +3269,25 @@ mod tests {
         assert!(cx.debug_bounds("settings-ui.light_theme").is_none());
         assert!(cx.debug_bounds("settings-ui.dark_theme").is_none());
 
-        // Open ui.theme menu and select "Follow system" (second item, index 1).
-        let trigger = cx.debug_bounds("settings-ui.theme").unwrap().center();
-        cx.simulate_click(trigger, Modifiers::default());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("menu-panel").is_some());
-        let follow_system = cx.debug_bounds("menu-item-1").unwrap().center();
-        cx.simulate_click(follow_system, Modifiers::default());
-        cx.run_until_parked();
+        let asked = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let _asked = cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&page, move |_, event, _| {
+                if let SettingsEvent::SelectTheme(target) = event {
+                    asked.borrow_mut().push(*target);
+                }
+            })
+        });
+        let click = |on: &'static str, cx: &mut gpui::VisualTestContext| {
+            let at = cx.debug_bounds(on).expect(on).center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+        };
+        // The theme opens the picker.
+        click("settings-ui.theme", cx);
+        assert_eq!(asked.take(), [Target::Theme]);
 
+        click("settings-ui.theme-system", cx);
         let actions = hub.read_with(cx, |hub, _| hub.acted().to_vec());
         assert_eq!(
             actions.last().map(|(_, a)| a),
@@ -3317,32 +3301,35 @@ mod tests {
         assert!(cx.debug_bounds("settings-ui.light_theme").is_some());
         assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
 
-        // Picking a light theme BEFORE chasmd publishes "system" keeps both preset
-        // selectors visible and preserves the pending ui.theme = system write.
-        let light_trigger = cx.debug_bounds("settings-ui.light_theme").unwrap().center();
-        cx.simulate_click(light_trigger, Modifiers::default());
-        cx.run_until_parked();
-        // Item 0 is the "Light" heading; item 2 is the second light theme (Tokyo Night Day).
-        let second_light = cx.debug_bounds("menu-item-2").unwrap().center();
-        cx.simulate_click(second_light, Modifiers::default());
-        cx.run_until_parked();
-        let expected_second_light = ThemeId::ALL
-            .iter()
-            .filter(|id| !id.is_dark())
-            .nth(1)
-            .unwrap();
-        let actions = hub.read_with(cx, |hub, _| hub.acted().to_vec());
-        assert_eq!(
-            actions.last().map(|(_, a)| a),
-            Some(&Action::SetConfig {
-                key: "ui.light_theme".to_owned(),
-                value: Some(expected_second_light.as_str().to_owned()),
-            })
-        );
-        assert!(cx.debug_bounds("settings-ui.light_theme").is_some());
-        assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
+        // Each mode's opens the picker for it, and the one theme is gone.
+        click("settings-ui.light_theme", cx);
+        click("settings-ui.dark_theme", cx);
+        assert_eq!(asked.take(), [Target::Light, Target::Dark]);
+        assert!(cx.debug_bounds("settings-ui.theme").is_none());
 
-        // Daemon acknowledges both SetConfig actions and publishes ui.theme: system.
+        // Going back to one theme starts from the one that shows.
+        cx.update(|_, cx| {
+            chasm_ui::theme::set_system_dark(false, cx);
+            chasm_ui::theme::set_theme_config(
+                ThemeSetting::System,
+                ThemeId::RosePineDawn,
+                ThemeId::Default,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        click("settings-ui.theme-one", cx);
+        let one = hub.read_with(cx, |hub, _| hub.acted().last().unwrap().1.clone());
+        assert_eq!(
+            one,
+            Action::SetConfig {
+                key: "ui.theme".to_owned(),
+                value: Some("rose-pine-dawn".to_owned()),
+            }
+        );
+        click("settings-ui.theme-system", cx);
+
+        // Daemon acknowledges the SetConfig actions and publishes ui.theme: system.
         hub.update(cx, |hub, cx| {
             let acks = hub
                 .acted()
