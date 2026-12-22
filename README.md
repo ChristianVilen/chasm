@@ -9,7 +9,7 @@ Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux).
 It's built to replace tmux without breaking muscle memory. There are prefix-based shortcuts, splits, popups (YES!), and sessions that stay alive when you close the window. I killed my tmux server on December 11, 2026 and have been using Chasm as a daily driver since.
 
 <p align="center">
-  <img src="assets/screenshot-2026-12-20.webp" alt="Chasm screenshot" />
+  <img src="assets/screenshot-2026-12-22.webp" alt="Chasm screenshot" />
   <br /><sub><a href="#screenshots">More screenshots below ↓</a></sub>
 </p>
 

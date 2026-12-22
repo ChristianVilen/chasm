@@ -24,8 +24,8 @@ Each project has an icon beside its name. Chasm looks for a favicon, app icon or
 
 To have one made for you, ask an agent in the project. It draws the icon and sets it in the sidebar:
 
-![Claude replying with a new magnifying glass icon for the ferrite project, which shows beside the project's name in the sidebar](../../assets/screenshots/project-icon.png)
-![Claude replying with a new magnifying glass icon for the ferrite project, which shows beside the project's name in the sidebar](../../assets/screenshots/project-icon-light.png)
+![Claude replying with a new magnet icon for the ferrite project, which shows beside the project's name in the sidebar](../../assets/screenshots/project-icon.png)
+![Claude replying with a new magnet icon for the ferrite project, which shows beside the project's name in the sidebar](../../assets/screenshots/project-icon-light.png)
 
 <p class="media-caption">Ask for an icon in your own words, then ask for changes until you like it.</p>
 
