@@ -14,6 +14,7 @@
 //! exactly the paths that differ, files created since included, and last
 //! puts back the checkpoint's index alone. HEAD stays where it is.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -315,7 +316,7 @@ fn keeps_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<(), Unavailabl
 }
 
 /// Paths with merge conflicts in the worktree at `top`.
-fn conflicted(
+pub(crate) fn conflicted(
     tools: &Tools,
     top: &Path,
     deadline: Option<Instant>,
@@ -745,6 +746,33 @@ pub fn list(tools: &Tools, dir: &Path, prefix: &str) -> Result<Vec<(String, i64)
         .filter_map(|line| {
             let (name, secs) = line.rsplit_once(' ')?;
             Some((name.to_owned(), secs.parse::<i64>().ok()? * 1000))
+        })
+        .collect())
+}
+
+/// HEAD as each checkpoint under `prefixes` recorded it, by the
+/// checkpoint's full ref name; `None` for one taken on a branch with no
+/// commit yet.
+pub fn heads(
+    tools: &Tools,
+    dir: &Path,
+    prefixes: &[String],
+    deadline: Option<Instant>,
+) -> Result<HashMap<String, Option<String>>, git::Error> {
+    if prefixes.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let args = ["for-each-ref", "--format=%(refname) %(parent)"];
+    let args = args.into_iter().chain(prefixes.iter().map(String::as_str));
+    let out = git::text_by(tools, dir, args, deadline)?;
+    Ok(out
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            let name = fields.next()?.to_owned();
+            // The last parent is the index's commit; HEAD is before it.
+            let first = fields.next()?;
+            Some((name, fields.next().map(|_| first.to_owned())))
         })
         .collect())
 }

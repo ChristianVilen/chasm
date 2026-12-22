@@ -6,7 +6,7 @@ use std::path::Path;
 use chasm_catalog::{Project, Tools, Worktree};
 use serde::Serialize;
 
-use crate::{git, inspect, land, list};
+use crate::{git, history, inspect, land, list};
 
 /// Reflog entries read to tell whether a branch ever moved.
 const REFLOG_READ: &str = "50";
@@ -78,31 +78,13 @@ pub fn log(tools: &Tools, project: &Project, worktree: &Worktree, limit: usize) 
 /// Up to `limit` commits of `range`, newest first; none if git couldn't
 /// read them.
 fn commits(tools: &Tools, dir: &Path, range: &str, limit: usize) -> Option<Vec<Commit>> {
-    let limit = format!("-n{limit}");
-    let out = git::maybe(
-        tools,
-        dir,
-        [
-            "log",
-            "--no-color",
-            "--format=%H%x00%ct%x00%s",
-            &limit,
-            range,
-            "--",
-        ],
-    )
-    .ok()??;
+    let read = history::commits(tools, dir, &[range], limit, None).ok()?;
     Some(
-        out.lines()
-            .filter_map(|line| {
-                let mut fields = line.splitn(3, '\0');
-                let oid = fields.next()?.to_owned();
-                let committed: i64 = fields.next()?.parse().ok()?;
-                Some(Commit {
-                    oid,
-                    committed_ms: committed * 1000,
-                    subject: fields.next().unwrap_or_default().to_owned(),
-                })
+        read.into_iter()
+            .map(|c| Commit {
+                oid: c.oid,
+                subject: c.subject,
+                committed_ms: c.committed_ms,
             })
             .collect(),
     )

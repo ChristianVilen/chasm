@@ -264,7 +264,7 @@ fn output(cmd: &mut Command) -> Result<Output, Error> {
 }
 
 /// [`output`], git stopped at `deadline` if given.
-fn output_by(cmd: &mut Command, deadline: Option<Instant>) -> Result<Output, Error> {
+pub(crate) fn output_by(cmd: &mut Command, deadline: Option<Instant>) -> Result<Output, Error> {
     let Some(deadline) = deadline else {
         return output(cmd);
     };
@@ -274,7 +274,7 @@ fn output_by(cmd: &mut Command, deadline: Option<Instant>) -> Result<Output, Err
     output.ok_or_else(|| Error::of(format!("{} took too long", describe(cmd))))
 }
 
-fn failed(cmd: &Command, output: &Output) -> String {
+pub(crate) fn failed(cmd: &Command, output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stderr = stderr.trim();
     if stderr.is_empty() {

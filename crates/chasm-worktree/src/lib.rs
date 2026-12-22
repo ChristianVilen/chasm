@@ -8,6 +8,8 @@
 //! - [`panes`]: the config's `panes` as a tab of split panes.
 //! - [`pr`]: a pull request's head branch, from a fork too, as a new
 //!   worktree, or the worktree that has it already.
+//! - [`history`]: a worktree's commits and its base's, where they are
+//!   pushed, what would conflict, and a stopped rebase.
 //! - [`inspect`]: what removing a worktree would lose, and the token a
 //!   removal is checked against.
 //! - [`checkpoint`]: a worktree's files before a prompt, under
@@ -34,6 +36,7 @@ pub mod checkpoint;
 pub mod config;
 pub mod create;
 mod git;
+pub mod history;
 pub mod hooks;
 pub mod inspect;
 pub mod land;

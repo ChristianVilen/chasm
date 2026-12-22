@@ -243,6 +243,17 @@ pub enum FetchReq {
     /// asked while it shows the worktree's changes and reads them again
     /// when `moved` grows.
     FilesMoved { worktree: WorktreeRef, seen: u64 },
+    /// The commits of `worktree` against its base, with what the timeline
+    /// of its changes shows of them. Read again when
+    /// [`FetchReq::FilesMoved`] says something moved: commits, the branch,
+    /// the base, its remote branch and a rebase count.
+    WorktreeHistory {
+        worktree: WorktreeRef,
+        /// The session whose latest turn [`WorktreeHistory::last_turn`]
+        /// tells of.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+    },
     /// Ends the [`FetchReq::FilesMoved`] this connection asked as `req`,
     /// if it still waits. Answered [`FetchBody::FilesMovedEnded`] at once.
     FilesMovedEnd { req: FetchId },
@@ -420,6 +431,9 @@ pub enum FetchBody {
         moved: u64,
     },
     FilesMovedEnded {},
+    WorktreeHistory {
+        history: Box<WorktreeHistory>,
+    },
 }
 
 /// Which changes of a worktree a review shows.
@@ -439,6 +453,19 @@ pub enum ChangeScope {
         session: SessionId,
         prompt: ActionId,
     },
+    /// The commits from `first` to `last`, a commit it is an ancestor of
+    /// by first parents, or itself for one commit: from `first`'s first
+    /// parent, or nothing for a root commit, to `last`. Commits of the base
+    /// are shown the same way. Both are full hashes, so what it shows never
+    /// changes.
+    Commits { first: String, last: String },
+    /// The commits from `first`, a full hash, to HEAD, and every
+    /// uncommitted change. Unavailable once HEAD no longer has `first`.
+    Since { first: String },
+    /// The files as they stand in a stopped rebase, resolved or in
+    /// conflict, against the commits done so far: what the commit it
+    /// stopped at comes to. Unavailable while no rebase is under way.
+    Stopped {},
 }
 
 /// The files a [`ChangeScope`] changes.
@@ -985,6 +1012,216 @@ pub struct LogCommit {
     pub oid: String,
     pub subject: String,
     pub committed_ms: i64,
+}
+
+/// Commits of its own a [`WorktreeHistory`] lists at most, and those left
+/// to do in a rebase.
+pub const MAX_HISTORY_COMMITS: usize = 500;
+/// New commits of the base a [`WorktreeHistory`] lists at most.
+pub const MAX_BASE_COMMITS: usize = 100;
+/// Commits before its own a [`WorktreeHistory`] lists at most.
+pub const MAX_EARLIER_COMMITS: usize = 30;
+/// Files in conflict a [`WorktreeHistory`] lists at most.
+pub const MAX_CONFLICTS: usize = 200;
+
+/// A worktree's commits against its base. Every list is newest first, and
+/// commits follow first parents: a merge commit stands for all it brought
+/// in, so any run of `commits` is a [`ChangeScope::Commits`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeHistory {
+    /// HEAD's commit; none on a branch without one yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// The branch checked out, or being rebased; none on a detached HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// None for the main checkout, and for a branch that is its own base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<HistoryBase>,
+    /// The commits HEAD has beyond the base, at most
+    /// [`MAX_HISTORY_COMMITS`]; none without a base.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<HistoryCommit>,
+    /// How many there are, listed or not.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub total: u32,
+    /// The commits before those, from where HEAD left the base, or from
+    /// HEAD without a base; at most [`MAX_EARLIER_COMMITS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<HistoryCommit>,
+    /// There are more before them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub earlier_more: bool,
+    /// What [`ChangeScope::Branch`] comes to. This and `uncommitted` are
+    /// absent when they couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub everything: Option<crate::DiffStat>,
+    /// What [`ChangeScope::Uncommitted`] comes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<crate::DiffStat>,
+    /// The latest turn of the session asked for; none if it had none, or
+    /// has it in another worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<LastTurn>,
+    /// The turns [`HistoryCommit::turn`] points into.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<HistoryTurn>,
+    /// Where the branch is pushed; none if it isn't anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<HistoryRemote>,
+    /// The rebase under way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebase: Option<StoppedRebase>,
+}
+
+/// The branch a worktree's commits are counted from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryBase {
+    /// The branch it merges into; for a detached HEAD the main checkout's,
+    /// or that one's short hash if it is detached too.
+    pub name: String,
+    /// The base's commit now; none while it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip: Option<String>,
+    /// The latest commit both have; none if they share none, or it is
+    /// beyond a shallow clone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<String>,
+    /// The commits it has that HEAD lacks, at most [`MAX_BASE_COMMITS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new: Vec<HistoryCommit>,
+    /// How many there are, listed or not.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub new_total: u32,
+    /// The files that would conflict if HEAD and the base were merged now,
+    /// by path, at most [`MAX_CONFLICTS`]; uncommitted changes don't
+    /// count. A rebase, which goes commit by commit, may still stop where
+    /// this has none. `None` when git can't tell, as before Git 2.38.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicts: Option<Vec<String>>,
+    /// How many there are, listed or not.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub conflicts_total: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCommit {
+    pub oid: String,
+    /// None for a root commit; two or more for a merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<String>,
+    pub subject: String,
+    /// The message below the subject.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    /// The body was cut short.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub body_cut: bool,
+    pub author: String,
+    /// When it was first made, which a rebase or an amend keeps.
+    pub authored_ms: i64,
+    pub committed_ms: i64,
+    /// The turn it was made in, an index into [`WorktreeHistory::turns`];
+    /// none if it was made outside any, or that can't be told. Not told of
+    /// the base's commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u32>,
+    /// [`WorktreeHistory::remote`] has it. Not told of the base's commits.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pushed: bool,
+    /// Its parents are beyond a shallow clone, so its changes can't be
+    /// shown.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut_off: bool,
+}
+
+/// A prompt a commit was made in the turn of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryTurn {
+    pub session: SessionId,
+    pub prompt: ActionId,
+    /// The prompt's title.
+    pub title: String,
+    pub agent: Harness,
+    pub at_ms: i64,
+}
+
+/// A session's latest turn, as [`ChangeScope::Turn`] shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastTurn {
+    pub prompt: ActionId,
+    pub title: String,
+    pub at_ms: i64,
+    /// What it changed; no files if nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<crate::DiffStat>,
+    /// Why that can't be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+}
+
+/// The remote branch a branch is pushed to, as last fetched or pushed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryRemote {
+    /// The remote, such as `origin`.
+    pub remote: String,
+    /// The branch there.
+    pub branch: String,
+    /// Its commit, which a push replacing it must name.
+    pub commit: String,
+    /// Commits HEAD has that it lacks, and it has that HEAD lacks.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ahead: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub behind: u32,
+    /// HEAD lacks commits of it that the branch had, as they were amended,
+    /// rebased or dropped: pushing would replace them. Not set when they
+    /// came from elsewhere.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rewritten: bool,
+}
+
+/// A rebase that stopped, or is running this moment.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoppedRebase {
+    /// The commit it goes onto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onto: Option<String>,
+    /// The branch's commit before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// The commit it stopped at, as it was; none where it stopped between
+    /// commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<HistoryCommit>,
+    /// `commit` is done and HEAD: it stopped there to have it edited.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub applied: bool,
+    /// Commits done before `commit`, and left to do after it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub done: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left: u32,
+    /// Those left, as they were, at most [`MAX_HISTORY_COMMITS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todo: Vec<HistoryCommit>,
+    /// The files git still counts in conflict, by path, at most
+    /// [`MAX_CONFLICTS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<ConflictedFile>,
+    /// How many there are, listed or not.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub conflicts_total: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictedFile {
+    pub path: String,
+    /// Its text still has conflict markers. Without them it may have been
+    /// resolved and not added yet, or be one git can't mark, such as a
+    /// file one side deleted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub markers: bool,
 }
 
 /// Where top-level symlinks of a checkout resolve outside it, measured
