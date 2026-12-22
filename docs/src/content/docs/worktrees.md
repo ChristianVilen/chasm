@@ -14,11 +14,39 @@ Chasm organizes your workspace as a two-level hierarchy:
 
 Each worktree holds its own tabs, agents, and terminals, and displays its branch name, live agent status, and pull request status when a GitHub PR is open for that branch. You can drag projects and worktrees into any order you prefer, or switch the sidebar to sort worktrees by recent activity so branches that need your attention float to the top. Opening a new session leaves its worktree where it is; sending the first prompt moves it up.
 
-Each project has an icon beside its name. Chasm looks for a favicon, app icon or logo among the files in the repository, and uses the first letter of the project's name, on a colour of its own, if there isn't one. If an icon comes in a light and a dark version, such as `icon.svg` and `icon-dark.svg`, Chasm shows the one that suits your theme. An SVG that follows `prefers-color-scheme` follows it too. To pick another image from the repository, a file of your own, an emoji or the letter, right-click the project and choose **Change icon…**. You can also ask an agent in the project to set or draw one, or run `chasm ctl project icon <image>` yourself. Chasm keeps a copy of an image that isn't one of those it found in the repository. To hide the icons of all projects, turn off **Project icons** under Appearance in Settings. The icons you chose come back when you turn it on again.
-
 ![Focused project in the sidebar showing worktrees, branches, PR status, and active sessions](../../assets/screenshots/sidebar-worktrees-narrow.png)
 
 <p class="media-caption">Focused project sidebar with worktrees, PR badges, diff stats, and live sessions.</p>
+
+### Project icons
+
+Each project has an icon beside its name. Chasm looks for a favicon, app icon or logo among the files in the repository. If there isn't one, it uses the first letter of the project's name on a colour of its own.
+
+To have one made for you, ask an agent in the project. It draws the icon and sets it in the sidebar:
+
+![Claude replying with a new magnifying glass icon for the ferrite project, which shows beside the project's name in the sidebar](../../assets/screenshots/project-icon.png)
+![Claude replying with a new magnifying glass icon for the ferrite project, which shows beside the project's name in the sidebar](../../assets/screenshots/project-icon-light.png)
+
+<p class="media-caption">Ask for an icon in your own words, then ask for changes until you like it.</p>
+
+To choose one yourself, right-click the project, or Home, and choose **Change icon…**. You can pick an image found in the repository, a file of your own, an emoji or the first letter. **Automatic** goes back to the icon Chasm finds, or to the house for Home.
+
+From a terminal in the project, run one of these:
+
+```sh
+chasm ctl project icon logo.svg     # an image
+chasm ctl project icon --emoji 🚀   # an emoji
+chasm ctl project icon --letter     # the first letter of its name
+chasm ctl project icon --reset      # back to automatic
+```
+
+Add `--project <path>` to change another project's icon.
+
+Images can be SVG, PNG, JPEG, WebP or ICO files up to 4 MB, and square ones look best. Chasm keeps its own copy, so you can move or delete the file. A favicon or logo it found in the repository is used in place instead, and the icon follows changes to that file.
+
+If an icon in the repository comes in a light and a dark version, such as `icon.svg` and `icon-dark.svg`, Chasm shows the one that suits your theme. An SVG that follows `prefers-color-scheme` follows it too.
+
+To hide the icons of all projects, turn off **Project icons** under Appearance in Settings. The icons you chose come back when you turn it on again.
 
 ## Creating a worktree
 
