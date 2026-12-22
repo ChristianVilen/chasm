@@ -66,7 +66,7 @@ impl ChangesView {
         let drawn = self.items.iter().any(|i| matches!(i, Item::Draft(_)));
         let draft_away = (self.drafting.as_ref())
             .filter(|_| !drawn)
-            .map(|d| (d, self.away(&d.path, &d.anchor)));
+            .map(|d| (d, self.draft_away(d)));
         if pending.is_empty() && draft_away.is_none() && self.outcome.is_none() {
             return None;
         }
@@ -158,18 +158,13 @@ impl ChangesView {
             "" => "Unfinished comment".to_owned(),
             text => format!("Unfinished comment: {}", text.replace('\n', " ")),
         };
-        let (path, anchor) = (drafting.path.clone(), drafting.anchor.clone());
         listed("changes-unfinished".into())
             .child(
                 div()
                     .id("changes-go-draft")
                     .child(goes_to(&drafting.path, &drafting.anchor.range))
                     .tooltip_beside(|_, cx| crate::tooltip::text("Go to it", cx))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.go(path.clone(), anchor.clone(), cx)
-                        }),
-                    ),
+                    .on_click(cx.listener(|this, _, _, cx| this.go_to_draft(cx))),
             )
             .child(summary(text).italic().text_color(style::muted()))
             .children(why.map(away_tag))

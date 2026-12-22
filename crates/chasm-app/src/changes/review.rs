@@ -167,6 +167,43 @@ pub fn place(rows: &Prepared, anchor: &Anchor) -> Option<Placed> {
     Some(Placed { a, b, stale })
 }
 
+/// Where `anchor` is in `rows` by its numbers in the new file alone, for
+/// rows of a diff against another old file: none if an end of it is only
+/// in the old one.
+pub fn place_new(rows: &Prepared, anchor: &Anchor) -> Option<Placed> {
+    if anchor.side == Some(Side::Old) {
+        return None;
+    }
+    let row = |number: u32| {
+        (0..rows.rows.len()).find(|&row| line(rows, row).is_some_and(|l| l.new == Some(number)))
+    };
+    let (a, b) = (row(anchor.first.1?)?, row(anchor.last.1?)?);
+    let lines = (a..=b)
+        .filter_map(|row| line(rows, row))
+        .filter(|l| l.on(anchor.side))
+        .map(|l| l.text);
+    let stale = !lines.eq(anchor.lines.iter().map(String::as_str));
+    Some(Placed { a, b, stale })
+}
+
+/// The first and last rows of the lines `anchor` was written on, by their
+/// text: none if it is there more than once, or is blank.
+pub fn find(rows: &Prepared, anchor: &Anchor) -> Option<(usize, usize)> {
+    if anchor.lines.iter().all(|l| l.trim().is_empty()) {
+        return None;
+    }
+    let lines: Vec<(usize, Line)> = (0..rows.rows.len())
+        .filter_map(|row| Some((row, line(rows, row)?)))
+        .filter(|(_, l)| l.on(anchor.side))
+        .collect();
+    let mut found = lines.windows(anchor.lines.len()).filter(|run| {
+        run[0].1.hunk == run[run.len() - 1].1.hunk
+            && (run.iter().map(|(_, l)| l.text)).eq(anchor.lines.iter().map(String::as_str))
+    });
+    let run = found.next()?;
+    (found.next().is_none()).then(|| (run[0].0, run[run.len() - 1].0))
+}
+
 /// Row `row`, drawn in column `column` (none when stacked), is one of the
 /// lines of the anchor placed at `placed` and picked on `side`.
 pub fn covers(

@@ -134,6 +134,8 @@ impl ChangesView {
             press,
             edit,
             scope,
+            home: Some(self.scope.clone()),
+            lost: false,
         });
         window.focus(&self.editor_focus, cx);
         cx.notify();
@@ -144,6 +146,7 @@ impl ChangesView {
     /// date.
     fn redraft(&mut self, drafting: Drafting) {
         let path = drafting.path.clone();
+        self.draft_behind = false;
         let before = self.drafting.replace(drafting);
         if let Some(before) = before.filter(|d| d.path != path) {
             self.relist_path(&before.path);
@@ -154,15 +157,16 @@ impl ChangesView {
     /// Brings the comment being written into view and shakes it, for a
     /// pick that would have dropped its text.
     pub(super) fn nudge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(drafting) = &self.drafting else {
+        if self.drafting.is_none() {
             return;
-        };
+        }
         match self.items.iter().position(|i| matches!(i, Item::Draft(_))) {
-            Some(at) => self.list.scroll_to_reveal_item(at),
-            None => {
-                let (path, anchor) = (drafting.path.clone(), drafting.anchor.clone());
-                self.go(path, anchor, cx);
+            Some(at) => {
+                self.settling = None;
+                self.went_to = None;
+                self.list.scroll_to_reveal_item(at)
             }
+            None => self.go_to_draft(cx),
         }
         self.nudged += 1;
         window.focus(&self.editor_focus, cx);
@@ -179,7 +183,15 @@ impl ChangesView {
         };
         self.editor
             .update(cx, |e, cx| e.set_text(&comment.text, cx));
+        let here = match self.patches.get(&comment.path) {
+            Some(Patch::Ready { prepared, .. }) => {
+                review::place(prepared, &comment.anchor).is_some_and(|p| !p.stale)
+            }
+            _ => false,
+        };
         self.redraft(Drafting {
+            home: here.then(|| self.scope.clone()),
+            lost: false,
             path: comment.path,
             press: comment.anchor.first,
             anchor: comment.anchor,

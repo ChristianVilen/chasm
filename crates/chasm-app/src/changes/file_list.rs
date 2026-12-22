@@ -1,9 +1,122 @@
-//! The file list beside the diff: the tree of changed files and a row of it.
+//! The changed files over the diff: a flat list beside the chat, each file's
+//! name before its folder, and a tree when the panel is maximised.
 
 use super::*;
 use crate::style::Pressable;
 
 impl ChangesView {
+    /// Builds the file tree from the files shown, and selects the first
+    /// if the selected one isn't.
+    pub(super) fn retree(&mut self) {
+        let shown: Vec<(usize, &str)> = (self.files().iter().enumerate())
+            .filter(|(_, f)| !(self.hide_tests && review::is_test(&f.path)))
+            .map(|(i, f)| (i, f.path.as_str()))
+            .collect();
+        let paths: Vec<&str> = shown.iter().map(|(_, p)| *p).collect();
+        let mut rows = tree::rows(&paths);
+        for row in &mut rows {
+            if let TreeRow::File { index, .. } = row {
+                *index = shown[*index].0;
+            }
+        }
+        let first = rows.iter().find_map(|r| match r {
+            TreeRow::File { index, .. } => Some(*index),
+            TreeRow::Dir { .. } => None,
+        });
+        let kept = |index: &usize| {
+            (rows.iter()).any(|r| matches!(r, TreeRow::File { index: i, .. } if i == index))
+        };
+        self.selected = self.selected.filter(kept).or(first);
+        self.rows = rows;
+        self.show_rows();
+    }
+
+    /// Picks the rows drawn: the tree's when maximised, less those under a
+    /// collapsed directory, and beside the chat every file in one flat
+    /// list, in the same order.
+    pub(super) fn show_rows(&mut self) {
+        self.tree_shown = match self.maximised {
+            true => tree::visible(&self.rows, &self.collapsed),
+            false => (self.rows.iter().enumerate())
+                .filter(|(_, row)| matches!(row, TreeRow::File { .. }))
+                .map(|(at, _)| at)
+                .collect(),
+        };
+    }
+
+    /// The row drawn for the file at `index`, unless its directory is
+    /// collapsed.
+    pub(super) fn row_of_file(&self, index: usize) -> Option<usize> {
+        (self.tree_shown.iter())
+            .position(|at| matches!(self.rows[*at], TreeRow::File { index: i, .. } if i == index))
+    }
+
+    /// Scrolls the list just enough to show the row of the file at
+    /// `index`.
+    pub(super) fn reveal_row(&self, index: Option<usize>) {
+        if let Some(row) = index.and_then(|index| self.row_of_file(index)) {
+            (self.tree_scroll).scroll_to_item(row, gpui::ScrollStrategy::Nearest);
+        }
+    }
+
+    /// The files listed, by index, in the order the list and the diff show
+    /// them.
+    pub(super) fn listed_order(&self) -> Vec<usize> {
+        (self.rows.iter())
+            .filter_map(|row| match row {
+                TreeRow::File { index, .. } => Some(*index),
+                TreeRow::Dir { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Collapses the tree's directory at `path`, hiding what is under it
+    /// in the tree, or expands it. The diff still shows its files.
+    pub(super) fn toggle_dir(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(path) {
+            self.collapsed.insert(path.to_owned());
+        }
+        self.show_rows();
+        cx.notify();
+    }
+
+    /// The file the tree marks: in the one scroll, the one a click went
+    /// to until the diff scrolls, else the one at the top.
+    pub(super) fn current(&self) -> Option<usize> {
+        if !self.one_scroll() {
+            return self.selected;
+        }
+        (self.went_to)
+            .or_else(|| (self.items.get(self.list.logical_scroll_top().item_ix)).map(|i| i.file()))
+    }
+
+    /// Shows the file at `index` of the list: alone, from its top, or in
+    /// the one scroll, unfolded at the top. A comment being written stays
+    /// if the file does.
+    pub(super) fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.all_files && self.selected != Some(index) {
+            self.scroll_x = px(0.);
+        }
+        self.selected = Some(index);
+        if let Some(path) = self.files().get(index).map(|f| f.path.clone()) {
+            self.folded.remove(&path);
+        }
+        self.relist();
+        if self.all_files {
+            self.went_to = Some(index);
+            if let Some(at) = self.items.iter().position(|i| *i == Item::Header(index)) {
+                self.jump(ListOffset {
+                    item_ix: at,
+                    offset_in_item: px(0.),
+                });
+            }
+        } else {
+            self.jump(ListOffset::default());
+        }
+        self.prefetch(cx);
+        cx.notify();
+    }
+
     pub(super) fn file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let changes = match &self.listing {
             Listing::Loading => return loading("changes-loading", "Reading the changes…"),
@@ -158,12 +271,20 @@ impl ChangesView {
                 let whitespace_only = self.ignore_whitespace && file.whitespace_only;
                 let color = status_color(file.status);
                 let letter = file.status.to_string();
+                let flat = !self.maximised;
+                let depth = if flat { 0 } else { *depth };
+                let folder = folder(&file.path).filter(|_| flat);
                 let name = match &file.old_path {
+                    // The folder after it is the old one's too.
+                    Some(old) if flat && self::folder(old) == folder => {
+                        format!("{} ← {}", basename(&file.path), basename(old))
+                    }
                     Some(old) => format!("{} ← {}", basename(&file.path), old),
                     None => basename(&file.path).to_owned(),
                 };
                 let group: SharedString = format!("changes-row-{}-{i}", cx.entity_id()).into();
-                base.pl(indent(*depth))
+                base.debug_selector(|| format!("changes-row-{}", file.path))
+                    .pl(indent(depth))
                     .group(group.clone())
                     .child(Hover::probe(group.clone()))
                     .on_mouse_down(MouseButton::Right, self.file_menu_listener(index, cx))
@@ -181,14 +302,34 @@ impl ChangesView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .text_color(match (whitespace_only, on) {
-                                (true, _) => style::faint(),
-                                (false, true) => style::strong(),
-                                (false, false) => style::text(),
-                            })
-                            .child(name),
+                            .flex()
+                            .items_center()
+                            .gap(style::space::S8)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_color(match (whitespace_only, on) {
+                                        (true, _) => style::faint(),
+                                        (false, true) => style::strong(),
+                                        (false, false) => style::text(),
+                                    })
+                                    .child(name),
+                            )
+                            .children(folder.map(|folder| {
+                                // Gives way before the name does, from its
+                                // start, as the nearest folders tell most.
+                                let mut dimmed = div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis_start()
+                                    .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
+                                    .text_color(style::faint())
+                                    .child(SharedString::from(folder.to_owned()));
+                                dimmed.style().flex_shrink = Some(1000.);
+                                dimmed
+                            })),
                     )
                     .child(self.copy_path_button(index, &group, cx))
                     .when(commented > 0, |d| {
@@ -231,6 +372,11 @@ impl ChangesView {
             }
         }
     }
+}
+
+/// The folder of the file at `path`; none at the top.
+fn folder(path: &str) -> Option<&str> {
+    path.rsplit_once('/').map(|(folder, _)| folder)
 }
 
 /// Copying a changed file's path, and its menu.

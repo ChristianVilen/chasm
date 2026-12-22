@@ -438,6 +438,9 @@ impl ChangesView {
                 row.top() >= viewport.top() && row.bottom() <= viewport.bottom()
             });
             if !shown {
+                // The file clicked in the list is left behind.
+                self.settling = None;
+                self.went_to = None;
                 list.scroll_to(ListOffset {
                     item_ix: item.saturating_sub(FOUND_ABOVE),
                     offset_in_item: px(0.),

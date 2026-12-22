@@ -36,24 +36,37 @@ impl ChangesView {
         if self.rendered().is_some() || (distance >= px(0.) && distance <= viewport.height) {
             return list.scroll_by(distance);
         }
+        let path = self.whole().map(|v| v.path.clone());
+        self.scroll_measured(&list, path.as_deref(), distance, window, cx);
+    }
 
+    /// Scrolls `list` by `distance`: the diff's, or that of the file shown
+    /// whole at `path`.
+    pub(super) fn scroll_measured(
+        &mut self,
+        list: &ListState,
+        path: Option<&str>,
+        distance: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let width = list.viewport_bounds().size.width;
         // After a jump or several keystrokes in one frame, scroll_by can
         // cross unmeasured rows, counting them as zero height. Measure
         // only the missing rows on the way to the new top.
         let mut top = list.logical_scroll_top();
         // bounds_for_item only reports rows at or below the logical top.
         list.scroll_to(ListOffset::default());
-        let path = self.whole().map(|v| v.path.clone());
         let mut row_height = |ix| {
             use gpui::AvailableSpace::{Definite, MinContent};
             if let Some(bounds) = list.bounds_for_item(ix) {
                 return bounds.size.height;
             }
-            let mut row = match &path {
+            let mut row = match path {
                 Some(path) => self.code_row(None, path, ix, None, cx),
                 None => self.item(ix, cx),
             };
-            row.layout_as_root(gpui::size(Definite(viewport.width), MinContent), window, cx)
+            row.layout_as_root(gpui::size(Definite(width), MinContent), window, cx)
                 .height
         };
         top.offset_in_item += distance;
@@ -79,6 +92,7 @@ impl ChangesView {
         let ch = ch_width(window);
         self.ch = ch;
         self.scale = window.scale_factor();
+        self.cover = style::height::H30.to_pixels(window.rem_size());
         let width = match self.shown_list().viewport_bounds().size.width {
             width if width > px(0.) => width,
             _ => self.panel_width.get(),

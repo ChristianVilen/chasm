@@ -399,7 +399,7 @@ impl ChangesView {
                     && let Some(index) = self.selected
                     && let Some(at) = self.items.iter().position(|i| *i == Item::Header(index))
                 {
-                    self.list.scroll_to(ListOffset {
+                    self.jump(ListOffset {
                         item_ix: at,
                         offset_in_item: px(0.),
                     });
@@ -858,7 +858,7 @@ impl ChangesView {
         let row = review::nearest_row(prepared, line)?;
         let line = review::line(prepared, row)?.new?;
         if let Some(at) = self.item_of(index, &path, row) {
-            self.list.scroll_to(ListOffset {
+            self.jump(ListOffset {
                 item_ix: at.saturating_sub(3),
                 offset_in_item: px(0.),
             });
