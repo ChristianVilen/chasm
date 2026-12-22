@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New: Connect your own programs to Chasm with `chasm ctl bridge`. One process follows sessions, sends prompts and other actions, and reads details as JSON lines on stdin and stdout.
+
 ## v0.1.15 (2026-12-30)
 
 - New: [Pi can run subagents](https://chasm.build/agents/#pi-subagents) in Chasm, each shown as a card with live progress and a transcript beside the chat. Your `~/.pi/agent` and Pi in a terminal stay as they are, and if you already have an extension with a `subagent` tool, Chasm uses yours. [#7](https://github.com/raine/chasm/issues/7)

@@ -14,6 +14,7 @@ mod closed_stdout;
 mod complete;
 mod config;
 mod ctl;
+mod ctl_bridge;
 mod daemon;
 mod device;
 mod doctor;

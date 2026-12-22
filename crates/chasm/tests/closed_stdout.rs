@@ -63,3 +63,30 @@ fn writing_to_a_closed_stdout_ends_chasm_quietly() {
     let cmd = chasm.command(&["terminal", "create", "--wait", "--command", "echo out"]);
     assert_quiet(&closed(cmd), chasm.home.path(), &chasm.channel);
 }
+
+/// `ctl bridge` prints from two threads: what chasmd sends, and what is
+/// wrong with a line it read.
+#[test]
+fn a_bridge_ends_quietly_on_a_closed_stdout() {
+    let chasm = Chasm::prepare("closed-bridge", 0);
+    let bridge = |line: &str| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut child = chasm
+            .command(&["ctl", "bridge"])
+            .stdin(Stdio::piped())
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Open until the end: the end of stdin ends it too.
+        let mut stdin = child.stdin.take().unwrap();
+        std::io::Write::write_all(&mut stdin, line.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        drop(stdin);
+        assert_quiet(&out, chasm.home.path(), &chasm.channel);
+    };
+    bridge("not json\n");
+    chasm.up();
+    bridge("");
+}
