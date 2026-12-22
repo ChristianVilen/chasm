@@ -252,6 +252,9 @@ def run(ui):
         url = f"http://127.0.0.1:{page.server_address[1]}/"
 
         with ui.step("start a fake Claude chat and type a draft"):
+            # The last worktrees start below the sidebar's fold, where nothing
+            # is painted. At its end, every row clicked here is in view.
+            ui.demo("scroll", 150, 600, "--", 0, -1600)
             ui.demo("click-id", f"worktree-agent-{seed['session_diff']}")
             ui.demo("move", 4, 4)
             ui.wait_id(f"session-title-{seed['session_diff']}")

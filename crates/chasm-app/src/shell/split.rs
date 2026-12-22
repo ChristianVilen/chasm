@@ -51,10 +51,10 @@ fn terminal_target(mounted: &super::Mounted, cx: &gpui::App) -> Option<&'static 
     let screen = view.screen()?;
     let row = usize::from(screen.cursor.row);
     let line = screen.row_text(row);
-    if line.ends_with("❯ echo Chasm  ready") {
+    if line.ends_with("❯ echo chasm  ready") {
         Some("terminal-input")
     } else if line.ends_with('❯') {
-        if row > 0 && screen.row_text(row - 1) == "Chasm ready" {
+        if row > 0 && screen.row_text(row - 1) == "chasm ready" {
             Some("terminal-output")
         } else {
             Some("terminal-ready")
