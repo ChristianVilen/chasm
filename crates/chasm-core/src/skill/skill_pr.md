@@ -38,11 +38,9 @@ and pushing are visible to others, so the user confirms both first.
    (`git log --reverse <base>..HEAD` and the diff). The title is one line
    in the project's commit style. The body says what changed and why,
    for a reviewer, with how it was tested when the commits say. If the
-   repository has a pull request template (`.github/pull_request_template.md`,
-   `.github/PULL_REQUEST_TEMPLATE.md`, `docs/` or the root, or a
-   `.github/PULL_REQUEST_TEMPLATE/` directory), fill in its sections
-   instead of writing a free-form body. Follow the project's own rules
-   for pull request descriptions if it has any.
+   repository has a pull request template, fill in its sections instead.
+   Follow the project's own rules for pull request descriptions if it has
+   any.
 6. Show the user the remote and branch you will push, the target
    repository and base, the title and the full body. Ask them to confirm
    or edit, and wait for their answer. Don't push or create anything
@@ -50,8 +48,8 @@ and pushing are visible to others, so the user confirms both first.
 7. After they confirm, push with `git push -u <remote> <branch>` and
    create the pull request with `gh pr create --title <title> --body-file
    <file>` plus `--repo`, `--base`, `--head` and `--draft` as chosen.
-   Pass the body through a file to keep its formatting. If the push is
-   rejected, report why; don't force-push unless the user agrees.
+   If the push is rejected, report why; don't force-push unless the user
+   agrees.
 8. Report the pull request's URL. Offer to watch its CI, and if the
    user wants that, run:
 

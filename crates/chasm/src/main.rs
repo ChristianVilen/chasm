@@ -71,8 +71,10 @@ enum Commands {
     Config(config::ConfigCmd),
     /// Check this installation and channel and print a shareable report
     Doctor(doctor::Args),
-    /// Print a guide for agents using chasm: by default the one on agents,
-    /// history and terminals; `coordinator` for running work across agents,
+    /// Print a guide for agents using chasm: by default the main one,
+    /// on agents, history and the rest; `browser` for reading and using a
+    /// page beside a chat, `terminal` for running commands in terminals,
+    /// `coordinator` for running work across agents,
     /// `watch` for proposing a background watch,
     /// `merge`, `rebase` or `pr` for working on the current branch,
     /// `worktree` for starting tasks in new worktrees
@@ -118,6 +120,8 @@ impl From<Split> for chasm_protocol::layout::Direction {
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum SkillTopic {
+    Browser,
+    Terminal,
     Coordinator,
     Watch,
     Merge,
@@ -196,6 +200,8 @@ fn run() -> Result<ExitCode> {
             "{}",
             match topic {
                 None => chasm_core::skill::BODY,
+                Some(SkillTopic::Browser) => chasm_core::skill::BROWSER,
+                Some(SkillTopic::Terminal) => chasm_core::skill::TERMINAL,
                 Some(SkillTopic::Coordinator) => chasm_core::skill::COORDINATOR,
                 Some(SkillTopic::Watch) => chasm_core::skill::WATCH,
                 Some(SkillTopic::Merge) => chasm_core::skill::MERGE,
@@ -267,6 +273,8 @@ mod tests {
         use clap::Parser as _;
         let guides = [
             chasm_core::skill::BODY,
+            chasm_core::skill::BROWSER,
+            chasm_core::skill::TERMINAL,
             chasm_core::skill::COORDINATOR,
             chasm_core::skill::WATCH,
             chasm_core::skill::MERGE,

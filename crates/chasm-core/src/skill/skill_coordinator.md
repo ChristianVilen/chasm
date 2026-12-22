@@ -31,19 +31,17 @@ Resolve conflicts and fix failures. Report briefly if blocked.
 PROMPT
 ```
 
-- Use plain `chasm worktree merge` for a throwaway worktree. For a standing
-  worktree, specify `chasm worktree merge --keep` and ask for a brief result.
-  Reuse standing worktrees for small fixes.
-- Quote the heredoc delimiter to preserve backticks and `$`. Use `--file`
-  for an existing prompt, `--base` for another base or `--worktree` instead
-  of `--branch` for an existing worktree.
+- A worker's merge removes its worktree. For a standing worktree, which you
+  reuse for small fixes, specify `chasm worktree merge --keep` and ask for a
+  brief result.
 - These workers report to you. For work the user only wants handed off, add
   `--detach`.
+- Use `--base` for another base, or `--worktree` instead of `--branch` for
+  an existing worktree.
 - Without `--harness` or `--agent` the worker runs your harness. Its model
   and effort are that harness's defaults from the user's settings, not
   yours. Override with `--model` and `--effort` in the harness's own terms
-  (e.g. Claude's `opus` or Pi's `<provider>/<model>`). `agent new` returns
-  the address on delivery or explains why it couldn't start.
+  (e.g. Claude's `opus` or Pi's `<provider>/<model>`).
 
 ## Act on reports
 
@@ -55,10 +53,8 @@ reads and status checks after messages.
 - Track each worker's outcome, blockers and dependencies. A finished turn
   alone doesn't confirm a merge. Look for confirmation such as `fix-login
   merged into main at a05b2a0 (2 commits); worktree removed`. Removal stops
-  the worker, so this automatic report is its last word: it names the
-  session that merged, lists the commits and carries the message the worker
-  wrote before its first merge attempt, then its last message if it retried.
-  A refused merge has no separate report.
+  the worker, so this automatic report is its last word, with the commits
+  and the worker's own summary. A refused merge has no separate report.
 - Leave source edits to the owner. No routine coordinator diff review,
   approval turn or repeat checks. Use `chasm agent send <agent> "<text>"`
   for follow-ups. It steers a running turn. Add `--report` when the agent

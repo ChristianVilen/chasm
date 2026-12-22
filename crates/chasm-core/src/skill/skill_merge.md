@@ -31,13 +31,10 @@ another agent asked for the merge, and use `--keep` if the user did.
    Add `--keep` if keeping the worktree and `--into <base>` if the
    request named a different base. Use `--keep-branch` if asked to
    remove the worktree but keep the branch.
-   If another merge is targeting the same branch, leave the command
-   running. It prints how many merges are ahead and waits its turn.
-   The merge rebases onto the current base when needed, runs the project's
-   `pre_merge` hooks, and fast-forwards the base. If the base moves while
-   it runs, it rebases and runs the hooks again on its own. If the user
-   explicitly passed `--no-verify` or `-n`, use `--no-verify` only if the
-   project permits it.
+   Leave the command running: it waits its turn behind other merges into
+   the same branch, and rebases and runs the hooks again on its own if the
+   base moves. If the user explicitly passed `--no-verify` or `-n`, use
+   `--no-verify` only if the project permits it.
    Stopping the command, or letting it time out, cancels the merge unless
    it is already landing. Give it a timeout long enough for the hooks and
    the queue, or run it in the background. If a stopped merge landed
