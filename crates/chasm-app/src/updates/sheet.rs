@@ -121,13 +121,13 @@ impl UpdateSheet {
         if let Mode::WhatsNew { from } = &self.mode {
             return Shown::WhatsNew { from: from.clone() };
         }
+        if let Some(id) = u.newer_installed() {
+            return Shown::Installed(id.to_owned());
+        }
         if u.source_build() {
             return Shown::Source {
                 latest: u.offer().map(|o| o.version().clone()),
             };
-        }
-        if let Some(id) = u.newer_installed() {
-            return Shown::Installed(id.to_owned());
         }
         if u.offer().is_some() {
             return Shown::Offer;

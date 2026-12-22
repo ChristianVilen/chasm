@@ -95,7 +95,7 @@ pub(super) type Picks = Vec<Vec<String>>;
 /// What a form's questions hold besides their picks: a request asking
 /// several questions, or one that may take several options, which is
 /// answered as a whole.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Form {
     /// The question the user opened, over the first unanswered one.
     pub open: Option<usize>,
@@ -106,12 +106,13 @@ pub(super) struct Form {
 
 /// A form question's answer in the user's own words, as typed and
 /// attached in the composer.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct OwnAnswer {
     pub text: String,
     pub attachments: Vec<chasm_model::Attachment>,
     /// Files on their way to `attachments`. The question waits on them
     /// for its answer.
+    #[serde(skip)]
     pub importing: usize,
 }
 

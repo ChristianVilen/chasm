@@ -24,6 +24,7 @@ mod edit;
 mod link_diff;
 #[cfg(target_os = "linux")]
 pub(crate) use desktop::open_url;
+pub(crate) use relaunch::typed_in;
 mod former;
 mod keys;
 mod marks;
@@ -42,6 +43,7 @@ mod processes;
 mod profiles;
 mod projects;
 mod rebase;
+mod relaunch;
 mod rename;
 mod replay;
 mod session_commands;
@@ -113,7 +115,7 @@ use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::status_bar::{self, StatusBar};
 use crate::style;
 use crate::style::Typed as _;
-use crate::sync::state::{refusal_text, superseded};
+use crate::sync::state::refusal_text;
 use crate::sync::{Acked, AttentionEdge, AttentionEdges, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::text_size::{self, TerminalSize, TextSize};
@@ -454,8 +456,13 @@ pub struct Shell {
     setting_up: Option<ProjectId>,
     /// What the banner says of the last thing done or refused.
     notice: Option<Notice>,
-    /// Whether the new process of a restart is being started.
-    restarting: bool,
+    /// Holds the keys while [`Self::restart_cover`] shows.
+    restart_focus: FocusHandle,
+    /// Whether that cover shows, as of this frame.
+    restart_covered: bool,
+    /// The changes panel showed, with comments not sent, when an earlier
+    /// process restarted into this one: it opens once a tab shows.
+    reopen_changes: bool,
     /// The stale selection already moved off, if any.
     left_stale: Option<WorktreeRef>,
     /// The rebases chasmd is running, by action.
@@ -885,6 +892,9 @@ impl Shell {
             cx.observe(&updates, |this, _, cx| this.updates_changed(cx))
                 .detach();
         }
+        if let Some(relaunch) = crate::relaunch::Relaunch::try_global(cx) {
+            cx.observe(&relaunch, |_, _, cx| cx.notify()).detach();
+        }
         let mut shell = Self {
             hub,
             paths,
@@ -949,7 +959,9 @@ impl Shell {
             opening: None,
             setting_up: None,
             notice: None,
-            restarting: false,
+            restart_focus: cx.focus_handle(),
+            restart_covered: false,
+            reopen_changes: crate::kept::comments_were_open(cx),
             left_stale: None,
             rebasing: HashMap::new(),
             merging: HashMap::new(),
@@ -3602,10 +3614,11 @@ impl Shell {
     }
 
     /// Whether the keys go to an overlay's own input: [`Self::modal_open`],
-    /// or a name being edited in place. The keymap's commands don't run
-    /// then, and neither does a popup or the switcher open.
+    /// a name being edited in place, or the cover of a window that is
+    /// restarting. The keymap's commands don't run then, and neither does a
+    /// popup or the switcher open.
     fn keys_taken(&self) -> bool {
-        self.modal_open() || self.renaming.is_some()
+        self.modal_open() || self.renaming.is_some() || self.restart_covered
     }
 
     /// Whether something is drawn over the panes, so they show but don't
@@ -3659,58 +3672,7 @@ impl Shell {
             || self.renaming.is_some()
             || self.menu.is_some()
             || self.switcher.is_some()
-    }
-
-    /// Starts the app again, for a newer chasmd that refused this one, once
-    /// the drafts allow ([`Actions::may_restart`]), and quits once the new
-    /// process runs.
-    fn restart(&mut self, cx: &mut Context<Self>) {
-        if cfg!(windows)
-            || self.restarting
-            || !Actions::global(cx).update(cx, |a, cx| a.may_restart(cx))
-        {
-            return;
-        }
-        self.restarting = true;
-        cx.notify();
-        // The new app opens its window where this one is.
-        crate::window_state::flush(cx);
-        let started = cx.background_spawn(async { crate::relaunch::spawn() });
-        cx.spawn(async move |this, cx| {
-            let started = started.await;
-            this.update(cx, |this, cx| match started {
-                Ok(()) => crate::dev_control::quit(cx),
-                Err(err) => {
-                    this.restarting = false;
-                    this.notice = Some(Notice::Failed(format!(
-                        "Couldn't restart Chasm ({err:#}). Quit it and open it again."
-                    )));
-                    cx.notify();
-                }
-            })
-        })
-        .detach();
-    }
-
-    /// The banner's Restart Chasm button, with its key when the keymap
-    /// leaves it free.
-    fn restart_button(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
-        let label = if self.restarting {
-            "Restarting…"
-        } else {
-            "Restart Chasm"
-        };
-        button("restart", label)
-            .debug_selector(|| "restart-app".to_owned())
-            .flex()
-            .items_center()
-            .gap(style::space::S6)
-            .border_color(style::accent())
-            .children(
-                crate::keymap::restart_shortcut(cx)
-                    .map(|key| chat::ui::kbd(key, chat::ui::Cap::Outline)),
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.restart(cx)))
+            || self.restart_covered
     }
 
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -3755,6 +3717,12 @@ impl Shell {
         if crate::updates::Updates::try_global(cx).is_some_and(|u| u.read(cx).restarting()) {
             return None;
         }
+        if self.restart_covers(cx) {
+            return None;
+        }
+        if self.restart_phase(cx).is_some() {
+            return Some(self.restart_banner(cx));
+        }
         let state = self.hub.read(cx).state();
         let failed = match &self.model.daemon {
             Some(DaemonPhase::Failed { errors }) => Some(errors.join("; ")),
@@ -3793,15 +3761,6 @@ impl Shell {
             }
             ConnState::Incompatible(reason @ Incompatible::Refused(Refusal::UiLocked {})) => {
                 (style::wait(), refusal_text(reason), true)
-            }
-            ConnState::Incompatible(reason) if superseded(reason) => {
-                let message = held.unwrap_or_else(|| refusal_text(reason));
-                return Some(
-                    strip(style::accent(), message, None, cx)
-                        .children(self.diagnose_button("diagnose", cx))
-                        .child(self.restart_button(cx))
-                        .into_any_element(),
-                );
             }
             ConnState::Incompatible(reason) => (style::fail(), refusal_text(reason), true),
             ConnState::Synchronizing => (style::muted(), "Syncing with chasmd…".to_owned(), false),
@@ -4429,6 +4388,7 @@ impl Shell {
     /// what covers them, after bringing the shell up to date with the
     /// window.
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.restart_covered = self.restart_covers(cx);
         self.open_pending_sheet(window, cx);
         self.open_edit_popup(window, cx);
         self.ask_place(window, cx);
@@ -4463,7 +4423,9 @@ impl Shell {
         if self.switcher.is_none() {
             self.open_pending_rename(window, cx);
         }
+        self.reopen_kept_changes(window, cx);
         self.focus_selection(window, cx);
+        let restart_cover = self.restart_cover(window, cx);
         let selected = self.selected();
         let state = self.hub.read(cx).state();
         let connection = state.connected().then(|| state.connection());
@@ -4744,6 +4706,7 @@ impl Shell {
                 }),
             )
             .children(self.prefix_card(window, cx))
+            .children(restart_cover)
             .child(
                 div()
                     .absolute()

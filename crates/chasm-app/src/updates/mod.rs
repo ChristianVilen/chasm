@@ -127,6 +127,10 @@ pub struct Setup {
     pub updater: Option<Updater>,
     pub state: Option<StateDir>,
     pub target: Result<Target, NotUpdatable>,
+    /// Whether an install replaces the app where this one runs from: a
+    /// bundle or an install tree, not a build run out of its checkout,
+    /// whose chasmd is rebuilt as often as it.
+    pub installed: bool,
     pub perform: Perform,
     /// Whether the automatic check is on (`updates.check`,
     /// [`NO_CHECK_ENV`]); asked before each.
@@ -147,12 +151,21 @@ impl Setup {
             updater,
             state: Some(StateDir::new(data_dir)),
             target: Target::running(),
+            installed: installed(),
             perform: Arc::new(move |download, target| {
                 perform(installer.as_ref(), download, target)
             }),
             checks_on: Arc::new(checks_on),
         }
     }
+}
+
+/// Whether this process runs from where an install put it.
+fn installed() -> bool {
+    chasm_core::executable().is_ok_and(|exe| {
+        chasm_core::channel::bundle_of(&exe).is_some()
+            || (exe.parent()).is_some_and(|dir| dir.join(".chasm-channel").exists())
+    })
 }
 
 /// Restart to update's work, off the main thread: install, hand chasmd
@@ -175,7 +188,7 @@ fn perform(
         swapped = true;
         installed.handover(true).map_err(failure)?;
     }
-    crate::relaunch::spawn().map_err(|e| Failure {
+    crate::relaunch::spawn(true).map_err(|e| Failure {
         swapped,
         unverified: false,
         message: format!("{e:#}"),
@@ -320,9 +333,7 @@ impl Updates {
     }
 
     fn new(setup: Setup, cx: &mut Context<Self>) -> Self {
-        // Only an installation that updates itself is replaced under the
-        // running app; a source build's chasmd is rebuilt as often as it.
-        let hub = SyncHub::try_global(cx).filter(|_| setup.target.is_ok());
+        let hub = SyncHub::try_global(cx).filter(|_| setup.installed);
         let newer_installed = (hub.as_ref())
             .and_then(|hub| hub.read(cx).state().newer_installed().map(str::to_owned));
         let sub = hub.map(|hub| {
@@ -493,7 +504,7 @@ impl Updates {
         }
         if let Some(id) = &self.newer_installed {
             return Some(item(
-                format!("Restart for {id}"),
+                "New version ready · Restart".into(),
                 Tone::Accent,
                 Glyph::Update,
                 Some(format!("Chasm {id} is installed. Click to restart into it")),
@@ -968,6 +979,14 @@ impl Updates {
             }
             // The new app opens its window where this one is.
             cx.update(crate::window_state::flush);
+            // What chasmd doesn't hold comes back in the new app.
+            let kept = cx.update(|cx| {
+                let typed = crate::relaunch::typed(cx);
+                crate::kept::save(typed, !discard, cx)
+            });
+            if let Err(err) = kept {
+                eprintln!("chasm-app: keep what is typed: {err}");
+            }
             // chasmd sees the app gone, so the new one can take its place.
             let hub = cx.update(|cx| SyncHub::try_global(cx));
             if let Some(hub) = &hub {
@@ -981,6 +1000,7 @@ impl Updates {
                 match done {
                     Ok(()) => crate::dev_control::quit(cx),
                     Err(failure) => {
+                        crate::kept::unsave(cx);
                         if let Some(hub) = &hub {
                             hub.update(cx, |hub, _| hub.resume());
                         }

@@ -121,10 +121,12 @@ impl ChatView {
         self.async_answers
             .retain(|id, _| states.get(id).is_some_and(live));
         for id in states.iter().filter(|(_, s)| live(s)).map(|(id, _)| id) {
+            let kept = &mut self.kept_inline;
             self.async_answers.entry(id.clone()).or_insert_with(|| {
+                let text = kept.remove(id).unwrap_or_default();
                 let editor = cx.new(|cx| {
                     chasm_ui::theme::editor(
-                        "",
+                        &text,
                         |_| EditorStyle {
                             grow_rows: Some((1, 5)),
                             ..chasm_ui::theme::Palette::current().inline_editor_style(style::ty::UI)
@@ -910,6 +912,42 @@ mod tests {
         chat.read_with(cx, |chat, cx| {
             assert_eq!(chat.async_answers["q"].read(cx).text(), "red");
             assert!(chat.can_answer_async(&q, cx));
+        });
+    }
+
+    /// Answers being written pass through the file a restart keeps them in
+    /// to the next process's chat, each back in its question's field.
+    #[gpui::test]
+    fn answers_come_back_after_a_restart(cx: &mut TestAppContext) {
+        let q = question("q");
+        let (chat, cx) = mount_question(&q, cx);
+        let id: chasm_model::RequestId =
+            serde_json::from_value(serde_json::json!({ "run": 1, "provider": "r" })).unwrap();
+        let kept = chat.update(cx, |chat, cx| {
+            chat.async_answers["q"].update(cx, |e, cx| e.set_text("red", cx));
+            chat.picks.insert(id.clone(), vec![vec!["o1".to_owned()]]);
+            let feedback = super::super::approval::card_editor("not yet", cx);
+            chat.denial_feedback.insert(id.clone(), feedback);
+            chat.kept_answers(cx).unwrap()
+        });
+        let json = serde_json::to_vec(&kept).unwrap();
+        let read: super::super::KeptAnswers = serde_json::from_slice(&json).unwrap();
+        assert_eq!(read, kept);
+
+        chat.update(cx, |chat, cx| {
+            chat.async_answers.clear();
+            chat.picks.clear();
+            chat.denial_feedback.clear();
+            assert_eq!(chat.kept_answers(cx), None);
+            chat.restore_answers(read, cx);
+            // Kept again, should the app restart before its question shows.
+            assert_eq!(chat.kept_answers(cx).as_ref(), Some(&kept));
+            chat.dirty = true;
+            cx.notify();
+        });
+        frames(cx);
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.async_answers["q"].read(cx).text(), "red");
         });
     }
 

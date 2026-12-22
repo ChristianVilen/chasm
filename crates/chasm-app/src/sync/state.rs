@@ -184,6 +184,27 @@ impl SyncState {
         matches!(&self.conn, ConnState::Incompatible(reason) if superseded(reason))
     }
 
+    /// The chasmd that [refused this app as older](Self::superseded).
+    pub fn newer_daemon(&self) -> Option<NewerDaemon> {
+        let ConnState::Incompatible(reason) = &self.conn else {
+            return None;
+        };
+        let (build_id, seq) = match reason {
+            _ if !superseded(reason) => return None,
+            Incompatible::Refused(Refusal::Protocol {
+                build_id,
+                build_seq,
+                ..
+            }) => (Some(build_id.clone()), *build_seq),
+            Incompatible::Refused(Refusal::OlderBuild { build_seq }) => (None, *build_seq),
+            _ => return None,
+        };
+        Some(NewerDaemon {
+            key: format!("{seq}:{}", build_id.as_deref().unwrap_or_default()),
+            build_id,
+        })
+    }
+
     /// The build ID of a chasmd that welcomed the app although it is a
     /// later build: one installed since the app started, as `chasm update`
     /// does, whose app only a restart runs.
@@ -464,9 +485,18 @@ fn is_snapshot(event: &Event) -> bool {
     )
 }
 
+/// A chasmd of a later build than this app's, as its refusal names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewerDaemon {
+    /// Tells its build from others'.
+    pub key: String,
+    /// Unless the refusal says only that it is later.
+    pub build_id: Option<String>,
+}
+
 /// Whether `reason` refuses this app for a build older than chasmd's: chasmd
 /// speaks only later protocols, or its build is later.
-pub fn superseded(reason: &Incompatible) -> bool {
+fn superseded(reason: &Incompatible) -> bool {
     match reason {
         Incompatible::Refused(Refusal::Protocol { min, build_seq, .. }) => {
             *min > chasm_protocol::PROTOCOL || *build_seq > chasm_build::BUILD_SEQ

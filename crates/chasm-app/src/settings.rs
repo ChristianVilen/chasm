@@ -587,6 +587,11 @@ impl Focusable for SettingsPage {
 }
 
 impl SettingsPage {
+    /// Whether the sheet that adds a folder has a path typed.
+    pub fn adding_folder(&self, cx: &App) -> bool {
+        (self.roots.sheet.as_ref()).is_some_and(|(sheet, _)| sheet.read(cx).has_path(cx))
+    }
+
     pub fn new(hub: Entity<SyncHub>, cx: &mut Context<Self>) -> Self {
         let workspace = hub.update(cx, |hub, cx| hub.acquire(Topic::Workspace {}, cx));
         let last_config = match hub.read(cx).view(&workspace) {

@@ -7,6 +7,12 @@ use objc2_quartz_core::{CALayer, CAMetalLayer};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// GPUI's AppKit view, borrowed from the window on the main thread.
+/// Whether the app is the frontmost one.
+pub(crate) fn is_frontmost() -> bool {
+    objc2::MainThreadMarker::new()
+        .is_some_and(|main| objc2_app_kit::NSApplication::sharedApplication(main).isActive())
+}
+
 pub(crate) fn ns_view(window: &Window) -> Result<&NSView> {
     let handle = HasWindowHandle::window_handle(window).map_err(|e| anyhow!("{e}"))?;
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {

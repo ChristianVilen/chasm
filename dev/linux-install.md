@@ -133,8 +133,9 @@ two renames leave a brief gap during which launches can fail. The installer
 restores the previous directory if the second rename fails. If a launch
 overlaps the exchange and reports that the installation changed, retry it.
 
-Quit and reopen the app to switch builds. Run `chasm ctl restart` to switch
-an already running daemon immediately. See `dev/compatibility.md` in
+Run `chasm ctl restart` to switch an already running daemon immediately. A
+running app restarts itself if it can't talk to the new daemon, and otherwise
+offers "New version ready · Restart" in its status bar. See `dev/compatibility.md` in
 the source checkout for protocol changes and recovery.
 
 Before uninstalling, quit the app, end any runs you no longer need and

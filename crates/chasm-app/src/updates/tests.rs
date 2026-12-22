@@ -49,6 +49,7 @@ fn setup(current: &str, target: Result<Target, NotUpdatable>) -> Setup {
         release: false,
         updater: None,
         state: None,
+        installed: target.is_ok(),
         target,
         perform: Arc::new(|_, _| {
             Err(Failure {
@@ -206,7 +207,11 @@ fn restarting_and_an_installed_build_take_over_the_item(cx: &mut TestAppContext)
     });
     assert_eq!(
         item(&updates, cx),
-        Some(("Restart for 0.4.0".into(), Tone::Accent, Glyph::Update)),
+        Some((
+            "New version ready · Restart".into(),
+            Tone::Accent,
+            Glyph::Update
+        )),
     );
     updates.update(cx, |u, cx| u.fake_phase(Phase::Restarting, cx));
     assert_eq!(

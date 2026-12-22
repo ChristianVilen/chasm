@@ -104,7 +104,7 @@ Project (git repo or folder)
 ```
 
 - **Projects & Worktrees:** Each git repository in your sidebar can have multiple worktrees running in parallel (one per feature, bug fix, or PR). Each worktree keeps its own layout of tabs and splits, plus its own diff view. See [Worktrees](/worktrees/).
-- **Always-on background daemon (`chasmd`):** Agents and terminals run in lightweight shims managed by the local `chasmd` daemon, completely separate from the app window. Closing the Chasm window, or restarting Chasm for an update, never interrupts running agents or shells. Reopen the app and everything is still running.
+- **Always-on background daemon (`chasmd`):** Agents and terminals run in lightweight shims managed by the local `chasmd` daemon, completely separate from the app window. Closing the Chasm window, or restarting Chasm for an update, never interrupts running agents or shells. Reopen the app and everything is still running. If an update replaces the background daemon with one the open window can't talk to, Chasm restarts its window by itself and brings back what you were typing.
 - **Persistent, searchable sessions:** Chat transcripts are stored locally in SQLite, while agent CLI processes only run when you actively use them. You can close or archive sessions freely and search or resume them later without burning RAM on idle processes. See [Profiles & History](/profiles-and-history/).
 
 ## Next steps

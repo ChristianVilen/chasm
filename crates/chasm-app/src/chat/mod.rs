@@ -42,6 +42,7 @@ mod glide;
 mod goal;
 mod heartbeats;
 mod interaction;
+mod kept;
 mod latch;
 pub mod launch;
 mod markdown;
@@ -169,6 +170,12 @@ pub struct ChatView {
     secret: Option<secret::Card>,
     /// Inline answers leave the follow-up composer available while a turn runs.
     async_answers: HashMap<String, Entity<Editor>>,
+    /// By question, the inline answers of an earlier process, until the
+    /// transcript shows their questions.
+    kept_inline: HashMap<String, String>,
+    /// The new-worktree form of an earlier process, until the session's
+    /// facts allow one.
+    kept_form: Option<launch::KeptForm>,
     /// Where each inline question stands, as the rows last showed it.
     async_states: HashMap<String, async_questions::AsyncState>,
     /// The inline question the digit keys answer, as the rows last showed it.
@@ -428,6 +435,7 @@ pub(crate) use file_links::local_document_links;
 pub use file_links::{EditFile, OpenFile, ViewFile};
 pub(crate) use file_links::{open_externally, opens_externally};
 pub use file_mention::{MentionMenu, OpenMentioned};
+pub use kept::KeptAnswers;
 pub use launch::{WorktreeChosen, WorktreeStarted};
 pub use message_link::{MessageLinkCopied, QuoteCopied};
 pub use session_mention::ShowMentionedSession;
@@ -732,6 +740,8 @@ impl ChatView {
             model_told: None,
             editor,
             picks: HashMap::new(),
+            kept_inline: HashMap::new(),
+            kept_form: None,
             denial_feedback: HashMap::new(),
             answered: HashMap::new(),
             leaving: None,
@@ -859,6 +869,9 @@ impl ChatView {
             launch: launch::Launch::default(),
             goal_sent: None,
         };
+        if let Some(kept) = crate::kept::take_answers(session, cx) {
+            view.restore_answers(kept, cx);
+        }
         // A topic another view holds or that lingers already has its view.
         view.live_changed(cx);
         view.index_changed(cx);
@@ -899,6 +912,7 @@ impl ChatView {
             self.paint_mentions(cx);
         }
         self.tell_model(cx);
+        self.restore_worktree_form(cx);
     }
 
     /// Emits [`ModelChanged`] if the model's name changed since it last
@@ -1102,6 +1116,7 @@ impl ChatView {
         self.editor
             .update(cx, |editor, cx| editor.set_read_only(locked, cx));
         self.complete(true, cx);
+        self.restore_worktree_form(cx);
         cx.notify();
     }
 

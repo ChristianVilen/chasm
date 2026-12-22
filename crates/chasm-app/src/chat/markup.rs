@@ -1431,6 +1431,11 @@ pub(super) struct State {
 const REOPEN_WINDOW: Duration = Duration::from_secs(2);
 
 impl ChatView {
+    /// Whether an image is being marked up, or its marks drawn into it.
+    pub(crate) fn marking_up(&self) -> bool {
+        self.marking.open.is_some() || !self.marking.flattening.is_empty()
+    }
+
     /// How many marks draft image `a` was drawn with, if it was marked up
     /// here.
     pub(super) fn marked(&self, a: &Attachment) -> Option<usize> {

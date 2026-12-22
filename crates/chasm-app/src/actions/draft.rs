@@ -20,11 +20,12 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{ActionId, Attachment, SessionId};
 use chasm_protocol::{ActResult, Action, Draft, DraftRev, Rejection, SendMode};
+use serde::{Deserialize, Serialize};
 
 /// How long edits wait before they are saved, so typing saves once.
 pub const SAVE_DELAY: Duration = Duration::from_millis(300);
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DraftMachine {
     session: SessionId,
     /// chasmd's draft as last heard: from `Live`, an ack or a conflict.
@@ -34,6 +35,7 @@ pub struct DraftMachine {
     /// `body` differs from what is saved or being saved.
     dirty: bool,
     /// When the edits are saved.
+    #[serde(skip)]
     due: Option<Instant>,
     flight: Option<Flight>,
     /// A send made while a save was in flight, sent once it settles.
@@ -41,10 +43,11 @@ pub struct DraftMachine {
     /// chasmd's draft, changed elsewhere while `text` had unsaved edits.
     conflict: Option<Draft>,
     /// Why the last save failed; saving waits for the next edit.
+    #[serde(skip)]
     error: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Flight {
     id: ActionId,
     kind: FlightKind,
@@ -52,14 +55,14 @@ struct Flight {
     base: Option<DraftRev>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 enum FlightKind {
     Save { body: Body },
     Send(Captured),
 }
 
 /// A draft's content: its text and attachments.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Body {
     pub text: String,
     pub attachments: Vec<Attachment>,
@@ -71,6 +74,19 @@ impl Body {
             text: draft.text.clone(),
             attachments: draft.attachments.clone(),
         }
+    }
+
+    /// `bodies` as one: their texts as paragraphs, and all attachments.
+    fn joined(bodies: Vec<Self>) -> Self {
+        let mut joined = Self::default();
+        for body in bodies {
+            if !joined.text.is_empty() && !body.text.is_empty() {
+                joined.text.push_str("\n\n");
+            }
+            joined.text.push_str(&body.text);
+            joined.attachments.extend(body.attachments);
+        }
+        joined
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -91,7 +107,7 @@ impl Body {
 }
 
 /// A draft as it was when the user sent or stashed it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Captured {
     pub id: ActionId,
     pub text: String,
@@ -99,8 +115,17 @@ pub struct Captured {
     pub goes: Goes,
 }
 
+impl From<Captured> for Body {
+    fn from(sent: Captured) -> Self {
+        Self {
+            text: sent.text,
+            attachments: sent.attachments,
+        }
+    }
+}
+
 /// Where the composer's draft goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Goes {
     /// To the agent, as a prompt.
     Prompt(SendMode),
@@ -148,8 +173,53 @@ impl DraftMachine {
         }
     }
 
+    pub fn session(&self) -> SessionId {
+        self.session
+    }
+
+    /// Takes up a machine read back from disk in a new process. `resent`
+    /// is whether its action in flight is submitted again under its ID,
+    /// whose result then settles it. Without that the action's outcome is
+    /// unknown: a save is made again against the same revision, so a draft
+    /// changed since is a conflict, and a send puts its text back.
+    pub(super) fn resume(&mut self, resent: impl Fn(ActionId) -> bool, now: Instant) {
+        if let Some(flight) = self.flight.take_if(|f| !resent(f.id)) {
+            let mut bodies: Vec<Body> = Vec::new();
+            if let FlightKind::Send(sent) = flight.kind {
+                bodies.push(sent.into());
+            }
+            bodies.extend(self.deferred.take().map(Body::from));
+            bodies.push(std::mem::take(&mut self.body));
+            self.body = Body::joined(bodies);
+        }
+        if self.conflict.is_none() {
+            self.update_dirty(now);
+        }
+        self.flush(now);
+    }
+
     pub fn text(&self) -> &str {
         &self.body.text
+    }
+
+    /// Its action whose result isn't known.
+    pub(super) fn in_flight(&self) -> Option<ActionId> {
+        self.flight.as_ref().map(|f| f.id)
+    }
+
+    /// The prompt it is sending, which the transcript shows on its way.
+    pub(super) fn prompt_on_its_way(&self) -> Option<(&Captured, SendMode)> {
+        let sent = match &self.flight {
+            Some(Flight {
+                kind: FlightKind::Send(sent),
+                ..
+            }) => Some(sent),
+            _ => self.deferred.as_ref(),
+        }?;
+        match sent.goes {
+            Goes::Prompt(mode) => Some((sent, mode)),
+            Goes::Compact | Goes::Stash => None,
+        }
     }
 
     pub fn attachments(&self) -> &[Attachment] {
@@ -551,16 +621,8 @@ impl DraftMachine {
                 if let Rejection::DraftConflict { current } = reason {
                     self.adopt(current.clone());
                 }
-                self.body.text = if self.body.text.is_empty() {
-                    captured.text
-                } else if captured.text.is_empty() {
-                    std::mem::take(&mut self.body.text)
-                } else {
-                    format!("{}\n\n{}", captured.text, self.body.text)
-                };
-                let mut attachments = captured.attachments;
-                attachments.append(&mut self.body.attachments);
-                self.body.attachments = attachments;
+                let since = std::mem::take(&mut self.body);
+                self.body = Body::joined(vec![captured.into(), since]);
                 // chasmd's draft changed since the send: keep both rather
                 // than save the restored text over it.
                 match self.server.clone() {

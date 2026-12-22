@@ -40,7 +40,7 @@ pub fn line(rows: &Prepared, row: usize) -> Option<Line<'_>> {
 }
 
 /// A column of side by side.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Side {
     Old,
     New,
@@ -62,7 +62,7 @@ impl Line<'_> {
 }
 
 /// The lines a comment is on.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Anchor {
     /// The column it was picked in, in side by side.
     pub side: Option<Side>,

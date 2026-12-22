@@ -1,0 +1,89 @@
+use chasm_core::channel::Channel;
+use gpui::{TestAppContext, VisualTestContext};
+
+use super::*;
+use crate::relaunch::controller_tests::{Fake, connect, newer, refuse};
+
+/// A window of an app whose restart is `fake`'s.
+fn mount<'a>(
+    fake: &Fake,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        crate::chat::composer::init(cx);
+        crate::shell::init(cx);
+        SyncHub::init_offline(cx);
+        Actions::init(cx);
+        crate::kept::init(fake.dir.path(), cx);
+        Relaunch::init(fake.setup(), cx);
+    });
+    let paths = ChannelPaths::new(
+        Channel::parse("test").unwrap(),
+        std::path::Path::new("/nonexistent"),
+        0,
+    );
+    let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+    cx.run_until_parked();
+    let shell = cx.update(|_, cx| root.read(cx).shell().clone());
+    (shell, cx)
+}
+
+#[gpui::test]
+fn a_failed_restart_dims_the_window_behind_its_button(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    fake.fails.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (shell, cx) = mount(&fake, cx);
+    assert!(cx.debug_bounds("restart-cover").is_none());
+    cx.update(|_, cx| refuse(newer("new"), cx));
+    cx.run_until_parked();
+    assert_eq!(fake.starts(), 1);
+    assert!(cx.debug_bounds("restart-cover").is_some());
+    shell.read_with(cx, |s, _| assert!(s.keys_taken() && s.covered()));
+
+    let button = cx.debug_bounds("restart-app").expect("Restart Chasm");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(fake.starts(), 2);
+    cx.simulate_keystrokes(crate::keymap::RESTART_KEY);
+    cx.run_until_parked();
+    assert_eq!(fake.starts(), 3);
+
+    cx.update(|_, cx| connect(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("restart-cover").is_none());
+    shell.read_with(cx, |s, _| assert!(!s.keys_taken()));
+}
+
+#[gpui::test]
+fn a_name_being_typed_holds_the_restart_until_it_is_done(cx: &mut TestAppContext) {
+    let fake = Fake::new();
+    let (shell, cx) = mount(&fake, cx);
+    shell.update_in(cx, |s, window, cx| {
+        let editor = cx.new(|cx| chasm_ui::theme::editor("half a na", |_| Default::default(), cx));
+        let focus = editor.read(cx).focus_handle(cx);
+        s.renaming = Some(rename::Renaming {
+            target: rename::RenameTarget::Session("00000000000000000000000001".parse().unwrap()),
+            editor,
+            initial: "name".into(),
+            _blur: cx.on_blur(&focus, window, |_, _, _| {}),
+        });
+    });
+    cx.update(|_, cx| refuse(newer("new"), cx));
+    cx.run_until_parked();
+    assert_eq!(fake.starts(), 0);
+    assert!(
+        cx.debug_bounds("restart-cover").is_none(),
+        "it can be finished"
+    );
+    assert!(cx.debug_bounds("restart-app").is_some());
+    shell.read_with(cx, |s, cx| {
+        assert!(matches!(s.restart_phase(cx), Some(Phase::Held(_))));
+    });
+
+    shell.update(cx, |s, _| s.renaming = None);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!((fake.starts(), fake.quits()), (1, 1));
+}

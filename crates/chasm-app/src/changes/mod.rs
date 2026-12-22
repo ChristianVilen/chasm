@@ -33,6 +33,7 @@ mod diff_view;
 mod file_list;
 mod file_mode;
 pub mod find;
+mod kept;
 mod picture;
 mod prefs;
 mod rendered;
@@ -42,6 +43,7 @@ mod tray;
 pub mod tree;
 mod tree_split;
 
+pub use self::kept::KeptComments;
 pub use self::prefs::ChangesPrefs;
 pub use self::tree_split::TreeShare;
 
@@ -259,6 +261,7 @@ impl Item {
 }
 
 /// A comment being written. Its text is in the panel's editor.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Drafting {
     path: String,
     anchor: Anchor,
@@ -3742,6 +3745,52 @@ mod tests {
             assert!(view.parked.is_empty());
         });
         assert_relisted(&view, cx);
+    }
+
+    /// The comments not sent, and the one being written, pass through the
+    /// file a restart keeps them in to the next process's panel.
+    #[gpui::test]
+    fn comments_come_back_after_a_restart(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+        });
+        listed(&view, cx);
+        patched_with(&view, &[" keep", "-old", "+new"], cx);
+        for (row, text) in [(1, "why?"), (2, "half a thought")] {
+            view.update_in(cx, |view, window, cx| {
+                view.press(0, row, None, false, window, cx);
+                view.open_draft(false, window, cx);
+            });
+            typed(&view, text, cx);
+            if row == 1 {
+                view.update_in(cx, |view, window, cx| view.add_comment(window, cx));
+            }
+        }
+        let kept = view.read_with(cx, |view, cx| view.kept_comments(true, cx).unwrap());
+        let json = serde_json::to_vec(&kept).unwrap();
+        let read: KeptComments = serde_json::from_slice(&json).unwrap();
+        assert_eq!(read, kept);
+
+        let (next, cx) = cx.cx.add_window_view(|_, cx| {
+            let mut view = ChangesView::new(crate::actions::Actions::global(cx), cx);
+            view.restore_comments(read);
+            view
+        });
+        next.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+        });
+        next.read_with(cx, |view, cx| {
+            assert_eq!(view.pending()[0].text, "why?");
+            assert!(view.drafting.is_some());
+            assert_eq!(view.editor.read(cx).text(), "half a thought");
+            assert_eq!(view.kept_comments(true, cx).as_ref(), Some(&kept));
+        });
     }
 
     /// A list that can't be read again draws none of the last one.

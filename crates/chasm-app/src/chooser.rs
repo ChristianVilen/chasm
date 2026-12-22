@@ -1382,6 +1382,12 @@ impl Picker {
 }
 
 impl Chooser {
+    /// Whether the sheet that adds a folder has a path typed.
+    pub fn adding_folder(&self, cx: &App) -> bool {
+        (self.picker.as_ref().and_then(|p| p.sheet.as_ref()))
+            .is_some_and(|(sheet, _)| sheet.read(cx).has_path(cx))
+    }
+
     pub fn new(mode: Mode, rows: Vec<Row>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| chasm_ui::theme::editor("", |_| query_style(), cx));
         let edits = cx.subscribe(&query, |this, _, event, cx| {

@@ -3,7 +3,8 @@
 What each Chasm process does when it meets one from another build. An
 upgrade replaces processes at different times:
 
-- **chasm-app** is replaced when the user quits and reopens it.
+- **chasm-app** restarts itself when a newer chasmd refuses it, and otherwise
+  runs the old build until the user restarts it.
 - **chasmd** can restart at any time; a newer client replaces an older one.
 - **chasm-shim**, one per agent run or terminal, is never replaced: it runs
   the build that started it until its run ends. After an upgrade an older
@@ -29,7 +30,7 @@ chasmd speaks one protocol and refuses a `Hello` whose range lacks it with
 | Client | Build vs chasmd | What happens |
 | --- | --- | --- |
 | App | Same or newer | Sends `ShutdownForUpgrade`; chasmd exits leaving every shim running, and the app starts its own chasmd. Once per retry, so a stale chasmd beside the app can't loop. |
-| App | Older | Offers Restart Chasm (⌘R), reopening the app at its path as the new build. Never stops a newer chasmd. |
+| App | Older | [Restarts itself](#the-app-restarting-itself) as the build installed at its path. Never stops a newer chasmd. |
 | `chasm ctl start`, `stop`, `restart` | Same or newer | As the app: chasmd is asked to exit, and `start` starts this build's. |
 | `chasm ctl start`, `stop`, `restart` | Older | chasmd refuses with `OlderBuild` and keeps running. |
 | `chasm ctl upgrade` | Newer, any protocol | Sends `ShutdownForUpgrade` (on the welcomed connection when the protocol matches), then starts this build's chasmd. Run by `chasm update` from the new installation. |
@@ -42,6 +43,30 @@ own, on a welcomed connection or right after refusing its `Hello`. Plain
 `ShutdownForUpgrade` never change shape, so any later client can ask any
 earlier chasmd to make way. A chasmd that finds a newer database schema
 refuses to start. Downgrades aren't supported.
+
+### The app restarting itself
+
+A refused app can do nothing, so `crate::relaunch` in chasm-app starts the
+installed app in its place, in front only if the refused one was. It first
+waits for the app at its path to report another build, since an install may
+still be replacing it. `relaunch.json` in the channel's data directory records
+the chasmd build it restarted for: each is tried once, and an app refused again
+dims its window and leaves Restart Chasm (⌘R) to the user. A refusal by an
+older chasmd, for another channel or for `UiLocked` never restarts the app.
+Windows can't restart itself and asks the user to reopen Chasm.
+
+chasmd takes no save from an app it refused, so what is typed waits in
+`unsaved.json` beside it (`crate::kept`), readable only by the user: unsaved
+drafts, actions chasmd hasn't acknowledged, answers to an agent's questions and
+comments on changes. The new app sends the actions again under their IDs and
+saves each draft against the revision it was edited from, so a draft changed
+elsewhere meanwhile shows as a conflict. Entries leave the file as they are
+taken up. An image being marked up, notes on a page, a name being typed or a
+folder being added can't be kept, and hold the automatic restart until they
+are done with. Answers to private agent forms are never written to disk.
+
+When the protocol still matches, the old app keeps working and is never
+restarted: its status bar offers "New version ready · Restart".
 
 ## chasmd or app and a shim
 

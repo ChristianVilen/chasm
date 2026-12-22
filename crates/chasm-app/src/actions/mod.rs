@@ -979,25 +979,65 @@ impl Actions {
         false
     }
 
-    /// Whether the app may restart for a newer chasmd that refused it. Drafts
-    /// are saved only through chasmd, and the app keeps none of its own, so
-    /// edits made since chasmd last saved them are lost: they hold the
-    /// restart once, with a notice; restarting again discards them.
-    pub fn may_restart(&mut self, cx: &mut Context<Self>) -> bool {
-        let unsaved = self.unsaved();
-        if unsaved == 0 || self.close_held.is_some() {
-            return true;
+    /// What chasmd may not have, for the next process to take up with
+    /// [`Self::restore`]: the drafts with edits, and the actions it hasn't
+    /// acknowledged. Blank tabs being discarded belong to a window closing.
+    pub fn to_keep(&self, cx: &App) -> (Vec<DraftMachine>, Vec<(ActionId, serde_json::Value)>) {
+        let drafts = (self.drafts.values().filter(|m| m.unsaved())).cloned();
+        let acts = (self.hub.read(cx).pending().into_iter())
+            .filter(|(_, action)| !matches!(action, Action::DiscardUntouched {}))
+            .filter_map(|(id, action)| Some((id, serde_json::to_value(action).ok()?)));
+        (drafts.collect(), acts.collect())
+    }
+
+    /// Takes up what [`Self::to_keep`] gave in an earlier process. The
+    /// actions go again under their IDs, so chasmd does each once.
+    pub fn restore(
+        &mut self,
+        drafts: Vec<DraftMachine>,
+        acts: Vec<(ActionId, Action)>,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Instant::now();
+        let of_drafts: HashSet<ActionId> =
+            (drafts.iter().filter_map(DraftMachine::in_flight)).collect();
+        for mut draft in drafts {
+            draft.resume(|id| acts.iter().any(|(act, _)| *act == id), now);
+            let session = draft.session();
+            if let Some((sent, mode)) = draft.prompt_on_its_way() {
+                let (text, attachments) = (sent.text.clone(), sent.attachments.clone());
+                self.prompts.add(session, sent.id, text, attachments, mode);
+            }
+            self.drafts.insert(session, draft);
         }
-        let drafts = match unsaved {
-            1 => "A draft has edits".to_owned(),
-            n => format!("{n} drafts have edits"),
-        };
-        self.close_held = Some(format!(
-            "{drafts} that can't be saved until Chasm restarts. Copy what you need, then \
-             restart again to discard them."
-        ));
+        for (id, action) in acts {
+            if let Action::Send {
+                session,
+                text,
+                attachments,
+                mode,
+                ..
+            } = &action
+                && !of_drafts.contains(&id)
+            {
+                self.prompts
+                    .add(*session, id, text.clone(), attachments.clone(), *mode);
+                self.busy.insert(id, Busy::Comments(*session));
+            }
+            self.hub.update(cx, |hub, _| hub.act_with_id(id, action));
+        }
+        self.poll(cx);
         cx.notify();
-        false
+    }
+
+    /// Drops the draft of a session that is gone.
+    pub fn forget(&mut self, session: SessionId) {
+        self.drafts.remove(&session);
+    }
+
+    /// Whether pastes or drops into any composer are still being read.
+    pub fn any_importing(&self) -> bool {
+        !self.imports.is_empty()
     }
 
     /// Saves every draft now, as closing the window does, and resolves to
@@ -1068,6 +1108,14 @@ impl Actions {
     /// the first time, with a notice.
     pub fn window_should_close(window: &mut Window, cx: &mut App) -> bool {
         let actions = Self::global(cx);
+        // Only another process can save them: it takes them up from disk.
+        if actions.read(cx).hub.read(cx).state().superseded() {
+            let views = crate::shell::typed_in(window, cx);
+            match crate::kept::save_closing(views, cx) {
+                Ok(()) => return true,
+                Err(err) => eprintln!("chasm-app: keep unsaved drafts: {err}"),
+            }
+        }
         let handle = window.window_handle();
         actions.update(cx, |this, cx| {
             if this.closing {

@@ -1030,7 +1030,12 @@ impl Shell {
             return self.close_changes(cx);
         }
         let changes = self.changes.get_or_insert_with(|| {
-            let view = cx.new(|cx| ChangesView::new(Actions::global(cx), cx));
+            let kept = crate::kept::take_comments(cx);
+            let view = cx.new(|cx| {
+                let mut view = ChangesView::new(Actions::global(cx), cx);
+                view.restore_comments(kept.unwrap_or_default());
+                view
+            });
             let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 ChangesEvent::Quote(session, text) => {
                     let Some(chat) = this.selected_chat().cloned() else {

@@ -135,6 +135,11 @@ pub fn repositories(n: usize) -> String {
 }
 
 impl RootSheet {
+    /// Whether a path is typed that isn't added yet.
+    pub fn has_path(&self, cx: &App) -> bool {
+        !self.field.read(cx).text().trim().is_empty()
+    }
+
     pub fn new(
         hub: Entity<SyncHub>,
         path: &str,

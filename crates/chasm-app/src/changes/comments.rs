@@ -4,7 +4,7 @@
 use super::review::Anchor;
 
 /// A comment on lines of a file's changes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Comment {
     /// Tells it from the worktree's other comments.
     pub id: u64,

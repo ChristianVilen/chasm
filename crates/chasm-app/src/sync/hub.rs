@@ -62,6 +62,8 @@ pub struct SyncHub {
     /// Every action sent, for tests to read.
     #[cfg(test)]
     acted: Vec<(ActionId, Action)>,
+    #[cfg(test)]
+    acked: Vec<ActionId>,
 }
 
 /// An action's result, emitted by the hub once per result.
@@ -234,6 +236,8 @@ impl SyncHub {
             asked: Vec::new(),
             #[cfg(test)]
             acted: Vec::new(),
+            #[cfg(test)]
+            acked: Vec::new(),
         }
     }
 
@@ -267,6 +271,9 @@ impl SyncHub {
     pub fn apply_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
         let could_act = self.state.can_act();
         for event in events {
+            if let Event::Ack { action_id, .. } = &event {
+                self.acked.push(*action_id);
+            }
             self.state.apply(event);
         }
         self.publish_changes(could_act, cx);
@@ -517,6 +524,18 @@ impl SyncHub {
         #[cfg(test)]
         self.acted.push((id, sent));
         id
+    }
+
+    /// Actions chasmd hasn't acknowledged, oldest first.
+    pub fn pending(&self) -> Vec<(ActionId, Action)> {
+        // An offline hub's client is stopped, and keeps none.
+        #[cfg(test)]
+        return (self.acted.iter())
+            .filter(|(id, _)| !self.acked.contains(id))
+            .cloned()
+            .collect();
+        #[cfg(not(test))]
+        self.client.pending()
     }
 
     /// Every action sent, in order.

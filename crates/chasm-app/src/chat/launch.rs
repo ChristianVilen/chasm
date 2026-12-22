@@ -122,8 +122,16 @@ impl<T> Default for Remote<T> {
     }
 }
 
+/// The new-worktree form as [`crate::kept`] keeps it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct KeptForm {
+    branch: String,
+    base: String,
+    pull: Option<Chosen>,
+}
+
 /// A pull request the agent starts on, as the create asks for it.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Chosen {
     /// What the create is given: a number, or the URL.
     arg: String,
@@ -415,6 +423,30 @@ impl ChatView {
     /// Whether the composer's send starts a new worktree.
     pub(crate) fn starts_worktree(&self) -> bool {
         self.launch.new.is_some()
+    }
+
+    pub(super) fn kept_worktree_form(&self, cx: &App) -> Option<KeptForm> {
+        let Some(new) = &self.launch.new else {
+            return self.kept_form.clone();
+        };
+        Some(KeptForm {
+            branch: new.branch.read(cx).text().to_owned(),
+            base: new.base.read(cx).text().to_owned(),
+            pull: new.pull.clone(),
+        })
+    }
+
+    /// Opens the form an earlier process kept, once it can open.
+    pub(super) fn restore_worktree_form(&mut self, cx: &mut Context<Self>) {
+        if self.kept_form.is_none() || !self.open_worktree_form(cx) {
+            return;
+        }
+        if let (Some(kept), Some(new)) = (self.kept_form.take(), &mut self.launch.new) {
+            new.pull = kept.pull;
+            for (editor, text) in [(&new.branch, &kept.branch), (&new.base, &kept.base)] {
+                editor.update(cx, |e, cx| e.set_text(text, cx));
+            }
+        }
     }
 
     fn dismiss_worktree_form(&mut self, cx: &mut Context<Self>) {

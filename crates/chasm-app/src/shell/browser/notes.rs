@@ -203,6 +203,11 @@ fn badge(n: usize, lit: bool) -> Div {
 }
 
 impl Browser {
+    /// Whether a note on the page is kept or being written.
+    pub(in crate::shell) fn has_unsent_notes(&self, cx: &App) -> bool {
+        !self.notes.notes.is_empty() || !self.editor.read(cx).text().trim().is_empty()
+    }
+
     /// Keeps the card's note in the tray and leaves the page frozen to
     /// mark another area.
     pub(super) fn keep_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {

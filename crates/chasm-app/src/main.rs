@@ -20,6 +20,7 @@ mod icons;
 mod image_clipboard;
 mod image_stage;
 mod instance;
+mod kept;
 mod keymap;
 mod links;
 #[cfg(target_os = "linux")]
@@ -205,6 +206,9 @@ fn run_shell(links: Vec<String>) -> Result<()> {
     };
 
     let controlled = dev_control::enabled();
+    let launch = relaunch::take_launch(&paths.data_dir);
+    let background = launch.is_some_and(|l| !l.front);
+    let windowed = controlled || !app_window::KEEPS_RUNNING || launch.is_none_or(|l| l.window);
     let open_shell = move |cx: &mut App| -> Result<_> {
         // First, so a banner click that launched the app reaches it.
         chasm_ui::notify::init(cx);
@@ -223,7 +227,9 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         chat::attachments::init(paths.clone(), cx);
         sync::SyncHub::init(paths.clone(), cx);
         actions::Actions::init(cx);
+        kept::init(&paths.data_dir, cx);
         updates::Updates::init(&paths.data_dir, cx);
+        relaunch::Relaunch::init(relaunch::Setup::for_process(&paths.data_dir), cx);
         notifications::Notifier::init(&paths, cx);
         window_state::init(&paths.data_dir, cx);
         instance::listen(show_requests.clone(), cx);
@@ -238,18 +244,23 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         }
         let open = {
             let paths = paths.clone();
-            move |cx: &mut App| open_window(&paths, &title, controlled, cx)
+            move |front, cx: &mut App| open_window(&paths, &title, controlled, front, cx)
         };
-        let window = open(cx)?;
-        app_window::init(open, cx);
-        Ok((paths, window.into()))
+        // An app started in place of another opens as that one was; a
+        // window the user opens later comes to the front.
+        let window = windowed
+            .then(|| open(!background, cx))
+            .transpose()?
+            .map(gpui::AnyWindowHandle::from);
+        app_window::init(move |cx| open(true, cx), cx);
+        Ok((paths, window))
     };
 
     #[cfg(all(target_os = "linux", feature = "demo-capture"))]
     if controlled {
         return dev_control::run_headless(move |cx| {
             let (paths, window) = open_shell(cx)?;
-            dev_control::start(&paths, window, cx)
+            dev_control::start(&paths, anyhow::Context::context(window, "no window")?, cx)
         });
     }
 
@@ -282,9 +293,13 @@ fn run_shell(links: Vec<String>) -> Result<()> {
     });
     app.run(move |cx| {
         let (paths, window) = open_shell(cx).expect("open window");
-        if !controlled {
-            cx.activate(true);
-        } else if let Err(err) = dev_control::start(&paths, window, cx) {
+        let Some(window) = window.filter(|_| controlled) else {
+            if !background {
+                cx.activate(true);
+            }
+            return;
+        };
+        if let Err(err) = dev_control::start(&paths, window, cx) {
             // Hidden, it would be out of reach.
             eprintln!("chasm-app: no dev control: {err:#}");
             cx.quit();
@@ -300,15 +315,31 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Opens a shell window and gives it to the notifier.
+/// Makes `window` full screen when the user first turns to it.
+fn full_screen_once_active(window: &mut gpui::Window, cx: &mut gpui::Context<shell::Root>) {
+    let mut waiting = true;
+    cx.observe_window_activation(window, move |_, window, _| {
+        if window.is_window_active() && std::mem::take(&mut waiting) {
+            window.toggle_fullscreen();
+        }
+    })
+    .detach();
+}
+
+/// Opens a shell window and gives it to the notifier: `front` if it takes
+/// the keyboard.
 fn open_window(
     paths: &ChannelPaths,
     title: &SharedString,
     controlled: bool,
+    front: bool,
     cx: &mut App,
 ) -> Result<gpui::WindowHandle<shell::Root>> {
     let mut place = window_state::placement(cx);
-    if controlled {
+    // Going full screen would switch the user to its space.
+    let full_screen_later =
+        !controlled && !front && matches!(place.bounds, WindowBounds::Fullscreen(_));
+    if controlled || full_screen_later {
         // A hidden window never goes full screen or fills a display.
         place.bounds = WindowBounds::Windowed(place.bounds.get_bounds());
     }
@@ -341,7 +372,7 @@ fn open_window(
         // Under control, the window never shows on the user's
         // screen and never takes the keyboard; dev control draws
         // it and takes its pictures (`dev_control`).
-        focus: !controlled,
+        focus: !controlled && front,
         show: !controlled,
         // A controlled window never has the keyboard; with
         // `dev_control::UNTHROTTLED` it draws as often as an
@@ -359,7 +390,12 @@ fn open_window(
         // Drafts are saved before the window goes.
         window.on_window_should_close(cx, actions::Actions::window_should_close);
         window_state::track(window, cx);
-        cx.new(|cx| shell::Root::new(paths.clone(), window, cx))
+        cx.new(|cx| {
+            if full_screen_later {
+                full_screen_once_active(window, cx);
+            }
+            shell::Root::new(paths.clone(), window, cx)
+        })
     })?;
     notifications::Notifier::attach(window, cx);
     Ok(window)

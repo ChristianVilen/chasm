@@ -327,7 +327,7 @@ def install(args):
         # A scalable icon left behind would win icon lookups over the PNGs.
         unlink(legacy, app / LEGACY_ICON)
         refresh(data)
-        print(f"Installed {app}. Quit and reopen chasm to use the new build.")
+        print(f"Installed {app}. A running Chasm restarts itself, or offers to in its status bar.")
         if unloadable:
             print(f"Browser pages won't show: {HELPER} can't load {unloadable}. Install "
                   "WebKitGTK 4.1 2.52 or later and GTK 3's broadwayd (libwebkit2gtk-4.1-0 "

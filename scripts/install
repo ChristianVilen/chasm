@@ -226,6 +226,6 @@ uninstall_cmd=(just uninstall)
 [[ "$bin_dir" == "$HOME/.local/bin" ]] || uninstall_cmd+=(--bin-dir "$bin_dir")
 echo
 echo "open it:    open $(printf '%q' "$bundle")"
-echo "            (quit and reopen a running app to switch it to this build)"
+echo "            (a running app restarts itself, or offers to in its status bar)"
 uninstall_line="$(printf '%q ' "${uninstall_cmd[@]}")"
 echo "uninstall:  ${uninstall_line% }"

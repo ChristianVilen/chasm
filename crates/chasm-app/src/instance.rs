@@ -119,13 +119,13 @@ pub fn open_native(urls: Vec<String>, cx: &mut App) {
 
 /// Gives up the socket to the app `start` starts to replace this one, and
 /// takes it back if `start` fails, so a second launch still reaches this
-/// app.
-pub fn hand_over(start: impl FnOnce() -> Result<()>) -> Result<()> {
+/// app. `start` is given the channel's paths if this app claimed it.
+pub fn hand_over(start: impl FnOnce(Option<&ChannelPaths>) -> Result<()>) -> Result<()> {
     let mut instance = INSTANCE.lock().unwrap();
     if let Some(listener) = instance.as_mut().and_then(|i| i.listener.take()) {
         listener.release();
     }
-    let started = start();
+    let started = start(instance.as_ref().map(|i| &i.paths));
     if started.is_err()
         && let Some(instance) = instance.as_mut()
     {
@@ -167,14 +167,14 @@ mod tests {
         std::fs::create_dir_all(&paths.runtime_dir).unwrap();
         let requests = launch(&paths, Request::Show).unwrap().unwrap();
         assert!(app_instance::running(&paths));
-        assert!(hand_over(|| anyhow::bail!("no app to start")).is_err());
+        assert!(hand_over(|_| anyhow::bail!("no app to start")).is_err());
         assert!(app_instance::show_running(&paths).unwrap());
         assert_eq!(requests.recv_blocking().unwrap(), Request::Show);
         // Links still reach it after the failed relaunch.
         let open = Request::Open(vec!["chasm://session/x".into()]);
         assert!(app_instance::ask_running(&paths, &open).unwrap());
         assert_eq!(requests.recv_blocking().unwrap(), open);
-        hand_over(|| {
+        hand_over(|_| {
             assert!(!app_instance::running(&paths));
             Ok(())
         })

@@ -41,7 +41,7 @@ app   chasmd A runs a fake-claude agent and a terminal that ticks. The app
 cli   With no chasmd and no app, A's `chasm update --yes` installs B and
       starts no chasmd.
 open  With app A open, A's `chasm update --yes` installs B and replaces
-      chasmd, and the app offers "Restart for 0.2.1".
+      chasmd, and the app offers "New version ready · Restart".
 
 --shots DIR saves offscreen captures there: update-sheet.png (the sheet
 with B's notes, before the restart), updated-toast.png (B's first frame,
@@ -715,8 +715,8 @@ pids+=("$new_chasmd")
 grep -q "app is open" "$dir/update.out" || die "chasm update didn't say the app is open"
 wait_secs 30 state_has "newer=$version_b" ||
   die "the app doesn't know $version_b is installed: $(control update state)"
-state_has "item=Accent:Restart_for_$version_b" ||
-  die "the app doesn't offer Restart for $version_b: $(control update state)"
+state_has "item=Accent:New_version_ready_·_Restart" ||
+  die "the app doesn't offer to restart into $version_b: $(control update state)"
 control update state
 check_offscreen
-echo "chasmd $old_chasmd ($version_a) replaced by $new_chasmd ($version_b); the app offers Restart for $version_b"
+echo "chasmd $old_chasmd ($version_a) replaced by $new_chasmd ($version_b); the app offers to restart into it"
