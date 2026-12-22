@@ -304,7 +304,8 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
         }
     });
     let group = SharedString::from(format!("ag-{}", a.id));
-    let actions = session_actions(a, &group, selected, cx);
+    let highlighted = selected || cx.props.chosen.contains(&a.id);
+    let actions = session_actions(a, &group, highlighted, cx);
     let end = (diff.is_some() || time.is_some())
         .then(|| div().flex_none().children(diff).children(time))
         .map(|d| d.debug_selector(|| format!("worker-end-{}", a.id)));
@@ -316,7 +317,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     };
     let selection = l.selection();
     let on_event = cx.on_event.clone();
-    let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected)
+    let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), highlighted)
         .pl(style::r(3.))
         .on_click(move |event: &ClickEvent, window, cx| {
             on_event(clicked(selection, event, cx), window, cx)

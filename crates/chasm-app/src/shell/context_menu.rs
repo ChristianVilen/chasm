@@ -999,6 +999,69 @@ mod tests {
         (shell, cx)
     }
 
+    /// The worktree in view, chosen with another, is filled as that one is,
+    /// without its card's outline, and neither row moves.
+    #[gpui::test]
+    fn a_chosen_branch_row_looks_the_same_in_view(cx: &mut TestAppContext) {
+        let (_shell, cx) = mount_quiet(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let selection = Row::WorkspaceSelection(WorkspaceSelection {
+            rev: LayoutRev(2),
+            worktree: Some(WorktreeRef {
+                project: ProjectId("p".into()),
+                path: "/topic".into(),
+            }),
+        });
+        let events = crate::shell::tests::workspace_events(cx, 1, vec![selection]);
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+        let alt = gpui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        let rows = ["worktree-/topic", "worktree-/w/0"];
+        let bounds = |cx: &mut VisualTestContext| rows.map(|r| cx.debug_bounds(r).expect(r));
+        // The quads painted with a fill or an outline over a row's middle,
+        // no taller than a card without lines.
+        let highlights = |cx: &mut VisualTestContext| {
+            bounds(cx).map(|row| {
+                cx.update(|window, _| {
+                    let scale = window.scale_factor();
+                    let row = row.scale(scale);
+                    (window.painted_quads().into_iter())
+                        .filter(|q| {
+                            q.bounds.contains(&row.center())
+                                && q.bounds.size.width >= row.size.width
+                                && q.bounds.size.height < row.size.height * 2.
+                        })
+                        .filter(|q| {
+                            let filled = q.background.as_solid().is_some_and(|c| c.a > 0.);
+                            filled
+                                || (q.border_color.a > 0.
+                                    && q.border_widths.top != Default::default())
+                        })
+                        .map(|q| (q.bounds.size, q.background.as_solid(), q.border_color.a))
+                        .collect::<Vec<_>>()
+                })
+            })
+        };
+        let before = bounds(cx);
+        let [in_view, other] = highlights(cx);
+        assert!(!in_view.is_empty(), "the worktree in view is outlined");
+        assert!(other.is_empty(), "{other:?}");
+        for row in before {
+            cx.simulate_click(row.center(), alt);
+            cx.run_until_parked();
+        }
+        cx.simulate_mouse_move(gpui::point(px(0.), px(0.)), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(bounds(cx), before);
+        let [in_view, other] = highlights(cx);
+        assert_eq!(in_view.len(), 1, "{in_view:?}");
+        assert_eq!(in_view[0].1, Some(crate::style::sel().into()));
+        assert_eq!(in_view, other);
+    }
+
     #[gpui::test]
     fn branch_rows_chosen_together_open_one_removal_of_them_all(cx: &mut TestAppContext) {
         let (shell, cx) = mount_quiet(cx);

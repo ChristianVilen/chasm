@@ -237,7 +237,8 @@ pub(super) fn agent_line(
         }
     });
     let buttons = strip_buttons(row);
-    let actions = session_actions(a, &group_name, selected, cx);
+    let highlighted = selected || cx.props.chosen.contains(&a.id);
+    let actions = session_actions(a, &group_name, highlighted, cx);
     let no_window = a.detached.then(|| {
         marker(
             SharedString::from(format!("no-window-{}", a.id)),
@@ -299,11 +300,7 @@ pub(super) fn agent_line(
             )
         })
         .flatten();
-    let chosen = cx.props.chosen.contains(&a.id);
-    let frame = line_frame(
-        SharedString::from(format!("agent-{}", a.id)),
-        selected || chosen,
-    );
+    let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), highlighted);
     let frame = match row {
         Some(_) => on_right_click(frame, a.id, cx),
         None => frame,
@@ -350,7 +347,7 @@ pub(super) fn agent_line(
 pub(super) fn session_actions(
     a: &AgentLine,
     group: &SharedString,
-    selected: bool,
+    highlighted: bool,
     cx: &Ctx,
 ) -> Option<Div> {
     let row = a.row.filter(|_| cx.props.can_act)?;
@@ -368,7 +365,7 @@ pub(super) fn session_actions(
         })
     });
     Some(peek::quiets(
-        row_actions(group, selected, gpui::Rems::ZERO)
+        row_actions(group, highlighted, gpui::Rems::ZERO)
             .child(menu_button(id, cx))
             .children(archive),
         cx.props.peek,

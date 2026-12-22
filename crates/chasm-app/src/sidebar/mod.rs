@@ -1851,7 +1851,10 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let on = cx.props.worktree == Some(worktree);
     let quiet = card.lines.is_empty();
     let can_act = cx.props.can_act;
+    let chosen = cx.props.chosen_worktrees.contains(worktree);
     let name_color = match () {
+        // Its name alone tells the worktree in view among the chosen.
+        _ if on && chosen => style::text(),
         _ if quiet => style::muted(),
         _ if on => style::text(),
         _ => style::text2(),
@@ -1880,7 +1883,6 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let select = worktree.clone();
     let git = !group.folder;
     let more_target = menu::MenuTarget::Worktree(worktree.clone());
-    let chosen = cx.props.chosen_worktrees.contains(worktree);
     // On one of the branch rows chosen together, the menu that acts on
     // them all.
     let menu_target = match chosen && cx.props.chosen_worktrees.len() > 1 {
@@ -2069,7 +2071,9 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let badge = header_badge.map(|w| folded_badge(w, cx));
     let lead_badges = header_badge.is_none();
     let card_id = format!("worktree-card-{}", group.path);
-    card_frame(on)
+    // A chosen row's fill is its whole highlight: the outline around it
+    // would read as a second box.
+    card_frame(on && !chosen)
         .debug_selector(move || card_id)
         .child(match badge {
             Some(badge) => div()
