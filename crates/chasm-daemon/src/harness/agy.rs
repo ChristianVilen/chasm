@@ -57,7 +57,11 @@ impl HarnessDriver for Agy {
         let program = bin(env)?;
         let mut argv = vec![program];
         let guide = plugins.arg(&crate::plugin::AGY);
-        argv.extend(chasm_agy::launch::args(!launch.ask_approvals, guide));
+        argv.extend(chasm_agy::launch::args(
+            !launch.ask_approvals,
+            guide,
+            plugins.texts_dir().display().to_string(),
+        ));
         Ok(argv)
     }
 
@@ -891,15 +895,18 @@ mod tests {
         let bin = bin.display();
         let guide = tmp.path().join(crate::plugin::AGY.dir);
         let guide = guide.display();
+        let texts = plugins.texts_dir();
+        let texts = texts.display();
         assert_eq!(
             argv(false),
             format!(
-                "{bin} acp --disable-telemetry --dangerously-skip-permissions --add-dir {guide}"
+                "{bin} acp --disable-telemetry --dangerously-skip-permissions --add-dir {guide} \
+                 --add-dir {texts}"
             )
         );
         assert_eq!(
             argv(true),
-            format!("{bin} acp --disable-telemetry --add-dir {guide}")
+            format!("{bin} acp --disable-telemetry --add-dir {guide} --add-dir {texts}")
         );
         // An agy whose skill can't be written starts without it.
         let blocked = tempfile::tempdir().unwrap();
@@ -917,7 +924,16 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(argv[1..], ["acp", "--disable-telemetry"]);
+        let texts = plugins.texts_dir();
+        assert_eq!(
+            argv[1..],
+            [
+                "acp",
+                "--disable-telemetry",
+                "--add-dir",
+                texts.to_str().unwrap()
+            ]
+        );
         assert!(
             plugins
                 .problem()

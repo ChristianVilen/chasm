@@ -122,6 +122,10 @@ impl HarnessDriver for OpenCode {
         acp::handshake(run, live, valid_id, |stage, params| {
             if stage.is_none() {
                 chasm_opencode::capabilities(&mut params["clientCapabilities"]);
+            } else {
+                // OpenCode asks before it reads outside the session's
+                // directory and these.
+                params["additionalDirectories"] = json!([run.plugins.texts_dir()]);
             }
         })
     }
@@ -378,6 +382,49 @@ mod tests {
             (probe("/work".into()).read)(&missing),
             Read::Failed(_)
         ));
+    }
+
+    /// OpenCode takes the directories it may read only as it opens a
+    /// session, so every way of opening one names them.
+    #[test]
+    fn a_session_opens_with_the_texts_sent_by_file_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = Plugins::new(root.path().into());
+        let env = BTreeMap::new();
+        let live = LiveState {
+            handshake: Some(chasm_model::RunHandshake {
+                run: chasm_model::RunSeq(1),
+                stage: chasm_model::Handshake::Initialized {
+                    appends_system_prompt: false,
+                },
+            }),
+            ..Default::default()
+        };
+        for (resume, fork_at, method) in [
+            (None, None, "session/new"),
+            (Some("ses_abc"), None, "session/resume"),
+            (Some("ses_abc"), Some(ForkAt::Whole), "session/fork"),
+        ] {
+            let run = RunCtx {
+                session: "S",
+                run: chasm_model::RunSeq(1),
+                cwd: "/w",
+                plugins: &plugins,
+                ask_approvals: false,
+                resume,
+                fork_at,
+                harness_env: &env,
+            };
+            let Next::Write { payload, .. } = OpenCode.handshake(&run, &live) else {
+                panic!("{method}");
+            };
+            let msg: Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(msg["method"], method);
+            assert_eq!(
+                msg["params"]["additionalDirectories"],
+                json!([root.path().join("pastes")])
+            );
+        }
     }
 
     #[test]

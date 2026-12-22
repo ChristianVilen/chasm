@@ -289,8 +289,12 @@ impl ChatView {
             )
             .bg(gpui::transparent_black())
         });
+        let by_file = match self.by_file(cx).contains(&attachment) {
+            true => format!("{}goes as a file", rows::DOT),
+            false => String::new(),
+        };
         let detail = format!(
-            "{} {}{}{}",
+            "{} {}{}{}{by_file}",
             attachments::thousands(*lines),
             if *lines == 1 { "line" } else { "lines" },
             rows::DOT,

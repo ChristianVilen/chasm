@@ -21,7 +21,7 @@ If you want to switch to a different harness mid-conversation, use **Hand over t
 
 The composer supports a few shortcuts that work consistently across harnesses:
 
-- **Attachments & mentions:** drag and drop files, paste screenshots, or use the file picker to attach images and videos. Long pasted text collapses into a chip automatically; press `⇧⌘V` (macOS) or `Ctrl+Shift+V` (Linux/Windows) to paste it inline as plain text. Type `@` to reference files in the current worktree.
+- **Attachments & mentions:** drag and drop files, paste screenshots, or use the file picker to attach images and videos. Long pasted text collapses into a chip automatically; press `⇧⌘V` (macOS) or `Ctrl+Shift+V` (Linux/Windows) to paste it inline as plain text. When a prompt's text and pastes come to more than 100,000 bytes together, its largest pastes go to the agent as files with a short excerpt, and their chips say **Goes as a file**; a message longer than that by itself does too. The agent can read these files without asking. Type `@` to reference files in the current worktree.
 - **Quoting replies:** highlight any text in an agent's reply and press `>` (or click the floating quote button) to drop it into your draft as a blockquote.
 - **Slash commands:** type `/` at the start of a prompt to access harness commands, skills, and Chasm's built-in commands like `/clear`, `/new`, `/compact`, `/merge`, `/rebase`, `/pr`, `/worktree`, and `/coordinator`.
 - **Notifications:** Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input.

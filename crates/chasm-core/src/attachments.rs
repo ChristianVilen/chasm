@@ -7,6 +7,11 @@
 //! sending it to an agent ([`refresh`]) does too. An agent sees each
 //! file's path and may pass it on by path alone, in text no list names,
 //! so a file stays at least a retention window past its last send.
+//!
+//! A text the agent gets by file also has a name under `pastes/` beside
+//! the store, ending in `.txt` so tools take it as text ([`text_file`]).
+//! Agents may read that directory without asking, which is why it holds
+//! nothing else.
 
 use std::fs;
 #[cfg(unix)]
@@ -29,6 +34,56 @@ pub fn dir(paths: &ChannelPaths) -> PathBuf {
 /// The file of the attachment named `id`, a lowercase hex SHA-256.
 pub fn path(paths: &ChannelPaths, id: &str) -> PathBuf {
     dir(paths).join(id)
+}
+
+/// The directory of the texts agents get by file, in the channel's data
+/// directory `data_dir`.
+pub fn texts_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("pastes")
+}
+
+/// The file of the text named `id` for an agent to read, which may not be
+/// there yet ([`text_file`]).
+pub fn text_path(paths: &ChannelPaths, id: &str) -> PathBuf {
+    texts_dir(&paths.data_dir).join(format!("{id}.txt"))
+}
+
+/// [`text_path`] of the stored text named `id`, made if it isn't there:
+/// the stored file under another name, so both have one modification time,
+/// or a copy where the file system has no hard links.
+pub fn text_file(paths: &ChannelPaths, id: &str) -> io::Result<PathBuf> {
+    let (stored, target) = (path(paths, id), text_path(paths, id));
+    if same_file(&stored, &target) {
+        return Ok(target);
+    }
+    let dir = texts_dir(&paths.data_dir);
+    crate::os::private_dir().recursive(true).create(&dir)?;
+    let tmp = tmp_name(&dir);
+    let made = fs::hard_link(&stored, &tmp)
+        .or_else(|_| {
+            let mut from = fs::File::open(&stored)?;
+            let mut to = crate::os::private_file()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            io::copy(&mut from, &mut to).map(drop)
+        })
+        .and_then(|()| fs::rename(&tmp, &target));
+    // Renaming one name of a file over another of it leaves both.
+    let _ = fs::remove_file(&tmp);
+    made.map(|()| target)
+}
+
+/// Whether `a` and `b` name one file.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |p: &Path| fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    id(a).is_some_and(|a| Some(a) == id(b))
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> bool {
+    false
 }
 
 /// The name `bytes` have in the store.
@@ -123,10 +178,15 @@ pub fn refresh(paths: &ChannelPaths, id: &str) {
     }
 }
 
-fn write_new(dir: &Path, target: &Path, chunks: &[impl AsRef<[u8]>]) -> io::Result<()> {
+/// A name in `dir` for a file being written.
+fn tmp_name(dir: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".tmp-{}-{n}", std::process::id()));
+    dir.join(format!(".tmp-{}-{n}", std::process::id()))
+}
+
+fn write_new(dir: &Path, target: &Path, chunks: &[impl AsRef<[u8]>]) -> io::Result<()> {
+    let tmp = tmp_name(dir);
     let mut file = crate::os::private_file()
         .write(true)
         .create_new(true)
@@ -150,6 +210,37 @@ fn write_new(dir: &Path, target: &Path, chunks: &[impl AsRef<[u8]>]) -> io::Resu
 mod tests {
     use super::*;
     use crate::channel::Channel;
+
+    #[test]
+    fn a_text_has_a_file_of_its_own_that_follows_the_stored_one() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("dev-x").unwrap(), home.path(), 501);
+        assert!(text_file(&paths, &"0".repeat(64)).is_err());
+        let id = store(&paths, b"hello").unwrap();
+        let file = text_file(&paths, &id).unwrap();
+        assert_eq!(file, text_path(&paths, &id));
+        assert!(
+            file.to_str()
+                .unwrap()
+                .ends_with(&format!("/pastes/{id}.txt"))
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"hello");
+        assert_eq!(text_file(&paths, &id).unwrap(), file);
+        // Only the text is there, for the user alone.
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&file), 0o600);
+            assert_eq!(mode(file.parent().unwrap()), 0o700);
+        }
+        // A stored file written anew is the text's again.
+        fs::write(path(&paths, &id), b"wrong").unwrap();
+        store(&paths, b"hello").unwrap();
+        text_file(&paths, &id).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"hello");
+    }
 
     #[test]
     fn stores_by_content() {

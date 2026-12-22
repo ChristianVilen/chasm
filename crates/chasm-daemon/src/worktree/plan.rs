@@ -141,7 +141,12 @@ pub(super) fn plan(
                 let driver = crate::harness::startable(*harness, &profile).map_err(|reason| {
                     store_rejection(shared, action_id, hash, rejected(Rejection::from(reason)))
                 })?;
-                crate::attach::check(&shared.paths, attachments).map_err(|reason| {
+                crate::attach::check(
+                    &shared.paths,
+                    prompt.as_deref().unwrap_or_default(),
+                    attachments,
+                )
+                .map_err(|reason| {
                     store_rejection(
                         shared,
                         action_id,

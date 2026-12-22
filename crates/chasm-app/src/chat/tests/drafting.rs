@@ -351,6 +351,41 @@ fn a_long_paste_is_a_chip_unless_pasted_as_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_paste_too_long_to_send_in_full_says_it_goes_as_a_file(cx: &mut TestAppContext) {
+    use find::tests::frames;
+
+    let (chat, cx) = asked(cx, live(1, ""));
+    let (_home, paths) = store(cx);
+    let half = chasm_model::INLINE_TEXT as usize / 2 + 1;
+    let [small, large] = [("a", half), ("b", half + 1)].map(|(c, n)| {
+        attachments::import(&paths, attachments::Pending::Text(c.repeat(n))).unwrap()
+    });
+    let attach = |list: Vec<chasm_model::Attachment>, cx: &mut VisualTestContext| {
+        chat.update(cx, |chat, cx| {
+            let session = chat.session;
+            (chat.actions).update(cx, |a, cx| a.set_attachments(session, list, cx));
+        });
+        frames(cx);
+    };
+    attach(vec![small.clone()], cx);
+    assert!(cx.debug_bounds("attachment-0").is_some());
+    assert!(cx.debug_bounds("attachment-by-file-0").is_none());
+    // Together they are too long: the larger goes as a file.
+    attach(vec![small.clone(), large], cx);
+    assert!(cx.debug_bounds("attachment-by-file-0").is_none());
+    assert!(cx.debug_bounds("attachment-by-file-1").is_some());
+    attach(vec![small], cx);
+    assert!(cx.debug_bounds("attachment-by-file-0").is_none());
+
+    // The message counts too.
+    chat.update(cx, |chat, cx| {
+        (chat.editor).update(cx, |e, cx| e.set_text(&"y".repeat(half), cx));
+    });
+    frames(cx);
+    assert!(cx.debug_bounds("attachment-by-file-0").is_some());
+}
+
+#[gpui::test]
 fn cmd_s_stashes_the_draft_and_the_stash_tab_restores_it(cx: &mut TestAppContext) {
     let (chat, cx) = asked(cx, live(1, ""));
     let notice = |cx: &mut VisualTestContext| {

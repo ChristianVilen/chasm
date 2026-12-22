@@ -27,7 +27,9 @@
 //!   row: a transcript rebuilt from the runs' files finds its attachments
 //!   and its sender through them. So is one that carried a rewind's
 //!   earlier conversation: the transcript shows only what was typed, and
-//!   the rewind isn't owed it again. A prompt row that is uncertain,
+//!   the rewind isn't owed it again. So is one too long to go in full
+//!   ([`chasm_model::by_file`]): the agent was given a file of it, which
+//!   lasts as long as its row. A prompt row that is uncertain,
 //!   failed or unsent and not retired is kept: it still offers Resend or
 //!   Discard. Only prompts offer them, so a settled row of any other kind
 //!   goes whatever its status, once its run ended. A current run's answers
@@ -44,13 +46,16 @@
 //! - **Claude transcript copies** a later run of the same provider session
 //!   superseded with its own copy: a resume compares only the latest.
 //!   Their rows stay, so the run isn't captured again.
-//! - **attachment files** no draft, prompt or worktree operation names,
+//! - **attachment files** no draft, prompt, worktree operation or
+//!   conversation a fork or handover copied names, nor any prompt too long
+//!   to go in full is the content of,
 //!   last stored or sent to an agent before the window, and temporary
 //!   files left by a writer that died. An agent sees each file's path and
 //!   may pass it on to another agent in text no list names: a send
 //!   refreshes the file ([`attachments::refresh`]), so it lasts as long as
 //!   the prompt that sent it and at least a window past its last send. A file is moved aside before it is deleted and put back if
-//!   it was stored or named meanwhile.
+//!   it was stored or named meanwhile. The name an agent reads a text by
+//!   ([`attachments::text_file`]) goes as its file does.
 //! - **checkpoints** of the prompts a rewind discarded, and its undo ref,
 //!   once it can't be undone ([`crate::checkpoints::stale`]), whatever
 //!   their age.
@@ -70,7 +75,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use chasm_core::attachments;
-use chasm_model::ActionId;
+use chasm_model::{ActionId, INLINE_TEXT};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::outbox::IntentId;
@@ -234,7 +239,8 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
            OR NOT EXISTS (SELECT 1 FROM prompts p WHERE p.intent_id = o.intent_id)) \
          AND NOT EXISTS (SELECT 1 FROM prompts p WHERE p.intent_id = o.intent_id \
            AND (p.attachments <> '[]' OR p.source IS NOT NULL \
-             OR p.catch_up IS NOT NULL OR p.notes <> 0 OR EXISTS (SELECT 1 FROM turn_checkpoints c \
+             OR p.catch_up IS NOT NULL OR p.notes <> 0 \
+             OR length(CAST(p.text AS BLOB)) > {INLINE_TEXT} OR EXISTS (SELECT 1 FROM turn_checkpoints c \
                WHERE c.session_id = p.session_id AND c.action_id = p.action_id))) \
          AND ( \
            (EXISTS (SELECT 1 FROM runs r WHERE r.session_id = o.session_id \
@@ -258,8 +264,11 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
     let mut prompts = 0;
     for intent in &intents {
         prompts += tx.execute(
-            "DELETE FROM prompts WHERE intent_id = ?1 AND status = 'dispatched' \
-             AND attachments = '[]' AND source IS NULL AND catch_up IS NULL AND notes = 0",
+            &format!(
+                "DELETE FROM prompts WHERE intent_id = ?1 AND status = 'dispatched' \
+                 AND attachments = '[]' AND source IS NULL AND catch_up IS NULL AND notes = 0 \
+                 AND length(CAST(text AS BLOB)) <= {INLINE_TEXT}"
+            ),
             [intent],
         )? as u64;
         tx.execute("DELETE FROM outbox WHERE intent_id = ?1", [intent])?;
@@ -405,17 +414,25 @@ fn transcript_copies(shared: &Shared) -> io::Result<(u64, u64)> {
     Ok((n, bytes))
 }
 
-/// The attachment files every draft, stashed draft, prompt and worktree
-/// operation's first prompt names, or `None` if one of their lists doesn't
-/// decode: then nothing is known to be unused.
+/// The timelines sessions were started with, copied from another's.
+const COPIED: &str =
+    "SELECT items FROM session_forks UNION ALL SELECT items FROM session_handovers";
+
+/// The attachment files every draft, stashed draft, prompt, worktree
+/// operation's first prompt and copied conversation names, and those of
+/// the prompts too long to go in full. `None` if one of their lists
+/// doesn't decode: then nothing is known to be unused.
 fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>>> {
-    let mut stmt = db.prepare(
+    let mut stmt = db.prepare(&format!(
         "SELECT attachments FROM drafts WHERE attachments <> '[]' \
          UNION ALL SELECT attachments FROM draft_stash WHERE attachments <> '[]' \
          UNION ALL SELECT attachments FROM prompts WHERE attachments <> '[]' \
          UNION ALL SELECT json_extract(request, '$.attachments') FROM worktree_ops \
-           WHERE json_type(request, '$.attachments') = 'array'",
-    )?;
+           WHERE json_type(request, '$.attachments') = 'array' \
+         UNION ALL SELECT json_extract(i.value, '$.body.UserMessage.attachments') \
+           FROM ({COPIED}) f, json_each(f.items) i \
+           WHERE json_type(i.value, '$.body.UserMessage.attachments') = 'array'"
+    ))?;
     let mut named = HashSet::new();
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -428,17 +445,32 @@ fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>
                 .filter_map(|a| Some(a.blob()?.as_str().to_owned())),
         );
     }
+    let mut stmt = db.prepare(&format!(
+        "SELECT text FROM prompts WHERE length(CAST(text AS BLOB)) > {INLINE_TEXT} \
+         UNION ALL SELECT json_extract(i.value, '$.body.UserMessage.text') \
+           FROM ({COPIED}) f, json_each(f.items) i \
+           WHERE length(CAST(json_extract(i.value, '$.body.UserMessage.text') AS BLOB)) \
+             > {INLINE_TEXT}"
+    ))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        named.insert(attachments::id_of(row.get_ref(0)?.as_bytes()?));
+    }
     Ok(Some(named))
 }
 
-/// Whether a draft, stashed draft, prompt or worktree operation names
-/// attachment file `id`. A list that doesn't decode may name it.
+/// Whether a draft, stashed draft, prompt, worktree operation or copied
+/// conversation names attachment file `id`. A list that doesn't decode may
+/// name it.
 fn named(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM drafts WHERE instr(attachments, ?1) > 0) \
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM drafts WHERE instr(attachments, ?1) > 0) \
          OR EXISTS (SELECT 1 FROM draft_stash WHERE instr(attachments, ?1) > 0) \
          OR EXISTS (SELECT 1 FROM prompts WHERE instr(attachments, ?1) > 0) \
-         OR EXISTS (SELECT 1 FROM worktree_ops WHERE instr(request, ?1) > 0)",
+         OR EXISTS (SELECT 1 FROM worktree_ops WHERE instr(request, ?1) > 0) \
+         OR EXISTS (SELECT 1 FROM ({COPIED}) WHERE instr(items, ?1) > 0)"
+        ),
         [id],
         |r| r.get(0),
     )
@@ -456,19 +488,38 @@ const ASIDE: &str = ".gc-";
 /// and deleted only if, moved, it is still old and unnamed, with the
 /// database held so nothing names it meanwhile; otherwise it is put back.
 /// One a pass left aside is put back if named, else deleted.
+///
+/// The names agents read texts by go the same way, uncounted: each is
+/// another name of a file counted here.
 fn attachment_files(shared: &Shared, cutoff: i64) -> io::Result<(u64, u64)> {
-    let dir = attachments::dir(&shared.paths);
-    let entries = match fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
-        Err(e) => return Err(e),
-    };
     let Some(listed) = shared
         .with_db(named_attachments)
         .map_err(io::Error::other)?
     else {
         eprintln!("chasmd: an attachment list doesn't decode; no attachment file is pruned");
         return Ok((0, 0));
+    };
+    files_in(
+        shared,
+        &attachments::texts_dir(&shared.paths.data_dir),
+        &listed,
+        cutoff,
+    )?;
+    files_in(shared, &attachments::dir(&shared.paths), &listed, cutoff)
+}
+
+/// [`attachment_files`] of one directory, whose files are named by their
+/// attachment's ID, or by it and `.txt`.
+fn files_in(
+    shared: &Shared,
+    dir: &Path,
+    listed: &HashSet<String>,
+    cutoff: i64,
+) -> io::Result<(u64, u64)> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(e),
     };
     let cutoff = SystemTime::UNIX_EPOCH + Duration::from_millis(cutoff.max(0) as u64);
     let stale = |path: &Path| {
@@ -483,15 +534,17 @@ fn attachment_files(shared: &Shared, cutoff: i64) -> io::Result<(u64, u64)> {
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let (id, aside) = match name.strip_prefix(ASIDE) {
-            Some(id) => (id, true),
+        let (file, aside) = match name.strip_prefix(ASIDE) {
+            Some(file) => (file, true),
             None => (name, false),
         };
-        if listed.contains(id) && !aside {
+        let id = file.strip_suffix(".txt").unwrap_or(file);
+        let is_listed = listed.contains(id);
+        if is_listed && !aside {
             continue;
         }
-        let path = dir.join(id);
-        let moved = dir.join(format!("{ASIDE}{id}"));
+        let path = dir.join(file);
+        let moved = dir.join(format!("{ASIDE}{file}"));
         if !aside {
             if stale(&path).is_none() {
                 continue;
@@ -505,7 +558,7 @@ fn attachment_files(shared: &Shared, cutoff: i64) -> io::Result<(u64, u64)> {
         // A store that kept the file refreshed it before it was moved, or
         // finds it gone and writes it again.
         let db = shared.db();
-        let unnamed = !named(&db, id).map_err(io::Error::other)?;
+        let unnamed = !is_listed && !named(&db, id).map_err(io::Error::other)?;
         match stale(&moved) {
             Some((_, len)) if unnamed => {
                 fs::remove_file(&moved)?;
@@ -686,6 +739,76 @@ mod tests {
         assert_eq!(named_all, HashSet::from([blob.clone()]));
         assert!(named(&db, &blob).unwrap());
         assert!(!named(&db, &"b".repeat(64)).unwrap());
+    }
+
+    #[test]
+    fn a_copied_conversation_names_its_attachments_and_long_prompts() {
+        let (_dir, db) = db();
+        let blob = "a".repeat(64);
+        let long = "é".repeat(INLINE_TEXT as usize / 2 + 1);
+        let said = |text: &str, attachments: Vec<chasm_model::Attachment>| chasm_model::Item {
+            id: chasm_model::ItemId::user("u"),
+            scope: chasm_model::ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status: chasm_model::ItemStatus::Complete,
+            at_ms: 0,
+            body: chasm_model::ItemBody::UserMessage {
+                text: text.into(),
+                action: None,
+                attachments,
+                source: None,
+                steers: None,
+            },
+        };
+        let paste = chasm_model::Attachment::Text {
+            blob: blob.parse().unwrap(),
+            bytes: 1,
+            lines: 1,
+        };
+        let items = serde_json::to_string(&[said("x", vec![paste]), said(&long, vec![])]).unwrap();
+        db.execute(
+            "INSERT INTO session_forks (session_id, source_session, resume_at, items) \
+             VALUES ('f', 'gone', '', ?1)",
+            [&items],
+        )
+        .unwrap();
+        let handed = "c".repeat(64);
+        db.execute(
+            "INSERT INTO session_handovers (session_id, action_id, source_session, \
+             source_harness, items) VALUES ('h', 'a', 'gone', 'codex', ?1)",
+            [items.replace(&blob, &handed)],
+        )
+        .unwrap();
+        let listed = named_attachments(&db).unwrap().unwrap();
+        let long = attachments::id_of(long.as_bytes());
+        assert_eq!(listed, HashSet::from([blob.clone(), handed.clone(), long]));
+        assert!(named(&db, &blob).unwrap() && named(&db, &handed).unwrap());
+    }
+
+    #[test]
+    fn a_prompt_that_went_by_file_keeps_its_row_and_names_its_file() {
+        let (_dir, db) = db();
+        db.execute_batch(
+            "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES ('s', '1', 'exited', 0);",
+        )
+        .unwrap();
+        let long = "x".repeat(INLINE_TEXT as usize + 1);
+        for (action, text) in [("a", &long[1..]), ("b", &long[..])] {
+            prompt(&db, "1", action, "written", true, 10);
+            db.execute(
+                "UPDATE prompts SET text = ?1 WHERE action_id = ?2",
+                [text, action],
+            )
+            .unwrap();
+        }
+        outbox(&db, 100).unwrap();
+        assert_eq!(ids(&db, "SELECT action_id FROM prompts"), ["b"]);
+        assert_eq!(
+            named_attachments(&db).unwrap().unwrap(),
+            HashSet::from([attachments::id_of(long.as_bytes())])
+        );
     }
 
     #[test]

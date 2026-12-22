@@ -2462,8 +2462,8 @@ pub(crate) fn outcome(
 /// request (see the module docs): the one behind write `via` if the event
 /// was decoded from it. A user message chasm sent with attachments then
 /// shows them, and the text typed rather than the pasted texts the agent
-/// got with it; one that carried a rewind's catch-up shows the text typed
-/// too.
+/// got with it; one that carried a rewind's catch-up, or went by file,
+/// shows the text typed too.
 fn attribute(
     event: &mut CanonicalEvent,
     io: &mut RunIo,
@@ -2488,6 +2488,7 @@ fn attribute(
             Ok(Some(sent)) => {
                 if !sent.attachments.is_empty()
                     || sent.caught_up
+                    || chasm_model::by_file(&sent.text, &[]).text
                     || !crate::skill::prompt_prefix(&sent.text).is_empty()
                 {
                     *text = sent.text;

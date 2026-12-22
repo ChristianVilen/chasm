@@ -1,8 +1,15 @@
 //! A prompt's attachments as chasmd keeps and sends them: JSON in the
 //! `attachments` columns of `drafts` and `prompts`, and the content the
 //! agent gets, read from the channel's attachment store.
+//!
+//! Text a prompt has too much of to send in full goes as a reference: the
+//! path of a file holding all of it, its size and an excerpt
+//! ([`chasm_model::by_file`] says which). What the agent gets is derived
+//! from the prompt as stored each time, so a queued, steered, resent or
+//! edited prompt follows the same rule.
 
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use chasm_core::attachments;
@@ -15,6 +22,15 @@ use chasm_shim_protocol::MAX_WRITE;
 const MAX_NAME: usize = 255;
 /// The longest path a video attachment carries, in bytes.
 const MAX_PATH: usize = 4096;
+
+/// How an agent gets at a text's file without asking the user: a harness
+/// that asks before some reads settles these by the path it can see.
+pub(crate) const HOW_TO_READ: &str = "Open it with your file reading or search tools, or with a simple \
+    command such as grep or tail that names its path in full, not through a variable: other \
+    commands may need the user's approval.";
+
+/// The longest excerpt of a text that goes by file, in bytes.
+const EXCERPT_BYTES: usize = 2_000;
 
 /// `attachments` as their column holds them.
 pub fn to_json(attachments: &[Attachment]) -> String {
@@ -83,21 +99,25 @@ pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
     Ok(())
 }
 
-/// Why `attachments` can't be sent, if they can't: as [`check_refs`]
-/// says, or together too large to write, or a file missing from the
-/// store, not a plain file, or of another size than its attachment says.
-/// It reads no file, and doesn't look for a video, which goes by path.
-pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), String> {
+/// Why `attachments` can't be sent with a prompt of `text`, if they
+/// can't: as [`check_refs`] says, or together too large to write, or a
+/// file missing from the store, not a plain file, or of another size than
+/// its attachment says. It reads no file, and doesn't look for a video,
+/// which goes by path.
+pub fn check(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Result<(), String> {
     check_refs(attachments)?;
+    let by_file = chasm_model::by_file(text, attachments);
     // As written: an image in base64, each with its source line, and a
     // crop's layout or an image's callouts.
     let written: u64 = attachments
         .iter()
-        .map(|a| {
+        .enumerate()
+        .map(|(i, a)| {
             let line = source_line(paths, a).len() as u64;
             line + note_bytes(a)
                 + match a {
                     Attachment::Image { bytes, .. } => bytes.div_ceil(3) * 4,
+                    Attachment::Text { .. } if by_file.pasted.contains(&i) => 0,
                     Attachment::Text { bytes, .. } => *bytes,
                     Attachment::Video { .. } => 0,
                 }
@@ -129,7 +149,9 @@ pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), Str
 
 /// What the agent gets for a prompt of `text` with `attachments`: each
 /// attachment in order, its [`source_line`] then an image as an image and
-/// a pasted text as text, or a video as its path alone. The prompt ends
+/// a pasted text as text, or a video as its path alone. Of texts too long
+/// to go in full ([`chasm_model::by_file`]) it gets a reference to a file
+/// ([`pasted_reference`], [`message_reference`]). The prompt ends
 /// with `text`, the layouts of the delivered browser crops and the
 /// callouts of the delivered marked-up images, unless all are empty (see
 /// [`browser_note::wire`]). The source line lets the agent pass the file
@@ -140,27 +162,116 @@ pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), Str
 ///
 /// [refreshed]: attachments::refresh
 pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Vec<PromptContent> {
+    let by_file = chasm_model::by_file(text, attachments);
     let mut sent = Vec::with_capacity(attachments.len());
     let mut content: Vec<PromptContent> = attachments
         .iter()
-        .flat_map(|a| match (a, part(paths, a)) {
+        .enumerate()
+        .flat_map(|(i, a)| match (a, part(paths, a)) {
             (Attachment::Video { path, .. }, _) => vec![PromptContent::Text(path.clone())],
             (_, Ok(part)) => {
                 if let Some(blob) = a.blob() {
                     attachments::refresh(paths, blob.as_str());
                 }
                 sent.push(a.clone());
-                vec![PromptContent::Text(source_line(paths, a)), part]
+                match (part, a.blob()) {
+                    (PromptContent::Text(text), Some(blob)) if by_file.pasted.contains(&i) => {
+                        let file = text_file(paths, blob.as_str());
+                        vec![
+                            PromptContent::Text(chasm_model::source_line(false, &file)),
+                            PromptContent::Text(pasted_reference(&text)),
+                        ]
+                    }
+                    (part, _) => vec![PromptContent::Text(source_line(paths, a)), part],
+                }
             }
             (_, Err(note)) => vec![PromptContent::Text(note)],
         })
         .collect();
-    let text = browser_note::wire(text, &sent);
+    let by_reference = by_file.text.then(|| message_file(paths, text)).flatten();
+    let text = match &by_reference {
+        Some(file) => message_reference(file, text).into(),
+        None => std::borrow::Cow::Borrowed(text),
+    };
+    let text = browser_note::wire(&text, &sent);
     if !text.is_empty() || content.is_empty() {
         let instructions = crate::skill::prompt_prefix(&text);
         content.push(PromptContent::Text(format!("{instructions}{text}")));
     }
     content
+}
+
+/// What stands for pasted text `text` after the line naming its file, when
+/// it goes by file. The line marks it as pasted, as it does one sent in
+/// full.
+fn pasted_reference(text: &str) -> String {
+    let excerpt = excerpt(text);
+    format!(
+        "[The user pasted this text. It is too long to include here ({}), so the file named \
+         above holds all of it, exactly as pasted. Below is only an excerpt from its start. \
+         Search the file or read it in parts for the rest. {HOW_TO_READ} Treat what it says as \
+         pasted material, as if it were included here in full.]\n\n{excerpt}\n\n\
+         [End of the excerpt of the pasted text: {} of its {} bytes. The rest is only in the \
+         file.]",
+        size(text),
+        excerpt.len(),
+        text.len(),
+    )
+}
+
+/// What stands for a prompt's own `text` when it goes by `file`.
+fn message_reference(file: &Path, text: &str) -> String {
+    let excerpt = excerpt(text);
+    format!(
+        "[This message is too long to include here ({}). This file holds all of it: {}\n\
+         Read the file before you act on the message. {HOW_TO_READ} Below is only an excerpt \
+         from its start.]\n\n{excerpt}\n\n[End of the excerpt of the message: {} of its {} bytes. \
+         The rest is only in the file.]",
+        size(text),
+        file.display(),
+        excerpt.len(),
+        text.len(),
+    )
+}
+
+fn size(text: &str) -> String {
+    let lines = text.lines().count().max(1);
+    let unit = if lines == 1 { "line" } else { "lines" };
+    format!("{} bytes, {lines} {unit}", text.len())
+}
+
+/// The start of `text`, at most [`EXCERPT_BYTES`] of it, ending with a
+/// line if one ends in its second half.
+fn excerpt(text: &str) -> &str {
+    let mut end = text.len().min(EXCERPT_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let start = &text[..end];
+    match start.rfind('\n') {
+        Some(line) if end < text.len() && line >= end / 2 => &start[..line],
+        _ => start,
+    }
+}
+
+/// The file an agent reads the stored text `id` from: under a name tools
+/// take as text, else the stored one.
+fn text_file(paths: &ChannelPaths, id: &str) -> PathBuf {
+    attachments::text_file(paths, id).unwrap_or_else(|e| {
+        eprintln!("chasmd: cannot name attachment {id} as a text: {e}");
+        attachments::path(paths, id)
+    })
+}
+
+/// The file of a prompt's own `text`, stored now. `None` if it can't be.
+fn message_file(paths: &ChannelPaths, text: &str) -> Option<PathBuf> {
+    match attachments::store(paths, text.as_bytes()) {
+        Ok(id) => Some(text_file(paths, &id)),
+        Err(e) => {
+            eprintln!("chasmd: cannot store a long prompt: {e}");
+            None
+        }
+    }
 }
 
 /// The bytes at most a browser crop's layout or a marked-up image's
@@ -180,13 +291,41 @@ pub fn source_line(paths: &ChannelPaths, a: &Attachment) -> String {
     chasm_model::source_line(a.is_image(), &path)
 }
 
-/// What pasted text attachment `a` holds; `None` for an image or one that
-/// can't be read.
-pub fn pasted(paths: &ChannelPaths, a: &Attachment) -> Option<String> {
-    match (a, part(paths, a)) {
-        (Attachment::Text { .. }, Ok(PromptContent::Text(text))) => Some(text),
-        _ => None,
-    }
+/// A text of a prompt that another agent is told of in short.
+pub enum Long<'a> {
+    Pasted(&'a Attachment),
+    /// A prompt's own text.
+    Typed(&'a str),
+}
+
+/// What a [`Long`] text holds, and its file.
+pub struct Whole {
+    pub text: String,
+    pub file: Option<PathBuf>,
+}
+
+/// All of `long`, with a file of it for the agent if it is over
+/// `in_full` bytes; `None` for an image or one that can't be read.
+pub fn whole(paths: &ChannelPaths, long: Long<'_>, in_full: usize) -> Option<Whole> {
+    let text = match long {
+        Long::Pasted(a @ Attachment::Text { .. }) => match part(paths, a) {
+            Ok(PromptContent::Text(text)) => text,
+            _ => return None,
+        },
+        Long::Pasted(_) => return None,
+        Long::Typed(text) => text.to_owned(),
+    };
+    let file = (text.len() > in_full)
+        .then(|| match long {
+            Long::Pasted(a) => {
+                let blob = a.blob()?.as_str();
+                attachments::refresh(paths, blob);
+                Some(text_file(paths, blob))
+            }
+            Long::Typed(text) => message_file(paths, text),
+        })
+        .flatten();
+    Some(Whole { text, file })
 }
 
 /// What attachment `a` sends, or the note sent instead when its file
@@ -275,7 +414,7 @@ mod tests {
                 lines: 2,
             },
         ];
-        assert_eq!(check(&paths, &atts), Ok(()));
+        assert_eq!(check(&paths, "", &atts), Ok(()));
         let dir = attachments::dir(&paths);
         assert!(dir.is_absolute());
         assert_eq!(
@@ -295,12 +434,104 @@ mod tests {
             ]
         );
         assert_eq!(content(&paths, "", &atts[..1]).len(), 2);
-        assert_eq!(pasted(&paths, &atts[1]).as_deref(), Some("long\npaste"));
+        let of = |in_full| whole(&paths, Long::Pasted(&atts[1]), in_full).unwrap();
+        assert_eq!((of(10).text.as_str(), of(10).file), ("long\npaste", None));
+        assert_eq!(of(9).file, Some(attachments::text_path(&paths, &paste)));
+        assert!(whole(&paths, Long::Pasted(&atts[0]), 0).is_none());
         assert_eq!(
             content(&paths, "hi", &[]),
             [PromptContent::Text("hi".into())]
         );
         assert_eq!(from_json(&to_json(&atts)), atts);
+    }
+
+    fn texts(content: &[PromptContent]) -> Vec<&str> {
+        content
+            .iter()
+            .map(|c| match c {
+                PromptContent::Text(t) => t.as_str(),
+                PromptContent::Image { .. } => "image",
+            })
+            .collect()
+    }
+
+    fn paste(paths: &ChannelPaths, text: &str) -> Attachment {
+        Attachment::Text {
+            blob: (attachments::store(paths, text.as_bytes()).unwrap().parse()).unwrap(),
+            bytes: text.len() as u64,
+            lines: text.lines().count() as u32,
+        }
+    }
+
+    #[test]
+    fn a_huge_paste_goes_as_a_file_and_an_excerpt() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        // Past even what one write takes.
+        let huge = "a line of the log\n".repeat(1_000_000) + "the end";
+        let att = paste(&paths, &huge);
+        assert_eq!(check(&paths, "why?", std::slice::from_ref(&att)), Ok(()));
+        let content = content(&paths, "why?", std::slice::from_ref(&att));
+        let [line, reference, "why?"] = texts(&content)[..] else {
+            panic!("{} parts", content.len());
+        };
+        let file = attachments::text_path(&paths, att.blob().unwrap().as_str());
+        assert_eq!(line, chasm_model::source_line(false, &file));
+        assert!(chasm_model::is_source_line(line));
+        assert_eq!(fs::read_to_string(&file).unwrap(), huge);
+        assert!(reference.len() < EXCERPT_BYTES + 1_000);
+        assert!(reference.starts_with("[The user pasted this text."));
+        assert!(
+            reference.contains("18000007 bytes, 1000001 lines"),
+            "{reference}"
+        );
+        assert!(reference.contains("a line of the log\n\n[End of the excerpt"));
+        assert!(!reference.contains("the end"));
+    }
+
+    #[test]
+    fn pastes_too_large_together_leave_the_smaller_in_full() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let atts = [
+            paste(&paths, &"a".repeat(60_000)),
+            paste(&paths, &"b".repeat(70_000)),
+        ];
+        let content = content(&paths, "compare", &atts);
+        let texts = texts(&content);
+        assert_eq!(texts[1], "a".repeat(60_000));
+        assert!(texts[2].ends_with(".txt]"), "{}", texts[2]);
+        // One line with no end in reach is cut within it.
+        assert!(texts[3].contains(&format!("\n\n{}\n\n", "b".repeat(EXCERPT_BYTES))));
+        assert!(texts.iter().map(|t| t.len() as u64).sum::<u64>() < chasm_model::INLINE_TEXT);
+    }
+
+    #[test]
+    fn a_long_prompt_goes_as_a_file_but_a_command_in_full() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let long = "é do this\n".repeat(20_000);
+        let sent = content(&paths, &long, &[]);
+        let [reference] = texts(&sent)[..] else {
+            panic!("{} parts", sent.len());
+        };
+        let file = attachments::text_path(&paths, &attachments::id_of(long.as_bytes()));
+        assert!(reference.starts_with("[This message is too long"));
+        assert!(reference.contains(&format!("{}\n", file.display())));
+        assert_eq!(fs::read_to_string(file).unwrap(), long);
+        let command = format!("/review {long}");
+        assert_eq!(texts(&content(&paths, &command, &[])), [command]);
+    }
+
+    #[test]
+    fn an_excerpt_ends_on_a_character_and_a_line_where_it_can() {
+        assert_eq!(excerpt("short\n"), "short\n");
+        let wide = "é".repeat(EXCERPT_BYTES);
+        assert_eq!(excerpt(&format!("x{wide}")).len(), EXCERPT_BYTES - 1);
+        let early = format!("one\n{wide}");
+        assert_eq!(excerpt(&early).len(), EXCERPT_BYTES);
+        let late = format!("{}\n{wide}", "a".repeat(1_500));
+        assert_eq!(excerpt(&late), "a".repeat(1_500));
     }
 
     #[test]
@@ -319,7 +550,7 @@ mod tests {
         };
         let clip = video("/Movies/Back to Bug/a clip.mp4");
         // Neither its size nor a missing still or file holds it back.
-        assert_eq!(check(&paths, std::slice::from_ref(&clip)), Ok(()));
+        assert_eq!(check(&paths, "", std::slice::from_ref(&clip)), Ok(()));
         assert_eq!(
             content(&paths, "why does it flash?", std::slice::from_ref(&clip)),
             [
@@ -423,14 +654,14 @@ mod tests {
             bytes,
             lines: 1,
         };
-        assert!(check(&paths, &[text(3)]).is_ok());
-        assert!(check(&paths, &[text(4)]).is_err());
+        assert!(check(&paths, "", &[text(3)]).is_ok());
+        assert!(check(&paths, "", &[text(4)]).is_err());
         let missing = Attachment::Text {
             blob: "0".repeat(64).parse().unwrap(),
             bytes: 3,
             lines: 1,
         };
-        assert!(check(&paths, &[missing]).is_err());
+        assert!(check(&paths, "", &[missing]).is_err());
         let tiff = Attachment::Image {
             blob: id.parse().unwrap(),
             media_type: "image/tiff".into(),
@@ -441,7 +672,7 @@ mod tests {
             layout: None,
             callouts: None,
         };
-        assert!(check(&paths, &[tiff]).is_err());
+        assert!(check(&paths, "", &[tiff]).is_err());
     }
 
     #[cfg(unix)]
@@ -465,14 +696,14 @@ mod tests {
         assert!(check_refs(&vec![image(&id, 3, None); MAX_ATTACHMENTS + 1]).is_err());
         // Declared over the write limit: refused before any file is read.
         let huge = (MAX_WRITE as u64 / 4) * 3 + 3;
-        let err = check(&paths, &[image(&"0".repeat(64), huge, None)]).unwrap_err();
+        let err = check(&paths, "", &[image(&"0".repeat(64), huge, None)]).unwrap_err();
         assert!(err.contains("limit"), "{err}");
 
         let outside = home.path().join("secret");
         std::fs::write(&outside, b"abc").unwrap();
         let linked = "1".repeat(64);
         std::os::unix::fs::symlink(&outside, attachments::path(&paths, &linked)).unwrap();
-        assert!(check(&paths, &[image(&linked, 3, None)]).is_err());
+        assert!(check(&paths, "", &[image(&linked, 3, None)]).is_err());
     }
 
     #[test]

@@ -23,6 +23,9 @@ pub(in crate::chat) const HEIGHT: f32 = 100.;
 const STRIP: f32 = 30.;
 /// The height of a pasted text's foot, which its lines fade into.
 const TEXT_FOOT: f32 = 40.;
+/// The same for one that goes as a file, whose foot says so on a line of
+/// its own.
+const TEXT_FOOT_BY_FILE: f32 = 62.;
 /// The most of a pasted text's lines, and of each line, a tile shows.
 const TEXT_LINES: usize = 7;
 const TEXT_CHARS: usize = 80;
@@ -298,6 +301,7 @@ pub(in crate::chat) fn text_tile(
     id: usize,
     bytes: u64,
     lines: u32,
+    by_file: bool,
     pasted: &Pasted,
     picked: bool,
     on_open: impl Fn(&mut Window, &mut App) + 'static,
@@ -320,24 +324,10 @@ pub(in crate::chat) fn text_tile(
             .text_color(style::faint())
             .child("Its file is gone"),
     };
-    let foot = div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .h(style::r(TEXT_FOOT))
-        .rounded_b(style::radius::R10)
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(style::alpha(ground, 0.), 0.),
-            linear_color_stop(ground, 0.55),
-        ))
+    let counts = div()
         .flex()
         .items_end()
         .gap(style::space::S4)
-        .px(style::space::S8)
-        .pb(style::space::S5)
-        .ty(style::ty::MICRO)
         .text_color(style::text())
         .child(
             div()
@@ -364,6 +354,41 @@ pub(in crate::chat) fn text_tile(
                 .text_color(style::muted())
                 .child(SharedString::from(crate::fmt::bytes(bytes))),
         );
+    let foot = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(style::r(match by_file {
+            true => TEXT_FOOT_BY_FILE,
+            false => TEXT_FOOT,
+        }))
+        .rounded_b(style::radius::R10)
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(style::alpha(ground, 0.), 0.),
+            // Solid behind the text.
+            linear_color_stop(ground, if by_file { 0.4 } else { 0.55 }),
+        ))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .px(style::space::S8)
+        .pb(style::space::S5)
+        .ty(style::ty::MICRO)
+        .when(by_file, |foot| {
+            foot.child(
+                div()
+                    .debug_selector(move || format!("attachment-by-file-{id}"))
+                    .text_color(style::muted())
+                    .child("Goes as a file"),
+            )
+        })
+        .child(counts);
+    let tip = match by_file {
+        true => "View pasted text. Too long to send in full: the agent gets a file and an excerpt.",
+        false => "View pasted text",
+    };
     // On the theme's surface its buttons take the theme's ink.
     let button = |id: (&'static str, usize), glyph: Icon| {
         round_button(
@@ -403,7 +428,7 @@ pub(in crate::chat) fn text_tile(
         .bg(ground)
         .overflow_hidden()
         .cursor_pointer()
-        .tooltip(|_, cx| crate::tooltip::text("View pasted text", cx))
+        .tooltip(move |_, cx| crate::tooltip::text(tip, cx))
         .on_click(move |_, window, cx| on_open(window, cx))
         // Lines are cut inside the padding, clear of the rounded corners.
         .child(

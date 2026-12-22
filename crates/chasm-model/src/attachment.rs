@@ -16,6 +16,20 @@ use serde::{Deserialize, Serialize};
 /// The most attachments a prompt carries.
 pub const MAX_ATTACHMENTS: usize = 20;
 
+/// The most text a prompt carries in full, in bytes: its own and its
+/// pasted texts' together. Text past it goes to the agent as a file and
+/// an excerpt ([`by_file`]).
+///
+/// It is the same for every harness, and bound by context rather than by
+/// what they accept: Codex refuses a turn or steer whose texts are over
+/// 1,048,576 characters together, while the others take any length and
+/// fail once the model's window is full. Text sent in full stays in the
+/// context for every later turn. This much is some 25,000 tokens of prose
+/// and 40,000 of logs, an eighth to a fifth of a 200,000-token window, and
+/// fits one even at a token a byte. It also leaves Codex's limit room for
+/// an earlier conversation carried in the same prompt.
+pub const INLINE_TEXT: u64 = 100_000;
+
 /// The media types an image attachment may have: those Claude takes.
 pub const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
@@ -175,6 +189,53 @@ impl Attachment {
     }
 }
 
+/// Which texts of a prompt go to the agent as a file and an excerpt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ByFile {
+    /// The indexes of its pasted texts that do, ascending.
+    pub pasted: Vec<usize>,
+    /// Whether its own text does.
+    pub text: bool,
+}
+
+/// What of a prompt of `text` with `attachments` goes by file, so that at
+/// most [`INLINE_TEXT`] bytes go in full: its largest pasted texts first,
+/// the later of two as large, then its own text if that alone is over. A
+/// slash command always goes in full, as a harness takes it only from the
+/// prompt itself.
+pub fn by_file(text: &str, attachments: &[Attachment]) -> ByFile {
+    let mut pasted: Vec<(u64, usize)> = attachments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| match a {
+            Attachment::Text { bytes, .. } => Some((*bytes, i)),
+            _ => None,
+        })
+        .collect();
+    pasted.sort_unstable();
+    let own = text.len() as u64;
+    // Wide enough for any sizes attachments may claim.
+    let limit = u128::from(INLINE_TEXT);
+    let mut total = u128::from(own) + pasted.iter().map(|(b, _)| u128::from(*b)).sum::<u128>();
+    let mut out = ByFile::default();
+    while total > limit
+        && let Some((bytes, i)) = pasted.pop()
+    {
+        total -= u128::from(bytes);
+        out.pasted.push(i);
+    }
+    out.pasted.sort_unstable();
+    out.text = own > INLINE_TEXT && !is_command(text);
+    out
+}
+
+/// Whether `text` starts with a slash command's name rather than a path.
+fn is_command(text: &str) -> bool {
+    let word = text.split_whitespace().next().unwrap_or_default();
+    word.strip_prefix('/')
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
 /// The last component of `path`, or all of it.
 pub fn file_name(path: &str) -> &str {
     path.rsplit(std::path::is_separator)
@@ -205,7 +266,8 @@ pub fn source_line(image: bool, path: &std::path::Path) -> String {
 
 /// Whether `line` is a [`source_line`] of a file in an attachment store:
 /// one line naming an absolute path to a file named by a [`BlobId`] in a
-/// directory named `attachments`. A path with brackets or control
+/// directory named `attachments`, or by one and `.txt` in one named
+/// `pastes`. A path with brackets or control
 /// characters is none, so text that only starts and ends like one is not.
 pub fn is_source_line(line: &str) -> bool {
     let Some(path) = ["[Image: source: ", "[Pasted text: source: "]
@@ -219,8 +281,13 @@ pub fn is_source_line(line: &str) -> bool {
     };
     (path.starts_with('/') || std::path::Path::new(path).is_absolute())
         && !path.contains(|c: char| c.is_control() || c == '[' || c == ']')
-        && dir.rsplit(std::path::is_separator).next() == Some("attachments")
-        && file.parse::<BlobId>().is_ok()
+        && match dir.rsplit(std::path::is_separator).next() {
+            Some("attachments") => file.parse::<BlobId>().is_ok(),
+            Some("pastes") => {
+                (file.strip_suffix(".txt")).is_some_and(|id| id.parse::<BlobId>().is_ok())
+            }
+            _ => false,
+        }
 }
 
 /// `text`, a prompt's parts as one text, after the [`source_line`]s it
@@ -282,12 +349,60 @@ mod tests {
     }
 
     #[test]
+    fn text_past_the_limit_goes_by_file_largest_pastes_first() {
+        let paste = |bytes: u64| Attachment::Text {
+            blob: "a".repeat(64).parse().unwrap(),
+            bytes,
+            lines: 1,
+        };
+        let by = |text: &str, sizes: &[u64]| {
+            let list: Vec<_> = sizes.iter().map(|b| paste(*b)).collect();
+            let by = by_file(text, &list);
+            (by.pasted, by.text)
+        };
+        let max = INLINE_TEXT;
+        assert_eq!(by("", &[max]), (vec![], false));
+        assert_eq!(by("", &[max + 1]), (vec![0], false));
+        // The prompt's own text counts.
+        assert_eq!(by("x", &[max]), (vec![0], false));
+        // Each fits, but not all together.
+        assert_eq!(by("why?", &[40_000, 50_000, 30_000]), (vec![1], false));
+        assert_eq!(by("", &[60_000, 60_000]), (vec![1], false));
+        assert_eq!(by("", &[60_000; 4]), (vec![1, 2, 3], false));
+        assert_eq!(by("", &[u64::MAX, u64::MAX]), (vec![0, 1], false));
+        // A long prompt goes by file only if it is over by itself.
+        let long = "y".repeat(max as usize);
+        assert_eq!(by(&long, &[]), (vec![], false));
+        assert_eq!(by(&long, &[6_000]), (vec![0], false));
+        assert_eq!(by(&format!("{long}y"), &[6_000]), (vec![0], true));
+        // A command stays one; a path isn't one.
+        assert_eq!(by(&format!("/review {long}"), &[]), (vec![], false));
+        assert_eq!(by(&format!("/var/log/x {long}"), &[]), (vec![], true));
+        assert_eq!(by(&format!("/ {long}"), &[]), (vec![], true));
+        // Only pasted texts count: an image isn't text.
+        let image = Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 9_000_000,
+            name: None,
+            layout: None,
+            callouts: None,
+        };
+        assert_eq!(by_file("", &[image, paste(5)]), ByFile::default());
+    }
+
+    #[test]
     fn only_lines_naming_a_stored_attachment_are_source_lines() {
         let hex = "0123456789abcdef".repeat(4);
         let image = format!("[Image: source: /tmp/chasm/attachments/{hex}]");
         let paste = format!("[Pasted text: source: /home/u/.local/share/chasm/attachments/{hex}]");
         assert!(is_source_line(&image));
         assert!(is_source_line(&paste));
+        assert!(is_source_line(&format!(
+            "[Pasted text: source: /tmp/chasm/pastes/{hex}.txt]"
+        )));
         #[cfg(windows)]
         {
             let path = std::path::Path::new(r"C:\data\attachments").join(&hex);
@@ -305,6 +420,8 @@ mod tests {
             "[Image: source: /home/me/photo.png]".to_owned(),
             format!("[Image: source: tmp/attachments/{hex}]"),
             format!("[Image: source: /tmp/other/{hex}]"),
+            format!("[Pasted text: source: /tmp/pastes/{hex}]"),
+            format!("[Pasted text: source: /tmp/attachments/{hex}.txt]"),
             format!("[Image: source: /tmp/attachments/{}]", hex.to_uppercase()),
             format!("[Image: source: /tmp/attachments/{hex}] and more"),
             format!("see [Image: source: /tmp/attachments/{hex}]"),

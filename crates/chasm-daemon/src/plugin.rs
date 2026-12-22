@@ -130,6 +130,18 @@ impl Plugins {
         }
     }
 
+    /// The directory of the texts agents get by file, which they may read
+    /// without asking ([`chasm_core::attachments::texts_dir`]). Made if it
+    /// isn't there, so an agent started before the first such text takes
+    /// it as a directory.
+    pub fn texts_dir(&self) -> PathBuf {
+        let dir = chasm_core::attachments::texts_dir(&self.data_dir);
+        if let Err(e) = chasm_core::os::private_dir().recursive(true).create(&dir) {
+            eprintln!("chasmd: cannot make {}: {e}", dir.display());
+        }
+        dir
+    }
+
     /// Why the last agents that asked for their bundles started without
     /// them, if any did.
     pub fn problem(&self) -> Option<String> {

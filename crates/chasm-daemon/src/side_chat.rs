@@ -406,7 +406,9 @@ pub(crate) fn prepare(
     }
     let resume_at = fork_at(&point);
     let provider = resume_at.as_ref().and(provider);
-    let paste = |a: &chasm_model::Attachment| crate::attach::pasted(&shared.paths, a);
+    let paste = |long: crate::attach::Long<'_>| {
+        crate::attach::whole(&shared.paths, long, carry::PASTE_BYTES)
+    };
     // What the scheduler lets the first prompt carry: more would be left
     // owed to a later prompt.
     let budget = crate::scheduler::carry_budget(0, question);
@@ -932,7 +934,7 @@ mod tests {
     use super::*;
     use chasm_model::{Attachment, RunSeq, ToolKind, ToolOutcome, ToolResult};
 
-    fn none(_: &Attachment) -> Option<String> {
+    fn none(_: crate::attach::Long<'_>) -> Option<crate::attach::Whole> {
         None
     }
 

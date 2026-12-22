@@ -1778,9 +1778,12 @@ fn prepare(
     }
     let attachments = crate::attach::from_json(&prompt.attachments);
     let mut content = crate::attach::content(&shared.paths, &prompt.text, &attachments);
+    let by_file = chasm_model::by_file(&prompt.text, &attachments);
     let attachment_bytes: u64 = attachments
         .iter()
-        .filter_map(|a| {
+        .enumerate()
+        .filter(|(i, _)| !by_file.pasted.contains(i))
+        .filter_map(|(_, a)| {
             a.sent()
                 .map(|(_, bytes)| bytes + crate::attach::note_bytes(a))
         })

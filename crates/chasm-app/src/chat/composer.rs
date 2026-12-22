@@ -1405,6 +1405,19 @@ impl ChatView {
         }
     }
 
+    /// The draft's pasted texts the agent gets as files, being too long to
+    /// send in full. None while answering a question.
+    pub(super) fn by_file(&self, cx: &App) -> Vec<Attachment> {
+        let actions = self.actions.read(cx);
+        let Some(draft) = (actions.draft(self.session)).filter(|_| self.answering.is_none()) else {
+            return Vec::new();
+        };
+        let list = draft.attachments();
+        (chasm_model::by_file(draft.text(), list).pasted.iter())
+            .map(|i| list[*i].clone())
+            .collect()
+    }
+
     /// Only the draft the composer is editing waits for its imports.
     pub(super) fn composer_importing(&self, cx: &App) -> bool {
         match &self.answering {
@@ -1443,6 +1456,7 @@ impl ChatView {
         if list.is_empty() && !importing {
             return None;
         }
+        let by_file = self.by_file(cx);
         let chat = cx.entity().downgrade();
         let picked = self.picked(cx);
         let editing = self.mode == Mode::Active && self.answering.is_none();
@@ -1485,6 +1499,7 @@ impl ChatView {
                             ix,
                             *bytes,
                             *lines,
+                            by_file.contains(a),
                             &pasted,
                             picked == Some(ix),
                             open,

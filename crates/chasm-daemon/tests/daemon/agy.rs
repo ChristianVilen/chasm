@@ -300,7 +300,11 @@ fn a_send_opens_the_session_and_runs_a_turn() {
             "--disable-telemetry",
             "--dangerously-skip-permissions",
             "--add-dir",
-            guide.to_str().unwrap()
+            guide.to_str().unwrap(),
+            "--add-dir",
+            chasm_core::attachments::texts_dir(&live.env.paths.data_dir)
+                .to_str()
+                .unwrap()
         ]
     );
     let skill = fs::read_to_string(guide.join(".agents/skills/chasm/SKILL.md")).unwrap();

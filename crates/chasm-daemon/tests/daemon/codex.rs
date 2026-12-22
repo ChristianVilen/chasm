@@ -1750,6 +1750,35 @@ fn a_steer_joins_the_turn_codex_runs() {
     assert!(instructions.contains("end your turn"));
 }
 
+/// Codex refuses a turn or steer with over 1,048,576 characters of text,
+/// so a longer one goes as a file, and the chat shows it as it was sent.
+#[test]
+fn a_steer_past_codex_s_limit_goes_as_a_file() {
+    let live = Live::codex(&scripts("steer"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Pick a colour.");
+    wait_until("Codex to name its turn", || {
+        live.live_state(&id).native_turn.is_some()
+    });
+    let long = "Make it teal.\n".repeat(100_000);
+    send_as(&mut app, session, &long, SendMode::Steer);
+    wait_turn(&live, &id, RunSeq(1), 2);
+    let writes = written(&live, &id, "1");
+    let steer = (writes.iter().find(|w| w["method"] == "turn/steer")).expect("a steer");
+    let input: Vec<&str> = (steer["params"]["input"].as_array().unwrap().iter())
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    assert!(input.iter().map(|t| t.chars().count()).sum::<usize>() < 1 << 20);
+    let blob = chasm_core::attachments::id_of(long.as_bytes());
+    let file = chasm_core::attachments::text_path(&live.env.paths, &blob);
+    assert!(input.concat().contains(file.to_str().unwrap()), "{input:?}");
+    assert_eq!(fs::read_to_string(file).unwrap(), long);
+    let said = texts(&live.timeline(&id));
+    assert!(said.contains(&("user".to_owned(), long)), "{}", said.len());
+}
+
 /// A prompt steered into a running Codex turn can be rewound to: Codex
 /// can only go back to where a turn starts, so the new run forks the thread
 /// before the turn the steer joined, and the next prompt carries that turn

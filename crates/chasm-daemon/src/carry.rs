@@ -27,6 +27,8 @@ use chasm_model::{
 };
 use rusqlite::{Connection, params};
 
+use crate::attach::{HOW_TO_READ, Long, Whole};
+
 /// The longest text a prompt carries, in bytes; older entries are left
 /// out of a longer one.
 pub(crate) const MAX_BYTES: usize = 200_000;
@@ -37,8 +39,9 @@ const RESULT_BYTES: usize = 400;
 /// The longest excerpt of a failed tool's output an entry keeps.
 const ERROR_BYTES: usize = 800;
 
-/// The longest excerpt of a pasted text an entry keeps.
-const PASTE_BYTES: usize = 4_000;
+/// The longest excerpt of a pasted text, or of a prompt that went by
+/// file, an entry keeps; it names the file of a longer one.
+pub(crate) const PASTE_BYTES: usize = 4_000;
 
 /// The longest plan an entry keeps.
 const PLAN_BYTES: usize = 8_000;
@@ -121,7 +124,7 @@ pub(crate) fn render(
         return Ok(text.filter(|t| t.len() <= budget));
     }
     let items = crate::fork::timeline(shared, session).map_err(|e| format!("{e:?}"))?;
-    let paste = |a: &Attachment| crate::attach::pasted(&shared.paths, a);
+    let paste = |long: Long<'_>| crate::attach::whole(&shared.paths, long, PASTE_BYTES);
     Ok(text(from(&items, owed.cause), budget, owed.cause, &paste))
 }
 
@@ -148,8 +151,19 @@ fn entries(items: &[Item], paste: Paste) -> Vec<String> {
     items.iter().filter_map(|item| entry(item, paste)).collect()
 }
 
-/// Reads what a pasted text attachment holds.
-pub(crate) type Paste<'a> = &'a dyn Fn(&Attachment) -> Option<String>;
+/// Reads a pasted text attachment, or a prompt that went by file, with its
+/// file if it is over [`PASTE_BYTES`] ([`crate::attach::whole`]).
+pub(crate) type Paste<'a> = &'a dyn Fn(Long<'_>) -> Option<Whole>;
+
+/// `whole` as an entry keeps it, under `[what]`.
+fn shortened(what: &str, whole: &Whole) -> String {
+    let file = match &whole.file {
+        Some(file) => format!(", all of it in {}. {HOW_TO_READ}", file.display()),
+        None => String::new(),
+    };
+    let text = clip(whole.text.trim_end(), PASTE_BYTES);
+    format!("[{what}{file}]\n{text}")
+}
 
 fn entry(item: &Item, paste: Paste) -> Option<String> {
     if item.scope != (ScopeId::Main {}) || item.status != ItemStatus::Complete {
@@ -159,16 +173,21 @@ fn entry(item: &Item, paste: Paste) -> Option<String> {
         ItemBody::UserMessage {
             text, attachments, ..
         } => {
-            let text = text.trim();
+            // As sent, which names its file.
+            let long = chasm_model::by_file(text, &[]).text;
+            let (sent, text) = (text, text.trim());
             if text.is_empty() && attachments.is_empty() {
                 return None;
             }
-            let mut out = format!("User: {text}");
+            let mut out = match long.then(|| paste(Long::Typed(sent))).flatten() {
+                Some(whole) => format!("User: {}", shortened("a long message", &whole)),
+                None => format!("User: {text}"),
+            };
             for a in attachments {
-                out.push_str(&format!("\n[{}]", attachment(a)));
-                if let Some(pasted) = paste(a) {
-                    out.push('\n');
-                    out.push_str(&clip(pasted.trim_end(), PASTE_BYTES));
+                out.push('\n');
+                match paste(Long::Pasted(a)) {
+                    Some(whole) => out.push_str(&shortened(&attachment(a), &whole)),
+                    None => out.push_str(&format!("[{}]", attachment(a))),
                 }
             }
             out
@@ -398,7 +417,7 @@ mod tests {
     use super::*;
     use chasm_model::{ItemId, ToolKind, ToolResult};
 
-    fn none(_: &Attachment) -> Option<String> {
+    fn none(_: Long<'_>) -> Option<Whole> {
         None
     }
 
@@ -630,12 +649,29 @@ mod tests {
                 steers: None,
             },
         )];
-        let paste = |_: &Attachment| Some(format!("panic at line 3\n{}", "z".repeat(9_000)));
+        let paste = |_: Long<'_>| {
+            Some(Whole {
+                text: format!("panic at line 3\n{}", "z".repeat(9_000)),
+                file: Some("/d/pastes/b.txt".into()),
+            })
+        };
         let out = text(&items, usize::MAX, Cause::Rewind { from: None }, &paste).unwrap();
         assert!(
-            out.contains("User: fix this\n[pasted text, 2 lines]\npanic at line 3\nzzz"),
+            out.contains(&format!(
+                "User: fix this\n[pasted text, 2 lines, all of it in /d/pastes/b.txt. {HOW_TO_READ}]\npanic at line 3\nzzz"
+            )),
             "{out}"
         );
+        assert!(out.len() < PASTE_BYTES + 1_000, "{}", out.len());
+
+        // A prompt that went by file leaves room for what came before it.
+        let long = "z".repeat(chasm_model::INLINE_TEXT as usize + 1);
+        let items = [said(1, true, "first"), said(2, true, &long)];
+        let out = text(&items, usize::MAX, Cause::Rewind { from: None }, &paste).unwrap();
+        assert!(out.contains("User: first"), "{out}");
+        assert!(out.contains(&format!(
+            "User: [a long message, all of it in /d/pastes/b.txt. {HOW_TO_READ}]\npanic"
+        )));
         assert!(out.len() < PASTE_BYTES + 1_000, "{}", out.len());
     }
 

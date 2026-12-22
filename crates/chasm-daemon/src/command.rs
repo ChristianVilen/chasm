@@ -493,7 +493,7 @@ fn prepare(
         } => {
             // Reads the attachments from the store.
             prepared.kind = Prep::Send(
-                attach::check(&shared.paths, attachments)
+                attach::check(&shared.paths, text, attachments)
                     .map(|()| attach::content(&shared.paths, text, attachments))
                     .map_err(|reason| Rejection::BadAttachment { reason }),
             );

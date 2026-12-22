@@ -311,3 +311,80 @@ fn a_sent_attachment_stays_a_window_past_its_send() {
     assert_eq!(prune(&live).attachments, 1);
     assert!(!file.exists());
 }
+
+/// Texts too long to send in full go as files. The files outlast the
+/// window for as long as the session has the prompts that sent them,
+/// whose text and attachments the chat shows as sent.
+#[test]
+fn a_text_sent_as_a_file_stays_while_its_session_does() {
+    let live = live(&["### respond\n"]);
+    let mut app = App::new(&live);
+    let (id, _) = live.new_session();
+    let session: SessionId = id.parse().unwrap();
+    let paths = &live.env.paths;
+    let huge = "a line of the log\n".repeat(180_000);
+    let paste = Attachment::Text {
+        blob: (chasm_core::attachments::store(paths, huge.as_bytes()).unwrap())
+            .parse()
+            .unwrap(),
+        bytes: huge.len() as u64,
+        lines: 180_000,
+    };
+    let typed = "do this\n".repeat(20_000);
+    let sends = [("why?", vec![paste]), (typed.as_str(), Vec::new())];
+    for (n, (text, attachments)) in (1..).zip(sends.clone()) {
+        let sent = app.act(Action::Send {
+            attachments,
+            session,
+            text: text.into(),
+            mode: chasm_protocol::SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+            no_report: false,
+        });
+        assert!(done(&sent), "{sent:?}");
+        support::wait_until("the turn to end", || {
+            let state = live.live_state(&id);
+            state.turn == chasm_model::TurnState::Idle {}
+                && state.last_turn.is_some_and(|t| t.n == n)
+        });
+    }
+    let shown: Vec<_> = (live.timeline(&id).into_iter())
+        .filter_map(|(_, item)| match item.body {
+            chasm_model::ItemBody::UserMessage {
+                text, attachments, ..
+            } => Some((text, attachments)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, sends.map(|(text, list)| (text.to_owned(), list)));
+
+    let files = [&huge, &typed].map(|text| {
+        let id = chasm_core::attachments::id_of(text.as_bytes());
+        chasm_core::attachments::text_path(paths, &id)
+    });
+    let age = || {
+        for file in &files {
+            fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+                .unwrap();
+        }
+    };
+    let db = live.env.db();
+    db.execute("DELETE FROM turn_checkpoints WHERE session_id = ?1", [&id])
+        .unwrap();
+    past_the_window();
+    age();
+    assert_eq!(prune(&live).attachments, 0);
+    assert_eq!(fs::read_to_string(&files[0]).unwrap(), huge);
+    assert_eq!(fs::read_to_string(&files[1]).unwrap(), typed);
+
+    // Its prompts gone, as when the session is deleted.
+    db.execute("DELETE FROM prompts WHERE session_id = ?1", [&id])
+        .unwrap();
+    assert_eq!(prune(&live).attachments, 2);
+    assert!(files.iter().all(|f| !f.exists()));
+}
