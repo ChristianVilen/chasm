@@ -71,7 +71,7 @@ Choose a preset with `-a <preset>` or a harness with `--harness codex`. To check
 
 The app switches to the worktree unless you pass `--background` or an agent runs the command. Only the worktree path goes to stdout.
 
-With a plain name like `fix-login`, Chasm checks out the local branch if it exists. Otherwise it creates a branch and prints a note if a remote has a branch with the same name.
+With a plain name like `fix-login`, Chasm checks out the local branch if it exists. Otherwise it creates a branch and prints a note if you've already fetched a remote branch with the same name.
 
 For a remote branch, run `chasm add origin/search` without `--base`. The same syntax works with `chasm agent new --branch`.
 
@@ -96,9 +96,9 @@ As Chasm creates the worktree, it runs through your repository's setup steps in 
 1. Creates the git worktree and checks out the branch.
 2. Copies or symlinks any files listed in `.chasm.yaml` (such as `.env` files or shared notes).
 3. Runs your `post_create` hooks (such as installing dependencies).
-4. Opens any default pane layout configured for the project.
+4. Applies the project's configured pane layout only when you open the worktree with an agent.
 
-A strip under the worktree's tabs shows the step that is running. If a step fails (for example, a dependency install fails while offline), Chasm keeps what succeeded. The strip shows the step's output and lets you retry from there or continue without it.
+A strip under the worktree's tabs shows the step that is running. If a step fails, Chasm keeps what succeeded. You can review the output and retry the failed step. The **Continue anyway** button lets you skip a failed file copy or symlink step, a hook, or automatic branch naming.
 
 ## Checking out pull requests
 
