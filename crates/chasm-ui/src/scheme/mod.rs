@@ -1,6 +1,6 @@
-//! Built-in colour schemes for the app: chasm's default dark theme, the four
-//! official Catppuccin flavours, and 16 classic dark and light developer
-//! themes.
+//! Colour schemes for the app: chasm's default dark theme, the four official
+//! Catppuccin flavours, 16 classic dark and light developer themes, and those
+//! derived from the user's theme files ([`custom`]).
 //!
 //! Each scheme is a plain `'static` [`ColorScheme`] value holding every colour
 //! role used across UI chrome, overlays, shadows, selection/find highlights,
@@ -8,6 +8,7 @@
 
 pub mod catppuccin;
 mod contrast;
+mod custom;
 pub mod default;
 pub mod presets;
 #[cfg(test)]
@@ -270,8 +271,8 @@ pub struct TerminalScheme {
     pub dim_toward_bg: bool,
 }
 
-/// Returns the static built-in [`ColorScheme`] for `id`.
-pub const fn get(id: ThemeId) -> &'static ColorScheme {
+/// Returns the [`ColorScheme`] for `id`.
+pub fn get(id: ThemeId) -> &'static ColorScheme {
     match id {
         ThemeId::Default => &DEFAULT,
         ThemeId::CatppuccinLatte => &LATTE,
@@ -294,5 +295,6 @@ pub const fn get(id: ThemeId) -> &'static ColorScheme {
         ThemeId::GitHubDark => &GITHUB_DARK,
         ThemeId::GitHubLight => &GITHUB_LIGHT,
         ThemeId::Kanagawa => &KANAGAWA,
+        ThemeId::Custom(theme) => custom::scheme(theme),
     }
 }

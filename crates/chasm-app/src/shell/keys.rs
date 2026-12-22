@@ -1024,6 +1024,7 @@ impl Shell {
                 SettingsEvent::Diagnostics => this.open_diagnostics(window, cx),
                 SettingsEvent::SelectTheme => this.run(Cmd::SelectTheme, window, cx),
                 SettingsEvent::OpenConfig(line) => this.open_config(*line, cx),
+                SettingsEvent::OpenProblem(problem) => this.open_config_problem(problem, cx),
                 SettingsEvent::Close => this.close_page(cx),
             },
         );
@@ -1711,6 +1712,20 @@ impl Shell {
                 };
                 self.view_file(&view, window, cx);
             }
+        }
+    }
+
+    /// Opens the file `problem` is in, at its line.
+    pub(super) fn open_config_problem(
+        &mut self,
+        problem: &chasm_config::Diagnostic,
+        cx: &mut Context<Self>,
+    ) {
+        match self.app_config(cx) {
+            Some(config) if problem.file.is_some() => {
+                self.edit(problem.path(&config.path).into(), problem.line, None, cx)
+            }
+            _ => self.open_config(problem.line, cx),
         }
     }
 

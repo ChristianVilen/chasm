@@ -1559,6 +1559,7 @@ impl Shell {
             .config
             .as_ref()
             .map(|c| (c.theme, c.light_theme, c.dark_theme));
+        let custom_themes = view.config.as_ref().map(|c| c.custom_themes.clone());
         let spinner_config = view.config.as_ref().map(|c| (c.spinner, c.spinner_color));
         let mut text_size = self.text_size;
         text_size.base = (view.config.as_ref()).map_or(Ui::DEFAULT_TEXT_SIZE, |c| c.text_size);
@@ -1726,6 +1727,9 @@ impl Shell {
         self.save_display_state(cx);
         if let Some(colors) = terminal_colors {
             chasm_ui::theme::set_terminal_colors(colors, cx);
+        }
+        if let Some(themes) = custom_themes {
+            chasm_ui::theme::set_custom_themes(themes, cx);
         }
         if let Some((theme, light_theme, dark_theme)) = theme_config {
             chasm_ui::theme::set_theme_config(theme, light_theme, dark_theme, cx);
@@ -5780,6 +5784,7 @@ pub(crate) mod tests {
         dark_theme: chasm_config::ThemeId,
     ) -> chasm_protocol::AppConfig {
         chasm_protocol::AppConfig {
+            custom_themes: Vec::new(),
             path: "/tmp/config.yaml".to_owned(),
             editor: Default::default(),
             theme,

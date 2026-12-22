@@ -131,6 +131,15 @@ simple, bold shape on a filled, rounded background, without text, as it is
 drawn 18 px wide on light and dark. Chasm keeps a copy, so run the command
 again after editing the file.
 
+### Colour theme
+
+To make or convert a colour theme when the user asks for one, run
+`chasm docs themes` for the file format and write
+`themes/<name>.yaml` beside the file `chasm config path` prints. Run
+`chasm config check` and fix what it reports. Chasm picks up the file and
+later edits at once. Tell the user its name in **Select theme…**; set
+`ui.theme` in the config only if they asked you to switch to it.
+
 ## Watch CI checks
 
 Watch CI when asked to monitor it or when the task depends on checks. A push

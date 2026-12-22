@@ -35,29 +35,43 @@ impl Shell {
             .flex()
             .flex_col()
             .children(config.diagnostics.iter().enumerate().map(|(at, d)| {
-                // A line is a click away from the file at that line.
-                let line = d.line;
+                // A line is a click away from its file at that line.
+                let problem = d.clone();
+                let opens = d.line.is_some() || d.file.is_some();
                 div()
                     .id(("config-problem", at))
-                    .when(line.is_some(), |d| {
+                    .when(opens, |d| {
                         d.cursor_pointer().hover(|s| s.text_color(style::text()))
                     })
                     .child(SharedString::from(d.render(&file)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if line.is_some() {
-                            this.open_config(line, cx);
+                        if opens {
+                            this.open_config_problem(&problem, cx);
                         }
                     }))
             }))
             .into_any_element();
         let (tone, message) = summary(&config.diagnostics, &file);
         let shown = config.diagnostics.clone();
+        // With only themes' files at fault, the first of those.
+        let (opens, open_label) = match config.diagnostics.first() {
+            Some(d) if crate::settings::theme_files_only(&config.diagnostics).is_some() => {
+                let path = d.path(&config.path);
+                let name = std::path::Path::new(&path).file_name();
+                let name = name.map(|n| n.to_string_lossy().into_owned());
+                (Some(d.clone()), format!("Open {}", name.unwrap_or(path)))
+            }
+            _ => (None, "Open config.yaml".to_owned()),
+        };
         Some(
             strip(tone, message, Some(detail), cx)
                 .children(self.diagnose_button("diagnose", cx))
-                .child(button("open-config", "Open config.yaml").on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.open_config(None, cx)),
-                ))
+                .child(button("open-config", open_label).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| match &opens {
+                        Some(problem) => this.open_config_problem(problem, cx),
+                        None => this.open_config(None, cx),
+                    },
+                )))
                 .child(button("dismiss-config", "Dismiss").on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
                         this.config_dismissed.dismiss(shown.clone());
@@ -94,11 +108,12 @@ impl Dismissed {
 
 /// The banner's tone and line for `diagnostics`, which aren't empty.
 fn summary(diagnostics: &[Diagnostic], file: &str) -> (gpui::Rgba, String) {
-    let whole_file = diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error && d.key.is_none());
+    let whole_file = crate::settings::whole_file(diagnostics);
     let errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
-    if whole_file {
+    if let Some(message) = crate::settings::theme_files_only(diagnostics) {
+        let tone = if errors { style::fail() } else { style::wait() };
+        (tone, message.to_owned())
+    } else if whole_file {
         (
             style::fail(),
             format!("Chasm can't read {file}, so the settings it read before stay in force."),
@@ -126,6 +141,7 @@ mod tests {
             line: Some(3),
             key: Some("edtior".into()),
             message: "unknown key".into(),
+            file: None,
         }]
     }
 
@@ -140,6 +156,20 @@ mod tests {
         assert!(!dismissed.shows(&[]));
         dismissed.read(&typo());
         assert!(dismissed.shows(&typo()));
+    }
+
+    #[test]
+    fn a_theme_files_problem_isnt_the_configs() {
+        let theme = Diagnostic {
+            file: Some("themes/mine.yaml".into()),
+            ..Diagnostic::error(None, None, "missing colours: red")
+        };
+        let (_, message) = summary(std::slice::from_ref(&theme), "config.yaml");
+        assert!(message.starts_with("Some theme files"), "{message}");
+        let mut both = vec![theme];
+        both.extend(typo());
+        let (_, message) = summary(&both, "config.yaml");
+        assert!(message.starts_with("Some settings"), "{message}");
     }
 
     #[test]

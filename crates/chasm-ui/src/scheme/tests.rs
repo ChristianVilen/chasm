@@ -1,8 +1,8 @@
-use chasm_config::ThemeId;
+use chasm_config::{CustomColors, CustomTheme, ThemeId};
 use gpui::{Hsla, Rgba};
 
 use super::contrast::{self, SRGB_LUT};
-use super::{DEFAULT, LATTE, MOCHA, get, mix, rgba_to_bytes};
+use super::{DEFAULT, LATTE, MOCHA, get, mix, rgb, rgb_bytes, rgba_to_bytes};
 use crate::tokens::color;
 
 fn bits(c: Rgba) -> [u32; 4] {
@@ -66,6 +66,121 @@ fn bytes_to_rgba([r, g, b]: [u8; 3]) -> Rgba {
     }
 }
 
+/// Themes a user could write, the hard ones among them: backgrounds with
+/// nothing beyond them, and text and colours barely off the background.
+pub(super) fn custom_themes() -> Vec<ThemeId> {
+    let hex = |hex: u32| rgb_bytes(hex);
+    [
+        (
+            "everforest",
+            [
+                0x1e2326, 0xd3c6aa, 0x7fbbb3, 0xe67e80, 0xa7c080, 0xdbbc7f, 0xd699b6, 0x83c092,
+            ],
+        ),
+        (
+            "everforest-light",
+            [
+                0xefebd4, 0x5c6a72, 0x7fbbb3, 0xe67e80, 0x9ab373, 0xc1a266, 0xd699b6, 0x83c092,
+            ],
+        ),
+        (
+            "black",
+            [
+                0x000000, 0xffffff, 0x3399ff, 0xff0000, 0x00ff00, 0xffff00, 0xff00ff, 0x00ffff,
+            ],
+        ),
+        (
+            "white",
+            [
+                0xffffff, 0x000000, 0x0000ff, 0xff0000, 0x00ff00, 0xffff00, 0xff00ff, 0x00ffff,
+            ],
+        ),
+        (
+            "dim",
+            [
+                0x101010, 0x6a6a6a, 0x334455, 0x553333, 0x335533, 0x555533, 0x553355, 0x335555,
+            ],
+        ),
+        // A background that is barely dark.
+        (
+            "blood",
+            [
+                0x5a2a2a, 0xb0a090, 0xcc6666, 0xdd4444, 0x44aa44, 0xccaa44, 0xaa66cc, 0x44aaaa,
+            ],
+        ),
+        (
+            "pale",
+            [
+                0xffffff, 0x8a8a8a, 0xaabbcc, 0xffcccc, 0xccffcc, 0xffffcc, 0xffccff, 0xccffff,
+            ],
+        ),
+    ]
+    .map(
+        |(
+            slug,
+            [
+                background,
+                foreground,
+                accent,
+                red,
+                green,
+                yellow,
+                purple,
+                cyan,
+            ],
+        )| {
+            let theme = CustomTheme {
+                slug: slug.to_owned(),
+                name: slug.to_owned(),
+                dark: luminance(rgb(background)) < luminance(rgb(foreground)),
+                colors: CustomColors {
+                    background: hex(background),
+                    foreground: hex(foreground),
+                    accent: hex(accent),
+                    red: hex(red),
+                    green: hex(green),
+                    yellow: hex(yellow),
+                    purple: hex(purple),
+                    cyan: hex(cyan),
+                    ..CustomColors::default()
+                },
+            };
+            ThemeId::Custom(theme.intern())
+        },
+    )
+    .to_vec()
+}
+
+fn all_themes() -> Vec<ThemeId> {
+    let mut themes = ThemeId::ALL.to_vec();
+    themes.extend(custom_themes());
+    themes
+}
+
+#[test]
+fn a_custom_theme_draws_what_its_file_gives() {
+    let ThemeId::Custom(plain) = custom_themes()[0] else {
+        unreachable!()
+    };
+    let derived = get(ThemeId::Custom(plain));
+    assert_eq!(rgba_to_bytes(derived.bg), plain.colors.background);
+    assert_eq!(rgba_to_bytes(derived.text), plain.colors.foreground);
+    assert_eq!(rgba_to_bytes(derived.accent), plain.colors.accent);
+    assert_eq!(derived.terminal.background, plain.colors.background);
+
+    let mut edited = plain.clone();
+    edited.colors.panel = Some([0x10, 0x12, 0x14]);
+    edited.colors.orange = Some([0xe6, 0x98, 0x75]);
+    edited.colors.terminal.cursor = Some([0xff, 0xff, 0xff]);
+    edited.colors.terminal.ansi[4] = Some([0x11, 0x22, 0x33]);
+    let edited = get(ThemeId::Custom(edited.intern()));
+    assert_eq!(rgba_to_bytes(edited.panel), [0x10, 0x12, 0x14]);
+    assert_eq!(rgba_to_bytes(edited.hot), [0xe6, 0x98, 0x75]);
+    assert_eq!(edited.terminal.cursor, [0xff, 0xff, 0xff]);
+    assert_eq!(edited.terminal.ansi[4], [0x11, 0x22, 0x33]);
+    assert_eq!(edited.terminal.ansi[1], derived.terminal.ansi[1]);
+}
+
 #[test]
 fn every_theme_resolves_to_its_static_scheme() {
     assert_eq!(ThemeId::ALL.len(), 21);
@@ -104,7 +219,7 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
     let mut seen_default_baselines = [false; DEFAULT_BASELINES.len()];
     let mut failures = Vec::new();
 
-    for &id in ThemeId::ALL {
+    for id in all_themes() {
         let s = get(id);
         let mut check = |label: &str, fg: Rgba, bg: Rgba, min: f64| {
             let ratio = contrast(fg, bg);
@@ -364,7 +479,7 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
                 "{id}: light bg luminance should stay high"
             );
             assert!(
-                luminance(s.panel2) > luminance(s.bg),
+                id.is_custom() || luminance(s.panel2) > luminance(s.bg),
                 "{id}: light panel2 should lift above bg"
             );
             assert!(
@@ -407,7 +522,7 @@ fn all_schemes_have_distinct_surfaces_borders_and_text_roles() {
         );
     }
 
-    for &id in ThemeId::ALL {
+    for id in all_themes() {
         let s = get(id);
         assert_distinct(id, "bg vs panel", s.bg, s.panel);
         assert_distinct(id, "bg vs panel2", s.bg, s.panel2);
@@ -494,7 +609,7 @@ fn const_contrast_lut_matches_exact_srgb_math() {
         );
     }
 
-    for &id in ThemeId::ALL {
+    for id in all_themes() {
         let s = get(id);
         for (fg, bg) in [
             (s.text, s.bg),
@@ -515,7 +630,7 @@ fn const_contrast_lut_matches_exact_srgb_math() {
 
 #[test]
 fn all_schemes_keep_ansi_and_selection_distinct_from_terminal_background() {
-    for &id in ThemeId::ALL {
+    for id in all_themes() {
         let t = get(id).terminal;
         assert_ne!(
             t.selection, t.background,
@@ -584,7 +699,7 @@ fn with_scheme_restores_on_return_panic_and_isolates_threads() {
 fn spinner_colors_adapt_to_every_built_in_theme_with_contrast() {
     use chasm_config::SpinnerColor;
 
-    for &id in ThemeId::ALL {
+    for id in all_themes() {
         let s = get(id);
         assert_eq!(s.spinner_color(SpinnerColor::Green), s.run, "{id:?}");
         assert_eq!(s.spinner_color(SpinnerColor::Accent), s.accent, "{id:?}");

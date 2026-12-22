@@ -73,6 +73,7 @@ impl Merge<'_> {
             line: Some(line),
             key: Some(key.to_owned()),
             message,
+            file: None,
         });
     }
 

@@ -1,0 +1,178 @@
+//! Schemes derived from the user's theme files, which give eight colours
+//! and maybe a few more. The surfaces and text levels between a file's
+//! background and foreground are mixed in the amounts typical of the
+//! built-in themes, and [`build_preset`] then makes the scheme as it does
+//! theirs, moving colours that would be hard to read.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use chasm_config::{CustomTheme, Rgb, ThemeId};
+use gpui::Rgba;
+
+use super::contrast::{ensure_contrast_on_all, luminance};
+use super::presets::{
+    AccentSet, BLACK, MIN_PRIMARY_TEXT_CONTRAST, PresetPalette, SurfaceRamp, TerminalSpec,
+    TextRamp, WHITE, build_preset,
+};
+use super::{ColorScheme, mix, rgba_to_bytes};
+
+/// The least contrast of a derived ANSI colour with the terminal's
+/// background. One the file gives is drawn as given.
+const MIN_ANSI_CONTRAST: f64 = 3.;
+
+/// `theme`'s scheme, built once and kept, as `theme` itself is.
+pub(super) fn scheme(theme: &'static CustomTheme) -> &'static ColorScheme {
+    static SCHEMES: Mutex<Option<HashMap<&'static CustomTheme, &'static ColorScheme>>> =
+        Mutex::new(None);
+    let mut schemes = SCHEMES.lock().unwrap_or_else(|e| e.into_inner());
+    schemes
+        .get_or_insert_default()
+        .entry(theme)
+        .or_insert_with(|| Box::leak(Box::new(derive(theme))))
+}
+
+fn opaque([r, g, b]: Rgb) -> Rgba {
+    Rgba {
+        r: f32::from(r) / 255.,
+        g: f32::from(g) / 255.,
+        b: f32::from(b) / 255.,
+        a: 1.,
+    }
+}
+
+pub(super) fn derive(theme: &'static CustomTheme) -> ColorScheme {
+    let c = &theme.colors;
+    let [bg, fg] = [c.background, c.foreground].map(opaque);
+    let [accent, red, green] = [c.accent, c.red, c.green].map(opaque);
+    let [yellow, purple, cyan] = [c.yellow, c.purple, c.cyan].map(opaque);
+    let pole = if theme.dark { WHITE } else { BLACK };
+    // `t` of the way from the background to the foreground.
+    let up = |t: f32| mix(fg, t, bg);
+    let panel = c.panel.map(opaque);
+    let surfaces = if theme.dark {
+        // A background with nothing darker to go to has its panels lighter.
+        let deepest = bg.r.max(bg.g).max(bg.b) < NEAR_POLE;
+        SurfaceRamp {
+            well: if deepest {
+                up(0.05)
+            } else {
+                mix(bg, 0.74, BLACK)
+            },
+            bg,
+            panel: panel.unwrap_or(if deepest {
+                up(0.03)
+            } else {
+                mix(bg, 0.86, BLACK)
+            }),
+            panel2: up(0.07),
+            hover: up(0.11),
+            sel: up(0.16),
+            border: up(0.13),
+            edge: up(0.20),
+            edge_hover: up(0.33),
+        }
+    } else {
+        // Likewise menus, on a background with nothing lighter to go to.
+        let lightest = bg.r.min(bg.g).min(bg.b) > 1. - NEAR_POLE;
+        SurfaceRamp {
+            well: up(0.11),
+            bg,
+            panel: panel.unwrap_or(up(0.06)),
+            panel2: if lightest {
+                up(0.02)
+            } else {
+                mix(WHITE, 0.72, bg)
+            },
+            hover: up(0.04),
+            sel: up(0.14),
+            border: up(0.18),
+            edge: up(0.31),
+            edge_hover: up(0.50),
+        }
+    };
+    let (text2, muted, faint) = if theme.dark {
+        (0.87, 0.65, 0.57)
+    } else {
+        (0.92, 0.84, 0.81)
+    };
+    // Raised first, so that what is mixed from it stays stronger.
+    let text = {
+        let s = &surfaces;
+        let on = [s.bg, s.panel, s.panel2, s.hover, s.sel];
+        ensure_contrast_on_all(fg, &on, pole, MIN_PRIMARY_TEXT_CONTRAST)
+    };
+    let palette = PresetPalette {
+        surfaces,
+        text: TextRamp {
+            text,
+            strong: mix(text, 0.80, pole),
+            text2: up(text2),
+            muted: up(muted),
+            faint: up(faint),
+        },
+        accents: AccentSet {
+            accent,
+            red,
+            green,
+            yellow,
+            orange: c.orange.map_or(mix(red, 0.5, yellow), opaque),
+            purple,
+            cyan,
+            ask: c.question.map_or(mix(accent, 0.5, purple), opaque),
+            variable: c.variable.map_or(cyan, opaque),
+        },
+        terminal: terminal(theme, pole),
+    };
+    let scheme = build_preset(ThemeId::Custom(theme), &palette);
+    ColorScheme {
+        // Dark enough to dim a page, even from a background that is barely
+        // dark itself.
+        annotate_veil: if luminance(scheme.annotate_veil) < 0.05 {
+            scheme.annotate_veil
+        } else {
+            mix(scheme.annotate_veil, 0.35, BLACK)
+        },
+        ..scheme
+    }
+}
+
+/// How near black or white, by channel, a background leaves no room for
+/// another surface beyond it.
+const NEAR_POLE: f32 = 0.06;
+
+fn terminal(theme: &CustomTheme, pole: Rgba) -> TerminalSpec {
+    let c = &theme.colors;
+    let t = &c.terminal;
+    let background = opaque(t.background.unwrap_or(c.background));
+    let foreground = opaque(t.foreground.unwrap_or(c.foreground));
+    let up = |amount: f32| mix(foreground, amount, background);
+    let hue =
+        |color: Rgb| ensure_contrast_on_all(opaque(color), &[background], pole, MIN_ANSI_CONTRAST);
+    let hues = [c.red, c.green, c.yellow, c.accent, c.purple, c.cyan].map(hue);
+    // Black, white and their bright forms, which light themes draw as
+    // shades of their dark text.
+    let greys = if theme.dark {
+        [0.15, 0.85, 0.35, 1.]
+    } else {
+        [0.90, 0.55, 0.70, 0.45]
+    };
+    let [black, white, bright_black, bright_white] = greys.map(up);
+    let mut derived = [black; 16];
+    for (i, hue) in hues.into_iter().enumerate() {
+        derived[i + 1] = hue;
+        derived[i + 9] = mix(hue, 0.85, pole);
+    }
+    (derived[7], derived[8], derived[15]) = (white, bright_black, bright_white);
+    let mut ansi = derived.map(rgba_to_bytes);
+    for (slot, given) in ansi.iter_mut().zip(t.ansi) {
+        *slot = given.unwrap_or(*slot);
+    }
+    TerminalSpec {
+        background,
+        foreground,
+        cursor: t.cursor.map_or(foreground, opaque),
+        selection: (t.selection).map_or(mix(opaque(c.accent), 0.30, background), opaque),
+        ansi,
+    }
+}

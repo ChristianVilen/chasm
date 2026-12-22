@@ -56,6 +56,8 @@ pub fn init(cx: &mut App) {
 pub enum SettingsEvent {
     /// Asks for the config file in the editor, at a line if one is known.
     OpenConfig(Option<u32>),
+    /// Asks for the file a problem is in, at its line.
+    OpenProblem(Diagnostic),
     Diagnostics,
     /// Asks for the theme picker, which shows each theme as it is
     /// highlighted.
@@ -75,9 +77,9 @@ enum Control {
     Select(&'static [(&'static str, &'static str)]),
     /// A notification sound: none or one of macOS's.
     Sound,
-    /// `ui.theme`: Default Dark, Follow system, or any built-in theme.
+    /// `ui.theme`: Default Dark, Follow system, or any other theme.
     Theme,
-    /// `ui.light_theme` / `ui.dark_theme`: any built-in theme, grouping the
+    /// `ui.light_theme` / `ui.dark_theme`: any theme, grouping the
     /// matching polarity first.
     ThemeId { prefer_dark: bool },
     /// `ui.spinner`: working indicator animation style, with live previews.
@@ -1061,7 +1063,10 @@ impl SettingsPage {
         }
         let file = file_name(&config.path);
         let errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
-        let (tone, message) = if whole_file(diagnostics) {
+        let (tone, message) = if let Some(message) = theme_files_only(diagnostics) {
+            let tone = if errors { style::fail() } else { style::wait() };
+            (tone, message.to_owned())
+        } else if whole_file(diagnostics) {
             (
                 style::fail(),
                 format!(
@@ -1080,16 +1085,17 @@ impl SettingsPage {
             )
         };
         let lines = diagnostics.iter().enumerate().map(|(at, d)| {
-            let line = d.line;
+            let problem = d.clone();
+            let opens = d.line.is_some() || d.file.is_some();
             div()
                 .id(("settings-problem", at))
-                .when(line.is_some(), |d| {
+                .when(opens, |d| {
                     d.cursor_pointer().hover(|s| s.text_color(style::text()))
                 })
                 .child(SharedString::from(d.render(&file)))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    if line.is_some() {
-                        cx.emit(SettingsEvent::OpenConfig(line));
+                    if opens {
+                        cx.emit(SettingsEvent::OpenProblem(problem.clone()));
                     }
                 }))
         });
@@ -1935,16 +1941,26 @@ impl SettingsPage {
                 self.select_menu(key, label.to_owned(), locked, || sound_rows(value), cx)
             }
             Control::Theme => {
-                let label = ThemeSetting::parse(value)
+                let custom = chasm_ui::theme::custom_themes(cx);
+                let label = ThemeSetting::find(value, custom)
                     .map_or_else(|| value.to_owned(), |t| t.label().to_owned());
                 self.select_menu(
                     key,
                     label,
                     locked,
                     || {
-                        let mut rows = Vec::with_capacity(ThemeSetting::ALL.len() + 3);
+                        let mut rows =
+                            Vec::with_capacity(ThemeSetting::ALL.len() + custom.len() + 4);
                         let mut found = false;
-                        for &setting in ThemeSetting::ALL {
+                        let custom_settings = (crate::themes::order(custom)
+                            .into_iter()
+                            .filter(|t| t.is_custom()))
+                        .map(ThemeSetting::Fixed);
+                        let built_in = ThemeSetting::ALL.iter().copied();
+                        for (at, setting) in built_in.chain(custom_settings).enumerate() {
+                            if at == ThemeSetting::ALL.len() {
+                                rows.push(MenuItem::heading("Custom"));
+                            }
                             let slug = setting.as_str();
                             let is_chosen = value == slug;
                             found |= is_chosen;
@@ -1971,14 +1987,15 @@ impl SettingsPage {
                 )
             }
             Control::ThemeId { prefer_dark } => {
-                let label = ThemeId::parse(value)
+                let custom = chasm_ui::theme::custom_themes(cx);
+                let label = ThemeId::find(value, custom)
                     .map_or_else(|| value.to_owned(), |t| t.label().to_owned());
                 self.select_menu(
                     key,
                     label,
                     locked,
                     || {
-                        let mut rows = Vec::with_capacity(ThemeId::ALL.len() + 4);
+                        let mut rows = Vec::with_capacity(ThemeId::ALL.len() + custom.len() + 4);
                         let mut found = false;
                         let order = if prefer_dark {
                             [("Dark", true), ("Light", false)]
@@ -1987,17 +2004,19 @@ impl SettingsPage {
                         };
                         for (heading, dark) in order {
                             rows.push(MenuItem::heading(heading));
-                            for &id in ThemeId::ALL {
+                            for id in crate::themes::order(custom) {
                                 if id.is_dark() != dark {
                                     continue;
                                 }
                                 let slug = id.as_str();
                                 let is_chosen = value == slug;
                                 found |= is_chosen;
-                                rows.push(
-                                    MenuItem::action(id.label(), Some(slug.to_owned()))
-                                        .checked(is_chosen),
-                                );
+                                let mut item = MenuItem::action(id.label(), Some(slug.to_owned()))
+                                    .checked(is_chosen);
+                                if id.is_custom() {
+                                    item = item.detail("Custom");
+                                }
+                                rows.push(item);
                             }
                         }
                         if !found {
@@ -2497,9 +2516,22 @@ impl Render for SettingsPage {
     }
 }
 
-/// Whether a problem is the whole file's, so nothing of it applies.
-fn whole_file(diagnostics: &[Diagnostic]) -> bool {
-    (diagnostics.iter()).any(|d| d.severity == Severity::Error && d.key.is_none())
+/// Whether a problem is the whole config file's, so nothing of it applies.
+pub(crate) fn whole_file(diagnostics: &[Diagnostic]) -> bool {
+    (diagnostics.iter())
+        .any(|d| d.severity == Severity::Error && d.key.is_none() && d.file.is_none())
+}
+
+/// What to say of `diagnostics` when the user's theme files have them all.
+pub(crate) fn theme_files_only(diagnostics: &[Diagnostic]) -> Option<&'static str> {
+    if diagnostics.is_empty() || diagnostics.iter().any(|d| d.file.is_none()) {
+        return None;
+    }
+    let errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
+    Some(match errors {
+        true => "Some theme files have errors. A theme that read before keeps its colours.",
+        false => "Some colours in your theme files may not apply as meant.",
+    })
 }
 
 /// The error the file's value for `key` has, at the top level or in a
@@ -2507,6 +2539,7 @@ fn whole_file(diagnostics: &[Diagnostic]) -> bool {
 fn problem<'a>(diagnostics: &'a [Diagnostic], key: &str) -> Option<&'a Diagnostic> {
     diagnostics.iter().find(|d| {
         d.severity == Severity::Error
+            && d.file.is_none()
             && d.key.as_deref().is_some_and(|k| {
                 k == key
                     || (k.strip_prefix("channels."))
@@ -2837,6 +2870,7 @@ mod tests {
             line: Some(3),
             key: Some(key.to_owned()),
             message: "wrong".to_owned(),
+            file: None,
         };
         let found = |key: &str| problem(&[wrong(key)], "ui.text_size").is_some();
         assert!(found("ui.text_size"));
@@ -2878,6 +2912,7 @@ mod tests {
         AppConfig {
             path: "/tmp/config.yaml".to_owned(),
             editor: cfg.editor,
+            custom_themes: cfg.ui.custom_themes,
             theme: cfg.ui.theme,
             light_theme: cfg.ui.light_theme,
             dark_theme: cfg.ui.dark_theme,

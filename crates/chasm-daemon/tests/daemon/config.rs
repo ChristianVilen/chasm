@@ -420,3 +420,89 @@ fn theme_settings_are_projected_and_set_config_round_trips_them() {
     );
     assert_eq!(fs::read_to_string(live.env.config_path()).unwrap(), "");
 }
+
+#[test]
+fn theme_files_are_published_chosen_and_followed_as_they_change() {
+    use chasm_config::{ThemeId, ThemeSetting};
+    use chasm_protocol::{ActResult, Action};
+
+    fn theme(accent: &str) -> String {
+        format!(
+            "name: Mine\nbackground: \"#1e2326\"\nforeground: \"#d3c6aa\"\n\
+             accent: \"{accent}\"\nred: \"#e67e80\"\ngreen: \"#a7c080\"\n\
+             yellow: \"#dbbc7f\"\npurple: \"#d699b6\"\ncyan: \"#83c092\"\n"
+        )
+    }
+    fn accent(id: ThemeId) -> [u8; 3] {
+        match id {
+            ThemeId::Custom(theme) => theme.colors.accent,
+            _ => panic!("{id} is built in"),
+        }
+    }
+    let in_force = |c: &AppConfig| match c.theme {
+        ThemeSetting::Fixed(id) => id,
+        ThemeSetting::System => panic!("the theme is system"),
+    };
+
+    let live = Live::with_config(&[], &[], "editor: zed\n");
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Workspace {});
+    wait_for(&mut app, handle, "the config", |c| {
+        c.editor.command.as_deref() == Some("zed")
+    });
+
+    // A theme added while chasmd runs, in a directory that wasn't there.
+    let dir = live.env.config_path().with_file_name("themes");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("mine.yaml");
+    fs::write(&file, theme("#7fbbb3")).unwrap();
+    let listed = wait_for(&mut app, handle, "the theme", |c| {
+        !c.custom_themes.is_empty()
+    });
+    assert_eq!(listed.custom_themes[0].label(), "Mine");
+    assert_eq!(in_force(&listed), ThemeId::Default);
+
+    let set = Action::SetConfig {
+        key: "ui.theme".to_owned(),
+        value: Some("mine".to_owned()),
+    };
+    assert!(matches!(app.act(set), ActResult::Done { .. }));
+    let chosen = wait_for(&mut app, handle, "the chosen theme", |c| {
+        in_force(c).as_str() == "mine"
+    });
+    assert_eq!(accent(in_force(&chosen)), [0x7f, 0xbb, 0xb3]);
+    assert!(chosen.diagnostics.is_empty(), "{chosen:?}");
+
+    // An edit in place.
+    fs::write(&file, theme("#112233")).unwrap();
+    wait_for(&mut app, handle, "the edited theme", |c| {
+        accent(in_force(c)) == [0x11, 0x22, 0x33]
+    });
+
+    // A broken edit keeps the last colours and says where it is wrong.
+    fs::write(&file, theme("#11223")).unwrap();
+    let broken = wait_for(&mut app, handle, "the broken theme", |c| {
+        !c.diagnostics.is_empty()
+    });
+    assert_eq!(accent(in_force(&broken)), [0x11, 0x22, 0x33]);
+    assert_eq!(broken.diagnostics.len(), 1, "{broken:?}");
+    assert_eq!(
+        broken.diagnostics[0].file.as_deref(),
+        Some("themes/mine.yaml")
+    );
+    assert_eq!(broken.diagnostics[0].line, Some(4));
+
+    // Deleted: the default shows, and the setting is reported.
+    fs::remove_file(&file).unwrap();
+    let deleted = wait_for(&mut app, handle, "the deleted theme", |c| {
+        c.custom_themes.is_empty()
+    });
+    assert_eq!(in_force(&deleted), ThemeId::Default);
+    assert_eq!(deleted.diagnostics[0].key.as_deref(), Some("ui.theme"));
+
+    // Back, it is in force again.
+    fs::write(&file, theme("#7fbbb3")).unwrap();
+    wait_for(&mut app, handle, "the restored theme", |c| {
+        c.diagnostics.is_empty() && in_force(c).as_str() == "mine"
+    });
+}

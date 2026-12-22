@@ -13,7 +13,7 @@
 //! "Open port…" lists the ports Chasm's processes and the others in its
 //! worktrees listen on instead, to open or copy one; "Stop process…" lists
 //! the jobs, runaways first and then by memory, to stop one; "Select
-//! theme…" lists the built-in themes and shows each as it is highlighted
+//! theme…" lists the themes and shows each as it is highlighted
 //! ([`crate::themes`]); "Watches…" lists the profile's watches, paused
 //! ones too, to open the chat each checks for, and counts the paused ones
 //! beside its entry. Esc goes back to the commands.
@@ -1304,16 +1304,17 @@ pub fn job_lines(jobs: &[JobItem], query: &str) -> Vec<usize> {
 }
 
 /// The themes listed for `query`, by index: those whose name, config
-/// name or polarity every term starts a word of.
+/// name, polarity or being custom every term starts a word of.
 pub fn theme_lines(themes: &[ThemeId], query: &str) -> Vec<usize> {
     (0..themes.len())
         .filter(|at| {
             let id = themes[*at];
             let text = format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 id.label(),
                 id.as_str().replace('-', " "),
-                crate::themes::polarity(id)
+                crate::themes::polarity(id),
+                if id.is_custom() { "Custom" } else { "" }
             );
             words_match(&text, query)
         })
@@ -1327,7 +1328,7 @@ pub enum List {
     Ports,
     /// "Stop process…"'s jobs.
     Jobs,
-    /// "Select theme…"'s built-in themes.
+    /// "Select theme…"'s themes.
     Themes,
     /// "Watches…"'s watches.
     Watches,
@@ -1357,7 +1358,7 @@ pub struct Palette {
     /// The profile's watches, once fetched: why they couldn't be, if
     /// they couldn't.
     watches: Option<Result<Vec<WatchItem>, String>>,
-    /// The built-in themes in [`crate::themes::order`].
+    /// The themes in [`crate::themes::order`].
     themes: Vec<ThemeId>,
     /// The theme shown when the themes were listed, which is marked.
     theme_shown: ThemeId,
@@ -1419,7 +1420,7 @@ impl Palette {
             ports,
             jobs,
             watches: None,
-            themes: crate::themes::order(),
+            themes: crate::themes::order(chasm_ui::theme::custom_themes(cx)),
             theme_shown: chasm_ui::theme::resolved(cx),
             trial: None,
             listing: None,
@@ -1482,7 +1483,11 @@ impl Palette {
             // The theme shown stays highlighted while it is listed.
             self.selected = match list {
                 List::Themes => was
-                    .or_else(|| self.themes.iter().position(|t| *t == self.theme_shown))
+                    .or_else(|| {
+                        self.themes
+                            .iter()
+                            .position(|t| t.same_name(self.theme_shown))
+                    })
                     .and_then(|was| listed.iter().position(|i| *i == was))
                     .unwrap_or(0),
                 _ => 0,
@@ -1536,6 +1541,7 @@ impl Palette {
             if self.trial.is_none() {
                 self.trial = Some(chasm_ui::theme::preview(cx));
                 self.theme_shown = chasm_ui::theme::resolved(cx);
+                self.themes = crate::themes::order(chasm_ui::theme::custom_themes(cx));
             }
         } else {
             self.end_trial(cx);
@@ -1999,7 +2005,7 @@ impl Palette {
     /// themes were listed.
     fn theme_row(&self, at: usize, id: ThemeId, cx: &Context<Self>) -> impl IntoElement + use<> {
         let selected = at == self.selected;
-        let shown = id == self.theme_shown;
+        let shown = id.same_name(self.theme_shown);
         div()
             .id(("palette-theme", at))
             .flex_none()
@@ -2029,6 +2035,15 @@ impl Palette {
                     .text_color(style::text())
                     .child(id.label()),
             )
+            .when(id.is_custom(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child("custom"),
+                )
+            })
             .when(shown, |d| {
                 d.child(
                     div()

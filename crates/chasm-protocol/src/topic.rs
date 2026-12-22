@@ -145,20 +145,23 @@ pub struct AppConfig {
     /// `editor`, what opens a worktree or a file and where it runs.
     #[serde(default, skip_serializing_if = "is_default_editor")]
     pub editor: chasm_model::config::Editor,
+    /// The themes of the user's theme files, which the next three can name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_themes: Vec<chasm_model::config::ThemeId>,
     /// `ui.theme`, the app's colour theme or `system` to follow the OS.
     #[serde(
         default,
         skip_serializing_if = "chasm_model::config::ThemeSetting::is_default"
     )]
     pub theme: chasm_model::config::ThemeSetting,
-    /// `ui.light_theme`, the built-in theme used when `ui.theme` is `system`
+    /// `ui.light_theme`, the theme used when `ui.theme` is `system`
     /// and the OS appearance is light.
     #[serde(
         default = "default_light_theme",
         skip_serializing_if = "is_default_light_theme"
     )]
     pub light_theme: chasm_model::config::ThemeId,
-    /// `ui.dark_theme`, the built-in theme used when `ui.theme` is `system`
+    /// `ui.dark_theme`, the theme used when `ui.theme` is `system`
     /// and the OS appearance is dark.
     #[serde(
         default = "default_dark_theme",
@@ -471,6 +474,7 @@ mod tests {
         AppConfig {
             path: "/c.yaml".into(),
             editor: Default::default(),
+            custom_themes: Vec::new(),
             theme: ThemeSetting::default(),
             light_theme: chasm_model::config::DEFAULT_LIGHT_THEME,
             dark_theme: chasm_model::config::DEFAULT_DARK_THEME,

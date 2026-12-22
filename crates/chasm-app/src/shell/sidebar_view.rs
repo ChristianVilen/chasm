@@ -1386,6 +1386,7 @@ pub(super) mod tests {
                 ui_state: None,
                 display: Some(display.to_owned()),
                 config: Some(Box::new(AppConfig {
+                    custom_themes: Vec::new(),
                     path: "/c.yaml".into(),
                     editor: Default::default(),
                     theme: Default::default(),
@@ -1502,6 +1503,7 @@ pub(super) mod tests {
                 ui_state: None,
                 display: None,
                 config: Some(Box::new(AppConfig {
+                    custom_themes: Vec::new(),
                     path: "/c.yaml".into(),
                     editor: Default::default(),
                     theme: Default::default(),

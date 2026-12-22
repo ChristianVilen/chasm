@@ -21,7 +21,9 @@ pub struct Theme {
     pub system_dark: bool,
     /// Legacy alias for [`Self::system_dark`].
     pub dark: bool,
-    /// Configured theme mode (`default`, `system`, or a fixed built-in theme).
+    /// The themes of the user's theme files.
+    pub custom_themes: Vec<ThemeId>,
+    /// Configured theme mode: `system`, or a fixed theme.
     pub setting: ThemeSetting,
     /// Theme chosen when [`Self::setting`] is [`ThemeSetting::System`] and the
     /// OS is in light mode.
@@ -29,10 +31,12 @@ pub struct Theme {
     /// Theme chosen when [`Self::setting`] is [`ThemeSetting::System`] and the
     /// OS is in dark mode.
     pub dark_theme: ThemeId,
-    /// The active built-in theme: [`Self::preview`]'s, else the one
+    /// The active theme: [`Self::preview`]'s, else the one
     /// resolved from `setting`, `system_dark`, `light_theme`, and
     /// `dark_theme`.
     pub resolved: ThemeId,
+    /// [`Self::resolved`]'s colours.
+    scheme: &'static ColorScheme,
     /// A theme shown in place of the configured one while it is tried.
     pub preview: Option<Preview>,
     /// Monotonically incremented only when [`Self::resolved`] or the
@@ -76,6 +80,17 @@ pub struct Preview {
     pub saving: bool,
 }
 
+impl Preview {
+    /// With the colours its file, if it has one among `themes`, was last
+    /// read with.
+    fn as_read(self, themes: &[ThemeId]) -> Self {
+        let id = (themes.iter().copied())
+            .find(|t| t.same_name(self.id))
+            .unwrap_or(self.id);
+        Self { id, ..self }
+    }
+}
+
 impl Drop for Theme {
     fn drop(&mut self) {
         crate::tokens::color::set_current(&scheme::DEFAULT);
@@ -106,7 +121,8 @@ pub fn resolved(cx: &App) -> ThemeId {
 
 /// The active [`ColorScheme`]; [`scheme::DEFAULT`] before [`init`].
 pub fn scheme(cx: &App) -> &'static ColorScheme {
-    scheme::get(resolved(cx))
+    cx.try_global::<Theme>()
+        .map_or(&scheme::DEFAULT, |t| t.scheme)
 }
 
 /// Whether the active resolved theme is dark.
@@ -156,10 +172,12 @@ pub fn init(cx: &mut App) {
     cx.set_global(Theme {
         system_dark,
         dark: system_dark,
+        custom_themes: Vec::new(),
         setting,
         light_theme,
         dark_theme,
         resolved,
+        scheme: active,
         preview: None,
         color_revision: 0,
         spinner: SpinnerStyle::default(),
@@ -199,6 +217,28 @@ pub fn set_spinner_config(spinner: SpinnerStyle, spinner_color: SpinnerColor, cx
         .checked_add(1)
         .expect("theme color revision overflow");
     cx.refresh_windows();
+}
+
+/// The themes of the user's theme files; none before [`init`].
+pub fn custom_themes(cx: &App) -> &[ThemeId] {
+    cx.try_global::<Theme>().map_or(&[], |t| &t.custom_themes)
+}
+
+/// Installs the themes of the user's theme files, for the pickers and for a
+/// theme tried, which takes on its file's edits; no-op before [`init`].
+pub fn set_custom_themes(themes: Vec<ThemeId>, cx: &mut App) {
+    if !cx.has_global::<Theme>() || get(cx).custom_themes == themes {
+        return;
+    }
+    let theme = cx.global_mut::<Theme>();
+    theme.preview = theme.preview.map(|p| p.as_read(&themes));
+    theme.custom_themes = themes;
+    re_resolve(cx);
+}
+
+/// Whether `setting` is the theme `id`, before or after an edit of its file.
+fn names(setting: ThemeSetting, id: ThemeId) -> bool {
+    matches!(setting, ThemeSetting::Fixed(fixed) if fixed.same_name(id))
 }
 
 /// Installs the user's theme configuration and updates the active colour
@@ -250,9 +290,7 @@ fn apply_resolved(
     cx: &mut App,
 ) {
     let old = get(cx);
-    let preview = old
-        .preview
-        .filter(|p| !(p.saving && setting == ThemeSetting::Fixed(p.id)));
+    let preview = old.preview.filter(|p| !(p.saving && names(setting, p.id)));
     if old.setting == setting
         && old.light_theme == light_theme
         && old.dark_theme == dark_theme
@@ -286,7 +324,9 @@ pub fn set_preview(preview: Option<Preview>, cx: &mut App) {
         return;
     }
     let setting = get(cx).setting;
-    let preview = preview.filter(|p| !(p.saving && setting == ThemeSetting::Fixed(p.id)));
+    let preview = preview
+        .filter(|p| !(p.saving && names(setting, p.id)))
+        .map(|p| p.as_read(&get(cx).custom_themes));
     if get(cx).preview == preview {
         return;
     }
@@ -312,6 +352,7 @@ fn re_resolve(cx: &mut App) {
         crate::tokens::color::set_current(next_scheme);
         let theme = cx.global_mut::<Theme>();
         theme.resolved = next_resolved;
+        theme.scheme = next_scheme;
         theme.palette = Palette::from_scheme(next_scheme);
         theme.color_revision = next_revision;
     }
@@ -601,6 +642,66 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("menu-panel").is_none(), "the menu stayed");
         assert!(focused(cx), "focus didn't come back");
+    }
+
+    #[gpui::test]
+    fn an_edited_theme_file_redraws_the_theme_in_use_and_the_one_tried(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use chasm_config::{CustomColors, CustomTheme};
+        let version = |accent| {
+            let colors = CustomColors {
+                foreground: [0xdd; 3],
+                accent,
+                ..CustomColors::default()
+            };
+            ThemeId::Custom(
+                CustomTheme {
+                    slug: "mine".into(),
+                    name: "Mine".into(),
+                    dark: true,
+                    colors,
+                }
+                .intern(),
+            )
+        };
+        let (first, edited) = (version([0x66, 0xaa, 0xff]), version([0xff, 0xaa, 0x66]));
+        cx.update(|cx| {
+            init(cx);
+            let (light, dark) = (ThemeId::CatppuccinLatte, ThemeId::Default);
+            let publish = |setting, mine, cx: &mut App| {
+                set_custom_themes(vec![mine], cx);
+                set_theme_config(setting, light, dark, cx);
+            };
+            publish(ThemeSetting::Fixed(first), first, cx);
+            assert_eq!(scheme(cx).id, first);
+            assert!(is_dark(cx));
+            let before = color_revision(cx);
+            publish(ThemeSetting::Fixed(edited), edited, cx);
+            assert_eq!(scheme(cx).id, edited);
+            assert_eq!(crate::tokens::color::current().id, edited);
+            assert!(color_revision(cx) > before);
+
+            // Tried but not configured, it takes on the edit too.
+            publish(ThemeSetting::System, first, cx);
+            let shown = |id| Some(Preview { id, saving: false });
+            set_preview(shown(edited), cx);
+            assert_eq!(preview(cx), shown(first), "the file's colours as last read");
+            publish(ThemeSetting::System, edited, cx);
+            assert_eq!(resolved(cx), edited);
+
+            // Kept, then edited before the config names it: the config's wins.
+            set_preview(
+                Some(Preview {
+                    id: edited,
+                    saving: true,
+                }),
+                cx,
+            );
+            set_theme_config(ThemeSetting::Fixed(first), light, dark, cx);
+            assert_eq!(preview(cx), None);
+            assert_eq!(resolved(cx), first);
+        });
     }
 
     #[gpui::test]

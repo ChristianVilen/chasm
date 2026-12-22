@@ -27,6 +27,9 @@
 //!   the value from below it; the others apply. An unknown key is a
 //!   warning. Each comes with its line ([`Diagnostic`]).
 //!
+//! The user's colour themes are files of their own, in `themes/` beside
+//! this one ([`themes`]).
+//!
 //! Durations are written like `7d`, `10m`, `30s` or `1h 30m`, and paths
 //! may start with `~/`. The keys are [`Config`]'s fields, grouped as
 //! written.
@@ -42,6 +45,7 @@ pub use yaml::{flat_mapping as yaml_flat_mapping, within_diagnostic_limits};
 mod profiles;
 mod sections;
 mod show;
+pub mod themes;
 use crate::sections::Table;
 mod yaml;
 
@@ -69,13 +73,15 @@ pub use crate::popups::{
     DEFAULT_PRESET, Dim, Dims, Dir, POPUP_SHELL_PRESET, PRESETS, Paste, Popup, SizeSpec,
 };
 pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile, profile_ids};
+pub use crate::themes::Themes;
 pub mod worktree;
 use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
-    Diagnostic, GhosttyTerminal, GithubAction, GithubLevel, Lock, NotificationSound,
-    NotificationSounds, OutsideProcesses, PaddingColor, PopupScope, Script, Setting, Severity,
-    SidebarSort, SoundPlatform, Source, SpinnerColor, SpinnerStyle, TerminalColors, TerminalFont,
-    TerminalThemeSetting, ThemeId, ThemeSetting, UsageMeters,
+    CustomColors, CustomTerminal, CustomTheme, Diagnostic, GhosttyTerminal, GithubAction,
+    GithubLevel, Lock, NotificationSound, NotificationSounds, OutsideProcesses, PaddingColor,
+    PopupScope, Rgb, Script, Setting, Severity, SidebarSort, SoundPlatform, Source, SpinnerColor,
+    SpinnerStyle, TerminalColors, TerminalFont, TerminalThemeSetting, ThemeId, ThemeSetting,
+    UsageMeters,
 };
 
 /// Names the config file instead of the default location.
@@ -239,6 +245,9 @@ impl Worktree {
 /// `ui`: the app's look.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ui {
+    /// The themes of the user's theme files ([`themes`]), which the next
+    /// three can name too. Not a key.
+    pub custom_themes: Vec<ThemeId>,
     /// `ui.theme`: the app's colour theme: a built-in theme name, or `system`
     /// to follow the OS appearance using `ui.light_theme` and `ui.dark_theme`.
     /// Default `default`.
@@ -703,6 +712,7 @@ impl Default for Config {
                 remove_on_merge: Vec::new(),
             },
             ui: Ui {
+                custom_themes: Vec::new(),
                 theme: ThemeSetting::default(),
                 light_theme: Ui::DEFAULT_LIGHT_THEME,
                 dark_theme: Ui::DEFAULT_DARK_THEME,
@@ -759,7 +769,7 @@ pub struct Parsed {
     pub diagnostics: Vec<Diagnostic>,
     /// Other files whose change changes what this reading gives: the
     /// Ghostty config and theme files `terminal.theme: ghostty` reads or
-    /// would read.
+    /// would read, the directory of the user's themes and the files in it.
     pub watch: Vec<PathBuf>,
 }
 
@@ -830,9 +840,16 @@ pub fn path_from_process() -> Option<PathBuf> {
 /// Reads the file for `channel`, resolving the terminal family from the
 /// user's terminal configs even when there is no chasm file.
 pub fn load(path: &Path, channel: &str, home: &Path) -> Parsed {
+    reload(path, channel, home, &[])
+}
+
+/// [`load`] after an earlier reading gave the user's `themes`: a theme file
+/// that no longer reads keeps its theme from them.
+pub fn reload(path: &Path, channel: &str, home: &Path, themes: &[ThemeId]) -> Parsed {
     let xdg = config_home(std::env::var_os("XDG_CONFIG_HOME"), home);
     let env = ghostty::Env::from_process(home, &xdg);
-    load_with_fonts(path, channel, home, &env, &SystemFonts)
+    let themes = themes::read(path, themes);
+    load_with_fonts(path, channel, home, &env, &SystemFonts, themes)
 }
 
 fn load_with_fonts(
@@ -841,6 +858,7 @@ fn load_with_fonts(
     home: &Path,
     env: &ghostty::Env,
     fonts: &dyn Fonts,
+    themes: Themes,
 ) -> Parsed {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -849,7 +867,7 @@ fn load_with_fonts(
             return Parsed::broken(Diagnostic::error(None, None, format!("cannot read: {e}")));
         }
     };
-    parse_inner(&text, channel, home, fonts, Some(env))
+    parse_inner(&text, channel, home, fonts, Some(env), themes)
 }
 
 /// Reads `text` for `channel`; `home` is what `~` stands for. The fonts
@@ -858,10 +876,16 @@ pub fn parse(text: &str, channel: &str, home: &Path) -> Parsed {
     parse_with_fonts(text, channel, home, &SystemFonts)
 }
 
+/// [`parse`] with the user's theme files as read, whose problems join the
+/// text's.
+pub fn parse_with_themes(text: &str, channel: &str, home: &Path, themes: Themes) -> Parsed {
+    parse_inner(text, channel, home, &SystemFonts, None, themes)
+}
+
 /// [`parse`], checking the fonts it names against `fonts`, which is asked
 /// only if the file names one.
 pub fn parse_with_fonts(text: &str, channel: &str, home: &Path, fonts: &dyn Fonts) -> Parsed {
-    parse_inner(text, channel, home, fonts, None)
+    parse_inner(text, channel, home, fonts, None, Themes::default())
 }
 
 fn parse_inner(
@@ -870,6 +894,7 @@ fn parse_inner(
     home: &Path,
     fonts: &dyn Fonts,
     env: Option<&ghostty::Env>,
+    themes: Themes,
 ) -> Parsed {
     let (root, more) = match yaml::parse(text) {
         Ok(parsed) => parsed,
@@ -904,12 +929,14 @@ fn parse_inner(
         fonts,
         home,
     };
+    merge.config.ui.custom_themes = themes.themes;
     if more {
         merge.diagnostics.push(Diagnostic {
             severity: Severity::Warning,
             line: None,
             key: None,
             message: "only the first YAML document is read".to_owned(),
+            file: None,
         });
     }
     merge.mapping(entries, "", "", Source::File);
@@ -920,16 +947,20 @@ fn parse_inner(
     merge.check_bindings();
     let follow = merge.config.terminal.theme == TerminalThemeSetting::Ghostty;
     let ghostty = env.and_then(ghostty::read);
-    let watch = match env {
+    let mut watch = match env {
         Some(env) if follow => merge.follow_ghostty(env, ghostty.as_ref()),
         _ => Vec::new(),
     };
     merge.check_fonts(env, ghostty.as_ref(), follow);
     merge.check_profiles();
-    // Errors first, then by line, as the banner lists them.
+    watch.extend(themes.watch);
+    // Errors first, then by line, as the banner lists them; a theme's file
+    // before the config, whose use of that theme can be wrong because of it.
+    merge.diagnostics.sort_by_key(|d| d.line);
+    merge.diagnostics.splice(0..0, themes.diagnostics);
     merge
         .diagnostics
-        .sort_by_key(|d| (d.severity != Severity::Error, d.line));
+        .sort_by_key(|d| d.severity != Severity::Error);
     let unwritable = KEYS
         .iter()
         .filter(|key| merge.sources.get(key.path) != Some(&Source::Channel))
@@ -1333,7 +1364,7 @@ const KEYS: &[Key] = &[
     Key {
         path: "ui.theme",
         set: |c, n, _| {
-            c.ui.theme = theme_setting(n)?;
+            c.ui.theme = theme_setting(n, &c.ui.custom_themes)?;
             Ok(())
         },
         get: |c| Some(c.ui.theme.as_str().to_owned()),
@@ -1342,7 +1373,7 @@ const KEYS: &[Key] = &[
     Key {
         path: "ui.light_theme",
         set: |c, n, _| {
-            c.ui.light_theme = theme_id(n)?;
+            c.ui.light_theme = theme_id(n, &c.ui.custom_themes)?;
             Ok(())
         },
         get: |c| Some(c.ui.light_theme.as_str().to_owned()),
@@ -1351,7 +1382,7 @@ const KEYS: &[Key] = &[
     Key {
         path: "ui.dark_theme",
         set: |c, n, _| {
-            c.ui.dark_theme = theme_id(n)?;
+            c.ui.dark_theme = theme_id(n, &c.ui.custom_themes)?;
             Ok(())
         },
         get: |c| Some(c.ui.dark_theme.as_str().to_owned()),
@@ -1946,6 +1977,7 @@ impl Merge<'_> {
             line: Some(entry.line),
             key: Some(key.to_owned()),
             message: message.to_owned(),
+            file: None,
         });
     }
 }
@@ -2050,21 +2082,26 @@ fn join_or(names: &[&str]) -> String {
     }
 }
 
-fn theme_setting(node: &Node) -> Result<ThemeSetting, String> {
+fn theme_setting(node: &Node, custom: &[ThemeId]) -> Result<ThemeSetting, String> {
     let expected = || {
-        let names: Vec<_> = ThemeSetting::ALL.iter().map(ThemeSetting::as_str).collect();
+        let names: Vec<_> = (ThemeSetting::ALL.iter().map(ThemeSetting::as_str))
+            .chain(custom.iter().map(ThemeId::as_str))
+            .collect();
         join_or(&names)
     };
     let text = match &node.kind {
         Kind::Scalar { text, .. } => text.as_str(),
         _ => return Err(format!("expected {}, not {}", expected(), node.kind_name())),
     };
-    ThemeSetting::parse(text.trim()).ok_or_else(|| format!("expected {}, not {text:?}", expected()))
+    ThemeSetting::find(text.trim(), custom)
+        .ok_or_else(|| format!("expected {}, not {text:?}", expected()))
 }
 
-fn theme_id(node: &Node) -> Result<ThemeId, String> {
+fn theme_id(node: &Node, custom: &[ThemeId]) -> Result<ThemeId, String> {
     let expected = || {
-        let names: Vec<_> = ThemeId::ALL.iter().map(ThemeId::as_str).collect();
+        let names: Vec<_> = (ThemeId::ALL.iter().chain(custom))
+            .map(ThemeId::as_str)
+            .collect();
         join_or(&names)
     };
     let text = match &node.kind {
@@ -2072,14 +2109,11 @@ fn theme_id(node: &Node) -> Result<ThemeId, String> {
         _ => return Err(format!("expected {}, not {}", expected(), node.kind_name())),
     };
     let trimmed = text.trim();
-    if let Some(theme) = ThemeId::parse(trimmed) {
+    if let Some(theme) = ThemeId::find(trimmed, custom) {
         return Ok(theme);
     }
     if trimmed == ThemeSetting::System.as_str() {
-        return Err(format!(
-            "expected a built-in theme ({}), not {text:?}",
-            expected()
-        ));
+        return Err(format!("expected a theme ({}), not {text:?}", expected()));
     }
     Err(format!("expected {}, not {text:?}", expected()))
 }

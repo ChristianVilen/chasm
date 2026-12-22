@@ -116,6 +116,9 @@ pub struct Finding {
     pub evidence: Vec<String>,
     /// Local edit target, bound to this run even while previous results remain visible.
     pub config_path: Option<std::path::PathBuf>,
+    /// The file beside the config the finding is about instead, relative to
+    /// it: a theme's.
+    pub file: Option<String>,
     safe: SafeFinding,
 }
 
@@ -139,6 +142,7 @@ fn row(
         value: value.into(),
         evidence: vec![],
         config_path: None,
+        file: None,
         safe: SafeFinding {
             config_source: match section {
                 Configuration if matches!(check, "config" | "validation" | "defined") => {
@@ -170,7 +174,7 @@ impl Finding {
     ) -> Self {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
-        (&d.key, d.line, &d.message, self.severity).hash(&mut hash);
+        (&d.file, &d.key, d.line, &d.message, self.severity).hash(&mut hash);
         let key = format!("{}:{:x}", self.check, hash.finish());
         let index = occurrences.entry(key.clone()).or_default();
         self.id = format!("{key}:{index}");
@@ -183,6 +187,10 @@ impl Finding {
             Some(key) => format!("{key}: {}", d.message),
             None => d.message.clone(),
         };
+        if let Some(file) = &d.file {
+            self.value = format!("{file}: {}", self.value);
+            self.file = Some(file.clone());
+        }
         self
     }
 
@@ -699,6 +707,9 @@ fn run_for(
                     Some(ConfigSource::Daemon) => daemon_path.clone(),
                     None => None,
                 };
+                if let (Some(path), Some(file)) = (&mut f.config_path, &f.file) {
+                    path.set_file_name(file);
+                }
             }
         }
         progress(&report);

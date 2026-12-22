@@ -16,7 +16,7 @@
 //! seen, and reads it once it has stopped changing for [`SETTLE`]. It
 //! looks the same way at the other files the last reading named
 //! (`Parsed::watch`): Ghostty's config and theme with
-//! `terminal.theme: ghostty`.
+//! `terminal.theme: ghostty`, and the user's theme files.
 
 use chasm_core::os::MetadataExt;
 use std::fs;
@@ -144,6 +144,7 @@ impl Settings {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             editor: current.config.editor.clone(),
+            custom_themes: current.config.ui.custom_themes.clone(),
             theme: current.config.ui.theme,
             light_theme: current.config.ui.light_theme,
             dark_theme: current.config.ui.dark_theme,
@@ -187,7 +188,10 @@ impl Settings {
     /// Writes `value` into the file as the setting `key`, or takes the
     /// key out of it with `None`, and reads the file again.
     fn set(&self, key: &str, value: Option<&str>) -> Result<Change, String> {
-        self.edit(|text, channel, home| chasm_config::with_setting(text, channel, home, key, value))
+        let themes = self.config().ui.custom_themes.clone();
+        self.edit(|text, channel, home| {
+            chasm_config::with_setting(text, channel, home, &themes, key, value)
+        })
     }
 
     /// Adds `root` to `project_roots` in the file, or with `add` false
@@ -298,7 +302,10 @@ impl Settings {
     /// [`Self::reload`], `io` held.
     fn read(&self) -> Change {
         let parsed = match &self.path {
-            Some(path) => chasm_config::load(path, &self.channel, &self.home),
+            Some(path) => {
+                let themes = self.config().ui.custom_themes.clone();
+                chasm_config::reload(path, &self.channel, &self.home, &themes)
+            }
             None => Parsed::defaults(),
         };
         let file = self.path.as_deref().map_or("config", file_name);

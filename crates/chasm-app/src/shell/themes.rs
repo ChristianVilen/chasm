@@ -21,10 +21,11 @@ impl Shell {
     /// Shows the theme after or before the one shown, says which, and
     /// writes it once the steps pause for [`themes::SAVE_AFTER`].
     pub(super) fn step_theme(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let id = themes::step(theme::resolved(cx), forward);
+        let id = themes::step(theme::resolved(cx), forward, theme::custom_themes(cx));
         theme::set_preview(Some(Preview { id, saving: false }), cx);
         let toast = self.theme_steps.toast;
-        self.theme_steps.toast = Some(self.toast_in_place(toast, themes::announce(id), cx));
+        let says = themes::announce(id, theme::custom_themes(cx));
+        self.theme_steps.toast = Some(self.toast_in_place(toast, says, cx));
         let wait = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(themes::SAVE_AFTER).await;
             let _ = this.update(cx, |this, cx| this.save_stepped_theme(cx));
@@ -45,7 +46,8 @@ impl Shell {
     pub(super) fn keep_theme(&mut self, id: ThemeId, cx: &mut Context<Self>) {
         self.theme_steps.unsaved = None;
         theme::set_preview(Some(Preview { id, saving: true }), cx);
-        if theme::get(cx).setting == ThemeSetting::Fixed(id) {
+        let same = move |t: ThemeId| t.same_name(id);
+        if matches!(theme::get(cx).setting, ThemeSetting::Fixed(t) if same(t)) {
             return;
         }
         let action = Action::SetConfig {
@@ -56,7 +58,7 @@ impl Shell {
         self.hub.update(cx, |hub, _| {
             hub.act_then(action, this, move |this, _, result, cx| {
                 if let ActResult::Rejected { reason } = result {
-                    if theme::preview(cx) == Some(Preview { id, saving: true }) {
+                    if theme::preview(cx).is_some_and(|p| p.saving && same(p.id)) {
                         theme::set_preview(None, cx);
                     }
                     let why = crate::actions::draft::describe(&reason);
@@ -134,7 +136,7 @@ mod tests {
 
         cx.dispatch_action(Next);
         cx.run_until_parked();
-        let tried = themes::step(LIGHT, true);
+        let tried = themes::step(LIGHT, true, &[]);
         cx.update(|_, cx| {
             assert_eq!(theme::resolved(cx), tried);
             assert_eq!(
@@ -174,7 +176,7 @@ mod tests {
         cx.dispatch_action(Next);
         cx.dispatch_action(Next);
         cx.run_until_parked();
-        let kept = themes::step(themes::step(LIGHT, true), true);
+        let kept = themes::step(themes::step(LIGHT, true, &[]), true, &[]);
         cx.dispatch_action(Confirm);
         cx.run_until_parked();
         assert!(!open(&shell, cx), "the picker stayed");
@@ -193,11 +195,11 @@ mod tests {
     #[gpui::test]
     fn steps_wrap_say_where_they_are_and_write_once_they_pause(cx: &mut TestAppContext) {
         let (shell, cx) = following_the_system(cx);
-        let order = themes::order();
+        let order = themes::order(&[]);
         let n = order.len();
         // From the theme the system shows, backwards then around the end.
         run(&shell, Cmd::StepTheme { forward: false }, cx);
-        let back = themes::step(LIGHT, false);
+        let back = themes::step(LIGHT, false, &[]);
         assert_eq!(cx.update(|_, cx| theme::resolved(cx)), back);
         let last = order.len() - 1;
         let mut at = order.iter().position(|t| *t == back).unwrap();
@@ -245,7 +247,7 @@ mod tests {
     fn the_picker_writes_a_pending_step_and_esc_keeps_it(cx: &mut TestAppContext) {
         let (shell, cx) = following_the_system(cx);
         run(&shell, Cmd::StepTheme { forward: true }, cx);
-        let stepped = themes::step(LIGHT, true);
+        let stepped = themes::step(LIGHT, true, &[]);
         run(&shell, Cmd::SelectTheme, cx);
         assert_eq!(theme_writes(&shell, cx), [stepped.as_str()]);
         cx.dispatch_action(Next);

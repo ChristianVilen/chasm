@@ -448,7 +448,7 @@ fn theme(name: &str, env: &Env, watched: &mut Vec<PathBuf>) -> Option<Colors> {
 }
 
 /// `#rgb`, `#rrggbb` or `rrggbb`.
-fn hex(value: &str) -> Option<[u8; 3]> {
+pub(crate) fn hex(value: &str) -> Option<[u8; 3]> {
     let value = value.trim();
     let digits = value.strip_prefix('#').unwrap_or(value);
     if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -528,6 +528,7 @@ impl crate::Merge<'_> {
                 line,
                 key: Some(KEY.to_owned()),
                 message,
+                file: None,
             })
         };
         let Some(config) = config else {

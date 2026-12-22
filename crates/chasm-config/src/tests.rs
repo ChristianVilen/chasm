@@ -529,7 +529,8 @@ fn a_missing_file_is_every_default() {
             "x",
             dir.path(),
             &env(dir.path(), dir.path()),
-            &NoFonts
+            &NoFonts,
+            Themes::default()
         ),
         Parsed::defaults()
     );
@@ -1146,6 +1147,7 @@ fn from_home(home: &Path) -> Parsed {
             installed: Some(names(&["Menlo", "Iosevka", "Courier New", "Helvetica"])),
             proportional: names(&["Helvetica"]),
         },
+        Themes::default(),
     )
 }
 
@@ -1194,7 +1196,8 @@ fn terminal_defaults_follow_ghostty_in_file_order_then_alacritty() {
             "dev-x",
             home,
             &env(home, &home.join("xdg")),
-            &unlisted
+            &unlisted,
+            Themes::default()
         ),
         Parsed::defaults()
     );
@@ -2345,7 +2348,7 @@ fn theme_keys_parse_override_and_diagnose() {
         rendered(&parsed),
         [
             format!(
-                "config.yaml:3: ui.light_theme: expected a built-in theme ({expected_builtins}), not \"system\""
+                "config.yaml:3: ui.light_theme: expected a theme ({expected_builtins}), not \"system\""
             ),
             format!("config.yaml:4: ui.dark_theme: expected {expected_builtins}, not \"unknown\""),
         ]
@@ -2357,7 +2360,7 @@ fn theme_keys_parse_override_and_diagnose() {
         [
             format!("config.yaml:2: ui.theme: expected {expected_settings}, not \"solarized\""),
             format!(
-                "config.yaml:3: ui.dark_theme: expected a built-in theme ({expected_builtins}), not \"system\""
+                "config.yaml:3: ui.dark_theme: expected a theme ({expected_builtins}), not \"system\""
             ),
         ]
     );
@@ -2448,11 +2451,12 @@ fn theme_keys_show_settings_and_with_setting_round_trip() {
 
     // with_setting edits and resets for all three keys
     let mut text = "# top\nui:\n  text_size: 14 # keep\n".to_owned();
-    text = with_setting(&text, "stable", home, "ui.theme", Some("system")).unwrap();
+    text = with_setting(&text, "stable", home, &[], "ui.theme", Some("system")).unwrap();
     text = with_setting(
         &text,
         "stable",
         home,
+        &[],
         "ui.light_theme",
         Some("catppuccin-latte"),
     )
@@ -2461,6 +2465,7 @@ fn theme_keys_show_settings_and_with_setting_round_trip() {
         &text,
         "stable",
         home,
+        &[],
         "ui.dark_theme",
         Some("catppuccin-mocha"),
     )
@@ -2499,16 +2504,24 @@ fn theme_keys_show_settings_and_with_setting_round_trip() {
     );
 
     // Update in place, then reject invalid values
-    text = with_setting(&text, "stable", home, "ui.theme", Some("catppuccin-frappe")).unwrap();
+    text = with_setting(
+        &text,
+        "stable",
+        home,
+        &[],
+        "ui.theme",
+        Some("catppuccin-frappe"),
+    )
+    .unwrap();
     assert!(text.contains("  theme: catppuccin-frappe\n"));
-    assert!(with_setting(&text, "stable", home, "ui.light_theme", Some("system")).is_err());
-    assert!(with_setting(&text, "stable", home, "ui.dark_theme", Some("system")).is_err());
-    assert!(with_setting(&text, "stable", home, "ui.theme", Some("bogus")).is_err());
+    assert!(with_setting(&text, "stable", home, &[], "ui.light_theme", Some("system")).is_err());
+    assert!(with_setting(&text, "stable", home, &[], "ui.dark_theme", Some("system")).is_err());
+    assert!(with_setting(&text, "stable", home, &[], "ui.theme", Some("bogus")).is_err());
 
     // Reset all three keys
-    text = with_setting(&text, "stable", home, "ui.theme", None).unwrap();
-    text = with_setting(&text, "stable", home, "ui.light_theme", None).unwrap();
-    text = with_setting(&text, "stable", home, "ui.dark_theme", None).unwrap();
+    text = with_setting(&text, "stable", home, &[], "ui.theme", None).unwrap();
+    text = with_setting(&text, "stable", home, &[], "ui.light_theme", None).unwrap();
+    text = with_setting(&text, "stable", home, &[], "ui.dark_theme", None).unwrap();
     assert_eq!(text, "# top\nui:\n  text_size: 14 # keep\n");
 }
 
@@ -2629,6 +2642,7 @@ fn a_ghostty_theme_pair_gives_each_appearance_its_colours() {
             installed: Some(names(&["Menlo"])),
             proportional: Vec::new(),
         },
+        Themes::default(),
     );
     assert_eq!(parsed.diagnostics, []);
     let found = parsed.config.unwrap().terminal.ghostty.unwrap();
@@ -2835,8 +2849,24 @@ fn ui_spinner_and_color_parse_override_and_edit() {
     // Editing through with_setting quotes #rrggbb so YAML does not treat it as a comment.
     let home = Path::new("/home/test");
     let mut text = String::new();
-    text = with_setting(&text, "stable", home, "ui.spinner", Some("neural-matrix")).unwrap();
-    text = with_setting(&text, "stable", home, "ui.spinner_color", Some("#7aa2f7")).unwrap();
+    text = with_setting(
+        &text,
+        "stable",
+        home,
+        &[],
+        "ui.spinner",
+        Some("neural-matrix"),
+    )
+    .unwrap();
+    text = with_setting(
+        &text,
+        "stable",
+        home,
+        &[],
+        "ui.spinner_color",
+        Some("#7aa2f7"),
+    )
+    .unwrap();
     let reparsed = parse(&text);
     assert_eq!(reparsed.diagnostics, [], "{text}");
     let cfg = reparsed.config.unwrap();
@@ -2849,8 +2879,18 @@ fn ui_spinner_and_color_parse_override_and_edit() {
             b: 0xf7,
         }
     );
-    assert!(with_setting(&text, "stable", home, "ui.spinner", Some("bogus")).is_err());
-    assert!(with_setting(&text, "stable", home, "ui.spinner_color", Some("#12345")).is_err());
+    assert!(with_setting(&text, "stable", home, &[], "ui.spinner", Some("bogus")).is_err());
+    assert!(
+        with_setting(
+            &text,
+            "stable",
+            home,
+            &[],
+            "ui.spinner_color",
+            Some("#12345")
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -2976,4 +3016,44 @@ fn a_channels_github_actions_that_are_no_list_leave_the_files() {
     let github = parsed.config.unwrap().github;
     assert_eq!(github.issue_actions.len(), 1);
     assert_eq!(github.issue_actions[0].name, "a");
+}
+
+#[test]
+fn a_theme_file_can_be_chosen_wherever_a_theme_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    fs::create_dir(dir.path().join("themes")).unwrap();
+    let file = dir.path().join("themes/mine.yaml");
+    let theme = "background: \"#1e2326\"\nforeground: \"#d3c6aa\"\naccent: \"#7fbbb3\"\n\
+        red: \"#e67e80\"\ngreen: \"#a7c080\"\nyellow: \"#dbbc7f\"\npurple: \"#d699b6\"\n\
+        cyan: \"#83c092\"\n";
+    fs::write(&file, theme).unwrap();
+    let text = "ui:\n  theme: mine\n  dark_theme: mine\n  light_theme: nope\n";
+    fs::write(&path, text).unwrap();
+    let parsed = load(&path, "stable", dir.path());
+    let ui = &parsed.config.as_ref().unwrap().ui;
+    let mine = ui.custom_themes[0];
+    assert_eq!(ui.theme, ThemeSetting::Fixed(mine));
+    assert_eq!(ui.dark_theme, mine);
+    // The names a theme can have include the user's.
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert!(parsed.diagnostics[0].message.contains("kanagawa or mine,"));
+    assert!(parsed.watch.contains(&file));
+
+    // Written by name, once its file is known.
+    let set = |themes: &[ThemeId]| {
+        with_setting("", "stable", dir.path(), themes, "ui.theme", Some("mine"))
+    };
+    assert_eq!(set(&[mine]).unwrap(), "ui:\n  theme: mine\n");
+    assert!(set(&[]).is_err());
+
+    // A broken file's problem comes before the setting it breaks.
+    fs::write(&file, "background: [\n").unwrap();
+    let broken = load(&path, "stable", dir.path());
+    assert_eq!(
+        broken.diagnostics[0].file.as_deref(),
+        Some("themes/mine.yaml")
+    );
+    assert_eq!(broken.diagnostics.len(), 4);
+    assert_eq!(broken.config.unwrap().ui.theme, ThemeSetting::default());
 }

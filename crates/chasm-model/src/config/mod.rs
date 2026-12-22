@@ -1,5 +1,6 @@
 //! Pure serde config DTOs shared between `chasm-config` and `chasm-protocol`.
 
+mod custom_theme;
 pub mod editor;
 pub mod keys;
 pub mod popups;
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Harness;
 
+pub use custom_theme::{CustomColors, CustomTerminal, CustomTheme, Rgb};
 pub use editor::{Editor, Fill, Place, Template};
 pub use keys::{KeyBinding, Keys};
 pub use popups::{Dim, Dims, Dir, POPUP_SHELL_PRESET, Paste, Popup, SizeSpec};
@@ -24,7 +26,7 @@ pub const DEFAULT_LIGHT_THEME: ThemeId = ThemeId::CatppuccinLatte;
 /// Default value of `ui.dark_theme`.
 pub const DEFAULT_DARK_THEME: ThemeId = ThemeId::Default;
 
-/// A built-in colour theme for the app.
+/// A colour theme for the app: a built-in one, or one of the user's files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ThemeId {
     /// `default`: chasm's built-in dark theme.
@@ -70,6 +72,8 @@ pub enum ThemeId {
     GitHubLight,
     /// `kanagawa`: Kanagawa (dark).
     Kanagawa,
+    /// A theme file of the user's, by the file's name.
+    Custom(#[serde(deserialize_with = "custom_theme::interned")] &'static CustomTheme),
 }
 
 struct ThemeMetadata {
@@ -132,6 +136,7 @@ impl ThemeId {
             Self::GitHubDark => entry("github-dark", "GitHub Dark", true),
             Self::GitHubLight => entry("github-light", "GitHub Light", false),
             Self::Kanagawa => entry("kanagawa", "Kanagawa", true),
+            Self::Custom(theme) => entry(theme.slug.as_str(), theme.name.as_str(), theme.dark),
         }
     }
 
@@ -151,8 +156,24 @@ impl ThemeId {
         matches!(self, Self::Default)
     }
 
+    pub const fn is_custom(&self) -> bool {
+        matches!(self, Self::Custom(_))
+    }
+
+    /// Whether the config calls both the same, as it does a theme file
+    /// before and after an edit.
+    pub fn same_name(self, other: Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+
+    /// The built-in theme called `s`.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|id| id.as_str() == s)
+    }
+
+    /// The theme called `s`, built in or among `custom`.
+    pub fn find(s: &str, custom: &[Self]) -> Option<Self> {
+        Self::parse(s).or_else(|| custom.iter().copied().find(|id| id.as_str() == s))
     }
 }
 
@@ -162,11 +183,11 @@ impl std::fmt::Display for ThemeId {
     }
 }
 
-/// The values of `ui.theme`: a fixed built-in theme, or `system` to follow
+/// The values of `ui.theme`: a fixed theme, or `system` to follow
 /// the OS appearance using `ui.light_theme` and `ui.dark_theme`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ThemeSetting {
-    /// A fixed built-in theme.
+    /// A fixed theme.
     Fixed(ThemeId),
     /// `system`: follow the OS light/dark appearance.
     System,
@@ -179,7 +200,7 @@ impl Default for ThemeSetting {
 }
 
 impl ThemeSetting {
-    /// All `ui.theme` options in display order: `Default`, `System`, then the
+    /// The built-in `ui.theme` options in display order: `Default`, `System`, then the
     /// remaining built-in themes in [`ThemeId::ALL`] order.
     pub const ALL: &[ThemeSetting] = &{
         assert!(matches!(ThemeId::ALL[0], ThemeId::Default));
@@ -218,7 +239,12 @@ impl ThemeSetting {
         }
     }
 
-    /// Resolves the active built-in theme for the current OS appearance.
+    /// The setting called `s`, its theme built in or among `custom`.
+    pub fn find(s: &str, custom: &[ThemeId]) -> Option<Self> {
+        Self::parse(s).or_else(|| ThemeId::find(s, custom).map(Self::Fixed))
+    }
+
+    /// Resolves the active theme for the current OS appearance.
     pub const fn resolve(self, system_dark: bool, light: ThemeId, dark: ThemeId) -> ThemeId {
         match self {
             Self::Fixed(id) => id,
@@ -957,7 +983,7 @@ impl GithubAction {
     }
 }
 
-/// A problem with the file.
+/// A problem with the file, or with another it goes with.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Diagnostic {
     pub severity: Severity,
@@ -966,6 +992,10 @@ pub struct Diagnostic {
     /// The key's dotted path, e.g. `retention.keep`.
     pub key: Option<String>,
     pub message: String,
+    /// The file it is in when that isn't the config file, relative to the
+    /// config file's directory: a theme's, `themes/mine.yaml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -984,6 +1014,7 @@ impl Diagnostic {
             line: Some(line),
             key: Some(key.to_owned()),
             message: message.into(),
+            file: None,
         }
     }
 
@@ -993,12 +1024,25 @@ impl Diagnostic {
             line,
             key,
             message: message.into(),
+            file: None,
         }
     }
 
-    /// `file:line: key: message`, warnings marked as such.
-    pub fn render(&self, file: &str) -> String {
-        let mut out = file.to_owned();
+    /// The path of the file it is in, `config` being the config file's.
+    pub fn path(&self, config: &str) -> String {
+        match &self.file {
+            Some(file) => std::path::Path::new(config)
+                .with_file_name(file)
+                .display()
+                .to_string(),
+            None => config.to_owned(),
+        }
+    }
+
+    /// `file:line: key: message`, warnings marked as such; `config` is the
+    /// config file's name or path.
+    pub fn render(&self, config: &str) -> String {
+        let mut out = self.path(config);
         if let Some(line) = self.line {
             out.push_str(&format!(":{line}"));
         }

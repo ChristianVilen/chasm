@@ -41,7 +41,7 @@ pub(crate) const WHITE: Rgba = rgb(0xffffff);
 /// Primary text reserves extra headroom above 4.5:1 across interactive surfaces
 /// so `text` stays visually stronger than `text2` and translucent selection /
 /// search highlights retain usable alpha without eroding readability.
-const MIN_PRIMARY_TEXT_CONTRAST: f64 = 5.4;
+pub(crate) const MIN_PRIMARY_TEXT_CONTRAST: f64 = 5.4;
 
 /// WCAG AA contrast floor for secondary text, accents, syntax, alerts, diffs,
 /// highlights, and terminal foregrounds.

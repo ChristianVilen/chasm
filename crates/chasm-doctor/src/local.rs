@@ -340,7 +340,8 @@ pub(super) fn config_at(
             ),
         ];
     }
-    let parsed = chasm_config::parse(&text, paths.channel.as_str(), &home);
+    let themes = chasm_config::themes::read(&path, &[]);
+    let parsed = chasm_config::parse_with_themes(&text, paths.channel.as_str(), &home, themes);
     let mut rows = vec![
         if parsed.config.is_none() {
             row(

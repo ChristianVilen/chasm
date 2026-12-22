@@ -603,7 +603,9 @@ impl Page {
                                     "Recheck config location".into()
                                 }
                                 Action::OpenConfig => {
-                                    let file = if f.config_source
+                                    let file = if let Some(file) = &f.file {
+                                        file
+                                    } else if f.config_source
                                         == Some(chasm_doctor::ConfigSource::Daemon)
                                     {
                                         "daemon config"
@@ -768,6 +770,7 @@ mod tests {
             line: Some(7),
             key: Some("private-key".into()),
             message: "private-message".into(),
+            file: None,
         });
         config
     }
