@@ -12,8 +12,7 @@ const NEWEST: emojis::EmojiVersion = emojis::EmojiVersion::new(16, 0);
 /// An emoji to choose.
 pub struct Choice {
     pub emoji: &'static str,
-    /// The emoji and its name.
-    pub label: SharedString,
+    pub name: SharedString,
     /// The lowercase words it is found by.
     pub words: SharedString,
     /// Whether it is one of [`COMMON`].
@@ -35,7 +34,7 @@ impl Choice {
         }
         Self {
             emoji,
-            label: format!("{emoji}  {name}").into(),
+            name: name.to_owned().into(),
             words: words.join(" ").into(),
             common,
         }
@@ -280,13 +279,13 @@ mod tests {
         let bare = |emoji: &str| emoji.replace('\u{fe0f}', "");
         let mut seen = HashSet::new();
         for choice in CHOICES.iter() {
-            assert!(seen.insert(bare(choice.emoji)), "{} twice", choice.label);
+            assert!(seen.insert(bare(choice.emoji)), "{} twice", choice.name);
             assert!(
                 !choice
                     .emoji
                     .contains(|c| ('\u{1f3fb}'..='\u{1f3ff}').contains(&c)),
                 "{}",
-                choice.label
+                choice.name
             );
         }
         for emoji in ["🇫🇮", "🧑‍💻", "👋", "🏴‍☠️", "🫠", "#️⃣"] {

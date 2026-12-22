@@ -1024,7 +1024,8 @@ pub fn emoji_menu(project: &ProjectGroup, can_act: bool) -> Vec<MenuItem<Pick>> 
         };
         let checked = project.icon.as_ref() == Some(&icon);
         let pick = Pick::SetIcon(project.id.clone(), Some(icon));
-        item(choice.label.clone(), None, pick)
+        item(choice.name.clone(), None, pick)
+            .emoji(choice.emoji)
             .words(choice.words.clone())
             .unlisted(!choice.common && !checked)
             .checked(checked)

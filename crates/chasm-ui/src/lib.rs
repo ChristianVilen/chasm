@@ -8,6 +8,7 @@
 
 pub mod assets;
 pub mod bounce;
+pub mod emoji;
 pub mod fade;
 pub mod find_bar;
 pub mod float;

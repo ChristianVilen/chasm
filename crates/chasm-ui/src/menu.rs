@@ -12,6 +12,7 @@ use gpui::{
     Window, anchored, deferred, div, ease_out_quint, img, point, prelude::*, px, svg,
 };
 
+use crate::emoji::{Emoji, is_emoji};
 use crate::shadow;
 use crate::tokens::ty::{self, Typed};
 use crate::tokens::{REM, border, color, motion, r, radius};
@@ -49,6 +50,8 @@ pub struct MenuItem<A> {
     pub spinner: Option<(chasm_config::SpinnerStyle, &'static str, f32)>,
     /// A solid 8 px colour swatch dot before the label.
     pub swatch: Option<Hsla>,
+    /// An emoji before the label, in a column of its own.
+    pub emoji: Option<SharedString>,
     /// Lowercase words, spaces between, that a filter finds the row by,
     /// each from its start, in place of its label.
     pub words: Option<SharedString>,
@@ -84,6 +87,7 @@ impl<A> MenuItem<A> {
             picture: None,
             spinner: None,
             swatch: None,
+            emoji: None,
             words: None,
             unlisted: false,
         }
@@ -107,6 +111,7 @@ impl<A> MenuItem<A> {
             picture: None,
             spinner: None,
             swatch: None,
+            emoji: None,
             words: None,
             unlisted: false,
         }
@@ -130,6 +135,7 @@ impl<A> MenuItem<A> {
             picture: None,
             spinner: None,
             swatch: None,
+            emoji: None,
             words: None,
             unlisted: false,
         }
@@ -187,6 +193,11 @@ impl<A> MenuItem<A> {
 
     pub fn swatch(mut self, color: impl Into<Hsla>) -> Self {
         self.swatch = Some(color.into());
+        self
+    }
+
+    pub fn emoji(mut self, emoji: impl Into<SharedString>) -> Self {
+        self.emoji = Some(emoji.into());
         self
     }
 
@@ -1234,6 +1245,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             .children(
                                 lead_width.map(|width| lead_slot(item, checks, width, enabled)),
                             )
+                            .children(
+                                item.emoji
+                                    .clone()
+                                    .map(|emoji| Emoji::new(emoji, ty::LABEL).into_any_element()),
+                            )
                             .child(
                                 div()
                                     .map(|label| match fixed {
@@ -1289,7 +1305,10 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     .pl(r(14.))
                                     .ty(ty::CAPTION)
                                     .text_color(color::faint())
-                                    .child(detail)
+                                    .child(match is_emoji(&detail) {
+                                        true => Emoji::new(detail, ty::CAPTION).into_any_element(),
+                                        false => detail.into_any_element(),
+                                    })
                             }))
                             .into_any_element()
                     }

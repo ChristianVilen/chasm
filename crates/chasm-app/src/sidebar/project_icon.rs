@@ -508,7 +508,7 @@ pub(super) fn project_icon(project: &ProjectGroup, icons: &Icons, faded: bool) -
         .justify_center()
         .when(faded, |d| d.opacity(0.6));
     if let Some(ProjectIcon::Emoji { emoji }) = &project.icon {
-        return slot.ty(style::ty::TITLE).child(emoji.clone());
+        return slot.child(chasm_ui::emoji::Emoji::new(emoji.clone(), style::ty::TITLE));
     }
     match icons.get(&project.id).unwrap_or(&Shown::Letter) {
         Shown::Image { image, plate } => slot
