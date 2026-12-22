@@ -22,6 +22,11 @@ def bun():
     return [str(found), "--no-env-file", "--config=/dev/null"]
 
 
+def bun_path():
+    """PATH for a demo-app whose HOME isn't the one that has Bun."""
+    return f"{os.environ['PATH']}:{Path(bun()[0]).parent}"
+
+
 class Batch(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -237,7 +242,8 @@ perl -e 'print(($SIG{PIPE} // "") eq "IGNORE" ? "ignored" : "default", "\\n")'
 
         check("300", "0", "default", shell="ulimit -Sn 300")
         check("300", "0", "ignored", shell="ulimit -Sn 300; trap '' PIPE")
-        for name, value in (("BUN_OPTIONS", "--print=1"), ("BUN_INSPECT", "1"), ("BUN_JSC_bogus", "1")):
+        for name, value in (("BUN_OPTIONS", "--print=1"), ("BUN_INSPECT", "1"),
+                            ("BUN_INSPECT_PRELOAD", "/no/such/file"), ("BUN_JSC_bogus", "1")):
             check("300", "0", "default", shell="ulimit -Sn 300", **{name: value})
 
     def test_demo_help_from_odd_places(self):
@@ -258,7 +264,7 @@ perl -e 'print(($SIG{PIPE} // "") eq "IGNORE" ? "ignored" : "default", "\\n")'
     def test_demo_reap_passes_odd_leftovers(self):
         demo = self.demo_checkout()
         data = self.out / "data"
-        env = dict(os.environ, HOME=str(self.out), DEMO_DATA_ROOT=str(data))
+        env = dict(os.environ, HOME=str(self.out), PATH=bun_path(), DEMO_DATA_ROOT=str(data))
         env.pop("RROUTE", None)
         env.pop("RROUTE_SIDE", None)
         for name, owner in (
@@ -308,6 +314,29 @@ perl -e 'print(($SIG{PIPE} // "") eq "IGNORE" ? "ignored" : "default", "\\n")'
                     finally:
                         process.kill()
                 self.assertFalse(data.exists() or fixture.exists())
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "Linux has demo_linux.py for it")
+    def test_demo_dry_down_fails_unwritten(self):
+        demo = self.demo_checkout()
+        fixture = self.out / "fixture"
+        fixture.mkdir()
+        (fixture / "demo.env").write_text(f"channel=demo-test-{os.getpid()}\n")
+        env = dict(os.environ, DEMO_DATA_ROOT=str(self.out / "data"))
+        with open("/dev/null") as unwritable:
+            for stdout, status in ((subprocess.DEVNULL, 0), (unwritable, 1)):
+                result = subprocess.run([demo, "down", "--dry-run", "--state", fixture], env=env, stdout=stdout, timeout=30)
+                self.assertEqual(result.returncode, status)
+        self.assertTrue(fixture.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root enters any directory")
+    def test_demo_refuses_a_directory_it_cannot_enter(self):
+        self.out.mkdir()
+        shut = self.out / "shut"
+        shut.mkdir(mode=0)
+        result = subprocess.run([ui.DEMO, "reap", "--dry-run", "--leaving", shut],
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, "", f"demo-app: cd: {shut}: Permission denied\n"))
 
     def demo_needles(self, home, *lines):
         """How many strings the scan looks for in `home`, whose only session
@@ -368,7 +397,7 @@ perl -e 'print(($SIG{PIPE} // "") eq "IGNORE" ? "ignored" : "default", "\\n")'
         swift = self.out / "xcrun"
         swift.write_text(f"#!/bin/sh\nif [ $1 = --find ]; then echo '{swift}'; else echo 'question card'; fi\n")
         swift.chmod(0o700)
-        env = dict(os.environ, HOME=str(self.out), PATH=f"{self.out}:{os.environ['PATH']}")
+        env = dict(os.environ, HOME=str(self.out), PATH=f"{self.out}:{bun_path()}")
         for story, ok in ((["--scenario", "agents", "--story", "one"], True), ([], False)):
             # The machine's own names aren't in the text.
             result = subprocess.run([ui.DEMO, "scan-shots", *story, self.out], env=env,

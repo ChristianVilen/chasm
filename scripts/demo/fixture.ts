@@ -1,8 +1,8 @@
 // A demo's fixture: its record (demo.env), its isolated environment and
 // the commands that reach what runs on its channel.
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { resolve } from "node:path";
-import { CAUSES, demoVars, env, linux, root, runtimeRoot } from "./env";
+import { demoVars, env, linux, root, runtimeRoot } from "./env";
 import type { Options } from "./options";
 import { die, exit, say } from "./output";
 import { capture, must, output, passedOn, runFor, type Options as RunOptions } from "./proc";
@@ -50,10 +50,14 @@ export function contents(path: string): string {
  * undefined, having said so, if it can't be entered. */
 function entered(dir: string): string | undefined {
   try {
-    if (isDirectory(dir)) return resolve(env.PWD ?? "/", dir);
+    if (isDirectory(dir)) {
+      accessSync(dir, constants.X_OK);
+      return resolve(env.PWD ?? "/", dir);
+    }
     say(`cd: ${dir}: ${existsSync(dir) ? "Not a directory" : "No such file or directory"}`);
   } catch (error) {
-    say(`cd: ${dir}: ${(error as Error).message}`);
+    const { code, message } = error as NodeJS.ErrnoException;
+    say(`cd: ${dir}: ${code === "EACCES" ? "Permission denied" : message}`);
   }
   return undefined;
 }
@@ -88,14 +92,11 @@ export function agentsCommand(...args: string[]): string[] {
  * An agents demo's story replaces the one in `options`. */
 export async function load(dir: string, options: Options): Promise<Record> {
   if (!isFile(`${dir}/demo.env`)) die(`${dir} holds no finished demo fixture`);
-  const sessions = CAUSES.map((cause) => `session_${cause.replaceAll("-", "_")}`);
   const record: Record = new Map();
   let channel = "";
   for (const [key, value] of pairs(readFileSync(`${dir}/demo.env`, "utf8"))) {
     if (key === "channel") channel = value;
-    if (sessions.includes(key) || /^((session|worktree|repo)_[a-z0-9_]+|story|moment)$/.test(key)) {
-      record.set(key, value);
-    }
+    if (/^((session|worktree|repo)_[a-z0-9_]+|story|moment)$/.test(key)) record.set(key, value);
   }
   if (!/^demo-[a-z0-9_-]+$/.test(channel)) die(`${dir}/demo.env names no demo channel`);
   if (linux) await linuxFixture("verify", physical(dir), channel);
@@ -124,6 +125,7 @@ export function dataRoot(): string {
 export function takeDataRoot(): void {
   dataRootOverride = env.DEMO_DATA_ROOT;
   delete env.DEMO_DATA_ROOT;
+  // Fails now if there is none, before anything is done.
   dataRoot();
 }
 

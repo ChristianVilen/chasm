@@ -3,7 +3,8 @@
 # definitions first, which only this needs.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/demo"
-PATH="$PATH:${HOME:-}/.bun/bin"
+# shellcheck source=scripts/demo/find-bun.sh
+source ./find-bun.sh
 
-bun install --frozen-lockfile --silent
-bun check --no-pretty
+"$bun" install --frozen-lockfile --silent
+"$bun" check --no-pretty

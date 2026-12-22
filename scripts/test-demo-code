@@ -2,6 +2,7 @@
 # Runs the unit tests of demo-app's code, scripts/demo, without a demo.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/demo"
-PATH="$PATH:${HOME:-}/.bun/bin"
+# shellcheck source=scripts/demo/find-bun.sh
+source ./find-bun.sh
 
-bun test --no-env-file
+"$bun" test --no-env-file

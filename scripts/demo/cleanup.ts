@@ -255,10 +255,7 @@ async function stopChannel(channel: string, dryRun: boolean, survey?: Survey): P
 /** Removes `path`, or says it would. Whether that worked. */
 async function remove(path: string, dryRun: boolean): Promise<boolean> {
   if (!existsSync(path)) return true;
-  if (dryRun) {
-    print(`would remove ${path}`);
-    return true;
-  }
+  if (dryRun) return print(`would remove ${path}`);
   return (await run(["rm", "-rf", path])) === 0;
 }
 

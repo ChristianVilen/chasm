@@ -4,27 +4,17 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-bun="$(command -v bun || true)"
-if [[ -z "$bun" ]]; then
-  # A hook's PATH may lack it.
-  for bun in "${BUN_INSTALL:-${HOME:-}/.bun}/bin/bun" "${HOME:-}/.bun/bin/bun" "${HOME:-}/.local/bin/bun" \
-    /opt/homebrew/bin/bun /usr/local/bin/bun ""; do
-    [[ ! -x "$bun" ]] || break
-  done
-fi
-[[ -n "$bun" ]] || {
-  echo "demo-app: needs Bun, which isn't on PATH or in ~/.bun/bin; install it from https://bun.sh" >&2
-  exit 127
-}
 # This file may be run through a symlink, which only --help survives.
 code="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/demo"
+# shellcheck source=scripts/demo/find-bun.sh
+source "$code/find-bun.sh"
 # What Bun changes for itself, and children are to have as it was: the limit
 # on open files, and whether a broken pipe is ignored.
 started="$(ulimit -Sn)"
 # shellcheck disable=SC2016
 ! /bin/sh -c 'kill -s PIPE $$' || started+=,nopipe
 # These would change what Bun does with the code.
-unset BUN_OPTIONS BUN_INSPECT BUN_INSPECT_CONNECT_TO BUN_INSPECT_NOTIFY "${!BUN_JSC_@}"
+unset BUN_OPTIONS BUN_INSPECT BUN_INSPECT_CONNECT_TO BUN_INSPECT_NOTIFY BUN_INSPECT_PRELOAD "${!BUN_JSC_@}"
 # Without the .env and bunfig.toml of the directory it is run in. Descriptor
 # 9 is kept free of Bun's own for the fixture's lock (see demo/proc.ts).
 exec "$bun" --no-env-file --config=/dev/null "$code/main.ts" "$root" "$started" "$@" 9</dev/null

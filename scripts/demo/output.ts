@@ -33,8 +33,8 @@ export async function leniently<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** Writes all of `data` before returning, so that it stays in order with
- * what child processes write to the same stream. */
-export function write(fd: 1 | 2, data: string | Uint8Array): void {
+ * what child processes write to the same stream. Whether that worked. */
+export function write(fd: 1 | 2, data: string | Uint8Array): boolean {
   let rest: Uint8Array = typeof data === "string" ? Buffer.from(data) : data;
   while (rest.length > 0) {
     try {
@@ -43,17 +43,18 @@ export function write(fd: 1 | 2, data: string | Uint8Array): void {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "EPIPE" && !ignoresPipe) throw new BrokenPipe();
       if (code !== "EAGAIN") {
-        if (lenient) return;
+        if (lenient) return false;
         if (fd === 1) write(2, `demo-app: write error: ${(error as Error).message}\n`);
         exit(1);
       }
       Bun.sleepSync(5);
     }
   }
+  return true;
 }
 
-export function print(line: string): void {
-  write(1, `${line}\n`);
+export function print(line: string): boolean {
+  return write(1, `${line}\n`);
 }
 
 export function say(message: string): void {

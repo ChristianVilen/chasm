@@ -4,4 +4,6 @@ import { print } from "../output";
 import { sources } from "../privacy";
 import { script } from "../signals";
 
-await script(async () => print(String((await sources.needles()).length)));
+await script(async () => {
+  print(String((await sources.needles()).length));
+});
