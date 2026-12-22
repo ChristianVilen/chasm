@@ -296,6 +296,17 @@ const APPEARANCE: &[Row] = &[
             off: "false",
         },
     ),
+    row(
+        "github.show_new",
+        "New on GitHub",
+        "The issues and pull requests counted beside a project. Automatic is Everything for repositories you own, For me for others. Off never checks. A project's own menu can override this.",
+        Control::Segments(&[
+            ("auto", "Automatic"),
+            ("everything", "Everything"),
+            ("for_me", "For me"),
+            ("off", "Off"),
+        ]),
+    ),
 ];
 
 const TERMINAL: &[Row] = &[
