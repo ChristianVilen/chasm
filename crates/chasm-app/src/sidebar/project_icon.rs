@@ -421,6 +421,25 @@ fn letter(name: &str) -> SharedString {
         .into()
 }
 
+/// The hues letters come in, alike in brightness.
+const HUES: [u32; 8] = [
+    0xe5597b, 0xe0783a, 0xc99a1e, 0x4fa85a, 0x2ba79b, 0x4a8fe0, 0x7d7bea, 0xb668d8,
+];
+
+/// The colours of the tile and the letter that stand for `name`, the same
+/// wherever the project is: one of [`HUES`], drawn towards the sidebar's
+/// `panel` and its `strong` text so that both read in any theme and stay
+/// quieter than what tells a state.
+fn letter_colors(name: &str, panel: Rgba, strong: Rgba) -> (Rgba, Rgba) {
+    // FNV-1a, its high bits folded in as the low ones alone spread badly.
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    let hue = gpui::rgb(HUES[(hash ^ (hash >> 16)) as usize % HUES.len()]);
+    let mix = chasm_ui::scheme::mix;
+    (mix(hue, 0.28, panel), mix(hue, 0.4, strong))
+}
+
 /// `project`'s icon; `faded` for one with nothing going on.
 pub(super) fn project_icon(project: &ProjectGroup, icons: &Icons, faded: bool) -> Div {
     let slot = div()
@@ -444,13 +463,15 @@ pub(super) fn project_icon(project: &ProjectGroup, icons: &Icons, faded: bool) -
                     .object_fit(ObjectFit::Contain),
             ),
         Shown::Reading => slot,
-        Shown::Letter => slot
-            .rounded(style::radius::R4)
-            .bg(style::sel())
-            .ty(style::ty::MICRO)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(style::text2())
-            .child(letter(&project.name)),
+        Shown::Letter => {
+            let (tile, ink) = letter_colors(&project.name, style::panel(), style::strong());
+            slot.rounded(style::radius::R4)
+                .bg(tile)
+                .ty(style::ty::MICRO)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(ink)
+                .child(letter(&project.name))
+        }
     }
 }
 
@@ -556,6 +577,22 @@ mod tests {
         let tile = "<rect width=\"100\" height=\"100\" fill=\"#fff\"/>\
              <rect x=\"40\" y=\"40\" width=\"20\" height=\"20\" fill=\"#60c\"/>";
         assert!(stands_out(&document(tile).unwrap().0, gpui::rgb(0xe6e9ef)));
+    }
+
+    #[test]
+    fn letters_read_on_their_tiles_in_dark_and_light() {
+        let names: Vec<String> = (0..64).map(|i| format!("project-{i}")).collect();
+        for (panel, strong) in [(0x191a1e, 0xffffff), (0xe6e9ef, 0x2b2d3d)] {
+            let (panel, strong) = (gpui::rgb(panel), gpui::rgb(strong));
+            let mut tiles = HashSet::new();
+            for name in &names {
+                let (tile, ink) = letter_colors(name, panel, strong);
+                let contrast = chasm_ui::scheme::contrast(ink, tile);
+                assert!(contrast >= 4.5, "{name}: {contrast}");
+                tiles.insert(u32::from(tile));
+            }
+            assert_eq!(tiles.len(), HUES.len());
+        }
     }
 
     #[test]
