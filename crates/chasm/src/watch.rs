@@ -38,49 +38,13 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 }})
                 .to_string(),
             ),
-            Event::Attention {
-                cause_id,
-                session,
-                at_ms,
-                reason,
-            } => Some(serde_json::to_string(&ServerMsg::AttentionRaised {
-                cause_id: cause_id.clone(),
-                session: *session,
-                at_ms: *at_ms,
-                reason: reason.clone(),
-            })?),
-            Event::AttentionCleared {
-                cause_id,
-                session,
-                at_ms,
-            } => Some(serde_json::to_string(&ServerMsg::AttentionCleared {
-                cause_id: cause_id.clone(),
-                session: *session,
-                at_ms: *at_ms,
-            })?),
-            Event::TerminalNotice {
-                terminal,
-                title,
-                body,
-            } => Some(serde_json::to_string(&ServerMsg::TerminalNotice {
-                terminal: *terminal,
-                title: title.clone(),
-                body: body.clone(),
-            })?),
-            Event::WorktreeRemoved {
-                worktree,
-                branch,
-                pr,
-                pr_url,
-                snapshot,
-            } => Some(serde_json::to_string(&ServerMsg::WorktreeRemoved {
-                worktree: worktree.clone(),
-                branch: branch.clone(),
-                pr: *pr,
-                pr_url: pr_url.clone(),
-                snapshot: snapshot.clone(),
-            })?),
-            Event::DaemonReady => Some(r#"{"DaemonReady":{}}"#.to_owned()),
+            Event::Attention { .. }
+            | Event::AttentionCleared { .. }
+            | Event::TerminalNotice { .. }
+            | Event::WorktreeRemoved { .. }
+            | Event::DaemonReady => edge_event(&event)
+                .map(|msg| serde_json::to_string(&msg))
+                .transpose()?,
             Event::State(state) => {
                 eprintln!("chasm: {state:?}");
                 None
@@ -106,6 +70,57 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
         }
     }
     Ok(())
+}
+
+/// The message of an event that belongs to no topic or request: attention,
+/// a terminal's notice, a removed worktree or chasmd being ready.
+pub(crate) fn edge_event(event: &Event) -> Option<ServerMsg> {
+    Some(match event {
+        Event::Attention {
+            cause_id,
+            session,
+            at_ms,
+            reason,
+        } => ServerMsg::AttentionRaised {
+            cause_id: cause_id.clone(),
+            session: *session,
+            at_ms: *at_ms,
+            reason: reason.clone(),
+        },
+        Event::AttentionCleared {
+            cause_id,
+            session,
+            at_ms,
+        } => ServerMsg::AttentionCleared {
+            cause_id: cause_id.clone(),
+            session: *session,
+            at_ms: *at_ms,
+        },
+        Event::TerminalNotice {
+            terminal,
+            title,
+            body,
+        } => ServerMsg::TerminalNotice {
+            terminal: *terminal,
+            title: title.clone(),
+            body: body.clone(),
+        },
+        Event::WorktreeRemoved {
+            worktree,
+            branch,
+            pr,
+            pr_url,
+            snapshot,
+        } => ServerMsg::WorktreeRemoved {
+            worktree: worktree.clone(),
+            branch: branch.clone(),
+            pr: *pr,
+            pr_url: pr_url.clone(),
+            snapshot: snapshot.clone(),
+        },
+        Event::DaemonReady => ServerMsg::DaemonReady {},
+        _ => return None,
+    })
 }
 
 fn parse_topic(topic: &str, scope: &str, tail: u32) -> Result<Topic> {

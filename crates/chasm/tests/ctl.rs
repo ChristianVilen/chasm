@@ -337,6 +337,22 @@ fn stop_replaces_a_chasmd_of_an_older_protocol() {
             "{args:?}: {stderr}"
         );
     }
+    let mut bridge = chasm_fake::locate::channel_command(chasm_bin())
+        .args(["ctl", "bridge"])
+        .env("CHASM_CHANNEL", &channel)
+        .env("HOME", home.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Open until it ends: the end of stdin would end it with success.
+    let stdin = bridge.stdin.take();
+    let out = bridge.wait_with_output().unwrap();
+    drop(stdin);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("speaks protocol 1..=1"), "{stderr}");
     let (ok, stdout, stderr) = ctl(&["stop"]);
     assert!(ok, "{stdout}{stderr}");
     assert_eq!(stdout, "stopped\n", "{stderr}");

@@ -166,6 +166,7 @@
 - Fix: On Linux, emoji appear in color and align with surrounding text.
 - Fix: On Linux, stopping Claude's background commands and cleaning up processes left by crashed agents or interrupted hooks work again after waking from suspend.
 - Breaking: Replace `--yes` with `-f` (`--force`) in scripts using `chasm worktree remove`, `chasm agent remove` or `chasm worktree clean`.
+- New: Connect your own programs to Chasm with `chasm ctl bridge`. One process follows sessions, sends prompts and other actions, and reads details as JSON lines on stdin and stdout.
 
 ## v0.1.7 (2026-12-21)
 

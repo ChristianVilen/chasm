@@ -13,7 +13,7 @@ use clap::Subcommand;
 use crate::daemon::{
     ask, crashes, print_outbox, request, restart, start, status, stop, tail, upgrade,
 };
-use crate::{act, agent, launch_agent, layout, peek, search, watch, worktree};
+use crate::{act, agent, bridge, launch_agent, layout, peek, search, watch, worktree};
 
 /// How long `chasm ctl watches` waits for the checks it runs.
 const WATCHES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -146,6 +146,29 @@ pub(crate) enum Ctl {
         #[arg(long, default_value_t = 50)]
         tail: u32,
     },
+    /// Follow topics, act and fetch from another program over one process:
+    /// commands as JSON lines on stdin, events and answers as JSON lines on
+    /// stdout
+    ///
+    /// Commands, whose `id` the caller chooses:
+    ///
+    /// {"Subscribe":{"id":1,"topic":{"Index":{}}}}
+    /// {"LoadOlder":{"id":1}}   (a timeline's next older page)
+    /// {"Unsubscribe":{"id":1}}
+    /// {"Fetch":{"id":7,"what":{"SessionInfo":{"session":"…"}}}}
+    /// {"Act":{"action_id":"<ULID>","action":{"Archive":{"session":"…"}}}}
+    ///
+    /// Prints Welcome on every connection and Disconnected when it is lost,
+    /// Topic for each message of a subscription, Fetched and Ack as
+    /// answers, Error for a line it can't do, and chasmd's own events, such
+    /// as AttentionRaised. It connects and subscribes again by itself, and
+    /// never starts chasmd.
+    ///
+    /// The end of stdin ends it at once. An action without an Ack may or
+    /// may not have run: send it again with the same action_id, which
+    /// chasmd runs only once.
+    #[command(verbatim_doc_comment)]
+    Bridge,
     /// Send an action, as the app does, and print its result as JSON
     Act(act::Act),
     /// Send a fetch, as the app does, and print its answer as JSON: the
@@ -569,6 +592,7 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
             }
         }
         Ctl::Watch { topic, scope, tail } => watch::run(paths, &topic, &scope, tail)?,
+        Ctl::Bridge => bridge::run(paths)?,
         Ctl::Act(a) => {
             if !act::run(paths, a)? {
                 return Ok(ExitCode::FAILURE);
