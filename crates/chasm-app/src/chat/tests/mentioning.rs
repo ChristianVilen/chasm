@@ -357,3 +357,198 @@ fn a_mention_of_a_missing_path_is_a_muted_chip(cx: &mut TestAppContext) {
     );
     assert_ne!(shown[0].background, shown[1].background);
 }
+
+/// Each kind of mention a chip stands for, with its file in the worktree.
+fn mentions_of_each_kind() -> Vec<String> {
+    let session = crate::sidebar::model::tests::id(9);
+    let worktree = chasm_model::WorktreeMention {
+        project: "Other project".into(),
+        branch: Some("fix/it".into()),
+        path: if cfg!(windows) { r"C:\other" } else { "/other" }.into(),
+    };
+    let commit = chasm_model::GitReference::commit("6c15e8d0a1b2c3d4", "drop the limit");
+    vec![
+        "@src/lib.rs".into(),
+        "@\"docs/a b.md\"".into(),
+        chasm_model::session_mention(session),
+        chasm_model::SessionMention::turn(session, 2).to_string(),
+        worktree.text(),
+        commit.text(),
+    ]
+}
+
+const MENTIONED: &[&str] = &["src/lib.rs", "docs/a b.md"];
+
+/// How many chips `prompt` shows once sent.
+fn sent_chips(chat: &Entity<ChatView>, prompt: &str, cx: &mut VisualTestContext) -> usize {
+    let doc = ::markup::github::parse_prompt(prompt);
+    let shown = chat.update(cx, |chat, cx| chat.prompt_decorations(&doc, cx));
+    (shown.values().flatten())
+        .filter(|s| s.chip.as_ref().is_some_and(|c| c.icon.is_some()))
+        .count()
+}
+
+fn insert(chat: &Entity<ChatView>, mention: &str, cx: &mut VisualTestContext) {
+    chat.update_in(cx, |chat, window, cx| {
+        chat.insert_mention(mention.to_owned(), window, cx)
+    });
+    cx.run_until_parked();
+}
+
+const START: &str = chasm_editor::by_platform!("cmd-up", "ctrl-home");
+
+#[gpui::test]
+fn text_typed_against_a_chip_is_set_apart_from_it(cx: &mut TestAppContext) {
+    let (chat, cx) = asked(cx, commanding());
+    let _dir = in_files(&chat, MENTIONED, cx);
+    for mention in mentions_of_each_kind() {
+        insert(&chat, &mention, cx);
+        // Without the space the chip came with, right against it.
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_input("after");
+        cx.simulate_keystrokes(START);
+        cx.simulate_input("before");
+        let draft = format!("before {mention} after");
+        assert_eq!(text(&chat, cx), draft);
+        assert_eq!(caret_range(&chat, cx), 6..6);
+        assert_eq!(editor_chips(&chat, cx).len(), 1, "{mention}");
+        assert_eq!(sent_chips(&chat, &draft, cx), 1, "{mention}");
+        // The space is part of the typing it came with.
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), format!("{mention} after"));
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), mention);
+        cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
+        assert_eq!(text(&chat, cx), format!("{mention} after"));
+        cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+        cx.simulate_keystrokes("backspace");
+    }
+}
+
+#[gpui::test]
+fn a_space_a_chip_needs_is_stepped_over_not_deleted(cx: &mut TestAppContext) {
+    let (chat, cx) = asked(cx, commanding());
+    let _dir = in_files(&chat, MENTIONED, cx);
+    for mention in mentions_of_each_kind() {
+        cx.simulate_input("ab");
+        insert(&chat, &mention, cx);
+        cx.simulate_input("cd");
+        let draft = format!("ab {mention} cd");
+        assert_eq!(text(&chat, cx), draft);
+        let end = 3 + mention.len();
+        cx.simulate_keystrokes("left left backspace");
+        assert_eq!(text(&chat, cx), draft);
+        assert_eq!(caret_range(&chat, cx), end..end);
+        cx.simulate_keystrokes("delete");
+        assert_eq!(text(&chat, cx), draft);
+        assert_eq!(caret_range(&chat, cx), end + 1..end + 1);
+        cx.simulate_keystrokes("left left backspace");
+        assert_eq!(caret_range(&chat, cx), 2..2);
+        assert_eq!(editor_chips(&chat, cx).len(), 1);
+        // Backspace goes on with the text before it.
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text(&chat, cx), format!("a {mention} cd"));
+        cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+        cx.simulate_keystrokes("backspace");
+    }
+}
+
+#[gpui::test]
+fn punctuation_stays_against_a_chip_until_text_follows_it(cx: &mut TestAppContext) {
+    let (chat, cx) = asked(cx, commanding());
+    let _dir = in_files(&chat, MENTIONED, cx);
+    insert(&chat, "@src/lib.rs", cx);
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input(".");
+    assert_eq!(text(&chat, cx), "@src/lib.rs.");
+    assert_eq!(editor_chips(&chat, cx).len(), 1);
+    cx.simulate_input("Then");
+    assert_eq!(text(&chat, cx), "@src/lib.rs. Then");
+    assert_eq!(editor_chips(&chat, cx).len(), 1);
+}
+
+#[gpui::test]
+fn a_chip_pasted_against_a_word_is_set_apart(cx: &mut TestAppContext) {
+    let (chat, cx) = asked(cx, commanding());
+    let _dir = in_files(&chat, MENTIONED, cx);
+    for mention in mentions_of_each_kind() {
+        insert(&chat, &mention, cx);
+        cx.simulate_keystrokes("backspace shift-left");
+        cx.simulate_keystrokes(chasm_editor::secondary!("x"));
+        assert_eq!(text(&chat, cx), "");
+        cx.simulate_input("seeit");
+        cx.simulate_keystrokes("left left");
+        cx.simulate_keystrokes(chasm_editor::secondary!("v"));
+        cx.run_until_parked();
+        assert_eq!(text(&chat, cx), format!("see {mention} it"));
+        assert_eq!(editor_chips(&chat, cx).len(), 1, "{mention}");
+        cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+        cx.simulate_keystrokes("backspace");
+    }
+}
+
+#[gpui::test]
+fn text_that_only_looks_like_a_mention_is_left_as_it_is(cx: &mut TestAppContext) {
+    let (chat, cx) = asked(cx, commanding());
+    let _dir = in_files(&chat, MENTIONED, cx);
+    let code =
+        r##"mail me@host.com, foo(@Bar) r#"@commit:{"hash":"6c15e8d0","subject":"x"}"# a@b"##;
+    chat.update_in(cx, |chat, window, cx| {
+        chat.editor
+            .update(cx, |e, cx| e.paste_text(code, window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(text(&chat, cx), code);
+    assert_eq!(editor_chips(&chat, cx), []);
+    assert_eq!(sent_chips(&chat, code, cx), 0);
+    // An address pasted, or typed, in two parts.
+    cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+    cx.simulate_input("me");
+    chat.update_in(cx, |chat, window, cx| {
+        chat.editor
+            .update(cx, |e, cx| e.paste_text("@host.com", window, cx));
+    });
+    assert_eq!(text(&chat, cx), "me@host.com");
+    cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+    cx.simulate_input("@host.com");
+    cx.simulate_keystrokes(START);
+    cx.run_until_parked();
+    cx.simulate_input("me");
+    assert_eq!(text(&chat, cx), "me@host.com");
+    assert_eq!(editor_chips(&chat, cx), []);
+}
+
+#[gpui::test]
+fn text_composed_against_a_chip_is_set_apart_once_committed(cx: &mut TestAppContext) {
+    let (chat, cx) = asked(cx, commanding());
+    let _dir = in_files(&chat, MENTIONED, cx);
+    let editor = chat.read_with(cx, |c, _| c.editor.clone());
+    for mention in mentions_of_each_kind() {
+        insert(&chat, &mention, cx);
+        cx.simulate_keystrokes("backspace");
+        for candidate in ["に", "日本"] {
+            cx.update(|window, cx| {
+                editor.update(cx, |e, cx| {
+                    e.replace_and_mark_text_in_range(None, candidate, None, window, cx)
+                });
+            });
+            cx.run_until_parked();
+            assert_eq!(text(&chat, cx), format!("{mention}{candidate}"));
+            assert_eq!(editor_chips(&chat, cx).len(), 1, "{mention}");
+        }
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                e.replace_text_in_range(None, "日本", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        let draft = format!("{mention} 日本");
+        assert_eq!(text(&chat, cx), draft);
+        assert_eq!(caret_range(&chat, cx), draft.len()..draft.len());
+        assert_eq!(editor_chips(&chat, cx).len(), 1, "{mention}");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), mention);
+        cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+        cx.simulate_keystrokes("backspace");
+    }
+}

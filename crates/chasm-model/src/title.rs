@@ -115,11 +115,8 @@ fn title_mentions(text: &str) -> (String, Option<String>) {
 
 /// The path of the file mention `rest` starts with, and its length.
 fn mention_at(rest: &str) -> Option<(&str, usize)> {
-    if let Some(quoted) = rest.strip_prefix("@\"") {
-        let close = quoted
-            .find(['"', '\n'])
-            .filter(|&j| quoted[j..].starts_with('"'))?;
-        return (close > 0).then(|| (&quoted[..close], close + 3));
+    if rest.starts_with("@\"") {
+        return crate::quoted_path(rest).filter(|(path, _)| !path.is_empty());
     }
     let word = &rest[1..rest.find(char::is_whitespace).unwrap_or(rest.len())];
     let word = word.trim_end_matches([',', ';', ':', '!', '?', ')', ']', '}', '.', '\'']);

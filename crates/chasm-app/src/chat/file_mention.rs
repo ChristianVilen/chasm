@@ -265,6 +265,7 @@ pub fn editor_chip(range: Range<usize>, look: &Look) -> chasm_editor::Chip {
         background,
         border: Some(border),
         tooltip: Some(look.tip.clone().into()),
+        held: true,
     }
 }
 

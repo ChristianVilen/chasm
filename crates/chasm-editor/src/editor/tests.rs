@@ -26,6 +26,7 @@ fn deleting_a_chip_does_not_join_the_next_backspace(cx: &mut gpui::TestAppContex
             background: gpui::blue(),
             border: None,
             tooltip: None,
+            held: false,
         };
         for selection in [2..2, 2..7] {
             editor.set_chips(vec![chip.clone()], cx);
@@ -61,6 +62,7 @@ fn clearing_expired_styles_releases_storage_without_reshaping(cx: &mut gpui::Tes
             background: gpui::blue(),
             border: None,
             tooltip: Some("path".into()),
+            held: false,
         };
         editor.set_chips(vec![chip], cx);
         editor.set_emphasis(vec![(5..8, gpui::red())], cx);

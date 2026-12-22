@@ -82,7 +82,9 @@ pub fn write_primary_text_if_current(cx: &mut App, generation: u64, text: impl I
         cx.write_to_primary(ClipboardItem::new_string(text));
     }
 }
-use crate::buffer::{Affinity, Buffer, Selection, offset_from_utf16, offset_to_utf16};
+use crate::buffer::{
+    Affinity, Buffer, Edits, Selection, normalize_line_endings, offset_from_utf16, offset_to_utf16,
+};
 use crate::chips::{self, Chip};
 use crate::element::{EditorElement, Layout};
 use crate::movement::RowGeometry;
@@ -423,6 +425,16 @@ pub struct Editor {
     /// [`Editor::set_emphasis`].
     pub(crate) emphasis: Option<Decorations>,
     chips: Option<Chips>,
+    /// How chips are kept apart from the text; see
+    /// [`Editor::set_chip_spacing`].
+    chip_spacing: Option<ChipSpacing>,
+    /// Where the held chips are, followed through edits until the host
+    /// sets the chips again.
+    held: Vec<Range<usize>>,
+    /// Held chips in the text just pasted.
+    pasted_chips: Vec<Range<usize>>,
+    /// The text was edited and its chips aren't spaced since.
+    unspaced: bool,
     /// Changes to chips or emphasis can reshape lines without editing text.
     pub(crate) shaping_epoch: u64,
     /// Builds a chip's tooltip from its text.
@@ -438,6 +450,27 @@ pub struct Editor {
 /// Builds the view of a chip's tooltip from its text and the chip's
 /// bounds on the row the pointer is on, in window coordinates.
 pub type ChipTip = Rc<dyn Fn(SharedString, Bounds<Pixels>, &mut Window, &mut App) -> gpui::AnyView>;
+
+/// What the host knows of the text its chips stand for; see
+/// [`Editor::set_chip_spacing`].
+struct ChipSpacing {
+    gaps: Box<ChipGaps>,
+    pasted: Box<ChipsInText>,
+}
+
+/// Where a text needs a space, for the chips at the ranges given.
+type ChipGaps = dyn Fn(&str, &[Range<usize>]) -> Vec<usize>;
+/// Where a text has chips.
+type ChipsInText = dyn Fn(&str) -> Vec<Range<usize>>;
+
+/// The last text copied from an editor with held chips in it, and where
+/// they are in it.
+struct CopiedChips {
+    text: String,
+    chips: Vec<Range<usize>>,
+}
+
+impl gpui::Global for CopiedChips {}
 
 /// Ranges of the text shown as chips; see [`Editor::set_chips`].
 pub(crate) struct Chips {
@@ -501,6 +534,10 @@ impl Editor {
             decorations: None,
             emphasis: None,
             chips: None,
+            chip_spacing: None,
+            held: Vec::new(),
+            pasted_chips: Vec::new(),
+            unspaced: false,
             shaping_epoch: 0,
             chip_tip: None,
             reported_head: 0,
@@ -742,6 +779,12 @@ impl Editor {
     pub fn set_chips(&mut self, chips: Vec<Chip>, cx: &mut Context<Self>) {
         let revision = self.buffer.revision();
         let chips = chips::valid(self.buffer.text(), chips);
+        // Text being composed may touch a chip until it is committed.
+        if !self.is_composing() {
+            self.held = (chips.iter().filter(|c| c.held))
+                .map(|c| c.range.clone())
+                .collect();
+        }
         if self.chips() == chips {
             if chips.is_empty() {
                 self.chips = None;
@@ -771,6 +814,89 @@ impl Editor {
         tip: impl Fn(SharedString, Bounds<Pixels>, &mut Window, &mut App) -> gpui::AnyView + 'static,
     ) {
         self.chip_tip = Some(Rc::new(tip));
+    }
+
+    /// Keeps held chips apart from what is typed, pasted or left against
+    /// them. After each user edit `gaps` is given the text and where the held
+    /// chips are in it, and says where it needs a space for them to stay
+    /// chips, ascending; the spaces are part of the edit. `pasted` says
+    /// which parts of a pasted text are chips wherever they are pasted.
+    pub fn set_chip_spacing(
+        &mut self,
+        gaps: impl Fn(&str, &[Range<usize>]) -> Vec<usize> + 'static,
+        pasted: impl Fn(&str) -> Vec<Range<usize>> + 'static,
+    ) {
+        self.chip_spacing = Some(ChipSpacing {
+            gaps: Box::new(gaps),
+            pasted: Box::new(pasted),
+        });
+    }
+
+    /// Where the held chips are in the current text, also those that text
+    /// being composed touches.
+    pub fn held_chips(&self) -> &[Range<usize>] {
+        &self.held
+    }
+
+    /// Follows the held chips through the edits since the last call, and
+    /// puts in the spaces they need once no text is being composed.
+    fn space_chips(&mut self) {
+        match self.buffer.take_edits() {
+            Edits::Replaced => {
+                self.held.clear();
+                self.unspaced = false;
+            }
+            Edits::Each(edits) => {
+                for (range, new) in &edits {
+                    chips::follow(&mut self.held, range, *new);
+                }
+                self.unspaced |= !edits.is_empty();
+            }
+        }
+        self.held.append(&mut self.pasted_chips);
+        if !self.unspaced || self.is_composing() {
+            return;
+        }
+        self.unspaced = false;
+        let Some(spacing) = self.chip_spacing.as_ref().filter(|_| !self.held.is_empty()) else {
+            return;
+        };
+        self.held.sort_by_key(|r| r.start);
+        let gaps = (spacing.gaps)(self.buffer.text(), &self.held);
+        if gaps.is_empty() {
+            return;
+        }
+        self.buffer.insert_spaces(&gaps);
+        for range in &mut self.held {
+            let before = gaps.iter().filter(|at| **at <= range.start).count();
+            *range = range.start + before..range.end + before;
+        }
+    }
+
+    /// The held chips a paste of `text` brings, by where they are in it.
+    fn chips_in_paste(&self, text: &str, cx: &App) -> Vec<Range<usize>> {
+        let Some(spacing) = &self.chip_spacing else {
+            return Vec::new();
+        };
+        match cx.try_global::<CopiedChips>() {
+            Some(copied) if copied.text == text => copied.chips.clone(),
+            _ => (spacing.pasted)(text),
+        }
+    }
+
+    /// Remembers the held chips in the selection, about to be copied.
+    fn remember_chips(&self, cx: &mut App) {
+        let selection = self.selected_range();
+        let chips: Vec<_> = (self.held.iter())
+            .filter(|r| selection.start <= r.start && r.end <= selection.end)
+            .map(|r| r.start - selection.start..r.end - selection.start)
+            .collect();
+        if !chips.is_empty() {
+            cx.set_global(CopiedChips {
+                text: self.buffer.selected_text().to_owned(),
+                chips,
+            });
+        }
     }
 
     /// The chips shown: none until set again after an edit.
@@ -878,6 +1004,7 @@ impl Editor {
         autoscroll: bool,
         cx: &mut Context<Self>,
     ) {
+        self.space_chips();
         let revision = self.buffer.revision();
         let edited = revision != self.reported_revision;
         // No end of the selection rests inside a chip.
@@ -1040,6 +1167,7 @@ impl Editor {
         let text = self.buffer.selected_text();
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            self.remember_chips(cx);
         }
     }
 
@@ -1047,6 +1175,7 @@ impl Editor {
         if self.read_only {
             return;
         }
+        self.remember_chips(cx);
         if let Some(text) = self.buffer.cut() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.after_change(Some(window), true, cx);
@@ -1073,7 +1202,7 @@ impl Editor {
             return;
         }
         if let Some(text) = item.text().filter(|text| !text.is_empty()) {
-            self.user_edit(window, cx, |b| b.paste(&text));
+            self.paste_text(&text, window, cx);
         }
     }
 
@@ -1102,7 +1231,12 @@ impl Editor {
     /// Inserts `text` at the selection, as a paste of it would.
     pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.read_only && !text.is_empty() {
-            self.user_edit(window, cx, |b| b.paste(text));
+            let text = normalize_line_endings(text);
+            let start = self.selected_range().start;
+            self.pasted_chips = (self.chips_in_paste(&text, cx).into_iter())
+                .map(|r| start + r.start..start + r.end)
+                .collect();
+            self.user_edit(window, cx, |b| b.paste(&text));
         }
     }
 

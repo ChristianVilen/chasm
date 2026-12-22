@@ -71,6 +71,91 @@ fn tokens_in(text: &str, scheme: Option<&str>) -> Vec<Found> {
     out
 }
 
+/// Where `text` needs a space for each of `held`, ranges that are mentions
+/// on their own, to be one in it, ascending. Text after a mention is set
+/// apart from the punctuation that may follow one, too: `@a.rs,b` becomes
+/// `@a.rs, b`, but `@a.rs's` becomes `@a.rs 's`.
+pub fn gaps(text: &str, held: &[Range<usize>]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let found = tokens(text);
+    for range in held {
+        // A quoted path is a mention with text right after it, too, but
+        // chips take text alike.
+        let runs_on = text[range.end..].starts_with(|c: char| {
+            text[..range.end].ends_with('"') && !c.is_whitespace() && !TRAILING.contains(&c)
+        });
+        if !runs_on && found.iter().any(|t| t.range == *range) {
+            continue;
+        }
+        let spaced = |at: usize| {
+            text[..at].ends_with(char::is_whitespace) || text[at..].starts_with(char::is_whitespace)
+        };
+        if range.start > 0
+            && !spaced(range.start)
+            && tokens(&text[..range.end])
+                .last()
+                .is_none_or(|t| t.range != *range)
+        {
+            out.push(range.start);
+        }
+        let whole = 0..range.len();
+        if runs_on || (tokens(&text[range.start..]).first()).is_none_or(|t| t.range != whole) {
+            let after = &text[range.end..];
+            let mark = after.len() - after.trim_start_matches(TRAILING).len();
+            let at = match after[..mark].contains('\'') {
+                true => range.end,
+                false => range.end + mark,
+            };
+            if at < text.len() && !spaced(at) {
+                out.push(at);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// [`tokens`], with those of `held` that text being composed touches still
+/// mentions.
+pub fn tokens_held(text: &str, held: &[Range<usize>]) -> Vec<Found> {
+    let gaps = gaps(text, held);
+    if gaps.is_empty() {
+        return tokens(text);
+    }
+    let mut spaced = text.to_owned();
+    for &at in gaps.iter().rev() {
+        spaced.insert(at, ' ');
+    }
+    // The nth space is at its gap and the n spaces before it.
+    let back = |offset: usize| {
+        let before = (gaps.iter().enumerate())
+            .filter(|(n, at)| **at + n < offset)
+            .count();
+        offset - before
+    };
+    (tokens(&spaced).into_iter())
+        .map(|t| Found {
+            range: back(t.range.start)..back(t.range.end),
+            ..t
+        })
+        .collect()
+}
+
+/// The sessions, worktrees and git references in `text`, which nothing but
+/// a mention is written like. A path's `@name` may be part of an address.
+pub fn whole_references(text: &str) -> Vec<Range<usize>> {
+    (tokens(text).into_iter())
+        .filter(|t| {
+            matches!(
+                t.kind,
+                Token::Session(_) | Token::Worktree(_) | Token::Git(_)
+            )
+        })
+        .map(|t| t.range)
+        .collect()
+}
+
 fn prefixed_tokens(text: &str) -> Vec<Found> {
     let mut out = Vec::new();
     let mut words = text.char_indices().peekable();
@@ -116,18 +201,15 @@ fn prefixed_tokens(text: &str) -> Vec<Found> {
         if GitReference::looks_like(rest) {
             continue;
         }
-        if let Some(quoted) = rest.strip_prefix("@\"") {
-            let Some(close) = quoted
-                .find(['"', '\n'])
-                .filter(|&j| quoted[j..].starts_with('"'))
-            else {
+        if rest.starts_with("@\"") {
+            let Some((path, len)) = chasm_model::quoted_path(rest) else {
                 continue;
             };
-            let end = i + 2 + close + 1;
-            if close > 0 {
+            let end = i + len;
+            if !path.is_empty() {
                 out.push(Found {
                     range: i..end,
-                    kind: Token::Path(quoted[..close].to_owned()),
+                    kind: Token::Path(path.to_owned()),
                 });
             }
             // Skip past the closing quote.
@@ -398,5 +480,66 @@ mod tests {
         assert!(!mentionable("a\"b.rs"));
         assert!(!mentionable("a\nb.rs"));
         assert!(mentionable("a b.rs"));
+    }
+
+    fn spaced(text: &str, chip: &str) -> String {
+        let at = text.find(chip).unwrap();
+        let mut out = text.to_owned();
+        let held = at..at + chip.len();
+        for gap in gaps(text, std::slice::from_ref(&held)).into_iter().rev() {
+            out.insert(gap, ' ');
+        }
+        out
+    }
+
+    #[test]
+    fn a_held_mention_gets_only_the_spaces_it_needs() {
+        let session = "@session:01JQ5N2Z8X6Y7W3V4T5S6R7Q8P";
+        let commit = GitReference::commit("6c15e8d0a1b2", "fix it").text();
+        for chip in ["@src/a.rs", "@\"a b.md\"", session, &commit] {
+            for (before, after, want) in [
+                ("", "", "{}"),
+                ("see ", " now", "see {} now"),
+                ("see ", ", now", "see {}, now"),
+                ("work", "", "work {}"),
+                ("(", ")", "( {})"),
+                ("work", "work", "work {} work"),
+                ("é", "é", "é {} é"),
+                ("a\n", "\nb", "a\n{}\nb"),
+            ] {
+                let text = format!("{before}{chip}{after}");
+                let out = spaced(&text, chip);
+                assert_eq!(out, want.replace("{}", chip));
+                assert!(found(&out).iter().any(|(t, _)| *t == chip), "{out}");
+            }
+        }
+        // Punctuation that would become part of the path or the ID.
+        for chip in ["@src/a.rs", session] {
+            assert_eq!(spaced(&format!("{chip},b"), chip), format!("{chip}, b"));
+            assert_eq!(spaced(&format!("{chip}'s"), chip), format!("{chip} 's"));
+            assert_eq!(spaced(&format!("{chip}#3"), chip), format!("{chip} #3"));
+        }
+        // Two against each other share one space.
+        assert_eq!(gaps("@a.rs@b.rs", &[0..5, 5..10]), [5]);
+    }
+
+    #[test]
+    fn a_held_mention_that_text_touches_is_found_where_it_is() {
+        let text = "wo@a.rs@b.rs";
+        assert_eq!(tokens(text), []);
+        let ranges: Vec<_> = (tokens_held(text, &[2..7, 7..12]).into_iter())
+            .map(|t| t.range)
+            .collect();
+        assert_eq!(ranges, [2..7, 7..12]);
+    }
+
+    #[test]
+    fn a_quote_opened_before_a_mention_leaves_it_one() {
+        let commit = GitReference::commit("6c15e8d0a1b2", "fix it").text();
+        for mention in ["@\"a b.md\"", &commit] {
+            let text = format!("@\" {mention}");
+            assert_eq!(found(&text).len(), 1);
+            assert_eq!(found(&text)[0].0, mention);
+        }
     }
 }

@@ -23,6 +23,9 @@ pub struct Chip {
     pub border: Option<Hsla>,
     /// Shown on hover.
     pub tooltip: Option<SharedString>,
+    /// It stays a chip whatever is typed against it; see
+    /// [`crate::Editor::set_chip_spacing`].
+    pub held: bool,
 }
 
 /// Room at either end of a chip's label, inside its box.
@@ -188,6 +191,18 @@ pub(crate) fn deleted(ranges: &[Range<usize>], head: usize, forward: bool) -> Op
         .cloned()
 }
 
+/// Where the chips at `ranges` are after an edit put `new` bytes in place
+/// of `edit`; one it reached into is gone.
+pub(crate) fn follow(ranges: &mut Vec<Range<usize>>, edit: &Range<usize>, new: usize) {
+    ranges.retain_mut(|r| {
+        if edit.end <= r.start {
+            *r = r.start - edit.len() + new..r.end - edit.len() + new;
+            return true;
+        }
+        r.end <= edit.start
+    });
+}
+
 /// `range` grown to take in the chips of `ranges` it reaches into.
 pub(crate) fn widen(ranges: &[Range<usize>], range: Range<usize>) -> Range<usize> {
     let mut out = range;
@@ -301,6 +316,7 @@ mod tests {
             background: gpui::black(),
             border: None,
             tooltip: None,
+            held: false,
         };
         let text = "é abc def";
         let kept = valid(
@@ -322,6 +338,7 @@ mod tests {
             background: gpui::black(),
             border: None,
             tooltip: None,
+            held: false,
         };
         let shown: String = display_parts(&chip).into_iter().map(|(t, _)| t).collect();
         assert_eq!(shown, "\u{202F}\u{2007}\u{2007}a\u{a0}b\u{a0}c\u{202F}");

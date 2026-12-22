@@ -368,6 +368,7 @@ impl ChatView {
                     }]
                 )
             });
+            editor.set_chip_spacing(mentions::gaps, mentions::whole_references);
             let end = text.len();
             editor.select_range(end..end, cx);
             editor
@@ -691,8 +692,10 @@ impl ChatView {
         let at = completion::trigger(editor.text(), selection.clone())
             .filter(|t| t.kind == Kind::File)
             .map(|t| t.range.start);
+        // Typing after a chip, such as a full stop, doesn't open it.
+        let held = at.is_some_and(|at| editor.held_chips().iter().any(|r| r.start == at));
         let menu = &mut self.completing;
-        let typed = edited && len > menu.typed_len;
+        let typed = edited && len > menu.typed_len && !held;
         menu.typed_len = len;
         menu.typing = match menu.typing {
             Some(start) if at == Some(start) => Some(start),
@@ -732,7 +735,7 @@ impl ChatView {
         let mut pills = Vec::new();
         let mut emphasis = Vec::new();
         let mut chips = Vec::new();
-        for token in mentions::tokens(&text) {
+        for token in mentions::tokens_held(&text, self.editor.read(cx).held_chips()) {
             match &token.kind {
                 mentions::Token::Path(path) => {
                     if self.completing.typing == Some(token.range.start) {
@@ -743,7 +746,11 @@ impl ChatView {
                         continue;
                     };
                     let kind = file_mention::kind(&m.path, cx);
-                    chips.push(file_mention::editor_chip(token.range, &m.look(kind)));
+                    let mut chip = file_mention::editor_chip(token.range, &m.look(kind));
+                    // Text such as `@host`, which names no file, can still
+                    // become part of a word.
+                    chip.held = kind != Some(file_mention::Kind::Missing);
+                    chips.push(chip);
                 }
                 mentions::Token::Worktree(w) => {
                     chips.push(file_mention::editor_chip(

@@ -110,6 +110,17 @@ pub struct Buffer {
     last_edit: Option<Instant>,
     now: Box<dyn Fn() -> Instant>,
     revision: u64,
+    edits: Edits,
+}
+
+/// How the text changed since [`Buffer::take_edits`] was last called.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Edits {
+    /// By these edits in order: the range replaced and the length of what
+    /// replaced it.
+    Each(Vec<(Range<usize>, usize)>),
+    /// Loaded, or moved through the history.
+    Replaced,
 }
 
 impl Buffer {
@@ -130,6 +141,7 @@ impl Buffer {
             last_edit: None,
             now: Box::new(now),
             revision: 0,
+            edits: Edits::Each(Vec::new()),
         }
     }
 
@@ -169,6 +181,7 @@ impl Buffer {
         self.redo.clear();
         self.last_edit = None;
         self.revision += 1;
+        self.edits = Edits::Replaced;
     }
 
     /// Moving the selection ends typing and deletion runs and resets the
@@ -244,6 +257,7 @@ impl Buffer {
         let text = normalize_line_endings(text);
         let (range, new) = diff(&self.text, &text);
         self.edit(range, new, EditKind::Atomic, SelectionAfter::Map);
+        self.edits = Edits::Replaced;
     }
 
     /// Replaces the selection (or the IME composition) with typed text.
@@ -297,6 +311,9 @@ impl Buffer {
         };
         self.text.replace_range(range.clone(), new);
         self.revision += 1;
+        if let Edits::Each(edits) = &mut self.edits {
+            edits.push((range.clone(), new.len()));
+        }
         self.marked = None;
 
         self.selection = match selection_after {
@@ -322,6 +339,59 @@ impl Buffer {
         self.goal_x = None;
         self.record(change, kind, before);
         true
+    }
+
+    pub(crate) fn take_edits(&mut self) -> Edits {
+        std::mem::replace(&mut self.edits, Edits::Each(Vec::new()))
+    }
+
+    /// Puts a space at each of `offsets`, in ascending order, as part of
+    /// the last edit: undoing it takes them out too. Each is at an end of
+    /// what the edit put in, inside it, or beyond it. A caret at one stays
+    /// before it, or goes after it when the edit deleted forwards, so a
+    /// deleted space the text needs is stepped over.
+    pub(crate) fn insert_spaces(&mut self, offsets: &[usize]) {
+        let Some(top) = self.undo.last_mut().filter(|t| !t.changes.is_empty()) else {
+            return;
+        };
+        let forward = top.kind == EditKind::DeleteForward;
+        for &at in offsets.iter().rev() {
+            self.text.insert(at, ' ');
+            let moved =
+                |offset: usize| offset + usize::from(offset > at || (forward && offset == at));
+            self.selection.anchor = moved(self.selection.anchor);
+            self.selection.head = moved(self.selection.head);
+            let space = |start| Change {
+                start,
+                old: String::new(),
+                new: " ".to_owned(),
+            };
+            // The space goes in before the last change, or as part of it,
+            // so typing goes on joining that change.
+            let last = top.changes.len() - 1;
+            let change = &mut top.changes[last];
+            let end = change.start + change.new.len();
+            if top.kind == EditKind::Ime {
+                top.changes.push(space(at));
+            } else if (change.start == at && change.new.is_empty())
+                || (change.start < at && at < end)
+            {
+                change.new.insert(at - change.start, ' ');
+            } else if at <= change.start {
+                change.start += 1;
+                top.changes.insert(last, space(at));
+            } else {
+                let start = at - change.new.len() + change.old.len();
+                top.changes.insert(last, space(start));
+            }
+        }
+        top.changes.retain(|c| c.old != c.new);
+        top.after = self.selection;
+        if top.changes.is_empty() && top.mark.is_none() {
+            self.undo.pop();
+            self.last_edit = None;
+        }
+        self.revision += 1;
     }
 
     fn record(&mut self, change: Change, kind: EditKind, before: Selection) {
@@ -482,6 +552,7 @@ impl Buffer {
 
     fn finish_history_step(&mut self) {
         self.revision += 1;
+        self.edits = Edits::Replaced;
         self.goal_x = None;
         self.last_edit = None;
     }
