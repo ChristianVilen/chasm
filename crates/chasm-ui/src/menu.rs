@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use crate::emoji::{Emoji, is_emoji};
+use crate::in_view::{in_view, width_of};
 use crate::shadow;
 use crate::tokens::ty::{self, Typed};
 use crate::tokens::{REM, border, color, motion, r, radius};
@@ -357,6 +358,22 @@ fn lead<A>(item: &MenuItem<A>, checks: bool) -> Lead<'_> {
     }
 }
 
+/// A menu of more rows than this builds only those in view. Building one
+/// takes far more memory than its text, which GPUI and the allocator keep
+/// once the menu has closed.
+const IN_VIEW_ONLY: usize = 50;
+
+/// How many of the rows with the longest text are measured for the width
+/// of a menu that builds only those in view.
+const WIDTH_ROWS: usize = 3;
+
+/// The characters an item's row draws on its line.
+fn text_len<A>(item: &MenuItem<A>) -> usize {
+    let len = |text: &SharedString| text.chars().count();
+    len(&item.label).max(item.subtitle.as_ref().map_or(0, len))
+        + item.detail.as_ref().map_or(0, len)
+}
+
 /// How many characters a filter needs to find unlisted rows: one alone
 /// would draw a large part of a long list.
 const UNLISTED_MIN: usize = 2;
@@ -614,7 +631,7 @@ const ASIDE_MAX: f32 = 140.;
 
 #[derive(IntoElement)]
 pub struct MenuPanel<A: Clone + 'static> {
-    items: Vec<MenuItem<A>>,
+    items: Rc<[MenuItem<A>]>,
     on_pick: Pick<A>,
     on_dismiss: Dismiss,
     on_select: Option<Select<A>>,
@@ -721,7 +738,7 @@ pub fn menu_panel<A: Clone + 'static>(
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> MenuPanel<A> {
     MenuPanel {
-        items: items.to_vec(),
+        items: items.into(),
         on_pick: Rc::new(on_pick),
         on_dismiss: Rc::new(on_dismiss),
         on_select: None,
@@ -1091,12 +1108,12 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .child("No match"),
             );
         }
-        let mut foot = Vec::new();
-        for (ix, item) in self.items.iter().enumerate() {
-            if !visible[ix] {
-                continue;
-            }
-            let row = match &item.action {
+        let drawn: Vec<usize> = (0..self.items.len()).filter(|ix| visible[*ix]).collect();
+        let (drawn, below): (Vec<_>, Vec<_>) = drawn.into_iter().partition(|ix| *ix < scrolled);
+        let (items, row_state) = (self.items.clone(), state.clone());
+        let row = move |ix: usize| {
+            let item = &items[ix];
+            match &item.action {
                 None if item.heading && described.is_some() => {
                     div()
                         .id(("menu-heading", ix))
@@ -1140,7 +1157,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .py(r(4.))
                     .child(div().h(border::HAIRLINE).bg(color::border()))
                     .on_mouse_move({
-                        let state = state.clone();
+                        let state = row_state.clone();
                         move |_, _, cx| {
                             state.update(cx, |state, cx| {
                                 if state.selected.take().is_some() {
@@ -1153,7 +1170,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 Some(action) => {
                     let action = action.clone();
                     let pick = pick.clone();
-                    let state = state.clone();
+                    let state = row_state.clone();
                     let enabled = item.enabled;
                     let row = div()
                         .id(("menu-item", ix))
@@ -1313,11 +1330,26 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             .into_any_element()
                     }
                 }
-            };
-            match ix < scrolled {
-                true => rows = rows.child(row),
-                false => foot.push(row),
             }
+        };
+        let foot: Vec<_> = below.iter().map(|ix| row(*ix)).collect();
+        if drawn.len() > IN_VIEW_ONLY {
+            // The rows out of view keep their place, not their width, so
+            // those with the longest text give the menu its own.
+            let mut longest = drawn.clone();
+            longest.sort_by_key(|ix| std::cmp::Reverse(text_len(&self.items[*ix])));
+            let widest = longest.iter().take(WIDTH_ROWS).map(|ix| row(*ix));
+            let widest = width_of(widest);
+            let row = Rc::new(row);
+            rows = rows.children(drawn.iter().map(|&ix| {
+                let height = r(row_height(&self.items[ix], described.is_some()));
+                let row = row.clone();
+                in_view(height, move || row(ix))
+            }));
+            // Last, as a row is scrolled to by its place among the children.
+            rows = rows.child(widest);
+        } else {
+            rows = rows.children(drawn.iter().map(|ix| row(*ix)));
         }
         if let Some(placeholder) = &self.filter {
             panel = panel.child(
@@ -1915,6 +1947,45 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.1), None);
         cx.simulate_keystrokes("down enter");
         assert_eq!(view.read_with(cx, |v, _| v.1), Some(0));
+    }
+
+    /// The items of `Long(200)`, one of them much longer than the others.
+    struct Wide;
+
+    impl gpui::Render for Wide {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            let mut items = Long(200).items();
+            items[150].label = "an item with quite a long name".into();
+            gpui::div()
+                .flex()
+                .child(super::menu_panel(&items, |_, _, _| {}, |_, _| {}))
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_menu_builds_only_the_rows_in_view(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (_, cx) = cx.add_window_view(|_, _| Wide);
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
+        let first = cx.debug_bounds("menu-item-1").expect("the row is drawn");
+        assert_eq!(first.size.width, panel.size.width - gpui::px(2. * INSET));
+        assert!(cx.debug_bounds("menu-item-150").is_none());
+        // Up wraps to the last row, which is built as it comes into view.
+        cx.simulate_keystrokes("up");
+        assert!(cx.debug_bounds("menu-item-1").is_none());
+        let last = cx.debug_bounds("menu-item-200").expect("the row is drawn");
+        assert!(last.bottom() <= panel.bottom());
+        // The menu is as wide as its widest row wherever it is scrolled.
+        wheel(cx, -50. * ROW_HEIGHT);
+        assert!(cx.debug_bounds("menu-item-150").is_some());
+        assert_eq!(cx.debug_bounds("menu-panel"), Some(panel));
+        assert!(panel.size.width > gpui::px(220.), "{panel:?}");
     }
 
     #[gpui::test]
