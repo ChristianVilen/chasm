@@ -64,6 +64,8 @@ mod toasts;
 mod view_file_tests;
 #[cfg(test)]
 mod watch_tests;
+#[cfg(test)]
+mod worker_row_tests;
 mod worktree_log;
 pub(crate) use worktree_log::ago;
 #[cfg(test)]

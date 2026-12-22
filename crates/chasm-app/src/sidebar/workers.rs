@@ -7,6 +7,7 @@
 //! the lead's own line.
 
 use super::*;
+use chasm_ui::fade::Hover;
 use focus::{Worker, Workers};
 
 /// How much more a worker's row holds before its diff stats than a
@@ -227,7 +228,9 @@ fn branch_color(tail: bool, attention: Option<Rgba>, selected: bool) -> Rgba {
 
 /// A worker's row: its number and status, its branch with the tail that
 /// tells it from its siblings bright, its diff and its time. Its title
-/// shows in its hover card.
+/// shows in its hover card. Hovered, a session line's buttons cover its
+/// diff and time, or stand before what a merge, a setup or a question says
+/// there.
 fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let l = &w.line;
     let LineKind::Agent(a) = &l.kind else {
@@ -246,6 +249,8 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let (common, tail) = label.split_at(w.tail.min(label.len()));
     let tail_color = branch_color(w.tail > 0, needs.then_some(color), selected);
     let branch = div()
+        .debug_selector(|| format!("worker-branch-{}", a.id))
+        .relative()
         .flex_1()
         .min_w_0()
         .flex()
@@ -285,9 +290,10 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
             .map(|d| peek::quiets(d, cx.props.peek)),
     };
     // The branch takes the title's place, so spell out an open question.
+    let asks = glyph == Icon::StatusAsk && needs && diff.is_none();
     let time = row.filter(|_| diff.is_none()).and_then(|r| {
         let id = SharedString::from(format!("time-{}", a.id));
-        if glyph == Icon::StatusAsk && needs {
+        if asks {
             let label = match r.status {
                 SessionStatus::Working {} => "Question",
                 _ => "Waiting",
@@ -297,6 +303,17 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
             clock::slot(r, cx.now_ms).map(|slot| time_slot(id, slot))
         }
     });
+    let group = SharedString::from(format!("ag-{}", a.id));
+    let actions = session_actions(a, &group, selected, cx);
+    let end = (diff.is_some() || time.is_some())
+        .then(|| div().flex_none().children(diff).children(time))
+        .map(|d| d.debug_selector(|| format!("worker-end-{}", a.id)));
+    // What the end says of a merge, a setup or a question stays in view and
+    // in reach: the strip stands before it, over the branch's end.
+    let (before, over, end) = match op.is_some() || asks {
+        true => (actions, None, end),
+        false => (None, actions, end.map(|d| covered(d, a, &group, cx))),
+    };
     let selection = l.selection();
     let on_event = cx.on_event.clone();
     let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected)
@@ -310,6 +327,8 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     };
     let merge = (cx.props.ops.get(&w.worktree)).and_then(|op| op.merge.as_ref());
     peek::hook_worker(frame, a, selected, cx.props, self::detail, cx.now_ms, merge)
+        .group(group.clone())
+        .child(Hover::probe(group))
         .child(
             l1().gap(style::r(7.))
                 .child(shortcut(l.shortcut, selected))
@@ -317,9 +336,9 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
                 .child(tic(
                     icon(Icon::Branch, style::icon::I13).text_color(style::muted())
                 ))
-                .child(branch)
-                .children(diff)
-                .children(time),
+                .child(branch.children(before))
+                .children(end)
+                .children(over),
         )
         // Its glyph sits a gap narrower than an agent line's.
         .children(row.and_then(|r| subagent_rows(r, GUIDE - 1., cx)))

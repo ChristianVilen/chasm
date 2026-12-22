@@ -213,14 +213,7 @@ pub(super) fn agent_line(
     let recede = cause.is_none() && !selected;
     let title_text = model::agent_name(row);
     let group_name = SharedString::from(format!("ag-{}", a.id));
-    let can_act = cx.props.can_act && row.is_some();
-    // The hover strip covers the line's end; what it covers hides, so
-    // nothing shows through its fade.
-    let covered = |d: Div| {
-        d.when(can_act, |d| {
-            d.group_hover(group_name.clone(), |s| s.invisible())
-        })
-    };
+    let covered = |d: Div| covered(d, a, &group_name, cx);
     let time = row.and_then(|r| clock::slot(r, cx.now_ms)).map(|slot| {
         let label = time_slot(SharedString::from(format!("time-{}", a.id)), slot);
         covered(div().flex_none().child(label))
@@ -244,28 +237,7 @@ pub(super) fn agent_line(
         }
     });
     let buttons = strip_buttons(row);
-    let actions = row.filter(|_| can_act).map(|row| {
-        let id = a.id;
-        let on_archive = cx.on_event.clone();
-        // Archive shows only while its menu would offer it.
-        let archive = menu::can_archive(row, (cx.props.menu_ctx)(id)).then(|| {
-            row_button(
-                SharedString::from(format!("archive-{id}")),
-                Icon::Check,
-                "Archive",
-            )
-            .on_click(move |_: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_archive(SidebarEvent::Act(id, FocusOp::Archive), window, cx)
-            })
-        });
-        peek::quiets(
-            row_actions(&group_name, selected, gpui::Rems::ZERO)
-                .child(menu_button(id, cx))
-                .children(archive),
-            cx.props.peek,
-        )
-    });
+    let actions = session_actions(a, &group_name, selected, cx);
     let no_window = a.detached.then(|| {
         marker(
             SharedString::from(format!("no-window-{}", a.id)),
@@ -370,6 +342,45 @@ pub(super) fn agent_line(
                 .children(actions),
         )
         .children(row.and_then(|r| subagent_rows(r, GUIDE, cx)))
+}
+
+/// The hover strip of a session's line or row, shown while its `group` is
+/// hovered: its menu, and Archive while that menu would offer it. `None`
+/// while nothing can be done to the session.
+pub(super) fn session_actions(
+    a: &AgentLine,
+    group: &SharedString,
+    selected: bool,
+    cx: &Ctx,
+) -> Option<Div> {
+    let row = a.row.filter(|_| cx.props.can_act)?;
+    let id = a.id;
+    let on_archive = cx.on_event.clone();
+    let archive = menu::can_archive(row, (cx.props.menu_ctx)(id)).then(|| {
+        row_button(
+            SharedString::from(format!("archive-{id}")),
+            Icon::Check,
+            "Archive",
+        )
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_archive(SidebarEvent::Act(id, FocusOp::Archive), window, cx)
+        })
+    });
+    Some(peek::quiets(
+        row_actions(group, selected, gpui::Rems::ZERO)
+            .child(menu_button(id, cx))
+            .children(archive),
+        cx.props.peek,
+    ))
+}
+
+/// `d`, which the session's hover strip covers: it hides while the strip
+/// shows, so nothing shows through the strip's fade.
+pub(super) fn covered(d: Div, a: &AgentLine, group: &SharedString, cx: &Ctx) -> Div {
+    d.when(cx.props.can_act && a.row.is_some(), |d| {
+        d.group_hover(group.clone(), |s| s.invisible())
+    })
 }
 
 /// Where an agent line's subagent guide stands: under its status glyph,
@@ -896,8 +907,10 @@ pub(super) fn row_actions(group: &SharedString, selected: bool, right: gpui::Rem
 /// A button of a hover strip: `glyph`, muted until hovered, and `tip`.
 pub(super) fn row_button(id: SharedString, glyph: Icon, tip: &'static str) -> Stateful<Div> {
     let group = SharedString::from(format!("{id}-button"));
+    let selector = id.clone();
     div()
         .id(id)
+        .debug_selector(move || selector.to_string())
         .group(group.clone())
         .flex_none()
         .w(style::r(20.))

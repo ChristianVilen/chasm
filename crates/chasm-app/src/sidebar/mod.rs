@@ -1890,12 +1890,10 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let launch = |id: &str, glyph, tip, event: SidebarEvent| {
         let on_event = cx.on_event.clone();
         let id = SharedString::from(format!("{id}-{}", group.path));
-        row_button(id.clone(), glyph, tip)
-            .debug_selector(move || id.to_string())
-            .on_click(move |_: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_event(event.clone(), window, cx)
-            })
+        row_button(id, glyph, tip).on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_event(event.clone(), window, cx)
+        })
     };
     // Opening it elsewhere is the app's own: it doesn't wait for chasmd.
     let more = row_button(
