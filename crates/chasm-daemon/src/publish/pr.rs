@@ -70,7 +70,7 @@ const FOCUS_PROBE: Duration = Duration::from_secs(5);
 /// sets how many milliseconds stand for its second, so that tests wait out
 /// the push delay, the focus probe, the intervals and the retries sooner.
 /// Refs are still read every [`PROBE`], so a test can tell a focus from a
-/// probe.
+/// probe; `CHASM_TEST_PR_PROBE_MS` shortens that on its own.
 pub(crate) fn scaled(d: Duration) -> Duration {
     static UNIT_MS: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     let unit = UNIT_MS.get_or_init(|| {
@@ -369,7 +369,7 @@ impl Project {
             let wait = (REFS_RETRY * 2u32.pow(doublings)).min(REFS_RETRY_MAX);
             Some(self.probed + scaled(wait))
         } else if self.on_github {
-            Some(self.probed + PROBE)
+            Some(self.probed + crate::test_time::or_env("CHASM_TEST_PR_PROBE_MS", PROBE))
         } else {
             None
         }

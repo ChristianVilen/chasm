@@ -35,13 +35,13 @@ case "$*" in
 esac
 "#;
 
-/// A second of chasmd's schedule passes in 10 ms: an inbox is read every 3
-/// s, an unlisted project looked at again after 600 ms, and a signed-out
-/// account tried again after 6 s.
-const UNIT: (&str, &str) = ("CHASM_TEST_PR_UNIT_MS", "10");
+/// A second of chasmd's schedule passes in 5 ms: an inbox is read every
+/// 1.5 s, an unlisted project looked at again after 300 ms, and a
+/// signed-out account tried again after 3 s.
+const UNIT: (&str, &str) = ("CHASM_TEST_PR_UNIT_MS", "5");
 
 /// Longer than a scaled interval between reads.
-const PAST_A_READ: Duration = Duration::from_secs(4);
+const PAST_A_READ: Duration = Duration::from_millis(2500);
 
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -325,17 +325,11 @@ fn listing_a_project_reads_its_inbox_at_once() {
     assert!(listed.elapsed() < Duration::from_secs(30));
 }
 
-/// A level changes what counts at once; an unlisted or Off project runs no
-/// `gh`; turning it on again starts silently; the level survives closing the
-/// project and listing it again.
+/// A level changes what counts at once; an Off project runs no `gh`;
+/// turning it on again starts silently.
 #[test]
-fn levels_apply_at_once_and_off_or_unlisted_projects_run_no_gh() {
-    let mut f = Fixture::new(&[issue(1)]);
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(f.calls(), 0, "not listed");
-    f.list();
-    f.wait("the first look", |g| g.open_issues == 1);
-
+fn levels_apply_at_once_and_an_off_project_runs_no_gh() {
+    let mut f = Fixture::looked(&[issue(1)]);
     f.answer(&[issue(1), issue(2), mentioning(3)]);
     f.wait("both new issues", |g| new(g) == (2, 0));
     f.set(Some(GithubLevel::ForMe));
@@ -361,6 +355,17 @@ fn levels_apply_at_once_and_off_or_unlisted_projects_run_no_gh() {
     f.set(None);
     let g = f.wait("the answer read again", |g| g.open_issues == 4);
     assert_eq!((new(&g), g.choice), ((0, 0), None));
+}
+
+/// An unlisted project runs no `gh`, before it is first listed or once it is
+/// closed; its level survives closing it and listing it again.
+#[test]
+fn an_unlisted_project_runs_no_gh_and_keeps_its_level() {
+    let mut f = Fixture::new(&[issue(1)]);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(f.calls(), 0, "not listed");
+    f.list();
+    f.wait("the first look", |g| g.open_issues == 1);
 
     f.set(Some(GithubLevel::ForMe));
     let project = f.project.clone();
