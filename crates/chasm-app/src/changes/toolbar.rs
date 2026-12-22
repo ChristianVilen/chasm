@@ -66,6 +66,64 @@ impl ChangesView {
                 .children(crate::dev_control::maybe_target(|| "changes-by-turn"))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_by_turn(cx)))
         });
+        let departure_toggle = (changes && self.departure.has_origin()).then(|| {
+            let active = self.departure.is_active();
+            let tip = match active {
+                true => "Show the full branch history",
+                false => "Show changes made after the files departed this Mac",
+            };
+            div()
+                .id("changes-since-departure")
+                .relative()
+                .flex_none()
+                .h(style::height::H22)
+                .px(style::space::S8)
+                .mr(style::space::S4)
+                .flex()
+                .items_center()
+                .rounded(style::radius::R6)
+                .ty(style::ty::CAPTION)
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .map(|d| match active {
+                    true => d.bg(style::sel()).text_color(style::text()),
+                    false => d.text_color(style::muted()).tinted_to(style::text()),
+                })
+                .tooltip_beside(move |_, cx| crate::tooltip::keyed(tip, None::<&str>, cx))
+                .child("Since departure")
+                .on_click(cx.listener(move |this, _, _, cx| this.set_since_departure(!active, cx)))
+        });
+        let bring_back = (changes && !self.hub.read(cx).host().is_local())
+            .then(|| self.worktree.clone())
+            .flatten()
+            .map(|wt| {
+                div()
+                    .id("changes-bring-back")
+                    .relative()
+                    .flex_none()
+                    .h(style::height::H22)
+                    .px(style::space::S8)
+                    .mr(style::space::S4)
+                    .flex()
+                    .items_center()
+                    .rounded(style::radius::R6)
+                    .ty(style::ty::CAPTION)
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .text_color(style::muted())
+                    .tinted_to(style::text())
+                    .tooltip_beside(|_, cx| {
+                        crate::tooltip::keyed(
+                            "Copy changes from this remote worktree back to this Mac",
+                            None::<&str>,
+                            cx,
+                        )
+                    })
+                    .child("Bring back…")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ChangesEvent::BringBack(wt.clone()));
+                    }))
+            });
         div()
             .flex_none()
             .h(style::r(43.))
@@ -85,6 +143,8 @@ impl ChangesView {
                 d.children(self.pr_pill()).children(self.push_pill(cx))
             })
             .child(div().flex_1())
+            .children(departure_toggle)
+            .children(bring_back)
             .children(group)
             .when(changes, |d| d.child(self.header_more(cx)))
             .child(maximise)

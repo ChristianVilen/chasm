@@ -33,6 +33,7 @@ mod comment_cards;
 mod commenting;
 pub mod comments;
 mod conflict;
+mod departure;
 mod diff_view;
 mod drafts;
 mod file_list;
@@ -599,6 +600,8 @@ pub struct ChangesView {
     copied: Option<(String, Task<()>)>,
     /// A changed image at full size, over the window.
     viewer: Option<crate::chat::viewer::Viewer>,
+    /// Transfer provenance and `Since departure` comparison state.
+    departure: departure::DepartureComparison,
     focus: FocusHandle,
 }
 
@@ -785,6 +788,7 @@ impl ChangesView {
             refocus: false,
             copied: None,
             viewer: None,
+            departure: departure::DepartureComparison::new(),
             focus: cx.focus_handle(),
         }
     }
@@ -930,6 +934,11 @@ impl ChangesView {
         }
         if moved {
             self.abandon_reads();
+            let origin = self.worktree.as_ref().and_then(|wt| {
+                let host = self.hub.read(cx).host().clone();
+                crate::transfer::TransferOriginStore::try_get(&host, wt, cx)
+            });
+            self.departure.set_origin(origin);
             self.reset_timeline();
             self.reset_acting();
             self.collapsed.clear();
@@ -950,7 +959,11 @@ impl ChangesView {
         }
         cx.notify();
         if moved || turn_gone || other_agent {
-            self.refresh(cx);
+            if self.departure.is_active() {
+                self.fetch_departure(cx);
+            } else {
+                self.refresh(cx);
+            }
             return true;
         }
         if turn_moved {
@@ -1229,6 +1242,7 @@ impl ChangesView {
 
     /// Shows `scope`. A file shown stays over it.
     fn set_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
+        self.departure.deactivate();
         self.scope_default = false;
         match scope == *self.scope_picked() {
             true => self.refresh(cx),
@@ -1250,11 +1264,42 @@ impl ChangesView {
         {
             return;
         }
+        if let Some(outcome) = self
+            .departure
+            .handle_head_reply(fetched.req, fetched.body.as_ref())
+        {
+            if let Ok(target_tip) = outcome
+                && let (Some(wt), Some(origin)) =
+                    (self.worktree.clone(), self.departure.origin().cloned())
+            {
+                let req = departure::DepartureComparison::since_departure_request(
+                    wt.project,
+                    origin.transfer_id,
+                    target_tip,
+                );
+                let me = cx.weak_entity();
+                let id = self
+                    .hub
+                    .update(cx, |hub, _| hub.fetch_to(req, me, Self::fetched));
+                self.departure.start_fetching_diff(id);
+            }
+            return cx.notify();
+        }
+        if self
+            .departure
+            .handle_diff_reply(fetched.req, fetched.body.as_ref())
+        {
+            return cx.notify();
+        }
         if self
             .listing_req
             .as_ref()
             .is_some_and(|(id, _)| *id == fetched.req)
         {
+            if self.departure.is_active() {
+                let _ = self.listing_req.take();
+                return;
+            }
             let (_, asked) = self.listing_req.take().expect("checked");
             let dirty = std::mem::take(&mut self.listing_dirty);
             if Some(&asked) != self.listing_want().as_ref() {
@@ -2367,6 +2412,218 @@ impl ChangesView {
             }
         }
     }
+    fn set_since_departure(&mut self, on: bool, cx: &mut Context<Self>) {
+        if !self.departure.has_origin() {
+            return;
+        }
+        if self.departure.is_active() == on {
+            if on {
+                self.fetch_departure(cx);
+            } else {
+                self.refresh(cx);
+            }
+            return;
+        }
+        self.scope_default = false;
+        self.departure.set_active(on);
+        if on {
+            self.fetch_departure(cx);
+        } else {
+            self.scope = ChangeScope::Branch {};
+            self.clear();
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn fetch_departure(&mut self, cx: &mut Context<Self>) {
+        let epoch = self.departure.begin_fetch();
+        let (Some(wt), Some(origin)) = (self.worktree.clone(), self.departure.origin().cloned())
+        else {
+            self.departure
+                .set_unavailable("No transfer baseline is recorded for this worktree.");
+            return cx.notify();
+        };
+        if let Some(local_head) = &origin.local_head_at_departure {
+            let branch = origin.local_branch.as_deref().unwrap_or("local branch");
+            let short: String = local_head.chars().take(8).collect();
+            if let Some(repo_root) = departure::local_repo_root_for_origin(&origin, cx) {
+                self.departure.set_local_divergence_immediate(Some(format!(
+                    "Departed from {branch} at {short} (checking local divergence…)"
+                )));
+                let branch_owned = origin.local_branch.clone();
+                let dep_head = local_head.clone();
+                let work = cx.background_executor().spawn(async move {
+                    departure::local_branch_divergence(
+                        &repo_root,
+                        branch_owned.as_deref(),
+                        &dep_head,
+                    )
+                });
+                cx.spawn(async move |this, cx| {
+                    let msg = work.await;
+                    let _ = this.update(cx, |v, cx| {
+                        if v.departure.apply_local_divergence(epoch, msg) {
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            } else {
+                self.departure
+                    .set_local_divergence_immediate(Some(format!(
+                        "Departed from {branch} at {short} (local branch divergence unavailable: local repository not found)."
+                    )));
+            }
+        } else {
+            self.departure.set_local_divergence_immediate(None);
+        }
+        if origin.departure_tip.is_none() {
+            self.departure.set_unavailable(
+                "Departure baseline is unavailable. Chasm does not substitute today's main.",
+            );
+            return cx.notify();
+        }
+        if let Some(target_tip) = origin.return_transport_tip.clone() {
+            let req = departure::DepartureComparison::since_departure_request(
+                wt.project,
+                origin.transfer_id,
+                target_tip,
+            );
+            let me = cx.weak_entity();
+            let id = self
+                .hub
+                .update(cx, |hub, _| hub.fetch_to(req, me, Self::fetched));
+            self.departure.start_fetching_diff(id);
+            return cx.notify();
+        }
+        let req = departure::DepartureComparison::resolve_target_tip(&wt);
+        let me = cx.weak_entity();
+        let id = self
+            .hub
+            .update(cx, |hub, _| hub.fetch_to(req, me, Self::fetched));
+        self.departure.start_resolving_head(id);
+        cx.notify();
+    }
+
+    fn departure_view(&self, _cx: &Context<Self>) -> AnyElement {
+        use departure::ComparisonState;
+        let mut col = div()
+            .id("changes-departure-view")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(style::space::S8)
+            .px(style::space::S12)
+            .py(style::space::S12);
+        if let Some(note) = self.departure.local_divergence() {
+            col = col.child(
+                div()
+                    .px(style::space::S8)
+                    .py(style::space::S6)
+                    .rounded(style::radius::R6)
+                    .border_1()
+                    .border_color(style::border())
+                    .bg(style::panel2())
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::muted())
+                    .child(SharedString::from(note.to_owned())),
+            );
+        }
+        match self.departure.state() {
+            ComparisonState::Idle
+            | ComparisonState::ResolvingHead(_)
+            | ComparisonState::FetchingDiff(_) => {
+                col = col.child(loading(
+                    "changes-departure-loading",
+                    "Loading changes since departure…",
+                ));
+            }
+            ComparisonState::Unavailable(reason)
+            | ComparisonState::Available(chasm_protocol::SinceDepartureDiff::Unavailable {
+                reason,
+            }) => {
+                col = col.child(
+                    div()
+                        .id("changes-departure-unavailable")
+                        .px(style::space::S12)
+                        .py(style::space::S10)
+                        .rounded(style::radius::R8)
+                        .border_1()
+                        .border_color(style::wait())
+                        .bg(style::mix(style::wait(), 0.08, style::panel()))
+                        .flex()
+                        .flex_col()
+                        .gap(style::space::S4)
+                        .child(
+                            div()
+                                .ty(style::ty::LABEL)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(style::strong())
+                                .child("Departure baseline unavailable"),
+                        )
+                        .child(
+                            div()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::text2())
+                                .child(SharedString::from(reason.clone())),
+                        ),
+                );
+            }
+            ComparisonState::Available(chasm_protocol::SinceDepartureDiff::Available {
+                departure_tip,
+                target_tip,
+                files,
+            }) => {
+                let dep_short = &departure_tip[..departure_tip.len().min(8)];
+                let tgt_short = &target_tip[..target_tip.len().min(8)];
+                col = col.child(
+                    div()
+                        .ty(style::ty::CAPTION.mono())
+                        .text_color(style::faint())
+                        .child(format!("{dep_short}..{tgt_short} · {} files", files.len())),
+                );
+                if files.is_empty() {
+                    col = col.child(message("No changes since departure."));
+                } else {
+                    for (status, path) in files {
+                        col = col.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(style::space::S8)
+                                .px(style::space::S8)
+                                .py(style::space::S4)
+                                .rounded(style::radius::R4)
+                                .hover(|d| d.bg(style::hover()))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(style::r(14.))
+                                        .ty(style::ty::CAPTION.mono())
+                                        .text_color(status_color(*status))
+                                        .child(status.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .ty(style::ty::CAPTION.mono())
+                                        .text_color(style::text())
+                                        .child(SharedString::from(path.clone())),
+                                ),
+                        );
+                    }
+                }
+            }
+        }
+        col.into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -2460,6 +2717,9 @@ impl Render for ChangesView {
                     (None, Some(folder)) => d
                         .child(self.header(cx))
                         .child(self.folder_note(&folder, cx)),
+                    (None, None) if self.departure.is_active() => {
+                        d.child(self.header(cx)).child(self.departure_view(cx))
+                    }
                     (None, None) if self.held_back() => d
                         .child(self.header(cx))
                         .child(loading("changes-loading", "Reading the changes…")),

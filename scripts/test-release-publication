@@ -283,7 +283,7 @@ class Release(unittest.TestCase):
     def check_one_release(self, content="built"):
         releases = self.state()["releases"]
         self.assertEqual([(r["tag_name"], r["draft"]) for r in releases], [(TAG, False)])
-        self.assertEqual(len(releases[0]["assets"]), 17)
+        self.assertEqual(len(releases[0]["assets"]), 21)
         self.assertEqual(self.state()["latest"], releases[0]["id"])
         for platform in FILES:
             for name, data in self.archives(platform, content).items():

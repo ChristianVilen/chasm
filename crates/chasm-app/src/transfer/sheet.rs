@@ -1510,7 +1510,7 @@ impl Render for TransferSheet {
         let body = div()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(body);
-        sheet::sheet(KEY_CONTEXT, &self.focus, window, body)
+        sheet::sheet(KEY_CONTEXT, &self.focus, window, div(), body, div())
             .children(maybe_target(|| "transfer-sheet"))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.cancel(cx)))
             .on_mouse_down(

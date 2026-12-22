@@ -6493,6 +6493,7 @@ impl Root {
                     | SidebarEvent::FlipProject(_)
                     | SidebarEvent::OpenProject
                     | SidebarEvent::OpenChanges(_, _)
+                    | SidebarEvent::OpenGithub(_, _)
                     | SidebarEvent::OpenSubagent(_)
                     | SidebarEvent::OpenMenu(_, _)
                     | SidebarEvent::NewAgentIn(_)
@@ -6725,6 +6726,11 @@ impl Root {
     #[allow(dead_code)]
     pub fn shell_for(&self, host: &HostId) -> Option<&Entity<Shell>> {
         self.shells.get(host).map(|m| &m.shell)
+    }
+
+    /// Every mounted host shell (local and remote).
+    pub(crate) fn shells(&self) -> impl Iterator<Item = &Entity<Shell>> {
+        self.shells.values().map(|m| &m.shell)
     }
 
     /// Switches to `target.host` and shows `target.value` on that host's shell.
@@ -7056,10 +7062,13 @@ impl Shell {
         self.reconcile_resources(window, cx);
         self.reconcile_github(cx);
         self.advance_launch(window, cx);
-        // Before the menu and the sidebar, which draw what it keeps.
-        let model = self.ghost().map_or(&self.model, |g| &g.model).clone();
-        self.project_icons
-            .refresh(&model, self.sidebar_rev, window, cx);
+        // Before the menu and the sidebar, which draw what it keeps. A
+        // server's images are files this machine can't read.
+        if self.host.id().is_local() {
+            let model = self.ghost().map_or(&self.model, |g| &g.model).clone();
+            self.project_icons
+                .refresh(&model, self.sidebar_rev, window, cx);
+        }
         let covered = self.sidebar_covered();
         self.status_bar.update(cx, |bar, _| bar.cover(covered));
         let items = self.menu.as_ref().and_then(|m| self.menu_items(m, cx));

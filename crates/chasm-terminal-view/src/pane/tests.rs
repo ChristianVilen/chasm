@@ -625,6 +625,12 @@ fn remote_terminal_blocks_offline_input_keeps_screen_and_reattaches_same_run(
         assert!(pane.takes_input());
     });
 
+    // Configure the read timeout before closing the peer end; macOS returns
+    // EINVAL from setsockopt(SO_RCVTIMEO) on a peer-closed Unix socket.
+    socket
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+
     // Simulate SSH drop / suspension mid-command: last screen stays visible,
     // input is blocked and discarded, and local image/file paste are refused.
     pane.update(cx, |pane, cx| {
@@ -639,9 +645,6 @@ fn remote_terminal_blocks_offline_input_keeps_screen_and_reattaches_same_run(
             "last rendered screen must remain visible while disconnected"
         );
     });
-    socket
-        .set_read_timeout(Some(Duration::from_millis(50)))
-        .unwrap();
     while let Ok(Some(req)) = read_msg::<Request>(&mut socket) {
         if let Request::Input(ev @ (InputEvent::Key { .. } | InputEvent::Paste(_))) = req {
             panic!("offline typed input must never reach the remote shim: {ev:?}");

@@ -1146,7 +1146,7 @@ fn comments_sit_on_their_lines_wherever_they_show(cx: &mut TestAppContext) {
         assert_eq!(view.list.logical_scroll_top(), top);
         assert_eq!(view.selection.read(cx).range(), Some((start, end)));
         assert_eq!(view.editor.read(cx).text(), "Why two lines?");
-        assert!(view.file_target(0).unwrap().diff.is_some());
+        assert!(view.file_target(0, cx).unwrap().diff.is_some());
     });
     // With text in it, another pick doesn't replace it; shift-press
     // extends it.
@@ -1490,16 +1490,16 @@ fn a_files_path_copies_and_its_menu_has_its_diff(cx: &mut TestAppContext) {
         view.set_target(Some(worktree()), Some(recipient(false)), cx);
     });
     listed(&view, cx);
-    let menu = view.read_with(cx, |view, _| view.file_target(0).unwrap());
+    let menu = view.read_with(cx, |view, cx| view.file_target(0, cx).unwrap());
     assert_eq!((menu.path.as_str(), menu.diff.as_deref()), ("a.txt", None));
     assert_eq!(menu.absolute(), "/w/a.txt");
     patched(&view, cx);
     view.update(cx, |view, cx| view.copy_path(0, cx));
     let clipboard = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
     assert_eq!(clipboard.as_deref(), Some("a.txt"));
-    view.read_with(cx, |view, _| {
+    view.read_with(cx, |view, cx| {
         assert_eq!(view.copied.as_ref().map(|(p, _)| p.as_str()), Some("a.txt"));
-        let diff = view.file_target(0).unwrap().diff;
+        let diff = view.file_target(0, cx).unwrap().diff;
         assert_eq!(
             diff.as_deref(),
             Some("--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-a\n+b\n")

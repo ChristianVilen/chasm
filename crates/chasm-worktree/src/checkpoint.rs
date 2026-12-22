@@ -22,7 +22,16 @@ use chasm_catalog::Tools;
 use serde::{Deserialize, Serialize};
 
 use crate::git;
-pub(crate) use crate::private_index::{IndexPolicy, Scratch, conflicted, diff, text};
+pub(crate) use crate::private_index::{IndexPolicy, Scratch, diff, text};
+
+/// Paths with merge conflicts in the worktree at `top`.
+pub(crate) fn conflicted(
+    tools: &Tools,
+    top: &Path,
+    deadline: Option<Instant>,
+) -> Result<Vec<String>, git::Error> {
+    crate::private_index::conflicted(tools, top, deadline, IndexPolicy::Checkpoint)
+}
 
 pub const PREFIX: &str = "refs/chasm/checkpoints/";
 const FORMAT: &str = "1";
@@ -232,7 +241,7 @@ pub fn snapshot_in(
     // for conflicts also has git note in the index which files with a new
     // time are unchanged, which spares the next checkpoint reading them.
     let (trees, conflicted) = std::thread::scope(|s| {
-        let conflicted = s.spawn(|| conflicted(tools, top, deadline, IndexPolicy::Checkpoint));
+        let conflicted = s.spawn(|| conflicted(tools, top, deadline));
         let trees = scratch.trees_by(tools, deadline);
         (trees, conflicted.join().expect("git's output is read"))
     });
@@ -406,7 +415,7 @@ pub struct Preview {
 /// or why it can't be restored.
 pub fn preview(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<Preview, Unavailable> {
     let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
-    let paths = conflicted(tools, &top, None, IndexPolicy::Checkpoint)?;
+    let paths = conflicted(tools, &top, None)?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }
@@ -488,7 +497,7 @@ pub fn restore(
     now_ms: i64,
 ) -> Result<Checkpoint, Unavailable> {
     let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
-    let paths = conflicted(tools, &top, None, IndexPolicy::Checkpoint)?;
+    let paths = conflicted(tools, &top, None)?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }

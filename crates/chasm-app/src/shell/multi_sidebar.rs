@@ -321,6 +321,7 @@ impl MultiSidebar {
     fn rebuild_sections(
         &mut self,
         root_entity: &Entity<Root>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (
         Vec<HostSectionContext>,
@@ -351,7 +352,7 @@ impl MultiSidebar {
                     let shell_entity = root.shell_for(host_id)?.clone();
                     let (peek_entity, key) = {
                         let sh = shell_entity.read(cx);
-                        (sh.peek.clone(), sh.list_key())
+                        (sh.peek.clone(), sh.list_key(cx))
                     };
                     Some((host_id.clone(), shell_entity, peek_entity, key))
                 })
@@ -361,6 +362,11 @@ impl MultiSidebar {
 
         let alive: BTreeSet<HostId> = targets.iter().map(|(h, _, _, _)| h.clone()).collect();
         for (host_id, shell_entity, peek_entity, key) in &targets {
+            if host_id.is_local() {
+                shell_entity.update(cx, |s, cx| {
+                    s.project_icons.refresh(&s.model, s.sidebar_rev, window, cx);
+                });
+            }
             self.sync_section_cache(host_id, shell_entity, peek_entity, key.clone(), cx);
         }
         self.sections.retain(|h, _| alive.contains(h));
@@ -481,8 +487,21 @@ impl MultiSidebar {
                     preview: preview.clone(),
                     branch: peek::branch(focus, session),
                     memory: inputs.peek_memory.clone(),
+                    sender: shell.prompt_sender(preview, cx),
                 }),
                 worktree: shell.worktree_hover.downgrade(),
+                carded: {
+                    let shell = shell_entity.downgrade();
+                    Rc::new(move |worktree, cx| {
+                        (shell.upgrade()).is_some_and(|s| s.read(cx).worktree_carded(worktree, cx))
+                    })
+                },
+                worker_carded: {
+                    let shell = shell_entity.downgrade();
+                    Rc::new(move |session, cx| {
+                        (shell.upgrade()).is_some_and(|s| s.read(cx).worker_carded(session, cx))
+                    })
+                },
             };
             let ctx_ix = contexts.len();
             let (section_offset, next_offset) =
@@ -601,12 +620,12 @@ impl MultiSidebar {
 }
 
 impl Render for MultiSidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(root_entity) = self.root.upgrade() else {
             return div().into_any_element();
         };
         let (contexts, rows, new_keys, attention, archived, focused, sort) =
-            self.rebuild_sections(&root_entity, cx);
+            self.rebuild_sections(&root_entity, window, cx);
         let (top_info, active_shell) = {
             let root = root_entity.read(cx);
             let active_shell = root.active_shell().clone();
@@ -836,6 +855,7 @@ impl Render for MultiSidebar {
                         },
                         worktree: ctx.is_active.then_some(inputs.worktree.as_ref()).flatten(),
                         can_act: inputs.can_act && !offline,
+                        lists_current: inputs.lists_current && !offline,
                         mark: &mark,
                         menu_ctx: &menu_ctx,
                         peek: &ctx.peek_hooks,
@@ -853,7 +873,13 @@ impl Render for MultiSidebar {
                         landed: &inputs.landed,
                         still: inputs.still,
                         by_activity: inputs.order.sort == SidebarSort::Activity,
+                        icons: inputs.icons.as_ref(),
+                        hide_chevrons: inputs.hide_chevrons,
                         renaming: inputs.renaming.as_ref(),
+                        github_open: ctx
+                            .is_active
+                            .then_some(inputs.github_open.as_ref())
+                            .flatten(),
                         shortcut_offset: ctx.shortcut_offset,
                     };
                     let target_host = ctx.host.clone();
@@ -1123,7 +1149,7 @@ mod tests {
         let (old_shell, old_peek, key) = root.read_with(cx, |r, cx| {
             let sh = r.shell_for(&remote_host).unwrap().clone();
             let pk = sh.read(cx).peek.clone();
-            let k = sh.read(cx).list_key();
+            let k = sh.read(cx).list_key(cx);
             (sh, pk, k)
         });
         let old_shell_id = old_shell.entity_id();

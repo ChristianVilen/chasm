@@ -404,6 +404,7 @@ fn post_setup_clean_catches_staged_only_edit_and_source_transfer_disables_hooks(
         timeout: std::time::Duration::from_secs(10),
         stop: &stop,
         on_line: &mut on_line,
+        on_progress: &mut |_| {},
         on_spawn: &mut on_spawn,
     };
     plan.run(0, &mut ctx).unwrap();

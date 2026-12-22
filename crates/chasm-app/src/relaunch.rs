@@ -25,6 +25,7 @@ use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Task, WeakEn
 use serde::{Deserialize, Serialize};
 
 use crate::actions::Actions;
+use crate::hosts::HostRegistry;
 use crate::kept::Unsaved;
 use crate::sync::SyncHub;
 use crate::sync::state::NewerDaemon;
@@ -272,15 +273,21 @@ impl Relaunch {
         Self::wait_for_install(this, &newer, cx).await?;
         // Only what is still being read or written may delay a restart the
         // user asked for.
-        let importing = Instant::now();
+        let mut waited = Duration::ZERO;
         loop {
-            let (blocker, importing_files) = cx.update(|cx| {
-                (
-                    blocker(cx).filter(|_| !asked),
-                    Actions::try_global(cx).is_some_and(|a| a.read(cx).any_importing()),
-                )
+            let timed_out = waited >= IMPORT_WAIT;
+            let (blocker, waiting) = cx.update(|cx| {
+                // Remote hosts still take saves; their drafts aren't kept
+                // on disk.
+                let remote = HostRegistry::save_remote_drafts(cx);
+                let blocker = blocker(cx).or_else(|| {
+                    (remote && timed_out).then_some("your drafts on other servers are saved")
+                });
+                let local_importing =
+                    Actions::try_global(cx).is_some_and(|a| a.read(cx).any_importing());
+                (blocker.filter(|_| !asked), remote || local_importing)
             });
-            if blocker.is_none() && (!importing_files || importing.elapsed() >= IMPORT_WAIT) {
+            if blocker.is_none() && (!waiting || timed_out) {
                 break;
             }
             this.update(cx, |this, cx| {
@@ -292,6 +299,7 @@ impl Relaunch {
             })
             .map_err(gone)?;
             cx.background_executor().timer(POLL).await;
+            waited = waited.saturating_add(POLL);
             Self::still_refused(cx)?;
         }
         let (start, front) = this
@@ -437,7 +445,14 @@ pub fn typed(cx: &App) -> Unsaved {
 
 fn blocker(cx: &App) -> Option<&'static str> {
     let root = app_window::current(cx)?.read(cx).ok()?;
-    root.shell().read(cx).restart_blocker(cx)
+    root.shells().find_map(|shell| {
+        let shell = shell.read(cx);
+        shell.restart_blocker(cx).or_else(|| {
+            shell
+                .typed_on_remote(cx)
+                .then_some("what you are writing on another server is sent or removed")
+        })
+    })
 }
 
 #[cfg(target_os = "macos")]

@@ -285,3 +285,49 @@ fn a_launch_of_long_ago_is_not_this_ones() {
         "the build stays tried"
     );
 }
+
+/// Drafts of a remote host aren't kept on disk, so the restart flushes them,
+/// waits up to IMPORT_WAIT, holds with a banner if they are still unsaved
+/// (e.g. server offline), and proceeds once cleared.
+#[gpui::test]
+fn it_waits_for_drafts_on_remote_hosts_and_holds_until_saved(cx: &mut TestAppContext) {
+    use crate::hosts::{HostId, ServerId, ServerRecord};
+
+    let fake = Fake::new();
+    let relaunch = start(&fake, cx);
+    let server = ServerId::parse("srv-build").unwrap();
+    let session = format!("{:026}", 7).parse().unwrap();
+    let actions = cx.update(|cx| {
+        let registry = HostRegistry::global(cx);
+        let record = ServerRecord::new(server.clone(), "build", "build.lan", "store", "stable");
+        registry.update(cx, |r, cx| r.attach_remote_offline(record, cx).unwrap());
+        let host = registry.read(cx).get(&HostId::Remote(server)).unwrap();
+        let empty = chasm_protocol::Draft {
+            text: String::new(),
+            attachments: Vec::new(),
+            rev: chasm_protocol::DraftRev(1),
+        };
+        host.actions().update(cx, |a, cx| {
+            a.live_draft(session, &empty, cx);
+            a.edited(session, "half a thought", cx);
+        });
+        host.actions().clone()
+    });
+    cx.update(|cx| refuse(newer("new"), cx));
+    wait(POLL * 4, cx);
+    assert_eq!(phase(&relaunch, cx), Phase::Updating);
+    assert_eq!((fake.starts(), fake.quits()), (0, 0));
+
+    // Once IMPORT_WAIT elapses with the remote draft still unsaved, hold
+    // instead of silently discarding it.
+    wait(IMPORT_WAIT, cx);
+    assert_eq!(
+        phase(&relaunch, cx),
+        Phase::Held("your drafts on other servers are saved")
+    );
+    assert_eq!((fake.starts(), fake.quits()), (0, 0));
+
+    actions.update(cx, |a, _| a.forget(session));
+    wait(POLL * 2, cx);
+    assert_eq!((fake.starts(), fake.quits()), (1, 1));
+}

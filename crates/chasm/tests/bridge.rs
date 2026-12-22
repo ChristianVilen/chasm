@@ -61,6 +61,8 @@ fn sample_action() -> (ActionId, Action) {
         from: None,
         model: None,
         effort: None,
+        issue: None,
+        issue_title: None,
     };
     (id, action)
 }
@@ -525,6 +527,24 @@ fn bridge_terminal_stream_attaches_to_live_pty_shim() {
     let ids: serde_json::Value = serde_json::from_str(&out).unwrap();
     let terminal: TerminalId = ids["terminal"].as_str().unwrap().parse().unwrap();
     let run = RunSeq(1);
+    // `terminal create` returns once chasmd accepts the launch; wait for the
+    // spawned PTY shim to bind its socket and emit initial output before
+    // attaching via `chasm bridge --terminal`.
+    let terminal_str = terminal.to_string();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if chasm
+            .ok(&["terminal", "read", &terminal_str, "--lines", "0"])
+            .contains("hi-bridge")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for PTY shim to start"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let status: BridgeStatus =
         serde_json::from_str(&chasm.ok(&["bridge", "--status", "--channel", &chasm.channel]))
             .unwrap();

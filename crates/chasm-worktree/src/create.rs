@@ -1065,6 +1065,16 @@ impl CreatePlan {
         match &self.source {
             Source::NewBranch { commit, .. } => Some(commit.clone()),
             Source::Snapshot { head, .. } => Some(head.clone()),
+            Source::Transfer {
+                tip,
+                is_wip,
+                result_head,
+                ..
+            } => Some(if *is_wip && let Some(head) = result_head.as_deref() {
+                head.to_owned()
+            } else {
+                tip.clone()
+            }),
             Source::RemoteBranch { remote, head_ref }
             | Source::PullRequest {
                 remote,
@@ -1136,7 +1146,8 @@ impl CreatePlan {
                     path,
                     start_commit.as_ref(),
                 ],
-            )?;
+            )
+            .map_err(String::from)?;
             return Ok(self.configure(tools)?);
         }
         let mut behind = None;

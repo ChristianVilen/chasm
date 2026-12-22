@@ -61,6 +61,7 @@ const DEMO_VARS = [
   "CHASM_DEMO_LAUNCH_SLOW",
   "CHASM_DEMO_STILL",
   "CHASM_STREAM_REVEAL",
+  "CHASM_HEADLESS_ARCHIVE",
 ];
 
 export function demoVars(): string[] {

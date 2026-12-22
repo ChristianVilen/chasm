@@ -1,5 +1,5 @@
 //! Durable daemon-side optional file copy service backed by migration
-//! `0028_transfers.sql` (`repo_pairings` and `transfers`).
+//! `0036_remote_servers.sql` (`repo_pairings` and `transfers`).
 //!
 //! Responsibilities:
 //! - Repository pairing confirmation, lookup, and normalized origin-URL
@@ -1588,6 +1588,7 @@ fn reserve_and_setup_locked(
         let step = &reservation.plan.steps[index];
         let (step_tag, hook_idx) = match step {
             Step::Fetch { number } => (format!("fetch:{number}"), None),
+            Step::FetchBranch { .. } => ("fetch_branch".to_owned(), None),
             Step::Worktree => ("worktree".to_owned(), None),
             Step::Restore => ("restore".to_owned(), None),
             Step::Files => ("files".to_owned(), None),
@@ -1626,6 +1627,7 @@ fn reserve_and_setup_locked(
             timeout,
             stop: stop.as_ref(),
             on_line: &mut on_line,
+            on_progress: &mut |_| {},
             on_spawn: &mut on_spawn,
         };
         if let Err(err) = reservation.plan.run(index, &mut ctx) {
@@ -2140,6 +2142,7 @@ mod replay_tests {
         let _guard = chasm_run::procs::ChannelGuard::new(paths.clone());
         let daemon = crate::Daemon::start(paths).unwrap();
         let shared = daemon.shared();
+        shared.settings.set_config(chasm_config::Config::default());
         let repo = home.path().join("repo");
         fs::create_dir(&repo).unwrap();
         let git = |args: &[&str]| -> String {

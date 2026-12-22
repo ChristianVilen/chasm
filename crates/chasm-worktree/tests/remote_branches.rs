@@ -79,6 +79,7 @@ impl Repo {
             timeout: Duration::from_secs(30),
             stop: &stop,
             on_line: &mut |_| {},
+            on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
         for i in 0..plan.steps.len() {
@@ -192,6 +193,7 @@ fn remote_child_inherits_parent_ahead_of_auto_and_merges_two_workers_without_mov
         timeout: Duration::from_secs(30),
         stop: &stop,
         on_line: &mut |_| {},
+        on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
     };
     let m1 = land::merge(
@@ -200,6 +202,7 @@ fn remote_child_inherits_parent_ahead_of_auto_and_merges_two_workers_without_mov
         &MergeOptions::default(),
         &mut ctx,
         &mut |_| {},
+        &mut || Ok(false),
     )
     .unwrap();
     assert_eq!(m1.into, "csv-fix");
@@ -209,6 +212,7 @@ fn remote_child_inherits_parent_ahead_of_auto_and_merges_two_workers_without_mov
         &MergeOptions::default(),
         &mut ctx,
         &mut |_| {},
+        &mut || Ok(false),
     )
     .unwrap();
     assert_eq!(m2.into, "csv-fix");
@@ -266,6 +270,7 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
         timeout: Duration::from_secs(30),
         stop: &stop,
         on_line: &mut |_| {},
+        on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
     };
     land::merge(
@@ -274,6 +279,7 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
         &MergeOptions::default(),
         &mut ctx,
         &mut |_| {},
+        &mut || Ok(false),
     )
     .unwrap();
     match land::merge(
@@ -282,6 +288,7 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
         &MergeOptions::default(),
         &mut ctx,
         &mut |_| {},
+        &mut || Ok(false),
     ) {
         Err(MergeRefused::Conflict { into, conflicts }) => {
             assert_eq!(into, "csv-fix");
@@ -319,6 +326,7 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
         &MergeOptions::default(),
         &mut ctx,
         &mut |_| {},
+        &mut || Ok(false),
     )
     .unwrap_err();
     assert!(matches!(err, MergeRefused::Failed(_)), "{err:?}");
@@ -333,6 +341,7 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
         &MergeOptions::default(),
         &mut ctx,
         &mut |_| {},
+        &mut || Ok(false),
     )
     .unwrap_err();
     match err {

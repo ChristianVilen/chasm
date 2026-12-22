@@ -225,6 +225,9 @@ impl Shell {
 
     /// Asks for an image file to be `project`'s icon.
     pub(super) fn choose_project_icon(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        if !self.host.id().is_local() {
+            return;
+        }
         let Some(chosen) = crate::folder_dialog::choose_file("Choose", cx) else {
             return;
         };

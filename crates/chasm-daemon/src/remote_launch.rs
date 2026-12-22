@@ -1,6 +1,6 @@
 //! Durable idempotent execution of [`Action::LaunchRemote`] and
 //! [`Action::CancelLaunch`], backed by the `launch_requests` table added in
-//! migration `0032_host.sql`.
+//! migration `0036_remote_servers.sql`.
 //!
 //! State machine (first durable decision wins):
 //! - `preparing`: logical `request_id` reserved with its canonical digest,

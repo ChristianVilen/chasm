@@ -83,10 +83,16 @@ impl Shell {
         adding_folder.then_some("the folder you are adding is entered or dismissed")
     }
 
-    /// Where the restart stands, while chasmd refuses the app.
+    /// Whether a remote host's shell has something typed that isn't in a
+    /// draft. [`crate::kept`] keeps only the local host's.
+    pub(crate) fn typed_on_remote(&self, cx: &App) -> bool {
+        !self.host.id().is_local() && !self.typed(cx).is_empty()
+    }
+
+    /// Where the restart stands, while the local chasmd refuses the app.
     pub(super) fn restart_phase(&self, cx: &App) -> Option<Phase> {
         let phase = Relaunch::try_global(cx).map_or(Phase::Idle, |r| r.read(cx).phase().clone());
-        let refused = self.hub.read(cx).state().superseded();
+        let refused = SyncHub::try_global(cx).is_some_and(|h| h.read(cx).state().superseded());
         (refused || phase != Phase::Idle).then_some(phase)
     }
 

@@ -1583,6 +1583,27 @@ impl HostRegistry {
         })
     }
 
+    /// Flushes unsaved drafts on every remote host and returns whether any
+    /// remote host still has unsaved edits or in-flight attachment imports.
+    /// Used by self-restart, since [`crate::kept`] only persists local drafts.
+    pub fn save_remote_drafts(cx: &mut App) -> bool {
+        let Some(registry) = Self::try_global(cx) else {
+            return false;
+        };
+        let handles = registry.read(cx).handles();
+        let mut pending = false;
+        for host in handles.iter().filter(|h| !h.id().is_local()) {
+            pending |= host.actions.update(cx, |a, cx| {
+                let unsaved = a.unsaved_count() > 0 || a.any_importing();
+                if unsaved {
+                    a.flush_all_drafts(cx);
+                }
+                unsaved
+            });
+        }
+        pending
+    }
+
     /// Coordinates window close across all registered hosts in two phases:
     /// 1. Flush drafts on every host concurrently and wait until all connected
     ///    hosts settle (or `CLOSE_WAIT` expires) without discarding blank tabs.
@@ -1594,7 +1615,7 @@ impl HostRegistry {
         let Some(registry) = Self::try_global(cx) else {
             return true;
         };
-        let entries: Vec<(HostHandle, String)> = {
+        let mut entries: Vec<(HostHandle, String)> = {
             let r = registry.read(cx);
             r.handles()
                 .into_iter()
@@ -1606,7 +1627,22 @@ impl HostRegistry {
                 })
                 .collect()
         };
-        if entries.len() == 1 {
+        let all_handles: Vec<HostHandle> = entries.iter().map(|(h, _)| h.clone()).collect();
+        // A local chasmd that refused the app takes no drafts: save local
+        // drafts and typed content to disk for the next process, leaving only
+        // remote hosts (if any) to flush or hold.
+        let superseded = SyncHub::try_global(cx).is_some_and(|h| h.read(cx).state().superseded());
+        if superseded {
+            let views = crate::shell::typed_in(window, cx);
+            match crate::kept::save_closing(views, cx) {
+                Ok(()) => entries.retain(|(h, _)| !h.id().is_local()),
+                Err(err) => eprintln!("chasm-app: keep unsaved drafts: {err}"),
+            }
+        }
+        if entries.is_empty() {
+            return true;
+        }
+        if entries.len() == 1 && entries[0].0.id().is_local() {
             return Actions::window_should_close_for(&entries[0].0.actions, window, cx);
         }
         let mut any_connected = false;
@@ -1627,7 +1663,7 @@ impl HostRegistry {
             return false;
         }
         if !any_connected {
-            return Self::decide_close(&entries, cx);
+            return Self::decide_close(&entries, &all_handles, cx);
         }
         let handle = window.window_handle();
         for (h, _) in &entries {
@@ -1652,7 +1688,7 @@ impl HostRegistry {
                     .await;
             }
             // Phase 2: decide across all hosts before any host discards tabs.
-            let approved = cx.update(|cx| Self::decide_close(&entries, cx));
+            let approved = cx.update(|cx| Self::decide_close(&entries, &all_handles, cx));
             if approved {
                 // Phase 3: dispatch DiscardUntouched to connected non-revoked hosts.
                 while Instant::now() < deadline {
@@ -1689,7 +1725,11 @@ impl HostRegistry {
         false
     }
 
-    fn decide_close(entries: &[(HostHandle, String)], cx: &mut App) -> bool {
+    fn decide_close(
+        entries: &[(HostHandle, String)],
+        notify_handles: &[HostHandle],
+        cx: &mut App,
+    ) -> bool {
         let mut total_unsaved = 0usize;
         let mut affected = Vec::new();
         let mut any_held = false;
@@ -1724,7 +1764,7 @@ impl HostRegistry {
         };
         let hosts = affected.join(", ");
         let msg = format!("{drafts} {why} ({hosts}). Close again to discard, or wait.");
-        for (h, _) in entries {
+        for h in notify_handles {
             if !h.is_revoked() {
                 h.actions
                     .update(cx, |a, cx| a.set_close_hold(Some(msg.clone()), cx));
@@ -3138,5 +3178,85 @@ mod tests {
         let unknown = HostId::Remote(ServerId::parse("srv-missing").unwrap());
         let name = reg.read_with(cx, |r, _| r.host_display_name(&unknown).to_owned());
         assert_eq!(name, "srv-missing");
+    }
+
+    #[gpui::test]
+    fn closing_superseded_window_with_remote_server_keeps_local_drafts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use chasm_client::{ConnState, Event, Incompatible};
+        use chasm_core::channel::Channel;
+        use chasm_protocol::{Draft, DraftRev, Refusal};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
+        let (reg, remote) = cx.update(|cx| {
+            chasm_editor::init(cx);
+            crate::chat::composer::init(cx);
+            crate::shell::init(cx);
+            let reg = HostRegistry::init_offline(cx);
+            let rec = make_record("srv-close", "Build", "build.lan", "store-b", "stable");
+            let remote = reg.update(cx, |r, cx| r.attach_remote_offline(rec, cx).unwrap());
+            crate::kept::init(dir.path(), cx);
+            (reg, remote)
+        });
+        let (_root, vcx) =
+            cx.add_window_view(|window, cx| crate::shell::Root::new(paths, window, cx));
+        vcx.run_until_parked();
+
+        let local = reg.read_with(vcx, |r, _| r.local());
+        let local_session: chasm_model::SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T010".parse().unwrap();
+        let remote_session: chasm_model::SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T011".parse().unwrap();
+        let empty = Draft {
+            text: String::new(),
+            attachments: Vec::new(),
+            rev: DraftRev(1),
+        };
+        let superseded = ConnState::Incompatible(Incompatible::Refused(Refusal::Protocol {
+            min: chasm_protocol::PROTOCOL + 1,
+            max: chasm_protocol::PROTOCOL + 1,
+            build_id: "new".into(),
+            build_seq: chasm_build::BUILD_SEQ + 1,
+        }));
+
+        // Local daemon is superseded with an unsaved draft; remote has no
+        // unsaved drafts. Closing saves local drafts to disk and closes.
+        vcx.update(|window, cx| {
+            local.hub().update(cx, |h, cx| {
+                h.apply_events(vec![Event::State(superseded.clone())], cx);
+            });
+            local.actions().update(cx, |a, cx| {
+                a.live_draft(local_session, &empty, cx);
+                a.edited(local_session, "keep me on disk", cx);
+            });
+            assert!(HostRegistry::window_should_close(window, cx));
+        });
+        assert!(
+            dir.path().join(crate::kept::FILE).is_file(),
+            "local drafts must be written to kept file when closing with a remote configured"
+        );
+
+        // If the remote server ALSO has an unsaved draft (while unreachable),
+        // closing saves local drafts to disk and holds with a notice visible
+        // on BOTH local and remote shells.
+        vcx.update(|window, cx| {
+            remote.actions().update(cx, |a, cx| {
+                a.live_draft(remote_session, &empty, cx);
+                a.edited(remote_session, "unsaved remote edit", cx);
+            });
+            assert!(!HostRegistry::window_should_close(window, cx));
+            let local_hold = local
+                .actions()
+                .read(cx)
+                .close_held()
+                .expect("hold notice must also be visible on local shell");
+            let remote_hold = remote
+                .actions()
+                .read(cx)
+                .close_held()
+                .expect("hold notice must be visible on remote shell");
+            assert!(local_hold.contains("Build"), "{local_hold}");
+            assert_eq!(local_hold, remote_hold);
+        });
     }
 }

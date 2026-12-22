@@ -329,20 +329,19 @@ impl Render for ServerSetupModal {
             &self.focus,
             window,
             div()
+                .flex()
+                .items_center()
+                .gap(style::r(8.))
+                .child(icon(Icon::Server, style::icon::I14).text_color(style::muted()))
+                .child(crate::sheet::title(&heading, "", cx)),
+            div()
                 .id("server-setup-modal")
                 .children(maybe_target(|| "server-setup-modal".to_owned()))
                 .flex()
                 .flex_col()
                 .gap(style::r(12.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(style::r(8.))
-                        .child(icon(Icon::Server, style::icon::I14).text_color(style::muted()))
-                        .child(crate::sheet::title(&heading, "", cx)),
-                )
                 .children(body),
+            div(),
         )
         .on_action(cx.listener(Self::on_dismiss))
         .on_action(cx.listener(Self::on_confirm))

@@ -1424,6 +1424,8 @@ impl ChatView {
                     from: None,
                     model: facts.model.clone(),
                     effort: facts.effort.clone(),
+                    issue: None,
+                    issue_title: None,
                 };
                 let id = local_handle
                     .actions()
@@ -1459,6 +1461,8 @@ impl ChatView {
                     from: None,
                     model: facts.model.clone(),
                     effort: facts.effort.clone(),
+                    issue: None,
+                    issue_title: None,
                 };
                 self.execute_local_switch_worktree(local_handle, project, action, prompt, cx);
             }
@@ -3069,7 +3073,10 @@ fn cross_host_location_rows(
                 _ => "Offline",
             };
             if fit(&host_name) {
-                host_rows.push(PickRow::off(Icon::Branch, host_name.clone(), reason));
+                host_rows.push(PickRow {
+                    icon: Some(Icon::Branch),
+                    ..PickRow::note(host_name.clone()).detail(reason)
+                });
             }
         } else {
             if is_remote
@@ -3827,6 +3834,9 @@ mod tests {
                 common_git_dir: Some("/local/ledger/.git".into()),
                 last_harness: None,
                 profile: None,
+                icon: None,
+                images: Vec::new(),
+                github: None,
             });
             local_hub.update(cx, |h, cx| {
                 h.apply_events(
