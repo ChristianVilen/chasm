@@ -38,6 +38,7 @@ Usage:
   scripts/demo-app pick --state DIR FILE...
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
   scripts/demo-app frames --state DIR [--every MS] OUTDIR N KEY...
+  scripts/demo-app frames --state DIR [--every MS] OUTDIR N click X Y [double]
   scripts/demo-app back --state DIR
   scripts/demo-app down --state DIR [--dry-run]
   scripts/demo-app reap [--dry-run] [--leaving DIR]
@@ -368,8 +369,10 @@ permission:
                00.png, to see how what they open appears. The frames are
                drawn back to back, so nothing from chasmd arrives between
                them; with --every MS, MS milliseconds apart, which lets
-               its updates in, as a frame at 60 Hz does with 16. Local
-               demos only.
+               its updates in, as a frame at 60 Hz does with 16. With
+               click, presses at (X, Y) in 00.png and lets go in 01.png
+               instead; double presses again in 06.png. Local demos
+               only.
   back         Hide the window that front --visible showed.
 
 Without --state, closing the app (or Ctrl-C) does the same as `down` for
@@ -1346,7 +1349,11 @@ case "$command" in
         mkdir -p "${args[0]}"
         [[ "${args[0]}" != *[[:space:]]* ]] || die "${args[0]}: a path with spaces can't be sent"
         out="$(cd "${args[0]}" && pwd)"
-        control "capture-keys $out ${args[1]} $every ${args[*]:2}" >/dev/null
+        if [[ ${args[2]} == click ]]; then
+          control "capture-click $out ${args[1]} $every ${args[*]:3}" >/dev/null
+        else
+          control "capture-keys $out ${args[1]} $every ${args[*]:2}" >/dev/null
+        fi
         printf '%s\n' "$out"/[0-9][0-9].png
         ;;
       shot)

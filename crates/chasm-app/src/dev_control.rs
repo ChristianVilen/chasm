@@ -83,6 +83,12 @@
 //!   in, and saves each to DIR/NN.png as `capture` does, then releases
 //!   the keys: how what they open appears, from the first frame in
 //!   00.png.
+//! - `capture-click DIR N MS X Y [double]`, in the same build, moves to
+//!   (X, Y), presses the left button there and saves that frame as
+//!   DIR/00.png, then releases it and saves the next N-1 as `capture-keys`
+//!   does: what a click changes, press included. `double` presses again
+//!   after five more frames. The PNGs are written once all are drawn, so
+//!   writing one doesn't hold up the next.
 //! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
 //!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
 //! - `update ARGS...` reads or drives the updater (`crate::updates::control`):
@@ -419,6 +425,77 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                     release(key, window, cx);
                 }
             })?;
+            Ok(format!("frames={count}"))
+        }
+        #[cfg(not(feature = "demo-capture"))]
+        (Some("capture-click"), _) => {
+            bail!("capture-click needs chasm-app built with --features demo-capture")
+        }
+        #[cfg(feature = "demo-capture")]
+        (Some("capture-click"), [dir, count, every, x, y, how @ ..]) => {
+            let count: usize = count.parse().context("frame count")?;
+            let every = Duration::from_millis(every.parse().context("frame interval")?);
+            let at = parse_point(x, y)?;
+            let double = match how {
+                [] => false,
+                ["double"] => true,
+                _ => bail!("usage: capture-click DIR N MS X Y [double]"),
+            };
+            inside(window, at, cx)?;
+            window.update(cx, |_, window, cx| {
+                let moved = MouseMoveEvent {
+                    position: at,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                };
+                window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+            })?;
+            drawn(window, cx).await?;
+            // What the pointer reveals has faded in.
+            cx.background_executor()
+                .timer(chasm_ui::tokens::motion::FADE * 2)
+                .await;
+            drawn(window, cx).await?;
+            /// The frame a double click's second press is in.
+            const AGAIN: usize = 6;
+            let mut frames = Vec::with_capacity(count);
+            for i in 0..count {
+                let press = match i {
+                    0 => Some((1, true)),
+                    1 => Some((1, false)),
+                    AGAIN if double => Some((2, true)),
+                    i if double && i == AGAIN + 1 => Some((2, false)),
+                    _ => None,
+                };
+                if i > 1 && !every.is_zero() {
+                    cx.background_executor().timer(every).await;
+                }
+                frames.push(window.update(cx, |_, window, cx| {
+                    if let Some((click_count, down)) = press {
+                        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+                        let event = match down {
+                            true => PlatformInput::MouseDown(MouseDownEvent {
+                                button,
+                                position: at,
+                                modifiers,
+                                click_count,
+                                first_mouse: false,
+                            }),
+                            false => PlatformInput::MouseUp(MouseUpEvent {
+                                button,
+                                position: at,
+                                modifiers,
+                                click_count,
+                            }),
+                        };
+                        window.dispatch_event(event, cx);
+                    }
+                    image(window, cx)
+                })??);
+            }
+            for (i, frame) in frames.iter().enumerate() {
+                save(frame, &format!("{dir}/{i:02}.png"))?;
+            }
             Ok(format!("frames={count}"))
         }
         (Some("keys"), keys) if !keys.is_empty() => {
@@ -1101,15 +1178,24 @@ async fn drawn(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
 /// at the backing scale, without presenting it.
 #[cfg(feature = "demo-capture")]
 fn capture(window: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> Result<String> {
-    window.update(cx, |_, window, cx| -> Result<String> {
-        window.refresh();
-        window.draw(cx).clear(cx);
-        let image = window.render_to_image()?;
-        image
-            .save_with_format(path, image::ImageFormat::Png)
-            .with_context(|| format!("write {path}"))?;
-        Ok(format!("width={} height={}", image.width(), image.height()))
-    })?
+    let image = window.update(cx, |_, window, cx| image(window, cx))??;
+    save(&image, path)?;
+    Ok(format!("width={} height={}", image.width(), image.height()))
+}
+
+/// The window's next frame.
+#[cfg(feature = "demo-capture")]
+fn image(window: &mut Window, cx: &mut App) -> Result<image::RgbaImage> {
+    window.refresh();
+    window.draw(cx).clear(cx);
+    window.render_to_image()
+}
+
+#[cfg(feature = "demo-capture")]
+fn save(image: &image::RgbaImage, path: &str) -> Result<()> {
+    image
+        .save_with_format(path, image::ImageFormat::Png)
+        .with_context(|| format!("write {path}"))
 }
 
 fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
