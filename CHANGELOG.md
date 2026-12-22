@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.8 (2026-12-23)
+
 - New: See new GitHub issues and pull requests beside each project in the sidebar. Choose whether to count everything, only what involves you, or nothing.
 - New: Start an agent on an issue or pull request from the sidebar. Customize the available actions with `github.issue_actions` and `github.pr_actions`.
 - New: Projects have icons in the sidebar. Chasm finds one in the repository, or you can choose an image or emoji, or [ask an agent to make one](https://chasm.raine.dev/worktrees/#project-icons).
