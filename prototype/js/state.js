@@ -11,7 +11,7 @@ const S = {
   spinner: 'spinner', spinnerColor: 'green', theme: 'default', lightTheme: 'catppuccin-latte',
   darkTheme: 'default', inactiveOpacity: 0.62, agentsOrder: null,
   // Attachments, checkout card, subagents, attention
-  pickedAttach: null, checkoutConfirm: null, freshPaste: false, closedNativeTabs: {}, seenNeedsCauses: new Set(),
+  pickedAttach: null, checkoutConfirm: null, closedNativeTabs: {}, seenNeedsCauses: new Set(),
   // Chrome, history, chooser, diagnostics, updates, notifications, toasts
   banners: true, pluginProblem: null, update: null, toasts: [], diag: null,
   pickAllProfiles: false, histAllProfiles: false, histTools: false, newPill: false,

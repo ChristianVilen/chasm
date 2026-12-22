@@ -534,7 +534,7 @@ function renderComposer() {
   // drafts set aside with ⌘S; unlike the queue, nothing here is sent on its own
   $('stashw').innerHTML = s.stash.length ? `${S.stashOpen ? `<div class="sdrawer"><div class="mh">Stashed in this session</div>${s.stash.map((x, k) => `<div class="si" data-act="unstash" data-i="${k}" title="Put back in the composer">${mi(MI.bookmark, 12)}<span class="t">${esc(x.t.trim().split('\n')[0] || x.attachments?.[0]?.name || 'Pasted text')}</span><span class="w">${fmtAgo(Math.floor((Date.now() - x.at) / 60000))}</span><button data-act="stashrm" data-i="${k}" title="Delete">${mi(MI.x, 10)}</button></div>`).join('')}</div>` : ''}<button class="stasht ${S.stashOpen ? 'on' : ''}" data-act="stash" title="Stashed drafts. ⌘S stashes what you are typing.">${mi(MI.bookmark, 11)}Stash<span class="c">${s.stash.length}</span></button>` : '';
   $('cattach').innerHTML = draftTiles(S.attachments, S.paste);
-  if ($('chint')) $('chint').innerHTML = S.freshPaste && !wtOf(s).deleted ? '<span class="fp-hint"><kbd>⇧⌘V</kbd> pastes as text</span>' : '';
+  if ($('chint')) $('chint').innerHTML = '';
   let attachBtn = $('attachBtn');
   if (!attachBtn) {
     attachBtn = document.createElement('button');

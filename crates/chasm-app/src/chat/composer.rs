@@ -231,9 +231,9 @@ pub(super) struct Completing {
 
 /// The editor's key that pastes a long text as text, not as a chip.
 #[cfg(target_os = "macos")]
-const PASTE_AS_TEXT: &str = "shift-cmd-v";
+pub(super) const PASTE_AS_TEXT: &str = "shift-cmd-v";
 #[cfg(not(target_os = "macos"))]
-const PASTE_AS_TEXT: &str = "ctrl-shift-v";
+pub(super) const PASTE_AS_TEXT: &str = "ctrl-shift-v";
 
 /// How much of the transcript's height a page key scrolls it, keeping
 /// a few lines of the last screen in sight.
@@ -413,7 +413,6 @@ impl ChatView {
                 cx.notify();
             }
             if *event == EditorEvent::Edited {
-                this.fresh_paste = false;
                 let text = editor.read(cx).text().to_owned();
                 if let Some((request, qi)) = this.answering.clone() {
                     this.own_edited(&request, qi, &text, cx);
@@ -510,8 +509,6 @@ impl ChatView {
                 attachments::Intake::Files(files) => match &answering {
                     Some((request, qi)) => self.attach_to_own(request.clone(), *qi, files, cx),
                     None => {
-                        self.fresh_paste =
-                            (files.iter()).any(|f| matches!(f, attachments::Pending::Text(_)));
                         let session = self.session;
                         self.actions
                             .update(cx, |a, cx| a.import(session, files, cx));
@@ -1176,7 +1173,6 @@ impl ChatView {
     }
 
     pub(super) fn detach(&mut self, attachment: &Attachment, cx: &mut Context<Self>) {
-        self.fresh_paste = false;
         if let Some((request, qi)) = self.answering.clone() {
             let own = self.own_mut(&request, qi);
             if let Some(ix) = own.attachments.iter().position(|a| a == attachment) {
@@ -1526,31 +1522,8 @@ impl ChatView {
                 .into_any_element()
             })
             .collect();
-        // Until the paste's tile comes, it is what is attaching.
-        let fresh = self.fresh_paste
-            && self.answering.is_none()
-            && (importing
-                || matches!(
-                    self.shown_attachments(cx).last(),
-                    Some(Attachment::Text { .. })
-                ));
         if importing {
             chips.push(attachments::attaching().into_any_element());
-        }
-        if fresh {
-            chips.push(
-                div()
-                    .flex_none()
-                    .h(style::height::H26)
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S6)
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child(kbd(crate::keymap::display_key(PASTE_AS_TEXT), Cap::Outline))
-                    .child("pastes as text")
-                    .into_any_element(),
-            );
         }
         let area = div()
             .id("composer-attachments")

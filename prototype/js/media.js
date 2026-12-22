@@ -145,14 +145,13 @@ $('input')?.addEventListener('keydown', e => {
   if (attachChipKey(e)) e.stopImmediatePropagation();
 }, true);
 $('input')?.addEventListener('input', () => {
-  if (S.freshPaste) { S.freshPaste = false; }
 });
 
 // Puts the pasted text into the message where the caret is, as if it had been typed.
 function pasteAsText() {
   const input = $('input'), text = S.paste?.text;
   if (!text) return;
-  S.paste = null; S.freshPaste = false; S.pickedAttach = null;
+  S.paste = null; S.pickedAttach = null;
   input.focus();
   input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
   input.dispatchEvent(new Event('input', {bubbles:true}));
@@ -230,7 +229,6 @@ $('input').addEventListener('paste', e => {
   const files = e.clipboardData.files;
   if (files.length) {
     e.preventDefault(); e.stopImmediatePropagation();
-    S.freshPaste = true;
     return importMedia(files);
   }
   const paths = e.clipboardData.getData('text').trim().split(/\r?\n/).map(p => p.replace(/^(['"])(.*)\1$/, '$2').replace(/\\(.)/g, '$1'));
@@ -240,7 +238,6 @@ $('input').addEventListener('paste', e => {
     const name = path.split('/').pop(), f = mediaFiles.get(name);
     (S.attachments ||= []).push({name, path, type:'video/', url:f && mediaURL(f), size:f?.size});
   }
-  S.freshPaste = true;
   renderComposer();
 }, true);
 

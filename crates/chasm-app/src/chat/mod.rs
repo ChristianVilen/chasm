@@ -383,9 +383,6 @@ pub struct ChatView {
     /// The index of the composer's chip Backspace at the start of the
     /// text selected, which the next Backspace removes.
     picked_chip: Option<usize>,
-    /// Whether the draft's last paste made a pasted text's chip and the
-    /// text is unchanged since: the chips then say how to paste as text.
-    fresh_paste: bool,
     /// Which well the current scroll gesture belongs to.
     latch: latch::Latch,
     /// The transcript's stretch past its ends.
@@ -849,7 +846,6 @@ impl ChatView {
             pasted_view: None,
             converted: HashMap::new(),
             picked_chip: None,
-            fresh_paste: false,
             latch: latch::Latch::default(),
             bounce: Rc::default(),
             glide: Rc::default(),

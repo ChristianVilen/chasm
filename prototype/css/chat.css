@@ -587,7 +587,6 @@ body.composing .appr .ahint { display: flex; }
 /* Paperclip button & fresh paste hint */
 .attachbtn { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px; color: var(--faint); }
 .attachbtn:hover { background: var(--hover); color: var(--text); }
-.fp-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--faint); }
 .chint { max-width: 752px; margin: 0 auto 4px; min-height: 0; display: flex; justify-content: flex-end; }
 .chint:empty { display: none; }
 

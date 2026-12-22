@@ -344,10 +344,6 @@ fn a_long_paste_is_a_chip_unless_pasted_as_text(cx: &mut TestAppContext) {
         chips(&chat, cx)[..],
         [chasm_model::Attachment::Text { .. }]
     ));
-    // The new chip says how to paste as text, until the text changes.
-    assert!(chat.read_with(cx, |chat, _| chat.fresh_paste));
-    cx.simulate_input("x");
-    assert!(!chat.read_with(cx, |chat, _| chat.fresh_paste));
 }
 
 #[gpui::test]

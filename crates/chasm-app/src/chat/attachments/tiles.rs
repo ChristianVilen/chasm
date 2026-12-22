@@ -409,7 +409,10 @@ pub(in crate::chat) fn text_tile(
     let pencil = on_edit.map(|on_edit| {
         let pencil = button(("attachment-edit", id), Icon::Pencil)
             .debug_selector(move || format!("attachment-edit-{id}"))
-            .tooltip(|_, cx| crate::tooltip::text("Insert as text", cx))
+            .tooltip(|_, cx| {
+                let key = crate::keymap::display_key(crate::chat::composer::PASTE_AS_TEXT);
+                crate::tooltip::keyed("Insert as text, or paste as text with", Some(key), cx)
+            })
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 on_edit(window, cx)
