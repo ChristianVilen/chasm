@@ -86,9 +86,14 @@ h1#_top,
  * Starlight sets data-theme before the page paints, so the wrong image
  * never flashes. Both keep their alt text; the hidden one is skipped by
  * screen readers. The rules stay separate so a browser without :has()
- * still hides the twin in the dark theme.
+ * still hides the twin in the dark theme. image-zoom.js wraps each image in
+ * a button, so each rule has a second form for the wrapped pair.
  */
 :root:not([data-theme='light']) .sl-markdown-content img + img[src*='-light.'] {
+  display: none;
+}
+
+:root:not([data-theme='light']) .image-zoom-trigger + .image-zoom-trigger:has(> img[src*='-light.']) {
   display: none;
 }
 
@@ -96,9 +101,143 @@ h1#_top,
   display: none;
 }
 
+:root[data-theme='light'] .image-zoom-trigger:has(+ .image-zoom-trigger > img[src*='-light.']) {
+  display: none;
+}
+
 .sl-markdown-content img[src*='-narrow'] {
   max-width: 340px;
   margin-inline: auto;
+}
+
+.image-zoom-trigger {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  cursor: zoom-in;
+}
+
+.image-zoom-trigger img {
+  display: block;
+  margin: 0;
+}
+
+.image-zoom-trigger:focus-visible {
+  outline: 2px solid var(--sl-color-accent);
+  outline-offset: 4px;
+}
+
+.image-zoom-dialog {
+  box-sizing: border-box;
+  width: 100dvw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  padding: 1rem;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+.image-zoom-dialog[open] {
+  display: grid;
+  place-items: center;
+}
+
+.image-zoom-frame {
+  box-sizing: border-box;
+  display: grid;
+  max-width: calc(100dvw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  place-items: center;
+}
+
+.image-zoom-dialog::backdrop {
+  background: color-mix(in srgb, var(--sl-color-black) 96%, transparent);
+}
+
+.image-zoom-full {
+  display: block;
+  max-width: min(calc(100dvw - 2rem), 1600px);
+  max-height: calc(100dvh - 2rem);
+  width: auto;
+  height: auto;
+  margin: auto;
+  border-radius: 9px;
+  object-fit: contain;
+  box-shadow: 0 2rem 5rem color-mix(in srgb, var(--sl-color-black) 48%, transparent);
+  transform-origin: top left;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .image-zoom-dialog[open]::backdrop {
+    animation: image-zoom-fade 260ms ease-out;
+  }
+
+  .image-zoom-dialog[open] .image-zoom-caption,
+  .image-zoom-dialog[open] .image-zoom-close {
+    animation: image-zoom-fade 200ms ease-out 120ms backwards;
+  }
+
+  .image-zoom-dialog.is-closing::backdrop,
+  .image-zoom-dialog.is-closing .image-zoom-caption,
+  .image-zoom-dialog.is-closing .image-zoom-close {
+    animation: image-zoom-fade-out 180ms ease-in forwards;
+  }
+}
+
+@keyframes image-zoom-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes image-zoom-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+.image-zoom-caption {
+  max-width: min(calc(100dvw - 2rem), 60rem);
+  margin: 0.75rem 0 0;
+  color: var(--sl-color-gray-2);
+  font-size: 0.9375rem;
+  text-align: center;
+}
+
+.image-zoom-frame:has(.image-zoom-caption:not([hidden])) .image-zoom-full {
+  max-height: calc(100dvh - 6rem);
+}
+
+.image-zoom-close {
+  position: fixed;
+  inset-block-start: 1rem;
+  inset-inline-end: 1rem;
+  display: grid;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: 999px;
+  background: var(--sl-color-bg-nav);
+  color: var(--sl-color-text);
+  font: inherit;
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.image-zoom-close:hover,
+.image-zoom-close:focus-visible {
+  color: var(--sl-color-text-invert);
+  background: var(--sl-color-accent);
 }
 
 .media-caption {

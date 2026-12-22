@@ -23,6 +23,7 @@ export default defineConfig({
       },
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/raine/chasm' }],
       sidebar: groups.map(({ group, pages }) => ({ label: group, items: pages })),
+      head: [{ tag: 'script', attrs: { src: '/image-zoom.js', defer: true } }],
       customCss: ['./src/styles/docs.css'],
       expressiveCode: {
         themes: ['github-dark', 'github-light'],
