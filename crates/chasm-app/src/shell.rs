@@ -55,6 +55,8 @@ mod sidebar_toggle;
 mod sidebar_view;
 mod split;
 #[cfg(test)]
+mod stats_tip_tests;
+#[cfg(test)]
 mod subagent_tests;
 mod support;
 mod terminal_links;

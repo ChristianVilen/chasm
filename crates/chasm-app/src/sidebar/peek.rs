@@ -6,12 +6,15 @@
 //! [`Dwell`] holds the rules without GPUI; [`HoverPeek`] runs its timer
 //! and fetch, and [`hook`] wires a line to it.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use chasm_model::SessionId;
-use chasm_protocol::{AttentionReason, FetchBody, FetchError, FetchId, FetchReq, PeekPreview};
+use chasm_protocol::{
+    AttentionReason, FetchBody, FetchError, FetchId, FetchReq, PeekPreview, WorktreeRef,
+};
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, MouseMoveEvent, Pixels, Point, SharedString,
+    AnyElement, App, Context, Div, Entity, FontWeight, MouseMoveEvent, Pixels, Point, SharedString,
     Stateful, Task, WeakEntity, anchored, deferred, div, point, prelude::*, px,
 };
 
@@ -341,12 +344,17 @@ pub struct Surroundings {
     pub active: bool,
 }
 
+/// Tells whether a worktree's heading has a hover card to show.
+pub type WorktreeCarded = Rc<dyn Fn(&WorktreeRef, &App) -> bool>;
+
 /// What the sidebar's lines need of the hover.
 pub struct Hooks {
     pub peek: WeakEntity<HoverPeek>,
     pub shown: Option<Shown>,
     /// The hover over worktree headings.
     pub worktree: WeakEntity<super::worktree_hover::WorktreeHover>,
+    /// Whether resting on a worktree's heading shows its card now.
+    pub carded: WorktreeCarded,
 }
 
 /// `el`, whose own tooltips the card would cover: the pointer on it

@@ -1873,8 +1873,12 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let landed = (cx.props.landed.get(worktree))
         .filter(|_| op.is_none())
         .and_then(|count| merge::landed_tag(count, &group.path, cx));
-    let diff =
-        stats::view(group, worktree, badge_room, cx).filter(|_| op.is_none() && landed.is_none());
+    let carded: stats::Carded = {
+        let (carded, worktree) = (cx.props.peek.carded.clone(), worktree.clone());
+        Rc::new(move |cx| carded(&worktree, cx))
+    };
+    let diff = stats::view(group, worktree, badge_room, Some(carded), cx)
+        .filter(|_| op.is_none() && landed.is_none());
     let group_name = SharedString::from(format!("wth-{}", group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();
@@ -2026,7 +2030,18 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         )
         .children(diff)
         .children(landed)
-        .children(op.map(|op| op_tag(op, worktree, cx)))
+        .children(op.map(|op| {
+            let tag = op_tag(op, worktree, cx);
+            // The card tells of a merge; anything else has a tooltip.
+            match op.merge {
+                Some(_) => tag.into_any_element(),
+                None => worktree_hover::controls(
+                    div().flex_none().flex().ml_auto().child(tag),
+                    &cx.props.peek.worktree,
+                )
+                .into_any_element(),
+            }
+        }))
         .child(strip);
     // Hover moves badges and actions across the header. Its leading icon stays put.
     let header = header.children(crate::dev_control::when_enabled(|| {

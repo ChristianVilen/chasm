@@ -915,6 +915,12 @@ impl Render for SidebarView {
                 memory: inputs.peek_memory.clone(),
             }),
             worktree: shell.worktree_hover.downgrade(),
+            carded: {
+                let shell = self.shell.clone();
+                Rc::new(move |worktree, cx| {
+                    (shell.upgrade()).is_some_and(|s| s.read(cx).worktree_carded(worktree, cx))
+                })
+            },
         };
         let this = self.shell.clone();
         let on_event: sidebar::OnEvent = Rc::new(move |event, window, cx| {

@@ -1,10 +1,14 @@
 //! Uncommitted changes appear in full colour, or as a dot when numbers
 //! won't fit. The dimmed counts include everything since the branch's
-//! base. Clicking either opens its scope in the changes panel.
+//! base. Clicking either opens its scope in the changes panel. Their
+//! tooltip says what they count, unless the worktree's hover card does.
+
+use std::rc::Rc;
 
 use chasm_protocol::{ChangeScope, DiffStat};
 use gpui::{
-    AnyElement, App, ClickEvent, Div, MouseButton, SharedString, Stateful, Window, div, prelude::*,
+    AnyElement, AnyView, App, ClickEvent, Context, Div, MouseButton, SharedString, Stateful,
+    Window, div, prelude::*,
 };
 
 use super::model::WorktreeGroup;
@@ -88,6 +92,38 @@ pub(super) fn plan(group: &WorktreeGroup, width: f32) -> Option<Plan> {
     })
 }
 
+/// The branch's stat, where it says more than the uncommitted one.
+fn beyond_uncommitted(group: &WorktreeGroup) -> Option<DiffStat> {
+    changed(group.diff).filter(|b| !group.main && Some(*b) != changed(group.uncommitted))
+}
+
+/// `2 commits ahead of main`, if the branch has any.
+fn ahead(group: &WorktreeGroup) -> Option<String> {
+    let commits = plural(group.commits as usize, "commit", "commits");
+    match (group.commits, &group.base) {
+        (0, _) => None,
+        (_, Some(base)) => Some(format!("{commits} ahead of {base}")),
+        (_, None) => Some(format!("{commits} ahead")),
+    }
+}
+
+/// What the stats count, for a card that shows their numbers above it.
+pub(crate) fn summary(group: &WorktreeGroup) -> Option<String> {
+    let uncommitted = changed(group.uncommitted)
+        .map(|u| plural(u.files as usize, "uncommitted file", "uncommitted files"));
+    let branch = beyond_uncommitted(group).map(|b| {
+        ahead(group).unwrap_or_else(|| {
+            let files = plural(b.files as usize, "file", "files");
+            match &group.base {
+                Some(base) => format!("{files} changed since {base}"),
+                None => format!("{files} changed on the branch"),
+            }
+        })
+    });
+    let parts: Vec<String> = uncommitted.into_iter().chain(branch).collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// What the stats say when hovered, as one line.
 pub(super) fn tooltip(group: &WorktreeGroup) -> Option<String> {
     let signed = |d: &DiffStat| {
@@ -104,24 +140,11 @@ pub(super) fn tooltip(group: &WorktreeGroup) -> Option<String> {
             signed(&u)
         )
     });
-    let branch = changed(group.diff)
-        .filter(|b| !group.main && Some(*b) != changed(group.uncommitted))
-        .map(|b| {
-            let ahead = match (group.commits, &group.base) {
-                (0, _) => String::new(),
-                (n, Some(base)) => format!(
-                    "{} ahead of {base}",
-                    plural(n as usize, "commit", "commits")
-                ),
-                (n, None) => format!("{} ahead", plural(n as usize, "commit", "commits")),
-            };
-            let lead = if ahead.is_empty() {
-                format!("{} changed", plural(b.files as usize, "file", "files"))
-            } else {
-                ahead
-            };
-            format!("branch: {lead}{}", signed(&b))
-        });
+    let branch = beyond_uncommitted(group).map(|b| {
+        let lead = ahead(group)
+            .unwrap_or_else(|| format!("{} changed", plural(b.files as usize, "file", "files")));
+        format!("branch: {lead}{}", signed(&b))
+    });
     match (uncommitted, branch) {
         (Some(u), Some(b)) => Some(format!("{u} · {b}")),
         (Some(u), None) => Some(u),
@@ -198,13 +221,37 @@ fn build(
     Some(row)
 }
 
+/// Whether the card that shows for a hover of the stats' row says what
+/// they count.
+pub(super) type Carded = Rc<dyn Fn(&App) -> bool>;
+
+/// The stats' tooltip, drawn only while no card says the same: a card can
+/// come or go while the pointer rests on them.
+struct Tip {
+    tip: AnyView,
+    id: SharedString,
+    carded: Option<Carded>,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let carded = self.carded.as_ref().is_some_and(|carded| carded(cx));
+        let id = self.id.clone();
+        div().when(!carded, |d| {
+            d.debug_selector(move || id.to_string())
+                .child(self.tip.clone())
+        })
+    }
+}
+
 /// The stats of `group`'s line, on a row that holds `chrome` px more than
 /// a worktree's line before them: a click on either opens its scope, and
-/// hovering says what they count.
+/// hovering says what they count, unless `carded`.
 pub(super) fn view(
     group: &WorktreeGroup,
     worktree: &WorktreeRef,
     chrome: f32,
+    carded: Option<Carded>,
     cx: &Ctx,
 ) -> Option<Stateful<Div>> {
     let on_event = cx.on_event.clone();
@@ -213,6 +260,7 @@ pub(super) fn view(
         group,
         cx.props.width - chrome,
         "",
+        carded,
         move |scope, window, cx| {
             on_event(
                 SidebarEvent::OpenChanges(worktree.clone(), scope),
@@ -230,7 +278,7 @@ pub(crate) fn header(
     group: &WorktreeGroup,
     open: impl Fn(ChangeScope, &mut Window, &mut App) + Clone + 'static,
 ) -> Option<Stateful<Div>> {
-    linked(group, f32::INFINITY, "header-", open)
+    linked(group, f32::INFINITY, "header-", None, open)
 }
 
 /// [`build`]'s stats, clickable, their ids led by `prefix`.
@@ -238,6 +286,7 @@ fn linked(
     group: &WorktreeGroup,
     width: f32,
     prefix: &str,
+    carded: Option<Carded>,
     open: impl Fn(ChangeScope, &mut Window, &mut App) + Clone + 'static,
 ) -> Option<Stateful<Div>> {
     let tip = SharedString::from(tooltip(group)?);
@@ -259,13 +308,21 @@ fn linked(
             })
             .into_any_element()
     })?;
-    Some(row.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx)))
+    let id = SharedString::from(format!("{prefix}stats-tip-{}", group.path));
+    Some(row.tooltip_beside(move |_, cx| {
+        let tip = Tip {
+            tip: crate::tooltip::text(tip.clone(), cx),
+            id: id.clone(),
+            carded: carded.clone(),
+        };
+        cx.new(|_| tip).into()
+    }))
 }
 
-/// The same stats with no click or tooltip, for a card that only
+/// All of the same stats with no click or tooltip, for a card that only
 /// describes the worktree.
-pub(crate) fn describe(group: &WorktreeGroup, width: f32) -> Option<Stateful<Div>> {
-    build(group, width, |_, _, body| body.into_any_element())
+pub(crate) fn describe(group: &WorktreeGroup) -> Option<Stateful<Div>> {
+    build(group, f32::INFINITY, |_, _, body| body.into_any_element())
 }
 
 #[cfg(test)]
@@ -330,5 +387,32 @@ mod tests {
         let g = group("feature", Some(stat(0, 0, 0)), Some(stat(0, 0, 0)), 0);
         assert_eq!(plan(&g, 336.), None);
         assert_eq!(tooltip(&g), None);
+        assert_eq!(summary(&g), None);
+    }
+
+    #[test]
+    fn a_card_s_summary_says_what_the_numbers_count() {
+        let says = |diff, uncommitted, commits| {
+            summary(&group("feature", diff, uncommitted, commits)).unwrap()
+        };
+        let (branch, own) = (Some(stat(9, 4923, 2987)), Some(stat(3, 12, 4)));
+        assert_eq!(says(branch, None, 2), "2 commits ahead of main");
+        assert_eq!(says(branch, None, 1), "1 commit ahead of main");
+        assert_eq!(says(own, own, 0), "3 uncommitted files");
+        assert_eq!(
+            says(branch, own, 2),
+            "3 uncommitted files · 2 commits ahead of main"
+        );
+        assert_eq!(says(branch, None, 0), "9 files changed since main");
+
+        let mut g = group("feature", branch, None, 2);
+        g.base = None;
+        assert_eq!(summary(&g).unwrap(), "2 commits ahead");
+        g.commits = 0;
+        assert_eq!(summary(&g).unwrap(), "9 files changed on the branch");
+
+        let mut g = group("main", branch, own, 2);
+        g.main = true;
+        assert_eq!(summary(&g).unwrap(), "3 uncommitted files");
     }
 }

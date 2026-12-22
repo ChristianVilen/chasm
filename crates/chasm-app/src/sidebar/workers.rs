@@ -286,7 +286,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let diff = match op {
         Some(op) if merge.is_some() => Some(op_tag(op, &w.worktree, cx)),
         Some(op) => Some(peek::quiets(op_tag(op, &w.worktree, cx), cx.props.peek)),
-        None => stats::view(w.group, &w.worktree, ROW_CHROME, cx)
+        None => stats::view(w.group, &w.worktree, ROW_CHROME, None, cx)
             .map(|d| peek::quiets(d, cx.props.peek)),
     };
     // The branch takes the title's place, so spell out an open question.

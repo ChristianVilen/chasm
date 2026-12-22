@@ -256,7 +256,7 @@ impl Table<'_> {
                 None,
             );
         }
-        let diff = sidebar::stats::describe(g, sidebar::WIDTH);
+        let diff = sidebar::stats::describe(g);
         let top = div()
             .flex()
             .items_center()
@@ -277,6 +277,18 @@ impl Table<'_> {
             .text_color(style::faint())
             .child(SharedString::from(crate::paths::tilde(&g.path)));
         (top, Some(path))
+    }
+
+    /// What the heading's diff stats count.
+    fn changes(&self) -> Option<Div> {
+        let summary = sidebar::stats::summary(self.group).filter(|_| !self.group.folder)?;
+        Some(
+            div()
+                .mt(style::r(-4.))
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(SharedString::from(summary)),
+        )
     }
 
     /// Summarize the same owners as Processes, including their commands.
@@ -431,7 +443,8 @@ impl Table<'_> {
             .flex_col()
             .gap(style::r(8.))
             .child(top)
-            .children(path);
+            .children(path)
+            .children(self.changes());
         let off = (stopped > 0).then(|| {
             if self.group.folder {
                 let noun = if stopped == 1 { "session" } else { "sessions" };

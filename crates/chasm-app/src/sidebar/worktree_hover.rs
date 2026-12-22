@@ -3,7 +3,8 @@
 //! the card, over everything, so the sidebar draws nothing as its numbers
 //! change; while it shows, chasmd samples the worktree often. The pointer
 //! on the heading's buttons ([`controls`]) ends the card, and starts none,
-//! so a button's tooltip is the only thing floating there.
+//! so a button's tooltip is the only thing floating there. The heading's
+//! diff stats keep the card, which says what they count.
 
 use chasm_protocol::WorktreeRef;
 use gpui::{Context, Div, MouseMoveEvent, Pixels, Point, Stateful, Task, WeakEntity, prelude::*};
@@ -49,13 +50,19 @@ impl WorktreeHover {
         }
     }
 
+    /// `worktree`'s heading was pressed, so it shows no card until the
+    /// pointer leaves it.
+    pub fn suppresses(&self, worktree: &WorktreeRef) -> bool {
+        self.suppressed.as_ref() == Some(worktree)
+    }
+
     /// Nothing rests on a heading, nor is one pressed.
     pub fn idle(&self) -> bool {
         self.phase == Phase::Idle && self.suppressed.is_none()
     }
 
     fn moved(&mut self, worktree: &WorktreeRef, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.suppressed.as_ref() == Some(worktree) {
+        if self.suppresses(worktree) {
             return;
         }
         match &mut self.phase {
@@ -96,7 +103,7 @@ impl WorktreeHover {
     }
 
     fn left(&mut self, worktree: &WorktreeRef, cx: &mut Context<Self>) {
-        if self.suppressed.as_ref() == Some(worktree) {
+        if self.suppresses(worktree) {
             self.suppressed = None;
         }
         let target = match &self.phase {

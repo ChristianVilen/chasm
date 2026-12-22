@@ -622,6 +622,33 @@ impl Shell {
         self.worktree_ops(cx).remove(worktree)?.merge
     }
 
+    /// The card a hover of `worktree`'s heading shows: what its merge is at
+    /// while it has one, else its processes, if it has any to tell of.
+    fn worktree_card(&self, worktree: &WorktreeRef, cx: &gpui::App) -> Option<gpui::Div> {
+        if self.covered() {
+            return None;
+        }
+        let (project, group) = self.model.worktree(worktree)?;
+        let op = self.worktree_ops(cx).remove(worktree);
+        if let Some(merge) = op.and_then(|op| op.merge) {
+            let section = merge.section(crate::sidebar::now_ms());
+            return Some(res::frame(MERGE_CARD_WIDTH).child(section));
+        }
+        res::card(&Table {
+            snapshot: &*Latest::get(cx)?,
+            project,
+            group,
+            model: &self.model,
+            listed: self.outside_processes,
+        })
+    }
+
+    /// Whether resting on `worktree`'s heading shows its card.
+    pub(super) fn worktree_carded(&self, worktree: &WorktreeRef, cx: &gpui::App) -> bool {
+        !self.worktree_hover.read(cx).suppresses(worktree)
+            && self.worktree_card(worktree, cx).is_some()
+    }
+
     /// Whether a hovered worktree's card tells of a merge.
     pub(super) fn merge_carded(&self, cx: &gpui::App) -> bool {
         self.hovered_merge(cx).is_some()
@@ -644,25 +671,9 @@ impl Shell {
             .shown()
             .map(|(w, at)| (w.clone(), at));
         if let Some((worktree, at)) = hover
-            && !self.covered()
-            && let Some((project, group)) = self.model.worktree(&worktree)
-            // What its merge is at rather than its processes, while it has
-            // one.
-            && let Some(card) = match self.hovered_merge(cx) {
-                Some(merge) => Some(
-                    res::frame(MERGE_CARD_WIDTH).child(merge.section(crate::sidebar::now_ms())),
-                ),
-                None => sample.as_ref().and_then(|s| {
-                    res::card(&Table {
-                        snapshot: s,
-                        project,
-                        group,
-                        model: &self.model,
-                        listed: self.outside_processes,
-                    })
-                }),
-            }
+            && let Some(card) = self.worktree_card(&worktree, cx)
         {
+            let card = card.debug_selector(|| "worktree-hover-card".into());
             out.push(
                 deferred(
                     anchored()
