@@ -12,6 +12,7 @@ use gpui::{
     Window, anchored, deferred, div, ease_out_quint, img, point, prelude::*, px, svg,
 };
 
+use crate::assets::CHEVRON_RIGHT_ICON;
 use crate::emoji::{Emoji, is_emoji};
 use crate::in_view::{in_view, width_of};
 use crate::shadow;
@@ -59,6 +60,17 @@ pub struct MenuItem<A> {
     /// Leaves the row out until a filter finds it, by [`UNLISTED_MIN`]
     /// characters or more.
     pub unlisted: bool,
+    /// The item opens another menu in this one's place, or goes back to it.
+    pub leads: Option<Leads>,
+}
+
+/// Which way an item that opens another menu goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leads {
+    /// A level deeper: the row ends in a chevron, and Right picks it.
+    In,
+    /// Back a level: Left and Escape pick it.
+    Back,
 }
 
 /// A bitmap in a row's leading column.
@@ -91,6 +103,7 @@ impl<A> MenuItem<A> {
             emoji: None,
             words: None,
             unlisted: false,
+            leads: None,
         }
     }
 
@@ -115,6 +128,7 @@ impl<A> MenuItem<A> {
             emoji: None,
             words: None,
             unlisted: false,
+            leads: None,
         }
     }
 
@@ -139,6 +153,7 @@ impl<A> MenuItem<A> {
             emoji: None,
             words: None,
             unlisted: false,
+            leads: None,
         }
     }
 
@@ -212,6 +227,15 @@ impl<A> MenuItem<A> {
         self
     }
 
+    /// Marks the item as opening another menu in this one's place. The host
+    /// opens that menu at the same position when the item is picked, its
+    /// first item marked `Leads::Back`, and coming back starts this menu on
+    /// the item with [`MenuPanel::start`].
+    pub fn leads(mut self, leads: Leads) -> Self {
+        self.leads = Some(leads);
+        self
+    }
+
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
         self.subtitle = Some(subtitle.into());
         self
@@ -225,7 +249,7 @@ impl<A> MenuItem<A> {
 
 impl<A> gpui::prelude::FluentBuilder for MenuItem<A> {}
 
-gpui::actions!(menu, [Previous, Next, Confirm, Cancel]);
+gpui::actions!(menu, [Previous, Next, Confirm, Cancel, GoIn, GoBack]);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -235,6 +259,8 @@ pub fn init(cx: &mut App) {
         // A filterable menu takes a space as text.
         gpui::KeyBinding::new("space", Confirm, Some("Menu && !Filterable")),
         gpui::KeyBinding::new("escape", Cancel, Some("Menu")),
+        gpui::KeyBinding::new("right", GoIn, Some("Menu")),
+        gpui::KeyBinding::new("left", GoBack, Some("Menu")),
     ]);
 }
 
@@ -645,8 +671,8 @@ pub struct MenuPanel<A: Clone + 'static> {
     filter: Option<SharedString>,
     /// The text its caller found the rows for, and what tells it of more.
     search: Option<(String, Search)>,
-    /// It opens at its top with nothing selected, whatever is checked.
-    from_top: bool,
+    /// The row it opens on, whatever is checked.
+    start: Option<usize>,
 }
 
 impl<A: Clone + 'static> MenuPanel<A> {
@@ -667,11 +693,10 @@ impl<A: Clone + 'static> MenuPanel<A> {
         self
     }
 
-    /// Opens the menu at its top with nothing selected, for one whose
-    /// checked row is one entry among other actions. A menu otherwise
-    /// opens on its checked row.
-    pub fn from_top(mut self) -> Self {
-        self.from_top = true;
+    /// Opens the menu with row `ix` selected and in view, for one come back
+    /// to from the menu that row leads to.
+    pub fn start(mut self, ix: Option<usize>) -> Self {
+        self.start = ix;
         self
     }
 
@@ -757,7 +782,7 @@ pub fn menu_panel<A: Clone + 'static>(
         owner: None,
         filter: None,
         search: None,
-        from_top: false,
+        start: None,
     }
 }
 
@@ -879,8 +904,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             described.is_none() && (self.popup || self.items.iter().any(|item| item.checked));
         let lead_width = lead_width(&self.items, checks);
         let checked = (self.items.iter())
-            .position(|item| item.checked && item.enabled && item.action.is_some())
-            .filter(|_| !self.from_top);
+            .position(|item| item.checked && item.enabled && item.action.is_some());
+        let start = (self.start).filter(|ix| enabled.get(*ix) == Some(&true));
         let checked_top: f32 = self
             .items
             .iter()
@@ -907,8 +932,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             MenuState {
                 focus,
                 previous,
-                selected: checked,
-                reveal_selected: false,
+                selected: start.or(checked),
+                reveal_selected: start.is_some(),
                 scroll,
                 closed: false,
                 opened: Instant::now(),
@@ -985,6 +1010,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 on_dismiss(window, cx);
             }
         };
+        // Picks the row that goes back a level, if this menu has one.
+        let back = (self.items.iter().zip(&enabled))
+            .find(|(item, enabled)| **enabled && item.leads == Some(Leads::Back))
+            .and_then(|(item, _)| item.action.clone());
+        let levels = self.items.iter().any(|item| item.leads.is_some());
         let navigate = {
             let state = state.clone();
             let enabled = enabled.clone();
@@ -1046,7 +1076,38 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 move |_: &Previous, _, cx| navigate(true, cx)
             })
             .on_action(move |_: &Next, _, cx| navigate(false, cx))
-            .on_action(move |_: &Cancel, window, cx| dismiss(window, cx))
+            .on_action({
+                let (back, pick) = (back.clone(), pick.clone());
+                move |_: &Cancel, window, cx| match &back {
+                    Some(action) => pick(action.clone(), window, cx),
+                    None => dismiss(window, cx),
+                }
+            })
+            .on_action({
+                let pick = pick.clone();
+                move |_: &GoBack, window, cx| {
+                    if let Some(action) = &back {
+                        pick(action.clone(), window, cx);
+                    }
+                }
+            })
+            .on_action({
+                let state = state.clone();
+                let items = self.items.clone();
+                let enabled = enabled.clone();
+                let pick = pick.clone();
+                move |_: &GoIn, window, cx| {
+                    let selected = state.read(cx).selected;
+                    if let Some(action) = selected
+                        .filter(|ix| enabled.get(*ix) == Some(&true))
+                        .and_then(|ix| items.get(ix))
+                        .filter(|item| item.leads == Some(Leads::In))
+                        .and_then(|item| item.action.clone())
+                    {
+                        pick(action, window, cx);
+                    }
+                }
+            })
             .on_action({
                 let state = state.clone();
                 let items = self.items.clone();
@@ -1206,9 +1267,12 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                 }
                             })
                         })
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |click, window, cx| {
                             cx.stop_propagation();
-                            if enabled {
+                            // The second click of a double click on a row
+                            // that led here is not one on this row.
+                            let again = levels && click.click_count() > 1;
+                            if enabled && !again {
                                 pick(action.clone(), window, cx);
                             }
                         });
@@ -1337,6 +1401,15 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                         false => detail.into_any_element(),
                                     })
                             }))
+                            .when(item.leads == Some(Leads::In), |row| {
+                                row.child(
+                                    svg()
+                                        .flex_none()
+                                        .path(CHEVRON_RIGHT_ICON)
+                                        .size(r(12.))
+                                        .text_color(color::faint()),
+                                )
+                            })
                             .into_any_element()
                     }
                 }
@@ -1454,7 +1527,7 @@ impl gpui::Render for Tip {
 #[cfg(test)]
 mod tests {
     use super::{
-        HEADING_HEIGHT, INSET, Lead, MenuItem, NAME_MAX, ROW_HEIGHT, SEPARATOR_HEIGHT,
+        HEADING_HEIGHT, INSET, Lead, Leads, MenuItem, NAME_MAX, ROW_HEIGHT, SEPARATOR_HEIGHT,
         TALL_ROW_HEIGHT, best_match, label_column, lead, lead_width, next_enabled, popup_geometry,
         rank, row_height, shown,
     };
@@ -1664,50 +1737,116 @@ mod tests {
         }
     }
 
-    /// A menu with its second item checked, opened from its top or not,
-    /// and what it picked.
-    struct CheckedAmid {
-        from_top: bool,
-        picked: Option<u8>,
+    /// A menu whose second item leads to another, which goes back to it.
+    #[derive(Default)]
+    struct Levels {
+        deeper: bool,
+        start: Option<usize>,
+        picked: Vec<&'static str>,
+        closed: bool,
     }
 
-    impl gpui::Render for CheckedAmid {
+    impl gpui::Render for Levels {
         fn render(
             &mut self,
             _: &mut gpui::Window,
             cx: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
-            let view = cx.weak_entity();
-            let panel = super::menu_panel(
-                &[
-                    MenuItem::action("One", 1),
-                    MenuItem::action("Two", 2).checked(true),
+            use gpui::{InteractiveElement as _, ParentElement as _};
+            let items = match self.deeper {
+                false => [
+                    MenuItem::action("Plain", "plain"),
+                    MenuItem::action("More", "in").leads(Leads::In),
                 ],
+                true => [
+                    MenuItem::action("More", "back").leads(Leads::Back),
+                    MenuItem::action("Chosen", "chosen").checked(true),
+                ],
+            };
+            let (view, dismissed) = (cx.entity(), cx.entity());
+            let panel = super::menu_panel(
+                &items,
                 move |picked, _, cx| {
-                    let _ = view.update(cx, |this: &mut Self, _| this.picked = Some(picked));
+                    view.update(cx, |view, cx| {
+                        view.picked.push(picked);
+                        view.deeper = picked == "in";
+                        view.start = (picked == "back").then_some(1);
+                        cx.notify();
+                    })
                 },
-                |_, _| {},
-            );
-            if self.from_top {
-                panel.from_top()
-            } else {
-                panel
-            }
+                move |_, cx| dismissed.update(cx, |view, _| view.closed = true),
+            )
+            .start(self.start);
+            // Each level is a menu of its own.
+            gpui::div().child(gpui::div().id(("level", self.picked.len())).child(panel))
         }
     }
 
     #[gpui::test]
-    fn a_menu_opens_on_its_checked_row_unless_from_its_top(cx: &mut gpui::TestAppContext) {
+    fn a_menu_opens_on_its_checked_row(cx: &mut gpui::TestAppContext) {
         cx.update(super::init);
-        for (from_top, keys, picks) in [(false, "enter", 2), (true, "down enter", 1)] {
-            let (view, cx) = cx.add_window_view(|_, _| CheckedAmid {
-                from_top,
-                picked: None,
+        let (view, cx) = cx.add_window_view(|_, _| Levels {
+            deeper: true,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(view.read_with(cx, |v, _| v.picked.clone()), ["chosen"]);
+    }
+
+    #[gpui::test]
+    fn keys_go_a_level_deeper_and_back_before_they_close(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (view, cx) = cx.add_window_view(|_, _| Levels::default());
+        cx.run_until_parked();
+        // Neither does anything on a row that leads nowhere.
+        cx.simulate_keystrokes("down right left");
+        assert!(view.read_with(cx, |v, _| v.picked.is_empty() && !v.closed));
+        cx.simulate_keystrokes("down right");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.deeper));
+        // Back on the row that led there, which leads there again.
+        for keys in ["left", "right", "escape", "enter", "escape"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.picked, ["in", "back", "in", "back", "in", "back"]);
+            assert!(!v.closed);
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |v, _| v.closed));
+    }
+
+    #[gpui::test]
+    fn a_double_click_goes_one_level(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (view, cx) = cx.add_window_view(|_, _| Levels::default());
+        cx.run_until_parked();
+        let at = cx.debug_bounds("menu-item-1").unwrap().center();
+        let none = gpui::Modifiers::none();
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: at,
+                modifiers: none,
+                button: gpui::MouseButton::Left,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: at,
+                modifiers: none,
+                button: gpui::MouseButton::Left,
+                click_count,
             });
             cx.run_until_parked();
-            cx.simulate_keystrokes(keys);
-            assert_eq!(view.read_with(cx, |view, _| view.picked), Some(picks));
         }
+        assert_eq!(view.read_with(cx, |v, _| v.picked.clone()), ["in"]);
+        cx.simulate_click(at, none);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.picked.clone()),
+            ["in", "chosen"]
+        );
     }
 
     #[gpui::test]

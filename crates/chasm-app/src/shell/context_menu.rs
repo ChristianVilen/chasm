@@ -188,6 +188,11 @@ impl Shell {
                 let group = self.model.projects.iter().find(|p| p.id == *id)?;
                 Some(menu::github_levels(id, group.github.as_ref()?, can_act))
             }
+            MenuTarget::ProjectGithubLevel(id) => {
+                let group = self.model.projects.iter().find(|p| p.id == *id)?;
+                let github = group.github.as_ref()?;
+                Some(menu::project_github_levels(id, github, can_act))
+            }
             MenuTarget::GithubItem(project, number) => self.github_item_menu(project, *number, cx),
             MenuTarget::Archived => {
                 let archive = &self.model.archived;
@@ -299,7 +304,7 @@ impl Shell {
         let dismiss = pick.clone();
         let search = pick.clone();
         menu::overlay(
-            menu.key,
+            (menu.key, menu.start.as_ref()),
             &menu.target,
             items,
             menu.at,
@@ -433,6 +438,19 @@ impl Shell {
                             this.hub.update(cx, |hub, _| {
                                 hub.act(Action::SetGithubLevel { project, level })
                             });
+                        }
+                        menu::Pick::GithubLevels(project) => {
+                            if let Some(at) = at {
+                                this.open_menu_at(MenuTarget::ProjectGithubLevel(project), at, cx);
+                            }
+                        }
+                        menu::Pick::BackToProject(project, from) => {
+                            if let Some(at) = at {
+                                this.open_menu_at(MenuTarget::Project(project), at, cx);
+                                if let Some(menu) = &mut this.menu {
+                                    menu.start = Some(*from);
+                                }
+                            }
                         }
                         menu::Pick::OpenGithubItem(number) => this.open_github_item(number, cx),
                         menu::Pick::StartOnGithubItem(number, action) => {
@@ -646,6 +664,7 @@ mod tests {
                     opened: sidebar::local_now(),
                     key: 0,
                     picks: None,
+                    start: None,
                     search: Default::default(),
                 };
                 shell
@@ -1235,6 +1254,7 @@ mod tests {
                     opened: sidebar::local_now(),
                     key,
                     picks: None,
+                    start: None,
                     search: Default::default(),
                 });
                 cx.notify();
@@ -1260,6 +1280,94 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_project_s_menu_leads_to_its_github_levels_and_back(cx: &mut TestAppContext) {
+        use crate::shell::sidebar_view::tests::{index_events, rows};
+        use chasm_model::config::GithubLevel;
+        let (shell, cx) = mount(cx);
+        cx.update(|_, cx| chasm_ui::menu::init(cx));
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let id = ProjectId("p".into());
+        let mut listed = rows(1, 0);
+        for row in &mut listed {
+            let Row::Project(p) = row else { continue };
+            p.github = Some(chasm_protocol::ProjectGithub {
+                url: "https://github.com/acme/acme".into(),
+                choice: None,
+                level: Some(GithubLevel::Everything),
+                new_issues: 0,
+                new_prs: 0,
+                open_issues: 0,
+                open_prs: 0,
+            });
+        }
+        let workspace = crate::shell::tests::workspace_events(cx, 0, Vec::new());
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, listed), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        // Low in the window, where the menus have to move up to fit.
+        let size = cx.update(|window, _| window.viewport_size());
+        let at = gpui::point(gpui::px(20.), size.height - gpui::px(10.));
+        shell.update(cx, |shell, cx| {
+            shell.open_menu_at(MenuTarget::Project(id.clone()), at, cx)
+        });
+        cx.run_until_parked();
+        let open = |cx: &mut VisualTestContext| {
+            let panel = cx.debug_bounds("menu-panel");
+            assert!(panel.is_none_or(|p| p.bottom() <= size.height));
+            shell.read_with(cx, |s, _| s.menu.as_ref().map(|m| m.target.clone()))
+        };
+        let row = shell.update(cx, |s, cx| {
+            let items = s.menu_items(s.menu.as_ref().unwrap(), cx).unwrap();
+            (items.iter())
+                .position(|i| i.action == Some(menu::Pick::GithubLevels(id.clone())))
+                .unwrap()
+        });
+        let selector: &'static str = format!("menu-item-{row}").leak();
+        let click = |cx: &mut VisualTestContext, selector| {
+            let at = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let main = Some(MenuTarget::Project(id.clone()));
+        let levels = Some(MenuTarget::ProjectGithubLevel(id.clone()));
+        // In and back with the mouse, then with the keys from the row the
+        // way back selects.
+        click(cx, selector);
+        assert_eq!(open(cx), levels);
+        click(cx, "menu-item-0");
+        assert_eq!(open(cx), main);
+        for (keys, shown) in [
+            ("right", &levels),
+            ("left", &main),
+            ("enter", &levels),
+            ("escape", &main),
+            ("escape", &None),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert_eq!(&open(cx), shown, "{keys}");
+        }
+        // It opens on the choice in force, and picking one sets it.
+        shell.update(cx, |shell, cx| {
+            shell.open_menu_at(MenuTarget::ProjectGithubLevel(id.clone()), at, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(open(cx), None);
+        hub.read_with(cx, |hub, _| {
+            assert!(hub.acted().iter().any(|(_, a)| matches!(
+                a,
+                Action::SetGithubLevel { project, level: Some(GithubLevel::ForMe) }
+                    if *project == id
+            )))
+        });
     }
 
     #[gpui::test]
@@ -1295,6 +1403,7 @@ mod tests {
                 opened: sidebar::local_now(),
                 key: 0,
                 picks: None,
+                start: None,
                 search: Default::default(),
             };
 

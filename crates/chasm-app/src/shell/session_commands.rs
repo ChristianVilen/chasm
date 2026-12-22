@@ -272,6 +272,7 @@ impl Shell {
             opened: crate::sidebar::local_now(),
             key: self.menus_opened,
             picks: None,
+            start: None,
             search: Default::default(),
         });
         cx.notify();
