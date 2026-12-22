@@ -493,18 +493,43 @@ static void pointer(uint8_t kind, uint8_t button, guint mods, double x, double y
     dispatch(e);
 }
 
+// GTK looks up a key's shortcuts through this, and leaves out the modifiers
+// it says typing the key used up. Broadway's own never sets those, so GTK
+// reads what was on its stack, and Shift, Alt and Control count or not by
+// chance. A program's own definition comes before the one GDK gives GTK.
+// Here, as on broadway, a key's code is its keysym, which no modifier
+// changes, so none is used up.
+__attribute__((visibility("default"))) gboolean
+gdk_keymap_translate_keyboard_state(GdkKeymap *keymap, guint keycode, GdkModifierType state,
+                                    gint group, guint *keyval, gint *effective_group, gint *level,
+                                    GdkModifierType *consumed) {
+    if (keyval)
+        *keyval = keycode;
+    if (effective_group)
+        *effective_group = 0;
+    if (level)
+        *level = 0;
+    if (consumed)
+        *consumed = 0;
+    return TRUE;
+}
+
 static void key(gboolean pressed, guint keyval, guint mods) {
     GdkEvent *e = event(pressed ? GDK_KEY_PRESS : GDK_KEY_RELEASE, gdk_seat_get_keyboard(seat()));
-    GdkKeymapKey *keys = NULL;
-    gint n = 0;
-    gdk_keymap_get_entries_for_keyval(gdk_keymap_get_for_display(gdk_display_get_default()),
-                                      keyval, &keys, &n);
+    // chasm-app names a letter pressed with Control in lower case, but
+    // shortcuts with Shift are bound to the capital a keyboard gives. Not U:
+    // it has GTK take a character's code until a Shift or Control key is let
+    // go, and those never come here, so it would keep every key after it.
+    if ((mods & GDK_SHIFT_MASK) && (mods & GDK_CONTROL_MASK) && keyval != GDK_KEY_u)
+        keyval = gdk_keyval_to_upper(keyval);
+    // Key codes have 16 bits. A character's longer keysym keeps clear of the
+    // codes of letters and named keys: cut short, U+FF08 is Backspace.
+    e->key.hardware_keycode = keyval > 0xffff ? 0x8000 | (keyval & 0x3fff) : keyval;
+    // WebKit types U+007F for Delete when it runs no command, as for Cut with
+    // nothing selected. The keypad's Delete does the same and types nothing.
+    e->key.keyval = keyval == GDK_KEY_Delete ? GDK_KEY_KP_Delete : keyval;
     e->key.time = now();
-    e->key.keyval = keyval;
     e->key.state = mods;
-    e->key.hardware_keycode = n ? keys[0].keycode : 0;
-    e->key.group = n ? keys[0].group : 0;
-    g_free(keys);
     dispatch(e);
 }
 

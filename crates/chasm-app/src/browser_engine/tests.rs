@@ -924,10 +924,16 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
         assert!(failed.is_err_and(|e| e.contains("nope")));
     }
 
-    /// The page's dialogs and file requests wait for chasm-app, which
-    /// answers them OK, with a prompt's text, or Cancel, and gives files.
+    /// Presses keys in fields of each kind, with a caret and with a
+    /// selection. Each does what it does in a WebKitGTK page on an X11
+    /// display, except that Shift-Delete with nothing to cut does nothing:
+    /// there WebKit types U+007F.
     #[test]
     fn browser_engine_keys_that_type_nothing_only_move_and_delete() {
+        const CARET: &str = "one t|wo six";
+        const SELECTION: &str = "one [two] six";
+        const START: &str = "|one two six";
+        const END: &str = "one two six|";
         let url = address(&format!("127.0.0.1:{}/", serve())).unwrap();
         let mut h = Harness::new();
         h.engine.show(640, 400, 1.);
@@ -935,81 +941,192 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
         h.wait_status(Some(LOADING));
         h.wait_status(None);
         h.engine.focus(true);
-        let run = |h: &Harness, script: &str| {
+        let run = |script: &str| {
             let answer = futures_lite::future::block_on(h.engine.run(script, true).recv());
             answer.unwrap().unwrap()
         };
         run(
-            &h,
             "document.body.innerHTML = '<input id=input><textarea id=textarea></textarea>' +
                  '<div id=editable contenteditable></div>';
              window.ups = 0;
              addEventListener('keyup', () => ups++);
              return ''",
         );
-        let option = Modifiers {
-            alt: true,
-            ..Modifiers::default()
+        // Fills a field with a text whose caret is at `|`, or whose
+        // selection is in brackets.
+        let set = |id: &str, state: &str| {
+            let from = state.find(['|', '[']).unwrap();
+            let to = state.find(']').map_or(from, |i| i - 1);
+            let text = state.replace(['|', '[', ']'], "");
+            run(&format!(
+                "const e = document.getElementById('{id}');
+                 if (e.isContentEditable) e.textContent = '{text}';
+                 else e.value = '{text}';
+                 e.focus();
+                 if (e.isContentEditable)
+                     getSelection().setBaseAndExtent(e.firstChild, {from}, e.firstChild, {to});
+                 else e.setSelectionRange({from}, {to});
+                 return ''"
+            ));
         };
-        let shift = Modifiers {
-            shift: true,
-            ..Modifiers::default()
+        // Presses and lets go of a key named as in `ctrl-shift-left`, or a
+        // character, and waits until the page heard it.
+        let press = |name: &str| {
+            let mut modifiers = Modifiers::default();
+            let mut key = name;
+            while let Some((modifier, rest)) = key.split_once('-') {
+                match modifier {
+                    "shift" => modifiers.shift = true,
+                    "ctrl" => modifiers.control = true,
+                    "alt" => modifiers.alt = true,
+                    _ => panic!("{name}"),
+                }
+                key = rest;
+            }
+            let types = key.chars().count() == 1 && !modifiers.control;
+            run("ups = 0; return ''");
+            for down in [true, false] {
+                assert!(
+                    h.engine.key(key, types.then_some(key), modifiers, down),
+                    "{name}"
+                );
+            }
+            let start = Instant::now();
+            while run("return `${ups}`") == "0" {
+                assert!(start.elapsed() < WAIT, "the page never heard {name}");
+            }
         };
-        let keys = [
-            "left", "right", "up", "down", "home", "end", "pageup", "pagedown", "delete", "escape",
-            "f1", "f5", "f12",
+        // A field's text, marked as for `set`.
+        let read = |id: &str| {
+            run(&format!(
+                "const e = document.getElementById('{id}');
+                 const at = e.isContentEditable
+                     ? [getSelection().anchorOffset, getSelection().focusOffset]
+                     : [e.selectionStart, e.selectionEnd];
+                 const [from, to] = at.sort((a, b) => a - b);
+                 const text = (e.isContentEditable ? e.textContent : e.value)
+                     .replaceAll('\\u00a0', ' ');
+                 return text.slice(0, from) + (from == to ? '|'
+                     : '[' + text.slice(from, to) + ']') + text.slice(to)"
+            ))
+        };
+
+        // What each key leaves of the caret's text, and of the selection's.
+        let mut keys = vec![
+            ("left", "one |two six", "one |two six"),
+            ("right", "one tw|o six", "one two| six"),
+            ("up", START, START),
+            ("down", END, END),
+            ("home", START, START),
+            ("end", END, END),
+            ("delete", "one t|o six", "one | six"),
+            ("backspace", "one |wo six", "one | six"),
+            ("shift-left", "one [t]wo six", "one [tw]o six"),
+            ("shift-right", "one t[w]o six", "one [two ]six"),
+            ("shift-up", "[one t]wo six", "[one ]two six"),
+            ("shift-down", "one t[wo six]", "one [two six]"),
+            ("shift-home", "[one t]wo six", "[one ]two six"),
+            ("shift-end", "one t[wo six]", "one [two six]"),
+            // Cut.
+            ("shift-delete", CARET, "one | six"),
+            ("shift-backspace", "one |wo six", "one | six"),
+            ("ctrl-left", "one |two six", "one |two six"),
+            ("ctrl-right", "one two| six", END),
+            ("ctrl-home", START, START),
+            ("ctrl-end", END, END),
+            ("ctrl-delete", "one t| six", "one | six"),
+            ("ctrl-backspace", "one |wo six", "one | six"),
+            ("ctrl-shift-left", "one [t]wo six", "one |two six"),
+            ("ctrl-shift-right", "one t[wo] six", "one [two six]"),
+            ("ctrl-shift-home", "[one t]wo six", "[one ]two six"),
+            ("ctrl-shift-end", "one t[wo six]", "one [two six]"),
+            ("ctrl-shift-delete", "one t|", "one | six"),
+            ("ctrl-shift-backspace", "|wo six", "one | six"),
+            ("ctrl-a", "[one two six]", "[one two six]"),
+            ("ctrl-shift-a", START, START),
+            ("ctrl-x", CARET, "one | six"),
+            ("x", "one tx|wo six", "one x| six"),
+            ("é", "one té|wo six", "one é| six"),
+            ("€", "one t€|wo six", "one €| six"),
+            // Its keysym ends in the 16 bits of Backspace's.
+            ("（", "one t（|wo six", "one （| six"),
         ];
+        // No shortcut has Alt, and these have none with Shift or Control.
+        let inert: Vec<String> = [
+            "left",
+            "right",
+            "up",
+            "down",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+            "delete",
+            "backspace",
+            "insert",
+            "escape",
+            "f1",
+            "f5",
+            "f7",
+            "f10",
+            "f12",
+            "x",
+        ]
+        .iter()
+        .flat_map(|key| ["alt-", "alt-shift-", "ctrl-alt-"].map(|m| format!("{m}{key}")))
+        .chain(
+            ["escape", "f1", "f5", "f7", "f10", "f12"]
+                .iter()
+                .flat_map(|key| ["", "shift-", "ctrl-"].map(|m| format!("{m}{key}"))),
+        )
+        .collect();
+        keys.extend(inert.iter().map(|key| (key.as_str(), CARET, SELECTION)));
+        // Turns typing over text on, and off again with the selection.
+        keys.push(("insert", CARET, SELECTION));
         for id in ["input", "textarea", "editable"] {
-            for modifiers in [Modifiers::default(), shift, option] {
-                for key in keys {
-                    let what = format!("{key} with {modifiers:?} in {id}");
-                    run(
-                        &h,
-                        &format!(
-                            "const e = document.getElementById('{id}');
-                             if (e.isContentEditable) e.textContent = 'chore';
-                             else e.value = 'chore';
-                             e.focus();
-                             if (e.isContentEditable) getSelection().collapse(e.firstChild, 3);
-                             else e.setSelectionRange(3, 3);
-                             ups = 0;
-                             return ''"
-                        ),
-                    );
-                    for down in [true, false] {
-                        assert!(h.engine.key(key, None, modifiers, down), "{what}");
-                    }
-                    let start = Instant::now();
-                    while run(&h, "return `${ups}`") == "0" {
-                        assert!(start.elapsed() < WAIT, "the page never heard {what}");
-                    }
-                    let read = format!(
-                        "const e = document.getElementById('{id}');
-                         const at = e.isContentEditable
-                             ? getSelection().focusOffset : e.selectionStart;
-                         return `${{e.isContentEditable ? e.textContent : e.value}} ${{at}}`"
-                    );
-                    let held = run(&h, &read);
-                    let text = held.split_once(' ').unwrap().0;
-                    let plain = modifiers == Modifiers::default();
-                    if key == "delete" {
-                        assert!(
-                            "chore".starts_with(&text[..3]) && text.len() < 5,
-                            "{what}: {held:?}"
-                        );
-                    } else {
-                        assert_eq!(text, "chore", "{what}");
-                    }
-                    match key {
-                        "left" if plain => assert_eq!(held, "chore 2", "{what}"),
-                        "right" if plain => assert_eq!(held, "chore 4", "{what}"),
-                        _ => {}
-                    }
+            for (from, selected) in [(CARET, false), (SELECTION, true)] {
+                for &(key, caret, selection) in &keys {
+                    set(id, from);
+                    press(key);
+                    let want = if selected { selection } else { caret };
+                    assert_eq!(read(id), want, "{key} in {id} from {from}");
+                }
+                // An input has one line, and no page to move by.
+                for (key, want) in [("pageup", START), ("pagedown", END)] {
+                    set(id, from);
+                    press(key);
+                    let want = if id == "input" { from } else { want };
+                    assert_eq!(read(id), want, "{key} in {id} from {from}");
+                }
+                for key in ["tab", "shift-tab"] {
+                    set(id, from);
+                    press(key);
+                    let left = run("return document.activeElement.id");
+                    assert_ne!(left, id, "{key} leaves {id}");
+                    let text = read(id).replace(['|', '[', ']'], "");
+                    assert_eq!(text, "one two six", "{key} in {id}");
                 }
             }
+            // What Shift-Delete cut comes back with each way to paste.
+            for paste in ["shift-insert", "ctrl-v", "ctrl-shift-v"] {
+                set(id, SELECTION);
+                press("shift-delete");
+                press(paste);
+                let start = Instant::now();
+                while read(id) != "one two| six" {
+                    assert!(start.elapsed() < WAIT, "{paste}: {}", read(id));
+                }
+            }
+            // Keys after GTK's shortcut for a character's code still type.
+            set(id, CARET);
+            press("ctrl-shift-u");
+            press("1");
+            assert_eq!(read(id), "one t1|wo six", "{id}");
         }
     }
 
+    /// The page's dialogs and file requests wait for chasm-app, which
+    /// answers them OK, with a prompt's text, or Cancel, and gives files.
     #[test]
     fn browser_engine_hands_dialogs_and_file_requests_to_chasm() {
         let url = address(&format!("127.0.0.1:{}/dialog", serve())).unwrap();
