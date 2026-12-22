@@ -195,6 +195,12 @@ pub struct AppConfig {
     /// `ui.project_icons`, whether projects have icons in the sidebar.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub project_icons: bool,
+    /// `ui.project_icon_size`, those icons' side at the default text size.
+    #[serde(
+        default = "project_icon_size",
+        skip_serializing_if = "is_project_icon_size"
+    )]
+    pub project_icon_size: u8,
     /// `ui.spinner`, how working agents and spinners animate.
     #[serde(
         default,
@@ -434,6 +440,14 @@ fn is_inactive_pane_opacity(o: &f32) -> bool {
     *o == inactive_pane_opacity()
 }
 
+fn project_icon_size() -> u8 {
+    chasm_model::config::DEFAULT_PROJECT_ICON_SIZE
+}
+
+fn is_project_icon_size(size: &u8) -> bool {
+    *size == project_icon_size()
+}
+
 fn yes() -> bool {
     true
 }
@@ -467,6 +481,7 @@ mod tests {
             padding_color: Default::default(),
             usage_meters: Default::default(),
             project_icons: true,
+            project_icon_size: project_icon_size(),
             spinner: Default::default(),
             spinner_color: Default::default(),
             inactive_pane_opacity: chasm_model::config::DEFAULT_INACTIVE_PANE_OPACITY,

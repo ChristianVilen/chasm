@@ -1559,6 +1559,9 @@ impl Shell {
         self.hide_project_chevrons =
             (view.config.as_ref()).is_some_and(|c| c.hide_project_chevrons);
         (self.project_icons).set_on(view.config.as_ref().is_none_or(|c| c.project_icons));
+        (self.project_icons).set_side(
+            (view.config.as_ref()).map_or(Ui::DEFAULT_PROJECT_ICON_SIZE, |c| c.project_icon_size),
+        );
         let sidebar_sort = view.config.as_ref().map(|c| c.sidebar_sort);
         let interaction = (view.config.as_ref())
             .map(|c| (*c.interaction).clone())
@@ -5564,6 +5567,7 @@ pub(crate) mod tests {
             padding_color: Default::default(),
             usage_meters: Default::default(),
             project_icons: true,
+            project_icon_size: chasm_config::Ui::DEFAULT_PROJECT_ICON_SIZE,
             spinner: Default::default(),
             spinner_color: Default::default(),
             inactive_pane_opacity: chasm_config::Ui::DEFAULT_INACTIVE_PANE_OPACITY,

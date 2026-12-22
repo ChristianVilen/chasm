@@ -34,7 +34,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     let live = Live::with_config(
         &[],
         &[],
-        "editor: zed\nui: { text_size: 16, project_icons: false }\nterminal: { cursor_blink: true }\n\
+        "editor: zed\nui: { text_size: 16, project_icons: false, project_icon_size: 22 }\nterminal: { cursor_blink: true }\n\
          sidebar: { outside_processes: all, hide_project_chevrons: true }\n\
          notifications: { sound: { needs_you: glass.wav, finished: ping.wav, shell: pop.wav } }\n",
     );
@@ -52,6 +52,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert_eq!(first.outside_processes, chasm_config::OutsideProcesses::All);
     assert!(first.hide_project_chevrons);
     assert!(!first.project_icons);
+    assert_eq!(first.project_icon_size, 22);
     assert_eq!(
         first.notification_sounds,
         chasm_config::NotificationSounds {
@@ -93,6 +94,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert!(!fixed.hide_older_claude_models);
     assert!(!fixed.hide_project_chevrons);
     assert!(fixed.project_icons);
+    assert_eq!(fixed.project_icon_size, 18);
     assert_eq!(fixed.diagnostics[0].severity, Severity::Warning);
 
     // Removed: every default, no problems.

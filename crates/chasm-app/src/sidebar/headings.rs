@@ -1,7 +1,7 @@
 //! Project headings: the name, the pips and pills that summarise a
 //! project's agents, the fold line and the snoozed section.
 
-use super::project_icon::{SIDE, project_icon};
+use super::project_icon::project_icon;
 use super::*;
 use chasm_protocol::ProjectGithub;
 use chasm_ui::fade::Hover;
@@ -516,7 +516,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         // and the summary, and a pixel spare for rounding.
         let hide_chevron = cx.props.hide_chevrons && cx.props.icons.is_some();
         let chevron = if hide_chevron { 0. } else { 14. + 8. };
-        let image = cx.props.icons.map_or(0., |_| SIDE + 8.);
+        let image = cx.props.icons.map_or(0., |icons| icons.side + 8.);
         let heat = if heat.is_some() { 20. + 8. + 6. } else { 0. };
         let around = heading_room(cx.props.width) - chevron - image - heat - 2. * 8. - 1.;
         let new_width = new.map(|_| counts_width + 8.);
@@ -712,7 +712,8 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
         .map(|d| {
-            let image = (cx.props.icons).map(|icons| project_icon(project.group, icons, inactive));
+            let image =
+                (cx.props.icons).map(|icons| project_icon(project.group, icons, inactive, window));
             // A single click on it folds the project.
             let folds = |d: Div| {
                 let id = format!("fold-{}", project.group.id.0);
@@ -729,12 +730,12 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                         on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
                     })
             };
-            if cx.props.hide_chevrons && image.is_some() {
+            if let Some(icons) = cx.props.icons.filter(|_| cx.props.hide_chevrons) {
                 // As far from the highlight's side as from its top, and
                 // over the line its cards hang from.
                 return d
                     .mx(style::r(-3.))
-                    .pl(style::r(7.))
+                    .pl(style::r((32. - icons.side) / 2.))
                     .pr(style::r(11.))
                     .children(image.map(folds));
             }
@@ -826,7 +827,7 @@ pub(super) fn focused_heading(
     // Less the target, the icon, the way back and their gaps, and a pixel
     // spare for rounding.
     let back = 16. + text_width(window, ALL_PROJECTS, style::ty::CAPTION, FontWeight::NORMAL);
-    let image = cx.props.icons.map_or(0., |_| SIDE + 8.);
+    let image = cx.props.icons.map_or(0., |icons| icons.side + 8.);
     let room = heading_room(cx.props.width) - 14. - 8. - image - back - 8. - 1.;
     let fit = fit_focused(&parts, room);
     let elsewhere = (waiting > 0).then(|| {
@@ -898,7 +899,7 @@ pub(super) fn focused_heading(
         .child(tic(
             icon(Icon::Target, style::icon::I13).text_color(style::accent())
         ))
-        .children((cx.props.icons).map(|icons| project_icon(project.group, icons, false)));
+        .children((cx.props.icons).map(|icons| project_icon(project.group, icons, false, window)));
     let counts = counts.filter(|_| fit.counts).map(|counts| {
         let button = counts.element(&project.group.id, cx);
         let open = cx.props.github_open == Some(&project.group.id);

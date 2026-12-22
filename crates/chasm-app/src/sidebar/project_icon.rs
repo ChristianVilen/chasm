@@ -19,8 +19,9 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::style::{self, Typed as _};
 
-/// An icon's side.
-pub(super) const SIDE: f32 = 18.;
+/// The side an icon's parts are designed at, which `ui.project_icon_size`
+/// scales them from.
+const SIDE: f32 = chasm_config::Ui::DEFAULT_PROJECT_ICON_SIZE as f32;
 /// The largest file read.
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 /// How many times longer than its other side an image's longest may be.
@@ -61,8 +62,24 @@ pub enum Automatic<'a> {
     House,
 }
 
-/// The images that stand for projects; one that isn't here has its letter.
-pub type Icons = Rc<BTreeMap<ProjectId, Shown>>;
+/// What the sidebar draws the projects' icons from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Icons {
+    /// An icon's side, at the design's text size.
+    pub side: f32,
+    /// The images that stand for projects; one that isn't here has its
+    /// letter.
+    images: Rc<BTreeMap<ProjectId, Shown>>,
+}
+
+impl Default for Icons {
+    fn default() -> Self {
+        Self {
+            side: SIDE,
+            images: Rc::default(),
+        }
+    }
+}
 
 /// A read of a file: scaling a bitmap as it is drawn would leave thin lines
 /// jagged, so each size is read apart.
@@ -71,7 +88,7 @@ struct FileKey {
     path: String,
     /// When it or its counterpart last changed.
     modified_ms: i64,
-    /// An icon's side on screen, in pixels.
+    /// The side it is drawn at on screen, in pixels.
     pixels: u32,
     /// Whether the theme is dark, which an SVG's own style can follow.
     dark: bool,
@@ -120,13 +137,14 @@ pub struct ProjectIcons {
     on: Option<bool>,
     reads: HashMap<FileKey, Read>,
     shown: Icons,
-    /// An icon's side as last drawn, in pixels.
-    pixels: u32,
+    /// The side a menu's pictures are read at, in pixels: a menu's row is
+    /// as large whatever `ui.project_icon_size` is.
+    menu_pixels: u32,
     /// The project whose images are all read, to choose from.
     choosing: Option<ProjectId>,
-    /// The sidebar and colour revisions and the icons' size in pixels
-    /// `shown` was found from, until a read lands.
-    seen: Option<(u64, u64, u32)>,
+    /// The sidebar and colour revisions and the sizes in pixels `shown`
+    /// was found from, until a read lands.
+    seen: Option<(u64, u64, u32, u32)>,
 }
 
 impl ProjectIcons {
@@ -141,6 +159,12 @@ impl ProjectIcons {
         self.reads.len()
     }
 
+    /// The sizes images are read at, in pixels.
+    #[cfg(test)]
+    pub fn read_pixels(&self) -> Vec<u32> {
+        self.reads.keys().map(|key| key.pixels).collect()
+    }
+
     pub fn on(&self) -> bool {
         self.on != Some(false)
     }
@@ -153,6 +177,11 @@ impl ProjectIcons {
         }
     }
 
+    /// Takes `ui.project_icon_size`.
+    pub fn set_side(&mut self, side: u8) {
+        self.shown.side = side.into();
+    }
+
     /// Finds what stands for the projects of `model`, at revision `rev`,
     /// and starts the reads it takes.
     pub fn refresh(
@@ -162,13 +191,17 @@ impl ProjectIcons {
         window: &Window,
         cx: &mut Context<Shell>,
     ) {
-        let side = style::r(SIDE).to_pixels(window.rem_size());
-        let pixels = (f32::from(side) * window.scale_factor()).ceil() as u32;
-        let seen = (rev, chasm_ui::theme::color_revision(cx), pixels);
+        let pixels = |side: f32| {
+            let side = style::r(side).to_pixels(window.rem_size());
+            (f32::from(side) * window.scale_factor()).ceil() as u32
+        };
+        let (pixels, menu_pixels) = (pixels(self.shown.side), pixels(SIDE));
+        let colors = chasm_ui::theme::color_revision(cx);
+        let seen = (rev, colors, pixels, menu_pixels);
         if self.seen.replace(seen) == Some(seen) {
             return;
         }
-        self.pixels = pixels;
+        self.menu_pixels = menu_pixels;
         let dark = chasm_ui::theme::is_dark(cx);
         let mut used = HashSet::new();
         let mut shown = BTreeMap::new();
@@ -193,12 +226,12 @@ impl ProjectIcons {
             }
             if self.choosing.as_ref() == Some(&project.id) {
                 for image in &project.images {
-                    self.read(image, dark, pixels, &mut used, cx);
+                    self.read(image, dark, menu_pixels, &mut used, cx);
                 }
             }
         }
-        if *self.shown != shown {
-            self.shown = Rc::new(shown);
+        if *self.shown.images != shown {
+            self.shown.images = Rc::new(shown);
         }
         self.reads.retain(|key, read| {
             let keep = used.contains(key);
@@ -215,9 +248,10 @@ impl ProjectIcons {
         self.seen = None;
     }
 
-    /// `image` for a menu's row, once it is read for an icon.
+    /// `image` for a menu's row, once it is read for one.
     pub fn picture(&self, image: &ProjectImage, dark: bool) -> Option<Picture> {
-        match self.reads.get(&FileKey::of(image, dark, self.pixels))? {
+        let key = FileKey::of(image, dark, self.menu_pixels);
+        match self.reads.get(&key)? {
             Read::Ready { image, .. } => Some(Picture {
                 plate: !stands_out(image, style::panel2()),
                 image: image.clone(),
@@ -233,7 +267,8 @@ impl ProjectIcons {
             return Some(Automatic::House);
         }
         for image in &project.images {
-            match self.reads.get(&FileKey::of(image, dark, self.pixels))? {
+            let key = FileKey::of(image, dark, self.menu_pixels);
+            match self.reads.get(&key)? {
                 Read::Reading { .. } => return None,
                 Read::Ready { fit: true, .. } => return Some(Automatic::Image(image)),
                 Read::Ready { .. } | Read::Failed => {}
@@ -523,27 +558,56 @@ fn letter_colors(name: &str, panel: Rgba, strong: Rgba) -> (Rgba, Rgba) {
     (mix(hue, 0.28, panel), mix(hue, 0.4, strong))
 }
 
+/// The text size that draws `emoji` `scale` times as wide as an icon of
+/// [`SIDE`] has it. Apple's font draws emoji smaller for their size in
+/// large text than in small, so the size alone doesn't tell.
+fn emoji_size(emoji: &str, scale: f32, window: &Window) -> style::ty::Type {
+    let base = style::ty::TITLE;
+    if scale == 1. {
+        return base;
+    }
+    let width = |by| {
+        let weight = gpui::FontWeight::NORMAL;
+        super::headings::text_width(window, emoji, base.scaled(by), weight)
+    };
+    let wanted = width(1.) * scale;
+    // The width isn't linear in the size, but near enough to close in on.
+    let by = (0..4).fold(scale, |by, _| match width(by) {
+        w if w > 0. => by * wanted / w,
+        _ => by,
+    });
+    base.scaled(by)
+}
+
 /// `project`'s icon; `faded` for one with nothing going on.
-pub(super) fn project_icon(project: &ProjectGroup, icons: &Icons, faded: bool) -> Div {
+pub(super) fn project_icon(
+    project: &ProjectGroup,
+    icons: &Icons,
+    faded: bool,
+    window: &Window,
+) -> Div {
+    let scale = icons.side / SIDE;
+    let radius = style::radius::R4 * scale;
     let slot = div()
         .flex_none()
-        .size(style::r(SIDE))
+        .size(style::r(icons.side))
         .flex()
         .items_center()
         .justify_center()
         .when(faded, |d| d.opacity(0.6))
         .debug_selector(|| format!("project-icon-{}", project.id.0));
     if let Some(ProjectIcon::Emoji { emoji }) = &project.icon {
-        return slot.child(chasm_ui::emoji::Emoji::new(emoji.clone(), style::ty::TITLE));
+        let size = emoji_size(emoji, scale, window);
+        return slot.child(chasm_ui::emoji::Emoji::new(emoji.clone(), size));
     }
-    match icons.get(&project.id).unwrap_or(&Shown::Letter) {
+    match icons.images.get(&project.id).unwrap_or(&Shown::Letter) {
         Shown::Image { image, plate } => slot
-            .rounded(style::radius::R4)
-            .when(*plate, |d| d.p(style::r(2.)).bg(style::strong()))
+            .rounded(radius)
+            .when(*plate, |d| d.p(style::r(2. * scale)).bg(style::strong()))
             .child(
                 img(image.clone())
                     .size_full()
-                    .rounded(style::radius::R4)
+                    .rounded(radius)
                     .object_fit(ObjectFit::Contain),
             ),
         Shown::Reading => slot,
@@ -551,13 +615,13 @@ pub(super) fn project_icon(project: &ProjectGroup, icons: &Icons, faded: bool) -
             if project.kind == ProjectKind::Home
                 && project.icon != Some(ProjectIcon::Letter {}) =>
         {
-            slot.child(icon(Icon::Home, style::r(16.)).text_color(style::muted()))
+            slot.child(icon(Icon::Home, style::r(16. * scale)).text_color(style::muted()))
         }
         Shown::Letter => {
             let (tile, ink) = letter_colors(&project.name, style::panel(), style::strong());
-            slot.rounded(style::radius::R4)
+            slot.rounded(radius)
                 .bg(tile)
-                .ty(style::ty::MICRO)
+                .ty(style::ty::MICRO.scaled(scale))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(ink)
                 .child(letter(&project.name))

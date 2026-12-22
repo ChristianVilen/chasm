@@ -2604,6 +2604,7 @@ mod tests {
             padding_color: cfg.terminal.padding_color,
             usage_meters: cfg.ui.usage_meters,
             project_icons: cfg.ui.project_icons,
+            project_icon_size: cfg.ui.project_icon_size,
             spinner: cfg.ui.spinner,
             spinner_color: cfg.ui.spinner_color,
             inactive_pane_opacity: cfg.ui.inactive_pane_opacity,

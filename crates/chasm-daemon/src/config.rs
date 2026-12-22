@@ -154,6 +154,7 @@ impl Settings {
             padding_color: current.config.terminal.padding_color,
             usage_meters: current.config.ui.usage_meters,
             project_icons: current.config.ui.project_icons,
+            project_icon_size: current.config.ui.project_icon_size,
             spinner: current.config.ui.spinner,
             spinner_color: current.config.ui.spinner_color,
             inactive_pane_opacity: current.config.ui.inactive_pane_opacity,

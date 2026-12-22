@@ -656,6 +656,16 @@ pub mod ty {
             }
         }
 
+        /// The role `by` times as large, for text that is part of a glyph
+        /// drawn at more than one size.
+        pub const fn scaled(self, by: f32) -> Self {
+            Self {
+                size: Rems(self.size.0 * by),
+                line: Rems(self.line.0 * by),
+                ..self
+            }
+        }
+
         /// How far text of this role, in a box centred on a line beside
         /// text of `base`, moves down to share its baseline.
         pub fn drop_beside(self, base: Type, cx: &App) -> Rems {

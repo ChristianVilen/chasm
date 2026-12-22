@@ -263,6 +263,11 @@ pub struct Ui {
     /// the sidebar. Without them each folds by its chevron, whatever
     /// `sidebar.hide_project_chevrons` says. Default `true`.
     pub project_icons: bool,
+    /// `ui.project_icon_size`: the side of those icons in pixels at the
+    /// default text size, from [`Ui::MIN_PROJECT_ICON_SIZE`] to
+    /// [`Ui::MAX_PROJECT_ICON_SIZE`]; it scales with the interface.
+    /// Undocumented. Default 18.
+    pub project_icon_size: u8,
     /// `ui.spinner`: how working agents and spinners animate. Default `spinner`.
     pub spinner: SpinnerStyle,
     /// `ui.spinner_color`: the working-agent indicator's colour, either a
@@ -655,6 +660,11 @@ impl Ui {
     pub const DEFAULT_TEXT_SIZE: u8 = 14;
     pub const MIN_TEXT_SIZE: u8 = 11;
     pub const MAX_TEXT_SIZE: u8 = 22;
+    pub const DEFAULT_PROJECT_ICON_SIZE: u8 = chasm_model::config::DEFAULT_PROJECT_ICON_SIZE;
+    /// The side of the slot the sidebar's other leading glyphs have.
+    pub const MIN_PROJECT_ICON_SIZE: u8 = 14;
+    /// What a project's 32 px heading holds with a little room around it.
+    pub const MAX_PROJECT_ICON_SIZE: u8 = 28;
     pub const DEFAULT_INACTIVE_PANE_OPACITY: f32 =
         chasm_model::config::DEFAULT_INACTIVE_PANE_OPACITY;
 }
@@ -699,6 +709,7 @@ impl Default for Config {
                 text_size: Ui::DEFAULT_TEXT_SIZE,
                 usage_meters: UsageMeters::default(),
                 project_icons: true,
+                project_icon_size: Ui::DEFAULT_PROJECT_ICON_SIZE,
                 spinner: SpinnerStyle::default(),
                 spinner_color: SpinnerColor::default(),
                 inactive_pane_opacity: Ui::DEFAULT_INACTIVE_PANE_OPACITY,
@@ -959,6 +970,11 @@ struct Key {
     get: Getter,
     default: &'static str,
 }
+
+/// Keys of [`KEYS`] that work from the file but that the docs and the
+/// app's settings leave out: fine tuning few people want. [`show`] lists
+/// one only where the file sets it.
+const UNDOCUMENTED: &[&str] = &["ui.project_icon_size"];
 
 const KEYS: &[Key] = &[
     Key {
@@ -1344,7 +1360,8 @@ const KEYS: &[Key] = &[
     Key {
         path: "ui.text_size",
         set: |c, n, _| {
-            c.ui.text_size = text_size(n)?;
+            let (min, max) = (Ui::MIN_TEXT_SIZE, Ui::MAX_TEXT_SIZE);
+            c.ui.text_size = whole(n, "a text size", min, max)?;
             Ok(())
         },
         get: |c| Some(c.ui.text_size.to_string()),
@@ -1371,6 +1388,16 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.ui.project_icons.to_string()),
+        default: "",
+    },
+    Key {
+        path: "ui.project_icon_size",
+        set: |c, n, _| {
+            let (min, max) = (Ui::MIN_PROJECT_ICON_SIZE, Ui::MAX_PROJECT_ICON_SIZE);
+            c.ui.project_icon_size = whole(n, "an icon size", min, max)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.project_icon_size.to_string()),
         default: "",
     },
     Key {
@@ -1700,10 +1727,14 @@ pub struct Shown {
 
 /// Every setting in force in `config`: the fixed keys in the order of
 /// [`Config`]'s fields, then each entry of the sections keyed by the
-/// user's own names, built-in key bindings among them.
+/// user's own names, built-in key bindings among them. An undocumented
+/// key is listed only where the file sets it.
 pub fn show(config: &Config, parsed: &Parsed) -> Vec<Shown> {
     let mut rows: Vec<Shown> = KEYS
         .iter()
+        .filter(|key| {
+            !UNDOCUMENTED.contains(&key.path) || parsed.source(key.path) != Source::Default
+        })
         .map(|key| Shown {
             key: key.path.to_owned(),
             value: (key.get)(config).unwrap_or_else(|| format!("({})", key.default)),
@@ -1715,10 +1746,12 @@ pub fn show(config: &Config, parsed: &Parsed) -> Vec<Shown> {
 }
 
 /// Every setting in force in `config`, as [`show`] lists them, with where
-/// the file sets each and whether chasm can write it.
+/// the file sets each and whether chasm can write it. Undocumented keys
+/// are left out.
 pub fn settings(config: &Config, parsed: &Parsed) -> Vec<Setting> {
     let mut rows: Vec<Setting> = KEYS
         .iter()
+        .filter(|key| !UNDOCUMENTED.contains(&key.path))
         .map(|key| {
             let source = parsed.source(key.path);
             let value = (key.get)(config);
@@ -2079,18 +2112,15 @@ fn spinner_color(node: &Node) -> Result<SpinnerColor, String> {
     SpinnerColor::parse(text.trim()).ok_or_else(|| format!("expected {}, not {text:?}", expected()))
 }
 
-fn text_size(node: &Node) -> Result<u8, String> {
-    let expected = format!(
-        "expected a text size from {} to {}",
-        Ui::MIN_TEXT_SIZE,
-        Ui::MAX_TEXT_SIZE
-    );
-    let text = scalar(node, expected.trim_start_matches("expected "))?;
+/// A whole number from `min` to `max`.
+fn whole(node: &Node, expected: &str, min: u8, max: u8) -> Result<u8, String> {
+    let expected = format!("{expected} from {min} to {max}");
+    let text = scalar(node, &expected)?;
     text.trim()
         .parse()
         .ok()
-        .filter(|size| (Ui::MIN_TEXT_SIZE..=Ui::MAX_TEXT_SIZE).contains(size))
-        .ok_or_else(|| format!("{expected}, not {text:?}"))
+        .filter(|n| (min..=max).contains(n))
+        .ok_or_else(|| format!("expected {expected}, not {text:?}"))
 }
 
 /// A list of absolute directories; one that doesn't exist (yet) is kept.

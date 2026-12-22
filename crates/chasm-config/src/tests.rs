@@ -710,7 +710,8 @@ fn show_lists_every_key_with_its_source() {
     let parsed = parse("retention: { keep: 1h }\nchannels: { dev-x: { editor: zed } }\n");
     let shown = show(parsed.config.as_ref().unwrap(), &parsed);
     let line = |key: &str| shown.iter().find(|s| s.key == key).unwrap().clone();
-    assert!(KEYS.iter().zip(&shown).all(|(k, s)| k.path == s.key));
+    let documented = KEYS.iter().filter(|k| !UNDOCUMENTED.contains(&k.path));
+    assert!(documented.zip(&shown).all(|(k, s)| k.path == s.key));
     assert_eq!(line("editor").value, "zed");
     assert_eq!(line("editor").source, Source::Channel);
     assert_eq!(line("retention.keep").value, "1h");
@@ -1558,6 +1559,50 @@ fn the_sidebar_lists_no_outside_processes_by_default() {
 fn projects_have_icons_unless_turned_off() {
     assert!(config("").ui.project_icons);
     assert!(!config("ui: { project_icons: false }\n").ui.project_icons);
+}
+
+#[test]
+fn project_icons_have_a_size_within_bounds() {
+    let size = |value: &str| {
+        let parsed = parse(&format!("ui: {{ project_icon_size: {value} }}\n"));
+        let size = parsed.config.as_ref().unwrap().ui.project_icon_size;
+        (size, parsed.diagnostics)
+    };
+    assert_eq!(config("").ui.project_icon_size, 18);
+    for good in [14, 22, 28] {
+        assert_eq!(size(&good.to_string()), (good, vec![]));
+    }
+    for bad in ["13", "29", "300", "-1", "20.5", "big", "[20]"] {
+        let (size, diagnostics) = size(bad);
+        assert_eq!(size, 18, "{bad}");
+        assert_eq!(diagnostics.len(), 1, "{bad}");
+        assert_eq!(diagnostics[0].severity, Severity::Error);
+        assert_eq!(
+            diagnostics[0].key.as_deref(),
+            Some("ui.project_icon_size"),
+            "{bad}"
+        );
+        let expected = "expected an icon size from 14 to 28, not ";
+        assert!(diagnostics[0].message.starts_with(expected), "{bad}");
+    }
+}
+
+#[test]
+fn an_undocumented_key_is_shown_only_where_the_file_sets_it() {
+    for key in UNDOCUMENTED {
+        assert!(KEYS.iter().any(|k| k.path == *key), "{key}");
+    }
+    let key = "ui.project_icon_size";
+    let lists = |text: &str| {
+        let parsed = parse(text);
+        let config = parsed.config.as_ref().unwrap();
+        (
+            show(config, &parsed).iter().any(|s| s.key == key),
+            settings(config, &parsed).iter().any(|s| s.key == key),
+        )
+    };
+    assert_eq!(lists(""), (false, false));
+    assert_eq!(lists("ui: { project_icon_size: 22 }\n"), (true, false));
 }
 
 #[test]

@@ -15,6 +15,9 @@ pub use popups::{Dim, Dims, Dir, POPUP_SHELL_PRESET, Paste, Popup, SizeSpec};
 /// Default value of `ui.inactive_pane_opacity`.
 pub const DEFAULT_INACTIVE_PANE_OPACITY: f32 = 0.62;
 
+/// Default value of `ui.project_icon_size`.
+pub const DEFAULT_PROJECT_ICON_SIZE: u8 = 18;
+
 /// Default value of `ui.light_theme`.
 pub const DEFAULT_LIGHT_THEME: ThemeId = ThemeId::CatppuccinLatte;
 
