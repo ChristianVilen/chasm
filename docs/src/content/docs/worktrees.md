@@ -152,7 +152,16 @@ Stopping the `chasm worktree merge` command, or interrupting the agent that runs
 
 While a worktree merges, its line in the sidebar says where it stands: its place in the queue, how long the checks have run, or why an agent's last try failed. Hover the line for the hook that is running, its latest output and the queue ahead. The target branch's line counts what landed, until 30 seconds after the last merge.
 
-Rebasing and merging are blocked while an agent in that worktree is actively running a turn, so git operations never collide with live edits.
+You can merge while an agent in the worktree is running a turn or waiting for your answer:
+
+- If the branch already has every commit of its target, the merge goes ahead. It only moves the target branch forward and leaves the agent's branch and files alone.
+- If the branch needs a rebase first, Chasm asks before it rebases under the agent. The target can also move while the `pre_merge` hooks run, so the question may come later, as a banner.
+- Uncommitted changes to tracked files stop the merge. Chasm never stashes or commits an agent's work.
+- If the agent commits while the hooks run, they run again on the new commits before anything lands.
+
+Prompts you send to the agent during the merge wait until it ends. **Rebase** and **Merge and remove** stay blocked until the agent is done.
+
+From a shell, use `chasm worktree merge --keep`, and add `-f` to agree to a rebase under a working agent. An agent that runs `chasm worktree merge` is refused while another agent works in that worktree.
 
 ## Cleaning up worktrees
 

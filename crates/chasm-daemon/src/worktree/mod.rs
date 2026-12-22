@@ -807,7 +807,7 @@ fn held_over(ops: &Running, dir: &Path) -> bool {
 
 /// Whether a rebase, merge or unlock rewrites the branch of the worktree
 /// that `dir`, where a session's turn would start, is in. These are the
-/// sessions whose running turns the operation refuses (`agents_busy`): a
+/// sessions whose running turns count as at work in it (`agent_at_work`): a
 /// session in a directory that holds the worktree, such as home, doesn't
 /// count. A merge's target checkout doesn't count either: a turn running
 /// there doesn't stop the merge, and its files change only as the merge

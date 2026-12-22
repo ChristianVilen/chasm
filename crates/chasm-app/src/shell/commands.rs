@@ -223,7 +223,8 @@ impl Shell {
                 why("A removal is in progress for this worktree.")
             }
             Cmd::RebaseWorktree => self.rebase_blocked().and_then(why),
-            Cmd::MergeWorktree | Cmd::MergeAndRemoveWorktree => self.merge_blocked().and_then(why),
+            Cmd::MergeWorktree => self.merge_blocked().and_then(why),
+            Cmd::MergeAndRemoveWorktree => self.merge_and_remove_blocked().and_then(why),
             Cmd::SetUpGit => {
                 let in_view = self
                     .selected_worktree()

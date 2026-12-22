@@ -37,6 +37,23 @@ pub struct Landed {
     pub rebased: bool,
 }
 
+/// Asks whether agents, other than the one that asked for the merge, work in
+/// the worktree now.
+pub type AtWork<'a> = dyn FnMut() -> Result<bool, String> + 'a;
+
+/// Why [`PreparedLand::execute`] stopped.
+enum Stopped {
+    /// The branch needs a rebase, which would be under an agent at work.
+    AgentAtWork,
+    Failed(StepError),
+}
+
+impl From<StepError> for Stopped {
+    fn from(e: StepError) -> Self {
+        Self::Failed(e)
+    }
+}
+
 /// What a running [`merge`] reports besides its output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Progress<'a> {
@@ -129,12 +146,15 @@ impl PreparedLand {
         })
     }
 
+    /// Rebases under an agent `at_work` only if `rebase_busy`.
     fn execute(
         self,
         project: &Project,
+        rebase_busy: bool,
         ctx: &mut StepCtx<'_>,
         progress: &mut dyn FnMut(Progress<'_>),
-    ) -> Result<Landed, StepError> {
+        at_work: &mut AtWork<'_>,
+    ) -> Result<Landed, Stopped> {
         let tools = ctx.tools;
         let Self {
             dir,
@@ -161,8 +181,11 @@ impl PreparedLand {
         };
         let mut rebased = false;
         let mut attempt = 0;
+        let mut target_moved = false;
         let (before, after) = loop {
             ctx.check_stop()?;
+            // The rebase and the hooks work on what is checked out.
+            ensure_on(tools, dir, &branch).map_err(fail)?;
             let before = tip(&target)?;
             let source = tip(&branch)?;
             if ancestor(&source, &before)? {
@@ -183,13 +206,17 @@ impl PreparedLand {
                     return Err(fail(format!(
                         "{target} has commits {branch} lacks; rebase {branch} onto it, or \
                          use --rebase instead of --no-rebase"
-                    )));
+                    ))
+                    .into());
+                }
+                if !rebase_busy && at_work().map_err(fail)? {
+                    return Err(Stopped::AgentAtWork);
                 }
                 if attempt == 0 {
                     (ctx.on_line)(&format!("rebasing {branch} onto {target}"));
                 }
                 rebase_onto(tools, dir, &before, Some("then merge again"))?;
-                if attempt > 0 {
+                if target_moved {
                     let short = before.get(..7).unwrap_or(&before);
                     (ctx.on_line)(&format!(
                         "{target} moved; rebased onto {short}, checking again"
@@ -199,30 +226,41 @@ impl PreparedLand {
                 rebased = true;
                 progress(Progress::Rebased);
             }
+            let checked = tip(&branch)?;
+            let worked = at_work().map_err(fail)?;
             if !no_verify {
                 pre_merge(&config, project, dir, &branch, &target, ctx, progress)?;
             }
             let after = tip(&branch)?;
+            // An agent's commit landed on the branch behind the hooks' back.
+            // Without one at work, it was a hook that committed.
+            if after != checked && (worked || at_work().map_err(fail)?) {
+                attempt += 1;
+                if attempt > RETRIES {
+                    return Err(fail(format!(
+                        "an agent kept committing to {branch} while it was checked; run it again"
+                    ))
+                    .into());
+                }
+                (ctx.on_line)(&format!("{branch} has new commits, checking again"));
+                target_moved = false;
+                continue;
+            }
             // A hook may have moved the branch off the commit checked.
             if !ancestor(&before, &after)? {
-                return Err(fail(format!("{branch} moved while merging; run it again")));
+                return Err(fail(format!("{branch} moved while merging; run it again")).into());
             }
             if tip(&target)? == before {
                 break (before, after);
             }
             attempt += 1;
+            target_moved = true;
             if !rebase || attempt > RETRIES {
-                return Err(fail(format!("{target} moved while merging; run it again")));
+                return Err(fail(format!("{target} moved while merging; run it again")).into());
             }
         };
         if let Some(t) = &target_dir {
-            let on = git::maybe(tools, t, ["symbolic-ref", "--quiet", "HEAD"]).map_err(fail)?;
-            if on.as_deref() != Some(format!("refs/heads/{target}").as_str()) {
-                return Err(fail(format!(
-                    "{target} is no longer checked out in {}",
-                    t.display()
-                )));
-            }
+            ensure_on(tools, t, &target).map_err(fail)?;
         }
         // The last look at `stop`: from here the merge completes.
         ctx.check_stop()?;
@@ -255,15 +293,16 @@ pub fn land(
     request: &LandRequest<'_>,
     ctx: &mut StepCtx<'_>,
 ) -> Result<Landed, StepError> {
-    PreparedLand::prepare(ctx.tools, project, request, CheckoutPolicy::AllowUnchecked)?.execute(
-        project,
-        ctx,
-        &mut |_| {},
-    )
+    PreparedLand::prepare(ctx.tools, project, request, CheckoutPolicy::AllowUnchecked)?
+        .execute(project, true, ctx, &mut |_| {}, &mut || Ok(false))
+        .map_err(|stopped| match stopped {
+            Stopped::Failed(e) => e,
+            Stopped::AgentAtWork => unreachable!("it may rebase under agents"),
+        })
 }
 
-/// How often [`land`] rebases again onto a target that moved while it
-/// checked the branch.
+/// How often [`land`] checks the branch again because it or its target
+/// moved meanwhile.
 const RETRIES: u32 = 3;
 
 /// Runs the `pre_merge` hooks in the worktree at `dir`, which must stay
@@ -301,9 +340,10 @@ fn pre_merge(
         hooks::run(&config.hook_shell, command, &cwd, &vars, ctx)?;
         progress(Progress::HookPassed);
     }
-    // A hook that edits tracked files would have them left out.
+    ensure_on(ctx.tools, dir, branch).map_err(fail)?;
+    // What is edited but not committed would be left out.
     ensure_clean(ctx.tools, dir, Some(branch), "it")
-        .map_err(|e| fail(format!("a pre_merge hook left it changed: {e}")))
+        .map_err(|e| fail(format!("it changed while its pre_merge hooks ran: {e}")))
 }
 
 /// What [`merge`] merges, and how.
@@ -316,6 +356,8 @@ pub struct MergeOptions<'a> {
     pub rebase: Option<bool>,
     /// Skip the `pre_merge` hooks.
     pub no_verify: bool,
+    /// Rebase the branch even while an agent works in the worktree.
+    pub rebase_busy: bool,
 }
 
 /// What [`merge`] did.
@@ -347,6 +389,13 @@ pub enum MergeRefused {
         into: String,
         conflicts: Vec<String>,
     },
+    /// The branch must be rebased onto `into` while an agent works in the
+    /// worktree, which [`MergeOptions::rebase_busy`] would allow. `into`
+    /// didn't move, nor the branch unless an earlier rebase onto a
+    /// since-moved `into` went cleanly.
+    AgentAtWork {
+        into: String,
+    },
     Failed(StepError),
 }
 
@@ -362,6 +411,10 @@ impl From<StepError> for MergeRefused {
 /// is aborted, leaving both branches as they were. A branch `into` has
 /// already is merged, without moving it. `progress` hears of its steps.
 ///
+/// `at_work` is asked right before each rebase, which it refuses unless
+/// `options.rebase_busy`. Commits an agent at work adds while the hooks run
+/// are checked by the hooks again before they land.
+///
 /// Setting `ctx.stop` before `into` moves cancels the merge, which fails as
 /// [`FailKind::Stopped`](crate::FailKind::Stopped): a running hook is
 /// stopped, but a running `git rebase` ends first, as one killed could
@@ -372,6 +425,7 @@ pub fn merge(
     options: &MergeOptions<'_>,
     ctx: &mut StepCtx<'_>,
     progress: &mut dyn FnMut(Progress<'_>),
+    at_work: &mut AtWork<'_>,
 ) -> Result<Merged, MergeRefused> {
     let request = LandRequest {
         worktree,
@@ -389,9 +443,10 @@ pub fn merge(
     let dir = &worktree.path;
     let into = prepared.target.clone();
     let stopped_before = stopped_rebase(tools, dir).is_some();
-    let landed = match prepared.execute(project, ctx, progress) {
+    let landed = match prepared.execute(project, options.rebase_busy, ctx, progress, at_work) {
         Ok(landed) => landed,
-        Err(e) => {
+        Err(Stopped::AgentAtWork) => return Err(MergeRefused::AgentAtWork { into }),
+        Err(Stopped::Failed(e)) => {
             let Some(conflicts) = stopped_rebase(tools, dir).filter(|_| !stopped_before) else {
                 return Err(e.into());
             };
@@ -620,6 +675,18 @@ fn ensure_clean(tools: &Tools, dir: &Path, branch: Option<&str>, what: &str) -> 
     Ok(())
 }
 
+/// Fails unless `branch` is checked out in `dir`.
+fn ensure_on(tools: &Tools, dir: &Path, branch: &str) -> Result<(), String> {
+    let on = git::maybe(tools, dir, ["symbolic-ref", "--quiet", "HEAD"])?;
+    match on.is_some_and(|on| on == format!("refs/heads/{branch}")) {
+        true => Ok(()),
+        false => Err(format!(
+            "{branch} is no longer checked out in {}",
+            dir.display()
+        )),
+    }
+}
+
 /// The marker of a rebase, merge or cherry-pick under way in `dir`.
 fn operation_under_way(tools: &Tools, dir: &Path) -> Result<Option<&'static str>, String> {
     for marker in [
@@ -646,7 +713,9 @@ fn operation_under_way(tools: &Tools, dir: &Path) -> Result<Option<&'static str>
 /// the rebase stopped in `dir` for the user; `then` says what to do after
 /// resolving it.
 fn rebase_onto(tools: &Tools, dir: &Path, onto: &str, then: Option<&str>) -> Result<(), StepError> {
-    git::run_leased(tools, dir, ["rebase", "--end-of-options", onto])
+    // Changes made since the check stop it rather than being stashed.
+    let args = ["rebase", "--no-autostash", "--end-of-options", onto];
+    git::run_leased(tools, dir, args)
         .map_err(|e| {
             let stopped = matches!(
                 operation_under_way(tools, dir),

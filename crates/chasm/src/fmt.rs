@@ -146,6 +146,7 @@ mod tests {
         let agent = BusyAgent {
             session: "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap(),
             checkout: "/code/chasm".to_owned(),
+            rebase_onto: None,
         };
         assert_eq!(
             busy_agent("chasm/2", &agent, &BusyReason::Request {}),

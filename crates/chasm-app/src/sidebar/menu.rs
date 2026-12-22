@@ -781,9 +781,11 @@ pub struct WorktreeMenu<'a> {
     pub base: Option<&'a str>,
     /// Agents and shells can start in it.
     pub can_start: bool,
-    /// Why its branch can't be rebased or merged now, besides being the
-    /// main worktree's or detached.
+    /// Why its branch can't be rebased now, besides being the main
+    /// worktree's or detached.
     pub busy: Option<&'a str>,
+    /// As `busy`, for merging it.
+    pub merge_busy: Option<&'a str>,
     /// The URL of its branch's pull request, if it has one.
     pub pr: Option<&'a str>,
 }
@@ -814,6 +816,7 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         base,
         can_start,
         busy,
+        merge_busy,
         pr,
     } = menu;
     let startable = |label, pick| match can_start {
@@ -863,7 +866,7 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         (_, None) => Some("detached"),
         _ => None,
     };
-    let landing = |label: String, pick| match branchless.or(busy) {
+    let landing = |label: String, busy, pick| match branchless.or(busy) {
         None => item(label, None, pick),
         Some(why) => disabled(label, Some(why.into()), pick),
     };
@@ -871,8 +874,16 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         copy,
         processes,
         separator(),
-        landing(format!("Rebase onto {base_name}"), Pick::RebaseWorktree),
-        landing(format!("Merge into {base_name}"), Pick::MergeWorktree),
+        landing(
+            format!("Rebase onto {base_name}"),
+            busy,
+            Pick::RebaseWorktree,
+        ),
+        landing(
+            format!("Merge into {base_name}"),
+            merge_busy,
+            Pick::MergeWorktree,
+        ),
         marked(pull_request(pr, branchless, can_start), Icon::Pr),
         match branchless {
             None => item("Change base…", None, Pick::ChangeBase),
@@ -1978,6 +1989,7 @@ pub(crate) mod tests {
             base,
             can_start: true,
             busy: None,
+            merge_busy: None,
             pr: None,
         }
     }
@@ -2462,11 +2474,23 @@ pub(crate) mod tests {
         assert_eq!(
             landing(WorktreeMenu {
                 busy: Some("merging"),
+                merge_busy: Some("merging"),
                 ..topic
             }),
             [
                 "-Rebase onto develop (merging)",
                 "-Merge into develop (merging)",
+                "Change base…"
+            ]
+        );
+        assert_eq!(
+            landing(WorktreeMenu {
+                busy: Some("turn running"),
+                ..topic
+            }),
+            [
+                "-Rebase onto develop (turn running)",
+                "Merge into develop",
                 "Change base…"
             ]
         );

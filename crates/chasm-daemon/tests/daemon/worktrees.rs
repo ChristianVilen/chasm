@@ -1764,7 +1764,7 @@ const ECHO: &str = r#"{"type":"user","message":{"role":"user","content":"one"},"
 
 /// An agent that takes the prompt "one", starts a `sleep` in its group
 /// and works on it until killed.
-fn mid_turn() -> String {
+pub(crate) fn mid_turn() -> String {
     [
         format!(">>> {USER}"),
         SYSTEM.to_owned(),
@@ -3019,6 +3019,7 @@ fn an_agent_cli_merge_is_visible_until_its_hook_fails() {
             from: Some(session.expect("agent")),
             no_verify: false,
             remove: true,
+            rebase_busy: false,
         },
     );
     wait_for_pid("agent's hook", &fx.dir.join("merge.pid"));
@@ -3081,6 +3082,7 @@ fn a_merge_is_told_from_its_queue_to_its_landing() {
             no_verify: false,
             from: agent,
             remove: false,
+            rebase_busy: false,
         };
         cli.client.act_with_id(id, action);
         (cli, id)
@@ -3232,6 +3234,7 @@ fn cli_merge(fx: &Fixture, name: &str, from: Option<SessionId>, remove: bool) ->
         no_verify: false,
         from,
         remove,
+        rebase_busy: false,
     };
     cli.client.act_with_id(id, action);
     (cli, id)
@@ -3493,6 +3496,7 @@ fn a_failed_merge_is_told_by_its_own_hook_and_target() {
             no_verify: false,
             from: agent,
             remove: false,
+            rebase_busy: false,
         });
         app.wait("the failures", |app| {
             let rows = rows(app);
@@ -3530,6 +3534,7 @@ fn merge_into_base(worktree: WorktreeRef) -> Action {
         no_verify: false,
         from: None,
         remove: false,
+        rebase_busy: false,
     }
 }
 
@@ -3693,6 +3698,234 @@ fn an_agent_mid_turn_may_rebase_its_own_worktree() {
         } => {}
         other => panic!("not rebased: {other:?}"),
     }
+}
+
+/// A worktree `own` a commit ahead of main, with an agent that plays
+/// `script` up to `state`.
+fn busy_worktree(fx: &Fixture, app: &mut App, state: WorktreeAgentState) -> SessionId {
+    git(&fx.root, &["config", "user.name", "t"]);
+    git(&fx.root, &["config", "user.email", "t@t"]);
+    let mut create = fx.create("own", true);
+    if let Action::CreateWorktree { prompt, .. } = &mut create {
+        *prompt = Some("one".into());
+    }
+    let (_, session) = created(&app.act(create));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while agent_state(fx, app) != Some(state) {
+        assert!(Instant::now() < deadline, "the agent never got there");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    commit_file(&fx.path("own"), "own", "x\n");
+    session.expect("an agent")
+}
+
+fn agent_state(fx: &Fixture, app: &mut App) -> Option<WorktreeAgentState> {
+    let inspection = inspect(app, fx.worktree("own"));
+    inspection.agents.first().map(|a| a.state)
+}
+
+fn commit_file(dir: &Path, file: &str, text: &str) {
+    fs::write(dir.join(file), text).unwrap();
+    git(dir, &["add", file]);
+    git(dir, &["commit", "-q", "-m", file]);
+}
+
+/// [`merge_into_base`] of `own`, changed by `with`.
+fn merge_own(
+    fx: &Fixture,
+    with: impl FnOnce(&mut Option<SessionId>, &mut bool, &mut bool),
+) -> Action {
+    let mut action = merge_into_base(fx.worktree("own"));
+    if let Action::MergeWorktree {
+        from,
+        remove,
+        rebase_busy,
+        ..
+    } = &mut action
+    {
+        with(from, remove, rebase_busy);
+    }
+    action
+}
+
+/// The branch a merge refused for a busy agent has to be rebased onto, if
+/// agreeing to that lets it through.
+fn asks(result: ActResult, session: SessionId) -> Option<String> {
+    match result {
+        ActResult::Rejected {
+            reason: Rejection::Busy {
+                agent: Some(agent), ..
+            },
+        } => {
+            assert_eq!(agent.session, session);
+            agent.rebase_onto
+        }
+        other => panic!("not busy: {other:?}"),
+    }
+}
+
+fn was_rebased(result: ActResult) -> bool {
+    match result {
+        ActResult::Done {
+            created:
+                Some(Created::Merged {
+                    moved: true,
+                    rebased,
+                    ..
+                }),
+            ..
+        } => rebased,
+        other => panic!("not merged: {other:?}"),
+    }
+}
+
+/// While an agent works, the user's merge goes ahead without a question if
+/// it needs no rebase, and asks if it does. One that removes the worktree
+/// next, or that another agent asks for, stays refused.
+#[test]
+fn a_worktree_merges_while_its_agent_works() {
+    let script = mid_turn();
+    let fx = Fixture::with_scripts(30_000, &[&script]);
+    let mut app = App::new(&fx.live);
+    let agent = busy_worktree(&fx, &mut app, WorktreeAgentState::Working {});
+    let wt = fx.path("own");
+    let head = |dir: &Path| git(dir, &["rev-parse", "HEAD"]);
+    let (own, main) = (head(&wt), head(&fx.root));
+
+    let removing = app.act(merge_own(&fx, |_, remove, busy| {
+        (*remove, *busy) = (true, true)
+    }));
+    assert_eq!(asks(removing, agent), None);
+    let other = SessionId(ulid::Ulid::generate());
+    let asked = app.act(merge_own(&fx, |from, _, busy| {
+        (*from, *busy) = (Some(other), true)
+    }));
+    assert_eq!(asks(asked, agent), None);
+    assert_eq!(head(&fx.root), main);
+
+    assert!(!was_rebased(app.act(merge_own(&fx, |_, _, _| {}))));
+    assert_eq!((head(&wt), head(&fx.root)), (own.clone(), own));
+
+    // Behind its base, it asks, and nothing moves until the user agrees.
+    commit_file(&wt, "more", "x\n");
+    commit_file(&fx.root, "ours", "x\n");
+    let (own, main) = (head(&wt), head(&fx.root));
+    let asked = app.act(merge_own(&fx, |_, _, _| {}));
+    assert_eq!(asks(asked, agent).as_deref(), Some("main"));
+    assert_eq!((head(&wt), head(&fx.root)), (own.clone(), main.clone()));
+
+    // Agreeing doesn't put what isn't committed at risk.
+    fs::write(wt.join("README"), "edited\n").unwrap();
+    let dirty = failure(app.act(merge_own(&fx, |_, _, busy| *busy = true)));
+    assert!(dirty.message.contains("uncommitted changes (README)"));
+    assert_eq!(fs::read_to_string(wt.join("README")).unwrap(), "edited\n");
+    assert_eq!((head(&wt), head(&fx.root)), (own, main));
+    git(&wt, &["checkout", "-q", "README"]);
+
+    assert!(was_rebased(
+        app.act(merge_own(&fx, |_, _, busy| *busy = true))
+    ));
+    assert_eq!(head(&wt), head(&fx.root));
+    assert_eq!(
+        agent_state(&fx, &mut app),
+        Some(WorktreeAgentState::Working {}),
+        "its turn goes on"
+    );
+}
+
+/// A request that waits for the user counts as work, too.
+#[test]
+fn a_worktree_merges_while_its_agent_waits_on_a_request() {
+    let request = r#"{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_a1"}}"#;
+    let script = format!(">>> {USER}\n{SYSTEM}\n{ECHO}\n{request}\n### hang\n");
+    let fx = Fixture::with_scripts(30_000, &[&script]);
+    let mut app = App::new(&fx.live);
+    let agent = busy_worktree(&fx, &mut app, WorktreeAgentState::Waiting {});
+    assert!(!was_rebased(app.act(merge_own(&fx, |_, _, _| {}))));
+    commit_file(&fx.path("own"), "more", "x\n");
+    commit_file(&fx.root, "ours", "x\n");
+    let asked = app.act(merge_own(&fx, |_, _, _| {}));
+    assert_eq!(asks(asked, agent).as_deref(), Some("main"));
+    assert!(was_rebased(
+        app.act(merge_own(&fx, |_, _, busy| *busy = true))
+    ));
+    assert_eq!(
+        agent_state(&fx, &mut app),
+        Some(WorktreeAgentState::Waiting {})
+    );
+}
+
+/// While a merge's hooks run beside a working agent, the agent's own merge
+/// is refused and its prompts wait. A base that moved by then asks rather
+/// than rebase, though the merge needed none when it started.
+#[test]
+fn a_base_that_moves_under_a_merge_beside_a_working_agent_asks() {
+    let script = mid_turn();
+    let fx = Fixture::with(30_000, GATED_MERGE, &[&script]);
+    let mut app = App::new(&fx.live);
+    let agent = busy_worktree(&fx, &mut app, WorktreeAgentState::Working {});
+    let own = git(&fx.path("own"), &["rev-parse", "HEAD"]);
+    let id = chasm_client::new_action_id();
+    app.client.act_with_id(id, merge_own(&fx, |_, _, _| {}));
+    wait_for_pid("the hook", &fx.dir.join("merge.pid"));
+
+    let (mut cli, theirs) = cli_merge(&fx, "own", Some(agent), true);
+    assert_eq!(
+        cli.ack(theirs),
+        ActResult::Rejected {
+            reason: Rejection::WorktreeBusy {}
+        }
+    );
+    let sent = chasm_client::new_action_id();
+    let prompt = Action::Send {
+        attachments: Vec::new(),
+        session: agent,
+        text: "and then?".into(),
+        mode: SendMode::Steer,
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    };
+    done(&app.act_as(sent, prompt));
+    let status = || -> String {
+        let query = "SELECT status FROM prompts WHERE action_id = ?1";
+        (fx.live.env.db())
+            .query_row(query, [sent.to_string()], |r| r.get(0))
+            .unwrap()
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(status(), "queued");
+
+    commit_file(&fx.root, "ours", "x\n");
+    let main = git(&fx.root, &["rev-parse", "HEAD"]);
+    fs::write(fx.dir.join("release"), "").unwrap();
+    assert_eq!(asks(app.ack(id), agent).as_deref(), Some("main"));
+    assert_eq!(git(&fx.path("own"), &["rev-parse", "HEAD"]), own);
+    assert_eq!(git(&fx.root, &["rev-parse", "HEAD"]), main);
+    wait_until("the prompt to go out", || status() != "queued");
+}
+
+/// A merge that waited in the queue asks once its turn comes, if the merge
+/// before it moved the base.
+#[test]
+fn a_queued_merge_beside_a_working_agent_asks_at_its_turn() {
+    let script = mid_turn();
+    let fx = Fixture::with(30_000, GATED_MERGE, &[&script]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let agent = busy_worktree(&fx, &mut app, WorktreeAgentState::Working {});
+    created(&app.act(fx.create("next", false)));
+    commit_file(&fx.path("next"), "next", "x\n");
+    let own = git(&fx.path("own"), &["rev-parse", "HEAD"]);
+    let (mut first, first_id) = cli_merge(&fx, "next", None, false);
+    wait_for_pid("the hook", &fx.dir.join("merge.pid"));
+    let (mut queued, queued_id) = cli_merge(&fx, "own", None, false);
+    app.wait("it queues", |app| merge_row(app, index, "own").is_some());
+    fs::write(fx.dir.join("release"), "").unwrap();
+    assert!(!was_rebased(first.ack(first_id)));
+    let asked = queued.ack(queued_id);
+    assert_eq!(asks(asked, agent).as_deref(), Some("main"));
+    assert_eq!(git(&fx.path("own"), &["rev-parse", "HEAD"]), own);
 }
 
 fn begin_manual_removal(app: &mut App, worktree: WorktreeRef) -> ActionId {

@@ -369,7 +369,9 @@ impl RemoveWorktree {
                 rebase: None,
                 no_verify: false,
                 from: None,
-                remove: false,
+                // The removal needs the agents there done.
+                remove: true,
+                rebase_busy: false,
             };
             self.stage = Stage::Merging(self.hub.update(cx, |hub, _| hub.act(action)));
             self.background(cx);

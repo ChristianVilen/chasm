@@ -255,12 +255,16 @@ impl Shell {
                 let base = group.and_then(|w| w.base.as_deref());
                 let removing = (self.background_removals.get(worktree))
                     .is_some_and(|(view, _)| view.read(cx).in_progress());
-                let busy = if !can_act {
-                    Some("chasmd isn't available")
+                let (busy, merge_busy) = if !can_act {
+                    (Some("chasmd isn't available"), true)
                 } else if removing {
-                    Some("removing")
+                    (Some("removing"), true)
                 } else {
-                    self.branch_busy(worktree).map(|b| b.short())
+                    let busy = self.branch_busy(worktree);
+                    (
+                        busy.map(|b| b.short()),
+                        busy.is_some_and(|b| b.stops_merge()),
+                    )
                 };
                 Some(menu::worktree_menu(
                     worktree,
@@ -270,6 +274,7 @@ impl Shell {
                         base,
                         can_start: can_act && group.is_some(),
                         busy,
+                        merge_busy: busy.filter(|_| merge_busy),
                         pr: group.and_then(|w| w.pr.as_ref()).map(|pr| pr.url.as_str()),
                     },
                 ))

@@ -2046,9 +2046,10 @@ fn commit(
         shared.engine().hold_prompts(session, true);
         return Ok(Committed::No);
     }
-    // Nor while a rebase, merge or unlock rewrites its checkout's branch,
-    // which checked that no turn ran; releasing the hold pokes the
-    // session. A merge into its checkout doesn't wait for its turns.
+    // Nor while a rebase, merge or unlock may rewrite its checkout's
+    // branch: a merge that found no turn running rebases without asking.
+    // A turn that runs already goes on, and what is sent to it waits too.
+    // Releasing the hold pokes the session. A merge into its checkout doesn't wait for its turns.
     if let Some(cwd) = tx
         .query_row(
             "SELECT cwd FROM sessions WHERE session_id = ?1",

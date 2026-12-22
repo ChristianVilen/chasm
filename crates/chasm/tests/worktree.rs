@@ -303,6 +303,24 @@ fn a_failed_merge_releases_the_next_live_waiter() {
     );
 }
 
+/// Forcing is for a worktree that stays: removing one takes its agents'
+/// directory.
+#[test]
+fn merge_takes_force_only_with_keep() {
+    let chasm = Chasm::start("force");
+    chasm.worktree("feat");
+    let main = chasm.rev("main");
+    let out = chasm.run(&["worktree", "merge", "feat", "-f"]);
+    assert!(
+        !out.status.success() && stderr(&out).contains("--keep"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(chasm.rev("main"), main);
+    chasm.ok(&["worktree", "merge", "feat", "--keep", "-f"]);
+    assert_eq!(chasm.rev("main"), chasm.rev("feat"));
+}
+
 #[test]
 fn merge_moves_a_base_checked_out_nowhere() {
     let chasm = Chasm::start("unchecked");

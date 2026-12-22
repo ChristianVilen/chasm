@@ -630,9 +630,11 @@ pub enum Action {
     /// or when omitted and `worktree.rebase` is true (the default), a
     /// branch the target has moved past is rebased onto it first in the
     /// worktree. The worktree stays; removing it is the caller's choice.
-    /// Rejected as `Busy` while another agent runs a turn in the source
-    /// or waits on a request in either checkout, `WorktreeBusy`
-    /// under a worktree operation, and `WorktreeFailed` for the main
+    /// Agents that run a turn or wait on a request in the worktree don't
+    /// stop a merge that needs no rebase. One that needs one is rejected as
+    /// `Busy`, with [`BusyAgent::rebase_onto`], unless `rebase_busy`. With
+    /// `from` or `remove`, any such agent but `from` rejects it as `Busy`.
+    /// Rejected as `WorktreeBusy` under a worktree operation, and `WorktreeFailed` for the main
     /// worktree, a detached HEAD, uncommitted changes in either checkout, a
     /// base checked out nowhere (the main checkout on another branch)
     /// without `into`, a diverged branch without a rebase, a hook failing,
@@ -663,6 +665,10 @@ pub enum Action {
         from: Option<SessionId>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         remove: bool,
+        /// The user agreed to have the branch rebased under the agents at
+        /// work in the worktree. Ignored with `from` or `remove`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rebase_busy: bool,
     },
     /// Runs the failed or interrupted worktree operation `op` again from
     /// the step it stopped at; a removal starts again with its check. The
@@ -1419,6 +1425,10 @@ pub struct BusyAgent {
     pub session: SessionId,
     /// The checkout it works in.
     pub checkout: String,
+    /// The branch a refused merge has to rebase the checkout's onto, under
+    /// the agent: the same merge with `rebase_busy` goes ahead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebase_onto: Option<String>,
 }
 
 /// What keeps a session from being archived.

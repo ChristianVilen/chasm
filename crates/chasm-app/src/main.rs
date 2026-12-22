@@ -38,6 +38,7 @@ mod palette;
 mod paths;
 mod prefix;
 mod prompt;
+mod rebase_busy;
 mod relaunch;
 mod remove_worktree;
 mod resources;

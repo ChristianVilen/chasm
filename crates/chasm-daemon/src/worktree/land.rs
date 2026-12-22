@@ -47,12 +47,18 @@ pub(crate) fn land(
             no_verify,
             from,
             remove,
+            rebase_busy,
             ..
         } => {
             let options = chasm_worktree::land::MergeOptions {
                 into: into.as_deref(),
                 rebase: *rebase,
                 no_verify: *no_verify,
+                rebase_busy: *rebase_busy,
+            };
+            let agents = Agents {
+                from: *from,
+                refuse: from.is_some() || *remove,
             };
             let mut head = None;
             let mut subjects = Vec::new();
@@ -61,7 +67,7 @@ pub(crate) fn land(
                 &mut hold,
                 worktree,
                 &options,
-                *from,
+                agents,
                 &mut head,
                 &mut subjects,
             );
@@ -313,46 +319,101 @@ pub(super) enum CheckoutRole {
     MergeTarget,
 }
 
+/// What a merge does about agents at work in its worktree.
+#[derive(Clone, Copy)]
+pub(super) struct Agents {
+    /// The one asking for it, which doesn't count.
+    from: Option<SessionId>,
+    /// Any other refuses it: an agent asks for it, or the worktree goes
+    /// next. Else one refuses only a rebase the user didn't agree to.
+    refuse: bool,
+}
+
+/// The first agent at `path` but `from` that runs a turn or waits on a
+/// request, and which.
+fn agent_at_work(
+    shared: &Shared,
+    path: &Path,
+    from: Option<SessionId>,
+) -> Result<Option<(SessionId, BusyReason)>, String> {
+    let agents = crate::removal::chasm_in(shared, path, None)?.agents;
+    Ok((agents.into_iter())
+        .filter(|a| Some(a.session) != from)
+        .find_map(|a| match a.state {
+            WorktreeAgentState::Working {} => Some((a.session, BusyReason::Turn {})),
+            WorktreeAgentState::Waiting {} => Some((a.session, BusyReason::Request {})),
+            WorktreeAgentState::Idle {} => None,
+        }))
+}
+
+/// [`agent_at_work`], or one whose prompt went out and hasn't started its
+/// turn yet. While the checkout is held no other prompt goes out there.
+fn agent_at_work_or_starting(
+    shared: &Shared,
+    path: &Path,
+    from: Option<SessionId>,
+) -> Result<Option<(SessionId, BusyReason)>, String> {
+    let agents = crate::removal::chasm_in(shared, path, None)?.agents;
+    for agent in agents.iter().filter(|a| Some(a.session) != from) {
+        let id = agent.session.to_string();
+        let last_turn = shared.engine().live(&id)?.last_turn;
+        let starting = shared
+            .with_db(|db| {
+                let run: Option<String> = db.query_row(
+                    "SELECT current_run FROM sessions WHERE session_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )?;
+                match run {
+                    Some(run) => crate::scheduler::in_flight(db, &id, &run, last_turn),
+                    None => Ok(false),
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        if starting {
+            return Ok(Some((agent.session, BusyReason::Turn {})));
+        }
+    }
+    // Read last: a turn that started meanwhile shows here.
+    agent_at_work(shared, path, from)
+}
+
+/// Refuses a merge or rebase for `at_work` in the worktree at `path`;
+/// `rebase_onto` as [`BusyAgent::rebase_onto`](chasm_protocol::BusyAgent).
+fn busy_with(
+    path: &Path,
+    (session, reason): (SessionId, BusyReason),
+    rebase_onto: Option<String>,
+) -> ActResult {
+    rejected(Rejection::Busy {
+        reason,
+        agent: Some(chasm_protocol::BusyAgent {
+            session,
+            checkout: path.display().to_string(),
+            rebase_onto,
+        }),
+    })
+}
+
 /// Refuses rewriting the branch checked out at `path` while an agent
 /// there but `from` runs a turn or waits on a request. A merge's target
 /// checkout isn't checked: a fast-forward only moves its files forward,
 /// the same under an agent waiting on a question or an approval as under
 /// one running a turn.
-pub(super) fn agents_busy(
-    shared: &Shared,
-    path: &Path,
-    from: Option<SessionId>,
-) -> Result<(), ActResult> {
-    let agents = crate::removal::chasm_in(shared, path, None)
-        .map_err(|e| check_failed(e, None))?
-        .agents;
-    for agent in agents.into_iter().filter(|a| Some(a.session) != from) {
-        let reason = match agent.state {
-            WorktreeAgentState::Working {} => BusyReason::Turn {},
-            WorktreeAgentState::Waiting {} => BusyReason::Request {},
-            WorktreeAgentState::Idle {} => continue,
-        };
-        let agent = chasm_protocol::BusyAgent {
-            session: agent.session,
-            checkout: path.display().to_string(),
-        };
-        return Err(rejected(Rejection::Busy {
-            reason,
-            agent: Some(agent),
-        }));
+fn agents_busy(shared: &Shared, path: &Path, from: Option<SessionId>) -> Result<(), ActResult> {
+    match agent_at_work(shared, path, from).map_err(|e| check_failed(e, None))? {
+        Some(at_work) => Err(busy_with(path, at_work, None)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The project of `worktree`, the worktree as git lists it, and the tools
-/// to run git with, unless an agent in it but `from` is busy.
-pub(super) fn rewritable(
+/// to run git with.
+fn located(
     shared: &Shared,
     worktree: &chasm_protocol::WorktreeRef,
-    from: Option<SessionId>,
 ) -> Result<(Catalog, chasm_catalog::Worktree, Tools), ActResult> {
     let path = Path::new(&worktree.path);
-    agents_busy(shared, path, from)?;
     let catalog = match catalog_of(shared, &worktree.project, None) {
         Ok(Some(catalog)) => catalog,
         Ok(None) => return Err(rejected(Rejection::NotFound {})),
@@ -407,11 +468,12 @@ pub(super) fn rebase(
     onto: Option<&str>,
     from: Option<SessionId>,
 ) -> ActResult {
-    let (catalog, found, tools) = match rewritable(shared, worktree, from) {
+    let path = Path::new(&worktree.path);
+    let found = agents_busy(shared, path, from).and_then(|()| located(shared, worktree));
+    let (catalog, found, tools) = match found {
         Ok(found) => found,
         Err(result) => return result,
     };
-    let path = Path::new(&worktree.path);
     let stopped_before = chasm_worktree::land::stopped_rebase(&tools, path).is_some();
     let stop = AtomicBool::new(false);
     let mut tail = Tail::default();
@@ -450,22 +512,32 @@ pub(super) fn rebase(
     }
 }
 
-/// Merges `worktree` as `options` ask, holding both checkouts and checking
-/// their agents. The worktree stays. One whose waiting command goes away
-/// before the target moves is canceled. A merge done sets `head` to the
-/// target's commit after it and `subjects` to those of the commits it
-/// gained.
+/// Merges `worktree` as `options` ask, holding both checkouts. Agents at
+/// work in it stop what `agents` says; whether one is there when a rebase
+/// turns out to be needed is asked right before it. The worktree stays.
+/// One whose waiting command goes away before the target moves is canceled.
+/// A merge done sets `head` to the target's commit after it and `subjects`
+/// to those of the commits it gained.
 pub(super) fn merge(
     shared: &Arc<Shared>,
     hold: &mut Hold<'_>,
     worktree: &chasm_protocol::WorktreeRef,
     options: &chasm_worktree::land::MergeOptions<'_>,
-    from: Option<SessionId>,
+    agents: Agents,
     head: &mut Option<String>,
     subjects: &mut Vec<String>,
 ) -> ActResult {
+    let path = Path::new(&worktree.path);
+    let Agents { from, refuse } = agents;
+    let options = &chasm_worktree::land::MergeOptions {
+        rebase_busy: options.rebase_busy && !refuse,
+        ..*options
+    };
     let inspect = || -> Result<_, ActResult> {
-        let (catalog, found, tools) = rewritable(shared, worktree, from)?;
+        if refuse {
+            agents_busy(shared, path, from)?;
+        }
+        let (catalog, found, tools) = located(shared, worktree)?;
         let base = chasm_worktree::land::target(&tools, &catalog.project, &found, options.into);
         Ok((catalog, found, tools, base))
     };
@@ -489,8 +561,7 @@ pub(super) fn merge(
                 hold.canceled = true;
                 return Err(rejected(reason));
             }
-            hold.add(Path::new(&worktree.path), CheckoutRole::Source)
-                .map_err(rejected)?;
+            hold.add(path, CheckoutRole::Source).map_err(rejected)?;
             let (fresh, source, tools, target) = inspect()?;
             if fresh.project.git_dir != catalog.project.git_dir
                 || source.branch != found.branch
@@ -538,9 +609,22 @@ pub(super) fn merge(
         },
         on_spawn: &mut |_| {},
     };
+    // The agent last found at work.
+    let mut found_busy = None;
     let merged = row.publishing(|| {
         let mut progress = |step: chasm_worktree::land::Progress<'_>| row.step(step);
-        chasm_worktree::land::merge(&catalog.project, &found, options, &mut ctx, &mut progress)
+        let mut at_work = || {
+            found_busy = agent_at_work_or_starting(shared, path, from)?;
+            Ok(found_busy.is_some())
+        };
+        chasm_worktree::land::merge(
+            &catalog.project,
+            &found,
+            options,
+            &mut ctx,
+            &mut progress,
+            &mut at_work,
+        )
     });
     refresh(shared, &catalog.project.root);
     match merged {
@@ -561,6 +645,10 @@ pub(super) fn merge(
         },
         Err(MergeRefused::Conflict { into, conflicts }) => {
             rejected(Rejection::MergeConflict { into, conflicts })
+        }
+        Err(MergeRefused::AgentAtWork { into }) => {
+            let at_work = found_busy.expect("an agent at work refused it");
+            busy_with(path, at_work, (!refuse).then_some(into))
         }
         Err(MergeRefused::Failed(e)) if e.kind == FailKind::Stopped => {
             hold.canceled = true;

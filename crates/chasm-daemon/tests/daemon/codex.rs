@@ -2220,6 +2220,7 @@ impl PausedMerge {
                 no_verify: false,
                 from: None,
                 remove: false,
+                rebase_busy: false,
             },
         );
         wait_until("the pre_merge hook to start", || {

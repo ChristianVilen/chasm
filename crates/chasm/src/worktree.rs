@@ -76,7 +76,8 @@ pub enum UserWorktree {
     /// after its `.chasm.yaml` `pre_merge` hooks pass, then remove the
     /// worktree, keeping a snapshot of it for 30 days, and delete its
     /// branch. Waits in order behind other merges into the same branch.
-    /// Refuses uncommitted changes. Run from inside the worktree,
+    /// Refuses uncommitted changes, and other agents at work in the
+    /// worktree unless it is kept. Run from inside the worktree,
     /// the removal stops the agent running it
     Merge {
         /// The worktree's directory name, branch or path; the worktree the
@@ -101,6 +102,11 @@ pub enum UserWorktree {
         /// Keep the worktree, and its agents and terminals, after merging
         #[arg(long)]
         keep: bool,
+        /// With --keep, rebase the branch even while an agent works in the
+        /// worktree. Without a rebase to do, such a merge needs no -f. Not
+        /// for agents: one that merges is refused while another works there
+        #[arg(short, long, requires = "keep")]
+        force: bool,
         /// Keep the branch when the worktree is removed
         #[arg(long, conflicts_with = "keep")]
         keep_branch: bool,
@@ -249,6 +255,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             no_rebase,
             no_verify,
             keep,
+            force,
             keep_branch,
             allow_processes,
             project,
@@ -262,6 +269,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
                     _ => None,
                 },
                 no_verify,
+                rebase_busy: force,
                 project,
             };
             return merge(
@@ -323,6 +331,7 @@ struct MergeArgs {
     into: Option<String>,
     rebase: Option<bool>,
     no_verify: bool,
+    rebase_busy: bool,
     project: PathBuf,
 }
 
@@ -423,6 +432,12 @@ fn refusal(paths: &ChannelPaths, reason: &Rejection) -> String {
                 })
                 .unwrap_or_else(|| agent.session.to_string());
             let text = crate::fmt::busy_agent(&name, agent, reason);
+            if let Some(onto) = &agent.rebase_onto {
+                return format!(
+                    "{text}, and merging has to rebase its branch onto {onto} under it; add \
+                     --force to go ahead"
+                );
+            }
             match reason {
                 BusyReason::Turn {} => format!("{text}; try again once its turn ends"),
                 _ => text,
@@ -551,14 +566,16 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
         chasm_worktree::land::target(&tools, &catalog.project, located, None)
     });
     let mut chasmd = Chasmd::connect(paths)?;
+    let from = caller();
     let action = Action::MergeWorktree {
         worktree: worktree.clone(),
         wait: true,
         into,
         rebase: args.rebase,
         no_verify: args.no_verify,
-        from: caller(),
+        from,
         remove: remove.is_some(),
+        rebase_busy: args.rebase_busy,
     };
     match chasmd.act(action)? {
         ActResult::Done {
@@ -587,7 +604,15 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
         }
         ActResult::Done { .. } => {}
         ActResult::Rejected { reason } => {
-            eprintln!("chasm: not merged: {}", refusal(paths, &reason));
+            let why = refusal(paths, &reason);
+            // For an agent asking, keeping it changes nothing.
+            let keep = match reason {
+                Rejection::Busy { .. } if remove.is_some() && from.is_none() => {
+                    ", or merge without removing it with --keep"
+                }
+                _ => "",
+            };
+            eprintln!("chasm: not merged: {why}{keep}");
             return Ok(false);
         }
     }

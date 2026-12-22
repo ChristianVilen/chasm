@@ -11,7 +11,8 @@ use super::*;
 /// How many conflicted files a notice names.
 const NAMED: usize = 3;
 
-/// What keeps a worktree's branch from being rebased or merged now.
+/// What keeps a worktree's branch from being rebased now, or merged unless
+/// [it doesn't](Self::stops_merge).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BranchBusy {
     Rebasing,
@@ -21,6 +22,12 @@ pub(super) enum BranchBusy {
 }
 
 impl BranchBusy {
+    /// Whether it keeps the branch from being merged too. chasmd says when
+    /// a merge has to ask about an agent at work.
+    pub(super) fn stops_merge(&self) -> bool {
+        *self != Self::Turn
+    }
+
     /// It, as a command's reason says it.
     pub(super) fn sentence(self) -> &'static str {
         match self {
@@ -47,11 +54,23 @@ impl Shell {
             "The main worktree has no base to rebase onto.",
             "HEAD is detached: no branch to rebase.",
         )
+        .or_else(|| self.selected_busy(|_| true))
     }
 
-    /// Why the selected worktree's branch can't be rebased or merged now,
-    /// saying `main` of the main worktree and `detached` of a detached
-    /// HEAD; `None` if it can.
+    /// What keeps the selected worktree's branch as it is, if it `counts`.
+    pub(super) fn selected_busy(
+        &self,
+        counts: impl FnOnce(&BranchBusy) -> bool,
+    ) -> Option<&'static str> {
+        (self.selected_worktree())
+            .and_then(|w| self.branch_busy(&w))
+            .filter(counts)
+            .map(BranchBusy::sentence)
+    }
+
+    /// Why the selected worktree has no branch to rebase or merge, saying
+    /// `main` of the main worktree and `detached` of a detached HEAD;
+    /// `None` if it has.
     pub(super) fn branch_blocked(
         &self,
         main: &'static str,
@@ -69,10 +88,7 @@ impl Shell {
         if group.main {
             return Some(main);
         }
-        if group.detached {
-            return Some(detached);
-        }
-        self.branch_busy(&w).map(BranchBusy::sentence)
+        group.detached.then_some(detached)
     }
 
     /// What keeps `w`'s branch from being rebased or merged now, besides

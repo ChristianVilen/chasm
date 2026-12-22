@@ -5,14 +5,18 @@
 //! before stopping anything running in it. `merge-and-remove-worktree` runs
 //! the merge from that sheet instead, which removes the worktree after it.
 
+use super::rebase::BranchBusy;
 use super::*;
 use crate::sidebar::merge::{Follow, Merge};
 use crate::sidebar::model::Setup;
 use crate::sidebar::{WorktreeOp, WorktreeOpState};
-use chasm_protocol::{DiffStat, MergeState, WorktreeMergeRow};
+use chasm_protocol::{BusyAgent, BusyReason, DiffStat, MergeState, WorktreeMergeRow};
+use std::time::{Duration, Instant};
 
 /// How many conflicted files a notice names.
 const NAMED: usize = 3;
+/// How soon after the user asked for a merge a sheet may ask about it.
+const ASK_AT_ONCE: Duration = Duration::from_secs(3);
 
 impl Shell {
     /// Why the selected worktree can't be merged now; `None` if it can.
@@ -21,6 +25,14 @@ impl Shell {
             "The main worktree has no base to merge into.",
             "HEAD is detached: no branch to merge.",
         )
+        .or_else(|| self.selected_busy(BranchBusy::stops_merge))
+    }
+
+    /// Why the selected worktree can't be merged and removed now; `None` if
+    /// it can. An agent at work there would lose its directory.
+    pub(super) fn merge_and_remove_blocked(&self) -> Option<&'static str> {
+        self.merge_blocked()
+            .or_else(|| self.selected_busy(|_| true))
     }
 
     /// Asks chasmd to merge the selected worktree into its base.
@@ -32,6 +44,17 @@ impl Shell {
 
     /// Asks chasmd to merge `worktree` into its base, keeping it.
     pub(super) fn merge_worktree_in(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        self.start_merge(worktree, false, cx);
+    }
+
+    /// [`Self::merge_worktree_in`], with `rebase_busy` once the user agreed
+    /// to a rebase under the agents at work there.
+    pub(super) fn start_merge(
+        &mut self,
+        worktree: WorktreeRef,
+        rebase_busy: bool,
+        cx: &mut Context<Self>,
+    ) {
         let label = self.model.worktree(&worktree).map_or_else(
             || crate::paths::basename(&worktree.path).to_owned(),
             |(_, group)| group.label.clone(),
@@ -45,9 +68,15 @@ impl Shell {
             no_verify: false,
             from: None,
             remove: false,
+            rebase_busy,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
-        self.merging.insert(id, Merging { worktree, label });
+        let merging = Merging {
+            worktree,
+            label,
+            asked: Instant::now(),
+        };
+        self.merging.insert(id, merging);
         let this = cx.weak_entity();
         self.hub
             .update(cx, |hub, _| hub.on_acked(id, this, Self::worktree_merged));
@@ -232,6 +261,41 @@ impl Shell {
             ActResult::Rejected {
                 reason: Rejection::MergeConflict { into, conflicts },
             } => self.notice = Some(Notice::Failed(conflicted(&merging.label, into, conflicts))),
+            ActResult::Rejected {
+                reason:
+                    Rejection::Busy {
+                        reason,
+                        agent:
+                            Some(BusyAgent {
+                                session,
+                                rebase_onto: Some(onto),
+                                ..
+                            }),
+                    },
+            } => {
+                let who = match self.model.agent(*session) {
+                    Some(agent) => format!("“{}”", agent.title),
+                    None => "an agent".to_owned(),
+                };
+                let does = match reason {
+                    BusyReason::Request {} => "is waiting for your answer",
+                    _ => "is running a turn",
+                };
+                let asked = BusyMerge {
+                    worktree: merging.worktree,
+                    label: merging.label,
+                    busy: format!("{who} {does}"),
+                    onto: onto.clone(),
+                };
+                // The base can move while the checks run, long after the
+                // user turned to something else: a sheet would take the
+                // keys they are typing.
+                if merging.asked.elapsed() < ASK_AT_ONCE && !self.modal_open() {
+                    self.pending_sheet = Some(PendingSheet::RebaseBusy(asked));
+                } else {
+                    self.notice = Some(Notice::RebaseBusy(asked));
+                }
+            }
             ActResult::Rejected { reason } => {
                 self.notice = Some(Notice::Failed(format!(
                     "Couldn't merge {}: {}.",
@@ -249,6 +313,29 @@ pub(super) struct Merging {
     pub(super) worktree: WorktreeRef,
     /// What the sidebar calls the worktree.
     label: String,
+    asked: Instant,
+}
+
+/// A merge chasmd refused until the user agrees to a rebase under an agent
+/// at work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BusyMerge {
+    pub(super) worktree: WorktreeRef,
+    pub(super) label: String,
+    /// What the agent does, a clause.
+    pub(super) busy: String,
+    /// The branch it is rebased onto and merged into.
+    pub(super) onto: String,
+}
+
+impl BusyMerge {
+    /// It, as the banner says it.
+    pub(super) fn waiting(self) -> String {
+        format!(
+            "Merging {} now has to rebase it onto {}, but {} there.",
+            self.label, self.onto, self.busy
+        )
+    }
 }
 
 /// What a finished merge says.
@@ -675,6 +762,112 @@ mod tests {
         delta(4, Op::Remove(Key::WorktreeMerge { id: local }), cx);
         ack(&hub, local, done(), cx);
         assert_eq!(shown(cx), None);
+    }
+
+    /// The window on `/w/1`, with an agent there in `status`.
+    fn beside_agent(
+        status: chasm_protocol::SessionStatus,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Shell>, Entity<SyncHub>, &mut VisualTestContext) {
+        cx.update(crate::rebase_busy::init);
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
+        let mut rows = shared_rows();
+        let mut agent = crate::sidebar::model::tests::session(1, "/w/1", Some("p"), status);
+        if let Row::Session(s) = &mut agent {
+            s.worktree = Some(w1());
+        }
+        rows.push(agent);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, rows), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        shell.update(cx, |s, _| s.worktree = Some(w1()));
+        (shell, hub, cx)
+    }
+
+    /// The merges sent, each with whether it may rebase under an agent.
+    fn merges(hub: &Entity<SyncHub>, cx: &mut VisualTestContext) -> Vec<(ActionId, bool)> {
+        hub.read_with(cx, |h, _| {
+            (h.acted().iter())
+                .filter_map(|(id, a)| match a {
+                    Action::MergeWorktree { rebase_busy, .. } => Some((*id, *rebase_busy)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn must_rebase(session: SessionId) -> ActResult {
+        ActResult::Rejected {
+            reason: Rejection::Busy {
+                reason: BusyReason::Turn {},
+                agent: Some(BusyAgent {
+                    session,
+                    checkout: "/w/1".into(),
+                    rebase_onto: Some("develop".into()),
+                }),
+            },
+        }
+    }
+
+    #[gpui::test]
+    fn an_agent_at_work_blocks_a_rebase_and_a_removal_but_no_merge(cx: &mut TestAppContext) {
+        let (shell, _, cx) = beside_agent(chasm_protocol::SessionStatus::Working {}, cx);
+        let turn = Some("An agent in this worktree is running a turn.");
+        shell.read_with(cx, |s, _| {
+            assert_eq!(s.rebase_blocked(), turn);
+            assert_eq!(s.merge_and_remove_blocked(), turn);
+            assert_eq!(s.merge_blocked(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_merge_that_must_rebase_under_an_agent_asks_first(cx: &mut TestAppContext) {
+        let (shell, hub, cx) = beside_agent(chasm_protocol::SessionStatus::Working {}, cx);
+        let agent = shell.read_with(cx, |s, _| s.model.agents().next().unwrap().id);
+        shell.update(cx, |s, cx| s.merge_worktree(cx));
+        let first = merges(&hub, cx);
+        assert!(matches!(first[..], [(_, false)]));
+        ack(&hub, first[0].0, must_rebase(agent), cx);
+        assert!(shell.read_with(cx, |s, _| s.modal_open() && s.notice.is_none()));
+        cx.simulate_keystrokes("escape");
+        assert!(shell.read_with(cx, |s, _| !s.modal_open()));
+        assert_eq!(merges(&hub, cx).len(), 1, "nothing goes ahead unasked");
+
+        shell.update(cx, |s, cx| s.merge_worktree(cx));
+        let second = merges(&hub, cx)[1];
+        assert!(!second.1, "agreeing doesn't outlast its merge");
+        ack(&hub, second.0, must_rebase(agent), cx);
+        cx.simulate_keystrokes("enter");
+        assert!(shell.read_with(cx, |s, _| !s.modal_open()));
+        assert!(matches!(merges(&hub, cx)[..], [_, _, (_, true)]));
+    }
+
+    /// Asked for long ago, a merge doesn't take the keys to ask.
+    #[gpui::test]
+    fn a_merge_that_must_rebase_late_asks_from_the_banner(cx: &mut TestAppContext) {
+        let (shell, hub, cx) = beside_agent(chasm_protocol::SessionStatus::Working {}, cx);
+        let agent = shell.read_with(cx, |s, _| s.model.agents().next().unwrap().id);
+        shell.update(cx, |s, cx| {
+            s.merge_worktree(cx);
+            for m in s.merging.values_mut() {
+                m.asked -= ASK_AT_ONCE;
+            }
+        });
+        let id = merges(&hub, cx)[0].0;
+        ack(&hub, id, must_rebase(agent), cx);
+        shell.read_with(cx, |s, _| {
+            assert!(!s.modal_open());
+            let text = s.notice.clone().unwrap().into_text();
+            assert!(
+                text.starts_with("Merging branch-001 now has to rebase it onto develop, but "),
+                "{text}"
+            );
+        });
     }
 
     /// A merge of [`w1`] at work.

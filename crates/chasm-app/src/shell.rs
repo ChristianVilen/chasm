@@ -106,6 +106,7 @@ use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::keymap::Keymap;
 use crate::menu_bar::{Command, SessionCommand};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
+use crate::rebase_busy::{RebaseBusy, RebaseBusyEvent};
 use crate::remove_worktree::{
     MergeFirst, RecentlyRemoved, RemoveEvent, RemoveWorktree, RestoreEvent,
 };
@@ -223,12 +224,16 @@ enum Notice {
     /// A rebase stopped at a conflict, left in its worktree, where the
     /// banner offers a terminal.
     RebaseStopped { text: String, worktree: WorktreeRef },
+    /// A merge waits for the user to agree to a rebase under an agent at
+    /// work; the banner offers the sheet that asks.
+    RebaseBusy(merge::BusyMerge),
 }
 
 impl Notice {
     fn into_text(self) -> String {
         match self {
             Notice::Failed(text) | Notice::RebaseStopped { text, .. } => text,
+            Notice::RebaseBusy(asked) => asked.waiting(),
         }
     }
 }
@@ -306,6 +311,8 @@ enum PendingSheet {
         name: String,
         ends: Vec<String>,
     },
+    /// Asking before a merge rebases a branch under an agent at work.
+    RebaseBusy(merge::BusyMerge),
     /// The update sheet, or What's new.
     Update(crate::updates::Mode),
     /// Asking before a link opens a folder Chasm doesn't know, `changed`
@@ -3115,6 +3122,25 @@ impl Shell {
                 });
                 (view.into(), sub)
             }
+            PendingSheet::RebaseBusy(asked) => {
+                let merge::BusyMerge {
+                    worktree,
+                    label,
+                    busy,
+                    onto,
+                } = asked;
+                let view = cx.new(|cx| RebaseBusy::new(label, busy, onto, window, cx));
+                let sub =
+                    cx.subscribe_in(&view, window, move |this, _, e: &RebaseBusyEvent, _, cx| {
+                        this.sheet = None;
+                        this.focus_selected = true;
+                        if matches!(e, RebaseBusyEvent::Confirmed) {
+                            this.start_merge(worktree.clone(), true, cx);
+                        }
+                        cx.notify();
+                    });
+                (view.into(), sub)
+            }
             PendingSheet::Cleanup(scope) => {
                 let view = match &self.cleanup {
                     Some((view, _)) => {
@@ -3771,7 +3797,8 @@ impl Shell {
         if held.is_none()
             && let Some(notice) = notice
         {
-            let tone = style::fail();
+            let asks = matches!(notice, Notice::RebaseBusy(_));
+            let tone = if asks { style::wait() } else { style::fail() };
             let action = match &notice {
                 Notice::Failed(_) => None,
                 Notice::RebaseStopped { worktree, .. } => {
@@ -3786,11 +3813,27 @@ impl Shell {
                         )),
                     )
                 }
+                Notice::RebaseBusy(asked) => {
+                    let asked = asked.clone();
+                    Some(
+                        button("review-rebase-busy", "Review…").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.notice = None;
+                                this.pending_sheet = Some(PendingSheet::RebaseBusy(asked.clone()));
+                                cx.notify();
+                            },
+                        )),
+                    )
+                }
             };
             return Some(
                 strip(tone, notice.into_text(), None, cx)
                     .children(action)
-                    .children(self.diagnose_button("diagnose", cx))
+                    .children(
+                        (!asks)
+                            .then(|| self.diagnose_button("diagnose", cx))
+                            .flatten(),
+                    )
                     .child(button("dismiss-notice", "Dismiss").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             if this.notice.take().is_none() {

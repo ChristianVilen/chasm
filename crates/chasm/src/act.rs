@@ -679,6 +679,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             no_verify: false,
             from: None,
             remove: false,
+            rebase_busy: false,
         },
         Command::CloseTerminal { terminal } => Action::CloseTerminal { terminal },
         Command::DismissRunaway { pid, start_us } => Action::DismissRunaway { pid, start_us },

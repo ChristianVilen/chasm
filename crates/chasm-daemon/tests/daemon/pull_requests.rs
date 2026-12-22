@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_client::{ChannelConnector, Client, Config, Events, Store, View};
 use chasm_daemon::publish::pr::GH_BIN_ENV;
-use chasm_protocol::{Checks, ClientKind, PrState, Row, Topic, WorktreeRow};
+use chasm_protocol::{ActResult, Action, Checks, ClientKind, PrState, Row, Topic, WorktreeRow};
 use support::TIMEOUT;
+use support::app::App;
 use support::live::{Live, link_script};
 
 /// Logs its arguments and prints `$DIR/answer`, or fails if there is none:
@@ -395,13 +396,18 @@ fn a_merged_pull_request_at_head_is_merge_evidence() {
 /// no app shows it, and the app is told.
 #[test]
 fn a_worktree_is_removed_when_its_pull_request_merges() {
-    merged_removal(false)
+    merged_removal(false, false)
+}
+/// An agent at work in it keeps it, whatever merged its branch.
+#[test]
+fn automatic_removal_waits_for_an_agent_at_work() {
+    merged_removal(false, true)
 }
 #[test]
 fn automatic_removal_stops_at_a_failed_pre_remove() {
-    merged_removal(true)
+    merged_removal(true, false)
 }
-fn merged_removal(fail_hook: bool) {
+fn merged_removal(fail_hook: bool, busy: bool) {
     let stub = tempfile::tempdir().unwrap();
     let gh = stub.path().join("gh");
     link_script(
@@ -409,8 +415,10 @@ fn merged_removal(fail_hook: bool) {
         &format!("#!/bin/sh\nDIR=\"$(dirname \"$0\")\"\n{STUB}"),
     );
     let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
+    let script = crate::worktrees::mid_turn();
+    let scripts: &[&str] = if busy { &[&script] } else { &[] };
     let live = Live::with_config(
-        &[],
+        scripts,
         &[
             (GH_BIN_ENV, gh),
             PR_UNIT,
@@ -484,6 +492,42 @@ fn merged_removal(fail_hook: bool) {
     if !fail_hook {
         std::thread::sleep(Duration::from_secs(3));
         assert!(wt.exists(), "removed while shown");
+    }
+
+    if busy {
+        let mut ctl = App::with_kind(&live, ClientKind::Ctl);
+        let session = match ctl.act(Action::NewSession {
+            parent: None,
+            harness: chasm_model::Harness::Claude,
+            cwd: worktree.path.clone(),
+            resume: None,
+            fork: false,
+            ask_approvals: false,
+        }) {
+            ActResult::Done {
+                created: Some(chasm_protocol::Created::Session { session }),
+                ..
+            } => session,
+            other => panic!("{other:?}"),
+        };
+        ctl.act(Action::Send {
+            attachments: Vec::new(),
+            session,
+            text: "one".into(),
+            mode: chasm_protocol::SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+            no_report: false,
+        });
+        index.client.showing(chasm_client::Showing::default());
+        support::wait_until("the removal to be held by the agent", || {
+            let query =
+                "SELECT COALESCE(MAX(hold), '') FROM merge_removals WHERE state = 'waiting'";
+            let hold: String = live.env.db().query_row(query, [], |r| r.get(0)).unwrap();
+            hold.contains("an agent is at work")
+        });
+        assert!(wt.exists());
+        return;
     }
 
     // Shown no more, it goes, and the app is told.

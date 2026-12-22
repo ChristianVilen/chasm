@@ -216,8 +216,16 @@ impl Sandbox {
             into,
             rebase: Some(true),
             no_verify: false,
+            rebase_busy: false,
         };
-        land::merge(&project, worktree, &options, &mut ctx, &mut |_| {})
+        land::merge(
+            &project,
+            worktree,
+            &options,
+            &mut ctx,
+            &mut |_| {},
+            &mut || Ok(false),
+        )
     }
 
     /// Merges the worktree at `path` into its base with no rebase option
@@ -240,7 +248,14 @@ impl Sandbox {
             on_spawn: &mut |_| {},
         };
         let options = land::MergeOptions::default();
-        let result = land::merge(&project, worktree, &options, &mut ctx, &mut |_| {});
+        let result = land::merge(
+            &project,
+            worktree,
+            &options,
+            &mut ctx,
+            &mut |_| {},
+            &mut || Ok(false),
+        );
         (lines, result)
     }
 
@@ -1820,7 +1835,14 @@ fn merge_stopped(sb: &Sandbox, path: &Path, when: &str) -> FailKind {
         }
     };
     let options = land::MergeOptions::default();
-    match land::merge(&project, worktree, &options, &mut ctx, &mut progress) {
+    match land::merge(
+        &project,
+        worktree,
+        &options,
+        &mut ctx,
+        &mut progress,
+        &mut || Ok(false),
+    ) {
         Err(land::MergeRefused::Failed(e)) => e.kind,
         other => panic!("not stopped: {other:?}"),
     }
@@ -1866,6 +1888,173 @@ fn a_merge_stopped_before_it_lands_leaves_the_target_and_a_clean_worktree() {
     assert_eq!(main(), before);
     assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
     clean();
+}
+
+/// A `pre_merge` hook that commits `file` to the branch the first `times`
+/// times it runs.
+fn committing_hook(times: usize) -> String {
+    format!(
+        "pre_merge:\n  - 'n=$(ls \"$CHASM_PROJECT_ROOT/.git\" | grep -c ^ran-); test $n -ge \
+         {times} || {{ touch \"$CHASM_PROJECT_ROOT/.git/ran-$n\" && echo $n > late-$n && git add \
+         late-$n && git -c user.name=t -c user.email=t@t commit -qm late-$n; }}'\n"
+    )
+}
+
+/// A branch `feat` a commit ahead of main, and with `diverged` one behind.
+fn ahead(sb: &Sandbox, diverged: bool) -> PathBuf {
+    let path = sb.created("feat");
+    fs::write(path.join("f"), "1").unwrap();
+    sb.git(&path, &["add", "f"]);
+    sb.git(&path, &["commit", "-q", "-m", "f"]);
+    if diverged {
+        fs::write(sb.root.join("m"), "m").unwrap();
+        sb.git(&sb.root, &["add", "m"]);
+        sb.git(&sb.root, &["commit", "-q", "-m", "m"]);
+    }
+    path
+}
+
+/// Merges the worktree at `path` into its base while `at_work` says whether
+/// an agent works there.
+fn merge_beside(
+    sb: &Sandbox,
+    path: &Path,
+    rebase_busy: bool,
+    at_work: &mut land::AtWork<'_>,
+) -> Result<land::Merged, land::MergeRefused> {
+    let project = sb.project();
+    let worktrees = chasm_catalog::list_worktrees(&sb.tools, &project).unwrap();
+    let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut ctx = StepCtx {
+        tools: &sb.tools,
+        timeout: Duration::from_secs(30),
+        stop: &stop,
+        on_line: &mut |_| {},
+        on_spawn: &mut |_| {},
+    };
+    let options = land::MergeOptions {
+        rebase_busy,
+        ..Default::default()
+    };
+    land::merge(&project, worktree, &options, &mut ctx, &mut |_| {}, at_work)
+}
+
+fn held() -> Result<land::Merged, land::MergeRefused> {
+    Err(land::MergeRefused::AgentAtWork {
+        into: "main".into(),
+    })
+}
+
+#[test]
+fn only_a_rebase_is_refused_under_an_agent_at_work_until_agreed_to() {
+    let sb = Sandbox::new("pre_merge:\n  - echo checked\n");
+    let path = ahead(&sb, false);
+    let feat = sb.git(&path, &["rev-parse", "HEAD"]);
+    let merged = merge_beside(&sb, &path, false, &mut || Ok(true)).unwrap();
+    assert!(merged.moved && !merged.rebased);
+    assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
+
+    fs::write(path.join("g"), "1").unwrap();
+    sb.git(&path, &["add", "g"]);
+    sb.git(&path, &["commit", "-q", "-m", "g"]);
+    fs::write(sb.root.join("m"), "m").unwrap();
+    sb.git(&sb.root, &["add", "m"]);
+    sb.git(&sb.root, &["commit", "-q", "-m", "m"]);
+    let feat = sb.git(&path, &["rev-parse", "HEAD"]);
+    let (main, hooks) = (sb.git(&sb.root, &["rev-parse", "main"]), sb.record());
+    assert_eq!(merge_beside(&sb, &path, false, &mut || Ok(true)), held());
+    assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), main);
+    assert_eq!(sb.record(), hooks, "no hook ran");
+
+    let merged = merge_beside(&sb, &path, true, &mut || Ok(true)).unwrap();
+    assert!(merged.moved && merged.rebased);
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), merged.head);
+}
+
+#[test]
+fn a_base_that_moves_during_the_hooks_asks_before_rebasing_under_an_agent() {
+    let sb = Sandbox::new(&advancing_hook("moved"));
+    let path = ahead(&sb, false);
+    let feat = sb.git(&path, &["rev-parse", "HEAD"]);
+    assert_eq!(merge_beside(&sb, &path, false, &mut || Ok(true)), held());
+    assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
+    let subject = sb.git(&sb.root, &["log", "-1", "--format=%s", "main"]);
+    assert_eq!(subject, "moved");
+}
+
+#[test]
+fn a_conflict_under_an_agent_leaves_its_worktree_as_it_was() {
+    let sb = Sandbox::new("");
+    let path = ahead(&sb, true);
+    for (dir, text) in [(&path, "feature\n"), (&sb.root, "main\n")] {
+        fs::write(dir.join("README"), text).unwrap();
+        sb.git(dir, &["commit", "-qam", "readme"]);
+    }
+    fs::write(path.join("notes"), "not added\n").unwrap();
+    let feat = sb.git(&path, &["rev-parse", "HEAD"]);
+    let result = merge_beside(&sb, &path, true, &mut || Ok(true));
+    assert!(
+        matches!(result, Err(land::MergeRefused::Conflict { .. })),
+        "{result:?}"
+    );
+    assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
+    assert_eq!(sb.git(&path, &["symbolic-ref", "--short", "HEAD"]), "feat");
+    assert_eq!(land::stopped_rebase(&sb.tools, &path), None);
+    assert_eq!(sb.git(&path, &["status", "--porcelain"]), "?? notes");
+    assert_eq!(
+        fs::read_to_string(path.join("README")).unwrap(),
+        "feature\n"
+    );
+    assert!(!path.join("m").exists());
+}
+
+/// What an agent commits while the hooks run lands only once they passed on
+/// it too; a hook's own commit lands as it is.
+#[test]
+fn commits_made_during_the_hooks_are_checked_before_they_land() {
+    for (at_work, runs) in [(true, 2), (false, 1)] {
+        let sb = Sandbox::new(&committing_hook(1));
+        let path = ahead(&sb, false);
+        let merged = merge_beside(&sb, &path, false, &mut || Ok(at_work)).unwrap();
+        assert_eq!(merged.subjects, ["f", "late-0"]);
+        assert_eq!(sb.record().matches("cmd=").count(), runs);
+    }
+
+    let sb = Sandbox::new(&committing_hook(99));
+    let path = ahead(&sb, false);
+    let main = sb.git(&sb.root, &["rev-parse", "main"]);
+    let msg = refused(merge_beside(&sb, &path, false, &mut || Ok(true)));
+    assert!(msg.contains("kept committing to feat"), "{msg}");
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), main);
+}
+
+#[test]
+fn a_branch_switched_during_the_hooks_stops_the_merge() {
+    let sb = Sandbox::new("pre_merge:\n  - git switch -q -c other\n");
+    let path = ahead(&sb, false);
+    let main = sb.git(&sb.root, &["rev-parse", "main"]);
+    let msg = refused(merge_beside(&sb, &path, false, &mut || Ok(true)));
+    assert!(msg.contains("feat is no longer checked out"), "{msg}");
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), main);
+}
+
+/// An edit made after the merge looked for uncommitted changes stops the
+/// rebase, also with git set to stash such edits.
+#[test]
+fn an_edit_just_before_the_rebase_is_never_stashed() {
+    let sb = Sandbox::new("");
+    let path = ahead(&sb, true);
+    sb.git(&sb.root, &["config", "rebase.autoStash", "true"]);
+    let feat = sb.git(&path, &["rev-parse", "HEAD"]);
+    refused(merge_beside(&sb, &path, false, &mut || {
+        fs::write(path.join("README"), "edited\n").unwrap();
+        Ok(false)
+    }));
+    assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
+    assert_eq!(fs::read_to_string(path.join("README")).unwrap(), "edited\n");
+    assert_eq!(sb.git(&path, &["stash", "list"]), "");
 }
 
 /// The message of a merge refused as failed.
@@ -2337,6 +2526,7 @@ fn merge_prepares_once_running_git_worktree_list_only_once() {
         &land::MergeOptions::default(),
         &mut ctx,
         &mut |_| {},
+        &mut || Ok(false),
     )
     .unwrap();
     assert!(merged.moved);
