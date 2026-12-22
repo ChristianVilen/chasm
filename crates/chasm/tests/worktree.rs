@@ -475,14 +475,14 @@ fn list_and_path_describe_the_worktrees() {
 }
 
 #[test]
-fn remove_stops_for_what_would_be_lost_unless_yes() {
+fn remove_stops_for_what_would_be_lost_unless_forced() {
     let chasm = Chasm::start("remove");
     let path = chasm.worktree("feat");
     let out = chasm.run(&["worktree", "remove", "feat"]);
     assert!(!out.status.success(), "{}", text(&out));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("1 unpushed commit"), "{}", text(&out));
-    assert!(stdout.contains("--yes"), "{}", text(&out));
+    assert!(stdout.contains("not removed: -f to"), "{}", text(&out));
     assert!(path.exists());
 
     // Kept branch: its commit isn't lost, so nothing stops it.
@@ -501,15 +501,71 @@ fn remove_stops_for_what_would_be_lost_unless_yes() {
     assert!(!path.exists());
     assert!(!chasm.branch_exists("two"));
 
-    // Merged and clean, so it goes without --yes.
+    // Merged and clean, so it goes without -f.
     let path = chasm.worktree("three");
     chasm.ok(&["worktree", "merge", "three", "--keep"]);
     chasm.ok(&["worktree", "remove", "three"]);
     assert!(!path.exists());
 }
 
+/// From a terminal of the worktree itself: the command asking and the
+/// prompt's gitstatusd need no `-f`, a background job does.
 #[test]
-fn remove_refuses_a_dirty_submodule_even_with_yes() {
+fn remove_from_its_own_terminal_stops_only_for_other_commands() {
+    let chasm = Chasm::start("own-terminal");
+    let path = chasm.worktree("own");
+    let out = chasm.home.path().join("out");
+    let script = chasm.home.path().join("script");
+    let (bin, log) = (chasm_bin(), out.display());
+    // `sh script` is an ancestor of the command too. The job's group and
+    // parent end, as gitstatusd's do.
+    std::fs::write(
+        &script,
+        format!(
+            "(bash -c 'exec -a gitstatusd sleep 300' &)\n\
+             sleep 300 & job=$!\n\
+             sleep 1\n\
+             '{bin}' worktree remove own --keep-branch >'{log}.busy' 2>&1\n\
+             echo \"exit $?\" >>'{log}.busy'\n\
+             kill $job; wait $job 2>/dev/null\n\
+             '{bin}' worktree remove own --keep-branch >'{log}.idle' 2>&1\n\
+             echo \"exit $?\" >>'{log}.idle'\n",
+            bin = Path::new(&bin).display(),
+        ),
+    )
+    .unwrap();
+    chasm.ok(&[
+        "terminal",
+        "create",
+        "--worktree",
+        path.to_str().unwrap(),
+        "--command",
+        &format!("sh '{}'; true", script.display()),
+    ]);
+    let read = |name: &str| {
+        std::fs::read_to_string(format!("{log}.{name}")).unwrap_or_else(|e| e.to_string())
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "not removed: {}\n{}",
+            read("busy"),
+            read("idle")
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let busy = read("busy");
+    assert!(busy.contains("stops: sleep (in a shell)\n"), "{busy}");
+    assert!(busy.contains("not removed: -f to stop 1"), "{busy}");
+    assert!(busy.contains("exit 1"), "{busy}");
+    let idle = read("idle");
+    assert!(!idle.contains("stops:"), "{idle}");
+    assert!(!idle.contains("not removed"), "{idle}");
+}
+
+#[test]
+fn remove_refuses_a_dirty_submodule_even_when_forced() {
     let chasm = Chasm::start("submodule");
     let lib = chasm.repo.parent().unwrap().join("lib");
     std::fs::create_dir(&lib).unwrap();
@@ -529,7 +585,7 @@ fn remove_refuses_a_dirty_submodule_even_with_yes() {
     );
     std::fs::write(path.join("lib/lib.txt"), "mine\n").unwrap();
 
-    let out = chasm.run(&["worktree", "remove", "feat", "--yes", "--keep-branch"]);
+    let out = chasm.run(&["worktree", "remove", "feat", "--force", "--keep-branch"]);
     assert!(!out.status.success(), "{}", text(&out));
     assert!(
         text(&out).contains("submodule lib has changes a snapshot can't keep"),

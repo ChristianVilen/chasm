@@ -70,6 +70,10 @@ Before removing a worktree, Chasm inspects it for uncommitted changes, unpushed 
 - **Clean worktrees** with nothing running are removed immediately.
 - **Worktrees with changes or active processes** open a confirmation sheet showing exactly what exists only in that worktree and what is still running there, letting you stop processes, keep or delete the local branch, or cancel.
 
+A terminal waiting at its prompt doesn't count as running anything, nor does the `gitstatusd` helper that Powerlevel10k keeps in the background. Commands you put in the background do.
+
+From a shell, `chasm worktree remove [<worktree>]` makes the same checks. If work exists only there or something is running, it lists what it found and stops. Pass `-f` (`--force`) to remove the worktree anyway. Processes Chasm didn't start need `--allow-processes` too, which leaves them running. Removing the worktree your shell is in closes that shell; `chasm worktree removed`, run from the project, lists the snapshot to restore.
+
 If a worktree contains large ignored directories like `target` or `node_modules`, Chasm moves the directory into an internal trash folder so the removal feels instant, then deletes the files in the background at low disk priority.
 
 ### Bulk cleanup
@@ -81,6 +85,8 @@ Open **Cleanup** from a project's menu (or across all projects) to review worktr
 - **PR closed**
 - **Remote branch gone**
 - **Idle** (no activity for 14 days by default; adjustable via `worktree.cleanup.idle_after`)
+
+From a shell, `chasm worktree clean` lists merged worktrees, their size and what holds them (`--include` adds the other reasons). `chasm worktree clean -f` removes the ones nothing holds.
 
 If you want merged worktrees removed automatically without opening Cleanup, list the project name under `worktree.remove_on_merge` in your [user configuration](/configuration/#worktree-defaults). Chasm will only auto-remove a merged worktree when nothing is holding it (no unmerged changes or running processes).
 

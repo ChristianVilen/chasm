@@ -264,7 +264,7 @@ pub(super) fn steps(
             // Before stopping anything: what runs there is what was shown.
             on_step(0);
             let now = inspect::inspect(tools, &project, &plan.path).and_then(|found| {
-                crate::removal::inspection(shared, &op.project, found, Some(op.id))
+                crate::removal::inspection(shared, &op.project, found, Some(op.id), token.caller)
             });
             let now = match now {
                 Ok(now) => now,
@@ -373,6 +373,7 @@ pub(super) fn steps(
                         &op.project,
                         *inspection,
                         Some(op.id),
+                        token.caller,
                     )
                     .inspect_err(|e| {
                         eprintln!("chasmd: cannot inspect {}: {e}", plan.path.display())

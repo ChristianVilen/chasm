@@ -1300,6 +1300,7 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
         | FetchReq::WorktreeSize { .. }) => {
             // Hashes checkouts and walks history on the bounded inspections pool.
             let job_shared = shared.clone();
+            let caller = conn.caller();
             submit_fetch(
                 &shared.pools.inspections,
                 conn,
@@ -1313,7 +1314,7 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                         crate::cleanup::size(&job_shared, worktree, *fresh)
                             .map(|size| FetchBody::WorktreeSize { size })
                     }
-                    _ => crate::worktree::fetch(&job_shared, &what),
+                    _ => crate::worktree::fetch(&job_shared, &what, caller),
                 },
             );
         }
@@ -1327,7 +1328,7 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 conn,
                 req,
                 Disconnect::Skip,
-                move || crate::worktree::fetch(&job_shared, &what),
+                move || crate::worktree::fetch(&job_shared, &what, None),
             );
         }
         FetchReq::StartModels { harness, cwd } => {

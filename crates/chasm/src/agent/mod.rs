@@ -305,7 +305,7 @@ enum Command {
     /// Remove an agent's worktree as the app's "Remove worktree…" does, and
     /// its branch unless --keep-branch: its agents are archived and its
     /// terminals closed, and a snapshot keeps its work for 30 days. Prints
-    /// what it would lose and stop, and stops there unless --yes or there
+    /// what it would lose and stop, and stops there unless -f or there
     /// is nothing
     Remove {
         /// An agent, or a worktree by handle or path

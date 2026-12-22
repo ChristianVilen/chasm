@@ -628,7 +628,7 @@ fn inspect(shared: &Shared, intent: &Intent) -> Result<WorktreeInspection, Strin
     let project =
         crate::worktree::project_of(shared, &intent.project)?.ok_or("its project is gone")?;
     let found = chasm_worktree::inspect::inspect(&tools, &project, Path::new(&intent.path))?;
-    crate::removal::inspection(shared, &intent.project, found, None)
+    crate::removal::inspection(shared, &intent.project, found, None, None)
 }
 
 enum Refusals {

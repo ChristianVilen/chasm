@@ -22,8 +22,13 @@ pub(crate) fn removed_snapshots(
 }
 
 /// Answers `InspectWorktree`, `WorktreeLog`, `RemovedWorktrees`, `PullRequests` and `Branches`. Runs
-/// git and `gh`, so on a thread of the caller's.
-pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> {
+/// git and `gh`, so on a thread of the caller's. `caller` is the command
+/// asking, which an inspection doesn't count as running.
+pub(crate) fn fetch(
+    shared: &Shared,
+    what: &FetchReq,
+    caller: Option<crate::removal::Caller>,
+) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
     let project_id = match what {
         FetchReq::InspectWorktree { worktree } | FetchReq::WorktreeLog { worktree, .. } => {
@@ -46,7 +51,7 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
                 inspect::inspect(&tools, &project, Path::new(&worktree.path)).map_err(internal)?;
             Ok(FetchBody::InspectWorktree {
                 inspection: Box::new(
-                    crate::removal::inspection(shared, project_id, found, None)
+                    crate::removal::inspection(shared, project_id, found, None, caller)
                         .map_err(internal)?,
                 ),
             })

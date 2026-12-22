@@ -467,7 +467,7 @@ fn remove_rejects_an_id_that_is_another_worktrees_handle() {
         .unwrap();
     assert!(chasm.ok(&["agent", "read", &id]).contains("done owner"));
 
-    let out = chasm.run(&["agent", "remove", &id, "--yes"]);
+    let out = chasm.run(&["agent", "remove", &id, "-f"]);
     assert!(!out.status.success(), "{}", text(&out));
     assert!(
         text(&out).contains(
@@ -480,7 +480,7 @@ fn remove_rejects_an_id_that_is_another_worktrees_handle() {
     assert!(Path::new(other).is_dir());
     assert!(chasm.ok(&["agent", "read", &id]).contains("done owner"));
 
-    chasm.ok(&["worktree", "remove", other, "--yes"]);
+    chasm.ok(&["worktree", "remove", other, "--force"]);
     assert!(Path::new(owner).is_dir());
     assert!(!Path::new(other).exists());
 }
@@ -524,11 +524,11 @@ fn list_here_and_remove_follow_the_worktree() {
     );
 
     // The main worktree isn't removed.
-    let out = chasm.run(&["agent", "remove", "proj", "--yes"]);
+    let out = chasm.run(&["agent", "remove", "proj", "-f"]);
     assert!(!out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("main worktree"), "{}", text(&out));
 
-    // Work only there stops it until --yes.
+    // Work only there stops it until -f.
     std::fs::write(Path::new(&other_path).join("notes.txt"), "only here").unwrap();
     let out = chasm.run(&["agent", "remove", "other"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
@@ -537,10 +537,10 @@ fn list_here_and_remove_follow_the_worktree() {
     assert!(shown.contains("? notes.txt"), "{shown}");
     assert!(shown.contains("branch other is deleted too"), "{shown}");
     assert!(shown.contains("archives: other"), "{shown}");
-    assert!(shown.contains("not removed: --yes"), "{shown}");
+    assert!(shown.contains("not removed: -f"), "{shown}");
     assert!(Path::new(&other_path).exists());
 
-    let removed = chasm.ok(&["agent", "remove", "other", "--yes"]);
+    let removed = chasm.ok(&["agent", "remove", "other", "-f"]);
     assert!(
         removed.contains("removed other; restore it with: chasm worktree restore "),
         "{removed}"
@@ -723,7 +723,7 @@ fn a_claude_session_from_history_resumes_as_an_agent() {
 }
 
 /// `chasm worktree clean` lists the included candidates with their size
-/// and holds, and with --yes removes the ones nothing holds.
+/// and holds, and with -f removes the ones nothing holds.
 #[test]
 fn clean_lists_then_removes_what_nothing_holds() {
     let chasm = Chasm::start("clean", 0);
@@ -786,7 +786,20 @@ fn clean_lists_then_removes_what_nothing_holds() {
         "{listed}"
     );
 
-    let json = chasm.ok(&["worktree", "clean", "--include", "idle", "--json", "--yes"]);
+    // Not the worktree whose terminal it runs in, which would end it.
+    let out = chasm
+        .command(&["worktree", "clean", "--include", "idle", "-f"])
+        .env("CHASM_WORKTREE", std::fs::canonicalize(&spare).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        text(&out).contains("  held: this command runs in it"),
+        "{}",
+        text(&out)
+    );
+    assert!(spare.exists());
+
+    let json = chasm.ok(&["worktree", "clean", "--include", "idle", "--json", "-f"]);
     let rows: Vec<serde_json::Value> = json
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())

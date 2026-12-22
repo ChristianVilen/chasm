@@ -19,7 +19,8 @@
 //! stopped with them; the rest are left running and listed apart. A
 //! terminal's commands are every member of its run but its shells waiting
 //! at a prompt (its own, one started in it and their prompts' workers),
-//! wherever they work. The
+//! wherever they work, short of prompt helpers ([`prompt_helper`]) and the
+//! command asking ([`asking`]). The
 //! token a client passes back is [`RemoveToken`]: the git token with only
 //! those other processes, and the agents and terminals shown. So a
 //! process of chasm's left after they are stopped is new to the check
@@ -30,7 +31,7 @@
 //! busy or had a prompt queued, asks again. Files aren't compared then: an agent mid-turn writes
 //! them until it is stopped, and the check after it compares them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,7 +160,14 @@ pub(crate) struct RemoveToken {
     /// The terminals shown, and the commands running in each, by pid and
     /// start time.
     pub terminals: Vec<(TerminalId, Vec<(i32, u64)>)>,
+    /// Who asked for the inspection. The removal's own checks leave it out
+    /// of what its terminal runs too, so they compare like with like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Caller>,
 }
+
+/// The process asking for an inspection, by pid and start time.
+pub(crate) type Caller = (i32, u64);
 
 /// An agent as an inspection showed it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -448,11 +456,71 @@ pub(crate) struct Chasm {
     pub(crate) members_complete: bool,
 }
 
-pub(crate) fn chasm_in(shared: &Shared, path: &Path) -> Result<Chasm, String> {
+/// The program names of helpers a shell's prompt keeps running in the
+/// background. They are named one by one: gitstatusd is orphaned, in a
+/// process group whose leader ended, exactly as `( (server; true) & )`
+/// leaves a server the user started, so no process state tells a helper
+/// from a job.
+const PROMPT_HELPERS: &[&str] = &["gitstatusd"];
+
+/// Whether a terminal's process `name` is its prompt's helper, and so is no
+/// work of the user's. A downloaded gitstatusd is named for its platform,
+/// as `gitstatusd-linux-x86_64`.
+fn prompt_helper(name: &str) -> bool {
+    PROMPT_HELPERS.iter().any(|helper| {
+        name.strip_prefix(helper)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
+}
+
+/// `caller` and its ancestors in the terminal it runs in, by pid: the
+/// command that asks isn't work that removing the worktree interrupts.
+/// Empty if it is gone or runs in none of the terminals `owners` has.
+fn asking(caller: Option<Caller>, owners: &HashMap<i32, Owner>) -> HashSet<i32> {
+    asking_in(caller, owners, |pid| {
+        sample::proc(pid).map(|p| (p.ppid, p.start_us))
+    })
+}
+
+/// [`asking`], with `read` giving a process's parent and start time.
+fn asking_in(
+    caller: Option<Caller>,
+    owners: &HashMap<i32, Owner>,
+    read: impl Fn(i32) -> Option<(i32, u64)>,
+) -> HashSet<i32> {
+    let mut found = HashSet::new();
+    let terminal = |pid| match owners.get(&pid) {
+        Some(Owner::Terminal(id, _)) => Some(*id),
+        _ => None,
+    };
+    let Some((mut pid, start_us)) = caller else {
+        return found;
+    };
+    let Some(home) = terminal(pid) else {
+        return found;
+    };
+    if read(pid).is_none_or(|(_, start)| start != start_us) {
+        return found;
+    }
+    while terminal(pid) == Some(home) && found.insert(pid) {
+        let Some((parent, _)) = read(pid) else { break };
+        pid = parent;
+    }
+    found
+}
+
+/// What chasm has in the worktree at `path`, without the command `caller`
+/// is part of.
+pub(crate) fn chasm_in(
+    shared: &Shared,
+    path: &Path,
+    caller: Option<Caller>,
+) -> Result<Chasm, String> {
     let inv = shared
         .with_db(|db| inventory(db, path))
         .map_err(|e| e.to_string())?;
     let (owners, members_complete) = members_of(shared, &inv);
+    let asking = asking(caller, &owners);
     let mut agents = Vec::new();
     // Each agent's queued prompts, by the action that queued them.
     let mut queues = Vec::new();
@@ -514,6 +582,9 @@ pub(crate) fn chasm_in(shared: &Shared, path: &Path) -> Result<Chasm, String> {
     members.sort_unstable();
     let mut args = sample::ArgsReader::new().ok();
     for (pid, id, shell) in members {
+        if asking.contains(&pid) {
+            continue;
+        }
         let Some(t) = terminals.iter_mut().find(|t| t.terminal == id) else {
             continue;
         };
@@ -528,6 +599,9 @@ pub(crate) fn chasm_in(shared: &Shared, path: &Path) -> Result<Chasm, String> {
                 .is_some_and(|a| crate::jobs::classify::interactive(&a))
         };
         if is_shell(&process.name) && (shell || prompt()) {
+            continue;
+        }
+        if prompt_helper(&process.name) {
             continue;
         }
         commands
@@ -550,12 +624,13 @@ pub(crate) fn chasm_in(shared: &Shared, path: &Path) -> Result<Chasm, String> {
 
 /// `found` as the remove dialog shows it, with its agents and terminals,
 /// its merge evidence and the token to remove it by: none while it has
-/// merge conflicts.
+/// merge conflicts. `caller` is who asks for it, if a command.
 pub(crate) fn inspection(
     shared: &Shared,
     project: &ProjectId,
     found: Inspection,
     except: Option<chasm_model::ActionId>,
+    caller: Option<Caller>,
 ) -> Result<WorktreeInspection, String> {
     let merge = merge_evidence(shared, project, &found);
     let Chasm {
@@ -565,7 +640,7 @@ pub(crate) fn inspection(
         mut commands,
         owners,
         members_complete,
-    } = chasm_in(shared, &found.path)?;
+    } = chasm_in(shared, &found.path, caller)?;
     let others: Vec<_> = (found.processes.iter())
         .filter(|p| !owners.contains_key(&p.pid))
         .cloned()
@@ -588,6 +663,7 @@ pub(crate) fn inspection(
                 .iter()
                 .map(|t| (t.terminal, commands.remove(&t.terminal).unwrap_or_default()))
                 .collect(),
+            caller,
         }
         .encode()
     });
@@ -1229,6 +1305,45 @@ fn drain(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_prompts_helpers_are_named_as_one() {
+        assert!(prompt_helper("gitstatusd"));
+        assert!(prompt_helper("gitstatusd-darwin-arm64"));
+        for other in ["gitstatus", "gitstatusd2", "sleep", "node", "zsh"] {
+            assert!(!prompt_helper(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_asking_command_is_itself_and_its_ancestors_in_its_terminal() {
+        let id = || TerminalId(ulid::Ulid::generate());
+        let (mine, other) = (id(), id());
+        // Shell 10 runs make 11, which runs chasm 12 and sleep 13; 20 is
+        // another terminal's, 1 no one's.
+        let owners = HashMap::from([
+            (10, Owner::Terminal(mine, true)),
+            (11, Owner::Terminal(mine, false)),
+            (12, Owner::Terminal(mine, false)),
+            (13, Owner::Terminal(mine, false)),
+            (20, Owner::Terminal(other, false)),
+            (30, Owner::Agent),
+        ]);
+        let read = |pid| {
+            let parent = match pid {
+                12 | 13 => 11,
+                11 => 10,
+                _ => 1,
+            };
+            Some((parent, 7))
+        };
+        let asking = |caller| asking_in(caller, &owners, read);
+        assert_eq!(asking(Some((12, 7))), HashSet::from([10, 11, 12]));
+        assert_eq!(asking(Some((12, 8))), HashSet::new(), "a reused pid");
+        assert_eq!(asking(Some((30, 7))), HashSet::new(), "an agent's");
+        assert_eq!(asking(Some((99, 7))), HashSet::new(), "outside chasm");
+        assert_eq!(asking(None), HashSet::new());
+    }
 
     #[test]
     fn a_tmux_panes_shell_is_named_by_its_window() {

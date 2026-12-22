@@ -136,7 +136,7 @@ several are allowed, or free text.
 `remove` archives the worktree's agents, closes its terminals and deletes
 the directory and its branch (`--keep-branch` keeps it), keeping a
 snapshot for 30 days (`chasm worktree restore <snapshot>`). It first prints
-what exists only there and what it would stop, and stops without `--yes`
+what exists only there and what it would stop, and stops without `-f`
 if there is any; processes Chasm didn't start need `--allow-processes`.
 Approve, archive and remove only what the user asked you to.
 

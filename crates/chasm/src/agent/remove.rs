@@ -12,8 +12,8 @@ use super::{Ctx, address, rejection, review};
 #[derive(Args, Clone, Copy)]
 pub struct RemoveOpts {
     /// Remove it although work exists only there or something runs there
-    #[arg(long, short = 'f')]
-    pub yes: bool,
+    #[arg(short, long)]
+    pub force: bool,
     /// Keep its branch
     #[arg(long)]
     pub keep_branch: bool,
@@ -27,12 +27,12 @@ pub struct RemoveOpts {
 /// inspection and its token, with chasmd archiving the agents and closing
 /// the terminals there first. Stops, printing what it found, where the
 /// sheet would wait for the user: when work exists only there or
-/// something runs there, unless `yes`; when processes chasm didn't start
+/// something runs there, unless `force`; when processes chasm didn't start
 /// run there, unless `allow_processes`; and when the worktree changed
 /// since the inspection. `false` if it stopped.
 pub(super) fn run(ctx: &mut Ctx<'_>, worktree: WorktreeRef, opts: RemoveOpts) -> Result<bool> {
     let RemoveOpts {
-        yes,
+        force,
         keep_branch,
         allow_processes,
     } = opts;
@@ -79,13 +79,13 @@ pub(super) fn run(ctx: &mut Ctx<'_>, worktree: WorktreeRef, opts: RemoveOpts) ->
         );
         return Ok(false);
     }
-    if found.confirm && !yes {
+    if found.confirm && !force {
         let what = match found.running {
             0 => "remove it anyway".to_owned(),
             n => format!("stop {n} and remove it"),
         };
         println!(
-            "not removed: --yes to {what}; a snapshot keeps its commits, uncommitted \
+            "not removed: -f to {what}; a snapshot keeps its commits, uncommitted \
              changes and untracked files for 30 days"
         );
         return Ok(false);

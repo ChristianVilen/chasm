@@ -308,7 +308,7 @@ pub(super) fn agents_busy(
     path: &Path,
     from: Option<SessionId>,
 ) -> Result<(), ActResult> {
-    let agents = crate::removal::chasm_in(shared, path)
+    let agents = crate::removal::chasm_in(shared, path, None)
         .map_err(|e| check_failed(e, None))?
         .agents;
     for agent in agents.into_iter().filter(|a| Some(a.session) != from) {

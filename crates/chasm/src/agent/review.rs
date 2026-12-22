@@ -8,7 +8,7 @@ const PATHS_SHOWN: usize = 6;
 /// What the removal loses and stops, as the remove sheet shows it.
 pub(super) struct Review {
     pub(super) text: String,
-    /// Removing it needs `--yes`: work only here, files a snapshot doesn't
+    /// Removing it needs `-f`: work only here, files a snapshot doesn't
     /// keep, or something it stops.
     pub(super) confirm: bool,
     /// What it stops: agents mid-turn or waiting, their tasks, commands in
@@ -231,7 +231,7 @@ mod tests {
         let i = inspection(serde_json::json!({"ignored": [".env.local", "target/"]}));
         let found = review(&Agents::of(&[]), &i, false);
         assert!(!found.text.contains("only here:"), "{}", found.text);
-        assert!(found.confirm, "an .env file needs --yes");
+        assert!(found.confirm, "an .env file needs -f");
         assert!(found.text.contains(".env.local"), "{}", found.text);
         assert!(!found.text.contains("nothing to lose"), "{}", found.text);
         assert!(!found.text.contains("target/"));

@@ -4,7 +4,7 @@
 //! `chasm worktree`: lists a project's removed worktrees and restores one,
 //! and cleans up the worktrees that could go, for people.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use chasm_core::channel::ChannelPaths;
@@ -138,7 +138,7 @@ pub enum UserWorktree {
     },
     /// Remove a worktree and delete its branch, keeping a snapshot of the
     /// worktree for 30 days. Prints what would be lost and stops, unless
-    /// --yes, when work exists only there or something runs there
+    /// -f, when work exists only there or something runs there
     Remove {
         /// The worktree's directory name, branch or path; the worktree the
         /// current directory is in by default
@@ -172,7 +172,7 @@ pub enum UserWorktree {
         project: PathBuf,
     },
     /// List the worktrees that could be removed, with why, what holds
-    /// them and their size; with --yes, remove the ones nothing holds
+    /// them and their size; with -f, remove the ones nothing holds
     Clean {
         /// Any path in the project's repository; the current directory by
         /// default
@@ -188,9 +188,9 @@ pub enum UserWorktree {
         /// Print one JSON object per worktree
         #[arg(long)]
         json: bool,
-        /// Remove the worktrees nothing holds
-        #[arg(long)]
-        yes: bool,
+        /// Remove the worktrees nothing holds, instead of only listing them
+        #[arg(short, long)]
+        force: bool,
         /// Keep their branches, even ones merged
         #[arg(long)]
         keep_branches: bool,
@@ -224,7 +224,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             all,
             include,
             json,
-            yes,
+            force,
             keep_branches,
         } => {
             let include = include
@@ -234,7 +234,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             let project = (!all)
                 .then(|| act::project_id(paths, &project))
                 .transpose()?;
-            return clean(paths, project, &include, json, yes, keep_branches);
+            return clean(paths, project, &include, json, force, keep_branches);
         }
         UserWorktree::Merge {
             worktree,
@@ -593,7 +593,7 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
     remove_merged(&mut chasmd, worktree, delete_branch, allow_processes)
 }
 
-/// Removes the merged `worktree` as `chasm worktree remove --yes` does; the
+/// Removes the merged `worktree` as `chasm worktree remove -f` does; the
 /// merge it follows has happened, so a failure here is reported as one of
 /// the removal.
 fn remove_merged(
@@ -700,7 +700,7 @@ struct Cleaned {
     /// The full check's holds, else why it couldn't be checked.
     inspection: std::result::Result<Box<WorktreeInspection>, String>,
     size: Option<WorktreeSize>,
-    /// What removing it did, with --yes.
+    /// What removing it did, with -f.
     #[serde(skip_serializing_if = "Option::is_none")]
     removed: Option<std::result::Result<String, String>>,
 }
@@ -719,6 +719,10 @@ impl Cleaned {
         if !hard.is_empty() {
             return Some(hard.join(", "));
         }
+        // Removing it would end this command before it got to the rest.
+        if holds_this_command(Path::new(&self.candidate.worktree.path)) {
+            return Some("this command runs in it".into());
+        }
         inspection
             .token
             .is_none()
@@ -726,14 +730,21 @@ impl Cleaned {
     }
 }
 
+/// Whether this process works in the worktree at `path`, or in a terminal
+/// or agent of it.
+fn holds_this_command(path: &Path) -> bool {
+    std::env::current_dir().is_ok_and(|dir| dir.starts_with(path))
+        || std::env::var_os(chasm_core::WORKTREE_ENV).is_some_and(|w| Path::new(&w) == path)
+}
+
 /// Lists the candidates of the `include`d reasons, each checked in full
-/// and sized; with `yes`, removes the ones nothing holds, one at a time.
+/// and sized; with `force`, removes the ones nothing holds, one at a time.
 fn clean(
     paths: &ChannelPaths,
     project: Option<chasm_protocol::ProjectId>,
     include: &[CleanupReason],
     json: bool,
-    yes: bool,
+    force: bool,
     keep_branches: bool,
 ) -> Result<bool> {
     let mut chasmd = Chasmd::connect(paths)?;
@@ -778,7 +789,7 @@ fn clean(
             removed: None,
         };
         let held = row.held();
-        if yes && held.is_none() {
+        if force && held.is_none() {
             let removed = remove(&mut chasmd, &row, keep_branches);
             ok &= removed.is_ok();
             row.removed = Some(removed);

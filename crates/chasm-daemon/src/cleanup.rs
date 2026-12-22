@@ -403,7 +403,7 @@ fn light(
         locked,
         head && !published,
     )?;
-    let chasm = crate::removal::chasm_in(shared, path)?;
+    let chasm = crate::removal::chasm_in(shared, path, None)?;
     let config = shared.settings.config();
     let facts = Facts {
         head,

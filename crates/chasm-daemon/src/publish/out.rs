@@ -70,6 +70,16 @@ impl Conn {
         self.app.store(true, Ordering::Relaxed);
     }
 
+    /// The command at the other end, by pid and start time; `None` for the
+    /// app, and where the system doesn't say.
+    pub(crate) fn caller(&self) -> Option<crate::removal::Caller> {
+        if self.is_app() {
+            return None;
+        }
+        let pid = chasm_core::ipc::peer_pid(&self.stream)?;
+        Some((pid, chasm_run::sample::start_us(pid)?))
+    }
+
     /// Whether the app is at the other end.
     pub fn is_app(&self) -> bool {
         self.app.load(Ordering::Relaxed)

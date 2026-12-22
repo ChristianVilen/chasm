@@ -101,7 +101,7 @@ mod tests;
 
 pub(crate) use board::settle as settle_merges;
 use exec::*;
-pub use fetch::fetch;
+pub(crate) use fetch::fetch;
 pub(crate) use fetch::removed_snapshots;
 use land::CheckoutRole;
 pub(crate) use land::{land, set_base};

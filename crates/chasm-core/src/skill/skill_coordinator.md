@@ -70,4 +70,4 @@ reads and status checks after messages.
   don't send a final reply. Keep your summary brief.
 - Leave experiments for inspection. Only remove worktrees when authorised,
   from outside them. Inspect what `chasm agent remove <agent>` would discard
-  before passing `--yes`. See the Chasm skill for details.
+  before passing `-f`. See the Chasm skill for details.
