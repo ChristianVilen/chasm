@@ -282,9 +282,15 @@ const APPEARANCE: &[Row] = &[
         Control::Segments(&[("manual", "Manual"), ("activity", "By activity")]),
     ),
     row(
+        "ui.project_icons",
+        "Project icons",
+        "Shows an icon beside each project in the sidebar. The icons you chose are kept while this is off.",
+        SWITCH,
+    ),
+    row(
         "sidebar.hide_project_chevrons",
         "Hide project chevrons",
-        "Leaves out the chevron before each project. Click the project's icon to fold it.",
+        "Leaves out the chevron before each project. Click the project's icon to fold it. Has no effect while project icons are off.",
         Control::Toggle {
             on: "true",
             off: "false",
@@ -2594,6 +2600,7 @@ mod tests {
             copy_on_select: cfg.terminal.copy_on_select,
             padding_color: cfg.terminal.padding_color,
             usage_meters: cfg.ui.usage_meters,
+            project_icons: cfg.ui.project_icons,
             spinner: cfg.ui.spinner,
             spinner_color: cfg.ui.spinner_color,
             inactive_pane_opacity: cfg.ui.inactive_pane_opacity,

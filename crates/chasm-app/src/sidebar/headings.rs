@@ -263,9 +263,11 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             .min(heading_room(cx.props.width) / 2.);
         // The chevron, the icon, the gaps between them, the name, the pips
         // and the summary, and a pixel spare for rounding.
-        let chevron = if cx.props.hide_chevrons { 0. } else { 14. + 8. };
+        let hide_chevron = cx.props.hide_chevrons && cx.props.icons.is_some();
+        let chevron = if hide_chevron { 0. } else { 14. + 8. };
+        let image = cx.props.icons.map_or(0., |_| SIDE + 8.);
         let heat = if heat.is_some() { 20. + 8. + 6. } else { 0. };
-        let room = heading_room(cx.props.width) - chevron - SIDE - name - heat - 3. * 8. - 1.;
+        let room = heading_room(cx.props.width) - chevron - image - name - heat - 2. * 8. - 1.;
         let marker = |hidden: usize| {
             2. * MORE_PAD
                 + text_width(
@@ -388,10 +390,14 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
         .map(|d| {
-            let image = project_icon(project.group, cx.props.icons, project.empty && !current);
+            let faded = project.empty && !current;
+            let image = (cx.props.icons).map(|icons| project_icon(project.group, icons, faded));
             // A single click on it folds the project.
             let folds = |d: Div| {
-                d.id(SharedString::from(format!("fold-{}", project.group.id.0)))
+                let id = format!("fold-{}", project.group.id.0);
+                d.id(SharedString::from(id.clone()))
+                    .children(crate::dev_control::maybe_target(|| id.clone()))
+                    .debug_selector(move || id)
                     .on_click(move |_: &ClickEvent, window, cx| {
                         // With nothing to fold, it leaves the click to the
                         // heading.
@@ -402,14 +408,14 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                         on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
                     })
             };
-            if cx.props.hide_chevrons {
+            if cx.props.hide_chevrons && image.is_some() {
                 // As far from the highlight's side as from its top, and
                 // over the line its cards hang from.
                 return d
                     .mx(style::r(-3.))
                     .pl(style::r(7.))
                     .pr(style::r(11.))
-                    .child(folds(image));
+                    .children(image.map(folds));
             }
             let chevron = tic(icon(chevron, style::icon::I10).text_color(style::faint()))
                 .when(bare, |c| c.invisible())
@@ -417,7 +423,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                 .mx(style::r(-3.))
                 .rounded(style::radius::R6)
                 .hover(|s| s.bg(style::stripe()));
-            d.child(folds(chevron)).child(image)
+            d.child(folds(chevron)).children(image)
         });
     frame = match editing {
         Some(editor) => frame.child(heading_editor(editor, cx)),
@@ -517,7 +523,7 @@ pub(super) fn focused_heading(
         .child(tic(
             icon(Icon::Target, style::icon::I13).text_color(style::accent())
         ))
-        .child(project_icon(project.group, cx.props.icons, false));
+        .children((cx.props.icons).map(|icons| project_icon(project.group, icons, false)));
     match editing {
         Some(editor) => frame.child(heading_editor(editor, cx)),
         None => frame

@@ -1369,6 +1369,8 @@ pub struct MenuProject<'a> {
     pub kind: ProjectKind,
     /// Its main worktree, or its folder.
     pub root: &'a str,
+    /// Whether projects show icons, so that it offers to change its own.
+    pub icons: bool,
 }
 
 /// An item copying the link of the folder at `path`, which says why
@@ -1483,7 +1485,9 @@ pub fn project_menu(
             Pick::RenameProject(id.clone()),
         ));
     }
-    items.push(entry("Change icon…", offline, Pick::ChangeIcon(id.clone())));
+    if project.icons {
+        items.push(entry("Change icon…", offline, Pick::ChangeIcon(id.clone())));
+    }
     if project.kind != ProjectKind::Home {
         items.push(link_item("Copy project link", project.root));
     }
@@ -2041,6 +2045,7 @@ pub(crate) mod tests {
             name: "acme",
             kind: ProjectKind::Git,
             root: "/src/acme",
+            icons: true,
         }
     }
 
@@ -2056,6 +2061,7 @@ pub(crate) mod tests {
                 name: "notes",
                 kind,
                 root,
+                icons: true,
             };
             shown(&project_menu(
                 project,
@@ -2838,6 +2844,7 @@ pub(crate) mod tests {
                     name: "app",
                     kind,
                     root: "/src/app/master",
+                    icons: true,
                 },
                 &closing,
                 can_act,
@@ -2863,6 +2870,20 @@ pub(crate) mod tests {
 
         let home = make(ProjectKind::Home, true);
         assert!(!home.iter().any(|i| i.label.as_ref() == "Rename"));
+    }
+
+    #[test]
+    fn a_projects_icon_changes_only_while_icons_show() {
+        let id = ProjectId("acme".into());
+        let offers = |icons| {
+            let project = MenuProject { icons, ..acme(&id) };
+            let closing = Default::default();
+            project_menu(project, &closing, true, FocusItem::Focus, &[])
+                .iter()
+                .any(|i| i.action == Some(Pick::ChangeIcon(id.clone())))
+        };
+        assert!(offers(true));
+        assert!(!offers(false));
     }
 
     #[test]

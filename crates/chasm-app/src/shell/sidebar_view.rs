@@ -93,8 +93,8 @@ pub(super) struct SidebarInputs {
     /// Motion is reduced.
     pub still: bool,
     pub order: SidebarOrder,
-    /// The projects' icons.
-    pub icons: sidebar::project_icon::Icons,
+    /// The projects' icons, unless they are off.
+    pub icons: Option<sidebar::project_icon::Icons>,
     pub hide_chevrons: bool,
     /// The project being renamed inline in its sidebar heading, if any.
     pub renaming: Option<(ProjectId, Entity<Editor>)>,
@@ -1134,7 +1134,7 @@ impl Rows {
             landed: &inputs.landed,
             still: inputs.still,
             by_activity: inputs.order.sort == SidebarSort::Activity,
-            icons: &inputs.icons,
+            icons: inputs.icons.as_ref(),
             hide_chevrons: inputs.hide_chevrons,
             renaming: inputs.renaming.as_ref(),
         };
@@ -1316,6 +1316,7 @@ pub(super) mod tests {
                     copy_on_select: true,
                     padding_color: Default::default(),
                     usage_meters: Default::default(),
+                    project_icons: true,
                     spinner: Default::default(),
                     spinner_color: Default::default(),
                     inactive_pane_opacity: chasm_config::Ui::DEFAULT_INACTIVE_PANE_OPACITY,
@@ -1428,6 +1429,7 @@ pub(super) mod tests {
                     copy_on_select: true,
                     padding_color: Default::default(),
                     usage_meters: Default::default(),
+                    project_icons: true,
                     spinner: Default::default(),
                     spinner_color: Default::default(),
                     inactive_pane_opacity,

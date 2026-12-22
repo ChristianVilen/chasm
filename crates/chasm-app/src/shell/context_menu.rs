@@ -140,6 +140,7 @@ impl Shell {
                         name: &group.name,
                         kind: group.kind,
                         root: &group.root,
+                        icons: self.project_icons.on(),
                     },
                     &closing,
                     can_act,
@@ -157,6 +158,8 @@ impl Shell {
                 let items = menu::with_listing(items, id, empty, ends);
                 Some(menu::with_finished(items, finished, can_act))
             }
+            // Icons turned off take the menus that choose one with them.
+            MenuTarget::Emoji(_) | MenuTarget::Icon(_) if !self.project_icons.on() => None,
             MenuTarget::Emoji(id) => {
                 let group = self.model.projects.iter().find(|p| p.id == *id)?;
                 Some(menu::emoji_menu(group, can_act))

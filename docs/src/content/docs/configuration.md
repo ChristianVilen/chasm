@@ -60,12 +60,13 @@ ui:
   spinner_color: green       # working indicator only: named theme colour or #rrggbb
   inactive_pane_opacity: 0.62 # 0 to 1 (default: 0.62); 1 disables dimming on split panes
   usage_meters: columns      # columns or stacked
+  project_icons: true        # false hides the projects' icons in the sidebar
   window_decorations: client # Linux and Windows: client (default) or server
 
 sidebar:
   sort: manual               # manual or activity
   outside_processes: none    # none or all (list non-Chasm processes in worktree cards)
-  hide_project_chevrons: false # true hides the chevrons; click a project's icon to fold it
+  hide_project_chevrons: false # true hides the chevrons; click a project's icon to fold it (no effect without project icons)
 ```
 
 On Linux, Chasm draws its own title bar buttons, border, rounded corners and shadow by default. Set `ui.window_decorations: server` to use your desktop's title bar and frame instead, as on KDE Plasma with Breeze. On Windows, Chasm hides the system title bar by default and draws minimize, maximize and close buttons in its top row. Windows still handles dragging, double-click to maximize, the window menu and snap layouts there. Set `ui.window_decorations: server` to keep the Windows title bar. The `CHASM_WINDOW_DECORATIONS` environment variable (`client` or `server`) overrides the setting. Chasm reads both when it starts, so restart it after changing either. Desktops that only support one kind, such as GNOME, which has no server-side decorations, use that kind whatever you set.

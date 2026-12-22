@@ -1555,6 +1555,12 @@ fn the_sidebar_lists_no_outside_processes_by_default() {
 }
 
 #[test]
+fn projects_have_icons_unless_turned_off() {
+    assert!(config("").ui.project_icons);
+    assert!(!config("ui: { project_icons: false }\n").ui.project_icons);
+}
+
+#[test]
 fn hiding_project_chevrons_is_opt_in() {
     assert!(!config("").sidebar.hide_project_chevrons);
     let hidden = config("sidebar: { hide_project_chevrons: true }\n");

@@ -268,10 +268,22 @@ mod tests {
         display: &str,
         config: Option<chasm_protocol::AppConfig>,
     ) {
+        let rows = crate::shell::sidebar_view::tests::rows(1, 0);
+        load_rows(cx, seq, display, config, rows);
+    }
+
+    /// [`load_with`], with `rows` as the `Index`.
+    fn load_rows(
+        cx: &mut VisualTestContext,
+        seq: u64,
+        display: &str,
+        config: Option<chasm_protocol::AppConfig>,
+        rows: Vec<chasm_protocol::Row>,
+    ) {
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
 
-        use crate::shell::sidebar_view::tests::{index_events, rows};
+        use crate::shell::sidebar_view::tests::index_events;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
         let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
@@ -285,7 +297,7 @@ mod tests {
         };
         let sub = SubId(2);
         hub.update(cx, |hub, cx| {
-            hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
+            hub.apply_events(index_events(index, true, 0, rows), cx);
             hub.apply_events(
                 vec![
                     Event::Resubscribed {
@@ -367,5 +379,105 @@ mod tests {
         assert_eq!(sort(cx), Activity);
         load_with(cx, 2, &blob, config(Manual));
         assert_eq!(sort(cx), Manual);
+    }
+
+    #[gpui::test]
+    fn project_icons_go_and_come_back_with_their_setting(cx: &mut TestAppContext) {
+        use chasm_protocol::{ProjectIcon, ProjectId, ProjectImage, Row, WorktreeRef};
+
+        const ICON: &str = "project-icon-p";
+        const FOLD: &str = "fold-p";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("icon.svg");
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\">\
+             <rect width=\"32\" height=\"32\" fill=\"red\"/></svg>";
+        std::fs::write(&path, svg).unwrap();
+        let path = path.to_string_lossy().into_owned();
+
+        cx.update(chasm_ui::theme::init);
+        let (shell, cx) = mount(cx);
+        let mut seq = 0;
+        let mut set = |icons, hide_chevrons, cx: &mut VisualTestContext| {
+            let mut config = crate::shell::tests::theme_app_config(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            );
+            config.project_icons = icons;
+            config.hide_project_chevrons = hide_chevrons;
+            let mut rows = crate::shell::sidebar_view::tests::rows(1, 0);
+            for row in &mut rows {
+                if let Row::Project(p) = row {
+                    p.icon = Some(ProjectIcon::Image { path: path.clone() });
+                    p.images = vec![ProjectImage {
+                        path: path.clone(),
+                        dark: None,
+                        modified_ms: 0,
+                    }];
+                }
+            }
+            load_rows(cx, seq, "{}", Some(config), rows);
+            seq += 1;
+        };
+        let reads =
+            |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.project_icons.reads());
+        let folded = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| s.folds.is_folded(&ProjectId("p".into())))
+        };
+        let fold = |cx: &mut VisualTestContext| {
+            let was = folded(cx);
+            let at = cx.debug_bounds(FOLD).expect("it folds").center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_ne!(folded(cx), was);
+        };
+
+        // Off from the start, no image is ever read.
+        set(false, false, cx);
+        assert_eq!(cx.debug_bounds(ICON), None);
+        assert_eq!(reads(cx), 0);
+        let chevron = cx.debug_bounds(FOLD).unwrap();
+        fold(cx);
+        fold(cx);
+
+        set(true, false, cx);
+        assert!(cx.debug_bounds(ICON).is_some());
+        assert_eq!(cx.debug_bounds(FOLD), Some(chevron));
+        assert_eq!(reads(cx), 1);
+
+        // The icon folds in the chevron's place, over the same line.
+        set(true, true, cx);
+        let icon = cx.debug_bounds(FOLD).unwrap();
+        assert_ne!(icon.size, chevron.size);
+        assert_eq!(icon.center().x, chevron.center().x);
+        fold(cx);
+        fold(cx);
+
+        // Without an icon to click, the chevron is back.
+        set(false, true, cx);
+        assert_eq!(cx.debug_bounds(ICON), None);
+        assert_eq!(cx.debug_bounds(FOLD), Some(chevron));
+        assert_eq!(reads(cx), 0);
+        fold(cx);
+        fold(cx);
+
+        // Focus mode follows it too.
+        shell.update(cx, |s, cx| {
+            s.folds.focused = true;
+            s.worktree = Some(WorktreeRef {
+                project: ProjectId("p".into()),
+                path: "/w/0".into(),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(FOLD), None, "it is focused on");
+        assert_eq!(cx.debug_bounds(ICON), None);
+        shell.update(cx, |s, cx| {
+            s.project_icons.set_on(true);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(ICON).is_some());
     }
 }

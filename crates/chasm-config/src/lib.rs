@@ -258,6 +258,10 @@ pub struct Ui {
     /// `ui.usage_meters`: how the status bar draws each provider's plan
     /// usage. Default columns.
     pub usage_meters: UsageMeters,
+    /// `ui.project_icons`: whether projects have icons beside their names in
+    /// the sidebar. Without them each folds by its chevron, whatever
+    /// `sidebar.hide_project_chevrons` says. Default `true`.
+    pub project_icons: bool,
     /// `ui.spinner`: how working agents and spinners animate. Default `spinner`.
     pub spinner: SpinnerStyle,
     /// `ui.spinner_color`: the working-agent indicator's colour, either a
@@ -343,7 +347,8 @@ pub struct Sidebar {
     /// `manual`.
     pub sort: SidebarSort,
     /// `sidebar.hide_project_chevrons`: leaves out the chevron before each
-    /// project's icon; a click on the icon folds the project instead.
+    /// project's icon; a click on the icon folds the project instead. No
+    /// effect while `ui.project_icons` is off.
     /// Default `false`.
     pub hide_project_chevrons: bool,
 }
@@ -676,6 +681,7 @@ impl Default for Config {
                 dark_theme: Ui::DEFAULT_DARK_THEME,
                 text_size: Ui::DEFAULT_TEXT_SIZE,
                 usage_meters: UsageMeters::default(),
+                project_icons: true,
                 spinner: SpinnerStyle::default(),
                 spinner_color: SpinnerColor::default(),
                 inactive_pane_opacity: Ui::DEFAULT_INACTIVE_PANE_OPACITY,
@@ -1336,6 +1342,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.ui.usage_meters.as_str().to_owned()),
+        default: "",
+    },
+    Key {
+        path: "ui.project_icons",
+        set: |c, n, _| {
+            c.ui.project_icons = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.project_icons.to_string()),
         default: "",
     },
     Key {

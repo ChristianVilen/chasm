@@ -116,6 +116,8 @@ enum Read {
 /// The images projects' icons show, read in the background.
 #[derive(Default)]
 pub struct ProjectIcons {
+    /// `ui.project_icons`, once the config is known.
+    on: Option<bool>,
     reads: HashMap<FileKey, Read>,
     shown: Icons,
     /// An icon's side as last drawn, in pixels.
@@ -128,8 +130,27 @@ pub struct ProjectIcons {
 }
 
 impl ProjectIcons {
-    pub fn shown(&self) -> Icons {
-        self.shown.clone()
+    /// What stands for the projects, unless icons are off.
+    pub fn shown(&self) -> Option<Icons> {
+        self.on().then(|| self.shown.clone())
+    }
+
+    /// How many images are read or being read.
+    #[cfg(test)]
+    pub fn reads(&self) -> usize {
+        self.reads.len()
+    }
+
+    pub fn on(&self) -> bool {
+        self.on != Some(false)
+    }
+
+    /// Takes `ui.project_icons`. Off, no image is read or kept.
+    pub fn set_on(&mut self, on: bool) {
+        if self.on.replace(on) != Some(on) {
+            self.seen = None;
+            self.choosing = None;
+        }
     }
 
     /// Finds what stands for the projects of `model`, at revision `rev`,
@@ -151,10 +172,14 @@ impl ProjectIcons {
         let dark = chasm_ui::theme::is_dark(cx);
         let mut used = HashSet::new();
         let mut shown = BTreeMap::new();
-        for project in &model.projects {
+        let on = self.on();
+        for project in model.projects.iter().filter(|_| on) {
             let icon = match &project.icon {
                 // Drawn without a read.
                 Some(ProjectIcon::Letter {} | ProjectIcon::Emoji { .. }) => Shown::Letter,
+                None if project.images.is_empty() => Shown::Letter,
+                // Whether to read any isn't known yet.
+                _ if self.on.is_none() => Shown::Reading,
                 chosen => {
                     let chosen = chosen.as_ref().and_then(|icon| match icon {
                         ProjectIcon::Image { path } => Some(listed(path, &project.images)),
@@ -506,7 +531,8 @@ pub(super) fn project_icon(project: &ProjectGroup, icons: &Icons, faded: bool) -
         .flex()
         .items_center()
         .justify_center()
-        .when(faded, |d| d.opacity(0.6));
+        .when(faded, |d| d.opacity(0.6))
+        .debug_selector(|| format!("project-icon-{}", project.id.0));
     if let Some(ProjectIcon::Emoji { emoji }) = &project.icon {
         return slot.child(chasm_ui::emoji::Emoji::new(emoji.clone(), style::ty::TITLE));
     }

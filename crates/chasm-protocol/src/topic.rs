@@ -192,6 +192,9 @@ pub struct AppConfig {
         skip_serializing_if = "chasm_model::config::UsageMeters::is_default"
     )]
     pub usage_meters: chasm_model::config::UsageMeters,
+    /// `ui.project_icons`, whether projects have icons in the sidebar.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub project_icons: bool,
     /// `ui.spinner`, how working agents and spinners animate.
     #[serde(
         default,
@@ -457,6 +460,7 @@ mod tests {
             copy_on_select: true,
             padding_color: Default::default(),
             usage_meters: Default::default(),
+            project_icons: true,
             spinner: Default::default(),
             spinner_color: Default::default(),
             inactive_pane_opacity: chasm_model::config::DEFAULT_INACTIVE_PANE_OPACITY,
