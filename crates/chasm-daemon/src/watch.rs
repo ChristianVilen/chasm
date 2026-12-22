@@ -699,7 +699,7 @@ fn common_change(event: &notify::Event, common: &Path) -> Option<Change> {
         [] => Some(Change::Shared),
         [path] => {
             let rel = path.strip_prefix(common).ok()?;
-            if rel == Path::new("index") || rel.starts_with("worktrees") {
+            if rel == Path::new("index") || rel.starts_with("worktrees") || operation(rel) {
                 return None;
             }
             Some(git(rel, false))
@@ -708,9 +708,25 @@ fn common_change(event: &notify::Event, common: &Path) -> Option<Change> {
     }
 }
 
+/// What a stopped rebase, merge or cherry-pick keeps in a checkout's own
+/// git directory.
+fn operation(rel: &Path) -> bool {
+    [
+        "rebase-merge",
+        "rebase-apply",
+        "REBASE_HEAD",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+    ]
+    .iter()
+    .any(|name| rel.starts_with(name))
+}
+
 fn git(rel: &Path, own: bool) -> Change {
     if own && rel == Path::new("index") {
         Change::Index
+    } else if own && operation(rel) {
+        Change::Local
     } else if rel == Path::new("HEAD")
         || rel == Path::new("packed-refs")
         || rel.starts_with("refs/heads")
@@ -786,6 +802,13 @@ mod tests {
             ("/w/.git/index.lock", false),
             ("/w/.git", false),
             ("/repo/.git/worktrees/w/index", true),
+            ("/repo/.git/worktrees/w/rebase-merge", true),
+            ("/repo/.git/worktrees/w/rebase-merge/stopped-sha", true),
+            ("/repo/.git/worktrees/w/rebase-apply/next", true),
+            ("/repo/.git/worktrees/w/REBASE_HEAD", true),
+            ("/repo/.git/rebase-merge/done", false),
+            ("/repo/.git/refs/remotes/origin/w", true),
+            ("/repo/.git/shallow", true),
             ("/repo/.git/worktrees/w/logs/HEAD", false),
             ("/repo/.git/HEAD", true),
             ("/repo/.git/refs/heads/feature/x", true),

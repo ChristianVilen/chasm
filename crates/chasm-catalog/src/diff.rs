@@ -606,7 +606,7 @@ pub(crate) fn git_capped(
 /// Sums `git diff --numstat -z`: records of `added\tdeleted\tpath\0`, or
 /// `added\tdeleted\t\0old\0new\0` for a rename or copy. Binary files have
 /// `-` counts.
-fn parse_numstat(bytes: &[u8]) -> Result<DiffStat, String> {
+pub(crate) fn parse_numstat(bytes: &[u8]) -> Result<DiffStat, String> {
     let mut stat = DiffStat::default();
     if bytes.is_empty() {
         return Ok(stat);

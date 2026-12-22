@@ -29,7 +29,7 @@ use support::wait_until;
 
 const INIT: &str =
     r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
-const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
+pub(crate) const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
 
 fn new_session(live: &Live, app: &mut App) -> SessionId {
     let cwd = project(live);
@@ -55,7 +55,7 @@ fn project(live: &Live) -> PathBuf {
     cwd
 }
 
-fn send(session: SessionId, text: &str, mode: SendMode) -> Action {
+pub(crate) fn send(session: SessionId, text: &str, mode: SendMode) -> Action {
     Action::Send {
         attachments: Vec::new(),
         session,
@@ -514,31 +514,31 @@ fn an_approval_is_written_once_across_a_crash() {
     }
 }
 
-fn user_line(uuid: &str, text: &str) -> String {
+pub(crate) fn user_line(uuid: &str, text: &str) -> String {
     format!(
         r#"{{"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"{uuid}","message":{{"role":"user","content":"{text}"}}}}"#
     )
 }
 
-fn replay(uuid: &str, text: &str) -> String {
+pub(crate) fn replay(uuid: &str, text: &str) -> String {
     format!(
         r#"{{"type":"user","message":{{"role":"user","content":"{text}"}},"session_id":"{SID}","parent_tool_use_id":null,"uuid":"{uuid}","isReplay":true}}"#
     )
 }
 
-fn assistant(id: &str, text: &str) -> String {
+pub(crate) fn assistant(id: &str, text: &str) -> String {
     format!(
         r#"{{"type":"assistant","message":{{"model":"m","id":"{id}","type":"message","role":"assistant","content":[{{"type":"text","text":"{text}"}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"{id}-u"}}"#
     )
 }
 
-fn result() -> String {
+pub(crate) fn result() -> String {
     format!(
         r#"{{"type":"result","subtype":"success","is_error":false,"result":"ok","stop_reason":"end_turn","num_turns":1,"session_id":"{SID}"}}"#
     )
 }
 
-fn system_init() -> String {
+pub(crate) fn system_init() -> String {
     format!(
         r#"{{"type":"system","subtype":"init","cwd":"/tmp","session_id":"{SID}","tools":[],"model":"m","permissionMode":"default","uuid":"init-u"}}"#
     )

@@ -38,8 +38,8 @@ pub(crate) type File = (String, Option<String>);
 pub(crate) struct Read {
     /// The worktree's change count when it was read.
     pub stamp: u64,
-    /// The scope ends at a checkpoint, not at the files now: what it
-    /// holds can't change, whatever the count.
+    /// The scope ends at a checkpoint or a commit, not at the files now:
+    /// what it holds can't change, whatever the count.
     pub ended: bool,
     /// `None` when the scope's diff was too large to keep: its files are
     /// read one at a time.
@@ -75,8 +75,9 @@ const LISTS: usize = 64;
 pub(crate) struct PatchCache {
     /// Least recently asked first.
     slots: Mutex<Vec<(Key, Arc<Slot>)>>,
-    /// The files of the scopes that end at a checkpoint: a turn that
-    /// another began after keeps its files for good.
+    /// The files of the scopes that end at a checkpoint or a commit: a
+    /// turn that another began after keeps its files for good, and so
+    /// does a range of commits.
     lists: Mutex<Vec<(Key, Listed)>>,
 }
 

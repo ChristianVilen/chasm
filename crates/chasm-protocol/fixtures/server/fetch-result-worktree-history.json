@@ -1,0 +1,105 @@
+{
+  "FetchResult": {
+    "req": 18,
+    "body": {
+      "Ok": {
+        "WorktreeHistory": {
+          "history": {
+            "head": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            "branch": "fix-sidebar",
+            "base": {
+              "name": "main",
+              "tip": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+              "fork": "5716ca5987cbf97d6bb54920bea6adde242d87e6",
+              "new": [
+                {
+                  "oid": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+                  "parents": [
+                    "5716ca5987cbf97d6bb54920bea6adde242d87e6"
+                  ],
+                  "subject": "move main on",
+                  "author": "Raine",
+                  "authored_ms": 1796563845000,
+                  "committed_ms": 1796563845000
+                }
+              ],
+              "new_total": 140,
+              "conflicts": [
+                "src/sidebar.rs"
+              ],
+              "conflicts_total": 1
+            },
+            "commits": [
+              {
+                "oid": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                "parents": [
+                  "5716ca5987cbf97d6bb54920bea6adde242d87e6"
+                ],
+                "subject": "keep the sidebar's place",
+                "author": "Raine",
+                "authored_ms": 1796563845000,
+                "committed_ms": 1796563845000,
+                "body": "It jumped when a row above it went.",
+                "body_cut": true,
+                "turn": 0,
+                "pushed": true
+              }
+            ],
+            "total": 620,
+            "earlier": [
+              {
+                "oid": "5716ca5987cbf97d6bb54920bea6adde242d87e6",
+                "parents": [
+                  "5716ca5987cbf97d6bb54920bea6adde242d87e6"
+                ],
+                "subject": "init",
+                "author": "Raine",
+                "authored_ms": 1796563845000,
+                "committed_ms": 1796563845000,
+                "cut_off": true
+              }
+            ],
+            "earlier_more": true,
+            "everything": {
+              "files": 3,
+              "added": 40,
+              "deleted": 2
+            },
+            "uncommitted": {
+              "files": 1,
+              "added": 2,
+              "deleted": 0
+            },
+            "last_turn": {
+              "prompt": "01JEB6Q8Z3M4N5P6Q7R8S9T0VX",
+              "title": "Fix the sidebar",
+              "at_ms": 1796563840000,
+              "changed": {
+                "files": 1,
+                "added": 2,
+                "deleted": 0
+              }
+            },
+            "turns": [
+              {
+                "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+                "prompt": "01JEB6Q8Z3M4N5P6Q7R8S9T0VX",
+                "title": "Fix the sidebar",
+                "agent": "Claude",
+                "at_ms": 1796563840000
+              }
+            ],
+            "remote": {
+              "remote": "origin",
+              "branch": "fix-sidebar",
+              "commit": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+              "ahead": 2,
+              "behind": 1,
+              "rewritten": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

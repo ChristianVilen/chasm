@@ -113,6 +113,7 @@ pub mod titles;
 mod watch;
 pub(crate) mod watches;
 pub mod worktree;
+mod worktree_history;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
@@ -259,6 +260,8 @@ pub struct Shared {
     pub(crate) retries: Arc<live::RetryTimer>,
     /// The patches of the scopes read lately.
     pub(crate) patches: patch_cache::PatchCache,
+    /// What worktrees' histories keep between reads.
+    pub(crate) histories: worktree_history::Cache,
     /// Checkout sizes measured lately, by checkout.
     pub(crate) sizes: Mutex<cleanup::Sizes>,
     /// The projects whose worktrees git can't list, and why, as logged.
@@ -452,6 +455,7 @@ impl Daemon {
             pools: pool::Pools::default(),
             retries: Arc::default(),
             patches: Default::default(),
+            histories: Default::default(),
             sizes: Mutex::default(),
             unlisted: Mutex::default(),
             merge_removals: merge_removal::State::default(),

@@ -11,6 +11,9 @@
 //! rewind discarded since, so its changes stay its own. A turn whose end
 //! has no checkpoint can't be shown rather than run on into the next.
 //!
+//! A range of commits is named by full hashes, so its changes are kept for
+//! good, as an ended turn's are.
+//!
 //! Fetches run on a [`crate::pool::Pool`] of at most [`WORKERS`] threads shared by
 //! every client, the rest waiting their turn; git runs after the database
 //! is read. One deadline, started when the request arrives, covers the
@@ -28,6 +31,7 @@ use chasm_protocol::{
     ChangeScope, ChangedFile, Changes, FetchBody, FetchError, FetchReq, FilePatch,
     MAX_CHANGED_FILES, Rejection, TurnSummary, WorktreeRef,
 };
+use chasm_worktree::history;
 
 use crate::Shared;
 use crate::checkpoints::Recorded;
@@ -100,6 +104,7 @@ pub(crate) fn fetch(
                 ignore_whitespace: *ignore_whitespace,
             };
             let turn = matches!(scope, ChangeScope::Turn { .. });
+            let fixed = turn || matches!(scope, ChangeScope::Commits { .. });
             let read = || {
                 let (catalog, at) = checkout(shared, worktree, deadline)?;
                 let steps = shared.steps.count(&dir);
@@ -155,9 +160,10 @@ pub(crate) fn fetch(
                 turn_gone: true,
                 ..Changes::default()
             };
-            // A turn another began after ends at a checkpoint, so its files
-            // are what they were when first listed.
-            let kept = if turn && !gone {
+            // A turn another began after ends at a checkpoint, and commits
+            // at the last of them, so their files are what they were when
+            // first listed.
+            let kept = if fixed && !gone {
                 shared.patches.listed(&key)
             } else {
                 None
@@ -173,7 +179,7 @@ pub(crate) fn fetch(
                     Err(FetchError::NotFound {}) if turn => gone_now,
                     read => {
                         let read = read?;
-                        if turn && !read.live && read.unavailable.is_none() && !read.turn_gone {
+                        if fixed && !read.live && read.unavailable.is_none() && !read.turn_gone {
                             shared
                                 .patches
                                 .keep_listed(key, (read.files.clone(), read.omitted));
@@ -407,12 +413,12 @@ fn whitespace(ignore: bool) -> changes::Whitespace {
 }
 
 /// Where a scope starts and ends, or why it can't be compared.
-type Found = Result<Ends, String>;
+pub(crate) type Found = Result<Ends, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Ends {
-    from: String,
-    to: End,
+pub(crate) struct Ends {
+    pub from: String,
+    pub to: End,
     /// The branch target lookup failed, so this comparison cannot be cached.
     fallback: bool,
 }
@@ -466,7 +472,7 @@ pub(crate) fn files_moved(
 
 /// The worktree's project's catalog and the worktree's place in it, if it
 /// is a checkout of its project.
-fn checkout(
+pub(crate) fn checkout(
     shared: &Shared,
     worktree: &WorktreeRef,
     deadline: Instant,
@@ -497,7 +503,7 @@ fn plain(path: &str) -> bool {
 /// Where `scope` starts and ends in the worktree at `at` of `catalog`, or
 /// why it can't be compared. `steps` is [`crate::rewind::Steps::count`] as the
 /// read began.
-fn ends(
+pub(crate) fn ends(
     shared: &Shared,
     tools: &Tools,
     (catalog, at): (&Catalog, usize),
@@ -539,13 +545,7 @@ fn ends_in(
             let target = if uncommitted {
                 Ok(None)
             } else {
-                chasm_worktree::land::target_by(
-                    tools,
-                    &catalog.project,
-                    &catalog.worktrees[at],
-                    None,
-                    Some(deadline),
-                )
+                target(tools, catalog, at, None, deadline)
             };
             let fallback = target.is_err();
             let target = target.ok().flatten();
@@ -556,6 +556,62 @@ fn ends_in(
                 from,
                 to: End::Live,
                 fallback,
+            }))
+        }
+        ChangeScope::Commits { first, last } => {
+            let from = match before(tools, catalog, at, first, deadline)? {
+                Ok(from) => from,
+                Err(why) => return Ok(Err(why)),
+            };
+            let to = hash(last)
+                .then(|| history::commit(tools, dir, last, Some(deadline)))
+                .transpose()
+                .map_err(|e| internal(e.into()))?
+                .flatten();
+            Ok(match to {
+                Some(to) => Ok(Ends {
+                    from,
+                    to: End::Tree(to),
+                    fallback: false,
+                }),
+                None => Err(GONE.to_owned()),
+            })
+        }
+        ChangeScope::Since { first } => {
+            let from = match before(tools, catalog, at, first, deadline)? {
+                Ok(from) => from,
+                Err(why) => return Ok(Err(why)),
+            };
+            // Rewritten or reset away, it would show the base's changes too.
+            if !history::has(tools, dir, "HEAD", first, Some(deadline))
+                .map_err(|e| internal(e.into()))?
+            {
+                return Ok(Err("the commit is no longer on this branch".to_owned()));
+            }
+            Ok(Ok(Ends {
+                from,
+                to: End::Live,
+                fallback: false,
+            }))
+        }
+        ChangeScope::Stopped {} => {
+            let Some(rebase) =
+                history::rebase(tools, dir, Some(deadline)).map_err(|e| internal(e.into()))?
+            else {
+                return Ok(Err("no rebase is under way".to_owned()));
+            };
+            let head = history::commit(tools, dir, "HEAD", Some(deadline))
+                .map_err(|e| internal(e.into()))?
+                .ok_or(FetchError::NotFound {})?;
+            // Stopped to be edited, the commit is HEAD already.
+            let from = match rebase.applied {
+                true => before(tools, catalog, at, &head, deadline)?,
+                false => Ok(head),
+            };
+            Ok(from.map(|from| Ends {
+                from,
+                to: End::Live,
+                fallback: false,
             }))
         }
         ChangeScope::Turn { session, prompt } => {
@@ -609,6 +665,65 @@ fn ends_in(
             }))
         }
     }
+}
+
+const GONE: &str = "the commit is no longer in the repository";
+
+/// Whether `text` is a commit's full hash.
+fn hash(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// What the changes of commit `oid` start from: its first parent, or the
+/// empty tree for a root commit; or why they can't be shown.
+fn before(
+    tools: &Tools,
+    catalog: &Catalog,
+    at: usize,
+    oid: &str,
+    deadline: Instant,
+) -> Result<Result<String, String>, FetchError> {
+    let internal = |message: String| FetchError::Internal { message };
+    let dir = &catalog.worktrees[at].path;
+    let commit = |rev: &str| {
+        history::commit(tools, dir, rev, Some(deadline)).map_err(|e| internal(e.into()))
+    };
+    if !hash(oid) || commit(oid)?.is_none() {
+        return Ok(Err(GONE.to_owned()));
+    }
+    if let Some(parent) = commit(&format!("{oid}^1"))? {
+        return Ok(Ok(parent));
+    }
+    if history::shallow(&catalog.project).contains(oid) {
+        return Ok(Err(
+            "the commit before it isn't in this shallow clone".to_owned()
+        ));
+    }
+    changes::empty_tree(tools, dir, deadline)
+        .map(Ok)
+        .map_err(internal)
+}
+
+/// The branch the worktree at `at` of `catalog` merges into, as
+/// [`chasm_worktree::land::target_by`] finds it. A rebase leaves HEAD
+/// detached; `rebasing`, or else what git says is being rebased, is its
+/// branch then.
+pub(crate) fn target(
+    tools: &Tools,
+    catalog: &Catalog,
+    at: usize,
+    rebasing: Option<&str>,
+    deadline: Instant,
+) -> Result<Option<String>, String> {
+    let mut worktree = catalog.worktrees[at].clone();
+    if worktree.branch.is_none() {
+        let rebasing = match rebasing {
+            Some(branch) => Some(branch.to_owned()),
+            None => history::rebase(tools, &worktree.path, Some(deadline))?.and_then(|r| r.branch),
+        };
+        worktree.branch = rebasing.map(|b| format!("refs/heads/{b}"));
+    }
+    chasm_worktree::land::target_by(tools, &catalog.project, &worktree, None, Some(deadline))
 }
 
 /// A prompt of a session's timeline that started a turn.
@@ -666,7 +781,7 @@ fn turns(shared: &Shared, session: SessionId) -> Result<Vec<Turn>, FetchError> {
 }
 
 /// Whether `a` and `b` name the same directory.
-fn same(a: &Path, b: &Path) -> bool {
+pub(crate) fn same(a: &Path, b: &Path) -> bool {
     a == b
         || chasm_core::os::canonicalize(a)
             .is_ok_and(|a| chasm_core::os::canonicalize(b).is_ok_and(|b| a == b))

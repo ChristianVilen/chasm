@@ -1,0 +1,65 @@
+{
+  "FetchResult": {
+    "req": 18,
+    "body": {
+      "Ok": {
+        "WorktreeHistory": {
+          "history": {
+            "head": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+            "branch": "fix-sidebar",
+            "base": {
+              "name": "main",
+              "tip": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+              "fork": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+            },
+            "last_turn": {
+              "prompt": "01JEB6Q8Z3M4N5P6Q7R8S9T0VX",
+              "title": "Fix the sidebar",
+              "at_ms": 1796563840000,
+              "unavailable": "there is no checkpoint before this turn: taking it took too long"
+            },
+            "rebase": {
+              "onto": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+              "before": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+              "commit": {
+                "oid": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                "parents": [
+                  "5716ca5987cbf97d6bb54920bea6adde242d87e6"
+                ],
+                "subject": "keep the sidebar's place",
+                "author": "Raine",
+                "authored_ms": 1796563845000,
+                "committed_ms": 1796563845000
+              },
+              "applied": true,
+              "done": 1,
+              "left": 2,
+              "todo": [
+                {
+                  "oid": "5716ca5987cbf97d6bb54920bea6adde242d87e6",
+                  "parents": [
+                    "5716ca5987cbf97d6bb54920bea6adde242d87e6"
+                  ],
+                  "subject": "name the row",
+                  "author": "Raine",
+                  "authored_ms": 1796563845000,
+                  "committed_ms": 1796563845000
+                }
+              ],
+              "conflicts": [
+                {
+                  "path": "src/sidebar.rs",
+                  "markers": true
+                },
+                {
+                  "path": "src/row.rs"
+                }
+              ],
+              "conflicts_total": 2
+            }
+          }
+        }
+      }
+    }
+  }
+}

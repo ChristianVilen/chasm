@@ -1471,6 +1471,23 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 },
             );
         }
+        FetchReq::WorktreeHistory { worktree, session } => {
+            let deadline = crate::changes::deadline();
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.changes,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    crate::worktree_history::fetch(&job_shared, &worktree, session, deadline).map(
+                        |history| FetchBody::WorktreeHistory {
+                            history: Box::new(history),
+                        },
+                    )
+                },
+            );
+        }
         FetchReq::FilesMoved { worktree, seen } => {
             // Asked synchronously so an immediate `FilesMovedEnd` finds it;
             // `guard` ensures cleanup on rejection, disconnect, shutdown, or panic.

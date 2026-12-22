@@ -1668,6 +1668,20 @@ impl ChangesView {
         match &self.scope {
             ChangeScope::Branch {} => "the branch's changes".into(),
             ChangeScope::Uncommitted {} => "the uncommitted changes".into(),
+            ChangeScope::Commits { first, last } if first == last => {
+                format!("the changes of commit {}", short_oid(last))
+            }
+            ChangeScope::Commits { first, last } => {
+                format!(
+                    "the changes of commits {} to {}",
+                    short_oid(first),
+                    short_oid(last)
+                )
+            }
+            ChangeScope::Since { first } => {
+                format!("the changes since commit {}", short_oid(first))
+            }
+            ChangeScope::Stopped {} => "the files of the stopped rebase".into(),
             ChangeScope::Turn { .. } => match self.turn_index().map(|i| &self.turns[i]) {
                 Some(turn) => format!("the changes of the turn “{}”", turn.title),
                 None => "the changes of one turn".into(),
@@ -1686,6 +1700,10 @@ fn renames(was: &[String], now: &[ChangedFile]) -> HashMap<String, String> {
         .filter(|(old, _)| had.contains(old) && !listed.contains(old))
         .map(|(old, f)| (old.to_owned(), f.path.clone()))
         .collect()
+}
+
+fn short_oid(oid: &str) -> &str {
+    oid.get(..7).unwrap_or(oid)
 }
 
 /// `patch` of the file at `path`, ready to draw.

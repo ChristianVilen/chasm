@@ -18,8 +18,8 @@ use std::time::Instant;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::diff::{Live, commit, git, git_capped, trim_newline};
-use crate::{Catalog, Tools};
+use crate::diff::{Live, commit, git, git_capped, parse_numstat, trim_newline};
+use crate::{Catalog, DiffStat, Tools};
 
 /// Files a list holds; the rest are counted.
 pub const FILES_CAP: usize = 5000;
@@ -142,7 +142,7 @@ pub fn base_in(
 }
 
 /// The id of the tree with nothing in it, in the repository's hash.
-fn empty_tree(tools: &Tools, dir: &Path, deadline: Instant) -> Result<String, String> {
+pub fn empty_tree(tools: &Tools, dir: &Path, deadline: Instant) -> Result<String, String> {
     let out = git(
         tools,
         dir,
@@ -209,6 +209,43 @@ pub fn files(
         hide_whitespace(&mut files.files, &counted.files);
     }
     Ok(files)
+}
+
+/// What changed in the worktree at `dir` from each of `froms`, commits or
+/// trees, to its files now, counted as [`files`] lists it. `None` for a
+/// worktree whose files were never checked out.
+pub fn totals(
+    tools: &Tools,
+    dir: &Path,
+    froms: &[&str],
+    deadline: Instant,
+) -> Result<Option<Vec<DiffStat>>, String> {
+    let live = Live::new(tools, dir, &[], deadline)?;
+    // Unborn, HEAD has no files to miss.
+    if live.unpopulated
+        && git(tools, dir, &["ls-tree", "HEAD"], &[], deadline).is_ok_and(|t| !t.is_empty())
+    {
+        return Ok(None);
+    }
+    let env = live.env();
+    let total = &|from: &str| {
+        let mut args = DIFF.to_vec();
+        args.extend(["--numstat", "-z", from, "--"]);
+        parse_numstat(&git(tools, dir, &args, &env, deadline)?)
+    };
+    let mut distinct = froms.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let read = std::thread::scope(|scope| {
+        let reads: Vec<_> = (distinct.iter())
+            .map(|&from| scope.spawn(move || total(from)))
+            .collect();
+        (reads.into_iter())
+            .map(|read| read.join().expect("counting changes"))
+            .collect::<Result<Vec<DiffStat>, String>>()
+    })?;
+    let of = |from: &&str| Some(read[distinct.binary_search(from).ok()?]);
+    Ok(Some(froms.iter().filter_map(of).collect()))
 }
 
 /// Gives `files` the counts of `counted`, the same comparison's files

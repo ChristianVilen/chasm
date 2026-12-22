@@ -86,7 +86,9 @@ pub fn commits(
         .collect();
     let ms = |s: &str| s.trim().parse::<i64>().unwrap_or(0).saturating_mul(1000);
     Ok(fields
-        .chunks_exact(7)
+        .as_chunks::<7>()
+        .0
+        .iter()
         .map(|f| {
             let (body, body_cut) = cut(f[6].trim_end(), BODY_CHARS);
             Commit {
