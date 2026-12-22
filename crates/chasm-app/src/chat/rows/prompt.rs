@@ -762,6 +762,7 @@ impl ChatView {
                     segments
                 }
                 Token::Worktree(w) => crate::chat::worktree_mention::segments(w, self.zoom),
+                Token::Git(r) => crate::chat::git_mention::segments(r, self.zoom),
                 Token::Session(id) => crate::chat::session_mention::segments(*id, self.zoom, cx),
                 _ => continue,
             };

@@ -1,15 +1,17 @@
 //! What a prompt names, without GPUI: its command, `/name` as its first
 //! word, and its mentions, `@path`, `@"a path"`, `@agent-name`,
-//! `@session:<id>`, `@session:<id>#<turn>` or `@worktree:{…}` starting a
-//! word, and links to sessions of this installation's channel,
-//! `chasm://session/<id>[#<turn>]` ([`chasm_model::link`]), which another
-//! channel's scheme isn't. The composer and transcript draw these as chips
+//! `@session:<id>`, `@session:<id>#<turn>`, `@worktree:{…}` or a reference
+//! to changes in git ([`GitReference`]) starting a word, and links to
+//! sessions of this installation's channel, `chasm://session/<id>[#<turn>]`
+//! ([`chasm_model::link`]), which another channel's scheme isn't. The composer and transcript draw these as chips
 //! or pills over the text, which stays as written.
 
 use std::ops::Range;
 
 use chasm_model::mentioned_session as session_id;
-use chasm_model::{AgentCommand, CommandKind, Harness, SessionMention, WorktreeMention};
+use chasm_model::{
+    AgentCommand, CommandKind, GitReference, Harness, SessionMention, WorktreeMention,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Token {
@@ -23,6 +25,8 @@ pub enum Token {
     /// `@session:<id>#<turn>`, one turn of its conversation.
     Session(SessionMention),
     Worktree(WorktreeMention),
+    /// A commit, a run of them, other changes or an agent's turn.
+    Git(GitReference),
 }
 
 /// A token and where it is in the text, in UTF-8 bytes, its `/` or `@`
@@ -95,14 +99,21 @@ fn prefixed_tokens(text: &str) -> Vec<Found> {
         if c != '@' {
             continue;
         }
-        if let Some((mention, len)) = WorktreeMention::parse(rest) {
+        let object = WorktreeMention::parse(rest)
+            .map(|(mention, len)| (Token::Worktree(mention), len))
+            .or_else(|| GitReference::parse(rest).map(|(r, len)| (Token::Git(r), len)));
+        if let Some((kind, len)) = object {
             out.push(Found {
                 range: i..i + len,
-                kind: Token::Worktree(mention),
+                kind,
             });
             while words.peek().is_some_and(|(j, _)| *j < i + len) {
                 words.next();
             }
+            continue;
+        }
+        // One written in a way this version doesn't read is text, no path.
+        if GitReference::looks_like(rest) {
             continue;
         }
         if let Some(quoted) = rest.strip_prefix("@\"") {
@@ -226,6 +237,33 @@ mod tests {
         assert_eq!(
             found("@worktree:notes"),
             [("@worktree:notes", Token::Path("worktree:notes".into()))]
+        );
+    }
+
+    #[test]
+    fn a_git_reference_is_one_token_whatever_its_subject_holds() {
+        let commit = GitReference::commit(
+            "6c15e8d0a1b2",
+            "@src/x \"q\" @session:01JQ5N2Z8X6Y7W3V4T5S6R7Q8P",
+        );
+        let text = commit.text();
+        assert_eq!(
+            found(&format!("squash {text}, then @file")),
+            [
+                (text.as_str(), Token::Git(commit)),
+                ("@file", Token::Path("file".into())),
+            ]
+        );
+        // A form this version doesn't know is text.
+        for unknown in [
+            r#"@commit:{"hash":"6c15e8d0","subject":"fix it","signed":true}"#,
+            r#"@changes:{"scope":"staged"}"#,
+        ] {
+            assert_eq!(found(unknown), []);
+        }
+        assert_eq!(
+            found("@commit:notes"),
+            [("@commit:notes", Token::Path("commit:notes".into()))]
         );
     }
 

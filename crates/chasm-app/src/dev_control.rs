@@ -512,6 +512,22 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             }
             Ok(String::new())
         }
+        (Some("refer"), [_, ..]) => {
+            let mut rest = line.trim_start()["refer".len()..].trim();
+            let mut references = Vec::new();
+            while !rest.is_empty() {
+                let (reference, len) =
+                    chasm_model::GitReference::parse(rest).context("not a git reference")?;
+                references.push(reference);
+                rest = rest[len..].trim_start();
+            }
+            let refer = crate::chat::ReferInChat(references);
+            window.update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(refer), cx)
+            })?;
+            drawn(window, cx).await?;
+            Ok(String::new())
+        }
         (Some("clipboard"), []) => cx.update(|cx| {
             let text = cx.read_from_clipboard().and_then(|item| item.text());
             Ok(serde_json::to_string(&text)?)

@@ -38,6 +38,7 @@ pub mod find;
 mod findings;
 mod follow;
 mod foot;
+mod git_mention;
 mod glide;
 mod goal;
 mod heartbeats;
@@ -433,6 +434,7 @@ pub(crate) use file_links::local_document_links;
 pub use file_links::{EditFile, OpenFile, ViewFile};
 pub(crate) use file_links::{open_externally, opens_externally};
 pub use file_mention::{MentionMenu, OpenMentioned};
+pub use git_mention::{NoComposer, ReferInChat, Referred, ShowGitReference};
 pub use kept::KeptAnswers;
 pub use launch::{WorktreeChosen, WorktreeStarted};
 pub use message_link::{MessageLinkCopied, QuoteCopied};
@@ -998,12 +1000,14 @@ impl ChatView {
     /// Inserts a mention at the composer's cursor, as
     /// [`ChatView::insert_text`] inserts, a space on either side where
     /// the text would otherwise run into it.
-    pub fn insert_mention(
-        &mut self,
-        mut mention: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn insert_mention(&mut self, mention: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mention = self.set_apart(mention, cx);
+        self.insert_text(&mention, window, cx);
+    }
+
+    /// `mention` with the spaces it needs in place of the composer's
+    /// selection.
+    fn set_apart(&self, mut mention: String, cx: &App) -> String {
         let editor = self.editor.read(cx);
         let at = editor.selected_range();
         let text = editor.text();
@@ -1014,7 +1018,7 @@ impl ChatView {
         if !text[at.end..].starts_with(char::is_whitespace) {
             mention.push(' ');
         }
-        self.insert_text(&mention, window, cx);
+        mention
     }
 
     /// The transcript, an inline answer, its find bar, its image viewer or

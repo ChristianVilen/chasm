@@ -68,7 +68,7 @@ fn shown_title(text: &str) -> Option<String> {
     title_of(&typed).or_else(|| first_file.map(|name| shorten(&name, PROMPT_TITLE)))
 }
 
-/// `text` with worktrees named, file mentions removed, and the name of the first
+/// `text` with worktrees and git references named, file mentions removed, and the name of the first
 /// file mentioned. A quoted mention is any `@"…"` on one line; an unquoted
 /// one is `@` and a word that is a path: absolute, `~/`, `./` or `../`.
 fn title_mentions(text: &str) -> (String, Option<String>) {
@@ -85,6 +85,12 @@ fn title_mentions(text: &str) -> (String, Option<String>) {
         } else if at_word && c == '@' {
             if let Some((worktree, used)) = crate::WorktreeMention::parse(rest) {
                 out.push_str(&worktree.name());
+                rest = &rest[used..];
+                at_word = false;
+                continue;
+            }
+            if let Some((reference, used)) = crate::GitReference::parse(rest) {
+                out.push_str(&reference.name());
                 rest = &rest[used..];
                 at_word = false;
                 continue;
@@ -443,6 +449,15 @@ mod tests {
         assert_eq!(
             prompt_title(&format!("Compare {branch} with {}", checkout.text())).as_deref(),
             Some("Compare feature/login with acme-login (detached)")
+        );
+    }
+
+    #[test]
+    fn titles_name_a_git_reference_by_its_subject() {
+        let commit = crate::GitReference::commit("6c15e8d0a1b2", "fix @typo");
+        assert_eq!(
+            title(&format!("squash {} into the last", commit.text())).as_deref(),
+            Some("squash fix @typo into the last")
         );
     }
 

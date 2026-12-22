@@ -37,6 +37,64 @@ fn a_viewed_file_keeps_the_keys_after_the_click_and_esc_closes_it(cx: &mut TestA
 }
 
 #[gpui::test]
+fn refer_to_a_commit_in_the_selected_chat(cx: &mut TestAppContext) {
+    use crate::chat::{NoComposer, ReferInChat, Referred};
+
+    cx.update(crate::changes::init);
+    let (shell, cx) = super::subagent_tests::shown(cx);
+    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
+    let editor = chat.read_with(cx, |chat, _| chat.composer_editor().clone());
+    editor.update(cx, |editor, cx| editor.set_text("", cx));
+    let toasts = |cx: &mut gpui::VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            (shell.toasts.toasts.iter())
+                .map(|t| t.text.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    let commit = |subject| chasm_model::GitReference::commit("6c15e8d0a1b2", subject);
+    let refer = |subject, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(ReferInChat(vec![commit(subject)])), cx)
+        });
+        cx.run_until_parked();
+    };
+    // Beside the chat, the composer takes the keys.
+    shell.update_in(cx, |shell, window, cx| shell.toggle_changes(window, cx));
+    cx.run_until_parked();
+    refer("one", cx);
+    cx.simulate_input("x");
+    let draft = format!("{} x", commit("one").text());
+    assert_eq!(editor.read_with(cx, |e, _| e.text().to_owned()), draft);
+    assert!(toasts(cx).is_empty());
+    // Under a maximised panel it is added unseen: the panel keeps the
+    // keys, and a toast says so.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.maximise_changes(Some(true), window, cx)
+    });
+    cx.run_until_parked();
+    refer("two", cx);
+    assert_eq!(editor.read_with(cx, |e, _| e.chips().len()), 2);
+    assert!(shell.read_with(cx, |shell, _| shell.changes_maximised()));
+    assert!(!cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
+    refer("two", cx);
+    assert_eq!(
+        toasts(cx),
+        [
+            "Added to your message in the chat",
+            "Already in your message"
+        ]
+    );
+    // With no chat selected there is nowhere to put it.
+    let done = shell.update_in(cx, |shell, window, cx| {
+        shell.loose = Some(Selection::Terminal(super::tests::id(99)));
+        shell.loose_chat = None;
+        shell.refer_in_chat(&[commit("three")], window, cx)
+    });
+    assert_eq!(done, Err::<Referred, _>(NoComposer::NoChat));
+}
+
+#[gpui::test]
 fn quote_rendered_markdown_into_the_selected_chat(cx: &mut TestAppContext) {
     use crate::changes::ChangesEvent;
     use chasm_ui::selectable::Pos;

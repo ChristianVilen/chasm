@@ -541,12 +541,14 @@ impl ChatView {
             return;
         };
         // A mention that is a chip, the caret at its edge, isn't being
-        // completed, nor is a whole session mention, which names no file.
+        // completed, nor is a whole session mention or a git reference,
+        // which name no file.
         let text = editor.text();
         let chipped = found.kind == Kind::File
             && (menu.typing != Some(found.range.start)
                 || chasm_model::mentioned_session(&text[found.range.start + 1..found.range.end])
-                    .is_some());
+                    .is_some()
+                || chasm_model::GitReference::looks_like(&text[found.range.start..]));
         if chipped || menu.dismissed == Some((found.kind, found.range.start)) {
             self.close_menu(cx);
             return;
@@ -711,7 +713,7 @@ impl ChatView {
         };
     }
 
-    /// The draft's file, folder, worktree and session mentions as chips, but
+    /// The draft's file, folder, worktree, session and git mentions as chips, but
     /// for the one being typed, and its command and agents, if the agent
     /// has them, as pills behind them.
     pub(super) fn paint_mentions(&mut self, cx: &mut Context<Self>) {
@@ -748,6 +750,10 @@ impl ChatView {
                         token.range,
                         &super::worktree_mention::look(w),
                     ));
+                }
+                mentions::Token::Git(r) => {
+                    let look = super::git_mention::look(r);
+                    chips.push(file_mention::editor_chip(token.range, &look));
                 }
                 mentions::Token::Session(id) => {
                     let look = super::session_mention::look_in_app(*id, cx);
@@ -3500,9 +3506,10 @@ fn known_command(
                 || super::sign_in::is_command(typed, commands)
         }
         mentions::Token::Agent(name) => mentions::has_agent(commands, name),
-        mentions::Token::Path(_) | mentions::Token::Session(_) | mentions::Token::Worktree(_) => {
-            false
-        }
+        mentions::Token::Path(_)
+        | mentions::Token::Session(_)
+        | mentions::Token::Worktree(_)
+        | mentions::Token::Git(_) => false,
     }
 }
 

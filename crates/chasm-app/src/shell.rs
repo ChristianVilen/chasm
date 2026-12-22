@@ -104,7 +104,7 @@ use crate::actions::Actions;
 use crate::actions::draft::describe;
 use crate::actions::focus::FocusOp;
 use crate::chat::launch::Prefill;
-use crate::chat::{self, ChatView};
+use crate::chat::{self, ChatView, NoComposer, ReferInChat, Referred, ShowGitReference};
 use crate::chooser::Opens;
 use crate::cleanup::{Cleanup, CleanupEvent};
 use crate::close_project::{CloseEvent, CloseProject};
@@ -3814,6 +3814,85 @@ impl Shell {
         }
     }
 
+    /// Puts `references` in the selected chat's message, each as a chip at
+    /// the cursor, or says why it can't. The composer takes the keys unless
+    /// something maximised covers it.
+    fn refer_in_chat(
+        &mut self,
+        references: &[chasm_model::GitReference],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Referred, NoComposer> {
+        if self.archive.is_some() {
+            return Err(NoComposer::Archived);
+        }
+        let Some(chat) = self.selected_chat().cloned() else {
+            return Err(NoComposer::NoChat);
+        };
+        let covered = self.changes_maximised() || self.browser_maximised();
+        // A menu that asked for this may have just closed: the chat takes
+        // input again now rather than at the next frame.
+        let mode = crate::chat::Mode::of(true, self.overlays_panes());
+        let done = chat.update(cx, |chat, cx| {
+            chat.set_mode(mode, cx);
+            chat.refer(references, !covered, window, cx)
+        });
+        if done.is_ok() && !covered {
+            self.focus_selected = false;
+        }
+        done
+    }
+
+    /// [`Self::refer_in_chat`], telling the user what they can't see: that
+    /// there is no composer, or what became of a message that is covered.
+    fn refer_and_tell(&mut self, refer: &ReferInChat, window: &mut Window, cx: &mut Context<Self>) {
+        let covered = self.changes_maximised() || self.browser_maximised();
+        match self.refer_in_chat(&refer.0, window, cx) {
+            Err(why) => self.toast(why.why(), None, cx),
+            Ok(Referred::Added) if covered => {
+                self.toast("Added to your message in the chat", None, cx)
+            }
+            Ok(Referred::AlreadyThere) if covered => {
+                self.toast("Already in your message", None, cx)
+            }
+            Ok(_) => {}
+        }
+    }
+
+    /// Shows what a prompt's reference names: a turn in its session, other
+    /// changes in the changes panel. A commit's hash is copied.
+    fn show_git_reference(
+        &mut self,
+        show: &ShowGitReference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use chasm_model::{ChangesReference, GitReference};
+        let scope = match &show.0 {
+            GitReference::Turn(t) => {
+                let mention = chasm_model::SessionMention {
+                    session: t.session,
+                    turn: t.turn,
+                };
+                if let Err(why) = self.show_session_link(mention, cx) {
+                    self.hint(why, cx);
+                }
+                return;
+            }
+            GitReference::Commit(c) => return self.copy(c.hash.clone(), cx),
+            GitReference::Commits(c) => return self.copy(c.newest.hash.clone(), cx),
+            GitReference::Changes(ChangesReference::Uncommitted {}) => {
+                chasm_protocol::ChangeScope::Uncommitted {}
+            }
+            GitReference::Changes(ChangesReference::SinceBase { .. }) => {
+                chasm_protocol::ChangeScope::Branch {}
+            }
+        };
+        if let Some(worktree) = self.selected_worktree() {
+            self.open_changes_at(worktree, scope, window, cx);
+        }
+    }
+
     /// The selected agent's chat.
     fn selected_chat(&self) -> Option<&Entity<ChatView>> {
         match self.loose {
@@ -4838,6 +4917,12 @@ impl Shell {
             )
             .on_action(cx.listener(|this, _: &crate::chat::QuoteCopied, _, cx| {
                 this.toast("Quote copied", None, cx);
+            }))
+            .on_action(cx.listener(|this, refer: &ReferInChat, window, cx| {
+                this.refer_and_tell(refer, window, cx)
+            }))
+            .on_action(cx.listener(|this, show: &ShowGitReference, window, cx| {
+                this.show_git_reference(show, window, cx)
             }))
             .on_action(
                 cx.listener(|this, show: &crate::chat::ShowMentionedWorktree, _, cx| {

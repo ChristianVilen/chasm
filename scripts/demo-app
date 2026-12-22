@@ -25,6 +25,7 @@ Usage:
   scripts/demo-app scroll --state DIR X Y [--] DX DY
   scripts/demo-app wait-id|click-id --state DIR ID
   scripts/demo-app opened|port-menus|revealed|edited|clipboard --state DIR
+  scripts/demo-app refer --state DIR REFERENCE...
   scripts/demo-app close|reopen|windows --state DIR
   scripts/demo-app update --state DIR ARG...
   scripts/demo-app relaunch --state DIR state|fake PHASE
@@ -327,6 +328,9 @@ permission:
                starts no editor.
   revealed     Print the paths the app was asked to reveal in the file
                manager, space separated. A controlled app reveals none.
+  refer        Refer to changes in git in the selected chat, as the
+               changes panel does. REFERENCE is one as a prompt has it:
+               '@commit:{"hash":"6c15e8d","subject":"fix typo"}'.
   clipboard    Print the clipboard's text as a JSON string, or null.
   update       Read or drive the app's updater, and print its state
                after: `update state`; `check`, `open`, `whats-new` and
@@ -412,7 +416,7 @@ orig_args=("$@")
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | edited | clipboard | close | reopen | windows | update | relaunch | browser | page | cli | drag | release | paste | drop | pick | shot | frames | back | \
+  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | edited | clipboard | refer | close | reopen | windows | update | relaunch | browser | page | cli | drag | release | paste | drop | pick | shot | frames | back | \
     shoot | scene | undo-scene | scan | scan-shots | pause | play | __inner)
     command=$1
     shift
@@ -1242,9 +1246,9 @@ if ! $linux && [[ -z ${RROUTE_SIDE-} ]]; then
 fi
 
 case "$command" in
-  front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | edited | clipboard | close | reopen | windows | update | relaunch | drag | release | paste | drop | pick | shot | frames | back)
+  front | keys | move | click | scroll | wait-id | click-id | opened | port-menus | revealed | edited | clipboard | refer | close | reopen | windows | update | relaunch | drag | release | paste | drop | pick | shot | frames | back)
     case "$command:${#args[@]}" in
-      front:0 | back:0 | opened:0 | port-menus:0 | revealed:0 | clipboard:0 | edited:0 | close:0 | reopen:0 | windows:0 | update:[1-9]* | relaunch:[1-9]* | keys:[1-9]* | shot:1 | move:[23] | click:[234] | scroll:4 | drag:4 | drag:5 | release:2) ;;
+      front:0 | back:0 | opened:0 | port-menus:0 | revealed:0 | clipboard:0 | edited:0 | close:0 | reopen:0 | windows:0 | update:[1-9]* | relaunch:[1-9]* | refer:[1-9]* | keys:[1-9]* | shot:1 | move:[23] | click:[234] | scroll:4 | drag:4 | drag:5 | release:2) ;;
       wait-id:1 | click-id:1 | paste:1 | drop:[3-9]* | drop:[1-9][0-9]* | pick:[1-9]* | frames:[3-9]* | frames:[1-9][0-9]*) ;;
       *) state="" ;;
     esac
@@ -1302,6 +1306,7 @@ case "$command" in
         control "$command ${args[*]}" >/dev/null
         ;;
       opened | port-menus | clipboard | reopen | windows) control "$command" ;;
+      refer) control "refer ${args[*]}" >/dev/null ;;
       close) control close >/dev/null ;;
       revealed | edited) control "$command" ;;
       update | relaunch) control "$command ${args[*]}" ;;

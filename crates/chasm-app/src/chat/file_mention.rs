@@ -324,7 +324,7 @@ pub fn segments(
     out
 }
 
-/// Chips for paths, sessions and worktrees in prompt `doc`, keyed by the
+/// Chips for paths, sessions, worktrees and git references in prompt `doc`, keyed by the
 /// address of each plain text run. Paths resolve from `cwd` if known.
 pub fn prompt_chips(
     doc: &markup::Document,
@@ -366,6 +366,7 @@ pub fn prompt_chips(
                     self::segments(&m.look(kind).editable(), zoom, open, Some(menu))
                 }
                 Token::Worktree(w) => super::worktree_mention::segments(w, zoom),
+                Token::Git(r) => super::git_mention::segments(r, zoom),
                 Token::Session(id) => super::session_mention::segments(*id, zoom, cx),
                 _ => continue,
             };
