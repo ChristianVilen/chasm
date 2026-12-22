@@ -138,6 +138,7 @@ impl Shell {
             worktree: worktree.clone(),
             onto: None,
             from: None,
+            set_aside: None,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.rebasing.insert(
@@ -167,6 +168,7 @@ impl Shell {
                         onto,
                         moved,
                         commits,
+                        ..
                     }),
                 ..
             } => {
@@ -174,7 +176,7 @@ impl Shell {
             }
             ActResult::Done { .. } => {}
             ActResult::Rejected {
-                reason: Rejection::RebaseStopped { onto, conflicts },
+                reason: Rejection::RebaseStopped { onto, conflicts, .. },
             } => {
                 self.notice = Some(Notice::RebaseStopped {
                     text: stopped(&rebasing.label, onto, conflicts),

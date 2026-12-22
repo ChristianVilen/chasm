@@ -191,7 +191,7 @@ struct Effects {
 
 /// Whether `result` is left unstored as a receipt, so sending the action
 /// again decides it anew.
-fn retryable(result: &ActResult) -> bool {
+pub(crate) fn retryable(result: &ActResult) -> bool {
     matches!(
         result,
         ActResult::Rejected {
@@ -1452,6 +1452,7 @@ fn decide(
         | Action::UnlockWorktree { .. }
         | Action::SetWorktreeBase { .. }
         | Action::RebaseWorktree { .. }
+        | Action::Git { .. }
         | Action::MergeWorktree { .. }
         | Action::OpenProject { .. }
         | Action::CreateProject { .. }

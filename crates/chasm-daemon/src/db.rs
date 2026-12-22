@@ -47,6 +47,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0029_github_inbox.sql"),
     include_str!("../migrations/0030_github_issue_worktrees.sql"),
     include_str!("../migrations/0031_early_worktrees.sql"),
+    include_str!("../migrations/0032_git_ops.sql"),
 ];
 
 #[derive(Debug)]
@@ -240,6 +241,7 @@ mod tests {
                 "draft_stash",
                 "drafts",
                 "dropped_refs",
+                "git_ops",
                 "github_inbox",
                 "github_issue_worktrees",
                 "github_seen",
@@ -514,6 +516,30 @@ mod tests {
 
     /// A project's profile survives the migrations after it was set,
     /// including one the user is yet to choose.
+    #[test]
+    fn git_ops_start_empty_on_upgrade() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..31] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 31).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, created_at) \
+             VALUES ('s', 'default', '/repo', 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open(&path).unwrap();
+        let count = |table: &str| -> u32 {
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            conn.query_row(&sql, [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((count("sessions"), count("git_ops")), (1, 0));
+    }
+
     #[test]
     fn projects_keep_their_profiles_through_later_migrations() {
         let tmp = tempfile::tempdir().unwrap();

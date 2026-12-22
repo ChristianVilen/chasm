@@ -1,0 +1,18 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FA",
+    "action": {
+      "Git": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        },
+        "act": {
+          "UndoDiscard": {
+            "discard": "01JEB6Q8Z3M4N5P6Q7R8S9T0VX"
+          }
+        }
+      }
+    }
+  }
+}

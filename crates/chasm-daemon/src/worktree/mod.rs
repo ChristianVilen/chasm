@@ -61,6 +61,9 @@
 //! prompt ([`crate::report::landed`]). A merge the app asked for isn't tied
 //! to its connection. The [`board`] publishes where each merge is on the Index, waiting ones
 //! included, and how it ended.
+//!
+//! The git tool's writes, `Action::Git` and a rebase that sets changes
+//! aside, are detached and hold their worktree too ([`git`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -102,6 +105,7 @@ use crate::{Shared, now_ms};
 mod board;
 mod exec;
 mod fetch;
+pub(crate) mod git;
 mod land;
 mod naming;
 mod plan;

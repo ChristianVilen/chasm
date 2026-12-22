@@ -59,6 +59,9 @@
 //! - **checkpoints** of the prompts a rewind discarded, and its undo ref,
 //!   once it can't be undone ([`crate::checkpoints::stale`]), whatever
 //!   their age.
+//! - **uncommitted changes** a discard or a rebase of the git tool took,
+//!   after thirty days, but not those a rebase set aside that never went
+//!   back ([`crate::worktree::git::prune`]).
 //!
 //! Transcripts (the runs' files) and rows bounded by the number of
 //! sessions, terminals and projects are kept: sessions are deleted only by
@@ -162,7 +165,9 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     let (files, bytes) = attachment_files(shared, cutoff).map_err(|e| e.to_string())?;
     pruned.attachments = files;
     pruned.file_bytes += bytes;
-    pruned.checkpoints = crate::checkpoints::stale(shared)? + crate::rewind::delete_dropped(shared);
+    pruned.checkpoints = crate::checkpoints::stale(shared)?
+        + crate::rewind::delete_dropped(shared)
+        + crate::worktree::git::prune(shared, now)?;
     Ok(pruned)
 }
 

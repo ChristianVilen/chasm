@@ -1,0 +1,35 @@
+{
+  "FetchResult": {
+    "req": 43,
+    "body": {
+      "Ok": {
+        "GitState": {
+          "state": {
+            "head": "5e1c309dae7f45e0f39b1bf3ac3cd9db12e7d689",
+            "branch": "fix-sidebar",
+            "version": "9f86d081884c7d659a2feaa0c55ad015",
+            "files": [
+              {
+                "path": "src/lib.rs",
+                "version": "9f86d081884c7d659a2feaa0c55ad015"
+              }
+            ],
+            "omitted": 2,
+            "set_aside": [
+              {
+                "rebase": "01JEB6Q8Z3M4N5P6Q7R8S9T0VX",
+                "branch": "fix-sidebar",
+                "files": [
+                  "src/lib.rs"
+                ]
+              }
+            ],
+            "discard": "01JEB6Q8Z3M4N5P6Q7R8S9T0VX",
+            "rebase": "01JEB6Q8Z3M4N5P6Q7R8S9T0VX",
+            "first_remote": "origin"
+          }
+        }
+      }
+    }
+  }
+}

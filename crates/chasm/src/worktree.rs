@@ -463,6 +463,7 @@ fn rebase(
         worktree,
         onto,
         from: caller(),
+        set_aside: None,
     };
     match Chasmd::connect(paths)?.act(action)? {
         ActResult::Done {
@@ -472,6 +473,7 @@ fn rebase(
                     onto,
                     moved,
                     commits,
+                    ..
                 }),
             ..
         } => {

@@ -1363,6 +1363,16 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 move || crate::worktree::fetch(&job_shared, &what, None),
             );
         }
+        FetchReq::GitState { worktree } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || crate::worktree::git::state(&job_shared, &worktree),
+            );
+        }
         FetchReq::GithubInbox { project } => {
             // Read again for the next one; this answers with what is known.
             let _ = (shared.publisher.inbox).send(inbox::InboxMsg::Opened(project.clone()));

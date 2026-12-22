@@ -1,0 +1,18 @@
+{
+  "Ack": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FA",
+    "result": {
+      "Rejected": {
+        "reason": {
+          "Git": {
+            "Push": {
+              "Moved": {
+                "commit": "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

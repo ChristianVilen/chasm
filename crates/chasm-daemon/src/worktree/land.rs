@@ -130,11 +130,24 @@ pub(super) struct Hold<'a> {
     wait: Option<&'a Conn>,
 }
 
-impl Hold<'_> {
+impl<'a> Hold<'a> {
+    /// A hold on nothing yet, for `action`, which isn't a merge.
+    pub(super) fn new(shared: &'a Arc<Shared>, action: ActionId) -> Self {
+        Self {
+            shared,
+            action,
+            target: None,
+            turn: None,
+            canceled: false,
+            ended: None,
+            wait: None,
+        }
+    }
+
     /// Holds the worktree at `path` too, as `role`, unless an operation,
     /// another rebase, merge or unlock, or a rewind or undo putting files
     /// back is there.
-    fn add(&mut self, path: &Path, role: CheckoutRole) -> Result<(), Rejection> {
+    pub(super) fn add(&mut self, path: &Path, role: CheckoutRole) -> Result<(), Rejection> {
         let path = chasm_core::os::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let ops = &self.shared.worktree_ops;
         let mine = (ops.held.lock().unwrap().get(&self.action))
@@ -348,7 +361,7 @@ fn agent_at_work(
 
 /// [`agent_at_work`], or one whose prompt went out and hasn't started its
 /// turn yet. While the checkout is held no other prompt goes out there.
-fn agent_at_work_or_starting(
+pub(super) fn agent_at_work_or_starting(
     shared: &Shared,
     path: &Path,
     from: Option<SessionId>,
@@ -380,7 +393,7 @@ fn agent_at_work_or_starting(
 
 /// Refuses a merge or rebase for `at_work` in the worktree at `path`;
 /// `rebase_onto` as [`BusyAgent::rebase_onto`](chasm_protocol::BusyAgent).
-fn busy_with(
+pub(super) fn busy_with(
     path: &Path,
     (session, reason): (SessionId, BusyReason),
     rebase_onto: Option<String>,
@@ -409,7 +422,7 @@ fn agents_busy(shared: &Shared, path: &Path, from: Option<SessionId>) -> Result<
 
 /// The project of `worktree`, the worktree as git lists it, and the tools
 /// to run git with.
-fn located(
+pub(super) fn located(
     shared: &Shared,
     worktree: &chasm_protocol::WorktreeRef,
 ) -> Result<(Catalog, chasm_catalog::Worktree, Tools), ActResult> {
@@ -494,6 +507,7 @@ pub(super) fn rebase(
                 onto: done.onto,
                 moved: done.before != done.after,
                 commits: done.commits,
+                set_aside: None,
             }),
             draft_rev: None,
         },
@@ -506,6 +520,7 @@ pub(super) fn rebase(
                             .unwrap_or_default(),
                     },
                     conflicts,
+                    set_aside: false,
                 })
             }
             _ => tail.failed(e),

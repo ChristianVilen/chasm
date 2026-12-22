@@ -1,0 +1,17 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FA",
+    "action": {
+      "RebaseWorktree": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        },
+        "set_aside": {
+          "version": "9f86d081884c7d659a2feaa0c55ad015",
+          "onto": "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0"
+        }
+      }
+    }
+  }
+}

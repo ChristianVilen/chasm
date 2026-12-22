@@ -1,0 +1,37 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FA",
+    "action": {
+      "Git": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        },
+        "act": {
+          "Discard": {
+            "head": "5e1c309dae7f45e0f39b1bf3ac3cd9db12e7d689",
+            "branch": "fix-sidebar",
+            "what": {
+              "Hunk": {
+                "file": {
+                  "path": "src/lib.rs",
+                  "version": "9f86d081884c7d659a2feaa0c55ad015"
+                },
+                "old_path": "src/old.rs",
+                "hunk": {
+                  "old_start": 3,
+                  "new_start": 3,
+                  "lines": [
+                    " a",
+                    "-b",
+                    "+c"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

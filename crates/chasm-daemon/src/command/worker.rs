@@ -369,7 +369,11 @@ pub(crate) fn act_detached(
             Err(_) => internal("the action panicked".to_string()),
         };
         if !retryable(&result) {
-            let stored = shared.with_db(|db| store_receipt(db, action_id, &hash, &result));
+            // Work that records what it did stores its receipt with it.
+            let stored = shared.with_db(|db| match receipt(db, action_id, &hash)? {
+                None => store_receipt(db, action_id, &hash, &result),
+                Some(_) => Ok(()),
+            });
             if let Err(e) = stored {
                 eprintln!("chasmd: cannot store the receipt of {action_id}: {e}");
             }

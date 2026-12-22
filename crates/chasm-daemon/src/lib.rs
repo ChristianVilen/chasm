@@ -502,6 +502,8 @@ impl Daemon {
         self.shared.take_lease();
         let mut errors = recovery::recover_all(&self.shared);
         errors.extend(worktree::reconcile(&self.shared));
+        let _ = chasm_worktree::HALFWAY.set(kill_point);
+        worktree::git::recover(&self.shared);
         // After worktree removals settle: theirs is recorded in snapshots.
         merge_removal::reconcile(&self.shared);
         // After reconciling: an interrupted removal's worktree is in the

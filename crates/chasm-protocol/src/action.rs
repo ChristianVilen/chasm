@@ -615,6 +615,13 @@ pub enum Action {
     /// uncommitted changes, an operation in progress, or git failing. A
     /// conflict stops the rebase and leaves it in the worktree to resolve:
     /// [`Rejection::RebaseStopped`]. Done with [`Created::Rebased`].
+    ///
+    /// With `set_aside`, uncommitted changes are kept, taken out of the
+    /// files and put back on the rebased commits, and the rebase can be
+    /// undone ([`crate::GitAct::UndoRebase`]). If they conflict with those
+    /// commits, the rebase stands and they stay aside
+    /// ([`crate::Returned::Kept`]) until [`crate::GitAct::PutBack`]. If the
+    /// rebase stops, they wait for its end.
     RebaseWorktree {
         worktree: WorktreeRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -623,6 +630,13 @@ pub enum Action {
         /// doesn't make the worktree busy.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set_aside: Option<crate::SeenRebase>,
+    },
+    /// A write of the git tool.
+    Git {
+        worktree: WorktreeRef,
+        act: crate::GitAct,
     },
     /// Merges the worktree's branch into `into`, else its base, by
     /// fast-forward after the config's `pre_merge` hooks (unless
@@ -1179,7 +1193,11 @@ pub enum Created {
         /// The branch's commits beyond `onto`, if git counted them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         commits: Option<u64>,
+        /// What became of the changes set aside, if there were any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set_aside: Option<Box<crate::Returned>>,
     },
+    Git(crate::GitDone),
     /// What a `MergeWorktree` did: `into` gained `commits`, the commits of
     /// `branch` it lacked, if git counted them; `rebased` says whether the
     /// branch was rebased onto it first. `moved` is false when `into` had
@@ -1395,11 +1413,14 @@ pub enum Rejection {
     },
     /// A rebase onto `onto` stopped at a conflict, left in progress in the
     /// worktree for the user to resolve or abort; `conflicts` are the files
-    /// in conflict.
+    /// in conflict. With `set_aside`, uncommitted changes wait for its end.
     RebaseStopped {
         onto: String,
         conflicts: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        set_aside: bool,
     },
+    Git(crate::GitRefused),
     /// A merge into `into` needed a rebase onto it that conflicts in
     /// `conflicts`; the rebase was aborted, so neither branch changed.
     MergeConflict {

@@ -1,0 +1,18 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FA",
+    "action": {
+      "Git": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        },
+        "act": {
+          "ContinueRebase": {
+            "version": "9f86d081884c7d659a2feaa0c55ad015"
+          }
+        }
+      }
+    }
+  }
+}

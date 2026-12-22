@@ -14,6 +14,7 @@ mod config;
 mod direnv;
 mod fds;
 mod git_calls;
+mod git_tool;
 mod github_inbox;
 mod jobs;
 mod live;

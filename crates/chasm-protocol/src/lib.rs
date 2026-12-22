@@ -65,6 +65,7 @@
 mod action;
 pub mod ctl;
 mod fetch;
+mod git;
 mod impact;
 mod index;
 pub mod interaction;
@@ -87,6 +88,7 @@ pub use chasm_model::{
     WindowId,
 };
 pub use fetch::*;
+pub use git::*;
 pub use impact::*;
 pub use index::*;
 pub use jobs::*;

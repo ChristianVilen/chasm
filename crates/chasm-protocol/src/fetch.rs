@@ -243,6 +243,8 @@ pub enum FetchReq {
     /// asked while it shows the worktree's changes and reads them again
     /// when `moved` grows.
     FilesMoved { worktree: WorktreeRef, seen: u64 },
+    /// What the git tool's writes name ([`crate::GitAct`]).
+    GitState { worktree: WorktreeRef },
     /// The commits of `worktree` against its base, with what the timeline
     /// of its changes shows of them. Read again when
     /// [`FetchReq::FilesMoved`] says something moved: commits, the branch,
@@ -433,6 +435,9 @@ pub enum FetchBody {
     FilesMovedEnded {},
     WorktreeHistory {
         history: Box<WorktreeHistory>,
+    },
+    GitState {
+        state: Box<crate::GitState>,
     },
 }
 

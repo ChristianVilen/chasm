@@ -3833,6 +3833,7 @@ fn rebase(worktree: WorktreeRef) -> Action {
         worktree,
         onto: None,
         from: None,
+        set_aside: None,
     }
 }
 
@@ -4002,6 +4003,7 @@ fn an_agent_mid_turn_may_rebase_its_own_worktree() {
         worktree,
         onto: None,
         from: Some(session),
+        set_aside: None,
     };
     match app.act(own) {
         ActResult::Done {

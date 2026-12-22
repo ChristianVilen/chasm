@@ -38,6 +38,7 @@ fn act_timeout(action: &Action) -> Duration {
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }
         | Action::RebaseWorktree { .. }
+        | Action::Git { .. }
         | Action::MergeWorktree { .. } => WORKTREE_TIMEOUT,
         _ => TIMEOUT,
     }
