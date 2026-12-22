@@ -77,7 +77,9 @@ The panel shows a file tree alongside a syntax-highlighted diff (unified or side
 
 Clicking a file link in a chat opens that file directly in the panel's read-only viewer at the cited line, and you can toggle straight to its diff if the branch modified it.
 
-To give targeted feedback, click any line in the diff to add an inline comment. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send comments** to deliver all of them to the agent as one structured prompt (queued automatically if the agent is still busy).
+To give targeted feedback, click any line in the diff to write an inline comment. Press `↩` or click **Add comment** to collect it. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send to** followed by the agent's name to deliver all of them as one structured prompt.
+
+To send a single comment right away, press `⌘↩` (`Ctrl+Enter` on Linux/Windows) or click **Send** in the comment box. Comments you've already collected stay unsent. Either way, the prompt is queued automatically if the agent is still busy.
 
 ![Changes panel showing Branch, Uncommitted, and Turn diff scopes beside an agent chat](../../assets/screenshots/diff-review.png)
 

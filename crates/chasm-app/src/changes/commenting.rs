@@ -190,45 +190,22 @@ impl ChangesView {
         cx.notify();
     }
 
-    pub(super) fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The comment being written as it would be saved, unless it has no
+    /// text. One that edits a saved comment has its id.
+    fn draft_comment(&self, cx: &App) -> Option<Comment> {
+        let drafting = self.drafting.as_ref()?;
         let text = self.editor.read(cx).text().trim().to_owned();
-        let (Some(drafting), Some(worktree)) = (self.drafting.take(), self.worktree.clone()) else {
-            return;
-        };
-        if text.is_empty() {
-            self.drafting = Some(drafting);
-            return;
-        }
-        let path = drafting.path.clone();
-        let list = self.comments.entry(worktree).or_default();
-        match drafting
-            .edit
-            .and_then(|id| list.iter_mut().find(|c| c.id == id))
-        {
-            Some(comment) => {
-                comment.anchor = drafting.anchor;
-                comment.text = text;
-            }
-            None => {
-                self.next_id += 1;
-                list.push(Comment {
-                    id: self.next_id,
-                    scope: drafting.scope,
-                    path: drafting.path,
-                    anchor: drafting.anchor,
-                    text,
-                });
-            }
-        }
-        self.outcome = None;
-        self.editor.update(cx, |e, cx| e.set_text("", cx));
-        window.focus(&self.focus, cx);
-        self.relist_path(&path);
-        self.release(cx);
-        cx.notify();
+        (!text.is_empty()).then(|| Comment {
+            id: drafting.edit.unwrap_or(self.next_id + 1),
+            scope: drafting.scope.clone(),
+            path: drafting.path.clone(),
+            anchor: drafting.anchor.clone(),
+            text,
+        })
     }
 
-    pub(super) fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the comment being written, and gives the diff the keys.
+    fn close_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gone = self.drafting.take();
         self.editor.update(cx, |e, cx| e.set_text("", cx));
         window.focus(&self.focus, cx);
@@ -237,6 +214,58 @@ impl ChangesView {
         }
         self.release(cx);
         cx.notify();
+    }
+
+    pub(super) fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(comment), Some(worktree)) = (self.draft_comment(cx), self.worktree.clone())
+        else {
+            return;
+        };
+        self.next_id = self.next_id.max(comment.id);
+        let list = self.comments.entry(worktree).or_default();
+        match list.iter_mut().find(|c| c.id == comment.id) {
+            Some(saved) => *saved = comment,
+            None => list.push(comment),
+        }
+        self.outcome = None;
+        self.close_draft(window, cx);
+    }
+
+    /// Sends the comment being written by itself, leaving the saved ones,
+    /// but for the one it edits, which goes with it. It stays open if it
+    /// can't be sent, and is saved if chasmd refuses it.
+    pub(super) fn send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(comment), Some(worktree)) = (self.draft_comment(cx), self.worktree.clone())
+        else {
+            return;
+        };
+        let saved = self.pending().iter().position(|c| c.id == comment.id);
+        let at = saved.unwrap_or(self.pending().len());
+        let sent = match &self.recipient {
+            None => Err("no agent works in this worktree"),
+            Some(_) if self.sending.is_some() => Err("other comments are still on their way"),
+            Some(to) => {
+                let (id, to) = (to.id, to.title.clone());
+                self.dispatch(id, to, worktree.clone(), vec![comment.clone()], at, cx)
+                    .map_err(|_| "it can't be sent now")
+            }
+        };
+        if let Err(why) = sent {
+            self.outcome = Some((format!("Not sent: {why}."), false));
+            return cx.notify();
+        }
+        self.next_id = self.next_id.max(comment.id);
+        if let (Some(at), Some(list)) = (saved, self.comments.get_mut(&worktree)) {
+            list.remove(at);
+        }
+        self.outcome = None;
+        self.close_draft(window, cx);
+    }
+
+    pub(super) fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Why it couldn't be sent goes with it.
+        self.outcome.take_if(|(_, ok)| !*ok);
+        self.close_draft(window, cx);
     }
 
     pub(super) fn remove_comment(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -284,29 +313,46 @@ impl ChangesView {
         }
         let comments = self.comments.remove(&worktree).unwrap_or_default();
         self.relist();
-        let text = comments::prompt(&comments);
-        let id = self
-            .actions
-            .update(cx, |a, cx| a.send_text(recipient.id, text, cx));
-        match id {
-            Some(id) => {
+        let (id, to) = (recipient.id, recipient.title);
+        match self.dispatch(id, to, worktree.clone(), comments, 0, cx) {
+            Ok(()) => {
                 if self.maximised {
                     cx.emit(ChangesEvent::Maximise(false));
                 }
-                self.sending = Some(Sending {
-                    id,
-                    worktree,
-                    to: recipient.title,
-                    comments,
-                });
             }
-            None => {
+            Err(comments) => {
                 self.comments.insert(worktree, comments);
                 self.relist();
                 self.outcome = Some(("They can't be sent now.".into(), false));
             }
         }
         cx.notify();
+    }
+
+    /// Sends `comments` on `worktree` to the agent `id`, titled `to`, as
+    /// one prompt; refused by chasmd, they join the saved ones at `at`.
+    /// Gives them back if they can't be sent now.
+    fn dispatch(
+        &mut self,
+        id: SessionId,
+        to: String,
+        worktree: WorktreeRef,
+        comments: Vec<Comment>,
+        at: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Vec<Comment>> {
+        let text = comments::prompt(&comments);
+        let Some(id) = self.actions.update(cx, |a, cx| a.send_text(id, text, cx)) else {
+            return Err(comments);
+        };
+        self.sending = Some(Sending {
+            id,
+            worktree,
+            to,
+            comments,
+            at,
+        });
+        Ok(())
     }
 
     pub(super) fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
@@ -324,7 +370,8 @@ impl ChangesView {
             ),
             ActResult::Rejected { reason } => {
                 let list = self.comments.entry(sending.worktree.clone()).or_default();
-                list.splice(0..0, sending.comments);
+                let at = sending.at.min(list.len());
+                list.splice(at..at, sending.comments);
                 self.relist();
                 (
                     format!("Not sent: {}", crate::actions::draft::describe(reason)),

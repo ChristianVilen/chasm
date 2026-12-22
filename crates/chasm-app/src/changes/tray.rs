@@ -98,13 +98,19 @@ impl ChangesView {
             div()
                 .flex_1()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
+                .map(|d| match n {
+                    0 => d.overflow_hidden().whitespace_nowrap().text_ellipsis(),
+                    _ => d.whitespace_normal(),
+                })
                 .ty(style::ty::LABEL)
                 .text_color(if *ok { style::done() } else { style::fail() })
                 .child(SharedString::from(text.clone()))
         });
+        // Beside the count and the button it would be cut short.
+        let (above, beside) = match n {
+            0 => (None, outcome),
+            _ => (outcome, None),
+        };
         let send = (n > 0).then(|| self.send_button(n, cx));
         Some(
             div()
@@ -116,6 +122,13 @@ impl ChangesView {
                 .when(self.tray_open && n > 0 || draft_away.is_some(), |d| {
                     d.child(chasm_ui::scroll_edges::shaded(list))
                 })
+                .children(above.map(|outcome| {
+                    div()
+                        .flex()
+                        .px(style::space::S12)
+                        .pt(style::space::S8)
+                        .child(outcome)
+                }))
                 .child(
                     div()
                         .flex()
@@ -125,7 +138,7 @@ impl ChangesView {
                         .pl(style::space::S6)
                         .pr(style::space::S10)
                         .children(toggle)
-                        .child(div().flex_1().min_w_0().flex().children(outcome))
+                        .child(div().flex_1().min_w_0().flex().children(beside))
                         .children(send),
                 )
                 .into_any_element(),

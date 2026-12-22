@@ -114,6 +114,8 @@ actions!(
     [
         Close,
         AddComment,
+        /// Sends the comment being written by itself.
+        SendComment,
         CancelComment,
         ToggleScope,
         PageUp,
@@ -133,6 +135,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pagedown", PageDown, panel),
         KeyBinding::new("ctrl-g", GoToLine, panel),
         KeyBinding::new("enter", AddComment, Some(comment.as_str())),
+        KeyBinding::new(
+            chasm_editor::secondary!("enter"),
+            SendComment,
+            Some(comment.as_str()),
+        ),
         KeyBinding::new("escape", CancelComment, Some(comment.as_str())),
     ]);
     find::init(cx);
@@ -351,6 +358,8 @@ struct Sending {
     worktree: WorktreeRef,
     to: String,
     comments: Vec<Comment>,
+    /// Where among the saved comments they go back if refused.
+    at: usize,
 }
 
 /// A folder project's folder, which has no changes to show.
@@ -3390,6 +3399,210 @@ mod tests {
             assert!(view.drafting.is_none() && !view.editing());
             assert!(view.pending().is_empty());
         });
+    }
+
+    /// A diff with a comment, "saved", collected on its first line, the
+    /// panel's keys bound, and chasmd taking actions.
+    fn commented(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            let hub = SyncHub::init_offline(cx);
+            hub.update(cx, |hub, cx| {
+                let ready = chasm_client::Event::State(chasm_client::ConnState::Ready);
+                hub.apply_events(vec![chasm_client::Event::DaemonReady, ready], cx)
+            });
+            Actions::init(cx);
+            chasm_editor::init(cx);
+            init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(true)), cx);
+        });
+        listed(&view, cx);
+        patched_with(&view, &[" keep", "-old", "+new"], cx);
+        write(&view, 0, "saved", cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(saved(&view, cx), ["saved"]);
+        (view, cx)
+    }
+
+    /// Opens a comment on `row` of the first file, saying `text`.
+    fn write(view: &Entity<ChangesView>, row: usize, text: &str, cx: &mut VisualTestContext) {
+        view.update_in(cx, |view, window, cx| {
+            view.press(0, row, None, false, window, cx);
+            view.open_draft(false, window, cx);
+        });
+        typed(view, text, cx);
+        cx.run_until_parked();
+    }
+
+    fn saved(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |view, _| {
+            view.pending().iter().map(|c| c.text.clone()).collect()
+        })
+    }
+
+    /// The prompts sent, and to whom.
+    fn prompts(cx: &mut VisualTestContext) -> Vec<(ActionId, SessionId, String)> {
+        cx.update(|_, cx| {
+            (SyncHub::global(cx).read(cx).acted().iter())
+                .filter_map(|(id, action)| match action {
+                    chasm_protocol::Action::Send {
+                        session,
+                        text,
+                        mode: chasm_protocol::SendMode::Queue,
+                        ..
+                    } => Some((*id, *session, text.clone())),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn ack(action_id: ActionId, result: ActResult, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            SyncHub::global(cx).update(cx, |hub, cx| {
+                hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn outcome(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<(String, bool)> {
+        view.read_with(cx, |view, _| view.outcome.clone())
+    }
+
+    const SEND_COMMENT: &str = chasm_editor::secondary!("enter");
+
+    #[gpui::test]
+    fn a_comment_sends_by_itself_and_the_saved_ones_stay(cx: &mut TestAppContext) {
+        let (view, cx) = commented(cx);
+        write(&view, 2, "  ", cx);
+        cx.simulate_keystrokes(SEND_COMMENT);
+        assert!(prompts(cx).is_empty(), "no text, nothing sent");
+        assert!(view.read_with(cx, |view, _| view.drafting.is_some()));
+
+        typed(&view, "now", cx);
+        cx.simulate_keystrokes(SEND_COMMENT);
+        let sent = prompts(cx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1, recipient(true).id);
+        assert_eq!(
+            sent[0].2,
+            "Review comments on the uncommitted changes:\n\na.txt:2\n> +new\nnow\n"
+        );
+        assert_eq!(saved(&view, cx), ["saved"]);
+        view.update_in(cx, |view, window, _| {
+            assert!(view.drafting.is_none());
+            assert!(view.focus.is_focused(window));
+        });
+
+        // Another waits in its box until this one is acknowledged.
+        write(&view, 1, "next", cx);
+        cx.simulate_keystrokes(SEND_COMMENT);
+        assert_eq!(prompts(cx).len(), 1);
+        assert!(view.read_with(cx, |view, cx| view.draft_has_text(cx)));
+        assert_eq!(outcome(&view, cx).map(|o| o.1), Some(false));
+
+        ack(
+            sent[0].0,
+            ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+            cx,
+        );
+        assert_eq!(
+            outcome(&view, cx),
+            Some(("Sent 1 comment to agent.".to_owned(), true))
+        );
+        let button = cx.debug_bounds("changes-send-one").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        assert!(prompts(cx)[1].2.ends_with("> -old\nnext\n"));
+        assert_eq!(saved(&view, cx), ["saved"]);
+        assert_relisted(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_refused_comment_is_saved(cx: &mut TestAppContext) {
+        let (view, cx) = commented(cx);
+        write(&view, 2, "now", cx);
+        cx.simulate_keystrokes(SEND_COMMENT);
+        let id = prompts(cx)[0].0;
+        let reason = chasm_protocol::Rejection::RunUnavailable {};
+        ack(id, ActResult::Rejected { reason }, cx);
+        assert_eq!(saved(&view, cx), ["saved", "now"]);
+        let (why, ok) = outcome(&view, cx).unwrap();
+        assert!(!ok && why.starts_with("Not sent: "), "{why}");
+        let ids = view.read_with(cx, |view, _| {
+            view.pending().iter().map(|c| c.id).collect::<Vec<_>>()
+        });
+        assert_ne!(ids[0], ids[1]);
+        assert_relisted(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_comment_that_cant_be_sent_stays_in_its_box(cx: &mut TestAppContext) {
+        let (view, cx) = commented(cx);
+        write(&view, 2, "now", cx);
+        let kept = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
+            view.update_in(cx, |view, window, cx| {
+                assert_eq!(view.editor.read(cx).text(), "now");
+                assert!(view.drafting.is_some());
+                assert!(view.editor_focus.is_focused(window));
+            });
+            assert!(prompts(cx).is_empty());
+            assert_eq!(saved(view, cx), ["saved"]);
+        };
+        view.update(cx, |view, cx| view.set_target(Some(worktree()), None, cx));
+        cx.simulate_keystrokes(SEND_COMMENT);
+        kept(&view, cx);
+        assert_eq!(
+            outcome(&view, cx),
+            Some((
+                "Not sent: no agent works in this worktree.".to_owned(),
+                false
+            ))
+        );
+
+        // Nor without chasmd.
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx)
+        });
+        cx.update(|_, cx| {
+            let gone = chasm_client::Event::State(chasm_client::ConnState::Disconnected);
+            SyncHub::global(cx).update(cx, |hub, cx| hub.apply_events(vec![gone], cx))
+        });
+        cx.simulate_keystrokes(SEND_COMMENT);
+        kept(&view, cx);
+        assert_eq!(
+            outcome(&view, cx),
+            Some(("Not sent: it can't be sent now.".to_owned(), false))
+        );
+        // Dropped, why it wasn't sent goes too.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(outcome(&view, cx), None);
+    }
+
+    #[gpui::test]
+    fn an_edited_comment_sent_leaves_the_saved_ones(cx: &mut TestAppContext) {
+        let (view, cx) = commented(cx);
+        write(&view, 2, "other", cx);
+        cx.simulate_keystrokes("enter");
+        let id = view.read_with(cx, |view, _| view.pending()[0].id);
+        view.update_in(cx, |view, window, cx| view.edit_comment(id, window, cx));
+        typed(&view, "edited", cx);
+        cx.simulate_keystrokes(SEND_COMMENT);
+        assert_eq!(saved(&view, cx), ["other"]);
+        let sent = prompts(cx);
+        assert!(sent[0].2.ends_with("\nedited\n") && !sent[0].2.contains("saved"));
+
+        // Refused, it comes back where it was, as edited.
+        let reason = chasm_protocol::Rejection::RunUnavailable {};
+        ack(sent[0].0, ActResult::Rejected { reason }, cx);
+        assert_eq!(saved(&view, cx), ["edited", "other"]);
+        assert_eq!(view.read_with(cx, |view, _| view.pending()[0].id), id);
+        assert_relisted(&view, cx);
     }
 
     /// A file's path copies from the worktree's root, its button saying

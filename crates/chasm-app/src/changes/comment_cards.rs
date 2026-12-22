@@ -2,6 +2,7 @@
 //! written.
 
 use super::*;
+use crate::chat::ui::{Tone, button};
 
 impl ChangesView {
     /// A saved comment under its last line: where it is, then its text,
@@ -67,10 +68,19 @@ impl ChangesView {
             return div().into_any_element();
         };
         let editing = drafting.edit.is_some();
+        let send = chasm_editor::by_platform!("⌘↵", "Ctrl+↵");
+        let hint = if editing {
+            format!("↵ save · {send} send · ⇧↵ new line · esc cancel")
+        } else {
+            format!("↵ add · {send} send · ⇧↵ new line · esc drop")
+        };
         let right = self.split_on && drafting.anchor.side == Some(Side::New);
         let card = bubble()
             .key_context(COMMENT_CONTEXT)
             .on_action(cx.listener(|this, _: &AddComment, window, cx| this.add_comment(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &SendComment, window, cx| this.send_comment(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &CancelComment, window, cx| this.cancel_comment(window, cx)),
             )
@@ -92,45 +102,51 @@ impl ChangesView {
                     .child(self.editor.clone()),
             )
             .child(
+                // Too narrow for both, the buttons go under the hint.
                 div()
                     .mt(style::space::S6)
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(style::space::S8)
                     .ty(style::ty::MICRO)
                     .text_color(style::faint())
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .flex_grow(1.)
+                            .max_w_full()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(if editing {
-                                "↵ save · ⇧↵ new line · esc cancel"
-                            } else {
-                                "↵ add · ⇧↵ new line · esc drop"
-                            }),
+                            .child(hint),
                     )
                     .child(
-                        crate::chat::ui::button(
-                            "changes-cancel",
-                            "Cancel",
-                            crate::chat::ui::Tone::Secondary,
-                            true,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.cancel_comment(window, cx)),
-                        ),
-                    )
-                    .child(
-                        crate::chat::ui::button(
-                            "changes-add",
-                            if editing { "Save" } else { "Add comment" },
-                            crate::chat::ui::Tone::Primary,
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
+                        div()
+                            .max_w_full()
+                            .ml_auto()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(style::space::S8)
+                            .child(
+                                button("changes-cancel", "Cancel", Tone::Secondary, true).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.cancel_comment(window, cx)
+                                    }),
+                                ),
+                            )
+                            .child(self.send_comment_button(cx))
+                            .child(
+                                button(
+                                    "changes-add",
+                                    if editing { "Save" } else { "Add comment" },
+                                    Tone::Primary,
+                                    true,
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.add_comment(window, cx)),
+                                ),
+                            ),
                     ),
             );
         if self.nudged == 0 {
@@ -146,5 +162,32 @@ impl ChangesView {
             },
         );
         beside(right, card)
+    }
+
+    /// The button that sends the comment being written by itself, and
+    /// says why it can't.
+    fn send_comment_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let sending = self.sending.is_some();
+        let enabled = self.recipient.is_some() && !sending && self.draft_has_text(cx);
+        let tip = match &self.recipient {
+            None => "No agent works in this worktree".to_owned(),
+            Some(_) if sending => "Other comments are still on their way".to_owned(),
+            Some(to) => format!(
+                "Send only this comment to {}{}",
+                to.title,
+                if to.working {
+                    ", queued until it finishes"
+                } else {
+                    ""
+                }
+            ),
+        };
+        button("changes-send-one", "Send", Tone::Secondary, enabled)
+            .debug_selector(|| "changes-send-one".to_owned())
+            .when(!enabled, |b| b.text_color(style::faint()))
+            .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+            .when(enabled, |b| {
+                b.on_click(cx.listener(|this, _, window, cx| this.send_comment(window, cx)))
+            })
     }
 }
