@@ -10,15 +10,11 @@ license.workspace = true
 [dependencies]
 chasm-config={path="../chasm-config"}
 chasm-core = { path = "../chasm-core" }
+chasm-run = { path = "../chasm-run" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
 unicode-segmentation.workspace = true
-
-# Linux counts an unreaped zombie as a member of its process group; its
-# process table tells live members apart.
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
-chasm-run = { path = "../chasm-run" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["event", "process"] }

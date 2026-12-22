@@ -3094,6 +3094,267 @@ fn a_merge_is_told_from_its_queue_to_its_landing() {
     });
 }
 
+/// Runs in `pre_merge` with a child in its own process group, until it is
+/// stopped; for the branch `next` it passes at once.
+const ENDLESS_MERGE: &str = r#"pre_merge:
+  - |
+    [ "$CHASM_BRANCH" = next ] && exit 0
+    bash -c 'set -m; sleep 300 & echo $! > "$CHASM_PROJECT_ROOT/../child.pid"; wait' &
+    echo $$ > "$CHASM_PROJECT_ROOT/../merge.pid"
+    wait
+"#;
+
+/// Worktrees `one`, with an agent, and `next`, each a commit ahead of main.
+fn two_to_merge(fx: &Fixture, app: &mut App) -> SessionId {
+    // For chasmd's own rebases.
+    git(&fx.root, &["config", "user.name", "t"]);
+    git(&fx.root, &["config", "user.email", "t@t"]);
+    let (_, agent) = created(&app.act(fx.create("one", true)));
+    created(&app.act(fx.create("next", false)));
+    for name in ["one", "next"] {
+        let wt = fx.path(name);
+        fs::write(wt.join(name), "x\n").unwrap();
+        git(&wt, &["add", name]);
+        git(&wt, &["commit", "-q", "-m", name]);
+    }
+    agent.expect("an agent")
+}
+
+/// A merge of `name` as `chasm worktree merge` asks for one, on a
+/// connection of its own.
+fn cli_merge(fx: &Fixture, name: &str, from: Option<SessionId>, remove: bool) -> (App, ActionId) {
+    let cli = App::with_kind(&fx.live, ClientKind::Ctl);
+    let id = chasm_client::new_action_id();
+    let action = Action::MergeWorktree {
+        worktree: fx.worktree(name),
+        wait: true,
+        into: None,
+        rebase: Some(true),
+        no_verify: false,
+        from,
+        remove,
+    };
+    cli.client.act_with_id(id, action);
+    (cli, id)
+}
+
+fn merge_row(app: &App, index: TopicHandle, branch: &str) -> Option<chasm_protocol::MergeState> {
+    (index_rows(app, index).into_iter()).find_map(|r| match r {
+        Row::WorktreeMerge(m) if m.branch == branch => Some(m.state),
+        _ => None,
+    })
+}
+
+/// The worktree `name` is on its branch, with nothing uncommitted and no
+/// rebase under way, and has the file it committed.
+fn assert_untouched(fx: &Fixture, name: &str) {
+    let wt = fx.path(name);
+    assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+    assert_eq!(git(&wt, &["symbolic-ref", "--short", "HEAD"]), name);
+    let rebase = git(&wt, &["rev-parse", "--git-path", "rebase-merge"]);
+    assert!(!wt.join(rebase).exists());
+    assert!(wt.join(name).exists());
+}
+
+/// What `session`'s agent is to be told ahead of its next prompt.
+fn told(fx: &Fixture, session: SessionId) -> Vec<String> {
+    let db = fx.live.env.db();
+    let mut stmt = db
+        .prepare("SELECT told FROM stopped_jobs WHERE session_id = ?1 AND told IS NOT NULL")
+        .unwrap();
+    stmt.query_map([session.to_string()], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// A merge whose command goes away while its hook runs is canceled: the
+/// hook stops with its children, main stays, the row clears rather than
+/// tell of a failure, and the merge behind it goes. One canceled while it
+/// waited never ran.
+#[test]
+fn a_merge_is_canceled_with_its_hook_when_its_command_goes_away() {
+    let fx = Fixture::with_config(60_000, ENDLESS_MERGE);
+    let mut observer = App::new(&fx.live);
+    let index = observer.subscribe(Topic::Index {});
+    let agent = two_to_merge(&fx, &mut observer);
+    created(&observer.act(fx.create("waited", false)));
+    let main = git(&fx.root, &["rev-parse", "main"]);
+
+    let (one, _) = cli_merge(&fx, "one", Some(agent), true);
+    let hook = wait_for_pid("the hook", &fx.dir.join("merge.pid"));
+    let child = wait_for_pid("the hook's child", &fx.dir.join("child.pid"));
+    observer.wait("its row", |app| merge_row(app, index, "one").is_some());
+    let (waited, _) = cli_merge(&fx, "waited", None, false);
+    observer.wait("one waits", |app| merge_row(app, index, "waited").is_some());
+    let (mut next, next_id) = cli_merge(&fx, "next", None, false);
+    observer.wait("two wait", |app| merge_row(app, index, "next").is_some());
+    drop(waited);
+    observer.wait("the waiting one left", |app| {
+        merge_row(app, index, "waited").is_none()
+    });
+    assert_eq!(git(&fx.root, &["rev-parse", "main"]), main);
+    assert!(alive(hook) && alive(child));
+
+    let mut failed = false;
+    drop(one);
+    observer.wait("its row to clear", |app| {
+        let row = merge_row(app, index, "one");
+        failed |= matches!(row, Some(chasm_protocol::MergeState::Failed(_)));
+        row.is_none()
+    });
+    assert!(!failed, "a cancel is no failure");
+    wait_until("the hook and its child to stop", || {
+        !alive(hook) && !alive(child)
+    });
+    assert_untouched(&fx, "one");
+    done(&next.ack(next_id));
+    let landed = git(&fx.root, &["log", "--format=%s", &format!("{main}..main")]);
+    assert_eq!(landed, "next");
+    assert!(told(&fx, agent).is_empty());
+}
+
+/// The app's merges go on without the app, which may restart itself.
+#[test]
+fn a_merge_the_app_asked_for_outlives_its_connection() {
+    let fx = Fixture::with_config(60_000, GATED_MERGE);
+    let mut app = App::new(&fx.live);
+    two_to_merge(&fx, &mut app);
+    app.client.act(merge_into_base(fx.worktree("next")));
+    wait_for_pid("the hook", &fx.dir.join("merge.pid"));
+    drop(app);
+    std::thread::sleep(Duration::from_millis(500));
+    fs::write(fx.dir.join("release"), "").unwrap();
+    wait_until("it to land", || {
+        git(&fx.root, &["log", "-1", "--format=%s", "main"]) == "next"
+    });
+}
+
+/// Writes the git hook `name`, which says it runs in `<name>.pid` beside
+/// the project and waits for `<name>.go`.
+fn gate_git(fx: &Fixture, name: &str) {
+    let dir = fx.dir.display();
+    link_script(
+        &fx.root.join(".git/hooks").join(name),
+        &format!(
+            "#!/bin/sh\necho $$ > '{dir}/{name}.pid'\n\
+             while [ -d '{dir}' ] && [ ! -e '{dir}/{name}.go' ]; do sleep 0.05; done\n"
+        ),
+    );
+}
+
+/// A command that goes away during the rebase cancels the merge once git
+/// is through it: the worktree is on its branch with its work, main stays
+/// and no hook starts.
+#[test]
+fn a_merge_canceled_during_its_rebase_leaves_a_clean_worktree() {
+    let fx = Fixture::with_config(60_000, ENDLESS_MERGE);
+    let mut observer = App::new(&fx.live);
+    let index = observer.subscribe(Topic::Index {});
+    let agent = two_to_merge(&fx, &mut observer);
+    git(&fx.root, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+    let main = git(&fx.root, &["rev-parse", "main"]);
+    gate_git(&fx, "post-checkout");
+
+    let (one, _) = cli_merge(&fx, "one", Some(agent), true);
+    wait_for_pid("the rebase", &fx.dir.join("post-checkout.pid"));
+    observer.wait("its row", |app| merge_row(app, index, "one").is_some());
+    drop(one);
+    std::thread::sleep(Duration::from_millis(300));
+    fs::write(fx.dir.join("post-checkout.go"), "").unwrap();
+    observer.wait("its row to clear", |app| {
+        merge_row(app, index, "one").is_none()
+    });
+    assert_untouched(&fx, "one");
+    assert_eq!(git(&fx.root, &["rev-parse", "main"]), main);
+    assert!(!fx.dir.join("merge.pid").exists(), "a hook started");
+    let (mut next, next_id) = cli_merge(&fx, "next", None, false);
+    done(&next.ack(next_id));
+}
+
+/// A command that goes away as main moves, or once it has, doesn't undo
+/// the merge. Its agent hears of it with its next prompt, which nothing but
+/// the user sends; not if the removal was asked for.
+#[test]
+fn a_merge_that_landed_without_its_command_is_told_with_the_next_prompt() {
+    let fx = Fixture::with(60_000, "", &["### respond"]);
+    let mut observer = App::new(&fx.live);
+    let agent = two_to_merge(&fx, &mut observer);
+    let received =
+        || fs::read_to_string(fx.live.fake.path().join("received-0")).unwrap_or_default();
+    wait_until("the agent's first turn", || {
+        let live = fx.live.live_state(&agent.to_string());
+        live.last_turn_end.is_some()
+    });
+
+    gate_git(&fx, "post-merge");
+    let (one, _) = cli_merge(&fx, "one", Some(agent), true);
+    wait_for_pid("main to move", &fx.dir.join("post-merge.pid"));
+    drop(one);
+    std::thread::sleep(Duration::from_millis(300));
+    fs::write(fx.dir.join("post-merge.go"), "").unwrap();
+    wait_until("the note", || told(&fx, agent).len() == 1);
+    let head = git(&fx.root, &["rev-parse", "--short=7", "main"]);
+    assert_eq!(git(&fx.root, &["log", "-1", "--format=%s", "main"]), "one");
+    let note = &told(&fx, agent)[0];
+    assert!(
+        note.contains(&format!("one was merged into main at {head} (1 commit)")),
+        "{note}"
+    );
+    assert!(note.contains("the worktree wasn't removed"), "{note}");
+    assert!(fx.path("one").exists());
+
+    // Acknowledged, then gone before it asks for the removal.
+    let commit = |subject: &str| {
+        let wt = fx.path("one");
+        git(&wt, &["commit", "-q", "--allow-empty", "-m", subject]);
+    };
+    commit("again");
+    let (mut one, id) = cli_merge(&fx, "one", Some(agent), true);
+    done(&one.ack(id));
+    assert_eq!(told(&fx, agent).len(), 1, "it may yet ask");
+    drop(one);
+    wait_until("the second note", || told(&fx, agent).len() == 2);
+
+    // The removal it asks for tells how it went itself.
+    commit("removed");
+    let (mut one, id) = cli_merge(&fx, "one", Some(agent), true);
+    done(&one.ack(id));
+    let token = inspect(&mut one, fx.worktree("one")).token.unwrap();
+    fs::write(fx.path("one").join("late"), "").unwrap();
+    changed(one.act(Action::RemoveWorktree {
+        worktree: fx.worktree("one"),
+        token,
+        delete_branch: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: true,
+        },
+    }));
+    drop(one);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(told(&fx, agent).len(), 2);
+
+    assert!(!received().contains("chasm-note"), "no turn starts for it");
+    let sent = observer.act(Action::Send {
+        attachments: Vec::new(),
+        session: agent,
+        text: "what happened?".into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    });
+    done(&sent);
+    wait_until("the next prompt", || received().contains("what happened?"));
+    let received = received();
+    assert_eq!(received.matches("<chasm-note>").count(), 1, "{received}");
+    assert_eq!(
+        received.matches("was merged into main").count(),
+        2,
+        "{received}"
+    );
+}
+
 /// A failed merge tells what its failing hook printed, not one that passed
 /// before it, and is no try at a merge into another branch.
 #[test]

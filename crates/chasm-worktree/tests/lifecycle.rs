@@ -1795,6 +1795,79 @@ fn a_rebase_counts_its_commits_and_a_conflict_names_its_files() {
     );
 }
 
+/// Merges the worktree at `path`, stopping once `when` says so of a line it
+/// printed or, as "passed", of a hook that passed.
+fn merge_stopped(sb: &Sandbox, path: &Path, when: &str) -> FailKind {
+    let project = sb.project();
+    let worktrees = chasm_catalog::list_worktrees(&sb.tools, &project).unwrap();
+    let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
+    let stop = AtomicBool::new(false);
+    let saw = |what: &str| {
+        if what.starts_with(when) {
+            stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let mut ctx = StepCtx {
+        tools: &sb.tools,
+        timeout: Duration::from_secs(30),
+        stop: &stop,
+        on_line: &mut |l| saw(l),
+        on_spawn: &mut |_| {},
+    };
+    let mut progress = |p: land::Progress<'_>| {
+        if p == land::Progress::HookPassed {
+            saw("passed");
+        }
+    };
+    let options = land::MergeOptions::default();
+    match land::merge(&project, worktree, &options, &mut ctx, &mut progress) {
+        Err(land::MergeRefused::Failed(e)) => e.kind,
+        other => panic!("not stopped: {other:?}"),
+    }
+}
+
+/// A merge stopped after its last hook passed, or while it rebases, moves
+/// nothing but the branch it may have rebased, and leaves no rebase behind.
+#[test]
+fn a_merge_stopped_before_it_lands_leaves_the_target_and_a_clean_worktree() {
+    let sb = Sandbox::new("pre_merge:\n  - echo checked\n");
+    let path = sb.created("feat");
+    fs::write(path.join("f"), "1").unwrap();
+    sb.git(&path, &["add", "f"]);
+    sb.git(&path, &["commit", "-q", "-m", "f"]);
+    let main = || sb.git(&sb.root, &["rev-parse", "main"]);
+    let clean = || {
+        assert_eq!(sb.git(&path, &["status", "--porcelain"]), "");
+        assert_eq!(sb.git(&path, &["symbolic-ref", "--short", "HEAD"]), "feat");
+        assert_eq!(land::stopped_rebase(&sb.tools, &path), None);
+    };
+    let before = main();
+    assert_eq!(merge_stopped(&sb, &path, "passed"), FailKind::Stopped);
+    assert_eq!(main(), before);
+    clean();
+
+    fs::write(sb.root.join("m"), "m").unwrap();
+    sb.git(&sb.root, &["add", "m"]);
+    sb.git(&sb.root, &["commit", "-q", "-m", "m"]);
+    let (before, hooks) = (main(), sb.record());
+    assert_eq!(merge_stopped(&sb, &path, "rebasing"), FailKind::Stopped);
+    assert_eq!(main(), before);
+    assert_eq!(sb.record(), hooks, "no hook starts once stopped");
+    clean();
+    assert_eq!(fs::read_to_string(path.join("f")).unwrap(), "1");
+
+    fs::write(path.join("README"), "feature\n").unwrap();
+    sb.git(&path, &["commit", "-qam", "theirs"]);
+    let feat = sb.git(&path, &["rev-parse", "HEAD"]);
+    fs::write(sb.root.join("README"), "main\n").unwrap();
+    sb.git(&sb.root, &["commit", "-qam", "ours"]);
+    let before = main();
+    assert_eq!(merge_stopped(&sb, &path, "rebasing"), FailKind::Stopped);
+    assert_eq!(main(), before);
+    assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
+    clean();
+}
+
 /// The message of a merge refused as failed.
 fn refused(result: Result<land::Merged, land::MergeRefused>) -> String {
     match result {

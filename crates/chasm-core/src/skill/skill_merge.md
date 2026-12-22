@@ -33,6 +33,11 @@ another agent asked for the merge, and use `--keep` if the user did.
    it runs, it rebases and runs the hooks again on its own. If the user
    explicitly passed `--no-verify` or `-n`, use `--no-verify` only if the
    project permits it.
+   The merge lasts as long as this command: if the command is stopped or
+   times out, the merge is canceled and nothing lands. Give it a timeout
+   long enough for the hooks and the queue, or run it in the background.
+   If it had landed by then, Chasm tells you with your next prompt. Run
+   the command again to merge, or to remove a worktree left behind.
 4. If the merge fails, address the cause and retry step 3.
 
    - If a check fails, investigate it. For a genuine failure, fix it and

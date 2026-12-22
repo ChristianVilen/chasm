@@ -47,8 +47,11 @@
 //! and while one runs it holds the checkouts it works in, a merge its
 //! base's too, so no operation, rebase, merge or unlock starts there.
 //! Merges into one branch take turns. A CLI waiter releases its source
-//! until its turn and leaves the queue if its connection closes. The
-//! [`board`] publishes where each merge is on the Index, waiting ones
+//! until its turn. If its connection closes, its merge leaves the queue,
+//! or is stopped where it is unless the target is about to move: from
+//! there it completes, and the agent that asked is told ahead of its next
+//! prompt ([`crate::report::landed`]). A merge the app asked for isn't tied
+//! to its connection. The [`board`] publishes where each merge is on the Index, waiting ones
 //! included, and how it ended.
 
 use std::collections::{HashMap, VecDeque};

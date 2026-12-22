@@ -162,6 +162,7 @@ impl PreparedLand {
         let mut rebased = false;
         let mut attempt = 0;
         let (before, after) = loop {
+            ctx.check_stop()?;
             let before = tip(&target)?;
             let source = tip(&branch)?;
             if ancestor(&source, &before)? {
@@ -223,6 +224,8 @@ impl PreparedLand {
                 )));
             }
         }
+        // The last look at `stop`: from here the merge completes.
+        ctx.check_stop()?;
         advance(
             tools,
             project,
@@ -289,6 +292,7 @@ fn pre_merge(
         ("CHASM_TARGET_BRANCH", OsString::from(target)),
     ];
     for (at, command) in config.pre_merge.iter().enumerate() {
+        ctx.check_stop()?;
         progress(Progress::Hook {
             command: hooks::label(command),
             index: at + 1,
@@ -357,6 +361,11 @@ impl From<StepError> for MergeRefused {
 /// another branch) unless `options.into` names it. A rebase that conflicts
 /// is aborted, leaving both branches as they were. A branch `into` has
 /// already is merged, without moving it. `progress` hears of its steps.
+///
+/// Setting `ctx.stop` before `into` moves cancels the merge, which fails as
+/// [`FailKind::Stopped`](crate::FailKind::Stopped): a running hook is
+/// stopped, but a running `git rebase` ends first, as one killed could
+/// leave files of `into` in the worktree. The branch may then be rebased.
 pub fn merge(
     project: &Project,
     worktree: &Worktree,
@@ -393,6 +402,7 @@ pub fn merge(
                     dir.display()
                 ))
             })?;
+            ctx.check_stop()?;
             // Stopped by something else than a conflict, such as git
             // lacking an identity to commit with: git's error, without the
             // advice on finishing the rebase just aborted.

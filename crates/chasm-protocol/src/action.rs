@@ -629,8 +629,10 @@ pub enum Action {
     /// removal to end (for a while), to say how it went too.
     MergeWorktree {
         worktree: WorktreeRef,
-        /// Queue behind merges into the same branch until this connection
-        /// closes or the merge can start. Other busy checks still refuse.
+        /// Queue behind merges into the same branch, and cancel the merge
+        /// if this connection closes before `into` moves. Without it a
+        /// queued merge is refused and a running one outlives the
+        /// connection. Other busy checks still refuse.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         wait: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]

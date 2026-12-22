@@ -78,6 +78,19 @@ pub(crate) fn land(
                 },
                 &result,
             );
+            if let (Some(conn), Some(worker)) = (hold.wait, from) {
+                crate::report::landed(
+                    shared,
+                    conn,
+                    crate::report::Landed {
+                        action: action_id,
+                        worker: *worker,
+                        remove: *remove,
+                        head: head.as_deref(),
+                    },
+                    &result,
+                );
+            }
             result
         }
         _ => unreachable!("routed by its kind"),
@@ -102,10 +115,12 @@ pub(super) struct Hold<'a> {
     target: Option<MergeTarget>,
     /// The turn that asked for the merge.
     turn: Option<chasm_model::TurnId>,
-    /// The merge was given up before it did anything.
+    /// The merge was given up before its target moved.
     canceled: bool,
     /// How the merge ended, for its row to say.
     ended: Option<board::Ended>,
+    /// The connection of a command that waits for the merge, which is
+    /// canceled if it closes. None for the app's, which outlives the app.
     wait: Option<&'a Conn>,
 }
 
@@ -436,7 +451,8 @@ pub(super) fn rebase(
 }
 
 /// Merges `worktree` as `options` ask, holding both checkouts and checking
-/// their agents. The worktree stays. A merge done sets `head` to the
+/// their agents. The worktree stays. One whose waiting command goes away
+/// before the target moves is canceled. A merge done sets `head` to the
 /// target's commit after it and `subjects` to those of the commits it
 /// gained.
 pub(super) fn merge(
@@ -508,13 +524,14 @@ pub(super) fn merge(
         hold.canceled = true;
         return check_failed("merge canceled before starting".into(), None);
     }
-    let stop = AtomicBool::new(false);
+    let never = AtomicBool::new(false);
+    let stop = hold.wait.map_or(&never, Conn::gone);
     let mut tail = Tail::default();
     let row = board::Running::new(shared, hold.action);
     let mut ctx = StepCtx {
         tools: &tools,
         timeout: REBASE_TIMEOUT,
-        stop: &stop,
+        stop,
         on_line: &mut |line| {
             tail.push(line);
             row.line(line);
@@ -544,6 +561,13 @@ pub(super) fn merge(
         },
         Err(MergeRefused::Conflict { into, conflicts }) => {
             rejected(Rejection::MergeConflict { into, conflicts })
+        }
+        Err(MergeRefused::Failed(e)) if e.kind == FailKind::Stopped => {
+            hold.canceled = true;
+            check_failed(
+                "merge canceled: the command that asked for it ended".into(),
+                None,
+            )
         }
         Err(MergeRefused::Failed(e)) => tail.failed(e),
     }

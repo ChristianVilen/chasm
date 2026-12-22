@@ -417,16 +417,35 @@ impl Run {
         }
     }
 
-    /// Sends the child's process group SIGTERM and gives the group up to
-    /// [`TERM_GRACE`] to finish, reading output meanwhile: until the child
-    /// has exited and no other process is left in the group. Then kills the
-    /// group, which takes any descendant still in it, and reaps the child.
-    /// The child stays unreaped until then, so its pid still names its
-    /// group.
+    /// The child's live descendants outside its process group, when reading
+    /// lines: a hook may be a runner that gives each check a group of its
+    /// own. What a stopped git left running, it left on purpose.
+    #[cfg(unix)]
+    fn strays(&self) -> Vec<chasm_run::sample::Proc> {
+        if self.lines.is_none() {
+            return Vec::new();
+        }
+        let pid = self.child.id() as i32;
+        let mut strays = chasm_run::procs::descendants(pid).unwrap_or_default();
+        strays.retain(|p| p.pgid != pid);
+        strays
+    }
+
+    /// Sends the child's process group, and its [`Run::strays`], SIGTERM
+    /// and gives them up to [`TERM_GRACE`] to finish, reading output
+    /// meanwhile: until the child has exited and none of the others is
+    /// left. Then kills those that are, and reaps the child. The child
+    /// stays unreaped until then, so its pid still names its group.
     #[cfg(unix)]
     fn terminate(&mut self) -> io::Result<()> {
+        use chasm_run::procs::signal_stray;
         let pid = Pid::from_child(&self.child);
+        // Listed while their parents live, which is how they are found.
+        let mut strays = self.strays();
         let _ = kill_process_group(pid, Signal::TERM);
+        for stray in &strays {
+            signal_stray(stray, Signal::TERM.as_raw());
+        }
         let deadline = Instant::now() + TERM_GRACE;
         let exited = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
         let mut error = None;
@@ -436,7 +455,9 @@ impl Run {
                 break;
             }
             match waitid(WaitId::Pid(pid), exited) {
-                Ok(Some(_)) if group_empty(pid) => break,
+                Ok(Some(_)) if group_empty(pid) && !strays.iter().any(|p| signal_stray(p, 0)) => {
+                    break;
+                }
                 Ok(_) | Err(rustix::io::Errno::INTR) => {}
                 Err(e) => {
                     error = Some(e.into());
@@ -448,7 +469,12 @@ impl Run {
                 break;
             }
         }
+        // With what they started since.
+        strays.extend(self.strays());
         let killed = self.kill();
+        for stray in &strays {
+            signal_stray(stray, Signal::KILL.as_raw());
+        }
         error.map_or(killed, Err)
     }
 
@@ -774,6 +800,38 @@ mod tests {
         assert!(lines[2].starts_with("threex"));
         assert_eq!(lines[3].len(), 5005 - MAX_LINE);
         assert!(run.log().text.starts_with("one\ntwo\nthree"));
+    }
+
+    /// A hook's child in a process group of its own is stopped with it, one
+    /// that ignores SIGTERM too.
+    #[test]
+    fn a_stop_ends_descendants_in_groups_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids = dir.path().join("pids");
+        let mut cmd = Command::new("bash");
+        // Job control gives each background job its own group.
+        cmd.args([
+            "-c",
+            r#"set -m
+sleep 120 & echo $! >> "$0"
+bash -c 'trap "" TERM; while :; do sleep 0.1; done' & echo $! >> "$0"
+sleep 0.3; echo ready; wait"#,
+        ])
+        .arg(&pids);
+        let mut run = Run::spawn_lines(&mut cmd).unwrap();
+        let stop = AtomicBool::new(false);
+        let ended = run
+            .wait_lines(WAIT, &stop, &mut |_| stop.store(true, Ordering::Relaxed))
+            .unwrap();
+        assert_eq!(ended, Ended::Stopped);
+        let pids = std::fs::read_to_string(&pids).unwrap();
+        assert_eq!(pids.lines().count(), 2);
+        for pid in pids.lines() {
+            let pid = Pid::from_raw(pid.parse().unwrap()).unwrap();
+            wait_until("the descendant to die", || {
+                rustix::process::test_kill_process(pid).is_err()
+            });
+        }
     }
 
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {

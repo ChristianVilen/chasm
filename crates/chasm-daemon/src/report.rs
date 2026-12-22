@@ -70,7 +70,10 @@
 //! keeps the worktree, or whose removal is refused, leaves the worker
 //! running, so its own turn-end report carries its replies and the
 //! merge's report doesn't. A refused merge isn't reported: the worker is
-//! still running, and its turn-end report says how it dealt with it.
+//! still running, and its turn-end report says how it dealt with it. Nor is
+//! one canceled because the command that asked for it went away. If that
+//! command goes away once the merge landed, the worker is told so ahead of
+//! its next prompt ([`landed`]).
 //!
 //! [`HarnessDriver::wakes_for_tasks`]: crate::harness::HarnessDriver::wakes_for_tasks
 //! [`TurnCause::Task`]: chasm_model::TurnCause::Task
@@ -91,6 +94,7 @@ use chasm_protocol::{ActResult, Created, Rejection, RemovedBranch, SendMode};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::Shared;
+use crate::publish::out::{Conn, ConnId};
 
 /// How long after a turn ended it is still reported.
 pub const RECENT: Duration = Duration::from_secs(10 * 60);
@@ -522,6 +526,107 @@ pub(crate) struct Merges {
     pending: Mutex<HashMap<PathBuf, Pending>>,
     /// By agent: the turn, by its first ID, and its last reply then.
     first: Mutex<HashMap<SessionId, (TurnId, Option<String>)>>,
+    /// By the connection of the command that asked: the merges that landed
+    /// whose removal it has yet to ask for.
+    unremoved: Mutex<HashMap<ConnId, MergeNote>>,
+}
+
+/// What an agent is told of its merge if the command that asked for it
+/// ends too early.
+struct MergeNote {
+    action: ActionId,
+    worker: SessionId,
+    text: String,
+}
+
+/// A merge that landed for a command that waits on it.
+pub(crate) struct Landed<'a> {
+    pub action: ActionId,
+    /// The agent that asked for it.
+    pub worker: SessionId,
+    /// The command removes the worktree next.
+    pub remove: bool,
+    /// The target's commit after it.
+    pub head: Option<&'a str>,
+}
+
+/// If `result` moved the target and the command on `conn` went away
+/// meanwhile, or does before it asks for the removal it said follows,
+/// leaves the agent a note ahead of its next prompt ([`crate::stop_job`]).
+/// Starts no turn: the user may have interrupted this one.
+pub(crate) fn landed(shared: &Shared, conn: &Conn, merge: Landed<'_>, result: &ActResult) {
+    let ActResult::Done {
+        created:
+            Some(Created::Merged {
+                branch,
+                into,
+                moved: true,
+                commits,
+                ..
+            }),
+        ..
+    } = result
+    else {
+        return;
+    };
+    let head = merge.head.unwrap_or_default();
+    let note = MergeNote {
+        action: merge.action,
+        worker: merge.worker,
+        text: landed_text(branch, into, head, *commits, merge.remove),
+    };
+    if !merge.remove {
+        if conn.is_closed() {
+            tell(shared, &note);
+        }
+        return;
+    }
+    (shared.merges.unremoved.lock().unwrap()).insert(conn.id, note);
+    // It may have closed before the note was there to find.
+    if conn.is_closed() {
+        connection_closed(shared, conn.id);
+    }
+}
+
+fn landed_text(branch: &str, into: &str, head: &str, commits: Option<u64>, remove: bool) -> String {
+    let at = head.get(..7).unwrap_or(head);
+    let commits = match commits {
+        Some(1) => " (1 commit)".to_owned(),
+        Some(n) => format!(" ({n} commits)"),
+        None => String::new(),
+    };
+    let worktree = match remove {
+        true => "but the worktree wasn't removed. It and its branch are still there",
+        false => "and the worktree stays, as asked",
+    };
+    format!(
+        "Your `chasm worktree merge` ended early, after the merge had landed: \
+         {branch} was merged into {into} at {at}{commits}, {worktree}."
+    )
+}
+
+/// The command on connection `conn` asked for a removal, whose own end
+/// tells how it went.
+pub(crate) fn removal_asked(shared: &Shared, conn: ConnId) {
+    shared.merges.unremoved.lock().unwrap().remove(&conn);
+}
+
+/// Connection `conn` closed.
+pub(crate) fn connection_closed(shared: &Shared, conn: ConnId) {
+    let note = shared.merges.unremoved.lock().unwrap().remove(&conn);
+    if let Some(note) = note {
+        tell(shared, &note);
+    }
+}
+
+fn tell(shared: &Shared, note: &MergeNote) {
+    let told = crate::stop_job::tell(&shared.db(), note.worker, note.action, &note.text);
+    if let Err(e) = told {
+        eprintln!(
+            "chasmd: session {}: cannot note that its merge landed: {e}",
+            note.worker
+        );
+    }
 }
 
 /// Notes that `worker` asked for a merge: the first it asked for in its

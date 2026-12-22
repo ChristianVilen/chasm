@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chasm_catalog::Tools;
@@ -21,6 +21,20 @@ pub struct StepCtx<'a> {
     /// A hook's pid, its process group's ID, as it starts; `None` once it
     /// is reaped.
     pub on_spawn: &'a mut dyn FnMut(Option<u32>),
+}
+
+impl StepCtx<'_> {
+    /// Fails, as [`FailKind::Stopped`], once `stop` is set.
+    pub fn check_stop(&self) -> Result<(), StepError> {
+        if !self.stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        Err(StepError {
+            kind: FailKind::Stopped,
+            message: "stopped".into(),
+            exit_code: None,
+        })
+    }
 }
 
 /// Why a step failed.

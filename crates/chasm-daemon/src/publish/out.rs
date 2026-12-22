@@ -35,6 +35,8 @@ pub struct Conn {
     stream: IpcStream,
     /// Whether the app is at the other end, not a `Ctl` client.
     app: AtomicBool,
+    /// Set for good once it is closed or closing.
+    gone: AtomicBool,
 }
 
 struct OutState {
@@ -58,6 +60,7 @@ impl Conn {
             wake: Condvar::new(),
             stream,
             app: AtomicBool::new(false),
+            gone: AtomicBool::new(false),
         }
     }
 
@@ -154,6 +157,12 @@ impl Conn {
         st.closed || st.close_when_drained
     }
 
+    /// What is set once [`Self::is_closed`], for work that polls a flag to
+    /// stop.
+    pub fn gone(&self) -> &AtomicBool {
+        &self.gone
+    }
+
     /// Closes the connection now, dropping what is queued.
     pub fn close(&self) {
         let mut st = self.lock();
@@ -163,6 +172,7 @@ impl Conn {
     fn close_locked(&self, st: &mut OutState) {
         if !st.closed {
             st.closed = true;
+            self.gone.store(true, Ordering::Release);
             st.queue = OutQueue::new(self.limits);
             let _ = self.stream.shutdown(Shutdown::Both);
         }
@@ -174,6 +184,7 @@ impl Conn {
     pub fn close_when_drained(&self) {
         let mut st = self.lock();
         st.close_when_drained = true;
+        self.gone.store(true, Ordering::Release);
         self.wake.notify_all();
     }
 
