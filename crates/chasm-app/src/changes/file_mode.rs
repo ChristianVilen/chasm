@@ -1408,6 +1408,7 @@ impl ChangesView {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .bg(style::well())
                     .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
                         let delta = event.delta.pixel_delta(window.line_height());
                         if delta.x.abs() > delta.y.abs() {

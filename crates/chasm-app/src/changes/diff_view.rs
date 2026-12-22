@@ -170,6 +170,7 @@ impl ChangesView {
             .relative()
             .flex_1()
             .min_h_0()
+            .bg(style::well())
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.open_draft(false, window, cx)),
