@@ -428,10 +428,9 @@ mod tests {
         }
     }
 
-    /// `WebViewTest.m` checks right clicks on a real page, in a process of
-    /// its own for AppKit's sake.
-    #[test]
-    fn the_page_hears_right_clicks_and_webkits_menu_opens_nothing() {
+    /// Runs `WebViewTest.m` on a real page, in a process of its own for
+    /// AppKit's sake.
+    fn web_view_test(args: &[&str]) {
         let dir = tempfile::tempdir().unwrap();
         let test = dir.path().join("web-view-test");
         let source = concat!(
@@ -442,12 +441,25 @@ mod tests {
             .args(["clang", "-fobjc-arc", "-fblocks", source, "-o"])
             .arg(&test)
             .args(["-framework", "AppKit", "-framework", "WebKit"])
-            .args(["-framework", "QuartzCore"])
+            .args(["-framework", "QuartzCore", "-framework", "Carbon"])
             .output()
             .unwrap();
         assert!(built.status.success(), "{built:?}");
-        let ran = std::process::Command::new(&test).output().unwrap();
+        let ran = std::process::Command::new(&test)
+            .args(args)
+            .output()
+            .unwrap();
         let errors = String::from_utf8_lossy(&ran.stderr);
         assert!(ran.status.success(), "{}\n{errors}", ran.status);
+    }
+
+    #[test]
+    fn the_page_hears_right_clicks_and_webkits_menu_opens_nothing() {
+        web_view_test(&[]);
+    }
+
+    #[test]
+    fn keys_do_in_the_page_what_they_do_in_a_page_alone() {
+        web_view_test(&["keys"]);
     }
 }

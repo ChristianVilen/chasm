@@ -1,9 +1,10 @@
-// Sends mouse events through a window that is never shown to a ChasmBrowser
-// in it, and checks what the page hears and which native menus would open.
+// Sends mouse events, or with the argument `keys` key events, through a
+// window that is never shown to a ChasmBrowser in it, and checks what the
+// page hears, which native menus would open and what is typed.
 // `native.rs` builds and runs it as a process of its own, whose main thread
 // AppKit needs.
 #include "WebView.m"
-#import <objc/runtime.h>
+#import <Carbon/Carbon.h>
 
 static NSString *const PAGE =
     @"<!doctype html><style>*{margin:0}body>*{position:absolute;left:0;width:300px;height:40px}"
@@ -43,7 +44,9 @@ static void waitUntil(NSString *what, BOOL (^done)(void)) {
             fprintf(stderr, "timed out: %s\n", what.UTF8String);
             exit(1);
         }
-        spin(0.01);
+        // Returns as soon as anything happens.
+        [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode
+                            beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     }
 }
 
@@ -130,8 +133,360 @@ static void no_ask(void *context, uint32_t id, int kind, const char *message, co
 static void no_pick(void *context, uint32_t id, bool multiple, bool directories) {
 }
 
-int main(void) {
+// The one window, which AppKit wouldn't call key as it is never shown.
+static NSWindow *testWindow;
+
+@interface KeyWindow : NSWindow
+@end
+@implementation KeyWindow
+- (BOOL)isKeyWindow {
+    return YES;
+}
+@end
+
+// AppKit's own drops the keys of an app that isn't active, those WebKit
+// sends again when the page left them unused among them. This gives them to
+// the window as AppKit would.
+@interface KeyApp : NSApplication
+@end
+@implementation KeyApp
+- (void)sendEvent:(NSEvent *)event {
+    if (event.type != NSEventTypeKeyDown && event.type != NSEventTypeKeyUp)
+        return [super sendEvent:event];
+    NSEventModifierFlags offered =
+        NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagFunction;
+    if (event.type == NSEventTypeKeyDown && event.modifierFlags & offered &&
+        [testWindow performKeyEquivalent:event])
+        return;
+    [testWindow sendEvent:event];
+}
+@end
+
+// GPUI's view as far as keys go: each goes to the shortcuts, and to the
+// view's input context, first when it types nothing.
+@interface KeyParent : Parent <NSTextInputClient>
+// Whether it handles keys at all.
+@property BOOL listens;
+// The key code of its one shortcut, and what it heard.
+@property unsigned short shortcut;
+@property NSMutableArray<NSString *> *heard;
+@property NSMutableString *typed;
+@property BOOL commanded;
+@end
+@implementation KeyParent
+- (BOOL)look:(NSEvent *)event {
+    [self.heard addObject:[NSString stringWithFormat:@"%d", event.keyCode]];
+    return self.shortcut && event.keyCode == self.shortcut;
+}
+- (BOOL)hear:(NSEvent *)event equivalent:(BOOL)equivalent {
+    if (!self.listens)
+        return NO;
+    NSString *text = event.charactersIgnoringModifiers;
+    unichar c = text.length ? [text characterAtIndex:0] : 0;
+    BOOL chord =
+        event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl);
+    BOOL silent = !chord && (c >= NSUpArrowFunctionKey || c == 0x1b || c == 0x7f);
+    self.commanded = NO;
+    if (silent) {
+        BOOL taken = [self.inputContext handleEvent:event];
+        if (taken && !self.commanded)
+            return YES;
+        return [self look:event];
+    }
+    if ([self look:event])
+        return YES;
+    return !equivalent && [self.inputContext handleEvent:event];
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    return [self hear:event equivalent:YES];
+}
+- (void)keyDown:(NSEvent *)event {
+    [self hear:event equivalent:NO];
+}
+- (void)keyUp:(NSEvent *)event {
+}
+- (void)doCommandBySelector:(SEL)selector {
+    self.commanded = YES;
+}
+- (void)insertText:(id)text replacementRange:(NSRange)range {
+    [self.typed appendString:text];
+}
+- (void)setMarkedText:(id)text selectedRange:(NSRange)selected replacementRange:(NSRange)range {
+}
+- (void)unmarkText {
+}
+- (BOOL)hasMarkedText {
+    return NO;
+}
+- (NSRange)markedRange {
+    return NSMakeRange(NSNotFound, 0);
+}
+- (NSRange)selectedRange {
+    return NSMakeRange(NSNotFound, 0);
+}
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range
+                                                actualRange:(NSRangePointer)actual {
+    return nil;
+}
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText {
+    return @[];
+}
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+    return NSZeroRect;
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)point {
+    return NSNotFound;
+}
+@end
+
+static NSString *const KEYS_PAGE =
+    @"<!doctype html><style>*{margin:0;font:16px monospace}"
+     "body>*{position:absolute;left:0;width:300px;height:60px;box-sizing:border-box}</style>"
+     "<input id=input style='top:0'>"
+     "<textarea id=textarea style='top:70px'></textarea>"
+     "<div id=editable contenteditable style='top:140px'></div>"
+     "<script>window.log=[];window.taken=false;"
+     "for(const k of ['keydown','beforeinput','input','keyup'])addEventListener(k,e=>{"
+     "log.push(k+' '+(e.key||e.inputType));if(k=='keydown'&&taken)e.preventDefault()},true);"
+     // Text to edit, with the caret inside it.
+     "function ready(id){const e=document.getElementById(id);document.activeElement.blur();"
+     "if(id=='editable'){e.textContent='one two three'}else e.value='one two three'}"
+     "function caret(id){const e=document.getElementById(id);e.focus();"
+     "if(id=='editable')getSelection().collapse(e.firstChild,5);else e.setSelectionRange(5,5);"
+     "log.length=0}"
+     "function state(id){const e=document.getElementById(id),s=getSelection();"
+     "return JSON.stringify(id=='editable'?[e.textContent,s.anchorOffset,s.focusOffset,log]"
+     ":[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection,log])}</script>";
+
+// Presses and releases a key as the keyboard does: macOS's text input reads
+// the event beneath the NSEvent, so one made by AppKit alone won't do.
+// Nothing is posted, so no other app can hear it.
+static void press(unsigned short code, NSEventModifierFlags flags) {
+    for (int down = 1; down >= 0; down--) {
+        CGEventRef raw = CGEventCreateKeyboardEvent(NULL, code, down);
+        CGEventSetFlags(raw, (CGEventFlags)flags);
+        [NSApp sendEvent:[NSEvent eventWithCGEvent:raw]];
+        CFRelease(raw);
+    }
+}
+
+// What the current layout types for a key, given the dead key before it.
+static NSString *typedBy(unsigned short code, UInt32 modifiers, UInt32 *dead) {
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    CFDataRef data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    UniChar text[4];
+    UniCharCount length = 0;
+    if (data)
+        UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(data), code, kUCKeyActionDown,
+                       modifiers, LMGetKbdType(), 0, dead, 4, &length, text);
+    CFRelease(source);
+    return [NSString stringWithCharacters:text length:length];
+}
+
+static int keys(void) {
+    [KeyApp sharedApplication];
+    NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
+    NSWindow *window = [[KeyWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+    testWindow = window;
+    KeyParent *parent = [[KeyParent alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
+    parent.heard = [NSMutableArray new];
+    parent.typed = [NSMutableString new];
+    window.contentView = parent;
+    int focuses = 0;
+    ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
+        &focuses, nothing, took_focus, no_history, nothing, no_ask, no_pick, "");
+    chasm_browser_show(web, parent, 0, 0, 400, 300);
+    [web loadHTMLString:KEYS_PAGE baseURL:[NSURL URLWithString:@"http://localhost/"]];
+    waitUntil(@"the page", ^BOOL {
+      return !web.loading;
+    });
+
+    NSDictionary<NSString *, NSNumber *> *rows =
+        @{@"input" : @30, @"textarea" : @100, @"editable" : @170};
+    // Gives the page the keys, in the field `id`, by a click or a script.
+    void (^enter)(NSString *, BOOL) = ^(NSString *id, BOOL click) {
+      [window makeFirstResponder:parent];
+      run(web, [NSString stringWithFormat:@"ready('%@')", id]);
+      if (click) {
+          mouse(window, NSEventTypeLeftMouseDown, 0, rows[id].doubleValue);
+          mouse(window, NSEventTypeLeftMouseUp, 0, rows[id].doubleValue);
+          waitUntil(@"the click", ^BOOL {
+            return [run(web, [NSString stringWithFormat:@"document.activeElement.id=='%@'", id])
+                boolValue];
+          });
+      } else {
+          [window makeFirstResponder:web];
+      }
+      run(web, [NSString stringWithFormat:@"caret('%@')", id]);
+      // As AppKit does for the first responder of an active app.
+      [web.inputContext activate];
+      [parent.heard removeAllObjects];
+    };
+    // What the page holds once it heard `downs` keys go down and `ups` come
+    // up, in either order: an input method can hold the first back. WebKit
+    // hands a key the page left unused back to AppKit before it tells the
+    // page of the release, and what that types reaches the page before the
+    // next script.
+    NSString * (^state)(NSString *, int, int) = ^(NSString *id, int downs, int ups) {
+      NSString *heard = [NSString
+          stringWithFormat:@"log.filter(l=>l.startsWith('keydown')).length>=%d&&"
+                            "log.filter(l=>l.startsWith('keyup')).length>=%d",
+                           downs, ups];
+      waitUntil(@"the keys", ^BOOL {
+        return [run(web, heard) boolValue];
+      });
+      run(web, @"0");
+      return (NSString *)run(web, [NSString stringWithFormat:@"state('%@')", id]);
+    };
+
+    const NSEventModifierFlags fn = NSEventModifierFlagFunction;
+    const NSEventModifierFlags arrow = fn | NSEventModifierFlagNumericPad;
+    NSMutableArray<NSArray<NSNumber *> *> *presses = [NSMutableArray new];
+    for (NSNumber *code in
+         @[ @(kVK_LeftArrow), @(kVK_RightArrow), @(kVK_UpArrow), @(kVK_DownArrow) ])
+        for (NSNumber *with in @[
+                 @0, @(NSEventModifierFlagShift), @(NSEventModifierFlagOption),
+                 @(NSEventModifierFlagCommand),
+                 @(NSEventModifierFlagShift | NSEventModifierFlagOption),
+                 @(NSEventModifierFlagShift | NSEventModifierFlagCommand)
+             ])
+            [presses addObject:@[ code, @(arrow | with.unsignedIntegerValue) ]];
+    for (NSNumber *code in @[
+             @(kVK_Home), @(kVK_End), @(kVK_PageUp), @(kVK_PageDown), @(kVK_ForwardDelete),
+             @(kVK_F1), @(kVK_F2), @(kVK_F3), @(kVK_F4), @(kVK_F5), @(kVK_F6), @(kVK_F7),
+             @(kVK_F8), @(kVK_F9), @(kVK_F10), @(kVK_F11), @(kVK_F12)
+         ])
+        [presses addObject:@[ code, @(fn) ]];
+    for (NSNumber *code in @[ @(kVK_Escape), @(kVK_Tab), @(kVK_Delete), @(kVK_ANSI_X) ])
+        [presses addObject:@[ code, @0 ]];
+
+    // Each key does what it does in a page alone, and types nothing.
+    NSCharacterSet *control = NSCharacterSet.controlCharacterSet;
+    for (NSString *id in rows)
+        for (NSNumber *click in @[ @YES, @NO ])
+            for (NSArray<NSNumber *> *key in presses) {
+                NSMutableArray<NSString *> *states = [NSMutableArray new];
+                for (NSNumber *listens in @[ @NO, @YES ]) {
+                    parent.listens = listens.boolValue;
+                    enter(id, click.boolValue);
+                    press(key[0].unsignedShortValue, key[1].unsignedIntegerValue);
+                    [states addObject:state(id, 1, 1)];
+                }
+                NSString *what = [NSString stringWithFormat:@"key %@ with %lx in %@, focused by %@",
+                                                            key[0], key[1].unsignedIntegerValue, id,
+                                                            click.boolValue ? @"click" : @"script"];
+                check(what, states[1], states[0]);
+                NSArray *held = [NSJSONSerialization
+                    JSONObjectWithData:[states[1] dataUsingEncoding:NSUTF8StringEncoding]
+                               options:0
+                                 error:NULL];
+                check([what stringByAppendingString:@": control characters"],
+                      @([held[0] rangeOfCharacterFromSet:control].length), @0);
+                NSPredicate *down = [NSPredicate predicateWithFormat:@"SELF BEGINSWITH 'keydown'"];
+                NSArray *downs = [held.lastObject filteredArrayUsingPredicate:down];
+                check([what stringByAppendingString:@": keydowns"], @(downs.count), @1);
+            }
+    parent.listens = YES;
+
+    enter(@"input", YES);
+    press(kVK_LeftArrow, arrow);
+    check(@"left arrow", state(@"input", 1, 1),
+          @"[\"one two three\",4,4,\"none\",[\"keydown ArrowLeft\",\"keyup ArrowLeft\"]]");
+
+    // A key the page leaves unused is offered as it is pressed, then again
+    // both ways as it comes back.
+    enter(@"input", YES);
+    press(kVK_Home, fn);
+    state(@"input", 1, 1);
+    check(@"unused Home", parent.heard, (@[ @"115", @"115", @"115" ]));
+
+    // And its shortcuts come before the page.
+    parent.shortcut = kVK_RightArrow;
+    enter(@"input", YES);
+    press(kVK_RightArrow, arrow | NSEventModifierFlagCommand);
+    press(kVK_RightArrow, arrow);
+    check(@"shortcut", state(@"input", 0, 2),
+          @"[\"one two three\",5,5,\"none\",[\"keyup ArrowRight\",\"keyup ArrowRight\"]]");
+    parent.shortcut = 0;
+
+    // A key the page takes for itself moves nothing.
+    enter(@"input", YES);
+    run(web, @"taken=true");
+    press(kVK_LeftArrow, arrow);
+    press(kVK_ANSI_X, 0);
+    NSArray *took = [NSJSONSerialization
+        JSONObjectWithData:[state(@"input", 2, 2) dataUsingEncoding:NSUTF8StringEncoding]
+                   options:0
+                     error:NULL];
+    check(@"keys the page takes", [took subarrayWithRange:NSMakeRange(0, 2)],
+          (@[ @"one two three", @5 ]));
+    run(web, @"taken=false");
+
+    // While the page holds its keys, they are chasm's alone.
+    enter(@"input", YES);
+    chasm_browser_hold_keys(web, true);
+    press(kVK_LeftArrow, arrow);
+    press(kVK_ANSI_X, 0);
+    press(kVK_Escape, 0);
+    check(@"held keys in the page", state(@"input", 0, 0), @"[\"one two three\",5,5,\"none\",[]]");
+    for (NSString *code in @[ @"123", @"7", @"53" ])
+        check([@"held key heard: " stringByAppendingString:code],
+              @([parent.heard containsObject:code]), @YES);
+    chasm_browser_hold_keys(web, false);
+
+    // An input method's text: an arrow while it composes adds nothing.
+    enter(@"input", YES);
+    spin(0.2);
+    [(id<NSTextInputClient>)web setMarkedText:@"\u304b"
+                                selectedRange:NSMakeRange(1, 0)
+                             replacementRange:NSMakeRange(NSNotFound, 0)];
+    [(id<NSTextInputClient>)web insertText:@"\u304b" replacementRange:NSMakeRange(NSNotFound, 0)];
+    press(kVK_RightArrow, arrow);
+    NSString *composed = @"[\"one t\u304bwo three\",7,7,";
+    check(@"composed text", [state(@"input", 1, 1) substringToIndex:composed.length], composed);
+
+    // A dead key and the letter after it, on a layout that has one.
+    for (UInt32 modifiers = 0, found = 0; modifiers <= 8 && !found; modifiers += 8)
+        for (unsigned short code = 0; code < 50 && !found; code++) {
+            UInt32 dead = 0;
+            typedBy(code, modifiers, &dead);
+            if (!dead)
+                continue;
+            NSString *letter = typedBy(kVK_ANSI_E, 0, &dead);
+            if (letter.length != 1)
+                continue;
+            found = 1;
+            NSString *want = [NSString stringWithFormat:@"[\"one t%@wo three\",", letter];
+            NSString *got = nil;
+            // Now and then macOS loses a dead key pressed in a process that
+            // isn't active, in a page alone too, so it gets a few tries.
+            for (int tries = 0; tries < 5 && ![got isEqual:want]; tries++) {
+                enter(@"input", YES);
+                // WebKit gives up a composition when it hears of a moved
+                // caret, some time after the script that moved it.
+                spin(0.2);
+                press(code, modifiers ? NSEventModifierFlagOption : 0);
+                press(kVK_ANSI_E, 0);
+                got = [state(@"input", 2, 2) substringToIndex:want.length];
+            }
+            check(@"dead key", got, want);
+        }
+
+    // GPUI's own fields type once they have the keys back.
+    chasm_browser_focus(web);
+    [parent.inputContext activate];
+    press(kVK_ANSI_X, 0);
+    check(@"typed in chasm", parent.typed, typedBy(kVK_ANSI_X, 0, &(UInt32){0}));
+    return failures ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc > 1 && !strcmp(argv[1], "keys"))
+            return keys();
         [NSApplication sharedApplication];
         NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
         menus = [NSMutableArray new];

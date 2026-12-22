@@ -1,6 +1,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <arpa/inet.h>
+#import <objc/runtime.h>
 
 static bool local(NSURL *url) {
     NSString *scheme = url.scheme.lowercaseString;
@@ -405,9 +406,41 @@ void chasm_browser_drop(void *owned) {
     [web removeFromSuperview];
 }
 
+// GPUI's view, the window's root, sees many keys before the page: AppKit
+// offers it each key with Command, Control or Function, which arrows, Home,
+// F5 and their like carry, as a key equivalent. It also hears those the page
+// leaves unused, and all of them while the page holds its keys. GPUI gives
+// such a key to its view's input context, but macOS types into the active
+// context, the page's: U+001C for a left arrow. So the view has no context
+// while a page in it has the keys, and GPUI only looks for its shortcuts.
+static void leaveTypingToPages(NSView *view) {
+    static NSMutableSet<Class> *done;
+    if (!done)
+        done = [NSMutableSet new];
+    Class class = view.class;
+    if ([done containsObject:class])
+        return;
+    [done addObject:class];
+    SEL name = @selector(inputContext);
+    Method method = class_getInstanceMethod(class, name);
+    NSTextInputContext *(*original)(NSView *, SEL) = (void *)method_getImplementation(method);
+    IMP context = imp_implementationWithBlock(^NSTextInputContext *(NSView *root) {
+      NSResponder *responder = root.window.firstResponder;
+      if (responder != root && [responder isKindOfClass:NSView.class])
+          for (NSView *v = (NSView *)responder; v && v != root; v = v.superview)
+              if ([v isKindOfClass:ChasmBrowser.class])
+                  return nil;
+      return original(root, name);
+    });
+    // Adds an override where the class inherits NSView's.
+    class_replaceMethod(class, name, context, method_getTypeEncoding(method));
+}
+
 void chasm_browser_show(ChasmBrowser *web, NSView *view, float x, float y, float w, float h) {
-    if (web.superview != view)
+    if (web.superview != view) {
+        leaveTypingToPages(view);
         [view addSubview:web];
+    }
     NSRect frame = NSMakeRect(x, view.isFlipped ? y : NSHeight(view.bounds) - y - h, w, h);
     if (!NSEqualRects(frame, web.frame)) {
         web.generation++;

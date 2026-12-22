@@ -46,6 +46,9 @@ fn browser_engine_keys_map_to_keysyms() {
     assert_eq!(protocol::keyval("a", Some("ab")), None);
     // Control+A types a control character, but the page wants the A key.
     assert_eq!(protocol::keyval("a", Some("\u{1}")), Some(0x61));
+    // A key with a name is that key, whatever a layout says it types.
+    assert_eq!(protocol::keyval("left", Some("\u{1c}")), Some(0xff51));
+    assert_eq!(protocol::keyval("escape", Some("\u{1b}")), Some(0xff1b));
     let all = Modifiers {
         shift: true,
         control: true,
@@ -923,6 +926,90 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
 
     /// The page's dialogs and file requests wait for chasm-app, which
     /// answers them OK, with a prompt's text, or Cancel, and gives files.
+    #[test]
+    fn browser_engine_keys_that_type_nothing_only_move_and_delete() {
+        let url = address(&format!("127.0.0.1:{}/", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.show(640, 400, 1.);
+        h.engine.load(Some(&url));
+        h.wait_status(Some(LOADING));
+        h.wait_status(None);
+        h.engine.focus(true);
+        let run = |h: &Harness, script: &str| {
+            let answer = futures_lite::future::block_on(h.engine.run(script, true).recv());
+            answer.unwrap().unwrap()
+        };
+        run(
+            &h,
+            "document.body.innerHTML = '<input id=input><textarea id=textarea></textarea>' +
+                 '<div id=editable contenteditable></div>';
+             window.ups = 0;
+             addEventListener('keyup', () => ups++);
+             return ''",
+        );
+        let option = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let keys = [
+            "left", "right", "up", "down", "home", "end", "pageup", "pagedown", "delete", "escape",
+            "f1", "f5", "f12",
+        ];
+        for id in ["input", "textarea", "editable"] {
+            for modifiers in [Modifiers::default(), shift, option] {
+                for key in keys {
+                    let what = format!("{key} with {modifiers:?} in {id}");
+                    run(
+                        &h,
+                        &format!(
+                            "const e = document.getElementById('{id}');
+                             if (e.isContentEditable) e.textContent = 'chore';
+                             else e.value = 'chore';
+                             e.focus();
+                             if (e.isContentEditable) getSelection().collapse(e.firstChild, 3);
+                             else e.setSelectionRange(3, 3);
+                             ups = 0;
+                             return ''"
+                        ),
+                    );
+                    for down in [true, false] {
+                        assert!(h.engine.key(key, None, modifiers, down), "{what}");
+                    }
+                    let start = Instant::now();
+                    while run(&h, "return `${ups}`") == "0" {
+                        assert!(start.elapsed() < WAIT, "the page never heard {what}");
+                    }
+                    let read = format!(
+                        "const e = document.getElementById('{id}');
+                         const at = e.isContentEditable
+                             ? getSelection().focusOffset : e.selectionStart;
+                         return `${{e.isContentEditable ? e.textContent : e.value}} ${{at}}`"
+                    );
+                    let held = run(&h, &read);
+                    let text = held.split_once(' ').unwrap().0;
+                    let plain = modifiers == Modifiers::default();
+                    if key == "delete" {
+                        assert!(
+                            "chore".starts_with(&text[..3]) && text.len() < 5,
+                            "{what}: {held:?}"
+                        );
+                    } else {
+                        assert_eq!(text, "chore", "{what}");
+                    }
+                    match key {
+                        "left" if plain => assert_eq!(held, "chore 2", "{what}"),
+                        "right" if plain => assert_eq!(held, "chore 4", "{what}"),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn browser_engine_hands_dialogs_and_file_requests_to_chasm() {
         let url = address(&format!("127.0.0.1:{}/dialog", serve())).unwrap();
