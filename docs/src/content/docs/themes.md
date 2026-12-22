@@ -1,6 +1,6 @@
 ---
 title: Themes
-description: Make a Chasm colour theme from eight colours, adapt a terminal palette, and preview changes as you edit.
+description: Make a Chasm colour theme from eight colours or many, adapt a terminal palette, and preview changes as you edit.
 ---
 
 ## Make a theme
@@ -51,17 +51,66 @@ Write colours as `"#rrggbb"`, `"#rgb"` or `"rrggbb"`. Keep the quotes around val
 
 ### App colours
 
-All eight colours in the example are required. Chasm uses `background` and `foreground` for the main surface and text. It derives borders, hover and selection backgrounds, and shades of text. The other six colours supply accents, status indicators, syntax highlighting and the terminal palette.
+All eight colours in the example are required, and they're enough for a complete theme. Chasm uses `background` and `foreground` for the main surface and text, and mixes the two for borders, hover and selection backgrounds, and shades of text. The other six colours supply accents, status indicators, syntax highlighting and the terminal palette.
+
+Eight colours can't say which one a theme gives to strings or function names. To match a particular theme closely, set its [code colours](#code-colours) and whichever of these it defines.
 
 When adapting another terminal theme, copy its background, foreground, red, green, yellow and cyan. Try its blue for `accent` and magenta for `purple`. Chasm has no importer for other theme formats.
 
 | Optional key | Purpose | Default |
 | --- | --- | --- |
 | `name` | Display name, nonempty after trimming spaces and free of control characters | Filename without the extension |
-| `panel` | Panel background | A shade derived from the app colours |
+| `panel` | Sidebar and other panels | A shade derived from the app colours |
+| `raised` | Menus, popovers and your prompts | A shade derived from the app colours |
+| `hover` | Row under the pointer | A shade derived from the app colours |
+| `selected` | Selected row | A shade derived from the app colours |
+| `border` | Lines between surfaces | A shade derived from the app colours |
+| `muted` | Secondary text | A shade derived from the app colours |
 | `orange` | Orange accent | Equal parts red and yellow |
 | `question` | Indicator for a question waiting for your answer | Equal parts accent and purple |
-| `variable` | Variables in code | Cyan |
+
+### Code colours
+
+Add any of these keys under `syntax` to colour code blocks and diffs.
+
+```yaml
+syntax:
+  keyword: "#caabff"
+  string: "#94d5a5"
+  function: "#80bfff"
+  parameter: "#efd180"
+  comment: "#7d90a3"
+```
+
+| Key | Colours | Default |
+| --- | --- | --- |
+| `keyword` | `if`, `return`, `let` | Purple |
+| `operator` | `+`, `=>` | A shade of the foreground |
+| `punctuation` | Brackets, commas, semicolons | Muted text |
+| `string` | Strings | Green |
+| `escape` | `\n`, and placeholders such as `{}` | Cyan |
+| `regexp` | Regular expressions | `escape` |
+| `number` | Numbers | Orange |
+| `constant` | `true`, `null`, `MAX_SIZE` | `number` |
+| `type` | Types and classes | Yellow |
+| `builtin_type` | The language's own types, such as `u32` | `type` |
+| `function` | Functions and links | Accent |
+| `builtin_function` | Built-in functions | `function` |
+| `macro` | Macros | `builtin_function` |
+| `variable` | Variables marked by a sign, such as `$HOME` | Foreground |
+| `builtin_variable` | `self`, `this` | Red |
+| `parameter` | Parameters and command options | Foreground |
+| `property` | Fields and members | Foreground |
+| `key` | JSON, YAML and TOML keys, CSS properties | `property` if you set it, otherwise accent |
+| `tag` | HTML and JSX tags | Red |
+| `attribute` | HTML attributes | Orange |
+| `annotation` | Annotations and decorators | `attribute` |
+| `comment` | Comments | A shade of the foreground |
+| `heading` | Markdown headings | Accent |
+| `list_marker` | Markdown list markers | Cyan |
+| `inserted`, `deleted`, `changed` | Lines in a `diff` code block | Green, red, yellow |
+| `diff_range` | A diff's `@@` lines | Purple |
+| `invalid` | Code the grammar calls invalid | Red |
 
 ### Terminal colours
 
@@ -97,9 +146,9 @@ The keys from `black` through `bright_white` are ANSI colours 0–15 in order. *
 
 ## Contrast
 
-Chasm classifies a theme as dark if the background is darker than the foreground, and light if it's lighter. The two must have a contrast ratio of at least 1.5:1. The same minimum and light/dark direction apply to an explicit `panel` against `foreground` and an explicit `terminal.background` against `terminal.foreground` (or `foreground` if omitted).
+Chasm classifies a theme as dark if the background is darker than the foreground, and light if it's lighter. The two must have a contrast ratio of at least 1.5:1. The same minimum and light/dark direction apply to an explicit `panel`, `raised`, `hover` or `selected` against `foreground` and an explicit `terminal.background` against `terminal.foreground` (or `foreground` if omitted).
 
-Chasm can lighten text and accents in dark themes or darken them in light themes for readability. This includes syntax colours, the terminal foreground and cursor, and the hues used to generate ANSI colours. It leaves the specified backgrounds and terminal selection colour unchanged.
+Chasm can lighten text and accents in dark themes or darken them in light themes for readability. This includes code colours, the terminal foreground and cursor, and the hues used to generate ANSI colours. It leaves the specified backgrounds and terminal selection colour unchanged.
 
 ## Errors and deletion
 

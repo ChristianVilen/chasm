@@ -1443,9 +1443,10 @@ mod tests {
 
         cx.update(|cx| {
             let view = cx.new(|_| ()).entity_id();
+            let keyword = chasm_markup_view::Token::Keyword;
             let dark_colors = style::chat_markup(true, 1.).syntax.unwrap();
             let dark_segs = prepared.segments(0..1, Some(&dark_colors), view, cx);
-            assert_eq!(dark_segs[0][0].color, Some(dark_colors.keyword));
+            assert_eq!(dark_segs[0][0].color, dark_colors.color(keyword));
 
             chasm_ui::theme::set_theme_config(
                 ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
@@ -1454,10 +1455,10 @@ mod tests {
                 cx,
             );
             let latte_colors = style::chat_markup(true, 1.).syntax.unwrap();
-            assert_ne!(latte_colors.keyword, dark_colors.keyword);
+            assert_ne!(latte_colors.color(keyword), dark_colors.color(keyword));
 
             let latte_segs = prepared.segments(0..1, Some(&latte_colors), view, cx);
-            assert_eq!(latte_segs[0][0].color, Some(latte_colors.keyword));
+            assert_eq!(latte_segs[0][0].color, latte_colors.color(keyword));
             // Parsed tokens survived the theme transition intact.
             assert!(prepared.tokens[1].is_some());
         });

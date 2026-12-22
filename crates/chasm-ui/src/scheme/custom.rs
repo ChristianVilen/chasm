@@ -1,5 +1,5 @@
 //! Schemes derived from the user's theme files, which give eight colours
-//! and maybe a few more. The surfaces and text levels between a file's
+//! and as many more as they like. The surfaces and text levels between a file's
 //! background and foreground are mixed in the amounts typical of the
 //! built-in themes, and [`build_preset`] then makes the scheme as it does
 //! theirs, moving colours that would be hard to read.
@@ -7,15 +7,15 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use chasm_config::{CustomTheme, Rgb, ThemeId};
+use chasm_config::{CustomTheme, Rgb, SYNTAX_ROLES, ThemeId};
 use gpui::Rgba;
 
-use super::contrast::{ensure_contrast_on_all, luminance};
+use super::contrast::{ensure_readable, luminance};
 use super::presets::{
     AccentSet, BLACK, MIN_PRIMARY_TEXT_CONTRAST, PresetPalette, SurfaceRamp, TerminalSpec,
     TextRamp, WHITE, build_preset,
 };
-use super::{ColorScheme, mix, rgba_to_bytes};
+use super::{ColorScheme, SyntaxScheme, mix, rgba_to_bytes};
 
 /// The least contrast of a derived ANSI colour with the terminal's
 /// background. One the file gives is drawn as given.
@@ -91,6 +91,14 @@ pub(super) fn derive(theme: &'static CustomTheme) -> ColorScheme {
             edge_hover: up(0.50),
         }
     };
+    let given = |color: Option<Rgb>, derived: Rgba| color.map_or(derived, opaque);
+    let surfaces = SurfaceRamp {
+        panel2: given(c.raised, surfaces.panel2),
+        hover: given(c.hover, surfaces.hover),
+        sel: given(c.selected, surfaces.sel),
+        border: given(c.border, surfaces.border),
+        ..surfaces
+    };
     let (text2, muted, faint) = if theme.dark {
         (0.87, 0.65, 0.57)
     } else {
@@ -100,15 +108,16 @@ pub(super) fn derive(theme: &'static CustomTheme) -> ColorScheme {
     let text = {
         let s = &surfaces;
         let on = [s.bg, s.panel, s.panel2, s.hover, s.sel];
-        ensure_contrast_on_all(fg, &on, pole, MIN_PRIMARY_TEXT_CONTRAST)
+        ensure_readable(fg, &on, theme.dark, MIN_PRIMARY_TEXT_CONTRAST)
     };
+    let orange = given(c.orange, mix(red, 0.5, yellow));
     let palette = PresetPalette {
         surfaces,
         text: TextRamp {
             text,
             strong: mix(text, 0.80, pole),
             text2: up(text2),
-            muted: up(muted),
+            muted: given(c.muted, up(muted)),
             faint: up(faint),
         },
         accents: AccentSet {
@@ -116,12 +125,12 @@ pub(super) fn derive(theme: &'static CustomTheme) -> ColorScheme {
             red,
             green,
             yellow,
-            orange: c.orange.map_or(mix(red, 0.5, yellow), opaque),
+            orange,
             purple,
             cyan,
             ask: c.question.map_or(mix(accent, 0.5, purple), opaque),
-            variable: c.variable.map_or(cyan, opaque),
         },
+        syntax: syntax(theme, orange, up(text2), up(muted), up(faint)),
         terminal: terminal(theme, pole),
     };
     let scheme = build_preset(ThemeId::Custom(theme), &palette);
@@ -137,6 +146,67 @@ pub(super) fn derive(theme: &'static CustomTheme) -> ColorScheme {
     }
 }
 
+/// Code's colours: those the file gives, and for a role that is a kind of
+/// another the file gives, that one's.
+fn syntax(
+    theme: &CustomTheme,
+    orange: Rgba,
+    text2: Rgba,
+    muted: Rgba,
+    faint: Rgba,
+) -> SyntaxScheme {
+    let c = &theme.colors;
+    let given = |role: &str| {
+        let at = SYNTAX_ROLES.iter().position(|r| *r == role)?;
+        c.syntax[at].map(opaque)
+    };
+    let or = |role: &str, color: Rgba| given(role).unwrap_or(color);
+    let text = opaque(c.foreground);
+    let [accent, red, green] = [c.accent, c.red, c.green].map(opaque);
+    let [yellow, purple, cyan] = [c.yellow, c.purple, c.cyan].map(opaque);
+    let keyword = or("keyword", purple);
+    let string = or("string", green);
+    let escape = or("escape", cyan);
+    let number = or("number", orange);
+    let ty = or("type", yellow);
+    let function = or("function", accent);
+    let builtin_function = or("builtin_function", function);
+    let attribute = or("attribute", orange);
+    let property = or("property", text);
+    let tag = or("tag", red);
+    SyntaxScheme {
+        keyword,
+        operator: or("operator", text2),
+        punctuation: or("punctuation", muted),
+        string,
+        escape,
+        regexp: or("regexp", escape),
+        number,
+        constant: or("constant", number),
+        ty,
+        builtin_type: or("builtin_type", ty),
+        function,
+        builtin_function,
+        macro_: or("macro", builtin_function),
+        variable: or("variable", text),
+        builtin_variable: or("builtin_variable", red),
+        parameter: or("parameter", text),
+        property,
+        key: or("key", given("property").unwrap_or(accent)),
+        tag,
+        attribute,
+        annotation: or("annotation", attribute),
+        comment: or("comment", faint),
+        heading: or("heading", accent),
+        list_marker: or("list_marker", cyan),
+        inserted: or("inserted", green),
+        deleted: or("deleted", red),
+        changed: or("changed", yellow),
+        diff_range: or("diff_range", purple),
+        invalid: or("invalid", red),
+    }
+}
+
 /// How near black or white, by channel, a background leaves no room for
 /// another surface beyond it.
 const NEAR_POLE: f32 = 0.06;
@@ -148,7 +218,7 @@ fn terminal(theme: &CustomTheme, pole: Rgba) -> TerminalSpec {
     let foreground = opaque(t.foreground.unwrap_or(c.foreground));
     let up = |amount: f32| mix(foreground, amount, background);
     let hue =
-        |color: Rgb| ensure_contrast_on_all(opaque(color), &[background], pole, MIN_ANSI_CONTRAST);
+        |color: Rgb| ensure_readable(opaque(color), &[background], theme.dark, MIN_ANSI_CONTRAST);
     let hues = [c.red, c.green, c.yellow, c.accent, c.purple, c.cyan].map(hue);
     // Black, white and their bright forms, which light themes draw as
     // shades of their dark text.

@@ -1,12 +1,17 @@
 //! Official Gruvbox palettes (`morhetz/gruvbox`, MIT).
+//!
+//! Vim's Gruvbox draws functions in the green of strings and tells them apart
+//! by bold. Code here has colour alone, so roles follow the VS Code port
+//! (`jdinhify/vscode-theme-gruvbox`) where the two differ: functions are aqua,
+//! the language's own functions orange, and fields blue.
 
 use chasm_config::ThemeId;
 use gpui::Rgba;
 
 use super::{
-    AccentSet, PresetPalette, SurfaceRamp, TerminalSpec, TextRamp, WHITE, ansi, build_preset,
+    AccentSet, BLACK, PresetPalette, SurfaceRamp, TerminalSpec, TextRamp, WHITE, ansi, build_preset,
 };
-use crate::scheme::{ColorScheme, mix, rgb};
+use crate::scheme::{ColorScheme, SyntaxScheme, mix, rgb};
 
 const DARK0_HARD: Rgba = rgb(0x1d2021);
 const DARK0: Rgba = rgb(0x282828);
@@ -28,9 +33,11 @@ const GRAY: Rgba = rgb(0x928374);
 
 const DARK_PALETTE: PresetPalette = PresetPalette {
     surfaces: SurfaceRamp {
-        well: DARK0_HARD,
+        // Darker than any Gruvbox background: the red of keywords is hard to
+        // read on a diff's tint over `DARK0_HARD` and would be drawn pink.
+        well: mix(DARK0_HARD, 0.68, BLACK),
         bg: DARK0,
-        panel: mix(DARK0_HARD, 0.45, DARK0),
+        panel: DARK0_HARD,
         panel2: DARK0_SOFT,
         hover: DARK1,
         sel: DARK2,
@@ -54,17 +61,47 @@ const DARK_PALETTE: PresetPalette = PresetPalette {
         purple: rgb(0xd3869b),
         cyan: rgb(0x8ec07c),
         ask: rgb(0x83a598),
-        variable: rgb(0x8ec07c),
+    },
+    syntax: SyntaxScheme {
+        keyword: rgb(0xfb4934),
+        operator: LIGHT1,
+        punctuation: LIGHT3,
+        string: rgb(0xb8bb26),
+        escape: rgb(0xfe8019),
+        regexp: rgb(0xfe8019),
+        number: rgb(0xd3869b),
+        constant: rgb(0xd3869b),
+        ty: rgb(0xfabd2f),
+        builtin_type: rgb(0xfabd2f),
+        function: rgb(0x8ec07c),
+        builtin_function: rgb(0xfe8019),
+        macro_: rgb(0x8ec07c),
+        variable: LIGHT1,
+        builtin_variable: rgb(0xfe8019),
+        parameter: rgb(0x83a598),
+        property: rgb(0x83a598),
+        key: rgb(0x83a598),
+        tag: rgb(0x8ec07c),
+        attribute: rgb(0xfabd2f),
+        annotation: rgb(0x8ec07c),
+        comment: GRAY,
+        heading: rgb(0xb8bb26),
+        list_marker: GRAY,
+        inserted: rgb(0xb8bb26),
+        deleted: rgb(0xfb4934),
+        changed: rgb(0x8ec07c),
+        diff_range: rgb(0x83a598),
+        invalid: rgb(0xfb4934),
     },
     terminal: TerminalSpec {
         background: DARK0,
         foreground: LIGHT1,
         cursor: LIGHT1,
         selection: DARK2,
-        // Official Gruvbox Dark ANSI mapping from upstream swatches, using
-        // `dark0_hard` (`#1d2021`) for ANSI 0 so it stays distinct from `bg`.
+        // Upstream's table, but for ANSI 0: upstream has it the same as the
+        // background, so this is the next shade, as in the VS Code port.
         ansi: ansi([
-            0x1d2021, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984,
+            0x3c3836, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984,
             0x928374, 0xfb4934, 0xb8bb26, 0xfabd2f, 0x83a598, 0xd3869b, 0x8ec07c, 0xebdbb2,
         ]),
     },
@@ -72,12 +109,15 @@ const DARK_PALETTE: PresetPalette = PresetPalette {
 
 const LIGHT_PALETTE: PresetPalette = PresetPalette {
     surfaces: SurfaceRamp {
-        well: LIGHT1,
+        // Lighter than the background, so that a diff's tint over it leaves the
+        // colours of code near upstream's.
+        well: LIGHT0_HARD,
         bg: LIGHT0,
         panel: LIGHT0_SOFT,
         panel2: mix(WHITE, 0.55, LIGHT0_HARD),
-        hover: mix(LIGHT0_SOFT, 0.65, LIGHT1),
-        sel: mix(LIGHT1, 0.65, LIGHT2),
+        // `LIGHT1` alone is hard to see on the panel.
+        hover: mix(LIGHT1, 0.75, LIGHT2),
+        sel: LIGHT2,
         border: LIGHT2,
         edge: LIGHT3,
         edge_hover: LIGHT4,
@@ -98,18 +138,47 @@ const LIGHT_PALETTE: PresetPalette = PresetPalette {
         purple: rgb(0x8f3f71),
         cyan: rgb(0x427b58),
         ask: rgb(0x076678),
-        variable: rgb(0x427b58),
+    },
+    syntax: SyntaxScheme {
+        keyword: rgb(0x9d0006),
+        operator: DARK1,
+        punctuation: DARK3,
+        string: rgb(0x79740e),
+        escape: rgb(0xaf3a03),
+        regexp: rgb(0xaf3a03),
+        number: rgb(0x8f3f71),
+        constant: rgb(0x8f3f71),
+        ty: rgb(0xb57614),
+        builtin_type: rgb(0xb57614),
+        function: rgb(0x427b58),
+        builtin_function: rgb(0xaf3a03),
+        macro_: rgb(0x427b58),
+        variable: DARK1,
+        builtin_variable: rgb(0xaf3a03),
+        parameter: rgb(0x076678),
+        property: rgb(0x076678),
+        key: rgb(0x076678),
+        tag: rgb(0x427b58),
+        attribute: rgb(0xb57614),
+        annotation: rgb(0x427b58),
+        comment: GRAY,
+        heading: rgb(0x79740e),
+        list_marker: GRAY,
+        inserted: rgb(0x79740e),
+        deleted: rgb(0x9d0006),
+        changed: rgb(0x427b58),
+        diff_range: rgb(0x076678),
+        invalid: rgb(0x9d0006),
     },
     terminal: TerminalSpec {
         background: LIGHT0,
         foreground: DARK1,
         cursor: DARK1,
         selection: LIGHT2,
-        // Official Gruvbox Light ANSI mapping from upstream swatches, using
-        // `dark3` (`#665c54`) for ANSI 0 so black text stays visible against `bg`
-        // and distinct from `selection`.
+        // Upstream's table, but for ANSI 0: upstream has it all but the same as
+        // the background, so this is the next shade, as in the VS Code port.
         ansi: ansi([
-            0x665c54, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0x7c6f64,
+            0xebdbb2, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0x7c6f64,
             0x928374, 0x9d0006, 0x79740e, 0xb57614, 0x076678, 0x8f3f71, 0x427b58, 0x3c3836,
         ]),
     },

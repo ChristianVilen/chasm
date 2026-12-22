@@ -354,25 +354,7 @@ mod tests {
     }
 
     fn colors(hue: f32) -> SyntaxColors {
-        let c = gpui::hsla(hue, 0.5, 0.5, 1.);
-        SyntaxColors {
-            comment: c,
-            constant: c,
-            entity: c,
-            tag: c,
-            keyword: c,
-            string: c,
-            variable: c,
-            ty: c,
-            heading: c,
-            list_marker: c,
-            inserted: c,
-            deleted: c,
-            changed: c,
-            diff_range: c,
-            invalid: c,
-            italic_comments: false,
-        }
+        SyntaxColors::new(|_| Some(gpui::hsla(hue, 0.5, 0.5, 1.)))
     }
 
     #[gpui::test]

@@ -18,7 +18,7 @@ use gpui::{
     AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontFeatures, FontWeight, Global, Hsla,
     MouseButton, Pixels, Point, SharedString, Window, div, prelude::*, px, relative, rgba, svg,
 };
-use markup::highlight::Token;
+pub use markup::highlight::Token;
 use markup::quote::leaves;
 pub use markup::quote::{Part, parts};
 use markup::{AlertKind, Alignment, Block, Document, List, Span, Table};
@@ -256,73 +256,70 @@ pub struct Bullet {
 /// Colors of highlighted code by [`Token`] class.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyntaxColors {
-    pub comment: Hsla,
-    pub constant: Hsla,
-    pub entity: Hsla,
-    pub tag: Hsla,
-    pub keyword: Hsla,
-    pub string: Hsla,
-    pub variable: Hsla,
-    pub ty: Hsla,
-    pub heading: Hsla,
-    pub list_marker: Hsla,
-    pub inserted: Hsla,
-    pub deleted: Hsla,
-    pub changed: Hsla,
-    pub diff_range: Hsla,
-    pub invalid: Hsla,
+    /// By the class's number. `None` keeps the text's color.
+    colors: [Option<Hsla>; Token::ALL.len() + 1],
     pub italic_comments: bool,
 }
 
 impl SyntaxColors {
-    /// Primer's `prettylights` syntax colors, as GitHub highlights code.
-    fn github(dark: bool) -> Self {
-        let c = |light: u32, dark_hex: u32| -> Hsla {
-            rgba(if dark { dark_hex } else { light }).into()
-        };
+    pub fn new(color: impl Fn(Token) -> Option<Hsla>) -> Self {
+        let mut colors = [None; Token::ALL.len() + 1];
+        for token in Token::ALL {
+            colors[token as usize] = color(token);
+        }
         Self {
-            comment: c(0x59636eff, 0x9198a1ff),
-            constant: c(0x0550aeff, 0x79c0ffff),
-            entity: c(0x6639baff, 0xd2a8ffff),
-            tag: c(0x116329ff, 0x7ee787ff),
-            keyword: c(0xcf222eff, 0xff7b72ff),
-            string: c(0x0a3069ff, 0xa5d6ffff),
-            variable: c(0x953800ff, 0xffa657ff),
-            ty: c(0x0550aeff, 0x79c0ffff),
-            heading: c(0x0550aeff, 0x1f6febff),
-            list_marker: c(0x3b2300ff, 0xf2cc60ff),
-            inserted: c(0x116329ff, 0xaff5b4ff),
-            deleted: c(0x82071eff, 0xffdcd7ff),
-            changed: c(0x953800ff, 0xffdfb6ff),
-            diff_range: c(0x8250dfff, 0xd2a8ffff),
-            invalid: c(0x82071eff, 0xf85149ff),
+            colors,
             italic_comments: false,
         }
     }
 
+    /// Primer's `prettylights` syntax colors, as GitHub highlights code.
+    fn github(dark: bool) -> Self {
+        Self::new(|token| {
+            let (light, dark_hex) = match token {
+                Token::Comment => (0x59636eff, 0x9198a1ff),
+                Token::Keyword | Token::Operator | Token::Escape => (0xcf222eff, 0xff7b72ff),
+                Token::String | Token::Regexp => (0x0a3069ff, 0xa5d6ffff),
+                Token::RegexpEscape | Token::Key => (0x116329ff, 0x7ee787ff),
+                Token::Tag => (0x0550aeff, 0x7ee787ff),
+                Token::Number
+                | Token::Constant
+                | Token::BuiltinType
+                | Token::BuiltinVariable
+                | Token::Attribute
+                | Token::Heading => (0x0550aeff, 0x79c0ffff),
+                Token::Type | Token::Variable => (0x953800ff, 0xffa657ff),
+                Token::Function | Token::BuiltinFunction | Token::Macro | Token::Annotation => {
+                    (0x6639baff, 0xd2a8ffff)
+                }
+                Token::ListMarker => (0x3b2300ff, 0xf2cc60ff),
+                Token::Inserted => (0x116329ff, 0xaff5b4ff),
+                Token::Deleted => (0x82071eff, 0xffdcd7ff),
+                Token::Changed => (0x953800ff, 0xffdfb6ff),
+                Token::DiffRange => (0x8250dfff, 0xd2a8ffff),
+                Token::Invalid => (0x82071eff, 0xf85149ff),
+                Token::Punctuation
+                | Token::Parameter
+                | Token::Property
+                | Token::Bold
+                | Token::Italic => return None,
+            };
+            Some(rgba(if dark { dark_hex } else { light }).into())
+        })
+    }
+
+    /// The color of `token`, or `None` for that of the text around it.
+    pub fn color(&self, token: Token) -> Option<Hsla> {
+        self.colors[token as usize]
+    }
+
     /// `segment` drawn as `token`.
     pub fn style(&self, segment: &mut Segment, token: Token) {
-        let (color, bold) = match token {
-            Token::Comment => (Some(self.comment), false),
-            Token::Constant => (Some(self.constant), false),
-            Token::Entity => (Some(self.entity), false),
-            Token::Tag => (Some(self.tag), false),
-            Token::Keyword => (Some(self.keyword), false),
-            Token::String => (Some(self.string), false),
-            Token::Variable => (Some(self.variable), false),
-            Token::Type => (Some(self.ty), false),
-            Token::RegexpEscape => (Some(self.tag), true),
-            Token::Heading => (Some(self.heading), true),
-            Token::ListMarker => (Some(self.list_marker), false),
-            Token::Bold => (None, true),
-            Token::Italic => (None, false),
-            Token::Inserted => (Some(self.inserted), false),
-            Token::Deleted => (Some(self.deleted), false),
-            Token::Changed => (Some(self.changed), false),
-            Token::DiffRange => (Some(self.diff_range), true),
-            Token::Invalid => (Some(self.invalid), false),
-        };
-        segment.color = color;
+        let bold = matches!(
+            token,
+            Token::RegexpEscape | Token::Heading | Token::Bold | Token::DiffRange
+        );
+        segment.color = self.color(token);
         segment.weight = bold.then_some(FontWeight::BOLD);
         segment.italic =
             token == Token::Italic || (token == Token::Comment && self.italic_comments);

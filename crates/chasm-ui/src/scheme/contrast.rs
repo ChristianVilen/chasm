@@ -178,6 +178,125 @@ pub(crate) const fn ensure_contrast_on_all(
     mix(toward, hi, fg)
 }
 
+/// `fg`, or when it falls short of `min_ratio` on any of `bgs`, the nearest
+/// lighter colour of its hue that doesn't, or darker one where `lighter` is
+/// false. Unlike a mix with white or black it stays as strong a colour as sRGB
+/// has at that lightness.
+pub(crate) const fn ensure_readable(fg: Rgba, bgs: &[Rgba], lighter: bool, min_ratio: f64) -> Rgba {
+    if meets_all(fg, bgs, min_ratio + ACCEPT_MARGIN) {
+        return fg;
+    }
+    let target = min_ratio + SEARCH_MARGIN;
+    let [from, a, b] = to_oklab(fg);
+    let mut short = from;
+    let mut enough = if lighter { 1. } else { 0. };
+    let mut i = 0;
+    while i < 12 {
+        let mid = (short + enough) * 0.5;
+        if meets_all(in_gamut(mid, a, b), bgs, target) {
+            enough = mid;
+        } else {
+            short = mid;
+        }
+        i += 1;
+    }
+    in_gamut(enough, a, b)
+}
+
+const fn cbrt(x: f64) -> f64 {
+    if x <= 0. {
+        return 0.;
+    }
+    // Newton's method, from above the root of every `x` up to 1.
+    let mut y = 1.;
+    let mut i = 0;
+    while i < 24 {
+        y = (2. * y + x / (y * y)) / 3.;
+        i += 1;
+    }
+    y
+}
+
+const fn to_oklab(c: Rgba) -> [f64; 3] {
+    let (r, g, b) = (
+        srgb_to_linear(c.r),
+        srgb_to_linear(c.g),
+        srgb_to_linear(c.b),
+    );
+    let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    [
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ]
+}
+
+/// The colour at lightness `l` with the hue of `a` and `b`, and their chroma
+/// or the most of it that sRGB has there.
+const fn in_gamut(l: f64, a: f64, b: f64) -> Rgba {
+    const fn linear(l: f64, a: f64, b: f64) -> [f64; 3] {
+        const fn cube(x: f64) -> f64 {
+            x * x * x
+        }
+        let long = cube(l + 0.3963377774 * a + 0.2158037573 * b);
+        let medium = cube(l - 0.1055613458 * a - 0.0638541728 * b);
+        let short = cube(l - 0.0894841775 * a - 1.2914855480 * b);
+        [
+            4.0767416621 * long - 3.3077115913 * medium + 0.2309699292 * short,
+            -1.2684380046 * long + 2.6097574011 * medium - 0.3413193965 * short,
+            -0.0041960863 * long - 0.7034186147 * medium + 1.7076147010 * short,
+        ]
+    }
+    const fn shown([r, g, b]: [f64; 3]) -> bool {
+        const LEAST: f64 = -0.0005;
+        const MOST: f64 = 1.0005;
+        r > LEAST && g > LEAST && b > LEAST && r < MOST && g < MOST && b < MOST
+    }
+    let mut rgb = linear(l, a, b);
+    if !shown(rgb) {
+        let (mut lo, mut hi) = (0., 1.);
+        let mut i = 0;
+        while i < 8 {
+            let mid = (lo + hi) * 0.5;
+            if shown(linear(l, a * mid, b * mid)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+            i += 1;
+        }
+        rgb = linear(l, a * lo, b * lo);
+    }
+    Rgba {
+        r: linear_to_srgb(rgb[0]),
+        g: linear_to_srgb(rgb[1]),
+        b: linear_to_srgb(rgb[2]),
+        a: 1.,
+    }
+}
+
+/// The 8-bit channel nearest the linear value `v`, by [`SRGB_LUT`].
+const fn linear_to_srgb(v: f64) -> f32 {
+    let (mut lo, mut hi) = (0_usize, 255_usize);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if SRGB_LUT[mid] <= v {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let next = if lo < 255 { lo + 1 } else { lo };
+    let nearest = if SRGB_LUT[next] - v < v - SRGB_LUT[lo] {
+        next
+    } else {
+        lo
+    };
+    nearest as f32 / 255.
+}
+
 const fn highlight_meets_all(
     color: Rgba,
     a: f32,

@@ -368,38 +368,10 @@ pub mod color {
         }
     }
 
-    /// Highlighted code tokens.
-    pub mod syntax {
-        use gpui::Rgba;
-
-        macro_rules! syntax_tokens {
-            ($($name:ident),* $(,)?) => {
-                $(
-                    #[inline]
-                    pub fn $name() -> Rgba {
-                        super::current().syntax.$name
-                    }
-                )*
-            };
-        }
-
-        syntax_tokens! {
-            keyword,
-            string,
-            number,
-            ty,
-            function,
-            comment,
-            variable,
-            tag,
-            heading,
-            list_marker,
-            inserted,
-            deleted,
-            changed,
-            diff_range,
-            invalid,
-        }
+    /// Highlighted code's colours, by role.
+    #[inline]
+    pub fn syntax() -> crate::scheme::SyntaxScheme {
+        current().syntax
     }
 
     /// Markdown task checkbox and alert accent colours.

@@ -6,7 +6,7 @@ use gpui::Rgba;
 use super::{
     AccentSet, BLACK, PresetPalette, SurfaceRamp, TerminalSpec, TextRamp, WHITE, ansi, build_preset,
 };
-use crate::scheme::{ColorScheme, mix, rgb};
+use crate::scheme::{ColorScheme, SyntaxScheme, mix, rgb};
 
 // Shared Night & Storm foregrounds and accents
 const FG: Rgba = rgb(0xc0caf5);
@@ -25,15 +25,8 @@ const YELLOW: Rgba = rgb(0xe0af68);
 const ORANGE: Rgba = rgb(0xff9e64);
 const MAGENTA: Rgba = rgb(0xbb9af7);
 const PURPLE: Rgba = rgb(0x9d7cd8);
+const BLUE1: Rgba = rgb(0x2ac3de);
 const CYAN: Rgba = rgb(0x7dcfff);
-
-const DARK_TEXT: TextRamp = TextRamp {
-    text: FG,
-    strong: mix(FG, 0.80, WHITE),
-    text2: FG_DARK,
-    muted: DARK5,
-    faint: COMMENT,
-};
 
 const DARK_ACCENTS: AccentSet = AccentSet {
     accent: BLUE,
@@ -44,8 +37,56 @@ const DARK_ACCENTS: AccentSet = AccentSet {
     purple: MAGENTA,
     cyan: GREEN1,
     ask: PURPLE,
-    variable: CYAN,
 };
+
+/// `faint` is `dark5`, as upstream's `comment` is too dim for text levels to
+/// start from.
+const fn dark_text(muted: Rgba) -> TextRamp {
+    TextRamp {
+        text: FG,
+        strong: mix(FG, 0.80, WHITE),
+        text2: FG_DARK,
+        muted,
+        faint: DARK5,
+    }
+}
+
+/// Upstream's treesitter groups. `builtin_type` is blended into `bg` as there.
+const fn dark_syntax(bg: Rgba) -> SyntaxScheme {
+    SyntaxScheme {
+        keyword: MAGENTA,
+        operator: rgb(0x89ddff),
+        punctuation: FG_DARK,
+        string: GREEN,
+        escape: MAGENTA,
+        regexp: rgb(0xb4f9f8),
+        number: ORANGE,
+        constant: ORANGE,
+        ty: BLUE1,
+        builtin_type: mix(BLUE1, 0.8, bg),
+        function: BLUE,
+        builtin_function: BLUE1,
+        macro_: CYAN,
+        variable: FG,
+        builtin_variable: RED,
+        parameter: YELLOW,
+        property: GREEN1,
+        key: GREEN1,
+        tag: RED,
+        attribute: GREEN1,
+        annotation: CYAN,
+        comment: COMMENT,
+        heading: BLUE,
+        list_marker: ORANGE,
+        inserted: GREEN,
+        deleted: RED,
+        changed: BLUE,
+        diff_range: MAGENTA,
+        // `red1` (#db4b4b) washes out to pink once readable; this is the Invalid
+        // colour of `enkia/tokyo-night-vscode-theme`.
+        invalid: rgb(0xff5370),
+    }
+}
 
 const NIGHT_BG: Rgba = rgb(0x1a1b26);
 const NIGHT_PALETTE: PresetPalette = PresetPalette {
@@ -55,13 +96,15 @@ const NIGHT_PALETTE: PresetPalette = PresetPalette {
         panel: rgb(0x16161e),
         panel2: mix(NIGHT_BG, 0.35, BG_HIGHLIGHT),
         hover: BG_HIGHLIGHT,
-        sel: mix(BG_HIGHLIGHT, 0.45, FG_GUTTER),
+        // `PmenuSel`
+        sel: mix(FG_GUTTER, 0.80, NIGHT_BG),
         border: mix(BG_HIGHLIGHT, 0.60, FG_GUTTER),
         edge: FG_GUTTER,
         edge_hover: DARK3,
     },
-    text: DARK_TEXT,
+    text: dark_text(mix(DARK5, 0.65, FG_DARK)),
     accents: DARK_ACCENTS,
+    syntax: dark_syntax(NIGHT_BG),
     terminal: TerminalSpec {
         background: NIGHT_BG,
         foreground: FG,
@@ -83,13 +126,15 @@ const STORM_PALETTE: PresetPalette = PresetPalette {
         panel: rgb(0x1f2335),
         panel2: BG_HIGHLIGHT,
         hover: mix(BG_HIGHLIGHT, 0.70, FG_GUTTER),
-        sel: mix(BG_HIGHLIGHT, 0.35, FG_GUTTER),
+        // `PmenuSel`
+        sel: mix(FG_GUTTER, 0.80, STORM_BG),
         border: mix(BG_HIGHLIGHT, 0.50, FG_GUTTER),
         edge: FG_GUTTER,
         edge_hover: DARK3,
     },
-    text: DARK_TEXT,
+    text: dark_text(mix(DARK5, 0.40, FG_DARK)),
     accents: DARK_ACCENTS,
+    syntax: dark_syntax(STORM_BG),
     terminal: TerminalSpec {
         background: STORM_BG,
         foreground: FG,
@@ -107,36 +152,77 @@ const DAY_BG: Rgba = rgb(0xe1e2e7);
 const DAY_BG_DARK: Rgba = rgb(0xd0d5e3);
 const DAY_BG_HIGHLIGHT: Rgba = rgb(0xc4c8da);
 const DAY_FG: Rgba = rgb(0x3760bf);
+
 const DAY_FG_DARK: Rgba = rgb(0x6172b0);
+const DAY_COMMENT: Rgba = rgb(0x848cb5);
+const DAY_BLUE: Rgba = rgb(0x2e7de9);
+const DAY_RED: Rgba = rgb(0xf52a65);
+const DAY_MAGENTA: Rgba = rgb(0x9854f1);
+
 const DAY_PALETTE: PresetPalette = PresetPalette {
     surfaces: SurfaceRamp {
-        well: mix(DAY_BG_DARK, 0.55, DAY_BG_HIGHLIGHT),
+        // Lighter than the background, where upstream has a darker `bg_dark1`:
+        // colours stay closer to upstream on it.
+        well: mix(WHITE, 0.30, DAY_BG),
         bg: DAY_BG,
         panel: DAY_BG_DARK,
-        panel2: mix(WHITE, 0.72, DAY_BG),
-        hover: mix(DAY_BG, 0.55, DAY_BG_DARK),
-        sel: mix(DAY_BG, 0.22, DAY_BG_DARK),
+        panel2: mix(WHITE, 0.62, DAY_BG),
+        hover: DAY_BG_HIGHLIGHT,
+        // `bg_visual`
+        sel: rgb(0xb7c1e3),
         border: DAY_BG_HIGHLIGHT,
         edge: rgb(0xa8aecb),
         edge_hover: rgb(0x848cb5),
     },
     text: TextRamp {
         text: DAY_FG,
-        strong: mix(DAY_FG, 0.65, BLACK),
-        text2: mix(DAY_FG, 0.45, DAY_FG_DARK),
-        muted: DAY_FG_DARK,
-        faint: rgb(0x848cb5),
+        strong: mix(DAY_FG, 0.45, BLACK),
+        text2: DAY_FG_DARK,
+        // Between `fg_dark` and the text: upstream's next shade, `dark5`, is as
+        // dark as comments once both are readable.
+        muted: rgb(0x4b5a96),
+        faint: DAY_COMMENT,
     },
     accents: AccentSet {
-        accent: rgb(0x2e7de9),
-        red: rgb(0xf52a65),
+        accent: DAY_BLUE,
+        red: DAY_RED,
         green: rgb(0x587539),
         yellow: rgb(0x8c6c3e),
         orange: rgb(0xb15c00),
         purple: rgb(0x7847bd),
         cyan: rgb(0x118c74),
-        ask: rgb(0x9854f1),
-        variable: rgb(0x007197),
+        ask: DAY_MAGENTA,
+    },
+    syntax: SyntaxScheme {
+        keyword: DAY_MAGENTA,
+        operator: rgb(0x006a83),
+        punctuation: DAY_FG_DARK,
+        string: rgb(0x587539),
+        escape: DAY_MAGENTA,
+        regexp: rgb(0x2e5857),
+        number: rgb(0xb15c00),
+        constant: rgb(0xb15c00),
+        ty: rgb(0x188092),
+        builtin_type: mix(rgb(0x188092), 0.8, DAY_BG),
+        function: DAY_BLUE,
+        builtin_function: rgb(0x188092),
+        macro_: rgb(0x007197),
+        variable: DAY_FG,
+        builtin_variable: DAY_RED,
+        parameter: rgb(0x8c6c3e),
+        property: rgb(0x387068),
+        key: rgb(0x387068),
+        tag: DAY_RED,
+        attribute: rgb(0x387068),
+        annotation: rgb(0x007197),
+        comment: DAY_COMMENT,
+        heading: DAY_BLUE,
+        list_marker: rgb(0xb15c00),
+        inserted: rgb(0x587539),
+        deleted: DAY_RED,
+        changed: DAY_BLUE,
+        diff_range: DAY_MAGENTA,
+        invalid: rgb(0xc64343),
     },
     terminal: TerminalSpec {
         background: DAY_BG,

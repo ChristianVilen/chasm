@@ -19,7 +19,9 @@ mod tokyo_night;
 use chasm_config::ThemeId;
 use gpui::Rgba;
 
-use super::contrast::{cap_highlight_alpha, composite_over, ensure_contrast_on_all};
+use super::contrast::{
+    cap_highlight_alpha, composite_over, ensure_contrast_on_all, ensure_readable,
+};
 use super::{
     ColorScheme, HighlightScheme, MarkupScheme, SyntaxScheme, TerminalScheme, alpha, mix, rgb,
     rgb_bytes, rgba, rgba_to_bytes,
@@ -100,7 +102,6 @@ pub(crate) struct AccentSet {
     pub purple: Rgba,
     pub cyan: Rgba,
     pub ask: Rgba,
-    pub variable: Rgba,
 }
 
 #[derive(Clone, Copy)]
@@ -117,6 +118,8 @@ pub(crate) struct PresetPalette {
     pub surfaces: SurfaceRamp,
     pub text: TextRamp,
     pub accents: AccentSet,
+    /// As upstream has them: [`build_preset`] moves those hard to read.
+    pub syntax: SyntaxScheme,
     pub terminal: TerminalSpec,
 }
 
@@ -136,44 +139,38 @@ pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme 
     let term = p.terminal;
 
     let on_accent = if is_dark { s.well } else { WHITE };
-    let accent =
-        ensure_contrast_on_all(a.accent, &[s.bg, s.panel, on_accent], pole, MIN_AA_CONTRAST);
-    let red = ensure_contrast_on_all(a.red, &[s.bg, s.panel, s.well], pole, MIN_AA_CONTRAST);
-    let green = ensure_contrast_on_all(a.green, &[s.bg, s.panel, s.well], pole, MIN_AA_CONTRAST);
-    let yellow = ensure_contrast_on_all(a.yellow, &[s.bg, s.panel], pole, MIN_AA_CONTRAST);
-    let orange = ensure_contrast_on_all(a.orange, &[s.bg, s.panel], pole, MIN_AA_CONTRAST);
-    let purple = ensure_contrast_on_all(a.purple, &[s.bg, s.panel], pole, MIN_AA_CONTRAST);
-    let cyan = ensure_contrast_on_all(a.cyan, &[s.bg, s.panel], pole, MIN_AA_CONTRAST);
-    let ask = ensure_contrast_on_all(a.ask, &[s.bg], pole, MIN_FAINT_CONTRAST);
-    let variable = ensure_contrast_on_all(a.variable, &[s.panel], pole, MIN_AA_CONTRAST);
+    let accent = ensure_readable(
+        a.accent,
+        &[s.bg, s.panel, on_accent],
+        is_dark,
+        MIN_AA_CONTRAST,
+    );
+    let red = ensure_readable(a.red, &[s.bg, s.panel, s.well], is_dark, MIN_AA_CONTRAST);
+    let green = ensure_readable(a.green, &[s.bg, s.panel, s.well], is_dark, MIN_AA_CONTRAST);
+    let yellow = ensure_readable(a.yellow, &[s.bg, s.panel], is_dark, MIN_AA_CONTRAST);
+    let orange = ensure_readable(a.orange, &[s.bg, s.panel], is_dark, MIN_AA_CONTRAST);
+    let purple = ensure_readable(a.purple, &[s.bg, s.panel], is_dark, MIN_AA_CONTRAST);
+    let cyan = ensure_readable(a.cyan, &[s.bg, s.panel], is_dark, MIN_AA_CONTRAST);
+    let ask = ensure_readable(a.ask, &[s.bg], is_dark, MIN_FAINT_CONTRAST);
 
     let diff_add_bg = composite_over(alpha(green, 0.13), s.well);
     let diff_rem_bg = composite_over(alpha(red, 0.12), s.well);
 
-    let text = if is_dark {
-        ensure_contrast_on_all(
-            t.text,
-            &[s.bg, s.panel, s.panel2, s.hover, s.sel],
-            pole,
-            MIN_PRIMARY_TEXT_CONTRAST,
-        )
+    // On light themes text is also what code in no class is drawn in, on wells
+    // that may be darker than any row.
+    let (deepest, added, removed) = if is_dark {
+        (s.bg, s.bg, s.bg)
     } else {
-        ensure_contrast_on_all(
-            t.text,
-            &[
-                s.bg,
-                s.panel,
-                s.panel2,
-                s.hover,
-                s.sel,
-                s.well,
-                diff_add_bg,
-                diff_rem_bg,
-            ],
-            pole,
-            MIN_PRIMARY_TEXT_CONTRAST,
-        )
+        (s.well, diff_add_bg, diff_rem_bg)
     };
+    let text = ensure_readable(
+        t.text,
+        &[
+            s.bg, s.panel, s.panel2, s.hover, s.sel, deepest, added, removed,
+        ],
+        is_dark,
+        MIN_PRIMARY_TEXT_CONTRAST,
+    );
     let strong = if is_dark {
         ensure_contrast_on_all(t.strong, &[s.bg, s.panel2], pole, MIN_PRIMARY_TEXT_CONTRAST)
     } else {
@@ -189,94 +186,33 @@ pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme 
             base
         }
     };
-    let text2 = if is_dark {
-        ensure_neutral(
-            t.text2,
-            &[s.bg, s.panel, s.hover, s.sel],
-            text,
-            pole,
-            MIN_AA_CONTRAST,
-        )
-    } else {
-        ensure_neutral(
-            t.text2,
-            &[
-                s.bg,
-                s.panel,
-                s.hover,
-                s.sel,
-                s.well,
-                diff_add_bg,
-                diff_rem_bg,
-            ],
-            text,
-            pole,
-            MIN_AA_CONTRAST,
-        )
-    };
-    let soft = ensure_neutral(t.text2, &[s.well], text, pole, MIN_AA_CONTRAST);
-    let muted = ensure_neutral(t.muted, &[s.bg, s.well], text, pole, MIN_MUTED_CONTRAST);
-    let faint = ensure_neutral(t.faint, &[s.bg, s.well], text, pole, MIN_FAINT_CONTRAST);
+    let text2 = ensure_readable(
+        t.text2,
+        &[s.bg, s.panel, s.hover, s.sel, deepest, added, removed],
+        is_dark,
+        MIN_AA_CONTRAST,
+    );
+    let soft = ensure_readable(t.text2, &[s.well], is_dark, MIN_AA_CONTRAST);
+    let muted = ensure_readable(t.muted, &[s.bg, s.well], is_dark, MIN_MUTED_CONTRAST);
+    let faint = ensure_readable(t.faint, &[s.bg, s.well], is_dark, MIN_FAINT_CONTRAST);
 
-    let (diff_added, diff_removed, syntax) = if is_dark {
-        let comment = ensure_neutral(t.faint, &[s.panel], text, pole, MIN_FAINT_CONTRAST);
+    let syntax = p
+        .syntax
+        .readable(&[s.bg, s.panel, s.well, diff_add_bg, diff_rem_bg], is_dark);
+    let (diff_added, diff_removed) = if is_dark {
         (
             ensure_contrast_on_all(mix(green, 0.72, text), &[s.bg], WHITE, MIN_AA_CONTRAST),
             ensure_contrast_on_all(mix(red, 0.72, text), &[s.bg], WHITE, MIN_AA_CONTRAST),
-            SyntaxScheme {
-                keyword: purple,
-                string: green,
-                number: orange,
-                ty: yellow,
-                function: accent,
-                comment,
-                variable,
-                tag: accent,
-                heading: accent,
-                list_marker: cyan,
-                inserted: green,
-                deleted: red,
-                changed: yellow,
-                diff_range: purple,
-                invalid: red,
-            },
         )
     } else {
-        let diff_added =
-            ensure_contrast_on_all(green, &[s.bg, s.well, diff_add_bg], pole, MIN_AA_CONTRAST);
-        let diff_removed =
-            ensure_contrast_on_all(red, &[s.bg, s.well, diff_rem_bg], pole, MIN_AA_CONTRAST);
-        let syntax_surfaces = [s.panel, s.well, diff_add_bg, diff_rem_bg];
-        let syn_purple = ensure_contrast_on_all(purple, &syntax_surfaces, pole, MIN_AA_CONTRAST);
-        let syn_green = ensure_contrast_on_all(green, &syntax_surfaces, pole, MIN_AA_CONTRAST);
-        let syn_orange = ensure_contrast_on_all(orange, &syntax_surfaces, pole, MIN_AA_CONTRAST);
-        let syn_yellow = ensure_contrast_on_all(yellow, &syntax_surfaces, pole, MIN_AA_CONTRAST);
-        let syn_accent = ensure_contrast_on_all(accent, &syntax_surfaces, pole, MIN_AA_CONTRAST);
-        let syn_variable =
-            ensure_contrast_on_all(variable, &syntax_surfaces, pole, MIN_AA_CONTRAST);
-        let syn_cyan = ensure_contrast_on_all(cyan, &syntax_surfaces, pole, MIN_AA_CONTRAST);
-        let syn_red = ensure_contrast_on_all(red, &syntax_surfaces, pole, MIN_AA_CONTRAST);
-        let comment = ensure_neutral(t.faint, &syntax_surfaces, text, pole, MIN_FAINT_CONTRAST);
         (
-            diff_added,
-            diff_removed,
-            SyntaxScheme {
-                keyword: syn_purple,
-                string: syn_green,
-                number: syn_orange,
-                ty: syn_yellow,
-                function: syn_accent,
-                comment,
-                variable: syn_variable,
-                tag: syn_accent,
-                heading: syn_accent,
-                list_marker: syn_cyan,
-                inserted: syn_green,
-                deleted: syn_red,
-                changed: syn_yellow,
-                diff_range: syn_purple,
-                invalid: syn_red,
-            },
+            ensure_readable(
+                green,
+                &[s.bg, s.well, diff_add_bg],
+                is_dark,
+                MIN_AA_CONTRAST,
+            ),
+            ensure_readable(red, &[s.bg, s.well, diff_rem_bg], is_dark, MIN_AA_CONTRAST),
         )
     };
 

@@ -117,25 +117,52 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
         warning: markup::alert_warning().into(),
         caution: markup::alert_caution().into(),
     };
-    s.syntax = syntax.then(|| chasm_markup_view::SyntaxColors {
-        keyword: syntax::keyword().into(),
-        string: syntax::string().into(),
-        constant: syntax::number().into(),
-        variable: syntax::variable().into(),
-        ty: syntax::ty().into(),
-        tag: syntax::tag().into(),
-        entity: syntax::function().into(),
-        comment: syntax::comment().into(),
-        heading: syntax::heading().into(),
-        list_marker: syntax::list_marker().into(),
-        inserted: syntax::inserted().into(),
-        deleted: syntax::deleted().into(),
-        changed: syntax::changed().into(),
-        diff_range: syntax::diff_range().into(),
-        invalid: syntax::invalid().into(),
-        italic_comments: true,
-    });
+    s.syntax = syntax.then(syntax_colors);
     s.zoomed(zoom)
+}
+
+/// The theme's colours for highlighted code.
+fn syntax_colors() -> chasm_markup_view::SyntaxColors {
+    use chasm_markup_view::Token;
+    let s = syntax();
+    let mut colors = chasm_markup_view::SyntaxColors::new(|token| {
+        let color = match token {
+            Token::Comment => s.comment,
+            Token::Keyword => s.keyword,
+            Token::Operator => s.operator,
+            Token::Punctuation => s.punctuation,
+            Token::String => s.string,
+            Token::Escape => s.escape,
+            Token::Regexp => s.regexp,
+            Token::RegexpEscape => s.escape,
+            Token::Number => s.number,
+            Token::Constant => s.constant,
+            Token::Type => s.ty,
+            Token::BuiltinType => s.builtin_type,
+            Token::Function => s.function,
+            Token::BuiltinFunction => s.builtin_function,
+            Token::Macro => s.macro_,
+            Token::Variable => s.variable,
+            Token::BuiltinVariable => s.builtin_variable,
+            Token::Parameter => s.parameter,
+            Token::Property => s.property,
+            Token::Key => s.key,
+            Token::Tag => s.tag,
+            Token::Attribute => s.attribute,
+            Token::Annotation => s.annotation,
+            Token::Heading => s.heading,
+            Token::ListMarker => s.list_marker,
+            Token::Inserted => s.inserted,
+            Token::Deleted => s.deleted,
+            Token::Changed => s.changed,
+            Token::DiffRange => s.diff_range,
+            Token::Invalid => s.invalid,
+            Token::Bold | Token::Italic => return None,
+        };
+        Some(color.into())
+    });
+    colors.italic_comments = true;
+    colors
 }
 
 /// Markdown in a thought: [`chat_markup`] at the label role's size in
@@ -485,28 +512,7 @@ mod tests {
                 },
                 "{id}: chat.alert_colors"
             );
-            assert_eq!(
-                chat.syntax,
-                Some(chasm_markup_view::SyntaxColors {
-                    keyword: s.syntax.keyword.into(),
-                    string: s.syntax.string.into(),
-                    constant: s.syntax.number.into(),
-                    variable: s.syntax.variable.into(),
-                    ty: s.syntax.ty.into(),
-                    tag: s.syntax.tag.into(),
-                    entity: s.syntax.function.into(),
-                    comment: s.syntax.comment.into(),
-                    heading: s.syntax.heading.into(),
-                    list_marker: s.syntax.list_marker.into(),
-                    inserted: s.syntax.inserted.into(),
-                    deleted: s.syntax.deleted.into(),
-                    changed: s.syntax.changed.into(),
-                    diff_range: s.syntax.diff_range.into(),
-                    invalid: s.syntax.invalid.into(),
-                    italic_comments: true,
-                }),
-                "{id}: chat.syntax"
-            );
+            assert_eq!(chat.syntax, Some(syntax_colors()), "{id}: chat.syntax");
             assert!(chat_markup(false, 1.).syntax.is_none());
 
             let thought = thought_markup(true, 1.);
@@ -637,28 +643,18 @@ mod tests {
         assert!(contrast(chat.checkbox_check, chat.checkbox_checked) >= 4.5);
 
         let syn = chat.syntax.as_ref().unwrap();
-        for (label, color) in [
-            ("keyword", syn.keyword),
-            ("string", syn.string),
-            ("constant", syn.constant),
-            ("variable", syn.variable),
-            ("ty", syn.ty),
-            ("tag", syn.tag),
-            ("entity", syn.entity),
-            ("heading", syn.heading),
-            ("list_marker", syn.list_marker),
-            ("inserted", syn.inserted),
-            ("deleted", syn.deleted),
-            ("changed", syn.changed),
-            ("diff_range", syn.diff_range),
-            ("invalid", syn.invalid),
-        ] {
+        for token in chasm_markup_view::Token::ALL {
+            use chasm_markup_view::Token;
+            let min = match token {
+                Token::Comment | Token::Punctuation => 4.0,
+                _ => 4.5,
+            };
+            let color = syn.color(token).unwrap_or(chat.text_color);
             assert!(
-                contrast(color, chat.code_background) >= 4.5,
-                "Latte syntax.{label} contrast too low on code_background"
+                contrast(color, chat.code_background) >= min,
+                "Latte {token:?} contrast too low on code_background"
             );
         }
-        assert!(contrast(syn.comment, chat.code_background) >= 4.0);
 
         // Soft Latte shadows vs dark Default shadows.
         assert!(shadows[0].color.a < dark.1[0].color.a);

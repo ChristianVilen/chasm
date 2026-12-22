@@ -199,12 +199,7 @@ impl ColorScheme {
             b: b as f32 / 255.,
             a: 1.,
         };
-        let toward = if self.is_dark {
-            rgb(0xffffff)
-        } else {
-            rgb(0x000000)
-        };
-        contrast::ensure_contrast_on_all(raw, &[self.bg, self.panel, self.sel], toward, 4.5)
+        contrast::ensure_readable(raw, &[self.bg, self.panel, self.sel], self.is_dark, 4.5)
     }
 }
 
@@ -219,24 +214,85 @@ pub struct HighlightScheme {
     pub find_bar_current: Rgba,
 }
 
-/// Syntax highlighting tokens for code blocks and diffs.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SyntaxScheme {
-    pub keyword: Rgba,
-    pub string: Rgba,
-    pub number: Rgba,
-    pub ty: Rgba,
-    pub function: Rgba,
-    pub comment: Rgba,
-    pub variable: Rgba,
-    pub tag: Rgba,
-    pub heading: Rgba,
-    pub list_marker: Rgba,
-    pub inserted: Rgba,
-    pub deleted: Rgba,
-    pub changed: Rgba,
-    pub diff_range: Rgba,
-    pub invalid: Rgba,
+/// Declares [`SyntaxScheme`], with what goes over all its roles.
+macro_rules! syntax_scheme {
+    ($($(#[$doc:meta])* $role:ident,)*) => {
+        /// Highlighted code's colours in code blocks and diffs, by role.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct SyntaxScheme {
+            $($(#[$doc])* pub $role: Rgba,)*
+        }
+
+        impl SyntaxScheme {
+            /// These colours, made lighter or darker where one is hard to read
+            /// on any of `surfaces`. Comments and punctuation may be fainter.
+            const fn readable(self, surfaces: &[Rgba], lighter: bool) -> Self {
+                let mut on = Self {
+                    $($role: contrast::ensure_readable(self.$role, surfaces, lighter, 4.5),)*
+                };
+                on.comment = contrast::ensure_readable(self.comment, surfaces, lighter, 4.);
+                on.punctuation =
+                    contrast::ensure_readable(self.punctuation, surfaces, lighter, 4.);
+                on
+            }
+
+            /// Every role's name, as theme files have it, and colour.
+            #[cfg(test)]
+            fn roles(&self) -> Vec<(&'static str, Rgba)> {
+                // `type` and `macro` can't name fields.
+                let name = |field| match field {
+                    "ty" => "type",
+                    "macro_" => "macro",
+                    field => field,
+                };
+                vec![$((name(stringify!($role)), self.$role),)*]
+            }
+        }
+    };
+}
+
+syntax_scheme! {
+    keyword,
+    /// Symbols such as `+` and `=>`.
+    operator,
+    /// Brackets, separators and terminators.
+    punctuation,
+    string,
+    /// Escapes and placeholders in strings.
+    escape,
+    regexp,
+    number,
+    /// `true`, `null` and names in capitals.
+    constant,
+    ty,
+    /// The language's own types.
+    builtin_type,
+    function,
+    /// Functions the language comes with.
+    builtin_function,
+    macro_,
+    /// Variables a grammar tells from other names, as by their `$`.
+    variable,
+    /// `self`, `this` and `super`.
+    builtin_variable,
+    parameter,
+    /// Fields and members.
+    property,
+    /// Keys in data formats, and CSS properties.
+    key,
+    tag,
+    /// Attributes of tags.
+    attribute,
+    /// Annotations and decorators.
+    annotation,
+    comment,
+    heading,
+    list_marker,
+    inserted,
+    deleted,
+    changed,
+    diff_range,
+    invalid,
 }
 
 /// Colours for markdown task checkboxes and GitHub-style alerts.

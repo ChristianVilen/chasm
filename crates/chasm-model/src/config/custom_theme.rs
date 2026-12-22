@@ -40,12 +40,54 @@ pub struct CustomColors {
     pub orange: Option<Rgb>,
     /// The sidebar and other panels beside the background.
     pub panel: Option<Rgb>,
+    /// Menus, popovers and prompts, above the background.
+    pub raised: Option<Rgb>,
+    /// A row under the pointer.
+    pub hover: Option<Rgb>,
+    /// The selected row.
+    pub selected: Option<Rgb>,
+    pub border: Option<Rgb>,
+    /// Secondary text.
+    pub muted: Option<Rgb>,
     /// An agent's question to the user.
     pub question: Option<Rgb>,
-    /// Variables in highlighted code.
-    pub variable: Option<Rgb>,
+    /// Highlighted code's colours, in [`SYNTAX_ROLES`]' order.
+    pub syntax: [Option<Rgb>; SYNTAX_ROLES.len()],
     pub terminal: CustomTerminal,
 }
+
+/// The keys of a theme file's `syntax` colours.
+pub const SYNTAX_ROLES: [&str; 29] = [
+    "keyword",
+    "operator",
+    "punctuation",
+    "string",
+    "escape",
+    "regexp",
+    "number",
+    "constant",
+    "type",
+    "builtin_type",
+    "function",
+    "builtin_function",
+    "macro",
+    "variable",
+    "builtin_variable",
+    "parameter",
+    "property",
+    "key",
+    "tag",
+    "attribute",
+    "annotation",
+    "comment",
+    "heading",
+    "list_marker",
+    "inserted",
+    "deleted",
+    "changed",
+    "diff_range",
+    "invalid",
+];
 
 /// A theme file's `terminal` colours, each in place of a derived one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

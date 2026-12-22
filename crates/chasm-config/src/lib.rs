@@ -79,9 +79,9 @@ use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
     CustomColors, CustomTerminal, CustomTheme, Diagnostic, GhosttyTerminal, GithubAction,
     GithubLevel, Lock, NotificationSound, NotificationSounds, OutsideProcesses, PaddingColor,
-    PopupScope, Rgb, Script, Setting, Severity, SidebarSort, SoundPlatform, Source, SpinnerColor,
-    SpinnerStyle, TerminalColors, TerminalFont, TerminalThemeSetting, ThemeId, ThemeSetting,
-    UsageMeters,
+    PopupScope, Rgb, SYNTAX_ROLES, Script, Setting, Severity, SidebarSort, SoundPlatform, Source,
+    SpinnerColor, SpinnerStyle, TerminalColors, TerminalFont, TerminalThemeSetting, ThemeId,
+    ThemeSetting, UsageMeters,
 };
 
 /// Names the config file instead of the default location.

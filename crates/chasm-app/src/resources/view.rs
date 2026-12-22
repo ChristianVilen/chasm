@@ -866,7 +866,7 @@ fn part_colors() -> [Rgba; 6] {
     [
         style::accent(),
         darker_step(style::accent()),
-        style::syntax::ty(),
+        style::syntax().ty,
         darker_step(style::merged()),
         style::merged(),
         style::faint(),

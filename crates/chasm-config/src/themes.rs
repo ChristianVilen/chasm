@@ -13,7 +13,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chasm_model::config::{CustomColors, CustomTheme, Rgb};
+use chasm_model::config::{CustomColors, CustomTheme, Rgb, SYNTAX_ROLES};
 
 use crate::yaml::{self, Kind, Node};
 use crate::{Diagnostic, Severity, ThemeId, ThemeSetting, ghostty};
@@ -129,7 +129,7 @@ impl Reader {
                 return None;
             }
         };
-        let mut raw = Raw::default();
+        let mut raw = Raw::new();
         if let Some(root) = root.as_ref().filter(|root| !root.is_null()) {
             self.mapping(root, "", &mut raw);
         }
@@ -153,8 +153,8 @@ impl Reader {
                     Ok(_) => self.error(Some(entry.line), Some(&key), "expected a name"),
                     Err(why) => self.error(Some(entry.line), Some(&key), why),
                 },
-                "terminal" if entry.value.is_null() => {}
-                "terminal" => self.mapping(&entry.value, "terminal.", raw),
+                "syntax" | "terminal" if entry.value.is_null() => {}
+                "syntax" | "terminal" => self.mapping(&entry.value, &format!("{key}."), raw),
                 _ => {
                     let Some(slot) = raw.slot(&key) else {
                         let warning = Diagnostic::warning(entry.line, &key, "unknown key");
@@ -197,6 +197,9 @@ impl Reader {
         for (key, on, text) in [
             ("background", Some(background), foreground),
             ("panel", given("panel"), foreground),
+            ("raised", given("raised"), foreground),
+            ("hover", given("hover"), foreground),
+            ("selected", given("selected"), foreground),
             (
                 "terminal.background",
                 given("terminal.background"),
@@ -230,10 +233,17 @@ impl Reader {
             cyan: color("cyan")?,
             orange: color("orange"),
             panel: color("panel"),
+            raised: color("raised"),
+            hover: color("hover"),
+            selected: color("selected"),
+            border: color("border"),
+            muted: color("muted"),
             question: color("question"),
-            variable: color("variable"),
             ..CustomColors::default()
         };
+        for (slot, role) in colors.syntax.iter_mut().zip(SYNTAX_ROLES) {
+            *slot = color(&format!("syntax.{role}"));
+        }
         let terminal = &mut colors.terminal;
         terminal.background = color("terminal.background");
         terminal.foreground = color("terminal.foreground");
@@ -268,11 +278,15 @@ const REQUIRED: [&str; 8] = [
     "cyan",
 ];
 
-const OPTIONAL: [&str; 8] = [
+const OPTIONAL: [&str; 12] = [
     "orange",
     "panel",
+    "raised",
+    "hover",
+    "selected",
+    "border",
+    "muted",
     "question",
-    "variable",
     "terminal.background",
     "terminal.foreground",
     "terminal.cursor",
@@ -299,6 +313,9 @@ const ANSI: [&str; 16] = [
     "bright_white",
 ];
 
+/// How many colours a file can give.
+const SLOTS: usize = REQUIRED.len() + OPTIONAL.len() + ANSI.len() + SYNTAX_ROLES.len();
+
 /// A colour's key as the file has it.
 #[derive(Clone, Copy, Default)]
 enum Slot {
@@ -311,22 +328,30 @@ enum Slot {
 }
 
 /// What a file says, by key.
-#[derive(Default)]
 struct Raw {
     name: Option<String>,
-    slots: [Slot; REQUIRED.len() + OPTIONAL.len() + ANSI.len()],
+    slots: [Slot; SLOTS],
 }
 
 impl Raw {
+    fn new() -> Self {
+        Self {
+            name: None,
+            slots: [Slot::Unset; SLOTS],
+        }
+    }
+
     /// The colour at `key`, a dotted path; `None` for a key there isn't.
     fn slot(&mut self, key: &str) -> Option<&mut Slot> {
-        let ansi = key.strip_prefix("terminal.");
+        let flat = REQUIRED.len() + OPTIONAL.len();
+        let within = |section: &str, keys: &[&str]| {
+            let key = key.strip_prefix(section)?;
+            keys.iter().position(|k| *k == key)
+        };
         let at = (REQUIRED.iter().chain(&OPTIONAL))
             .position(|k| *k == key)
-            .or_else(|| {
-                let at = ANSI.iter().position(|k| Some(*k) == ansi)?;
-                Some(REQUIRED.len() + OPTIONAL.len() + at)
-            })?;
+            .or_else(|| Some(flat + within("terminal.", &ANSI)?))
+            .or_else(|| Some(flat + ANSI.len() + within("syntax.", &SYNTAX_ROLES)?))?;
         Some(&mut self.slots[at])
     }
 }
@@ -409,8 +434,7 @@ mod tests {
 
     #[test]
     fn a_file_gives_a_theme_named_after_it() {
-        let more =
-            "orange: \"#e69875\"\nterminal:\n  cursor: \"#fff\"\n  bright_white: \"#fffbef\"\n";
+        let more = "orange: \"#e69875\"\nselected: \"#374145\"\nsyntax:\n  type: \"#7fbbb3\"\nterminal:\n  cursor: \"#fff\"\n  bright_white: \"#fffbef\"\n";
         let light = EVERFOREST
             .replace("#1e2326", "#efebd4")
             .replace("d3c6aa", "5c6a72")
@@ -437,7 +461,16 @@ mod tests {
         assert_eq!(colors.background, [0x1e, 0x23, 0x26]);
         assert_eq!(colors.foreground, [0xd3, 0xc6, 0xaa]);
         assert_eq!(colors.orange, Some([0xe6, 0x98, 0x75]));
+        assert_eq!(colors.selected, Some([0x37, 0x41, 0x45]));
         assert_eq!(colors.panel, None);
+        let given = SYNTAX_ROLES
+            .iter()
+            .zip(colors.syntax)
+            .filter(|(_, c)| c.is_some());
+        assert_eq!(
+            given.collect::<Vec<_>>(),
+            [(&"type", Some([0x7f, 0xbb, 0xb3]))]
+        );
         assert_eq!(colors.terminal.cursor, Some([0xff; 3]));
         assert_eq!(colors.terminal.ansi[15], Some([0xff, 0xfb, 0xef]));
         assert_eq!(colors.terminal.ansi[1], None);

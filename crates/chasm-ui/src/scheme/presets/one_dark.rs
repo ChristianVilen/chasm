@@ -1,64 +1,110 @@
-//! Official One Dark palette (`navarasu/onedark.nvim` / Atom One Dark, MIT).
+//! One Dark, from Atom's `one-dark-syntax` and `one-dark-ui` and, where Atom
+//! leaves a choice, its VS Code port (`Binaryify/OneDark-Pro`). All are MIT.
 
 use chasm_config::ThemeId;
 use gpui::Rgba;
 
-use super::{
-    AccentSet, PresetPalette, SurfaceRamp, TerminalSpec, TextRamp, WHITE, ansi, build_preset,
-};
-use crate::scheme::{ColorScheme, mix, rgb};
+use super::{AccentSet, PresetPalette, SurfaceRamp, TerminalSpec, TextRamp, ansi, build_preset};
+use crate::scheme::{ColorScheme, SyntaxScheme, mix, rgb};
 
-const BG_BLACK: Rgba = rgb(0x181a1f);
-const BG_D: Rgba = rgb(0x21252b);
-const BG0: Rgba = rgb(0x282c34);
-const BG1: Rgba = rgb(0x31353f);
-const BG2: Rgba = rgb(0x393f4a);
-const BG3: Rgba = rgb(0x3b3f4c);
+// Atom's surfaces, from its darkest border to its selection.
+const UI_BORDER: Rgba = rgb(0x181a1f);
+const LEVEL_3: Rgba = rgb(0x21252b);
+const BG: Rgba = rgb(0x282c34);
+const LEVEL_3_HOVER: Rgba = rgb(0x2f333d);
+const LEVEL_1: Rgba = rgb(0x353b45);
+const SELECTION: Rgba = rgb(0x3e4451);
 
 const FG: Rgba = rgb(0xabb2bf);
-const LIGHT_GREY: Rgba = rgb(0x848b98);
-const GREY: Rgba = rgb(0x5c6370);
+/// Atom's interface text.
+const UI_FG: Rgba = rgb(0x9da5b4);
+const UI_FG_HIGHLIGHT: Rgba = rgb(0xd7dae0);
+/// OneDark-Pro's comments: Atom's `#5c6370` is under 3:1 on [`BG`].
+const COMMENT: Rgba = rgb(0x7f848e);
+
+const RED: Rgba = rgb(0xe06c75);
+const GREEN: Rgba = rgb(0x98c379);
+const YELLOW: Rgba = rgb(0xe5c07b);
+const ORANGE: Rgba = rgb(0xd19a66);
+const BLUE: Rgba = rgb(0x61afef);
+const PURPLE: Rgba = rgb(0xc678dd);
+const CYAN: Rgba = rgb(0x56b6c2);
 
 const ONE_DARK_PALETTE: PresetPalette = PresetPalette {
     surfaces: SurfaceRamp {
-        well: BG_BLACK,
-        bg: BG0,
-        panel: BG_D,
-        panel2: BG1,
-        hover: BG2,
-        sel: BG3,
-        border: mix(BG1, 0.50, BG2),
-        edge: BG2,
-        edge_hover: GREY,
+        well: UI_BORDER,
+        bg: BG,
+        panel: LEVEL_3,
+        panel2: LEVEL_3_HOVER,
+        hover: LEVEL_1,
+        sel: SELECTION,
+        // OneDark-Pro's menu separator. Atom's borders are darker than what
+        // they bound.
+        border: rgb(0x343a45),
+        edge: SELECTION,
+        edge_hover: rgb(0x5c6370),
     },
     text: TextRamp {
         text: FG,
-        strong: mix(FG, 0.72, WHITE),
-        text2: mix(FG, 0.76, LIGHT_GREY),
-        muted: LIGHT_GREY,
-        faint: GREY,
+        strong: UI_FG_HIGHLIGHT,
+        text2: UI_FG,
+        muted: mix(UI_FG, 0.60, COMMENT),
+        faint: COMMENT,
     },
     accents: AccentSet {
-        accent: rgb(0x61afef),
-        red: rgb(0xe86671),
-        green: rgb(0x98c379),
-        yellow: rgb(0xe5c07b),
-        orange: rgb(0xd19a66),
-        purple: rgb(0xc678dd),
-        cyan: rgb(0x56b6c2),
-        ask: rgb(0x61afef),
-        variable: rgb(0xe86671),
+        accent: BLUE,
+        red: RED,
+        green: GREEN,
+        yellow: YELLOW,
+        orange: ORANGE,
+        purple: PURPLE,
+        cyan: CYAN,
+        ask: BLUE,
+    },
+    syntax: SyntaxScheme {
+        keyword: PURPLE,
+        operator: CYAN,
+        punctuation: FG,
+        string: GREEN,
+        escape: CYAN,
+        // Atom's; OneDark-Pro has red.
+        regexp: CYAN,
+        number: ORANGE,
+        constant: ORANGE,
+        ty: YELLOW,
+        // OneDark-Pro's in most languages; Atom has purple.
+        builtin_type: YELLOW,
+        function: BLUE,
+        builtin_function: CYAN,
+        macro_: ORANGE,
+        variable: RED,
+        // OneDark-Pro's, which keeps `this` apart from its members; Atom has
+        // red.
+        builtin_variable: YELLOW,
+        parameter: RED,
+        property: RED,
+        key: RED,
+        tag: RED,
+        attribute: ORANGE,
+        annotation: CYAN,
+        comment: COMMENT,
+        heading: RED,
+        list_marker: RED,
+        inserted: GREEN,
+        deleted: RED,
+        changed: YELLOW,
+        diff_range: CYAN,
+        invalid: RED,
     },
     terminal: TerminalSpec {
-        background: BG0,
+        background: BG,
         foreground: FG,
-        cursor: rgb(0x61afef),
-        selection: BG3,
-        // Derived from upstream One Dark swatches (`navarasu/onedark.nvim`)
-        // with `#dcdcdc` for bright white (ANSI 15).
+        cursor: rgb(0x528bff),
+        selection: SELECTION,
+        // OneDark-Pro's table, verbatim. Atom has none.
         ansi: ansi([
-            0x181a1f, 0xe86671, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf,
-            0x5c6370, 0xe86671, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xdcdcdc,
+            0x3f4451, 0xe05561, 0x8cc265, 0xd18f52, 0x4aa5f0, 0xc162de, 0x42b3c2, 0xd7dae0,
+            0x4f5666, 0xff616e, 0xa5e075, 0xf0a45d, 0x4dc4ff, 0xde73ff, 0x4cd1e0, 0xe6e6e6,
         ]),
     },
 };

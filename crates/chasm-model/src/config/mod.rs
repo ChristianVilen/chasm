@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Harness;
 
-pub use custom_theme::{CustomColors, CustomTerminal, CustomTheme, Rgb};
+pub use custom_theme::{CustomColors, CustomTerminal, CustomTheme, Rgb, SYNTAX_ROLES};
 pub use editor::{Editor, Fill, Place, Template};
 pub use keys::{KeyBinding, Keys};
 pub use popups::{Dim, Dims, Dir, POPUP_SHELL_PRESET, Paste, Popup, SizeSpec};

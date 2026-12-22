@@ -171,11 +171,19 @@ fn a_custom_theme_draws_what_its_file_gives() {
     let mut edited = plain.clone();
     edited.colors.panel = Some([0x10, 0x12, 0x14]);
     edited.colors.orange = Some([0xe6, 0x98, 0x75]);
+    edited.colors.selected = Some([0x37, 0x41, 0x45]);
+    let role = |name| (chasm_config::SYNTAX_ROLES.iter().position(|r| *r == name)).unwrap();
+    edited.colors.syntax[role("function")] = Some([0xa7, 0xc0, 0x80]);
     edited.colors.terminal.cursor = Some([0xff, 0xff, 0xff]);
     edited.colors.terminal.ansi[4] = Some([0x11, 0x22, 0x33]);
     let edited = get(ThemeId::Custom(edited.intern()));
     assert_eq!(rgba_to_bytes(edited.panel), [0x10, 0x12, 0x14]);
     assert_eq!(rgba_to_bytes(edited.hot), [0xe6, 0x98, 0x75]);
+    assert_eq!(rgba_to_bytes(edited.sel), [0x37, 0x41, 0x45]);
+    assert_eq!(rgba_to_bytes(edited.syntax.function), [0xa7, 0xc0, 0x80]);
+    // A role the file leaves out follows the one it is a kind of.
+    assert_eq!(edited.syntax.builtin_function, edited.syntax.function);
+    assert_eq!(edited.syntax.keyword, derived.syntax.keyword);
     assert_eq!(edited.terminal.cursor, [0xff, 0xff, 0xff]);
     assert_eq!(edited.terminal.ansi[4], [0x11, 0x22, 0x33]);
     assert_eq!(edited.terminal.ansi[1], derived.terminal.ansi[1]);
@@ -204,37 +212,12 @@ fn every_theme_resolves_to_its_static_scheme() {
 
 #[test]
 fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
-    // Frozen legacy DEFAULT values that sit below the 4.5:1 threshold enforced
-    // on all other themes; DEFAULT stays bit-for-bit unchanged.
-    #[allow(clippy::approx_constant)]
-    const DEFAULT_BASELINES: &[(&str, f64)] = &[
-        ("checkbox_check on checkbox_checked", 3.10),
-        ("syntax.heading", 3.75),
-        ("text on found_current@bg", 3.14),
-        ("text on found_current@panel2", 2.91),
-        ("text on find_bar_current@bg", 2.23),
-        ("text on find_bar_current@panel2", 2.14),
-    ];
-
-    let mut seen_default_baselines = [false; DEFAULT_BASELINES.len()];
     let mut failures = Vec::new();
 
     for id in all_themes() {
         let s = get(id);
         let mut check = |label: &str, fg: Rgba, bg: Rgba, min: f64| {
             let ratio = contrast(fg, bg);
-            if id == ThemeId::Default
-                && let Some(idx) = DEFAULT_BASELINES.iter().position(|&(k, _)| k == label)
-            {
-                seen_default_baselines[idx] = true;
-                let expected = DEFAULT_BASELINES[idx].1;
-                if (ratio - expected).abs() > 0.02 {
-                    failures.push(format!(
-                        "{id}: baseline {label} drifted to {ratio:.2}:1 (expected ~{expected:.2}:1)"
-                    ));
-                }
-                return;
-            }
             if ratio < min {
                 failures.push(format!(
                     "{id}: {label} contrast {ratio:.2}:1 is below {min:.1}:1"
@@ -338,32 +321,22 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
             check(label, fg, s.bg, 4.5);
         }
 
-        for (label, fg) in [
-            ("syntax.keyword", s.syntax.keyword),
-            ("syntax.string", s.syntax.string),
-            ("syntax.number", s.syntax.number),
-            ("syntax.ty", s.syntax.ty),
-            ("syntax.function", s.syntax.function),
-            ("syntax.variable", s.syntax.variable),
-            ("syntax.tag", s.syntax.tag),
-            ("syntax.heading", s.syntax.heading),
-            ("syntax.list_marker", s.syntax.list_marker),
-            ("syntax.inserted", s.syntax.inserted),
-            ("syntax.deleted", s.syntax.deleted),
-            ("syntax.changed", s.syntax.changed),
-            ("syntax.diff_range", s.syntax.diff_range),
-            ("syntax.invalid", s.syntax.invalid),
-        ] {
-            check(label, fg, s.panel, 4.5);
-            if !s.is_dark {
-                let diff_add_bg = composite_over(super::alpha(s.run, 0.13), s.well);
-                let diff_rem_bg = composite_over(super::alpha(s.fail, 0.12), s.well);
-                check(&format!("{label} on well"), fg, s.well, 4.5);
-                check(&format!("{label} on diff_add@well"), fg, diff_add_bg, 4.5);
-                check(&format!("{label} on diff_rem@well"), fg, diff_rem_bg, 4.5);
+        let diff_add_bg = composite_over(super::alpha(s.run, 0.13), s.well);
+        let diff_rem_bg = composite_over(super::alpha(s.fail, 0.12), s.well);
+        for (role, fg) in s.syntax.roles() {
+            let min = match role {
+                "comment" | "punctuation" => 4.0,
+                _ => 4.5,
+            };
+            for (name, on) in [
+                ("panel", s.panel),
+                ("well", s.well),
+                ("diff_add@well", diff_add_bg),
+                ("diff_rem@well", diff_rem_bg),
+            ] {
+                check(&format!("syntax.{role} on {name}"), fg, on, min);
             }
         }
-        check("syntax.comment on panel", s.syntax.comment, s.panel, 4.0);
 
         for (surface_name, surface) in [("bg", s.bg), ("panel2", s.panel2)] {
             for (hl_name, highlight) in [
@@ -479,10 +452,6 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
                 "{id}: light bg luminance should stay high"
             );
             assert!(
-                id.is_custom() || luminance(s.panel2) > luminance(s.bg),
-                "{id}: light panel2 should lift above bg"
-            );
-            assert!(
                 s.modal_shadow.a < DEFAULT.modal_shadow.a,
                 "{id}: light modal_shadow should be softer than dark mode"
             );
@@ -501,10 +470,6 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
         }
     }
 
-    assert!(
-        seen_default_baselines.iter().all(|&seen| seen),
-        "stale DEFAULT contrast baseline entry: {seen_default_baselines:?}"
-    );
     assert!(
         failures.is_empty(),
         "WCAG contrast failures:\n{}",
@@ -592,6 +557,61 @@ fn all_schemes_have_distinct_surfaces_borders_and_text_roles() {
             }
         }
     }
+}
+
+/// How far apart two colours look: the distance in Oklab, where 0.02 is
+/// about the least an eye tells apart in large areas.
+fn distance(a: Rgba, b: Rgba) -> f64 {
+    let lab = |c: Rgba| {
+        let [r, g, b] = [c.r, c.g, c.b].map(srgb_channel);
+        let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+        let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+        let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+        [
+            0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+        ]
+    };
+    let (a, b) = (lab(a), lab(b));
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+}
+
+#[test]
+fn hovered_and_selected_rows_stand_out_in_every_built_in_theme() {
+    let mut failures = Vec::new();
+    for &id in ThemeId::ALL {
+        let s = get(id);
+        for (label, a, b, min) in [
+            ("hover on panel", s.hover, s.panel, 0.025),
+            ("hover on bg", s.hover, s.bg, 0.025),
+            ("hover on panel2", s.hover, s.panel2, 0.015),
+            ("sel on panel", s.sel, s.panel, 0.05),
+            ("sel on panel2", s.sel, s.panel2, 0.03),
+            ("sel vs hover", s.sel, s.hover, 0.02),
+            ("panel vs bg", s.panel, s.bg, 0.015),
+            ("panel2 on bg", s.panel2, s.bg, 0.015),
+            ("border on bg", s.border, s.bg, 0.05),
+            ("border on panel", s.border, s.panel, 0.03),
+        ] {
+            let d = distance(a, b);
+            if d < min {
+                failures.push(format!("{id}: {label} is {d:.3}, below {min}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn theme_files_name_the_roles_schemes_have() {
+    let roles: Vec<_> = DEFAULT
+        .syntax
+        .roles()
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(roles, chasm_config::SYNTAX_ROLES);
 }
 
 #[test]

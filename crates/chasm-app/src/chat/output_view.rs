@@ -1508,7 +1508,7 @@ mod tests {
             assert!(at.is_none(), "the list scrolls to the match itself");
             assert_eq!(
                 view.selection.read(cx).found_in((0, 149), 8),
-                [(0..7, style::alpha(style::wait(), 0.75).into())]
+                [(0..7, chasm_ui::find_bar::found_colors().1)]
             );
         });
         cx.simulate_keystrokes("shift-enter shift-enter");
