@@ -772,8 +772,13 @@ impl ChangesView {
         // that ended may have settled since chasmd last said they changed.
         let turn_moved = !other_agent
             && recipient.as_ref().map(|r| r.working) != self.recipient.as_ref().map(|r| r.working);
+        if moved {
+            // Before the changes are put away, so they are kept as they
+            // show with no file over them.
+            self.reset_places(cx);
+        }
         if moved || turn_gone {
-            self.keep();
+            self.put_away();
         }
         let left = std::mem::replace(&mut self.worktree, worktree);
         self.recipient = recipient;
@@ -788,13 +793,11 @@ impl ChangesView {
             self.watch(cx);
             self.park(left, cx);
             self.going = None;
-            self.reset_places(cx);
         }
         if moved || turn_gone {
             self.scope = ChangeScope::Uncommitted {};
             self.scope_default = true;
             self.scope_landed = true;
-            self.clear();
             self.restore();
         }
         cx.notify();
@@ -900,7 +903,8 @@ impl ChangesView {
         }
     }
 
-    /// Forgets what was listed and shown, which was of another target.
+    /// Forgets the listing with everything that refers to its files by
+    /// index, so none of it outlives the files.
     fn clear(&mut self) {
         if matches!(self.going, Some((_, Goal::TurnFile))) {
             self.going = None;
@@ -918,18 +922,17 @@ impl ChangesView {
         self.relist();
     }
 
-    /// Keeps what the panel shows of its worktree's scope, to show at
-    /// once when it comes back to it.
-    fn keep(&mut self) {
-        let Some(worktree) = self.worktree.clone() else {
-            return;
-        };
-        if !matches!(self.listing, Listing::Ready(_)) {
-            return;
-        }
+    /// Clears the panel for another target or scope, keeping what it
+    /// shows of this one, if listed, to show at once when it comes back.
+    fn put_away(&mut self) {
         let selected = self.selected_file().map(|f| f.path.clone());
-        let Listing::Ready(changes) = std::mem::replace(&mut self.listing, Listing::Loading) else {
-            unreachable!("checked");
+        let top = self.list.logical_scroll_top();
+        let listing = std::mem::replace(&mut self.listing, Listing::Loading);
+        let patches = std::mem::take(&mut self.patches);
+        let compares = std::mem::take(&mut self.compares);
+        self.clear();
+        let (Some(worktree), Listing::Ready(changes)) = (self.worktree.clone(), listing) else {
+            return;
         };
         let scope = self.scope.clone();
         self.kept
@@ -940,10 +943,10 @@ impl ChangesView {
             default: self.scope_landed,
             turns_of: self.recipient.as_ref().map(|r| r.id),
             changes,
-            patches: std::mem::take(&mut self.patches),
-            compares: std::mem::take(&mut self.compares),
+            patches,
+            compares,
             selected,
-            top: self.list.logical_scroll_top(),
+            top,
         });
         if self.kept.len() > KEPT {
             self.kept.remove(0);
@@ -1043,13 +1046,8 @@ impl ChangesView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.held = false;
         let Some(what) = self.listing_want() else {
-            self.listing = Listing::Failed("No worktree is selected.".into());
+            self.failed("No worktree is selected.".into());
             self.turns.clear();
-            self.rows.clear();
-            self.tree_shown.clear();
-            self.selected = None;
-            self.patches.clear();
-            self.relist();
             return cx.notify();
         };
         if self.listing_req.is_some() {
@@ -1113,10 +1111,9 @@ impl ChangesView {
         if scope == self.scope {
             return self.refresh(cx);
         }
-        self.keep();
+        self.put_away();
         self.scope = scope;
         self.scope_landed = false;
-        self.clear();
         self.restore();
         self.refresh(cx);
     }
@@ -1191,7 +1188,7 @@ impl ChangesView {
         {
             // Nothing of the uncommitted changes shown, if kept, is kept
             // again: they are gone.
-            self.listing = Listing::Loading;
+            self.clear();
             self.set_scope(ChangeScope::Branch {}, cx);
             self.scope_landed = true;
             return;
@@ -3009,6 +3006,139 @@ mod tests {
             assert_eq!(view.files().len(), 1);
             assert_eq!(view.scope, ChangeScope::Uncommitted {});
         });
+    }
+
+    /// Both of two files read as 200 lines, in one scroll or the second
+    /// alone, scrolled into the second.
+    fn reading_the_second(all: bool, view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
+        view.update(cx, |view, cx| {
+            view.set_all_files(all, cx);
+            view.select(1, cx);
+        });
+        cx.run_until_parked();
+        let lines: Vec<String> = (0..200).map(|i| format!("+line {i}")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        while view.read_with(cx, |view, _| !view.asked.is_empty()) {
+            patched_with(view, &lines, cx);
+        }
+        view.update(cx, |view, _| {
+            let at = view.items.iter().position(|i| *i == Item::Row(1, 120));
+            view.list.scroll_to(ListOffset {
+                item_ix: at.expect("the second file's rows"),
+                offset_in_item: px(4.),
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    /// The item at the top of the diff, and how far it is scrolled past.
+    fn at_top(view: &ChangesView) -> (Option<Item>, Pixels) {
+        let top = view.list.logical_scroll_top();
+        (view.items.get(top.item_ix).copied(), top.offset_in_item)
+    }
+
+    /// Nothing stored refers to a file of a listing that is gone.
+    fn assert_nothing_listed(view: &ChangesView) {
+        assert!(view.files().is_empty());
+        assert!(view.rows.is_empty() && view.tree_shown.is_empty());
+        assert!(view.items.is_empty() && view.wanted.is_empty());
+        assert_eq!((view.selected, view.went_to), (None, None));
+        assert!(view.shown_files().is_empty());
+    }
+
+    /// Another worktree can be shown while a file covers the changes,
+    /// whole or as its diff. The file closes, and the first worktree's
+    /// changes come back with the file selected and scrolled as they were.
+    #[gpui::test]
+    fn another_worktree_shows_while_a_file_is_viewed(cx: &mut TestAppContext) {
+        let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
+        for (all, tab) in [
+            (false, Tab::File),
+            (true, Tab::File),
+            (false, Tab::Diff),
+            (true, Tab::Diff),
+        ] {
+            reading_the_second(all, &view, cx);
+            let (items, top) = view.read_with(cx, |view, _| (view.items.clone(), at_top(view)));
+            assert_eq!(top, (Some(Item::Row(1, 120)), px(4.)));
+            view.update(cx, |view, cx| {
+                view.open_file("b.txt".into(), None, cx);
+                view.viewing.as_mut().expect("viewing").tab = tab;
+            });
+            cx.run_until_parked();
+            view.update(cx, |view, cx| {
+                view.set_target(Some(other_worktree()), Some(recipient(false)), cx);
+                assert!(view.viewing.is_none());
+                assert_nothing_listed(view);
+            });
+            cx.run_until_parked();
+            // Shorter than the list left.
+            listed_files(&view, &["c.txt"], cx);
+            view.update(cx, |view, cx| {
+                view.set_target(Some(worktree()), Some(recipient(false)), cx);
+                assert_eq!(view.selected, Some(1));
+                assert_eq!(view.items, items);
+                assert_eq!(at_top(view), top);
+            });
+            listed_files(&view, &["a.txt", "b.txt"], cx);
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.selected, Some(1));
+                assert_eq!(at_top(view), top);
+            });
+            view.update(cx, |view, _| {
+                view.kept.clear();
+                view.asked.clear();
+            });
+        }
+    }
+
+    /// A folder with no git, another scope and a turn whose agent is no
+    /// longer the recipient each replace the changes under a file viewed.
+    #[gpui::test]
+    fn the_changes_under_a_viewed_file_can_go(cx: &mut TestAppContext) {
+        let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
+        for all in [false, true] {
+            view.update(cx, |view, cx| {
+                view.set_all_files(all, cx);
+                view.select(1, cx);
+                view.open_file("b.txt".into(), None, cx);
+                let turn = ChangeScope::Turn {
+                    session: recipient(false).id,
+                    prompt: format!("{:026}", 1).parse().unwrap(),
+                };
+                view.set_scope(turn, cx);
+                assert_nothing_listed(view);
+                view.reset_places(cx);
+            });
+            // The first answer is for the scope left.
+            for _ in 0..2 {
+                if view.read_with(cx, |view, _| view.files().is_empty()) {
+                    listed_files(&view, &["a.txt", "b.txt"], cx);
+                }
+            }
+            view.update(cx, |view, cx| {
+                view.open_file("b.txt".into(), None, cx);
+                view.set_target(Some(worktree()), None, cx);
+                assert!(view.viewing.is_some());
+                view.reset_places(cx);
+                assert_eq!(view.files().len(), 2);
+
+                view.open_file("b.txt".into(), None, cx);
+                let folder = NoGit {
+                    project: ProjectId("f".into()),
+                    name: "f".into(),
+                    path: "/f".into(),
+                    home: false,
+                };
+                view.set_folder(Some(folder), cx);
+                view.set_target(None, None, cx);
+                assert_nothing_listed(view);
+                view.set_folder(None, cx);
+                view.set_target(Some(worktree()), Some(recipient(false)), cx);
+                assert_eq!(view.files().len(), 2);
+                view.kept.clear();
+            });
+        }
     }
 
     /// Switching scopes keeps each one's list to show again at once.
