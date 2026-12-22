@@ -789,6 +789,15 @@ impl Client {
         self.inner.wake.notify_all();
     }
 
+    /// Waits, as the connection thread does, while [`EVENT_CAPACITY`]
+    /// events wait for the consumer. The other calls never wait, and some
+    /// queue an event, so a thread that makes them on another program's
+    /// behalf calls this before each to keep the queue bounded. The thread
+    /// that takes the [`Events`] must not call it.
+    pub fn wait_for_room(&self) {
+        drop(self.inner.wait_room(self.inner.lock()));
+    }
+
     fn call(&self, f: impl FnOnce(&mut ClientCore) -> Effects) {
         let mut shared = self.inner.lock();
         let fx = f(&mut shared.core);

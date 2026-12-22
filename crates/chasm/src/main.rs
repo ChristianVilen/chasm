@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 
 mod act;
 mod agent;
+mod bridge;
 mod browser;
 mod chasmd;
 mod closed_stdout;

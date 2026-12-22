@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New: Connect your own programs to Chasm with `chasm ctl bridge`. One process follows sessions, sends prompts and other actions, and reads details as JSON lines on stdin and stdout.
+
 ## v0.1.7 (2026-12-21)
 
 - New: Ask an agent to [watch something in the background](https://chasm.raine.dev/watches/) and tell you in the same chat when it finds a match. Review the command and schedule before starting the watch.
