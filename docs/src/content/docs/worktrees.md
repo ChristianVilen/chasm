@@ -197,6 +197,10 @@ Open **Cleanup** from a project's menu (or across all projects) to review worktr
 - **Remote branch gone**
 - **Idle** (no activity for 14 days by default; adjustable via `worktree.cleanup.idle_after`)
 
+Check **Delete branch** on a row to delete that worktree's local branch too. The checkbox in the column's heading applies to every selected worktree: it keeps all the branches, or deletes the ones whose commits are merged. To delete a branch that isn't merged, check it on its own row.
+
+A worktree with uncommitted changes, unpushed commits or something still running is held back. **Review** opens it on its own.
+
 From a shell, `chasm worktree clean` lists merged worktrees, their size and what holds them (`--include` adds the other reasons). `chasm worktree clean -f` removes the ones nothing holds.
 
 If you want merged worktrees removed automatically without opening Cleanup, list the project name under `worktree.remove_on_merge` in your [user configuration](/configuration/#worktree-defaults). Chasm will only auto-remove a merged worktree when nothing is holding it (no unmerged changes or running processes).

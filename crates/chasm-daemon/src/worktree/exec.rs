@@ -167,6 +167,7 @@ pub(super) fn steps(
         progress.update(shared, |row| {
             row.step = index as u32;
             row.stage = op.stage(index);
+            row.hook = op.remove_hook(index);
             row.progress = None;
             row.step_started_ms = now_ms();
         });

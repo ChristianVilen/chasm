@@ -441,6 +441,18 @@ impl Op {
         })
     }
 
+    /// The command of the hook a removal's step `step` runs.
+    fn remove_hook(&self, step: usize) -> Option<String> {
+        let Plan::Remove(plan) = &self.plan else {
+            return None;
+        };
+        // The first step, settling, isn't of the plan.
+        match plan.steps.get(step.checked_sub(1)?)? {
+            RemoveStep::Hook { command, .. } => Some(command.clone()),
+            _ => None,
+        }
+    }
+
     fn row(&self, step: usize, state: WorktreeOpState) -> WorktreeOpRow {
         let (path, branch, steps) = match &self.plan {
             Plan::Create(p) => (
@@ -474,6 +486,7 @@ impl Op {
             state,
             attempt: self.action,
             stage: self.stage(step),
+            hook: self.remove_hook(step),
             progress: None,
             step_started_ms: self.started_ms,
             placed: self.placed,

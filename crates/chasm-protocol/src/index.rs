@@ -815,6 +815,10 @@ pub struct WorktreeOpRow {
     /// step is done, and for a removal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<SetupStage>,
+    /// The whole command of the `pre_remove` hook a removal is at, whose
+    /// first line the step's name in `steps` is; absent for other steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<String>,
     /// How far the running step is, where git says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<StepProgress>,

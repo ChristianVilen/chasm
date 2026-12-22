@@ -1392,6 +1392,7 @@ pub(crate) mod tests {
             attempt: op,
             session: None,
             stage: Some(chasm_protocol::SetupStage::Hook {}),
+            hook: None,
             progress: None,
             step_started_ms: 0,
             placed: false,

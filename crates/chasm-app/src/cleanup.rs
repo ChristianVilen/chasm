@@ -14,18 +14,20 @@ use chasm_client::View;
 use chasm_protocol::{
     ActResult, Action, CleanupCandidate, CleanupReason, Created, FetchBody, FetchId, FetchReq,
     Hold, Key, ProjectId, Rejection, RemovalPolicy, RemovedBranch, Row as IndexRow, Topic,
-    WorktreeInspection, WorktreeRef, WorktreeSize,
+    WorktreeFailure, WorktreeInspection, WorktreeOpRow, WorktreeRef, WorktreeSize, WorktreeStage,
 };
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    SharedString, Window, actions, div, prelude::*, px,
+    Pixels, Rems, ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
 };
 
 use crate::actions::draft::describe;
 use crate::fmt::{bytes, plural};
 use crate::icons::{Icon, icon};
 use crate::paths::basename;
-use crate::sheet::{Look, button, checking, fetch_error, kbd};
+use crate::sheet::{
+    Look, button, button_off, checking, fetch_error, inline_error, kbd, small_action,
+};
 use crate::sidebar::now_ms;
 use crate::style;
 use crate::style::Typed as _;
@@ -57,6 +59,18 @@ pub enum Scope {
 const REMOVING_AT_ONCE: usize = 2;
 /// Fetches the sheet keeps in flight on chasmd's shared pool of two.
 const FETCHING_AT_ONCE: usize = 2;
+
+/// The inset of the sheet's content, and the columns of its rows; the
+/// worktree's name takes what these leave.
+const INSET: Rems = style::r(18.);
+const GAP: Rems = style::r(12.);
+const MARK_W: Rems = style::r(16.);
+const BRANCH_W: Rems = style::r(118.);
+const ACTIVE_W: Rems = style::r(44.);
+const SIZE_W: Rems = style::r(68.);
+/// A row's one line, and the room an open list keeps while it loads.
+const LINE_H: Rems = style::r(32.);
+const LOADING_ROWS: usize = 5;
 
 /// What the sheet asks of the shell.
 pub enum CleanupEvent {
@@ -175,6 +189,26 @@ impl Row {
     fn running(&self) -> bool {
         matches!(self.status, Status::Queued | Status::Removing(_))
     }
+
+    /// Whether its commits are in the base branch or a merged pull request,
+    /// by the full check.
+    fn published(&self) -> bool {
+        let merge = self.inspection.ready().and_then(|i| i.merge.as_ref());
+        merge.is_some_and(|m| m.published())
+    }
+
+    /// Whether some of its commits are known not to be: its pull request
+    /// isn't merged, or HEAD isn't in the base branch.
+    fn unmerged(&self) -> bool {
+        let merge = self.inspection.ready().and_then(|i| i.merge.as_ref());
+        merge.is_some_and(|m| !m.published() && (m.pr.is_some() || m.in_base == Some(false)))
+    }
+
+    /// What it is called: its branch, or its folder without one.
+    fn name(&self) -> &str {
+        let folder = || basename(&self.c.worktree.path);
+        self.c.branch.as_deref().unwrap_or_else(folder)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -223,6 +257,9 @@ enum List<'a> {
 /// The removals the user confirmed, from Remove until the last ends.
 struct Run {
     ended: bool,
+    /// How tall the list was, which it stays at least while rows drop out
+    /// of it and lose their notes.
+    height: Pixels,
 }
 
 pub struct Cleanup {
@@ -245,6 +282,7 @@ pub struct Cleanup {
     open: HashSet<Group>,
     run: Option<Run>,
     error: Option<String>,
+    scroll: ScrollHandle,
     focus: FocusHandle,
 }
 
@@ -285,6 +323,7 @@ impl Cleanup {
             open: HashSet::new(),
             run: None,
             error: None,
+            scroll: ScrollHandle::new(),
             focus,
         };
         sheet.set_scope(scope);
@@ -632,6 +671,14 @@ impl Cleanup {
             cx.notify();
             return;
         }
+        self.toggle_rows(rows, cx);
+    }
+
+    /// Selects those of `rows` that can go, or none of them if all were.
+    fn toggle_rows(&mut self, rows: Vec<usize>, cx: &mut Context<Self>) {
+        if self.run.is_some() {
+            return;
+        }
         let all = (rows.iter().map(|i| &self.rows[*i]))
             .filter(|r| r.selectable())
             .all(|r| r.selected);
@@ -648,6 +695,37 @@ impl Cleanup {
 
     fn selected(&self) -> impl Iterator<Item = (usize, &Row)> {
         self.shown().filter(|(_, r)| r.selected)
+    }
+
+    /// How many branches go with the selected worktrees, and of how many.
+    fn branches(&self) -> (usize, usize) {
+        let with = || self.selected().filter(|(_, r)| r.c.branch.is_some());
+        (
+            with().filter(|(_, r)| r.delete_branch).count(),
+            with().count(),
+        )
+    }
+
+    /// Whether the choice for all branches has any to change: one to keep,
+    /// or a published one to delete.
+    fn can_toggle_branches(&self) -> bool {
+        self.branches().0 > 0
+            || (self.selected()).any(|(_, r)| r.c.branch.is_some() && r.published())
+    }
+
+    /// Keeps every selected worktree's branch if any would go, else deletes
+    /// those whose commits are published. Another goes only by its own row.
+    fn toggle_branches(&mut self, cx: &mut Context<Self>) {
+        if self.run.is_some() {
+            return;
+        }
+        let delete = self.branches().0 == 0;
+        let rows: Vec<usize> = self.selected().map(|(i, _)| i).collect();
+        for i in rows {
+            let row = &mut self.rows[i];
+            row.delete_branch = delete && row.c.branch.is_some() && row.published();
+        }
+        cx.notify();
     }
 
     /// Every selected row was checked and can go.
@@ -682,7 +760,10 @@ impl Cleanup {
         }
         self.error = None;
         self.scope_open = false;
-        self.run = Some(Run { ended: false });
+        self.run = Some(Run {
+            ended: false,
+            height: self.scroll.bounds().size.height,
+        });
         self.next_removals(cx);
         cx.notify();
     }
@@ -762,7 +843,7 @@ impl Cleanup {
             }
             ActResult::Rejected {
                 reason: Rejection::WorktreeFailed(failure),
-            } => Status::Failed(failure.message.clone(), Some((acked.id, acked.id))),
+            } => Status::Failed(failed_words(failure), Some((acked.id, acked.id))),
             ActResult::Rejected { reason } => Status::Failed(describe(reason), None),
         };
         self.next_removals(cx);
@@ -847,69 +928,83 @@ impl Cleanup {
         parts.join(" · ")
     }
 
-    fn op_step(&self, id: chasm_model::ActionId, cx: &App) -> Option<String> {
+    fn op<'a>(&self, id: chasm_model::ActionId, cx: &'a App) -> Option<&'a WorktreeOpRow> {
         match self.hub.read(cx).view(&self.index) {
             Some((View::Index(rows), _)) => match rows.get(&Key::WorktreeOp { id }) {
-                Some(IndexRow::WorktreeOp(row)) => row.steps.get(row.step as usize).cloned(),
+                Some(IndexRow::WorktreeOp(row)) => Some(row),
                 _ => None,
             },
             _ => None,
         }
     }
 
+    /// One line on what is selected and what that frees, or how the
+    /// removals go. Its height is the same for all of them.
     fn header(&self, cx: &App) -> gpui::AnyElement {
         let line = div()
+            .h(style::r(18.))
             .flex()
             .items_center()
-            .gap(style::r(8.))
+            .gap(style::r(6.))
+            .whitespace_nowrap()
+            .overflow_hidden()
             .ty(style::ty::LABEL)
             .text_color(style::muted());
         if let Some(run) = &self.run {
-            if !run.ended {
-                let left = self.rows.iter().filter(|r| r.running()).count();
+            if run.ended {
                 return line
-                    .child(checking(
-                        &format!(
-                            "Removing {}: {left} to go",
-                            plural(
-                                self.rows
-                                    .iter()
-                                    .filter(|r| !matches!(r.status, Status::Idle))
-                                    .count(),
-                                "worktree",
-                                "worktrees"
-                            )
-                        ),
-                        cx,
-                    ))
+                    .text_color(style::text())
+                    .child(cut(self.summary()))
                     .into_any_element();
             }
+            let left = self.rows.iter().filter(|r| r.running()).count();
+            let all = (self.rows.iter())
+                .filter(|r| !matches!(r.status, Status::Idle))
+                .count();
             return line
-                .text_color(style::text())
-                .child(SharedString::from(self.summary()))
+                .child(spinner(cx))
+                .child(SharedString::from(format!(
+                    "Removing {}: {left} to go",
+                    plural(all, "worktree", "worktrees")
+                )))
                 .into_any_element();
         }
-        let listed = match &self.picked {
-            Some(_) => plural(self.shown().count(), "worktree", "worktrees"),
-            None => plural(
-                (self.shown())
-                    .filter(|(_, r)| !r.c.reasons.is_empty())
-                    .count(),
-                "candidate",
-                "candidates",
-            ),
+        match self.list() {
+            List::Loading => {
+                return line
+                    .child(spinner(cx))
+                    .child("Listing worktrees…")
+                    .into_any_element();
+            }
+            List::Failed(_) => return line.into_any_element(),
+            List::Shown if self.shown().next().is_none() => {
+                // A project that couldn't be read may have some.
+                let none = self.failures().is_empty();
+                return line
+                    .when(none, |d| d.child("No worktrees besides the main ones."))
+                    .into_any_element();
+            }
+            List::Shown => {}
+        }
+        let selected: Vec<&Row> = self.selected().map(|(_, r)| r).collect();
+        let picked = match &self.picked {
+            Some(_) => format!("{} of {} selected", selected.len(), self.shown().count()),
+            None => {
+                let listed = self.shown().filter(|(_, r)| !r.c.reasons.is_empty());
+                let listed = plural(listed.count(), "candidate", "candidates");
+                format!("{listed}, {} selected", selected.len())
+            }
         };
         let held = match &self.picked {
             Some(_) => self.shown().filter(|(_, r)| r.held()).count(),
             None => 0,
         };
-        let selected: Vec<&Row> = self.selected().map(|(_, r)| r).collect();
-        let mut sized = 0u64;
-        let mut partial = false;
+        let (mut sized, mut any, mut partial) = (0u64, false, false);
         let mut linked: HashMap<&str, u64> = HashMap::new();
         for r in &selected {
             match r.size.ready() {
                 Some(s) => {
+                    any = true;
                     sized += s.bytes;
                     partial |= s.partial;
                     for l in &s.linked {
@@ -920,54 +1015,44 @@ impl Cleanup {
             }
         }
         let linked: u64 = linked.values().sum();
-        line.child(SharedString::from(format!(
-            "{listed} · {} selected{}",
-            selected.len(),
-            if selected.is_empty() { "" } else { " ·" }
-        )))
-        .when(!selected.is_empty(), |d| {
-            d.child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(style::text())
-                    .child(SharedString::from(format!(
-                        "frees {} {}",
-                        if partial { "at least" } else { "about" },
-                        bytes(sized)
-                    ))),
-            )
-        })
-        .when(
-            self.shown()
-                .any(|(_, r)| (r.holds().iter()).any(|h| matches!(h, Hold::IgnoredFiles { .. }))),
-            |d| {
-                d.child(
-                    div()
-                        .text_color(style::faint())
-                        .child("Ignored files go with the worktree"),
+        let frees = match (any, partial) {
+            (false, _) => "measuring size…".to_owned(),
+            (true, true) => format!("frees at least {}", bytes(sized)),
+            (true, false) => format!("frees about {}", bytes(sized)),
+        };
+        let branches = match self.branches().0 {
+            0 => "keeps every branch".to_owned(),
+            n => format!("deletes {}", plural(n, "branch", "branches")),
+        };
+        let dot = || div().text_color(style::faint()).child("·");
+        line.child(SharedString::from(picked))
+            .when(!selected.is_empty(), |d| {
+                d.child(dot())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(style::text())
+                            .child(SharedString::from(frees)),
+                    )
+                    .child(dot())
+                    .child(SharedString::from(branches))
+            })
+            .when(held > 0, |d| {
+                d.child(dot()).child(
+                    cut(format!("{held} held: review each on its own")).text_color(style::wait()),
                 )
-            },
-        )
-        .when(held > 0, |d| {
-            d.child(
-                div()
-                    .text_color(style::wait())
-                    .child(SharedString::from(format!(
-                        "{held} held: review each on its own"
-                    ))),
-            )
-        })
-        .when(linked > 0, |d| {
-            d.child(
-                div()
-                    .text_color(style::faint())
-                    .child(SharedString::from(format!(
-                        "{} more in linked folders isn't counted",
-                        bytes(linked)
-                    ))),
-            )
-        })
-        .into_any_element()
+            })
+            .when(linked > 0, |d| {
+                let text = format!("{} more in linked folders isn't counted", bytes(linked));
+                let tip = text.clone();
+                d.child(dot()).child(
+                    cut(text)
+                        .id("cleanup-linked")
+                        .text_color(style::faint())
+                        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
+                )
+            })
+            .into_any_element()
     }
 
     fn scope_label(&self) -> String {
@@ -1059,153 +1144,207 @@ impl Cleanup {
         .into_any_element()
     }
 
+    /// `group`'s heading over `rows`; one of `several` says how much they
+    /// take, which for a single one the sheet's summary does.
     fn group_header(
         &self,
         group: Group,
         rows: &[usize],
+        several: bool,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let selectable: Vec<&Row> = rows
-            .iter()
-            .map(|i| &self.rows[*i])
-            .filter(|r| r.selectable())
-            .collect();
-        let chosen = selectable.iter().filter(|r| r.selected).count();
-        let mark = if self.folds(group) {
-            let open = self.open.contains(&group);
-            icon(
-                if open {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                },
-                style::icon::I12,
+    ) -> gpui::Stateful<Div> {
+        let idle = self.run.is_none();
+        let selectable = || {
+            (rows.iter())
+                .map(|i| &self.rows[*i])
+                .filter(|r| r.selectable())
+        };
+        let mark = if !idle {
+            None
+        } else if self.folds(group) {
+            let chevron = if self.open.contains(&group) {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            Some(
+                icon(chevron, style::icon::I12)
+                    .text_color(style::muted())
+                    .into_any_element(),
             )
-            .text_color(style::muted())
-            .into_any_element()
         } else {
-            tick(
-                if chosen == 0 {
-                    Tick::Off
-                } else if chosen == selectable.len() {
-                    Tick::On
-                } else {
-                    Tick::Some
-                },
-                selectable.is_empty() || self.run.is_some(),
-            )
+            let (chosen, of) = (
+                selectable().filter(|r| r.selected).count(),
+                selectable().count(),
+            );
+            Some(tick(Tick::of(chosen, of), of == 0))
         };
         let hint = match group {
-            Group::Held => Some("remove these one at a time, after a look"),
-            Group::Other if self.picked.is_none() => Some("not checked until you unfold it"),
+            Group::Held if idle => Some("remove these one at a time, after a look"),
+            Group::Other if idle && !self.open.contains(&group) => {
+                Some("not checked until you unfold it")
+            }
             _ => None,
         };
-        let subtotal: u64 = rows
-            .iter()
+        let subtotal: u64 = (rows.iter())
             .filter_map(|i| self.rows[*i].size.ready())
             .map(|s| s.bytes)
             .sum();
         div()
             .id(("cleanup-group", group_index(group)))
+            .flex_none()
+            .h(LINE_H)
             .flex()
             .items_center()
-            .gap(style::r(10.))
-            .px(style::r(18.))
-            .py(style::r(7.))
-            .border_t_1()
-            .border_color(style::border())
-            .cursor_pointer()
-            .child(div().w(style::r(16.)).flex().justify_center().child(mark))
+            .gap(GAP)
+            .px(INSET)
+            .when(idle, |d| {
+                d.cursor_pointer()
+                    .tinted()
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(group, cx)))
+            })
+            .child(mark_cell(mark))
             .child(
                 div()
-                    .ty(style::ty::LABEL)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(style::text())
-                    .child(SharedString::from(match group {
-                        // Chosen by the user, they need no reason.
-                        Group::Other if self.picked.is_some() => "Worktrees".into(),
-                        group => group.title(),
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .ty(style::ty::LABEL)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(style::text())
+                            .child(SharedString::from(group.title())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
+                            .text_color(style::faint())
+                            .child(SharedString::from(rows.len().to_string())),
+                    )
+                    .children(hint.map(|h| {
+                        cut(h)
+                            .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
+                            .text_color(style::faint())
                     })),
             )
-            .when(rows.len() >= 2, |d| {
+            .when(several && rows.len() >= 2 && subtotal > 0, |d| {
                 d.child(
                     div()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child(SharedString::from(rows.len().to_string())),
-                )
-            })
-            .children(hint.map(|h| {
-                div()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child(h)
-            }))
-            .child(div().flex_1())
-            .when(rows.len() >= 2 && subtotal > 0, |d| {
-                d.child(
-                    div()
+                        .flex_none()
                         .ty(style::ty::CAPTION)
                         .text_color(style::faint())
                         .child(SharedString::from(bytes(subtotal))),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(group, cx)))
+    }
+
+    /// A worktree: a line of columns, and under its name a second one if
+    /// there is something to note.
+    fn row(&self, i: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let r = &self.rows[i];
+        let idle = self.run.is_none();
+        let can_tick = idle && (r.selectable() || r.selected);
+        let mark = match &r.status {
+            Status::Removing(_) => Some(
+                crate::icons::status_icon(Icon::StatusRunning, style::icon::I12, style::run())
+                    .into_any_element(),
+            ),
+            Status::Removed { .. } => Some(glyph(Icon::Check, style::run())),
+            Status::Changed(_) => Some(glyph(Icon::Warn, style::wait())),
+            Status::Failed(..) => Some(glyph(Icon::Warn, style::fail())),
+            Status::Idle if can_tick => {
+                Some(tick(if r.selected { Tick::On } else { Tick::Off }, false))
+            }
+            Status::Idle | Status::Queued => None,
+        };
+        let line = div()
+            .h(LINE_H)
+            .flex()
+            .items_center()
+            .gap(GAP)
+            .child(mark_cell(mark))
+            .child(self.name_cell(i, r, cx))
+            .child(if idle {
+                self.branch_cell(i, r, cx)
+            } else {
+                self.status_cell(i, r, cx)
+            })
+            .child(active_cell(i, r, idle))
+            .child(size_cell(i, r));
+        div()
+            .id(("cleanup-row", i))
+            .flex_none()
+            .px(INSET)
+            .when(can_tick, |d| {
+                d.cursor_pointer()
+                    .tinted()
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
+            })
+            .child(line)
+            .children(self.notes(i, r))
             .into_any_element()
     }
 
-    fn row(&self, i: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let r = &self.rows[i];
-        let held = r.held();
-        let running = self.run.is_some();
-        let (subline, pr, after) = evidence(r, self.picked.is_some());
-        let worktree = div()
+    /// The project if there are several, the branch, and before a run
+    /// where its commits are.
+    fn name_cell(&self, i: usize, r: &Row, cx: &App) -> Div {
+        let caption = |d: Div| {
+            d.ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
+                .text_color(style::faint())
+        };
+        let color = if r.held() {
+            style::muted()
+        } else if r.selected || self.run.is_some() {
+            style::strong()
+        } else {
+            style::text2()
+        };
+        let name = r.name().to_owned();
+        let tip = format!("{name}\n{}", r.c.worktree.path);
+        let grouped = self.picked.is_none() && matches!(r.group(), Group::Reason(_));
+        let (before, pr, after) = match self.run {
+            None => evidence(r, grouped),
+            Some(_) => Default::default(),
+        };
+        div()
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
             .flex()
-            .flex_col()
-            .gap(style::r(2.))
+            .items_center()
+            .gap(style::r(6.))
+            .when(self.many_projects() && !r.project.is_empty(), |d| {
+                d.child(
+                    cut(r.project.clone())
+                        .flex_none()
+                        .max_w(style::r(120.))
+                        .ty_beside(style::ty::CAPTION.mono(), style::ty::LABEL.mono(), cx)
+                        .text_color(style::faint()),
+                )
+                .child(caption(div().flex_none()).child("›"))
+            })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(style::r(6.))
-                    .when(self.scope.is_none() && !r.project.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .ty(style::ty::CAPTION.mono())
-                                .text_color(style::faint())
-                                .child(SharedString::from(format!("{} ›", r.project))),
-                        )
-                    })
-                    .child(
-                        div()
-                            .ty(style::ty::LABEL.mono())
-                            .text_color(if held {
-                                style::muted()
-                            } else {
-                                style::strong()
-                            })
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(SharedString::from(
-                                r.c.branch
-                                    .clone()
-                                    .unwrap_or_else(|| basename(&r.c.worktree.path).to_owned()),
-                            )),
-                    ),
+                cut(name)
+                    .id(("cleanup-name", i))
+                    .ty(style::ty::LABEL.mono())
+                    .text_color(color)
+                    .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
             )
             .child(
                 div()
+                    .flex_none()
+                    .max_w(gpui::relative(0.6))
+                    .pl(style::r(4.))
                     .flex()
+                    .items_center()
                     .gap(style::r(4.))
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child(SharedString::from(subline))
+                    .when(!before.is_empty(), |d| d.child(caption(cut(before))))
                     .children(pr.map(|(n, url, color)| {
-                        div()
+                        caption(div().flex_none())
                             .id(("cleanup-pr", i))
                             .text_color(color)
                             .cursor_pointer()
@@ -1216,273 +1355,276 @@ impl Cleanup {
                                 crate::dev_control::open_url(&url, cx)
                             })
                     }))
-                    .when(!after.is_empty(), |d| d.child(SharedString::from(after))),
-            );
-        let active = div()
-            .w(style::r(44.))
+                    .when(!after.is_empty(), |d| d.child(caption(cut(after)))),
+            )
+    }
+
+    fn review(&self, i: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let worktree = self.rows[i].c.worktree.clone();
+        small_action(("cleanup-review", i), "Review…")
+            .border_1()
+            .border_color(style::edge())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(CleanupEvent::Review(worktree.clone()))
+            }))
+    }
+
+    /// Before a run: whether a selected worktree's branch goes too, or for
+    /// one that can't be selected, the way to remove it alone.
+    fn branch_cell(&self, i: usize, r: &Row, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let cell = div()
+            .id(("cleanup-branch", i))
+            .w(BRANCH_W)
+            .h_full()
             .flex_none()
-            .text_right()
-            .ty(style::ty::LABEL)
-            .text_color(style::muted())
-            .child(SharedString::from(r.c.last_activity_ms.map_or_else(
-                || "—".to_owned(),
-                |at| crate::sidebar::ago(at, now_ms()),
-            )));
-        let review = |label: &'static str| {
-            let worktree = r.c.worktree.clone();
-            button(("cleanup-review", i), label, Look::Plain)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(CleanupEvent::Review(worktree.clone()))
-                }))
-                .into_any_element()
-        };
-        let status: gpui::AnyElement = match &r.status {
-            Status::Idle if held || matches!(r.inspection, Load::Failed(_)) => {
-                if running {
-                    div().into_any_element()
-                } else {
-                    review("Review…")
-                }
-            }
-            Status::Idle if r.selected && !running => {
-                let on = r.delete_branch;
-                div()
-                    .id(("cleanup-branch", i))
-                    .flex()
-                    .items_center()
-                    .gap(style::r(6.))
-                    .cursor_pointer()
-                    .child(tick(if on { Tick::On } else { Tick::Off }, false))
-                    .child(
-                        div()
-                            .ty(style::ty::LABEL)
-                            .text_color(style::text2())
-                            .child("Delete branch"),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(row) = this.rows.get_mut(i) {
-                            row.delete_branch = !row.delete_branch;
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            }
-            Status::Idle => div().into_any_element(),
-            Status::Queued => status_text("Waiting its turn", style::faint()),
-            Status::Removing(id) => div()
-                .flex()
-                .items_center()
-                .gap(style::r(6.))
-                .child(crate::icons::status_icon(
-                    Icon::StatusRunning,
-                    style::icon::I12,
-                    style::run(),
-                ))
-                .child(status_text(
-                    &self.op_step(*id, cx).unwrap_or_else(|| "Removing…".into()),
-                    style::text2(),
-                ))
-                .into_any_element(),
-            Status::Removed { kept: None } => status_text("Removed", style::run()),
-            Status::Removed { kept: Some(_) } => status_text("Removed, branch kept", style::wait()),
-            Status::Changed(_) => div()
-                .flex()
-                .items_center()
-                .gap(style::r(6.))
-                .child(status_text("Changed", style::wait()))
-                .child(review("Review…"))
-                .into_any_element(),
-            Status::Failed(..) => div()
-                .flex()
-                .items_center()
-                .gap(style::r(6.))
-                .child(status_text("Failed", style::fail()))
-                .child(review("Review…"))
-                .into_any_element(),
-        };
-        let size = div()
-            .w(style::r(84.))
-            .flex_none()
-            .flex()
-            .justify_end()
-            .ty(style::ty::LABEL)
-            .text_color(style::text2())
-            .child(match &r.size {
-                Load::Pending(_) => {
-                    crate::icons::status_icon(Icon::StatusRunning, style::icon::I12, style::faint())
-                        .into_any_element()
-                }
-                Load::Ready(s) => {
-                    let tip = size_tip(s);
-                    div()
-                        .id(("cleanup-size", i))
-                        .child(SharedString::from(format!(
-                            "{}{}",
-                            bytes(s.bytes),
-                            if s.partial { "+" } else { "" }
-                        )))
-                        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-                        .into_any_element()
-                }
-                Load::Idle | Load::Failed(_) => div()
-                    .text_color(style::faint())
-                    .child("—")
-                    .into_any_element(),
-            });
-        let can_tick = r.selectable() && !running;
-        div()
-            .id(("cleanup-row", i))
             .flex()
             .items_center()
-            .gap(style::r(10.))
-            .px(style::r(18.))
-            .py(style::r(7.))
-            .border_t_1()
-            .border_color(style::border())
-            .when(r.selected, |d| d.bg(style::sel()))
-            .when(can_tick, |d| d.cursor_pointer())
-            .child(div().w(style::r(16.)).flex().justify_center().child(
-                if held || running || !(r.selectable() || r.selected) {
-                    div().into_any_element()
-                } else {
-                    tick(if r.selected { Tick::On } else { Tick::Off }, false)
-                },
-            ))
-            .child(worktree)
-            .child(self.notes(i, r))
-            .child(active)
-            .child(
-                div()
-                    .w(style::r(170.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(status),
-            )
-            .child(size)
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
+            .gap(style::r(7.))
+            .ty(style::ty::CAPTION);
+        if r.held() || matches!(r.inspection, Load::Failed(_)) {
+            return cell.child(self.review(i, cx)).into_any_element();
+        }
+        if !r.selected {
+            return cell.into_any_element();
+        }
+        if r.c.branch.is_none() {
+            return cell
+                .text_color(style::faint())
+                .child("no branch")
+                .into_any_element();
+        }
+        let on = r.delete_branch;
+        let unmerged = r.unmerged();
+        let tip = match (on, unmerged) {
+            (true, true) => "Deletes the branch, though its commits aren't merged",
+            (true, false) => "Deletes the branch",
+            (false, _) => "Keeps the branch",
+        };
+        cell.cursor_pointer()
+            .child(tick(if on { Tick::On } else { Tick::Off }, false))
+            .when(unmerged, |d| {
+                d.text_color(if on { style::wait() } else { style::faint() })
+                    .child("not merged")
+            })
+            .tooltip(move |_, cx| crate::tooltip::text(tip, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(row) = this.rows.get_mut(i) {
+                    row.delete_branch = !row.delete_branch;
+                }
+                cx.notify();
+            }))
             .into_any_element()
     }
 
-    /// What needs a look: the hard holds, ignored files deleted for good,
-    /// the soft holds, what removal stops, and what a run found.
-    fn notes(&self, i: usize, r: &Row) -> gpui::Div {
-        let mut col = div()
+    /// Once removals started: where this one is.
+    fn status_cell(&self, i: usize, r: &Row, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let cell = div()
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
             .flex()
-            .flex_col()
-            .gap(style::r(3.))
-            .ty(style::ty::CAPTION);
-        // One line that ends in an ellipsis rather than reaching into the
-        // next column, whole in its tooltip.
-        let line = std::cell::Cell::new(0usize);
-        let warn = |text: String, color: gpui::Rgba| {
-            let n = line.replace(line.get() + 1);
-            let tip = text.clone();
-            div()
-                .id(("cleanup-note", i * 16 + n))
-                .flex()
-                .items_center()
-                .gap(style::r(5.))
-                .min_w_0()
-                .text_color(color)
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .child(icon(Icon::Warn, style::icon::I11).text_color(color)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(SharedString::from(text)),
-                )
-                .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-        };
-        match &r.status {
-            Status::Changed(changes) => {
-                col = col.child(warn(
-                    format!("changed since you looked: {}", changes.join(", ")),
-                    style::wait(),
-                ));
-            }
-            Status::Failed(why, _) => col = col.child(warn(why.clone(), style::fail())),
-            Status::Removed { kept: Some(why) } => {
-                col = col.child(
-                    div()
-                        .text_color(style::faint())
-                        .child(SharedString::from(format!("branch kept: {why}"))),
-                )
-            }
-            _ => {}
-        }
-        if let Load::Failed(why) = &r.inspection {
-            col = col.child(warn(format!("couldn't be checked: {why}"), style::fail()));
-        }
-        if matches!(r.status, Status::Removed { .. }) {
-            return col;
-        }
-        let mut chips = Vec::new();
-        for h in r.holds() {
-            match h {
-                h if h.is_hard() => col = col.child(warn(h.label(), style::wait())),
-                Hold::IgnoredFiles { paths } => {
-                    let shown: Vec<&str> = paths.iter().take(2).map(String::as_str).collect();
-                    let more = paths.len().saturating_sub(shown.len());
-                    let text = if more > 0 {
-                        format!("ignored: {} and {more} more", shown.join(", "))
-                    } else {
-                        format!("ignored: {}", shown.join(", "))
-                    };
-                    col = col.child(warn(text, style::wait()));
+            .items_center()
+            .gap(style::r(8.))
+            .ty(style::ty::LABEL);
+        let cell = match &r.status {
+            Status::Idle => cell.text_color(style::faint()).child(cut("Not removed")),
+            Status::Queued => cell
+                .text_color(style::faint())
+                .child(cut("Waiting its turn")),
+            Status::Removing(id) => {
+                let (words, hook) = self
+                    .op(*id, cx)
+                    .map_or(("Removing…", None), |op| step_words(op));
+                let cell = cell
+                    .text_color(style::text2())
+                    .child(cut(words).when(hook.is_some(), |d| d.flex_none()));
+                match hook {
+                    None => cell,
+                    Some(command) => {
+                        let tip = broken(command);
+                        let first = command.trim().lines().next().unwrap_or_default();
+                        return cell
+                            .id(("cleanup-hook", i))
+                            .child(
+                                cut(first.to_owned())
+                                    .ty_beside(style::ty::CAPTION.mono(), style::ty::LABEL, cx)
+                                    .text_color(style::faint()),
+                            )
+                            .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+                            .into_any_element();
+                    }
                 }
-                h => chips.push(h.label()),
             }
-        }
-        if !chips.is_empty() {
-            col = col.child(div().flex().flex_wrap().gap(style::r(4.)).children(
-                chips.into_iter().map(|c| {
-                    div()
-                        .px(style::r(5.))
-                        .rounded(style::radius::R4)
-                        .border_1()
-                        .border_color(style::mix(style::wait(), 0.5, style::panel()))
-                        .text_color(style::wait())
-                        .child(SharedString::from(c))
-                }),
-            ));
-        }
-        let (agents, terminals) = match r.inspection.ready() {
-            Some(i) => (i.agents.len(), i.terminals.len()),
-            None => (r.c.agents as usize, r.c.terminals as usize),
+            Status::Removed { kept: None } => cell.text_color(style::muted()).child(cut("Removed")),
+            Status::Removed { kept: Some(_) } => cell
+                .text_color(style::wait())
+                .child(cut("Removed, branch kept")),
+            Status::Changed(_) => cell
+                .text_color(style::wait())
+                .child(cut("Changed, not removed"))
+                .child(self.review(i, cx)),
+            Status::Failed(..) => cell
+                .text_color(style::fail())
+                .child(cut("Failed"))
+                .child(self.review(i, cx)),
         };
-        let mut stops = Vec::new();
-        if agents > 0 {
-            stops.push(format!("archives {}", plural(agents, "agent", "agents")));
+        cell.into_any_element()
+    }
+
+    /// The second line: what a run found, what holds it, the ignored files
+    /// deleted for good, and what removal stops. It ends in an ellipsis,
+    /// and is whole in its tooltip.
+    fn notes(&self, i: usize, r: &Row) -> Option<gpui::AnyElement> {
+        let (alert, color, rest) = note_text(r)?;
+        let tip = [&alert, &rest]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .map(|t| broken(t))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let line = div()
+            .id(("cleanup-note", i))
+            .mt(style::r(-5.))
+            .pb(style::r(7.))
+            .pl(MARK_W + GAP)
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .ty(style::ty::CAPTION)
+            .when(!alert.is_empty(), |d| {
+                d.child(cut(alert).text_color(color.unwrap_or_else(style::wait)))
+            })
+            .when(!rest.is_empty(), |d| {
+                d.child(cut(rest).text_color(style::faint()))
+            })
+            .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx));
+        Some(line.into_any_element())
+    }
+}
+
+/// What `r`'s second line says: what needs a look, with its colour if it
+/// isn't the one of what waits on the user, and what is only worth knowing.
+fn note_text(r: &Row) -> Option<(String, Option<gpui::Rgba>, String)> {
+    let mut alerts = Vec::new();
+    let mut color = None;
+    let mut rest = Vec::new();
+    match &r.status {
+        Status::Changed(changes) => {
+            alerts.push(format!("Changed since you looked: {}", changes.join(", ")))
         }
-        if terminals > 0 {
-            stops.push(format!(
-                "closes {}",
-                plural(terminals, "terminal", "terminals")
-            ));
+        Status::Failed(why, _) => {
+            color = Some(style::fail());
+            alerts.push(why.clone());
         }
-        if !stops.is_empty() && matches!(r.status, Status::Idle | Status::Queued) {
-            col = col.child(
+        Status::Removed { kept } => {
+            let kept = kept.as_ref()?;
+            return Some((String::new(), None, format!("Branch kept: {kept}")));
+        }
+        _ => {}
+    }
+    if let Load::Failed(why) = &r.inspection {
+        color = Some(style::fail());
+        alerts.push(format!("couldn't be checked: {why}"));
+    }
+    for hold in r.holds() {
+        alerts.push(match hold {
+            // The Active column shows it.
+            Hold::RecentActivity { .. } => continue,
+            Hold::IgnoredFiles { paths } => {
+                let shown: Vec<&str> = paths.iter().take(2).map(String::as_str).collect();
+                let more = match paths.len() - shown.len() {
+                    0 => String::new(),
+                    n => format!(" and {n} more"),
+                };
+                format!("deletes ignored {}{more} for good", shown.join(", "))
+            }
+            hold => hold.label(),
+        });
+    }
+    let (agents, terminals) = match r.inspection.ready() {
+        Some(i) => (i.agents.len(), i.terminals.len()),
+        None => (r.c.agents as usize, r.c.terminals as usize),
+    };
+    if agents > 0 {
+        rest.push(format!("archives {}", plural(agents, "agent", "agents")));
+    }
+    if terminals > 0 {
+        let terminals = plural(terminals, "terminal", "terminals");
+        rest.push(format!("closes {terminals}"));
+    }
+    if alerts.is_empty() && rest.is_empty() {
+        return None;
+    }
+    Some((capital(alerts.join(" · ")), color, capital(rest.join(", "))))
+}
+
+fn mark_cell(mark: Option<gpui::AnyElement>) -> Div {
+    div()
+        .w(MARK_W)
+        .flex_none()
+        .flex()
+        .justify_center()
+        .children(mark)
+}
+
+fn glyph(glyph: Icon, color: gpui::Rgba) -> gpui::AnyElement {
+    icon(glyph, style::icon::I12)
+        .text_color(color)
+        .into_any_element()
+}
+
+/// How long ago something happened in it, in the colour of what needs a
+/// look when that holds it, until removals start.
+fn active_cell(i: usize, r: &Row, idle: bool) -> gpui::Stateful<Div> {
+    let ago = |at| crate::sidebar::ago(at, now_ms());
+    let ago = r.c.last_activity_ms.map_or_else(|| "—".to_owned(), ago);
+    let recent = (r.holds().iter()).find(|h| idle && matches!(h, Hold::RecentActivity { .. }));
+    div()
+        .id(("cleanup-active", i))
+        .w(ACTIVE_W)
+        .flex_none()
+        .text_right()
+        .ty(style::ty::LABEL)
+        .text_color(style::muted())
+        .child(SharedString::from(ago))
+        .when_some(recent, |d, hold| {
+            let tip = capital(hold.label());
+            d.text_color(style::wait())
+                .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        })
+}
+
+/// `text` with its first letter a capital.
+fn capital(text: String) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => text,
+    }
+}
+
+fn size_cell(i: usize, r: &Row) -> Div {
+    let cell = div()
+        .w(SIZE_W)
+        .flex_none()
+        .flex()
+        .justify_end()
+        .whitespace_nowrap()
+        .ty(style::ty::LABEL);
+    match &r.size {
+        Load::Ready(s) => {
+            let tip = size_tip(s);
+            let more = if s.partial { "+" } else { "" };
+            cell.text_color(style::text2()).child(
                 div()
-                    .text_color(style::muted())
-                    .child(SharedString::from(stops.join(", "))),
-            );
+                    .id(("cleanup-size", i))
+                    .child(SharedString::from(format!("{}{more}", bytes(s.bytes))))
+                    .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
+            )
         }
-        col
+        Load::Pending(_) => cell.text_color(style::faint()).child("…"),
+        Load::Idle | Load::Failed(_) => cell.text_color(style::faint()).child("—"),
     }
 }
 
@@ -1491,10 +1633,9 @@ fn group_index(group: Group) -> usize {
 }
 
 /// Where its commits live: text, the pull request to link by number, URL
-/// and colour, and text after it.
-/// Worktrees `picked` by the user need no reason: one without says
-/// nothing.
-fn evidence(r: &Row, picked: bool) -> (String, Option<(u64, String, gpui::Rgba)>, String) {
+/// and colour, and text after it. Under a group's heading (`grouped`),
+/// only what that doesn't say.
+fn evidence(r: &Row, grouped: bool) -> (String, Option<(u64, String, gpui::Rgba)>, String) {
     let merge = r.c.merge.as_ref();
     let pr = merge.and_then(|m| m.pr.as_ref());
     let link = pr.map(|p| {
@@ -1506,29 +1647,34 @@ fn evidence(r: &Row, picked: bool) -> (String, Option<(u64, String, gpui::Rgba)>
         };
         (p.number, p.url.clone(), color)
     });
-    let base = merge
-        .and_then(|m| m.base_ref.clone())
-        .unwrap_or_else(|| "base".into());
     let commits = match r.c.unpushed_count {
         0 => String::new(),
-        n => format!("{}, ", plural(n as usize, "commit", "commits")),
+        n => plural(n as usize, "commit", "commits"),
+    };
+    let then = |more: &str| match commits.as_str() {
+        "" => more.to_owned(),
+        commits => format!("{commits}, {more}"),
     };
     let plain = |text: String| (text, None, String::new());
-    match r.c.reasons.first() {
-        Some(CleanupReason::PrMerged) => (format!("{commits}in merged PR"), link, String::new()),
-        Some(CleanupReason::NothingBeyondBase) => plain(format!("nothing beyond {base}")),
-        Some(CleanupReason::PrClosed) => ("PR".into(), link, "closed without merging".into()),
-        Some(CleanupReason::RemoteGone) => {
-            plain(format!("{commits}its remote branch was deleted · no PR"))
+    match (r.c.reasons.first(), grouped) {
+        (Some(CleanupReason::PrMerged), true) => (String::new(), link, commits),
+        (Some(CleanupReason::PrMerged), false) => (then("in merged PR"), link, String::new()),
+        (Some(CleanupReason::NothingBeyondBase), true) => plain(String::new()),
+        (Some(CleanupReason::NothingBeyondBase), false) => {
+            let base = merge.and_then(|m| m.base_ref.as_deref());
+            plain(format!("nothing beyond {}", base.unwrap_or("base")))
         }
-        Some(CleanupReason::Idle) => plain(match r.c.last_activity_ms {
-            Some(at) => format!("no activity for {}", long_ago(at)),
-            None => "idle".to_owned(),
-        }),
-        None => match pr {
+        (Some(CleanupReason::PrClosed), true) => (String::new(), link, commits),
+        (Some(CleanupReason::PrClosed), false) => {
+            ("PR".into(), link, "closed without merging".into())
+        }
+        (Some(CleanupReason::RemoteGone), true) => plain(then("no PR")),
+        (Some(CleanupReason::RemoteGone), false) => plain(then("remote branch deleted, no PR")),
+        // The Active column says for how long.
+        (Some(CleanupReason::Idle), _) => plain(String::new()),
+        (None, _) => match pr {
             Some(p) => ("PR".into(), link, pr_state(p.state).into()),
-            None if picked => plain(String::new()),
-            None => plain("no reason to remove it".into()),
+            None => plain(String::new()),
         },
     }
 }
@@ -1542,15 +1688,74 @@ fn pr_state(state: chasm_protocol::PrState) -> &'static str {
     }
 }
 
-fn status_text(text: &str, color: gpui::Rgba) -> gpui::AnyElement {
-    div()
-        .ty(style::ty::LABEL)
-        .text_color(color)
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
-        .child(SharedString::from(text.to_owned()))
-        .into_any_element()
+/// One line of text that ends in an ellipsis where its room does.
+fn cut(text: impl Into<SharedString>) -> Div {
+    div().min_w_0().truncate().child(text.into())
+}
+
+/// `text` for a tooltip, its long lines broken so it stays on the screen.
+fn broken(text: &str) -> String {
+    const COLUMNS: usize = 80;
+    let mut out = String::with_capacity(text.len());
+    for (n, line) in text.trim().lines().enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let mut column = 0;
+        for word in line.split_inclusive(' ') {
+            if column > 0 && column + word.trim_end().chars().count() > COLUMNS {
+                out.push('\n');
+                column = 0;
+            }
+            for c in word.chars() {
+                if column == COLUMNS {
+                    out.push('\n');
+                    column = 0;
+                }
+                out.push(c);
+                column += 1;
+            }
+        }
+    }
+    out
+}
+
+/// What a removal at `op`'s step is doing, in words, and the whole command
+/// if it is a hook of the project's.
+fn step_words(op: &WorktreeOpRow) -> (&'static str, Option<&str>) {
+    if let Some(hook) = &op.hook {
+        return ("Running cleanup hook", Some(hook));
+    }
+    let words = match op.steps.get(op.step as usize).map(String::as_str) {
+        None => "Finishing…",
+        Some("Stop agents and terminals") => "Stopping agents and terminals…",
+        Some("Check for changes" | "Check again") => "Checking for changes…",
+        Some("Snapshot") => "Saving a snapshot…",
+        Some("Delete branch") => "Deleting the branch…",
+        Some(_) => "Removing…",
+    };
+    (words, None)
+}
+
+/// Why a removal failed. A hook's message starts with its command, which
+/// may be all a row has room for, so how it ended comes first.
+fn failed_words(failure: &WorktreeFailure) -> String {
+    let message = &failure.message;
+    match (failure.stage, failure.exit_code) {
+        (WorktreeStage::Hook, Some(code)) => {
+            format!("The cleanup hook failed with exit code {code}: {message}")
+        }
+        (WorktreeStage::Hook, None) => format!("The cleanup hook failed: {message}"),
+        _ => message.clone(),
+    }
+}
+
+fn spinner(cx: &App) -> Div {
+    crate::icons::beside_text(
+        crate::icons::status_icon(Icon::StatusRunning, style::icon::I12, style::run()),
+        style::ty::LABEL,
+        cx,
+    )
 }
 
 /// The size's tooltip: what it counts, and what its links point to.
@@ -1571,11 +1776,22 @@ fn size_tip(s: &WorktreeSize) -> String {
     tip
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Tick {
     Off,
     Some,
     On,
+}
+
+impl Tick {
+    /// The tick for `chosen` of `of` things.
+    fn of(chosen: usize, of: usize) -> Self {
+        match chosen {
+            0 => Tick::Off,
+            n if n == of => Tick::On,
+            _ => Tick::Some,
+        }
+    }
 }
 
 /// A checkbox's box: ticked, dashed for a group partly selected, or empty.
@@ -1602,23 +1818,24 @@ fn tick(state: Tick, disabled: bool) -> gpui::AnyElement {
         .into_any_element()
 }
 
-/// "19 days" since `at_ms`.
-fn long_ago(at_ms: i64) -> String {
-    let days = ((now_ms() - at_ms) / 86_400_000).max(0) as usize;
-    plural(days, "day", "days")
-}
-
 impl Cleanup {
     /// The sheet's title and the scope picker beside it.
     fn title_row(&self, cx: &mut Context<Self>) -> Div {
         if self.picked.is_some() {
-            return div().flex().items_center().child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .ty(style::ty::BODY)
-                    .text_color(style::strong())
-                    .child("Remove worktrees"),
-            );
+            let project = (!self.many_projects())
+                .then(|| self.projects().into_iter().flatten().next())
+                .flatten();
+            return div()
+                .h(style::r(24.))
+                .flex()
+                .items_center()
+                .gap(style::r(8.))
+                .child(crate::sheet::title("Remove worktrees", "", cx))
+                .children(project.map(|p| {
+                    cut(format!("in {}", self.name(&p)))
+                        .ty_beside(style::ty::LABEL, crate::sheet::TITLE, cx)
+                        .text_color(style::muted())
+                }));
         }
         div()
             .relative()
@@ -1661,102 +1878,179 @@ impl Cleanup {
             .when(self.scope_open, |d| d.child(self.scope_menu(cx)))
     }
 
-    /// The column headings over the rows.
-    fn column_heads(&self) -> Div {
-        div()
+    /// Whether the worktrees shown are of several projects, so each says
+    /// which it is of.
+    fn many_projects(&self) -> bool {
+        self.projects() == [None] || self.projects().len() > 1
+    }
+
+    /// The column headings over the rows. Those of worktrees picked, which
+    /// have no groups, select them all; the one over the branches decides
+    /// for all of them.
+    fn column_heads(&self, cx: &mut Context<Self>) -> Div {
+        let row = div()
+            .flex_none()
+            .h(style::r(26.))
+            .border_b_1()
+            .border_color(style::border())
             .flex()
             .items_center()
-            .gap(style::r(10.))
-            .px(style::r(18.))
-            .py(style::r(5.))
+            .gap(GAP)
+            .px(INSET)
             .ty(style::ty::CAPTION)
-            .text_color(style::faint())
-            .child(div().w(style::r(16.)))
-            .child(div().flex_1().child("Worktree"))
-            .child(div().flex_1().child("Notes"))
-            .child(div().w(style::r(44.)).text_right().child("Active"))
-            .child(
-                div()
-                    .w(style::r(170.))
-                    .child(if self.run.is_some() { "Status" } else { "" }),
-            )
-            .child(div().w(style::r(84.)).text_right().child("Size"))
+            .text_color(style::faint());
+        if self.list() != List::Shown {
+            return row;
+        }
+        if self.shown().next().is_none() {
+            // Only failures can follow, which need a line above them.
+            return match self.failures().is_empty() {
+                true => div(),
+                false => row.h(px(1.)),
+            };
+        }
+        let idle = self.run.is_none();
+        let selectable = || self.shown().filter(|(_, r)| r.selectable());
+        let all = self.picked.is_some() && idle && selectable().count() > 1;
+        let mark = div()
+            .id("cleanup-all")
+            .w(MARK_W)
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(all, |d| {
+                let chosen = selectable().filter(|(_, r)| r.selected).count();
+                d.cursor_pointer()
+                    .child(tick(Tick::of(chosen, selectable().count()), false))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let rows = this.shown().map(|(i, _)| i).collect();
+                        this.toggle_rows(rows, cx)
+                    }))
+            });
+        let status = if !idle {
+            div().flex_1().min_w_0().child("Status").into_any_element()
+        } else {
+            self.branch_head(cx)
+        };
+        row.child(mark)
+            .child(div().flex_1().min_w_0().child("Worktree"))
+            .child(status)
+            .child(div().w(ACTIVE_W).flex_none().text_right().child("Active"))
+            .child(div().w(SIZE_W).flex_none().text_right().child("Size"))
+    }
+
+    /// The heading of the branch column: the choice for every selected
+    /// worktree's branch.
+    fn branch_head(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (deleted, of) = self.branches();
+        let can = self.can_toggle_branches();
+        div()
+            .id("cleanup-branches")
+            .w(BRANCH_W)
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::r(7.))
+            .when(of > 0, |d| {
+                d.child(tick(Tick::of(deleted, of), !can))
+                    .child("Delete branch")
+                    .tooltip(|_, cx| {
+                        let tip = "Deletes the branches whose commits are merged. \
+                                   Choose any other on its row.";
+                        crate::tooltip::text(tip, cx)
+                    })
+            })
+            .when(of > 0 && can, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.text_color(style::text2()))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_branches(cx)))
+            })
+            .into_any_element()
     }
 
     /// The rows by group, or what stands in for them while the list loads
     /// or when it failed.
-    fn list_body(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let mut body: Vec<gpui::AnyElement> = Vec::new();
+    fn list_body(&self, cx: &mut Context<Self>) -> Div {
+        let body = div().flex().flex_col().pb(style::r(6.));
+        let line = || div().px(INSET).py(style::r(8.)).ty(style::ty::LABEL);
         match self.list() {
-            List::Loading => body.push(
-                div()
-                    .px(style::r(18.))
-                    .child(checking("Listing worktrees…", cx))
-                    .into_any_element(),
-            ),
-            List::Failed(why) => body.push(
-                div()
-                    .px(style::r(18.))
-                    .py(style::r(10.))
-                    .ty(style::ty::LABEL)
-                    .text_color(style::fail())
-                    .child(SharedString::from(format!(
-                        "Worktrees can't be listed: {why}"
-                    )))
-                    .into_any_element(),
-            ),
-            List::Shown => {
-                let mut groups: HashMap<Group, Vec<usize>> = HashMap::new();
-                for (i, r) in self.shown() {
-                    groups.entry(r.group()).or_default().push(i);
-                }
-                let failures = self.failures();
-                if groups.is_empty() && failures.is_empty() {
-                    body.push(
-                        div()
-                            .px(style::r(18.))
-                            .py(style::r(12.))
-                            .ty(style::ty::LABEL)
-                            .text_color(style::muted())
-                            .child("No worktrees besides the main ones.")
-                            .into_any_element(),
-                    );
-                }
-                for group in Group::ORDER {
-                    let Some(rows) = groups.get(&group) else {
-                        continue;
-                    };
-                    // During a run only what it removes shows.
-                    let rows: Vec<usize> = rows
-                        .iter()
-                        .copied()
-                        .filter(|i| {
-                            self.run.is_none() || !matches!(self.rows[*i].status, Status::Idle)
-                        })
-                        .collect();
-                    if rows.is_empty() {
-                        continue;
-                    }
-                    body.push(self.group_header(group, &rows, cx));
-                    if self.folds(group) && !self.open.contains(&group) && self.run.is_none() {
-                        continue;
-                    }
-                    for i in rows {
-                        body.push(self.row(i, cx));
-                    }
-                }
-                for failure in failures {
-                    body.push(
-                        div()
-                            .px(style::r(18.))
-                            .py(style::r(6.))
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::fail())
-                            .child(SharedString::from(failure))
-                            .into_any_element(),
-                    );
-                }
+            List::Loading => {
+                // The rows to come take this room.
+                let rows = self.picked.as_ref().map_or(LOADING_ROWS, Vec::len);
+                body.min_h(LINE_H * rows as f32 + style::r(6.))
             }
+            List::Failed(why) => {
+                let why = format!("Worktrees can't be listed: {why}");
+                body.child(line().child(inline_error(&why)))
+            }
+            List::Shown => {
+                let failures = self.failures();
+                let rows = match &self.picked {
+                    Some(_) => {
+                        let rows: Vec<usize> = self.shown().map(|(i, _)| i).collect();
+                        rows.into_iter().map(|i| self.row(i, cx)).collect()
+                    }
+                    None => self.grouped(cx),
+                };
+                body.when_some(self.run.as_ref(), |d, run| d.min_h(run.height))
+                    .children(rows)
+                    .children(
+                        (failures.iter()).map(|failure| line().child(self.failure_line(failure))),
+                    )
+            }
+        }
+    }
+
+    /// A project that couldn't be listed. Its name stays as it is written,
+    /// which [`inline_error`] would capitalise.
+    fn failure_line(&self, failure: &str) -> Div {
+        let ty = style::ty::LABEL;
+        div()
+            .flex()
+            .items_start()
+            .gap(GAP)
+            .text_color(style::mix(style::fail(), 0.55, style::muted()))
+            .child(
+                mark_cell(Some(glyph(Icon::Warn, style::fail())))
+                    .h(ty.line)
+                    .items_center(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(SharedString::from(failure.to_owned())),
+            )
+    }
+
+    /// The groups' headings, each over its rows unless folded.
+    fn grouped(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut groups: HashMap<Group, Vec<usize>> = HashMap::new();
+        for (i, r) in self.shown() {
+            // During a run only what it removes shows.
+            if self.run.is_none() || !matches!(r.status, Status::Idle) {
+                groups.entry(r.group()).or_default().push(i);
+            }
+        }
+        let mut body = Vec::new();
+        for group in Group::ORDER {
+            let Some(rows) = groups.get(&group) else {
+                continue;
+            };
+            let heading = self.group_header(group, rows, groups.len() > 1, cx);
+            body.push(match body.is_empty() {
+                true => heading.into_any_element(),
+                false => (heading.border_t_1())
+                    .border_color(style::border())
+                    .into_any_element(),
+            });
+            if self.folds(group) && !self.open.contains(&group) && self.run.is_none() {
+                continue;
+            }
+            body.extend(rows.iter().map(|i| self.row(*i, cx)));
         }
         body
     }
@@ -1770,21 +2064,26 @@ impl Cleanup {
         let checking_selected = self
             .selected()
             .any(|(_, r)| matches!(r.inspection, Load::Idle | Load::Pending(_)));
-        let mut buttons = div().flex().items_center().gap(style::r(8.)).child(
-            button(
-                "cleanup-cancel",
-                if running {
-                    "Hide"
-                } else if ended {
-                    "Done"
-                } else {
-                    "Cancel"
-                },
-                Look::Quiet,
-            )
-            .child(kbd("esc", Look::Quiet))
-            .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
-        );
+        let mut buttons = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .child(
+                button(
+                    "cleanup-cancel",
+                    if running {
+                        "Hide"
+                    } else if ended {
+                        "Done"
+                    } else {
+                        "Cancel"
+                    },
+                    Look::Quiet,
+                )
+                .child(kbd("esc", Look::Quiet))
+                .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
+            );
         if ended {
             let project = self
                 .rows
@@ -1811,14 +2110,13 @@ impl Cleanup {
                 format!("Remove {}", plural(n, "worktree", "worktrees"))
             };
             let blocked = running || !ready;
-            buttons = buttons.child(
+            buttons = buttons.child(if blocked {
+                button_off("cleanup-remove", label, Look::Danger).child(kbd("↵", Look::Danger))
+            } else {
                 button("cleanup-remove", label, Look::Danger)
                     .child(kbd("↵", Look::Danger))
-                    .when(blocked, |b| b.opacity(0.45).cursor_default())
-                    .when(!blocked, |b| {
-                        b.on_click(cx.listener(|this, _, _, cx| this.remove(cx)))
-                    }),
-            );
+                    .on_click(cx.listener(|this, _, _, cx| this.remove(cx)))
+            });
         }
         buttons
     }
@@ -1828,7 +2126,7 @@ impl Render for Cleanup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let title = self.title_row(cx);
-        let columns = self.column_heads();
+        let columns = self.column_heads(cx);
         let body = self.list_body(cx);
         let buttons = self.action_buttons(cx);
         let max_h = viewport.height * 0.84;
@@ -1839,7 +2137,7 @@ impl Render for Cleanup {
                 panel_id: "cleanup-panel".into(),
                 key_context: "CleanupSheet",
                 focus: &self.focus,
-                width: style::r(960.),
+                width: style::r(760.),
                 align: crate::sheet::ModalAlign::Top(0.1),
                 clip: false,
                 stop_panel_click: false,
@@ -1852,39 +2150,52 @@ impl Render for Cleanup {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(style::r(10.))
-                            .px(style::r(18.))
-                            .pt(style::r(16.))
+                            .flex_none()
+                            .gap(style::r(6.))
+                            .px(INSET)
+                            .pt(style::r(14.))
                             .pb(style::r(10.))
                             .child(title)
                             .child(header),
                     )
                     .child(columns)
-                    .child(chasm_ui::scroll_edges::shaded(
+                    .child(
                         div()
-                            .id("cleanup-rows")
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .children(body),
-                    ))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("cleanup-rows")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .child(body),
+                            )
+                            .child(
+                                chasm_ui::scroll_edges::scroll_edges("cleanup-edges", &self.scroll)
+                                    .vertical(),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap(style::r(8.))
-                            .px(style::r(18.))
+                            .flex_none()
+                            .gap(style::r(12.))
+                            .px(INSET)
                             .py(style::r(12.))
                             .border_t_1()
                             .border_color(style::border())
-                            .children(self.error.clone().map(|e| {
-                                div()
-                                    .flex_1()
-                                    .ty(style::ty::LABEL)
-                                    .text_color(style::fail())
-                                    .child(SharedString::from(e))
-                            }))
+                            .children(
+                                self.error
+                                    .clone()
+                                    .map(|e| inline_error(&e).flex_1().min_w_0()),
+                            )
                             .child(buttons),
                     )
                     .into_any_element()
@@ -2287,6 +2598,166 @@ mod tests {
         );
         let selected = sheet.read_with(cx, |sheet, _| sheet.selected().count());
         assert_eq!(selected, 2, "the others still go");
+    }
+
+    fn merged(project: &str, path: &str, state: &str) -> Row {
+        let mut row = row(project, path, false);
+        row.c.branch = Some(path.trim_start_matches("/w/").to_owned());
+        let merge = serde_json::from_value(serde_json::json!({
+            "in_base": state == "merged",
+        }));
+        if let Load::Ready(i) = &mut row.inspection {
+            i.merge = Some(merge.unwrap());
+        }
+        row
+    }
+
+    #[gpui::test]
+    fn the_choice_for_all_branches_deletes_only_merged_ones(cx: &mut TestAppContext) {
+        let unselected = Row {
+            selected: false,
+            ..merged("a", "/w/a4", "merged")
+        };
+        let rows = vec![
+            merged("a", "/w/a1", "merged"),
+            merged("a", "/w/a2", "open"),
+            // Without a branch there is none to delete.
+            Row {
+                c: row("a", "/w/a3", false).c,
+                ..merged("a", "/w/a3", "merged")
+            },
+            unselected,
+        ];
+        let (sheet, _, cx) = mount(Scope::All, rows, cx);
+        let deletes = |cx: &mut VisualTestContext| {
+            sheet.read_with(cx, |sheet, _| {
+                (sheet.rows.iter())
+                    .map(|r| r.delete_branch)
+                    .collect::<Vec<_>>()
+            })
+        };
+        sheet.update(cx, |sheet, cx| sheet.toggle_branches(cx));
+        assert_eq!(deletes(cx), [true, false, false, false]);
+        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.branches()), (1, 2));
+
+        // With any to delete, the next click keeps them all, the unmerged
+        // one chosen on its row too.
+        sheet.update(cx, |sheet, cx| {
+            sheet.rows[1].delete_branch = true;
+            sheet.toggle_branches(cx)
+        });
+        assert_eq!(deletes(cx), [false; 4]);
+
+        // Once removing, it changes nothing.
+        sheet.update(cx, |sheet, cx| {
+            sheet.start(cx);
+            sheet.toggle_branches(cx)
+        });
+        assert_eq!(deletes(cx), [false; 4]);
+        assert!(sent(cx).iter().all(|(.., branch)| !branch));
+    }
+
+    #[gpui::test]
+    fn with_no_merged_branch_there_is_no_choice_for_all(cx: &mut TestAppContext) {
+        let (sheet, _, cx) = mount(Scope::All, vec![merged("a", "/w/a1", "open")], cx);
+        assert!(!sheet.read_with(cx, |sheet, _| sheet.can_toggle_branches()));
+    }
+
+    #[test]
+    fn a_branch_is_called_unmerged_only_when_known() {
+        assert!(merged("a", "/w/a1", "open").unmerged());
+        assert!(!merged("a", "/w/a1", "merged").unmerged());
+        assert!(!row("a", "/w/a1", false).unmerged(), "nothing is known");
+    }
+
+    #[test]
+    fn a_row_has_a_second_line_only_with_something_to_say() {
+        let mut r = row("a", "/w/a1", false);
+        assert!(note_text(&r).is_none());
+        let hold = |r: &mut Row, holds| {
+            if let Load::Ready(i) = &mut r.inspection {
+                i.holds = holds;
+            }
+        };
+        hold(&mut r, vec![Hold::RecentActivity { at_ms: 0 }]);
+        assert!(note_text(&r).is_none(), "the Active column says it");
+        let paths = [".env", "a.db", "b.db"].map(str::to_owned).to_vec();
+        let changes = Hold::Changes {
+            changed: 2,
+            untracked: 0,
+        };
+        hold(&mut r, vec![changes, Hold::IgnoredFiles { paths }]);
+        r.status = Status::Idle;
+        let (alert, _, rest) = note_text(&r).unwrap();
+        assert_eq!(
+            alert,
+            "2 changed files · deletes ignored .env, a.db and 1 more for good"
+        );
+        assert_eq!(rest, "");
+        r.status = Status::Removed { kept: None };
+        assert!(note_text(&r).is_none());
+        r.status = Status::Removed {
+            kept: Some("it is checked out elsewhere".into()),
+        };
+        let (_, _, rest) = note_text(&r).unwrap();
+        assert_eq!(rest, "Branch kept: it is checked out elsewhere");
+    }
+
+    #[test]
+    fn a_removals_step_is_said_in_words_and_a_hooks_command_apart() {
+        let mut op: WorktreeOpRow = serde_json::from_value(serde_json::json!({
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "kind": "Remove",
+            "project": "a",
+            "path": "/w/a1",
+            "steps": ["Snapshot", "scripts/stop …"],
+            "step": 0,
+            "state": {"Running": {}},
+            "attempt": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "started_ms": 0,
+        }))
+        .unwrap();
+        assert_eq!(step_words(&op), ("Saving a snapshot…", None));
+        op.step = 1;
+        op.hook = Some("scripts/stop\nsleep 1".into());
+        assert_eq!(
+            step_words(&op),
+            ("Running cleanup hook", Some("scripts/stop\nsleep 1"))
+        );
+        op.step = 2;
+        op.hook = None;
+        assert_eq!(step_words(&op), ("Finishing…", None));
+    }
+
+    #[test]
+    fn a_failed_hook_says_how_it_ended_before_its_command() {
+        let mut failure = WorktreeFailure {
+            stage: WorktreeStage::Hook,
+            message: "`scripts/stop` failed (exit status: 3)".into(),
+            exit_code: Some(3),
+            output: String::new(),
+            truncated: false,
+        };
+        assert_eq!(
+            failed_words(&failure),
+            "The cleanup hook failed with exit code 3: \
+             `scripts/stop` failed (exit status: 3)"
+        );
+        failure.stage = WorktreeStage::Remove;
+        assert_eq!(failed_words(&failure), failure.message);
+    }
+
+    #[test]
+    fn a_long_tooltip_line_is_broken() {
+        let word = "x".repeat(50);
+        assert_eq!(
+            broken(&format!("{word} {word}")),
+            format!("{word} \n{word}")
+        );
+        let lines = broken(&"y".repeat(200));
+        assert!(lines.lines().all(|l| l.len() <= 80), "{lines}");
+        assert_eq!(lines.replace('\n', "").len(), 200);
+        assert_eq!(broken("a\nb"), "a\nb");
     }
 
     #[gpui::test]

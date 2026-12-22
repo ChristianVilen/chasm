@@ -1117,6 +1117,12 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
         };
         app.client.act_with_id(id, action.clone());
         let pid = wait_for_pid("the pre_remove hook to start", &fx.dir.join("remove.pid"));
+        // The step names the hook by its first line, the row has all of it.
+        let index = app.subscribe(Topic::Index {});
+        app.wait("the hook's whole command", |app| {
+            let hook = op_row(app, index, id).and_then(|row| row.hook);
+            hook.is_some_and(|h| h.starts_with("case ") && h.trim_end().ends_with("esac"))
+        });
         // Its snapshot is taken, but the worktree isn't removed yet.
         assert_eq!(fx.snapshot_refs().len(), 1);
         assert!(removed_list(&mut app, &fx).is_empty());
