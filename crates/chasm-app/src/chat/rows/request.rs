@@ -381,8 +381,8 @@ pub(in crate::chat::rows) fn request_line(
             What::Code(what) => (
                 row.child(label).child(
                     ellipsis(what)
-                        .ty(style::ty::CAPTION.mono())
-                        .text_color(style::soft()),
+                        .text_color(style::soft())
+                        .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
                 ),
                 None,
             ),
@@ -514,7 +514,7 @@ pub(in crate::chat::rows) fn request_line(
 
 /// One line of a question's detail, in code type: each argument's key
 /// fainter than its value.
-pub(in crate::chat::rows) fn detail_line(detail: &Detail) -> Div {
+pub(in crate::chat::rows) fn detail_line(detail: &Detail) -> chasm_ui::beside::Beside {
     let (line, keys) = detail.line();
     let faint = HighlightStyle {
         color: Some(style::faint().into()),
@@ -525,9 +525,9 @@ pub(in crate::chat::rows) fn detail_line(detail: &Detail) -> Div {
         .overflow_hidden()
         .text_ellipsis()
         .whitespace_nowrap()
-        .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
         .child(StyledText::new(line).with_highlights(keys.into_iter().map(|key| (key, faint))))
+        .beside(style::ty::CAPTION.mono(), style::ty::LABEL)
 }
 
 pub(in crate::chat::rows) const ALWAYS: &str = "Always allow";

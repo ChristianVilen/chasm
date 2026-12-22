@@ -1709,8 +1709,8 @@ fn changed_files(agent: &Subagent, dirs: &[String]) -> Option<Div> {
             .child(
                 super::rows::ellipsis(dir.to_owned())
                     .flex_1()
-                    .ty(style::ty::CAPTION.mono())
-                    .text_color(style::faint()),
+                    .text_color(style::faint())
+                    .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
             )
             .child(line_counts(lines))
     };

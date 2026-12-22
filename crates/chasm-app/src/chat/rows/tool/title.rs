@@ -1,4 +1,5 @@
 use super::*;
+use chasm_ui::beside::Beside;
 
 /// A tool call's name, as its header shows it: Claude's `ToolSearch` by
 /// what it does.
@@ -80,12 +81,12 @@ pub(in crate::chat::rows) fn tool_search(input: &serde_json::Value) -> Option<St
     Some(query.strip_prefix("select:").unwrap_or(query).to_owned())
 }
 
-/// A header's summary line, from its `arg`.
-pub(in crate::chat::rows) fn summary_of(arg: String) -> Div {
+/// A header's summary line, from its `arg`, beside its name.
+pub(in crate::chat) fn summary_of(arg: String) -> Beside {
     ellipsis(arg)
         .flex_1()
-        .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
+        .beside(style::ty::CAPTION.mono(), style::ty::LABEL)
 }
 
 /// A call's summary line selectable as `select`: clipped rather than
@@ -95,20 +96,20 @@ pub(crate) fn selectable_tool_summary(
     input: &serde_json::Value,
     dirs: &[String],
     select: Select,
-) -> Div {
+) -> Beside {
     selectable_summary_of(tool_arg(tool, input, dirs), select)
 }
 
 /// [`summary_of`] selectable as `select`.
-pub(in crate::chat::rows) fn selectable_summary_of(arg: String, select: Select) -> Div {
+pub(in crate::chat::rows) fn selectable_summary_of(arg: String, select: Select) -> Beside {
     div()
         .flex_1()
         .min_w_0()
         .overflow_hidden()
         .whitespace_nowrap()
-        .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
         .child(plain(arg).selectable(Some(select)))
+        .beside(style::ty::CAPTION.mono(), style::ty::LABEL)
 }
 
 /// What a call works on, for its one-line header.

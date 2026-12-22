@@ -768,18 +768,13 @@ impl ChatView {
         let head = head()
             .children(slot)
             .child(rows::tool_name_box().child(SharedString::from(shown.title.clone())))
-            .child(
-                rows::ellipsis(shown.arg.clone())
-                    .flex_1()
-                    .ty(style::ty::CAPTION.mono())
-                    .text_color(style::muted()),
-            )
+            .child(rows::summary_of(shown.arg.clone()))
             .child(
                 div()
                     .flex_none()
-                    .ty(style::ty::CAPTION)
                     .debug_selector(|| "output-status".to_owned())
-                    .child(status),
+                    .child(status)
+                    .beside(style::ty::CAPTION, style::ty::LABEL),
             )
             .child(copy_output)
             .child(head_rule())

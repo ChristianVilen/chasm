@@ -462,9 +462,9 @@ impl ChatView {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .ty(style::ty::CAPTION.mono())
                                     .text_color(style::text())
-                                    .child(SharedString::from(shown)),
+                                    .child(SharedString::from(shown))
+                                    .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
                             )
                             .when_some(line, |d, line| {
                                 d.child(
@@ -474,9 +474,9 @@ impl ChatView {
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .whitespace_nowrap()
-                                        .ty(style::ty::CAPTION.mono())
                                         .text_color(style::faint())
-                                        .child(SharedString::from(line)),
+                                        .child(SharedString::from(line))
+                                        .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
                                 )
                             });
                         // What opens the call: all but Stop.

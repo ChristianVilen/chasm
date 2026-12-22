@@ -368,9 +368,9 @@ impl ChatView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .ty(style::ty::CAPTION.mono())
                             .text_color(style::soft())
                             .child(SharedString::from(c))
+                            .beside(style::ty::CAPTION.mono(), style::ty::CAPTION)
                     })),
             )
             .child(subagents::step_tape(

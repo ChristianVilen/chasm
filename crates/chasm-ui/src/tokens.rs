@@ -740,6 +740,19 @@ pub mod ty {
         fn ty_beside(self, t: Type, base: Type, cx: &App) -> Self {
             self.ty(t).relative().top(t.drop_beside(base, cx))
         }
+
+        /// Styles an element of one line of text by its role and moves it
+        /// to the baseline of text of `base` beside it, in a row that
+        /// centres its children. Unlike [`Typed::ty_beside`], whose move
+        /// GPUI rounds apart from the text, the two meet to the device
+        /// pixel at every text size and scale. The text takes `base`'s
+        /// line height, so `base` is the row's tallest text.
+        fn beside(self, t: Type, base: Type) -> crate::beside::Beside
+        where
+            Self: gpui::IntoElement,
+        {
+            crate::beside::Beside::new(self.ty(t).line_height(base.line), t, base)
+        }
     }
 
     impl<T: Styled> Typed for T {}

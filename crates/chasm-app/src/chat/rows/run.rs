@@ -110,8 +110,8 @@ impl ChatView {
                                 ToolKind::Mcp => tool_title(name),
                                 _ => tool_arg(*tool, input, &dirs),
                             })
-                            .ty(style::ty::CAPTION.mono())
-                            .text_color(style::soft()),
+                            .text_color(style::soft())
+                            .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
                         )
                 }
             }
@@ -341,7 +341,8 @@ pub(in crate::chat::rows) fn done_verb(tool: ToolKind, name: &str, failed: bool)
     }
 }
 
-/// A call as one line: what it does or did, then what on.
+/// A call as one line of a [`fold_row`]: what it does or did, then what
+/// on.
 pub(in crate::chat::rows) fn step_line(verb: &'static str, arg: String) -> Div {
     div()
         .flex()
@@ -351,8 +352,8 @@ pub(in crate::chat::rows) fn step_line(verb: &'static str, arg: String) -> Div {
         .child(div().flex_none().child(verb))
         .child(
             ellipsis(arg)
-                .ty(style::ty::CAPTION.mono())
-                .text_color(style::soft()),
+                .text_color(style::soft())
+                .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
         )
 }
 

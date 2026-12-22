@@ -63,7 +63,7 @@ pub(super) use run::run_sentence;
 pub(super) use tool::details::OutputText;
 pub(super) use tool::input::{field_value, fields_list, fields_with, input_fields, input_json};
 pub(super) use tool::title::{
-    mcp_title, shown_command, tool_call_title, tool_name_box, tool_title,
+    mcp_title, shown_command, summary_of, tool_call_title, tool_name_box, tool_title,
 };
 pub(crate) use tool::title::{selectable_tool_summary, tool_arg, tool_name};
 pub(super) use tool::{ToolState, tool_state};

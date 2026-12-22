@@ -233,12 +233,18 @@ impl ChatView {
             }))
             .child(match shown.arg {
                 // The header already names the work, or its details are below.
-                None => div().flex_1(),
-                Some(arg) if open || still => selectable_summary_of(arg, self.select_at(ix, 1)),
-                Some(arg) => summary_of(arg),
+                None => div().flex_1().into_any_element(),
+                Some(arg) if open || still => {
+                    selectable_summary_of(arg, self.select_at(ix, 1)).into_any_element()
+                }
+                Some(arg) => summary_of(arg).into_any_element(),
             })
             .children(command)
-            .child(annotation.flex_none().ty(style::ty::CAPTION));
+            .child(
+                annotation
+                    .flex_none()
+                    .beside(style::ty::CAPTION, style::ty::LABEL),
+            );
         let mut card = div()
             .flex()
             .flex_col()

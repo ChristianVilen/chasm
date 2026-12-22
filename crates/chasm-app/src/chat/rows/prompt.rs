@@ -262,9 +262,9 @@ impl ChatView {
                                 .child("Heartbeat")
                                 .children(name.map(|name| {
                                     div()
-                                        .ty(style::ty::CAPTION.mono())
                                         .text_color(style::text2())
                                         .child(SharedString::from(name))
+                                        .beside(style::ty::CAPTION.mono(), style::ty::LABEL)
                                 }))
                                 .child(format!("· run {run}"))
                                 .into_any_element(),

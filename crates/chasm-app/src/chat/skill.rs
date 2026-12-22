@@ -133,13 +133,13 @@ impl ChatView {
         let tail = match &skill.state {
             State::Failed(error) => Some(
                 ellipsis(format!("· {}", reason(error)))
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint()),
+                    .text_color(style::faint())
+                    .beside(style::ty::CAPTION, style::ty::LABEL),
             ),
             _ => skill.args.filter(|_| !typed).map(|args| {
                 ellipsis(args.lines().next().unwrap_or_default().to_owned())
-                    .ty(style::ty::CAPTION.mono())
                     .text_color(style::faint())
+                    .beside(style::ty::CAPTION.mono(), style::ty::LABEL)
             }),
         };
         let group = SharedString::from(format!("skill-{row:?}"));
