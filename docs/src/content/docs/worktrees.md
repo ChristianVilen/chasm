@@ -60,6 +60,10 @@ Open a new worktree from a project's menu or the command palette. You can:
 
 Press `⇧⌘N` on macOS or `<prefix> g` on any platform to list your project's branches and open pull requests, newest first. **Open branch or PR…** is also in the command palette and the project's menu, and behind the **+** that appears when you point at the project in the sidebar.
 
+![Open branch or PR picker showing local branches, remote branches, and pull requests with check status and review badges](../../assets/screenshots/open-branch.png)
+
+<p class="media-caption">Filter local branches, remote branches, and open pull requests in one list.</p>
+
 Type part of a branch name, an author or a pull request's title. You can also type `#123` or paste a pull request link.
 
 | Highlighted row | `Enter` | `⌘Enter` (`Ctrl+Enter` on Linux and Windows) |

@@ -172,7 +172,7 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
     </td>
     <td width="50%" valign="top">
       <img src="assets/readme/window-switcher.webp" alt="Window switcher overlay listing projects, worktrees, PR badges, and live tabs" />
-      <br /><sub><strong>Window switcher (<code>⌘P</code> / <code>Ctrl+Shift+O</code>).</strong> Jump to any project, worktree, branch, or tab across profiles without touching the mouse.</sub>
+      <br /><sub><strong>Window switcher (<code>⌘P</code> / <code>Ctrl+Shift+Space</code>).</strong> Jump to any project, worktree, branch, or tab across profiles without touching the mouse.</sub>
     </td>
   </tr>
   <tr>
@@ -186,6 +186,11 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="assets/readme/open-branch.webp" width="680" alt="Open branch or PR picker listing local branches, remote branches, and pull requests with check status and review badges" />
+  <br /><sub><strong>Open branch or PR (<code>⇧⌘N</code> / <code>&lt;prefix&gt; g</code>).</strong> Pick any local branch, remote branch, or pull request to open in its own worktree with an agent or just a shell.</sub>
+</p>
 
 <p align="center">
   <img src="assets/readme/quick-search.webp" width="680" alt="Quick search overlay filtering past sessions across harnesses with highlighted snippets" />
