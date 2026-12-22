@@ -236,9 +236,8 @@ pub(super) fn agent_line(
             chasm_protocol::StopState::Stopping {} => tag,
         }
     });
-    let buttons = strip_buttons(row);
     let highlighted = selected || cx.props.chosen.contains(&a.id);
-    let actions = session_actions(a, &group_name, highlighted, cx);
+    let actions = session_actions(a, &group_name, highlighted, true, cx);
     let no_window = a.detached.then(|| {
         marker(
             SharedString::from(format!("no-window-{}", a.id)),
@@ -262,8 +261,7 @@ pub(super) fn agent_line(
         });
     // The stop tag and time, which the hover strip covers: as wide as the
     // strip, so the markers before it stay in view under the pointer.
-    let strip = style::r(21. * buttons as f32 + 2.);
-    let strip = if buttons > 0 { strip } else { gpui::Rems::ZERO };
+    let strip = style::r(strip_room(row));
     let tail = div()
         .flex_none()
         .flex()
@@ -305,7 +303,7 @@ pub(super) fn agent_line(
         Some(_) => on_right_click(frame, a.id, cx),
         None => frame,
     };
-    peek::hook(frame, a, selected, cx.props, self::detail, cx.now_ms, false)
+    peek::hook(frame, a, selected, cx.props, cx.now_ms)
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
         .children(crate::status_fade::tint_layer(a.id))
@@ -343,11 +341,13 @@ pub(super) fn agent_line(
 
 /// The hover strip of a session's line or row, shown while its `group` is
 /// hovered: its menu, and Archive while that menu would offer it. `None`
-/// while nothing can be done to the session.
+/// while nothing can be done to the session. It `fades` in over text that
+/// runs under it; one with room of its own mustn't, over what is beside it.
 pub(super) fn session_actions(
     a: &AgentLine,
     group: &SharedString,
     highlighted: bool,
+    fades: bool,
     cx: &Ctx,
 ) -> Option<Div> {
     let row = a.row.filter(|_| cx.props.can_act)?;
@@ -365,7 +365,7 @@ pub(super) fn session_actions(
         })
     });
     Some(peek::quiets(
-        row_actions(group, highlighted, gpui::Rems::ZERO)
+        row_strip(group, highlighted, gpui::Rems::ZERO, fades)
             .child(menu_button(id, cx))
             .children(archive),
         cx.props.peek,
@@ -868,6 +868,11 @@ pub(super) fn former_card(card: &focus::FormerCard, cx: &Ctx) -> Div {
 /// element can have no display in one and some in the other, and one
 /// painted without being prepainted panics.
 pub(super) fn row_actions(group: &SharedString, selected: bool, right: gpui::Rems) -> Div {
+    row_strip(group, selected, right, true)
+}
+
+/// [`row_actions`], with the fade before it if it `fades`.
+fn row_strip(group: &SharedString, selected: bool, right: gpui::Rems, fades: bool) -> Div {
     let bg = if selected {
         style::sel()
     } else {
@@ -886,19 +891,21 @@ pub(super) fn row_actions(group: &SharedString, selected: bool, right: gpui::Rem
             .bg(bg),
         group,
     )
-    .child(
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(style::r(-14.))
-            .w(style::r(14.))
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(style::alpha(bg, 0.), 0.),
-                linear_color_stop(bg, 1.),
-            )),
-    )
+    .when(fades, |d| {
+        d.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(style::r(-14.))
+                .w(style::r(14.))
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(style::alpha(bg, 0.), 0.),
+                    linear_color_stop(bg, 1.),
+                )),
+        )
+    })
 }
 
 /// A button of a hover strip: `glyph`, muted until hovered, and `tip`.
@@ -941,6 +948,14 @@ fn strip_buttons(row: Option<&AgentRow>) -> usize {
         };
         1 + usize::from(menu::can_archive(row, idle))
     })
+}
+
+/// The room that strip takes, in design px.
+pub(super) fn strip_room(row: Option<&AgentRow>) -> f32 {
+    match strip_buttons(row) {
+        0 => 0.,
+        n => 21. * n as f32 + 2.,
+    }
 }
 
 #[cfg(test)]

@@ -64,6 +64,7 @@ mod rewind_keys;
 mod rewinding;
 mod rows;
 mod secret;
+pub(crate) mod sender;
 pub(crate) use rows::{context_row, context_text, tool_arg};
 pub mod output_view;
 mod pasted_view;

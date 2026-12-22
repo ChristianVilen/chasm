@@ -123,20 +123,6 @@ impl Shell {
         }
     }
 
-    /// Whether `session` is a worker whose row's hover card tells of its
-    /// worktree's merge.
-    pub(super) fn merge_of(&self, session: SessionId, cx: &App) -> bool {
-        let merges = (self.model.agent(session))
-            .and_then(|a| a.worktree.as_ref())
-            .is_some_and(|w| self.worktree_merge(w).is_some());
-        merges
-            && (self.focus_model(cx).projects.iter())
-                .flat_map(|p| &p.cards)
-                .flat_map(|c| &c.workers)
-                .flat_map(|w| w.lines())
-                .any(|l| l.agent().is_some_and(|a| a.id == session))
-    }
-
     /// The merges, removals and setups the sidebar shows on their worktrees'
     /// lines: chasmd's merges, wherever they were started, those
     /// this window sent before chasmd admits them, and the removals this

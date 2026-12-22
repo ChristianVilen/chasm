@@ -12,8 +12,8 @@ use std::iter::Peekable;
 
 use chasm_model::reducer::ItemSeq;
 use chasm_model::{
-    Attachment, InterruptReason, Item, ItemBody, LiveState, RunOutcome, RunState, ScopeId,
-    TurnState, async_questions, browser_note,
+    Attachment, InterruptReason, Item, ItemBody, LiveState, PromptSource, RunOutcome, RunState,
+    ScopeId, TurnState, async_questions, browser_note,
 };
 use chasm_protocol::{Excerpt, PeekPreview};
 use rusqlite::params;
@@ -39,7 +39,7 @@ const LEADING_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 
 /// What the search found at one position.
 enum Found {
-    Prompt(Prefix),
+    Prompt(Prefix, Option<Box<PromptSource>>),
     Assistant(Prefix),
     Other,
 }
@@ -74,11 +74,14 @@ impl Found {
     fn of(item: &Item) -> Self {
         match &item.body {
             ItemBody::UserMessage {
-                text, attachments, ..
-            } => Found::Prompt(Prefix::of(
-                &async_questions::shown_with(text, attachments),
-                item.at_ms,
-            )),
+                text,
+                attachments,
+                source,
+                ..
+            } => Found::Prompt(
+                Prefix::of(&async_questions::shown_with(text, attachments), item.at_ms),
+                source.clone().map(Box::new),
+            ),
             ItemBody::AssistantText { text, .. } => Found::Assistant(Prefix::of(text, item.at_ms)),
             _ => Found::Other,
         }
@@ -119,7 +122,9 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
                CASE WHEN item_id GLOB 'user:*' \
                    AND (instr(json_extract(item, '$.body.UserMessage.text'), ?5) > 0 \
                      OR instr(json_extract(item, '$.body.UserMessage.text'), ?6) > 0) \
-                 THEN json_extract(item, '$.body.UserMessage') END \
+                 THEN json_extract(item, '$.body.UserMessage') END, \
+               CASE WHEN item_id GLOB 'user:*' \
+                 THEN json_extract(item, '$.body.UserMessage.source') END \
              FROM (SELECT seq, replace(item_id, 'fork:', '') AS item_id, item \
                FROM timeline_items INDEXED BY timeline_items_scope \
                WHERE session_id = ?1 AND scope = ?2 ORDER BY seq DESC LIMIT ?3)",
@@ -142,7 +147,9 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
                 let found = match (r.get::<_, Option<String>>(2)?, r.get(3)?) {
                     (Some(text), _) => {
                         let shown = note.and_then(|n| shown_prompt(&n, |t| Prefix::of(t, at_ms)));
-                        Found::Prompt(shown.unwrap_or_else(|| prefix(text)))
+                        let source = (r.get::<_, Option<String>>(5)?)
+                            .and_then(|s| serde_json::from_str(&s).ok());
+                        Found::Prompt(shown.unwrap_or_else(|| prefix(text)), source)
                     }
                     (None, Some(text)) => Found::Assistant(prefix(text)),
                     (None, None) => Found::Other,
@@ -157,7 +164,9 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
             break;
         };
         match found {
-            Found::Prompt(p) if preview.prompt.is_none() => preview.prompt = excerpt(&p, false),
+            Found::Prompt(p, source) if preview.prompt.is_none() => {
+                preview.prompt = excerpt(&p, false).map(|e| Excerpt { source, ..e });
+            }
             Found::Assistant(p) if preview.assistant.is_none() => {
                 preview.assistant = excerpt(&p, true);
             }
@@ -247,6 +256,7 @@ fn excerpt(prefix: &Prefix, markdown: bool) -> Option<Excerpt> {
         text,
         truncated,
         at_ms: prefix.at_ms,
+        source: None,
     })
 }
 
@@ -623,6 +633,7 @@ pub(in crate::publish) mod tests {
             text: "tighten card".into(),
             truncated: false,
             at_ms: 0,
+            source: None,
         };
         let quoting = excerpt(&Prefix::of(&quote, 0), false);
         assert!(
@@ -666,6 +677,29 @@ pub(in crate::publish) mod tests {
         let cached = peek(&cached, &[]).prompt;
         assert_eq!(text(&cached), Some("> Which CI action?\nRerun failed jobs"));
         assert_eq!(newer, cached);
+    }
+
+    /// A prompt says who sent it, cached or newer.
+    #[test]
+    fn a_prompt_previews_with_its_sender() {
+        let agent = PromptSource::Agent {
+            session: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
+            no_report: false,
+        };
+        let chasm = PromptSource::Chasm {
+            reason: chasm_model::ChasmSource::Ci {},
+        };
+        for sender in [None, Some(agent), Some(chasm)] {
+            let mut item = prompt(0, "do it");
+            if let ItemBody::UserMessage { source, .. } = &mut item.body {
+                *source = sender.clone();
+            }
+            let (_tmp, empty) = cache(Vec::new());
+            let newer = peek(&empty, &[(ItemSeq(0), &item)]).prompt.unwrap();
+            let (_tmp, cached) = cache(vec![item]);
+            assert_eq!(peek(&cached, &[]).prompt.unwrap(), newer);
+            assert_eq!(newer.source.as_deref(), sender.as_ref());
+        }
     }
 
     #[test]

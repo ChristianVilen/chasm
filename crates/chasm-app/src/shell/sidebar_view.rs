@@ -175,6 +175,8 @@ impl ActionsShown {
 pub(super) struct Peekable {
     key: Option<ListKey>,
     sessions: HashSet<SessionId>,
+    /// Those of them listed as a worker nested under its lead.
+    nested: HashSet<SessionId>,
 }
 
 /// What the sidebar lists is found from these.
@@ -680,12 +682,25 @@ impl Shell {
                 .filter(|(_, row)| peek::eligible(Some(row), false))
                 .map(|(id, _)| id)
                 .collect();
+            let nested = (focus.projects.iter())
+                .flat_map(|p| &p.cards)
+                .flat_map(|c| &c.workers)
+                .flat_map(|w| w.lines())
+                .filter_map(|l| l.agent().map(|a| a.id))
+                .collect();
             self.peekable = Peekable {
                 key: Some(key),
                 sessions,
+                nested,
             };
         }
         self.peekable.sessions.contains(&session)
+    }
+
+    /// Whether the sidebar lists `session` as a worker nested under its
+    /// lead, as of the last [`Self::peekable`].
+    pub(super) fn nested(&self, session: SessionId) -> bool {
+        self.peekable.nested.contains(&session)
     }
 
     /// What the sidebar's listing is found from, as it is now.
@@ -722,7 +737,8 @@ impl Shell {
     pub(super) fn sidebar_inputs(&self, cx: &App) -> SidebarInputs {
         let marks = self.marks();
         let peek = self.peek.read(cx).shown().map(|(session, _)| session);
-        let peek_memory = peek.and_then(|session| {
+        // The shell draws a nested worker's card, numbers and all.
+        let peek_memory = peek.filter(|s| !self.nested(*s)).and_then(|session| {
             let jobs = crate::resources::Latest::get(cx)?;
             let total = crate::resources::of_agent(&jobs, session)
                 .map(|job| job.footprint)
@@ -913,12 +929,19 @@ impl Render for SidebarView {
                 preview: preview.clone(),
                 branch: peek::branch(focus, session),
                 memory: inputs.peek_memory.clone(),
+                sender: shell.prompt_sender(preview, cx),
             }),
             worktree: shell.worktree_hover.downgrade(),
             carded: {
                 let shell = self.shell.clone();
                 Rc::new(move |worktree, cx| {
                     (shell.upgrade()).is_some_and(|s| s.read(cx).worktree_carded(worktree, cx))
+                })
+            },
+            worker_carded: {
+                let shell = self.shell.clone();
+                Rc::new(move |session, cx| {
+                    (shell.upgrade()).is_some_and(|s| s.read(cx).worker_carded(session, cx))
                 })
             },
         };
@@ -1082,8 +1105,8 @@ impl SidebarView {
                 this.wake = None;
                 if crate::dev_control::shown(window) {
                     cx.notify();
-                    // The shell draws a heading's card, whose merge has a
-                    // clock too.
+                    // The shell draws the cards of headings and nested
+                    // workers, whose merge has a clock too.
                     let _ = this.shell.update(cx, |shell, cx| {
                         if shell.merge_carded(cx) {
                             cx.notify();

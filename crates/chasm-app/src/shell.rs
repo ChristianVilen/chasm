@@ -809,9 +809,16 @@ impl Shell {
             }
         })
         .detach();
-        // The sidebar draws the frame again for the peek; the pane
-        // doesn't show it.
+        // The sidebar draws the card of an agent's line, and the frame
+        // with it; the pane doesn't show it. The shell draws a nested
+        // worker's, which tells of its worktree's processes.
         let peek = cx.new(|_| HoverPeek::new(hub.clone()));
+        cx.observe(&peek, |this, _, cx| {
+            if this.sync_jobs_watch(cx) || this.hovered_worker(cx).is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
         // The pane's spinners are kept while the shell is.
         let scope = cx.entity_id();
         cx.on_release(move |_: &mut Self, cx| forget_spin_scope(scope, cx))
@@ -4653,13 +4660,13 @@ impl Shell {
         let (target, suppressed) = self.peek.read(cx).hovered();
         let peekable = [target, suppressed].map(|id| {
             id.filter(|&id| {
-                (selected != Some(Selection::Agent(id)) || self.merge_of(id, cx))
-                    && self.peekable(id, cx)
+                self.peekable(id, cx) && (selected != Some(Selection::Agent(id)) || self.nested(id))
             })
         });
         self.peek.update(cx, |peek, _| {
             peek.reconcile(now, |id| peekable.contains(&Some(id)))
         });
+        self.sync_jobs_watch(cx);
         self.reconcile_resources(window, cx);
         self.reconcile_github(cx);
         let items = self.menu.as_ref().and_then(|m| self.menu_items(m, cx));

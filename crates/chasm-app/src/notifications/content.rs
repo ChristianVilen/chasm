@@ -271,6 +271,7 @@ mod tests {
                 text: text.into(),
                 truncated,
                 at_ms: 0,
+                source: None,
             }),
             ..PeekPreview::default()
         }

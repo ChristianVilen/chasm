@@ -21,10 +21,13 @@ use crate::resources::view::{self as res, Table, TableView};
 use crate::resources::{self, Chips, Latest, Ports, Strays};
 use crate::sidebar::menu::AgentProcess;
 use crate::sidebar::model::{AgentRow, SidebarModel};
+use crate::sidebar::peek::{self, Preview};
 use crate::sidebar::{self};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::Acked;
+use crate::workspace::Selection;
+use chasm_model::SessionId;
 use chasm_protocol::ActResult;
 
 /// Whether the system says what the desktop app's memory is made of.
@@ -150,7 +153,8 @@ impl Shell {
     /// Asks chasmd to sample often what this window shows the numbers
     /// of: the hovered worktree, the popover's, or every one, and the
     /// ports its sidebar shows; nothing while the window is hidden.
-    pub(super) fn sync_jobs_watch(&mut self, cx: &mut Context<Self>) {
+    /// Whether that changed.
+    pub(super) fn sync_jobs_watch(&mut self, cx: &mut Context<Self>) -> bool {
         let mut want = chasm_client::JobsWatch::default();
         if self.window_visible {
             want.ports = true;
@@ -165,12 +169,25 @@ impl Shell {
             {
                 want.worktrees.push(w.clone());
             }
+            if let Some(w) = self.hovered_worker(cx).and_then(|a| a.worktree.as_ref())
+                && !want.worktrees.contains(w)
+            {
+                want.worktrees.push(w.clone());
+            }
         }
-        if want != self.jobs_watch {
+        let changed = want != self.jobs_watch;
+        if changed {
             self.jobs_watch = want.clone();
             let owner = cx.entity_id();
             self.hub.update(cx, |hub, _| hub.watch_jobs(owner, want));
         }
+        changed
+    }
+
+    /// The nested worker whose row's card shows.
+    pub(super) fn hovered_worker(&self, cx: &gpui::App) -> Option<&AgentRow> {
+        let (session, _) = self.peek.read(cx).shown()?;
+        self.model.agent(session).filter(|_| self.nested(session))
     }
 
     /// Tells chasmd what this window shows, which it doesn't remove on
@@ -616,10 +633,102 @@ impl Shell {
         changed
     }
 
-    /// The merge the hovered worktree's card tells of.
+    /// The merge the hovered worktree's card, or its nested worker's,
+    /// tells of.
     fn hovered_merge(&self, cx: &gpui::App) -> Option<crate::sidebar::merge::Merge> {
-        let (worktree, _) = self.worktree_hover.read(cx).shown()?;
+        let worktree = match self.worktree_hover.read(cx).shown() {
+            Some((worktree, _)) => worktree,
+            None => self.hovered_worker(cx)?.worktree.as_ref()?,
+        };
         self.worktree_ops(cx).remove(worktree)?.merge
+    }
+
+    /// The name of the session the prompt of `preview` came from or is
+    /// about, if an agent sent it or chasm on one.
+    pub(super) fn prompt_sender(&self, preview: &Preview, cx: &gpui::App) -> Option<String> {
+        use chasm_protocol::model::{ChasmSource, PromptSource};
+        let Preview::Loaded(loaded) = preview else {
+            return None;
+        };
+        let session = match loaded.prompt.as_ref()?.source.as_deref()? {
+            PromptSource::Agent { session, .. }
+            | PromptSource::Chasm {
+                reason: ChasmSource::Report { session },
+            } => *session,
+            PromptSource::Chasm { .. } => return None,
+        };
+        let rows = match self.hub.read(cx).view(&self.index) {
+            Some((View::Index(rows), _)) => Some(rows),
+            _ => None,
+        };
+        Some(crate::chat::sender::name(rows, session))
+    }
+
+    /// The card of nested worker `session`'s row, which stands for its
+    /// worktree and its agent. While its chat is in view, the worktree's
+    /// own card: the chat says the rest.
+    fn worker_card(&self, session: SessionId, cx: &gpui::App) -> Option<gpui::Div> {
+        if self.covered() {
+            return None;
+        }
+        let row = self.model.agent(session)?;
+        let worktree = row.worktree.as_ref()?;
+        if self.selected() == Some(Selection::Agent(session)) {
+            return self.worktree_card(worktree, cx);
+        }
+        let (project, group) = self.model.worktree(worktree)?;
+        let now_ms = sidebar::now_ms();
+        let preview = match self.peek.read(cx).shown() {
+            Some((shown, preview)) if shown == session => preview,
+            _ => &Preview::Loading,
+        };
+        let sender = self.prompt_sender(preview, cx);
+        let idle_stop = cx.try_global::<sidebar::IdleStop>().copied();
+        let said = peek::worker_side(
+            preview,
+            sender.as_deref(),
+            row,
+            now_ms,
+            idle_stop.unwrap_or_default(),
+        );
+        let op = self.worktree_ops(cx).remove(worktree);
+        if let Some(merge) = op.and_then(|op| op.merge) {
+            return Some(res::nested_merge_card(merge.section(now_ms), said));
+        }
+        // Before chasmd's first sample, nothing is measured.
+        let sample = Latest::get(cx).unwrap_or_else(|| {
+            Rc::new(JobsSnapshot {
+                sampled_at_ms: 0,
+                host: chasm_protocol::Host {
+                    cpus: 0,
+                    memory: 0,
+                    used: None,
+                    pressure: None,
+                },
+                daemon_footprint: None,
+                jobs: Vec::new(),
+                removed: Vec::new(),
+            })
+        });
+        let table = Table {
+            snapshot: &sample,
+            project,
+            group,
+            model: &self.model,
+            listed: self.outside_processes,
+            told: Some(res::Told {
+                session,
+                doing: peek::doing(row, now_ms),
+            }),
+        };
+        Some(res::nested_card(&table, said))
+    }
+
+    /// Whether resting on nested worker `session`'s row shows its card.
+    pub(super) fn worker_carded(&self, session: SessionId, cx: &gpui::App) -> bool {
+        self.peek.read(cx).offers(session)
+            && peek::eligible(self.model.agent(session), false)
+            && self.worker_card(session, cx).is_some()
     }
 
     /// The card a hover of `worktree`'s heading shows: what its merge is at
@@ -640,6 +749,7 @@ impl Shell {
             group,
             model: &self.model,
             listed: self.outside_processes,
+            told: None,
         })
     }
 
@@ -665,6 +775,17 @@ impl Shell {
         let rem = window.rem_size();
         let beside = crate::titlebar::content_bounds(window).left()
             + style::r(self.sidebar_width + 8.).to_pixels(rem);
+        // Level with where the pointer rested, over everything.
+        let beside_sidebar = |card: gpui::Div, at: Point<Pixels>| {
+            deferred(
+                anchored()
+                    .position(point(beside, at.y - style::r(14.).to_pixels(rem)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(card.occlude().floats()),
+            )
+            .with_priority(1)
+            .into_any_element()
+        };
         let hover = self
             .worktree_hover
             .read(cx)
@@ -673,17 +794,19 @@ impl Shell {
         if let Some((worktree, at)) = hover
             && let Some(card) = self.worktree_card(&worktree, cx)
         {
-            let card = card.debug_selector(|| "worktree-hover-card".into());
-            out.push(
-                deferred(
-                    anchored()
-                        .position(point(beside, at.y - style::r(14.).to_pixels(rem)))
-                        .snap_to_window_with_margin(px(8.))
-                        .child(card.occlude().floats()),
-                )
-                .with_priority(1)
-                .into_any_element(),
-            );
+            out.push(beside_sidebar(
+                card.debug_selector(|| "worktree-hover-card".into()),
+                at,
+            ));
+        }
+        let worker = (self.hovered_worker(cx).map(|a| a.id)).zip(self.peek.read(cx).shown_at());
+        if let Some((session, at)) = worker
+            && let Some(card) = self.worker_card(session, cx)
+        {
+            out.push(beside_sidebar(
+                card.debug_selector(|| "worker-hover-card".into()),
+                at,
+            ));
         }
         let Some(s) = sample else {
             // Dismissable before chasmd's first sample comes.

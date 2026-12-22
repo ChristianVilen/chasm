@@ -19,8 +19,8 @@ use gpui::{
 };
 
 use super::focus::{AgentLine, FocusModel, LineKind};
-use super::merge::Merge;
 use super::model::AgentRow;
+use crate::chat::sender::{self, Sender};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Fetched, SyncHub};
@@ -56,6 +56,8 @@ enum Phase {
     /// `session`'s card shows; `req` fetches its excerpts.
     Open {
         session: SessionId,
+        /// Where the pointer rested.
+        at: (f32, f32),
         generation: u64,
         req: Option<FetchId>,
         preview: Preview,
@@ -148,9 +150,10 @@ impl Dwell {
     /// returns its session to fetch for, unless the rest is over.
     pub fn elapsed(&mut self, generation: u64) -> Option<SessionId> {
         match self.phase {
-            Phase::Dwelling { session, .. } if generation == self.generation => {
+            Phase::Dwelling { session, origin } if generation == self.generation => {
                 self.phase = Phase::Open {
                     session,
+                    at: origin,
                     generation,
                     req: None,
                     preview: Preview::Loading,
@@ -253,6 +256,20 @@ impl HoverPeek {
         self.dwell.shown()
     }
 
+    /// Where the pointer rested for the card that shows.
+    pub fn shown_at(&self) -> Option<Point<Pixels>> {
+        match self.dwell.phase {
+            Phase::Open { at: (x, y), .. } => Some(point(px(x), px(y))),
+            _ => None,
+        }
+    }
+
+    /// Whether resting on `session`'s line may show its card: nothing
+    /// holds cards back, and the line wasn't just pressed.
+    pub fn offers(&self, session: SessionId) -> bool {
+        !self.blocked() && self.dwell.suppressed != Some(session)
+    }
+
     /// The lines [`Self::reconcile`] asks the eligibility of: the one
     /// rested on or shown, and the suppressed one.
     pub fn hovered(&self) -> (Option<SessionId>, Option<SessionId>) {
@@ -347,6 +364,9 @@ pub struct Surroundings {
 /// Tells whether a worktree's heading has a hover card to show.
 pub type WorktreeCarded = Rc<dyn Fn(&WorktreeRef, &App) -> bool>;
 
+/// Tells whether a nested worker's row has a hover card to show.
+pub type WorkerCarded = Rc<dyn Fn(SessionId, &App) -> bool>;
+
 /// What the sidebar's lines need of the hover.
 pub struct Hooks {
     pub peek: WeakEntity<HoverPeek>,
@@ -355,6 +375,8 @@ pub struct Hooks {
     pub worktree: WeakEntity<super::worktree_hover::WorktreeHover>,
     /// Whether resting on a worktree's heading shows its card now.
     pub carded: WorktreeCarded,
+    /// Whether resting on a worker's row shows its card now.
+    pub worker_carded: WorkerCarded,
 }
 
 /// `el`, whose own tooltips the card would cover: the pointer on it
@@ -375,6 +397,8 @@ pub struct Shown {
     pub branch: Option<String>,
     /// What its agent's process uses, while it runs.
     pub memory: Option<String>,
+    /// The name of the session its last prompt came from or is about.
+    pub sender: Option<String>,
 }
 
 /// Whether `line` may show a card: an agent the `Index` names, not
@@ -408,65 +432,50 @@ pub fn branch(focus: &FocusModel, session: SessionId) -> Option<String> {
         .map(|g| g.label.clone())
 }
 
-/// Wires an agent's line to the hover, and shows its card beside it,
-/// headed by the session's title when `titled`, for a line that doesn't
-/// show it.
+/// Wires an agent's line to the hover, and shows its card beside it.
 pub fn hook(
     frame: Stateful<Div>,
     line: &AgentLine,
     selected: bool,
     props: &super::Props,
-    detail: fn(&AgentRow) -> Option<String>,
     now_ms: i64,
-    titled: bool,
-) -> Stateful<Div> {
-    wire(frame, line, selected, props, detail, now_ms, titled, None)
-}
-
-/// [`hook`] for a worker's row, whose card tells of its worktree's `merge`
-/// too. While there is one, the selected row has a card of it alone: the
-/// chat in view says the rest.
-pub fn hook_worker(
-    frame: Stateful<Div>,
-    line: &AgentLine,
-    selected: bool,
-    props: &super::Props,
-    detail: fn(&AgentRow) -> Option<String>,
-    now_ms: i64,
-    merge: Option<&Merge>,
-) -> Stateful<Div> {
-    wire(frame, line, selected, props, detail, now_ms, true, merge)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn wire(
-    frame: Stateful<Div>,
-    line: &AgentLine,
-    selected: bool,
-    props: &super::Props,
-    detail: fn(&AgentRow) -> Option<String>,
-    now_ms: i64,
-    titled: bool,
-    merge: Option<&Merge>,
 ) -> Stateful<Div> {
     let hooks = props.peek;
-    let Some(row) = (line.row).filter(|r| eligible(Some(r), selected && merge.is_none())) else {
+    let Some(row) = (line.row).filter(|r| eligible(Some(r), selected)) else {
         return frame;
     };
-    let session = line.id;
+    let card = (hooks.shown.as_ref())
+        .filter(|s| s.session == line.id)
+        .map(|s| card(s, row, now_ms, props.idle_stop));
+    wire(frame, line.id, hooks).when_some(card, |frame, card| {
+        frame.relative().child(
+            // Beside the sidebar, level with the line, over everything.
+            div().absolute().top_0().right_0().size_0().child(
+                deferred(
+                    anchored()
+                        .offset(point(px(18.), px(-4.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(card),
+                )
+                .with_priority(1),
+            ),
+        )
+    })
+}
+
+/// Wires a worker's row to the hover. Its card tells of its worktree too,
+/// so the row has one even while selected, and the shell draws it, as it
+/// does a worktree's.
+pub fn hook_worker(frame: Stateful<Div>, line: &AgentLine, props: &super::Props) -> Stateful<Div> {
+    match eligible(line.row, false) {
+        true => wire(frame, line.id, props.peek),
+        false => frame,
+    }
+}
+
+fn wire(frame: Stateful<Div>, session: SessionId, hooks: &Hooks) -> Stateful<Div> {
     let (on_move, on_leave, on_press) =
         (hooks.peek.clone(), hooks.peek.clone(), hooks.peek.clone());
-    let card = hooks
-        .shown
-        .as_ref()
-        .filter(|s| s.session == session)
-        .map(|s| {
-            let merge = merge.map(|m| m.section(now_ms));
-            match merge {
-                Some(merge) if selected => surface().child(merge),
-                merge => card(s, row, detail(row), now_ms, props.idle_stop, titled, merge),
-            }
-        });
     frame
         // The rest starts with a move, not with the line sliding under a
         // still pointer as the list scrolls or changes.
@@ -485,29 +494,26 @@ fn wire(
         .on_any_mouse_down(move |_, _, cx| {
             let _ = on_press.update(cx, |peek, cx| peek.dismiss(true, cx));
         })
-        .when_some(card, |frame, card| {
-            frame.relative().child(
-                // Beside the sidebar, level with the line, over everything.
-                div().absolute().top_0().right_0().size_0().child(
-                    deferred(
-                        anchored()
-                            .offset(point(px(18.), px(-4.)))
-                            .snap_to_window_with_margin(px(8.))
-                            .child(card),
-                    )
-                    .with_priority(1),
-                ),
-            )
-        })
 }
 
-fn label(text: &'static str) -> Div {
+/// Who says the text under it: `who` in capitals, then the `name` of the
+/// agent, or what chasm sent it for.
+fn label(who: &'static str, name: Option<String>) -> Div {
     div()
         .mb(px(1.))
+        .flex()
+        .gap(style::r(5.))
         .ty(style::ty::MICRO)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::faint())
-        .child(text)
+        .child(div().flex_none().child(who))
+        .children(name.map(|name| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(style::muted())
+                .child(SharedString::from(name))
+        }))
 }
 
 /// What holds `row` up, in its color: a command to approve in mono.
@@ -587,18 +593,139 @@ fn callout(text: String, color: gpui::Rgba, mono: bool, lines: usize) -> AnyElem
         } else {
             style::ty::LABEL
         })
-        .line_clamp(lines)
-        .child(SharedString::from(text))
+        .child(clamped(&text, false, lines))
         .into_any_element()
 }
 
-fn excerpt(text: &str, truncated: bool) -> SharedString {
-    let text = text.trim_end();
-    SharedString::from(if truncated {
-        format!("{text}…")
-    } else {
-        text.to_owned()
-    })
+/// `text` in at most `lines` lines, the last cut with an ellipsis. Its own
+/// line breaks count for nothing: a clamp wraps only the lines before the
+/// one it cuts at, so text with breaks past that runs off the card.
+fn clamped(text: &str, truncated: bool, lines: usize) -> Div {
+    let mut text = chasm_model::one_line(text);
+    if truncated {
+        text.push('…');
+    }
+    // The clamp alone cuts without a mark.
+    div()
+        .line_clamp(lines)
+        .text_ellipsis()
+        .child(SharedString::from(text))
+}
+
+/// How many lines an exchange's prompt and reply take at most.
+struct Lines {
+    prompt: usize,
+    reply: usize,
+}
+
+/// A session's latest prompt, under who sent it, and reply, and what it
+/// waits on. `sender` names the session the prompt is from or about.
+fn exchange(
+    preview: &Preview,
+    sender: Option<&str>,
+    row: &AgentRow,
+    lines: Lines,
+) -> Vec<AnyElement> {
+    let loaded = match preview {
+        Preview::Loaded(p) => Some(p),
+        _ => None,
+    };
+    let prompt = loaded.and_then(|p| p.prompt.as_ref()).map(|e| {
+        let name = |_| sender.unwrap_or("another agent").to_owned();
+        let (from, text) = sender::of(&e.text, e.source.as_deref(), name);
+        let label = match from {
+            Sender::User => label("YOU", None),
+            Sender::Agent(name) => label("FROM", Some(name)),
+            Sender::Chasm(why) => label("CHASM", Some(why)),
+        };
+        div()
+            .debug_selector(|| "card-prompt".into())
+            .child(label)
+            .child(clamped(text, e.truncated, lines.prompt).text_color(style::text()))
+            .into_any_element()
+    });
+    let reply = loaded.and_then(|p| p.assistant.as_ref()).map(|e| {
+        div()
+            .debug_selector(|| "card-reply".into())
+            .child(label("CLAUDE", None))
+            .child(clamped(&e.text, e.truncated, lines.reply).text_color(style::text2()))
+            .into_any_element()
+    });
+    let loading = (*preview == Preview::Loading).then(|| {
+        div()
+            .text_color(style::faint())
+            .child("Loading…")
+            .into_any_element()
+    });
+    (prompt.into_iter())
+        .chain(reply)
+        .chain(loading)
+        .chain(call(row, super::detail(row)))
+        .collect()
+}
+
+/// The agent's side of a worker's card, whose worktree the rest tells of:
+/// its title, its latest exchange, shorter than on a card of its own, and
+/// why it has no process.
+pub fn worker_side(
+    preview: &Preview,
+    sender: Option<&str>,
+    row: &AgentRow,
+    now_ms: i64,
+    idle_stop: super::IdleStop,
+) -> Div {
+    let lines = Lines {
+        prompt: 1,
+        reply: 2,
+    };
+    div()
+        .debug_selector(|| "card-agent".into())
+        .flex()
+        .flex_col()
+        .gap(style::r(7.))
+        .child(
+            div()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(style::strong())
+                .child(SharedString::from(row.title.clone())),
+        )
+        .children(exchange(preview, sender, row, lines))
+        .children(why_off(row, now_ms, idle_stop).map(|why| callout(why, style::muted(), false, 2)))
+}
+
+/// What a worker's agent does and for how long, as its card's table of
+/// processes calls it.
+pub fn doing(row: &AgentRow, now_ms: i64) -> String {
+    let doing = super::clock::words(row, now_ms).or_else(|| {
+        let ago = (row.last_activity_ms > 0).then(|| super::ago(row.last_activity_ms, now_ms));
+        let quiet = match (super::has_process(row), ago) {
+            (true, Some(ago)) if ago != "now" => format!("idle {ago}"),
+            (true, _) => "idle".to_owned(),
+            (false, Some(ago)) if ago != "now" => format!("{ago} ago"),
+            (false, _) => return None,
+        };
+        Some(match row.clock {
+            Some(chasm_protocol::TurnClock::Ended { worked_ms }) => {
+                format!(
+                    "{quiet} · worked {}",
+                    crate::fmt::duration(worked_ms / 1000)
+                )
+            }
+            _ => quiet,
+        })
+    });
+    match doing {
+        Some(doing) => format!("Agent · {doing}"),
+        None => "Agent".to_owned(),
+    }
+}
+
+/// Why `row`'s agent has no process, if it ran before.
+fn why_off(row: &AgentRow, now_ms: i64, idle_stop: super::IdleStop) -> Option<String> {
+    (!super::has_process(row))
+        .then(|| super::process_tip(row, now_ms, idle_stop, None))
+        .flatten()
 }
 
 /// A hover card's frame.
@@ -606,37 +733,7 @@ fn surface() -> Div {
     crate::resources::view::frame(WIDTH).gap(style::r(9.))
 }
 
-fn card(
-    shown: &Shown,
-    row: &AgentRow,
-    detail: Option<String>,
-    now_ms: i64,
-    idle_stop: super::IdleStop,
-    titled: bool,
-    merge: Option<Div>,
-) -> Div {
-    let loaded = match &shown.preview {
-        Preview::Loaded(p) => Some(p),
-        _ => None,
-    };
-    let prompt = loaded.and_then(|p| p.prompt.as_ref()).map(|e| {
-        div().child(label("YOU")).child(
-            div()
-                .text_color(style::text())
-                .line_clamp(2)
-                .child(excerpt(&e.text, e.truncated)),
-        )
-    });
-    let reply = loaded.and_then(|p| p.assistant.as_ref()).map(|e| {
-        div().child(label("CLAUDE")).child(
-            div()
-                .text_color(style::text2())
-                .line_clamp(3)
-                .child(excerpt(&e.text, e.truncated)),
-        )
-    });
-    let loading = (shown.preview == Preview::Loading)
-        .then(|| div().text_color(style::faint()).child("Loading…"));
+fn card(shown: &Shown, row: &AgentRow, now_ms: i64, idle_stop: super::IdleStop) -> Div {
     let activity = match super::clock::words(row, now_ms) {
         Some(words) => Some(words),
         None if row.last_activity_ms <= 0 => None,
@@ -665,46 +762,37 @@ fn card(
         _ => Some("not running".to_owned()),
     };
     let running_shown = running.is_some();
-    let off = (!super::has_process(row))
-        .then(|| super::process_tip(row, now_ms, idle_stop, None))
-        .flatten();
     let meta = div()
         .flex()
         .gap(style::r(12.))
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .children(shown.branch.clone().map(|b| {
-            div()
+            let mut branch = div()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
+                .truncate()
                 .ty(style::ty::CAPTION.mono())
-                .child(SharedString::from(b))
+                .child(SharedString::from(b));
+            branch.style().flex_shrink = Some(1000.);
+            branch
         }))
-        .children(activity.map(|a| div().flex_none().child(SharedString::from(a))))
+        .children(activity.map(|a| {
+            // The branch gives way first.
+            div().min_w_0().truncate().child(SharedString::from(a))
+        }))
         .children(running.map(|r| div().flex_none().child(SharedString::from(r))));
+    let lines = Lines {
+        prompt: 2,
+        reply: 3,
+    };
     surface()
-        .when(titled, |card| {
-            card.child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(style::strong())
-                    .line_clamp(2)
-                    .child(SharedString::from(row.title.clone())),
-            )
-        })
-        .children(merge.map(|merge| {
-            merge
-                .py(style::r(8.))
-                .border_y_1()
-                .border_color(style::border())
-        }))
-        .children(prompt)
-        .children(reply)
-        .children(loading)
-        .children(call(row, detail))
-        .children(process_call(row, off))
+        .children(exchange(
+            &shown.preview,
+            shown.sender.as_deref(),
+            row,
+            lines,
+        ))
+        .children(process_call(row, why_off(row, now_ms, idle_stop)))
         .when(
             shown.branch.is_some() || activity_shown || running_shown,
             |card| card.child(meta),
@@ -714,6 +802,7 @@ fn card(
 #[cfg(test)]
 mod tests {
     use chasm_protocol::Excerpt;
+    use gpui::{IntoElement, Render};
 
     use super::*;
 
@@ -732,6 +821,7 @@ mod tests {
                     text: text.into(),
                     truncated: false,
                     at_ms: 1,
+                    source: None,
                 }),
                 ..PeekPreview::default()
             }),
@@ -986,5 +1076,68 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(shown(cx), Some(a));
         assert_eq!(sent.get(), 6);
+    }
+
+    struct Card(PeekPreview, AgentRow);
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+            let preview = Preview::Loaded(self.0.clone());
+            let lines = Lines {
+                prompt: 2,
+                reply: 3,
+            };
+            surface().children(exchange(&preview, Some("Plan"), &self.1, lines))
+        }
+    }
+
+    /// Text with line breaks of its own keeps to its lines, as text
+    /// without does: past them it would run off the card.
+    #[gpui::test]
+    fn an_excerpt_keeps_to_its_lines(cx: &mut gpui::TestAppContext) {
+        let row = crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Idle {});
+        let long = "words that go on and on ".repeat(12);
+        let mut heights = Vec::new();
+        for text in [long.clone(), format!("{long}\n{long}\n- {long}\n- {long}")] {
+            let excerpt = |source| Excerpt {
+                text: text.clone(),
+                truncated: true,
+                at_ms: 1,
+                source,
+            };
+            let preview = PeekPreview {
+                prompt: Some(excerpt(Some(Box::new(
+                    chasm_protocol::model::PromptSource::Agent {
+                        session: ids().0,
+                        no_report: false,
+                    },
+                )))),
+                assistant: Some(excerpt(None)),
+                reason: None,
+            };
+            let row = row.clone();
+            let (_, cx) = cx.add_window_view(|_, _| Card(preview, row));
+            cx.run_until_parked();
+            heights.push(["card-prompt", "card-reply"].map(|part| {
+                let bounds = cx.debug_bounds(part).unwrap();
+                f32::from(bounds.size.height)
+            }));
+        }
+        assert_eq!(heights[0], heights[1]);
+    }
+
+    #[test]
+    fn a_worker_s_agent_is_called_by_what_it_does() {
+        use chasm_protocol::{SessionStatus, TurnClock};
+        let mut row = crate::sidebar::menu::tests::row(SessionStatus::Idle {});
+        let minute = 60_000;
+        row.last_activity_ms = minute;
+        assert_eq!(doing(&row, 5 * minute), "Agent · idle 4m");
+        row.clock = Some(TurnClock::Ended { worked_ms: 134_000 });
+        assert_eq!(doing(&row, 5 * minute), "Agent · idle 4m · worked 2m 14s");
+        row.status = crate::sidebar::model::ended_status();
+        assert_eq!(doing(&row, 5 * minute), "Agent · 4m ago · worked 2m 14s");
+        row.last_activity_ms = 0;
+        assert_eq!(doing(&row, 5 * minute), "Agent");
     }
 }

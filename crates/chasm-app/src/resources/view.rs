@@ -228,11 +228,27 @@ pub struct Table<'a> {
     pub group: &'a WorktreeGroup,
     pub model: &'a SidebarModel,
     pub listed: OutsideProcesses,
+    /// The agent a nested row's card tells of above the table, which lists
+    /// it by what it does: its title is right there.
+    pub told: Option<Told>,
 }
+
+/// The agent a card tells of besides its worktree.
+pub struct Told {
+    pub session: SessionId,
+    /// "Agent · working 4m 12s".
+    pub doing: String,
+}
+
+/// How many of an owner's commands a card that tells of its agent lists,
+/// before it sums the rest.
+const TOLD_COMMANDS: usize = 2;
 
 struct HoverRows<'a> {
     rows: Vec<AnyElement>,
     tracked: Vec<&'a Job>,
+    /// How many agents and terminals `tracked` belong to.
+    owners: usize,
     has_processes: bool,
     stopped: usize,
 }
@@ -291,6 +307,13 @@ impl Table<'_> {
         )
     }
 
+    /// What the table calls `session`'s agent, if the card tells of it.
+    fn doing(&self, session: SessionId) -> Option<String> {
+        (self.told.as_ref())
+            .filter(|t| t.session == session)
+            .map(|t| t.doing.clone())
+    }
+
     /// Summarize the same owners as Processes, including their commands.
     fn rows(&self) -> HoverRows<'_> {
         let s = self.snapshot;
@@ -311,7 +334,9 @@ impl Table<'_> {
         let has_processes = !jobs.is_empty() || !strays.is_empty();
         let mut stopped = 0;
         let mut hidden = Vec::new();
-        for group in tree::owners(&jobs) {
+        let groups = tree::owners(&jobs);
+        let owners = groups.len();
+        for group in groups {
             let first = group[0];
             if tree::hidden(self.model, first) {
                 hidden.extend(group);
@@ -325,10 +350,15 @@ impl Table<'_> {
                 _ => lead(icon(Icon::Terminal, style::icon::I12).text_color(style::muted())),
             };
             let (share, bytes) = tree::usage(&group);
+            let doing = match first.owner {
+                JobOwner::Agent { session } => self.doing(session),
+                _ => None,
+            };
+            let label = doing.unwrap_or_else(|| tree::owner_label(self.model, &group));
             rows.push(
                 row()
                     .child(glyph)
-                    .child(name(tree::owner_label(self.model, &group), false).flex_1())
+                    .child(name(label, false).flex_1())
                     .children(ports(&shared, group.iter().copied(), false))
                     .children(numbers(
                         s,
@@ -338,15 +368,31 @@ impl Table<'_> {
                     ))
                     .into_any_element(),
             );
-            for j in group {
-                if matches!(j.role, JobRole::Command {} | JobRole::Foreground {}) {
-                    rows.push(
-                        kid()
-                            .child(name(j.command.clone(), true).flex_1())
-                            .children(numbers(s, Some(j), j.cpu, j.footprint))
-                            .into_any_element(),
-                    );
-                }
+            let commands: Vec<_> = (group.into_iter())
+                .filter(|j| matches!(j.role, JobRole::Command {} | JobRole::Foreground {}))
+                .collect();
+            // One more takes the room of the line that would count it.
+            let listed = match self.told {
+                Some(_) if commands.len() > TOLD_COMMANDS + 1 => TOLD_COMMANDS,
+                _ => commands.len(),
+            };
+            let (listed, rest) = commands.split_at(listed);
+            for j in listed {
+                rows.push(
+                    kid()
+                        .child(name(j.command.clone(), true).flex_1())
+                        .children(numbers(s, Some(j), j.cpu, j.footprint))
+                        .into_any_element(),
+                );
+            }
+            if !rest.is_empty() {
+                let (share, bytes) = tree::usage(rest);
+                rows.push(
+                    kid()
+                        .child(name(format!("{} more commands", rest.len()), false).flex_1())
+                        .children(numbers(s, super::worst(rest.iter().copied()), share, bytes))
+                        .into_any_element(),
+                );
             }
         }
         if !hidden.is_empty() {
@@ -377,7 +423,14 @@ impl Table<'_> {
             rows.push(
                 row()
                     .child(lead(status_icon(glyph, style::icon::I12, color)))
-                    .child(name(sidebar::model::agent_name(Some(a)), false).flex_1())
+                    .child(
+                        name(
+                            (self.doing(a.id))
+                                .unwrap_or_else(|| sidebar::model::agent_name(Some(a))),
+                            false,
+                        )
+                        .flex_1(),
+                    )
                     .child(note(status))
                     .into_any_element(),
             );
@@ -426,6 +479,7 @@ impl Table<'_> {
         HoverRows {
             rows,
             tracked: jobs,
+            owners,
             has_processes,
             stopped,
         }
@@ -437,14 +491,7 @@ impl Table<'_> {
         if content.rows.is_empty() && stopped == 0 {
             return None;
         }
-        let (top, path) = self.head();
-        let card = div()
-            .flex()
-            .flex_col()
-            .gap(style::r(8.))
-            .child(top)
-            .children(path)
-            .children(self.changes());
+        let card = self.heading();
         let off = (stopped > 0).then(|| {
             if self.group.folder {
                 let noun = if stopped == 1 { "session" } else { "sessions" };
@@ -462,47 +509,71 @@ impl Table<'_> {
         if self.group.folder && !content.has_processes {
             return Some(card.children(content.rows).children(off));
         }
-        let body = {
-            let (share, footprint) = tree::usage(&content.tracked);
-            let th = |text: &'static str, width: f32| {
-                div()
-                    .flex_none()
-                    .w(style::r(width))
-                    .flex()
-                    .justify_end()
-                    .child(text)
-            };
-            div()
-                .flex()
-                .flex_col()
-                .border_t_1()
-                .border_color(style::border())
-                .pt(style::r(6.))
-                .child(
-                    row()
-                        .min_h(style::r(18.))
-                        .ty(style::ty::MICRO)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(style::faint())
-                        .child(div().flex_1().child("PROCESSES"))
-                        .child(th("CPU", 40.))
-                        .child(th("MEMORY", 54.)),
-                )
-                .children(content.rows)
-                .child(
-                    row()
-                        .mt(style::r(4.))
-                        .pt(style::r(5.))
-                        .border_t_1()
-                        .border_color(style::border())
-                        .text_color(style::muted())
-                        .child(div().flex_1().child("Agents & terminals"))
-                        .child(cell(share.map_or_else(String::new, cpu), 40., None))
-                        .child(cell(super::memory_text(Some(footprint)), 54., None)),
-                )
-        };
-        Some(card.child(body).children(off))
+        Some(card.child(processes(content, true)).children(off))
     }
+
+    /// The worktree as its card heads it: name, stats, pull request, path
+    /// and what the stats count.
+    fn heading(&self) -> Div {
+        let (top, path) = self.head();
+        div()
+            .debug_selector(|| "card-heading".into())
+            .flex()
+            .flex_col()
+            .gap(style::r(8.))
+            .child(top)
+            .children(path)
+            .children(self.changes())
+    }
+}
+
+/// A part of a card under a line that sets it off from the one above.
+fn part() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .border_t_1()
+        .border_color(style::border())
+}
+
+/// The table of what runs in a worktree, summed at its foot if `total`.
+fn processes(content: HoverRows, total: bool) -> Div {
+    let (share, footprint) = tree::usage(&content.tracked);
+    let th = |text: &'static str, width: f32| {
+        div()
+            .flex_none()
+            .w(style::r(width))
+            .flex()
+            .justify_end()
+            .child(text)
+    };
+    part()
+        .debug_selector(|| "card-processes".into())
+        .pt(style::r(6.))
+        .child(
+            row()
+                .min_h(style::r(18.))
+                .ty(style::ty::MICRO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(style::faint())
+                .child(div().flex_1().child("PROCESSES"))
+                .child(th("CPU", 40.))
+                .child(th("MEMORY", 54.)),
+        )
+        .children(content.rows)
+        .when(total, |d| {
+            d.child(
+                row()
+                    .mt(style::r(4.))
+                    .pt(style::r(5.))
+                    .border_t_1()
+                    .border_color(style::border())
+                    .text_color(style::muted())
+                    .child(div().flex_1().child("Agents & terminals"))
+                    .child(cell(share.map_or_else(String::new, cpu), 40., None))
+                    .child(cell(super::memory_text(Some(footprint)), 54., None)),
+            )
+        })
 }
 
 fn job_button(job: &Job, stop: StopJob) -> Stateful<Div> {
@@ -598,6 +669,28 @@ fn outside_count(n: usize) -> String {
 /// The sidebar hover card for a worktree or folder with sessions or jobs.
 pub fn card(table: &Table) -> Option<Div> {
     table.render().map(|d| frame(CARD_WIDTH).child(d))
+}
+
+/// The card of a row that stands for a worktree and its one agent: the
+/// worktree's heading, what the agent was `said` to and says, and what
+/// runs there. A sum of one agent would repeat its line, so it goes.
+pub fn nested_card(table: &Table, said: Div) -> Div {
+    let content = table.rows();
+    let total = content.owners > 1;
+    frame(CARD_WIDTH)
+        .gap(style::r(8.))
+        .child(table.heading())
+        .child(part().pt(style::r(8.)).child(said))
+        .child(processes(content, total))
+}
+
+/// The same while the worktree merges: how the `merge` goes takes the
+/// place of the worktree's heading and processes, as on its own card.
+pub fn nested_merge_card(merge: Div, said: Div) -> Div {
+    frame(CARD_WIDTH)
+        .gap(style::r(8.))
+        .child(merge)
+        .child(part().pt(style::r(8.)).child(said))
 }
 
 /// The popover's line for what Chasm and its work use in all.
@@ -1520,6 +1613,7 @@ mod tests {
             project,
             group: &project.worktrees[0],
             listed: OutsideProcesses::None,
+            told: None,
         }
     }
 
@@ -1626,5 +1720,38 @@ mod tests {
         assert_eq!(r.stopped, 0);
         assert_eq!(r.rows.len(), 2);
         assert_eq!(tree::usage(&r.tracked).1, 100);
+    }
+
+    /// A nested row's card has the agent's title above the table, so the
+    /// table says what the agent does, and sums its commands past a few.
+    #[test]
+    fn a_table_under_its_agent_is_short() {
+        let m = model(ProjectKind::Git, &[SessionStatus::Idle {}]);
+        let session = m.projects[0].worktrees[0].agents[0].id;
+        let mut s = snapshot(vec![], None);
+        let here = table(&m, &s).worktree();
+        let rows = |s: &JobsSnapshot, told: bool| {
+            let mut t = table(&m, s);
+            t.told = told.then(|| Told {
+                session,
+                doing: "Agent · idle".into(),
+            });
+            let r = t.rows();
+            (r.rows.len(), r.owners)
+        };
+        // Not measured yet, it is still listed.
+        assert_eq!(rows(&s, true), (1, 0));
+        for n in 0..5 {
+            let role = match n {
+                0 => JobRole::Runtime {},
+                _ => JobRole::Command {},
+            };
+            let mut job = job(JobOwner::Agent { session }, role, n + 1, 100);
+            job.worktree = Some(here.clone());
+            s.jobs.push(job);
+            let commands = n as usize;
+            assert_eq!(rows(&s, false), (1 + commands, 1));
+            assert_eq!(rows(&s, true), (1 + commands.min(3), 1), "{commands}");
+        }
     }
 }

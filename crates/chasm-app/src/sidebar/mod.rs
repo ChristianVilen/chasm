@@ -1866,9 +1866,9 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         [w] if w.folded => Some(w),
         _ => None,
     };
-    let badge_room = match header_badge {
-        Some(_) => BADGE_ROOM,
-        None => 0.,
+    let stats_width = match header_badge {
+        Some(_) => cx.props.width - BADGE_ROOM,
+        None => cx.props.width,
     };
     let landed = (cx.props.landed.get(worktree))
         .filter(|_| op.is_none())
@@ -1877,8 +1877,9 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         let (carded, worktree) = (cx.props.peek.carded.clone(), worktree.clone());
         Rc::new(move |cx| carded(&worktree, cx))
     };
-    let diff = stats::view(group, worktree, badge_room, Some(carded), cx)
-        .filter(|_| op.is_none() && landed.is_none());
+    let room = stats::Room::heading(group, stats_width);
+    let diff =
+        stats::view(group, worktree, room, carded, cx).filter(|_| op.is_none() && landed.is_none());
     let group_name = SharedString::from(format!("wth-{}", group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();
@@ -2137,11 +2138,11 @@ fn op_glyph(op: &WorktreeOp) -> Option<AnyElement> {
     })
 }
 
-/// What a worktree's merge or removal is at, at the end of its line: a
-/// click opens the sheet that runs it, when one does.
-fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
-    let (text, color) = match (&op.merge, op.state) {
-        (Some(merge), _) => merge.tag(cx.now_ms),
+/// What the end of a worktree's line says its merge, setup or removal is
+/// at, and in what colour.
+fn op_text(op: &WorktreeOp, now_ms: i64) -> (String, Rgba) {
+    match (&op.merge, op.state) {
+        (Some(merge), _) => merge.tag(now_ms),
         (None, state) => {
             let (text, color) = match state {
                 WorktreeOpState::Setup(Setup::Running) => (op.detail.as_str(), style::muted()),
@@ -2155,7 +2156,13 @@ fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
             };
             (text.to_owned(), color)
         }
-    };
+    }
+}
+
+/// What a worktree's merge or removal is at, at the end of its line: a
+/// click opens the sheet that runs it, when one does.
+fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
+    let (text, color) = op_text(op, cx.now_ms);
     let id = format!("worktree-op-{}", worktree.path);
     let tip = match op.state {
         WorktreeOpState::Setup(Setup::Running) => "Its setup runs".into(),

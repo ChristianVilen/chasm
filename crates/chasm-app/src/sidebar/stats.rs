@@ -34,16 +34,47 @@ pub(super) struct Plan {
     pub fit: Fit,
 }
 
+/// The room a line has for its stats, in design px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Room {
+    /// For numbers.
+    pub numbers: f32,
+    /// For the mark, which a line's name may give way to further.
+    pub mark: f32,
+}
+
+impl Room {
+    /// Room for all of them.
+    const ALL: Self = Self {
+        numbers: f32::INFINITY,
+        mark: f32::INFINITY,
+    };
+
+    /// What `group`'s heading leaves in a sidebar `width` px wide.
+    pub(super) fn heading(group: &WorktreeGroup, width: f32) -> Self {
+        let name = group.label.chars().count().min(NAME_KEPT) as f32 * CHAR;
+        let badge = match group.pr.is_some() || group.issue.is_some() {
+            true => BADGE,
+            false => 0.,
+        };
+        let room = width - CHROME - badge - name;
+        Self {
+            numbers: room,
+            mark: room,
+        }
+    }
+}
+
 /// A mono caption character's width and the row's chrome around the stats,
 /// in design px: card and row insets, the branch icon, and the gaps.
-const CHAR: f32 = 6.9;
+pub(super) const CHAR: f32 = 6.9;
 const CHROME: f32 = 48.;
 /// A pull request's badge, or an issue's.
 const BADGE: f32 = 48.;
 const MARK: f32 = 9.;
 const GAP: f32 = 6.;
 /// The name keeps this many characters before the stats take room.
-const NAME_KEPT: usize = 12;
+pub(super) const NAME_KEPT: usize = 12;
 
 fn changed(d: Option<DiffStat>) -> Option<DiffStat> {
     d.filter(|d| d.files > 0)
@@ -63,26 +94,24 @@ fn width_of(d: &DiffStat) -> f32 {
     counts(d).chars().count() as f32 * CHAR
 }
 
-/// The stats a line shows, fitted to a sidebar `width` px wide. `None`
+/// The stats a line shows, fitted to its `room`. `None`
 /// when there is nothing to show or no room for any of it. The main
 /// checkout's branch stat is its own uncommitted one, so it never adds a
 /// second.
-pub(super) fn plan(group: &WorktreeGroup, width: f32) -> Option<Plan> {
+pub(super) fn plan(group: &WorktreeGroup, room: Room) -> Option<Plan> {
     let uncommitted = changed(group.uncommitted);
     let branch = changed(group.diff);
     let committed = branch.filter(|b| Some(*b) != uncommitted);
-    let name = group.label.chars().count().min(NAME_KEPT) as f32 * CHAR;
-    let badge = match group.pr.is_some() || group.issue.is_some() {
-        true => BADGE,
-        false => 0.,
-    };
-    let room = width - CHROME - badge - name;
+    let Room {
+        numbers: room,
+        mark,
+    } = room;
     let fit = match (&uncommitted, &committed) {
         (None, None) => return None,
         (Some(u), Some(c)) if width_of(u) + GAP + width_of(c) <= room => Fit::Both,
         (None, Some(c)) if width_of(c) <= room => Fit::Both,
         (Some(u), _) if width_of(u) <= room => Fit::Uncommitted,
-        (Some(_), _) if MARK <= room => Fit::Mark,
+        (Some(_), _) if MARK <= mark => Fit::Mark,
         _ => return None,
     };
     Some(Plan {
@@ -180,14 +209,14 @@ fn numbers(d: &DiffStat, dim: bool) -> Div {
     }
 }
 
-/// The stats of `group`'s line, if any fit in `width`, each part passed
+/// The stats of `group`'s line, if any fit in `room`, each part passed
 /// through `wrap` with its id and the scope it counts.
 fn build(
     group: &WorktreeGroup,
-    width: f32,
+    room: Room,
     wrap: impl Fn(String, ChangeScope, Div) -> AnyElement,
 ) -> Option<Stateful<Div>> {
-    let plan = plan(group, width)?;
+    let plan = plan(group, room)?;
     let mut row = div()
         .id(SharedString::from(format!("stats-{}", group.path)))
         .flex_none()
@@ -244,31 +273,24 @@ impl Render for Tip {
     }
 }
 
-/// The stats of `group`'s line, on a row that holds `chrome` px more than
-/// a worktree's line before them: a click on either opens its scope, and
-/// hovering says what they count, unless `carded`.
+/// The stats of `group`'s line that fit in `room`: a click on either opens
+/// its scope, and hovering says what they count, unless `carded`.
 pub(super) fn view(
     group: &WorktreeGroup,
     worktree: &WorktreeRef,
-    chrome: f32,
-    carded: Option<Carded>,
+    room: Room,
+    carded: Carded,
     cx: &Ctx,
 ) -> Option<Stateful<Div>> {
     let on_event = cx.on_event.clone();
     let worktree = worktree.clone();
-    linked(
-        group,
-        cx.props.width - chrome,
-        "",
-        carded,
-        move |scope, window, cx| {
-            on_event(
-                SidebarEvent::OpenChanges(worktree.clone(), scope),
-                window,
-                cx,
-            )
-        },
-    )
+    linked(group, room, "", Some(carded), move |scope, window, cx| {
+        on_event(
+            SidebarEvent::OpenChanges(worktree.clone(), scope),
+            window,
+            cx,
+        )
+    })
 }
 
 /// The stats of `group` with room for all of them, as a pane's header
@@ -278,19 +300,19 @@ pub(crate) fn header(
     group: &WorktreeGroup,
     open: impl Fn(ChangeScope, &mut Window, &mut App) + Clone + 'static,
 ) -> Option<Stateful<Div>> {
-    linked(group, f32::INFINITY, "header-", None, open)
+    linked(group, Room::ALL, "header-", None, open)
 }
 
 /// [`build`]'s stats, clickable, their ids led by `prefix`.
 fn linked(
     group: &WorktreeGroup,
-    width: f32,
+    room: Room,
     prefix: &str,
     carded: Option<Carded>,
     open: impl Fn(ChangeScope, &mut Window, &mut App) + Clone + 'static,
 ) -> Option<Stateful<Div>> {
     let tip = SharedString::from(tooltip(group)?);
-    let row = build(group, width, |id, scope, body| {
+    let row = build(group, room, |id, scope, body| {
         let open = open.clone();
         let id = format!("{prefix}{id}");
         body.id(SharedString::from(id.clone()))
@@ -322,12 +344,17 @@ fn linked(
 /// All of the same stats with no click or tooltip, for a card that only
 /// describes the worktree.
 pub(crate) fn describe(group: &WorktreeGroup) -> Option<Stateful<Div>> {
-    build(group, f32::INFINITY, |_, _, body| body.into_any_element())
+    build(group, Room::ALL, |_, _, body| body.into_any_element())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a heading in a sidebar `width` px wide shows.
+    fn plan(group: &WorktreeGroup, width: f32) -> Option<Plan> {
+        super::plan(group, Room::heading(group, width))
+    }
 
     fn stat(files: u64, added: u64, deleted: u64) -> DiffStat {
         DiffStat {

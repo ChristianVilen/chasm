@@ -1591,6 +1591,10 @@ pub struct Excerpt {
     pub truncated: bool,
     /// When the message was first observed, in Unix milliseconds.
     pub at_ms: i64,
+    /// Who sent a prompt the user didn't, whose `text` keeps the header
+    /// that says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Box<chasm_model::PromptSource>>,
 }
 
 fn is_zero(n: &u32) -> bool {

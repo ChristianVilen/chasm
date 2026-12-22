@@ -1,5 +1,6 @@
 use super::*;
 use crate::chat::agent_report::{self, AgentReport};
+use crate::chat::sender;
 use crate::chat::viewer::ImageHost as _;
 
 impl ChatView {
@@ -244,47 +245,37 @@ impl ChatView {
                 }))
                 .child(format!("from {}", self.sender_name(session, cx))),
             Sender::Chasm(reason) => {
-                let (glyph, label) = match reason {
-                    chasm_model::ChasmSource::RateLimit {} => (
-                        Icon::Refresh,
-                        "Continued after the rate limit".into_any_element(),
-                    ),
-                    chasm_model::ChasmSource::Heartbeat {
-                        name, once, run, ..
-                    } => match (once, name) {
-                        (true, _) => (Icon::Clock, "Wake-up".into_any_element()),
-                        (false, name) => (
-                            Icon::Loop,
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(style::space::S4)
-                                .child("Heartbeat")
-                                .children(name.map(|name| {
-                                    div()
-                                        .text_color(style::text2())
-                                        .child(SharedString::from(name))
-                                        .beside(style::ty::CAPTION.mono(), style::ty::LABEL)
-                                }))
-                                .child(format!("· run {run}"))
-                                .into_any_element(),
-                        ),
-                    },
-                    chasm_model::ChasmSource::Ci {} => {
-                        (Icon::Agent, div().child("CI watch").into_any_element())
+                let glyph = match &reason {
+                    chasm_model::ChasmSource::RateLimit {} => Icon::Refresh,
+                    chasm_model::ChasmSource::Heartbeat { once: true, .. } => Icon::Clock,
+                    chasm_model::ChasmSource::Heartbeat { .. } => Icon::Loop,
+                    chasm_model::ChasmSource::Ci {} | chasm_model::ChasmSource::Report { .. } => {
+                        Icon::Agent
                     }
-                    chasm_model::ChasmSource::Watch {} => (
-                        Icon::Search,
-                        div().child("Watch findings").into_any_element(),
-                    ),
-                    chasm_model::ChasmSource::Report { session } => (
-                        Icon::Agent,
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("Report on {}", self.sender_name(session, cx)))
-                            .into_any_element(),
-                    ),
+                    chasm_model::ChasmSource::Watch {} => Icon::Search,
+                };
+                let label = match &reason {
+                    chasm_model::ChasmSource::Heartbeat {
+                        name: Some(name),
+                        once: false,
+                        run,
+                        ..
+                    } => div()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S4)
+                        .child("Heartbeat")
+                        .child(
+                            div()
+                                .text_color(style::text2())
+                                .child(SharedString::from(name.clone()))
+                                .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
+                        )
+                        .child(format!("· run {run}")),
+                    reason => div()
+                        .min_w_0()
+                        .truncate()
+                        .child(sender::reason(reason, |id| self.sender_name(id, cx))),
                 };
                 div()
                     .id("from")
@@ -806,13 +797,11 @@ impl ChatView {
         session: chasm_model::SessionId,
         cx: &App,
     ) -> String {
-        let name = match self.hub.read(cx).view(&self.index.lease) {
-            Some((crate::chat::View::Index(rows), _)) => {
-                crate::chat::facts::sender_name(rows, session)
-            }
+        let rows = match self.hub.read(cx).view(&self.index.lease) {
+            Some((crate::chat::View::Index(rows), _)) => Some(rows),
             _ => None,
         };
-        name.unwrap_or_else(|| "another agent".to_owned())
+        sender::name(rows, session)
     }
 }
 

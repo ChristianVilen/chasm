@@ -10,9 +10,21 @@ use super::*;
 use chasm_ui::fade::Hover;
 use focus::{Worker, Workers};
 
-/// How much more a worker's row holds before its diff stats than a
-/// worktree's line: the guide's indent, the number and the status glyph.
-const ROW_CHROME: f32 = 48.;
+/// The gap between the parts of a worker's row.
+const ROW_GAP: f32 = 7.;
+
+/// What a worker's row holds besides its branch, its stats and its end, in
+/// design px: the insets of the sidebar, the card and the row, the guide's
+/// indent, the number, two glyphs and every gap.
+const ROW_CHROME: f32 = 145.;
+
+/// How many characters of its telling part a branch keeps before the mark
+/// for uncommitted changes, or the buttons' room beside a merge's tag,
+/// takes room.
+const LEAST_KEPT: usize = 7;
+
+/// A caption character's width in a time or a tag, on average.
+const END_CHAR: f32 = 6.5;
 
 /// The room a folded lead's badge takes from its worktree's line.
 pub(super) const BADGE_ROOM: f32 = 84.;
@@ -226,11 +238,49 @@ fn branch_color(tail: bool, attention: Option<Rgba>, selected: bool) -> Rgba {
     }
 }
 
-/// A worker's row: its number and status, its branch with the tail that
-/// tells it from its siblings bright, its diff and its time. Its title
-/// shows in its hover card. Hovered, a session line's buttons cover its
-/// diff and time, or stand before what a merge, a setup or a question says
-/// there.
+/// Where the part of `w`'s branch that stays longest starts, in bytes: the
+/// tail that tells it from its siblings, else its last word.
+fn kept_from(w: &Worker) -> usize {
+    let label = &w.group.label;
+    match w.tail {
+        0 => (label.rfind(['-', '_', '/', '.']))
+            .map(|i| i + 1)
+            .filter(|i| *i < label.len())
+            .unwrap_or(0),
+        tail => tail.min(label.len()),
+    }
+}
+
+/// How many characters of `w`'s branch its row keeps before numbers take
+/// room, and before the mark for them does: its telling tail, with a hint
+/// of what comes before.
+fn name_kept(w: &Worker) -> (usize, usize) {
+    let from = kept_from(w);
+    let tail = w.group.label[from..].chars().count();
+    let telling = match from {
+        0 => tail,
+        _ => tail + 2,
+    };
+    (telling.min(stats::NAME_KEPT), tail.min(LEAST_KEPT))
+}
+
+/// The room `w`'s row has for its stats in a sidebar `width` px wide, with
+/// an end `end` px wide.
+fn stats_room(w: &Worker, width: f32, end: f32) -> stats::Room {
+    let (numbers, mark) = name_kept(w);
+    let room = width - ROW_CHROME - end;
+    stats::Room {
+        numbers: room - numbers as f32 * stats::CHAR,
+        mark: room - mark as f32 * stats::CHAR,
+    }
+}
+
+/// A worker's row, which stands for an agent and its worktree: its number
+/// and status, its branch with the tail that tells it from its siblings
+/// bright, its diff, and its time at the end. Its title shows in its hover
+/// card. Hovered, a session line's buttons cover the end, which always has
+/// their room, so nothing before it moves. What a merge or a setup says
+/// there can be clicked, so the buttons' room is before that.
 fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let l = &w.line;
     let LineKind::Agent(a) = &l.kind else {
@@ -240,37 +290,36 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let selected = cx.props.selected.is_some_and(|s| l.shows(s));
     let (glyph, color) = agent_glyph(row);
     let needs = row.is_some_and(|r| r.needs_attention() && r.needs_you);
-    // The common part gives way first, then the tail.
-    let give_way = |mut d: Div| {
-        d.style().flex_shrink = Some(1000.);
+    let shrinks = |mut d: Div, by: f32| {
+        d.style().flex_shrink = Some(by);
         d
     };
     let label = &w.group.label;
-    let (common, tail) = label.split_at(w.tail.min(label.len()));
+    let (start, tail) = label.split_at(kept_from(w));
     let tail_color = branch_color(w.tail > 0, needs.then_some(color), selected);
+    // A name told apart whole is one colour.
+    let start_color = match w.tail {
+        0 => tail_color,
+        _ => style::text2(),
+    };
     let branch = div()
         .debug_selector(|| format!("worker-branch-{}", a.id))
-        .relative()
-        .flex_1()
-        .min_w_0()
         .flex()
         .ty(style::ty::CAPTION.mono())
-        .child(give_way(
+        // The start gives way first, then the tail.
+        .child(shrinks(
             div()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_color(style::text2())
-                .child(SharedString::from(common.to_owned())),
+                .truncate()
+                .text_color(start_color)
+                .child(SharedString::from(start.to_owned())),
+            1000.,
         ))
         .child(
             div()
                 .flex_initial()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
+                .truncate()
                 .text_color(tail_color)
                 .child(SharedString::from(tail.to_owned())),
         );
@@ -282,38 +331,83 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let lead = (merge.filter(|_| !needs))
         .and_then(|m| m.glyph(style::icon::I14))
         .unwrap_or_else(|| status_icon(glyph, style::icon::I14, color));
-    // Their tooltips, not the row's hover card, which tells of a merge.
-    let diff = match op {
-        Some(op) if merge.is_some() => Some(op_tag(op, &w.worktree, cx)),
-        Some(op) => Some(peek::quiets(op_tag(op, &w.worktree, cx), cx.props.peek)),
-        None => stats::view(w.group, &w.worktree, ROW_CHROME, None, cx)
-            .map(|d| peek::quiets(d, cx.props.peek)),
-    };
-    // The branch takes the title's place, so spell out an open question.
-    let asks = glyph == Icon::StatusAsk && needs && diff.is_none();
-    let time = row.filter(|_| diff.is_none()).and_then(|r| {
-        let id = SharedString::from(format!("time-{}", a.id));
-        if asks {
+    // The branch takes the title's place, so spell out an open question,
+    // unless there are stats to make room for: the card has its words.
+    let changed = stats::tooltip(w.group).is_some();
+    let asks = glyph == Icon::StatusAsk && needs && !changed;
+    let time = row.filter(|_| op.is_none()).and_then(|r| match asks {
+        true => {
             let label = match r.status {
                 SessionStatus::Working {} => "Question",
                 _ => "Waiting",
             };
-            Some(time_label(label.into(), color).id(id))
-        } else {
-            clock::slot(r, cx.now_ms).map(|slot| time_slot(id, slot))
+            Some((label.to_owned(), color))
         }
+        // No tooltip: the card says it in full.
+        false => clock::slot(r, cx.now_ms).map(|slot| (slot.text, slot.color)),
     });
     let group = SharedString::from(format!("ag-{}", a.id));
     let highlighted = selected || cx.props.chosen.contains(&a.id);
-    let actions = session_actions(a, &group, highlighted, cx);
-    let end = (diff.is_some() || time.is_some())
-        .then(|| div().flex_none().children(diff).children(time))
-        .map(|d| d.debug_selector(|| format!("worker-end-{}", a.id)));
-    // What the end says of a merge, a setup or a question stays in view and
-    // in reach: the strip stands before it, over the branch's end.
-    let (before, over, end) = match op.is_some() || asks {
-        true => (actions, None, end),
-        false => (None, actions, end.map(|d| covered(d, a, &group, cx))),
+    let strip = strip_room(row);
+    let actions = |fades| session_actions(a, &group, highlighted, fades, cx);
+    let end = |d: Div| d.debug_selector(|| format!("worker-end-{}", a.id));
+    let l1 = l1()
+        .gap(style::r(ROW_GAP))
+        .child(shortcut(l.shortcut, selected))
+        .child(tic(lead))
+        .child(tic(match &w.group.pr {
+            Some(pr) => icon(Icon::Pr, style::icon::I13).text_color(pr_color(pr)),
+            None => icon(Icon::Branch, style::icon::I13).text_color(style::muted()),
+        }));
+    let l1 = match op {
+        Some(op) => {
+            let tag = op_tag(op, &w.worktree, cx);
+            // The card tells of a merge; anything else has a tooltip.
+            let tag = match merge {
+                Some(_) => tag,
+                None => peek::quiets(tag, cx.props.peek),
+            };
+            // The buttons have room of their own, as far as the name has
+            // some left; where it hasn't, they cover its end.
+            let text = op_text(op, cx.now_ms).0.chars().count() as f32 * END_CHAR;
+            let left = cx.props.width - ROW_CHROME - text;
+            let room = (left - name_kept(w).1 as f32 * stats::CHAR).clamp(0., strip);
+            l1.child(branch.flex_initial().min_w_0())
+                .child(
+                    div()
+                        .flex_none()
+                        .relative()
+                        .ml_auto()
+                        .h_full()
+                        .w(style::r(room))
+                        .children(actions(room < strip)),
+                )
+                .child(end(div().flex_none().flex().child(tag)))
+        }
+        None => {
+            let text = (time.as_ref()).map_or(0., |(t, _)| t.chars().count() as f32 * END_CHAR);
+            let room = stats_room(w, cx.props.width, strip.max(text));
+            let carded: stats::Carded = {
+                let (carded, id) = (cx.props.peek.worker_carded.clone(), a.id);
+                Rc::new(move |cx| carded(id, cx))
+            };
+            let time = time.map(|(text, color)| time_label(text, color));
+            l1.child(branch.flex_initial().min_w_0())
+                .children(stats::view(w.group, &w.worktree, room, carded, cx))
+                .child(covered(
+                    end(div()
+                        .flex_none()
+                        .ml_auto()
+                        .flex()
+                        .justify_end()
+                        .min_w(style::r(strip))
+                        .children(time)),
+                    a,
+                    &group,
+                    cx,
+                ))
+                .children(actions(false))
+        }
     };
     let selection = l.selection();
     let on_event = cx.on_event.clone();
@@ -326,21 +420,10 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
         Some(_) => on_right_click(frame, a.id, cx),
         None => frame,
     };
-    let merge = (cx.props.ops.get(&w.worktree)).and_then(|op| op.merge.as_ref());
-    peek::hook_worker(frame, a, selected, cx.props, self::detail, cx.now_ms, merge)
+    peek::hook_worker(frame, a, cx.props)
         .group(group.clone())
         .child(Hover::probe(group))
-        .child(
-            l1().gap(style::r(7.))
-                .child(shortcut(l.shortcut, selected))
-                .child(tic(lead))
-                .child(tic(
-                    icon(Icon::Branch, style::icon::I13).text_color(style::muted())
-                ))
-                .child(branch.children(before))
-                .children(end)
-                .children(over),
-        )
+        .child(l1)
         // Its glyph sits a gap narrower than an agent line's.
         .children(row.and_then(|r| subagent_rows(r, GUIDE - 1., cx)))
         .children(reveal_mark(|s| l.shows(s), cx))
@@ -362,5 +445,58 @@ mod tests {
         // What needs the user keeps its colour either way.
         assert_eq!(branch_color(true, Some(red), false), red);
         assert_eq!(branch_color(false, Some(red), true), red);
+    }
+    /// What the row of a worker on `label`, told apart from `tail` on,
+    /// shows of its stats with an end `end` px wide in a sidebar of `width`.
+    fn fit(label: &str, tail: usize, width: f32, end: f32) -> Option<stats::Fit> {
+        let stat = |added, deleted| {
+            Some(chasm_protocol::DiffStat {
+                files: 2,
+                added,
+                deleted,
+            })
+        };
+        let mut rows = vec![model::tests::worktree("p", "/w", Some(label), false)];
+        if let chasm_protocol::Row::Worktree(w) = &mut rows[0] {
+            w.uncommitted = stat(12, 4);
+            w.diff = stat(178, 42);
+        }
+        rows.insert(0, model::tests::project("p", "Repo", "/repo"));
+        let model = SidebarModel::build(&rows);
+        let group = &model.projects[0].worktrees[0];
+        let w = Worker {
+            worktree: WorktreeRef {
+                project: ProjectId("p".into()),
+                path: "/w".into(),
+            },
+            group,
+            line: Line {
+                shortcut: None,
+                kind: LineKind::Agent(AgentLine {
+                    id: model::tests::id(1),
+                    row: None,
+                    detached: false,
+                    window: None,
+                    beside: Vec::new(),
+                }),
+            },
+            tail,
+        };
+        stats::plan(group, stats_room(&w, width, end)).map(|p| p.fit)
+    }
+
+    #[test]
+    fn a_tight_row_drops_the_committed_stat_then_the_numbers() {
+        use stats::Fit;
+        // An idle agent's row always has room for its two buttons.
+        let fits = |width, end| fit("git-tool-history", 9, width, end);
+        assert_eq!(fits(WIDTH, 44.), Some(Fit::Uncommitted));
+        assert_eq!(fits(250., 44.), Some(Fit::Mark));
+        assert_eq!(fits(240., 44.), None);
+        // A working one has a single button, and its time is short.
+        assert_eq!(fits(WIDTH, 25.), Some(Fit::Both));
+        // A name told apart whole keeps its last word.
+        assert_eq!(fit("git-tool-history", 0, WIDTH, 25.), Some(Fit::Both));
+        assert_eq!(fit("reconciliation", 0, WIDTH, 25.), Some(Fit::Uncommitted));
     }
 }
