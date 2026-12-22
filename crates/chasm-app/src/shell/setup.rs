@@ -685,23 +685,25 @@ impl Shell {
                 b.on_click(cx.listener(move |this, _, _, cx| this.undo_create(&row, cx)))
             })
         };
-        let filling = !matches!(
-            row.stage,
-            None | Some(SetupStage::Hook {} | SetupStage::Setup {})
-        );
         let small = |id: &'static str, label: &'static str, tone| {
             ui::button(id, label, tone, can_act).h(style::r(24.))
         };
         match &row.state {
-            WorktreeOpState::Stopping {} => buttons,
-            WorktreeOpState::Running {} if filling || row.placed => {
+            WorktreeOpState::Running {} if row.placed => {
                 buttons.child(undo("setup-cancel", "Cancel"))
             }
-            WorktreeOpState::Running {} => buttons.child(act(
-                ui::text_button("setup-skip", "Skip", can_act),
-                "setup-skip",
-                Action::SkipWorktreeStep { op, attempt },
-            )),
+            WorktreeOpState::Running {}
+                if matches!(row.stage, Some(SetupStage::Hook {} | SetupStage::Setup {})) =>
+            {
+                buttons.child(act(
+                    ui::text_button("setup-skip", "Skip", can_act),
+                    "setup-skip",
+                    Action::SkipWorktreeStep { op, attempt },
+                ))
+            }
+            // A snapshot's changes going back into files that are there
+            // can be neither undone nor left out.
+            WorktreeOpState::Running {} | WorktreeOpState::Stopping {} => buttons,
             _ if row.placed => buttons.child(undo("setup-remove", "Remove")).child(act(
                 small("setup-retry", "Try again", Tone::Primary),
                 "setup-retry",
@@ -1261,22 +1263,25 @@ mod tests {
             .collect::<Vec<_>>()
         };
         assert_eq!(buttons(cx), ["setup-skip"]);
+        // Its files are there, and a snapshot's changes go back into them.
+        deliver(cx, 1, row(at(SetupStage::Checkout {}, 1, 0, None)));
+        assert!(buttons(cx).is_empty());
         let placed = |state| WorktreeOpRow {
             placed: true,
             state,
             can_continue: false,
             ..at(origin(), 0, 0, None)
         };
-        deliver(cx, 1, row(placed(WorktreeOpState::Running {})));
+        deliver(cx, 2, row(placed(WorktreeOpState::Running {})));
         assert_eq!(buttons(cx), ["setup-cancel"]);
-        deliver(cx, 2, row(placed(failed())));
+        deliver(cx, 3, row(placed(failed())));
         assert_eq!(buttons(cx), ["setup-remove", "setup-retry"]);
-        deliver(cx, 3, row(setup(failed())));
+        deliver(cx, 4, row(setup(failed())));
         assert_eq!(
             buttons(cx),
             ["setup-output", "setup-continue", "setup-retry"]
         );
-        deliver(cx, 4, row(setup(WorktreeOpState::Stopping {})));
+        deliver(cx, 5, row(setup(WorktreeOpState::Stopping {})));
         assert!(buttons(cx).is_empty());
     }
 
