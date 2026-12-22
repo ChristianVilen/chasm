@@ -367,6 +367,7 @@ impl<D: Dialect> AcpMapper<D> {
                     (_, Err(e)) => Resolution::Denied {
                         action: None,
                         message: Some(e.message),
+                        sent_back: false,
                     },
                     (Ask::Permission { options, .. }, Ok(r)) => {
                         let outcome = &r["outcome"];
@@ -385,6 +386,7 @@ impl<D: Dialect> AcpMapper<D> {
                                     _ => Resolution::Denied {
                                         action: None,
                                         message: None,
+                                        sent_back: false,
                                     },
                                 }
                             }
@@ -395,6 +397,7 @@ impl<D: Dialect> AcpMapper<D> {
                         Some("decline") => Resolution::Denied {
                             action: None,
                             message: None,
+                            sent_back: false,
                         },
                         Some("cancel") => Resolution::Cancelled {},
                         _ => Resolution::Answered {
@@ -819,6 +822,7 @@ impl<D: Dialect> AcpMapper<D> {
                         always,
                         options: Some(choices),
                         subagent: child,
+                        flagged: None,
                     },
                 )
             }

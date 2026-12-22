@@ -180,6 +180,7 @@ fn requests_open_and_resolve() {
                     always: None,
                     options: None,
                     subagent: None,
+                    flagged: None,
                 },
             },
             CanonicalEvent::RequestOpened {
@@ -191,6 +192,7 @@ fn requests_open_and_resolve() {
                     always: None,
                     options: None,
                     subagent: None,
+                    flagged: None,
                 },
             },
             CanonicalEvent::RequestResolved {
@@ -202,6 +204,7 @@ fn requests_open_and_resolve() {
                 how: Resolution::Denied {
                     action: None,
                     message: Some("no".into()),
+                    sent_back: false,
                 },
             },
             CanonicalEvent::RequestResolved {
@@ -209,6 +212,7 @@ fn requests_open_and_resolve() {
                 how: Resolution::Denied {
                     action: None,
                     message: Some("not now".into()),
+                    sent_back: false,
                 },
             },
         ]
@@ -2311,4 +2315,92 @@ fn a_subagent_s_steps_end_with_their_results_and_its_edits_count() {
             removed: 2
         }]
     );
+}
+
+/// What `flagged` makes of a request as claude 2.1.354 asks for a delete by
+/// a variable, with `change` over it.
+fn flagged_with(change: Value) -> Option<String> {
+    let mut request = json!({
+        "subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Bash",
+        "input": {"command": "rm -f $S/*.png"}, "permission_suggestions": [],
+        "decision_reason": "Dangerous rm operation on possibly-empty variable path",
+        "decision_reason_type": "safetyCheck", "classifier_approvable": false,
+        "tool_use_id": "toolu_1", "suppress_always_allow_rule": true,
+    });
+    for (key, value) in change.as_object().unwrap() {
+        request[key] = value.clone();
+    }
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        json!({"type": "control_request", "request_id": "p1", "request": request}),
+    ]);
+    match events.last() {
+        Some(CanonicalEvent::RequestOpened {
+            req: Request::Approval { flagged, .. },
+            ..
+        }) => flagged.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn only_safety_checks_on_shell_commands_are_flagged() {
+    for change in [
+        json!({}),
+        // One part of a compound command.
+        json!({"decision_reason_type": "subcommandResults"}),
+        json!({"decision_reason_code": "wide_removal"}),
+        json!({"agent_id": "a1"}),
+        json!({"tool_name": "Monitor"}),
+    ] {
+        assert_eq!(
+            flagged_with(change.clone()).as_deref(),
+            Some("Dangerous rm operation on possibly-empty variable path"),
+            "{change}"
+        );
+    }
+    for change in [
+        json!({"decision_reason_type": "rule"}),
+        json!({"decision_reason_type": "hook"}),
+        json!({"decision_reason_type": "other"}),
+        json!({"decision_reason_type": null}),
+        // A compound command with no safety check in it.
+        json!({"decision_reason_type": "subcommandResults", "classifier_approvable": null}),
+        // A protected file.
+        json!({"classifier_approvable": true}),
+        json!({"tool_name": "Edit"}),
+        json!({"tool_name": "mcp__drive__send"}),
+        json!({"decision_reason_code": "outside_reads_blocked"}),
+        // The user's own rule or hook asks too.
+        json!({"matched_ask_rule": {"source": "userSettings", "tool_name": "Bash"}}),
+        json!({"hook_asked": true}),
+        json!({"requires_user_interaction": true}),
+        json!({"decision_reason": null}),
+    ] {
+        assert_eq!(flagged_with(change.clone()), None, "{change}");
+    }
+}
+
+#[test]
+fn a_denial_the_host_decided_is_one_sent_back() {
+    let resolved = |answer: Value| {
+        let events = decode(&[
+            init("claude-haiku-5-5"),
+            json!({"type": "control_request", "request_id": "p1", "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "input": {}}}),
+            json!({"type": "control_response", "response": {"subtype": "success",
+                "request_id": "p1", "response": answer}}),
+        ]);
+        match events.last() {
+            Some(CanonicalEvent::RequestResolved {
+                how: Resolution::Denied { sent_back, .. },
+                ..
+            }) => *sent_back,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(resolved(
+        json!({"behavior": "deny", "message": "m", "decisionClassification": "config"})
+    ));
+    assert!(!resolved(json!({"behavior": "deny", "message": "m"})));
 }

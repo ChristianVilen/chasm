@@ -313,6 +313,16 @@ pub(in crate::chat::rows) fn request_line(
                                 label.clone().into()
                             }),
                     ),
+                    Resolution::Denied {
+                        sent_back: true, ..
+                    } => (
+                        Icon::Shield,
+                        style::faint(),
+                        match claude {
+                            true => "Sent back to Claude".into(),
+                            false => "Sent back to the agent".into(),
+                        },
+                    ),
                     Resolution::Denied { .. } => (Icon::ShieldX, style::fail(), "Denied".into()),
                     Resolution::Answered { .. } if declined => {
                         (Icon::X, style::fail(), "Answered".into())
@@ -338,8 +348,11 @@ pub(in crate::chat::rows) fn request_line(
         }
     };
     let message = match resolution {
+        // What chasm told the agent shows in the call's own result.
         Some(Resolution::Denied {
-            message: Some(m), ..
+            message: Some(m),
+            sent_back: false,
+            ..
         }) => Some(m.clone()),
         _ => None,
     };
@@ -487,7 +500,13 @@ pub(in crate::chat::rows) fn request_line(
         .when(
             matches!(
                 (req, resolution),
-                (Request::Approval { .. }, Some(Resolution::Denied { .. }))
+                (
+                    Request::Approval { .. },
+                    Some(Resolution::Denied {
+                        sent_back: false,
+                        ..
+                    })
+                )
             ),
             |d| d.children(crate::dev_control::maybe_target(|| "approval-denied")),
         )

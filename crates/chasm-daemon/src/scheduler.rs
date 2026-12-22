@@ -26,7 +26,10 @@
 //! once the run's evidence shows the one before it answered, each as an
 //! outbox intent of the run, and stops a run whose handshake failed. It
 //! also refuses, for a harness that wants it, the agent's requests chasm
-//! doesn't serve, so they don't hold the run up.
+//! doesn't serve, so they don't hold the run up. Commands Claude flags as
+//! possibly dangerous while it bypasses permissions go back to it the same
+//! way, a few in a row at most
+//! ([`MAX_SENT_BACK`](chasm_model::reducer::MAX_SENT_BACK)).
 //!
 //! Codex takes approvals on each turn/start. The launch snapshot is for
 //! its handshake only. A steer leaves the running turn's policy alone.
@@ -1366,8 +1369,9 @@ pub(crate) fn choice_unanswered(
 
 /// Moves the session's current run on towards taking prompts: refuses
 /// the agent's requests chasm doesn't serve if its driver wants that,
-/// writes the next step of its handshake, or stops it if its handshake
-/// failed.
+/// sends back the calls its safety check flagged while it bypasses
+/// permissions ([`LiveState::sending_back`]), writes the next step of its
+/// handshake, or stops it if its handshake failed.
 fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     if !shared.state().session_blockers(session).is_empty() {
         return Ok(());
@@ -1443,6 +1447,20 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
                     writes.push((intent, payload));
                 }
             }
+        }
+    }
+    for open in live.sending_back.iter().filter(|r| r.id.run == seq) {
+        let Request::Approval {
+            flagged: Some(reason),
+            ..
+        } = &open.req
+        else {
+            continue;
+        };
+        // The intent any answer to the request takes, so it gets one.
+        if let Some(payload) = driver.send_back(&open.id.provider, reason) {
+            let intent = IntentId::approve(session, &run, &open.id.provider);
+            writes.push((intent, payload));
         }
     }
     let resume = resume_target(&shared.db(), session, &run).map_err(|e| e.to_string())?;

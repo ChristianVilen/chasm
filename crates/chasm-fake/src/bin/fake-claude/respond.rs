@@ -6,6 +6,11 @@
 //! `done`:
 //!
 //! - `approval`: asks to run a Bash command and waits for the answer.
+//! - `flagged [N]`: asks to run a delete claude's safety check flags as
+//!   possibly dangerous (`decision_reason_type` `safetyCheck`), whatever
+//!   the mode, as claude does. Each denial has it write the delete
+//!   another way: `N` in all (1 if not given) that the check flags too,
+//!   then one it passes, which runs, and the turn completes.
 //! - `plan [N]`: asks to leave plan mode with a plan (`ExitPlanMode`),
 //!   of two steps or a long one of `N` (at most 200), and waits for the
 //!   answer. Approving it leaves plan mode for `default`, or for the mode
@@ -71,7 +76,9 @@
 //!   and `background_tasks_changed`. `END` is how it ends: `done` (the
 //!   default) reads a file, runs a second tool and reports; `ask` asks
 //!   to use the second tool first, the request naming the subagent, and
-//!   waits for the answer, and denied, reports that instead; `fail`
+//!   waits for the answer, and denied, reports that instead; `flag` asks
+//!   likewise as claude's safety check flags the tool, and denied, runs
+//!   it written another way; `fail`
 //!   fails at its first model call, before the turn that launched it
 //!   ends; `hold` stays in its second tool call until stopped. A
 //!   `stop_task` control request for a subagent's task stops it. Once a
@@ -131,6 +138,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+/// Why the safety check flags a `flagged` turn's delete, in claude's words.
+const FLAGGED: &str = "Dangerous rm operation on possibly-empty variable path: $S/*.png in \
+     `rm -f $S/*.png` (rewrite it as \"${S:?}\"/*.png or use a literal path)";
+
 /// The turn in progress.
 enum Open {
     /// A `can_use_tool` request, by its id, for tool call `tool` of the
@@ -152,6 +163,7 @@ enum End {
     Done,
     Fail,
     Ask,
+    Flag,
     Hold,
 }
 
@@ -333,6 +345,11 @@ struct Agent<'a, W: Write> {
     model: String,
     /// The permission mode `set_permission_mode` gave it.
     mode: String,
+    /// The deletes a `flagged` turn has yet to write so that the safety
+    /// check flags them.
+    flagged: u32,
+    /// Whether the safety check flags the next request.
+    check: bool,
     /// The effort `apply_flag_settings` gave it.
     effort: Option<String>,
     fast: bool,
@@ -511,6 +528,8 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
         authenticated: false,
         model: start_model(),
         mode: "default".to_owned(),
+        flagged: 0,
+        check: false,
         effort: None,
         fast: false,
         context: 18_000,
@@ -711,6 +730,11 @@ impl<W: Write> Agent<'_, W> {
             "approval" => {
                 let tool = self.tool_use("Bash", json!({"command": "cargo test --workspace"}));
                 self.request(tool, "Bash", json!({"command": "cargo test --workspace"}));
+            }
+            "flagged" => {
+                let n = text.split_whitespace().nth(1).and_then(|n| n.parse().ok());
+                self.flagged = n.unwrap_or(1);
+                self.delete();
             }
             "plan" => {
                 let plan = match text.split_whitespace().nth(1).and_then(|n| n.parse().ok()) {
@@ -1335,7 +1359,13 @@ impl<W: Write> Agent<'_, W> {
             } else {
                 let message = answer["message"].as_str().unwrap_or("Denied");
                 self.nested_result(at, message, true);
-                self.subagents[at].denied = true;
+                if self.subagents[at].end == End::Flag {
+                    let work = work(self.subagents[at].work, &self.cwd);
+                    self.call(at, &work.calls[1]);
+                    self.nested_result(at, work.calls[1].3, false);
+                } else {
+                    self.subagents[at].denied = true;
+                }
             }
             let sub = &mut self.subagents[at];
             sub.step = 3;
@@ -1382,6 +1412,13 @@ impl<W: Write> Agent<'_, W> {
                 json!({"type": "system", "subtype": "status", "status": null,
                 "permissionMode": self.mode, "session_id": self.sid}),
             );
+        }
+        if answer["behavior"] == "deny" && self.flagged > 0 {
+            self.flagged -= 1;
+            let message = answer["message"].as_str().unwrap_or("Denied");
+            self.tool_result(&tool, message, true);
+            self.delete();
+            return;
         }
         if answer["behavior"] == "allow" {
             let output = match &answer["updatedInput"]["answers"] {
@@ -1464,6 +1501,22 @@ impl<W: Write> Agent<'_, W> {
         tool
     }
 
+    /// Deletes screenshots, by a path the safety check flags while any such
+    /// attempt is left ([`Self::flagged`]), else by one it passes.
+    fn delete(&mut self) {
+        if self.flagged > 0 {
+            let input = json!({"command": "rm -f $S/*.png"});
+            let tool = self.tool_use("Bash", input.clone());
+            self.check = true;
+            self.request(tool, "Bash", input);
+        } else {
+            let tool = self.tool_use("Bash", json!({"command": "rm -f /tmp/shots/*.png"}));
+            self.tool_result(&tool, "", false);
+            self.text("The screenshots are gone.");
+            self.success();
+        }
+    }
+
     /// Asks to use tool call `tool` of the tool `name`, for the subagent
     /// `agent` if it is one's; returns the request's id.
     fn can_use_tool(
@@ -1485,6 +1538,13 @@ impl<W: Write> Agent<'_, W> {
             "subtype": "can_use_tool", "tool_name": name, "input": input, "tool_use_id": tool,
             "permission_suggestions": suggestions,
         });
+        if std::mem::take(&mut self.check) {
+            request["permission_suggestions"] = json!([]);
+            request["decision_reason_type"] = json!("safetyCheck");
+            request["decision_reason"] = json!(FLAGGED);
+            request["classifier_approvable"] = json!(false);
+            request["suppress_always_allow_rule"] = json!(true);
+        }
         if let Some(agent) = agent {
             request["agent_id"] = json!(agent);
         }
@@ -1519,6 +1579,7 @@ impl<W: Write> Agent<'_, W> {
             None | Some("" | "done") => End::Done,
             Some("fail") => End::Fail,
             Some("ask") => End::Ask,
+            Some("flag") => End::Flag,
             Some("hold") => End::Hold,
             Some(other) => fail(&format!("no subagent ending {other}")),
         };
@@ -1649,7 +1710,8 @@ impl<W: Write> Agent<'_, W> {
             1 => {
                 self.nested_result(at, work.calls[0].3, false);
                 self.call(at, &work.calls[1]);
-                if end == End::Ask {
+                if matches!(end, End::Ask | End::Flag) {
+                    self.check = end == End::Flag;
                     let (name, input, ..) = &work.calls[1];
                     let sub = &self.subagents[at];
                     let (tool, task) = (sub.calls[1].clone(), sub.task.clone());

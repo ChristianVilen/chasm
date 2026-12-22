@@ -424,6 +424,17 @@ impl HarnessDriver for Claude {
         })
     }
 
+    fn send_back(&self, provider: &str, reason: &str) -> Option<Vec<u8>> {
+        Some(control_success(
+            provider,
+            json!({
+                "behavior": "deny",
+                "message": sent_back(reason),
+                "decisionClassification": chasm_claude::DECIDED_BY_HOST,
+            }),
+        ))
+    }
+
     fn resume_check(
         &self,
         shared: &Shared,
@@ -654,6 +665,20 @@ fn interrupt_request(cause: &TurnCause) -> Value {
         } => json!({"subtype": "interrupt", "for_user_message_uuids": [uuid]}),
         _ => json!({"subtype": "interrupt"}),
     }
+}
+
+/// What Claude is told of a command its safety check flagged, for
+/// `reason`, and chasm sent back.
+fn sent_back(reason: &str) -> String {
+    format!(
+        "Chasm sent this command back automatically; the user hasn't seen it or refused it. \
+         It wasn't run: Claude Code flagged it as possibly dangerous. Its reason:\n\n\
+         {reason}\n\n\
+         Double-check that the command is safe. If it is, rewrite it so the check can verify \
+         it, for example with literal paths or \"${{VAR:?}}\" and each delete as a simple \
+         command of its own, then carry on. Don't hide or disguise a delete to get past the \
+         check. If it can't be written that way, ask the user."
+    )
 }
 
 /// The answer to a `Question` request: Claude's own input back, with the

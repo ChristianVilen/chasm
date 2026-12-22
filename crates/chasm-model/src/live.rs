@@ -93,6 +93,12 @@ pub struct LiveState {
     /// Requests of the latest run still awaiting an answer, oldest first.
     #[serde(default)]
     pub open_requests: Vec<OpenRequest>,
+    /// Approvals of the latest run that chasm answers itself, by sending
+    /// the call back to the agent ([`Request::Approval`]'s `flagged`), and
+    /// whose answer the agent hasn't taken yet. The user is never asked
+    /// these, so they aren't among [`Self::open_requests`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sending_back: Vec<OpenRequest>,
     /// Oldest first. Unlike open requests these never pause a turn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_questions: Vec<PendingQuestion>,

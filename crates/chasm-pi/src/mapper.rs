@@ -250,6 +250,7 @@ impl PiMapper {
                     Resolution::Denied {
                         action: None,
                         message: None,
+                        sent_back: false,
                     }
                 } else {
                     Resolution::Answered {

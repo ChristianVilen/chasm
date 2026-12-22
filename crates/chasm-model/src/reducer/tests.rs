@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::*;
-use crate::event::{PermissionRule, Request, RunOutcome, TurnCause};
+use crate::event::{PermissionRule, RunOutcome, TurnCause};
 use crate::id::{RequestId, TaskId};
 use crate::item::{AgentInfo, SubagentStats, ToolKind};
 use crate::live::{PlanSpan, PlanWindow, TaskKind, TaskProgress, TaskState};
@@ -260,6 +260,7 @@ fn approval() -> Request {
         always: None,
         options: None,
         subagent: None,
+        flagged: None,
     }
 }
 
@@ -2364,4 +2365,131 @@ fn a_turn_cut_while_it_waits_keeps_the_work_before_the_wait() {
     let worked = f.at_ms_of_last() - start;
     f.ev(run_ended());
     assert_eq!(f.live().last_worked_ms, Some(worked));
+}
+
+fn flagged_by(agent: Option<&str>) -> Request {
+    let mut req = approval();
+    if let Request::Approval {
+        flagged, subagent, ..
+    } = &mut req
+    {
+        *flagged = Some("Dangerous rm operation".into());
+        *subagent = agent.map(|a| TaskId(a.into()));
+    }
+    req
+}
+
+fn mode(mode: &str) -> CanonicalEvent {
+    CanonicalEvent::Mode { mode: mode.into() }
+}
+
+impl Fold {
+    /// Opens request `n`; whether it goes back to the agent.
+    fn asks(&mut self, n: u32, req: Request) -> bool {
+        let id = request(1, &format!("r{n}"));
+        self.ev(CanonicalEvent::RequestOpened {
+            id: id.clone(),
+            req,
+        });
+        let back = self.live().sending_back.iter().any(|r| r.id == id);
+        let open = self.live().open_requests.iter().any(|r| r.id == id);
+        assert_ne!(back, open);
+        back
+    }
+
+    fn denied(&mut self, n: u32, sent_back: bool) {
+        self.ev(CanonicalEvent::RequestResolved {
+            id: request(1, &format!("r{n}")),
+            how: Resolution::Denied {
+                action: None,
+                message: Some("no".into()),
+                sent_back,
+            },
+        });
+    }
+}
+
+#[test]
+fn a_flagged_call_goes_back_only_while_permissions_are_bypassed() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    assert!(!f.asks(1, flagged_by(None)), "no mode reported");
+    f.ev(mode("bypassPermissions"));
+    assert!(!f.asks(2, approval()), "not flagged");
+    assert!(f.asks(3, flagged_by(None)));
+    // It never reads as waiting on the user.
+    let item = f.view.get(&ItemId::request(&request(1, "r3")));
+    assert!(matches!(
+        &item.body,
+        ItemBody::Request {
+            resolution: Some(Resolution::Denied {
+                sent_back: true,
+                ..
+            }),
+            ..
+        }
+    ));
+    f.denied(3, true);
+    assert!(f.live().sending_back.is_empty());
+    // A mode switched to mid-turn counts from the next request on.
+    f.ev(mode("default"));
+    assert!(!f.asks(4, flagged_by(None)));
+    f.ev(mode("bypassPermissions"));
+    assert!(f.asks(5, flagged_by(None)));
+    assert_eq!(f.live().open_requests.len(), 3);
+}
+
+#[test]
+fn flagged_calls_in_a_row_reach_the_user() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(mode("bypassPermissions"));
+    f.ev(turn_started(1, 1, prompt()));
+    let max = MAX_SENT_BACK as u32;
+    for n in 0..max {
+        assert!(f.asks(n, flagged_by(None)));
+        f.denied(n, true);
+    }
+    assert!(!f.asks(10, flagged_by(None)));
+    // A subagent has a count of its own.
+    for n in 20..20 + max {
+        assert!(f.asks(n, flagged_by(Some("a1"))));
+        f.denied(n, true);
+    }
+    assert!(!f.asks(30, flagged_by(Some("a1"))));
+    assert!(f.asks(40, flagged_by(Some("a2"))));
+    // The user's answer to one agent starts its count again, and no other's.
+    f.denied(10, false);
+    assert!(f.asks(50, flagged_by(None)));
+    assert!(!f.asks(51, flagged_by(Some("a1"))));
+    // So does a new turn, for all.
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    f.ev(turn_started(1, 2, prompt()));
+    assert!(f.asks(60, flagged_by(Some("a1"))));
+}
+
+#[test]
+fn a_flagged_call_the_agent_withdraws_or_dies_with_is_not_left_behind() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(mode("bypassPermissions"));
+    f.ev(turn_started(1, 1, prompt()));
+    assert!(f.asks(1, flagged_by(None)));
+    f.ev(CanonicalEvent::RequestResolved {
+        id: request(1, "r1"),
+        how: Resolution::Cancelled {},
+    });
+    assert!(f.live().sending_back.is_empty());
+    assert!(f.asks(2, flagged_by(None)));
+    f.ev(run_ended());
+    assert!(f.live().sending_back.is_empty());
+    let item = f.view.get(&ItemId::request(&request(1, "r2")));
+    assert!(matches!(
+        &item.body,
+        ItemBody::Request {
+            resolution: Some(Resolution::Expired {}),
+            ..
+        }
+    ));
 }

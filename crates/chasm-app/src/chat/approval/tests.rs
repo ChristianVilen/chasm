@@ -19,6 +19,7 @@ fn tool_approval(tool: &str, input: serde_json::Value) -> chasm_protocol::LiveSn
             always: None,
             options: None,
             subagent: None,
+            flagged: None,
         },
         opened_ms: 0,
     }];

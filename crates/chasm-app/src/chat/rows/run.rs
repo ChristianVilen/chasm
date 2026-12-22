@@ -21,7 +21,10 @@ impl ChatView {
                     m.item.body,
                     ItemBody::Request {
                         req: Request::Approval { .. },
-                        resolution: Some(Resolution::Denied { .. }),
+                        resolution: Some(Resolution::Denied {
+                            sent_back: false,
+                            ..
+                        }),
                         ..
                     }
                 )

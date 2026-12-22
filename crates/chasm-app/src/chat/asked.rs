@@ -298,6 +298,7 @@ mod tests {
         let denied = Resolution::Denied {
             action: None,
             message: None,
+            sent_back: false,
         };
         assert_eq!(said(&confirm, Some(&denied)), [(None, false)]);
         assert_eq!(

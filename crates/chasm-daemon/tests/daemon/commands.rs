@@ -9298,3 +9298,258 @@ fn a_signed_out_claude_keeps_its_process_until_the_user_signs_in() {
     assert_eq!(prompts_read(&live, 1), ["say one", "say two"]);
     assert_eq!(prompts_read(&live, 2), ["say two"]);
 }
+
+const FLAGGED: &str = "Dangerous rm operation on possibly-empty variable path: $S/*.png in \
+     `rm -f $S/*.png` (rewrite it as \"${S:?}\"/*.png or use a literal path)";
+
+/// A Claude session bypassing permissions, or in its default mode, run by
+/// the responding fake.
+fn flagging(bypass: bool) -> (Live, App, SessionId) {
+    let config = match bypass {
+        true => "agents:\n  default_mode:\n    claude: bypassPermissions\n",
+        false => "",
+    };
+    let live = Live::with_config(&["### respond"], &[], config);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    (live, app, session)
+}
+
+/// The session's requests, oldest first: whether a subagent asked, and how
+/// each was answered.
+fn requests(live: &Live, session: SessionId) -> Vec<(bool, Option<Resolution>)> {
+    (live.timeline(&session.to_string()).into_iter())
+        .filter_map(|(_, item)| match item.body {
+            ItemBody::Request {
+                req, resolution, ..
+            } => Some((req.subagent().is_some(), resolution)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn went_back(how: &Option<Resolution>) -> bool {
+    matches!(
+        how,
+        Some(Resolution::Denied {
+            sent_back: true,
+            ..
+        })
+    )
+}
+
+fn ended(live: &Live, session: SessionId) {
+    wait_until("the turn to end", || {
+        let state = live.live_state(&session.to_string());
+        state.last_turn.is_some() && state.turn == TurnState::Idle {}
+    });
+}
+
+/// Waits for a request to reach the user.
+fn asked(live: &Live, session: SessionId) -> RequestId {
+    wait_until("the user to be asked", || {
+        !live
+            .live_state(&session.to_string())
+            .open_requests
+            .is_empty()
+    });
+    live.live_state(&session.to_string()).open_requests[0]
+        .id
+        .clone()
+}
+
+/// A delete Claude's safety check flags while Claude bypasses permissions
+/// goes back to Claude, which writes it another way in the same turn. The
+/// user is never asked.
+#[test]
+fn a_flagged_command_goes_back_to_claude_when_bypassing_permissions() {
+    let (live, mut app, session) = flagging(true);
+    let index = app.subscribe(Topic::Index {});
+    assert_eq!(
+        app.act(send(session, "flagged", SendMode::Queue)),
+        done(None)
+    );
+    ended(&live, session);
+    let asked = requests(&live, session);
+    let [
+        (
+            false,
+            Some(Resolution::Denied {
+                action: None,
+                message: Some(message),
+                sent_back: true,
+            }),
+        ),
+    ] = &asked[..]
+    else {
+        panic!("{asked:?}");
+    };
+    assert!(message.contains(FLAGGED), "{message}");
+    assert!(message.starts_with("Chasm sent this command back automatically"));
+    // The session goes on to a finished turn as if nothing had asked.
+    app.wait("the finished turn", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            matches!(
+                s.effective_attention.as_ref().map(|a| &a.reason),
+                Some(chasm_protocol::AttentionReason::TurnCompleted {})
+            )
+        })
+    });
+}
+
+/// After a few in a row the user is asked, and their answer starts the
+/// count again.
+#[test]
+fn flagged_commands_in_a_row_reach_the_user() {
+    let (live, mut app, session) = flagging(true);
+    assert_eq!(
+        app.act(send(session, "flagged 5", SendMode::Queue)),
+        done(None)
+    );
+    let request = asked(&live, session);
+    let before = requests(&live, session);
+    assert_eq!(before.len(), chasm_model::reducer::MAX_SENT_BACK + 1);
+    assert_eq!(before.last().unwrap().1, None);
+    assert!(before[..before.len() - 1].iter().all(|r| went_back(&r.1)));
+    assert_eq!(
+        app.act(Action::Deny {
+            session,
+            request,
+            message: None,
+            from: None,
+        }),
+        done(None)
+    );
+    ended(&live, session);
+    let back: Vec<bool> = requests(&live, session)
+        .iter()
+        .map(|r| went_back(&r.1))
+        .collect();
+    assert_eq!(back, [true, true, true, false, true]);
+}
+
+#[test]
+fn other_requests_and_other_modes_still_ask_the_user() {
+    for (bypass, prompt) in [(true, "approval"), (true, "question"), (false, "flagged")] {
+        let (live, mut app, session) = flagging(bypass);
+        assert_eq!(app.act(send(session, prompt, SendMode::Queue)), done(None));
+        asked(&live, session);
+        assert_eq!(requests(&live, session), [(false, None)], "{prompt}");
+        assert!(
+            live.live_state(&session.to_string())
+                .sending_back
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn a_subagents_flagged_command_goes_back_to_it() {
+    let (live, mut app, session) = flagging(true);
+    assert_eq!(
+        app.act(send(
+            session,
+            "agents 20 general-purpose::flag",
+            SendMode::Queue
+        )),
+        done(None)
+    );
+    wait_until("the subagent to be sent its command back", || {
+        assert!(
+            live.live_state(&session.to_string())
+                .open_requests
+                .is_empty()
+        );
+        let asked = requests(&live, session);
+        matches!(&asked[..], [(true, how)] if went_back(how))
+    });
+    wait_until("the subagent to finish", || {
+        let state = live.live_state(&session.to_string());
+        !state.tasks.is_empty() && state.live_subagents().count() == 0
+    });
+}
+
+/// A flagged command Claude asks about while chasmd is down goes back once
+/// it is up, and once only: not after a restart before Claude takes the
+/// answer up, nor with the projection built again.
+#[test]
+fn a_flagged_command_goes_back_once_across_restarts() {
+    let u = "00000000-0000-4000-8000-000000000001";
+    let request = serde_json::json!({
+        "type": "control_request", "request_id": "perm-1", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash",
+            "input": {"command": "rm -f $S/*.png"}, "permission_suggestions": [],
+            "decision_reason": FLAGGED, "decision_reason_type": "safetyCheck",
+            "classifier_approvable": false, "suppress_always_allow_rule": true}});
+    let message = format!(
+        "Chasm sent this command back automatically; the user hasn't seen it or refused it. \
+         It wasn't run: Claude Code flagged it as possibly dangerous. Its reason:\n\n\
+         {FLAGGED}\n\n\
+         Double-check that the command is safe. If it is, rewrite it so the check can verify \
+         it, for example with literal paths or \"${{VAR:?}}\" and each delete as a simple \
+         command of its own, then carry on. Don't hide or disguise a delete to get past the \
+         check. If it can't be written that way, ask the user."
+    );
+    let answer = serde_json::json!({
+        "type": "control_response", "response": {"subtype": "success", "request_id": "perm-1",
+            "response": {"behavior": "deny", "message": message,
+                "decisionClassification": "config"}}});
+    let script = [
+        r#">>> {"type":"control_request","request_id":"mode","request":{"subtype":"set_permission_mode","mode":"bypassPermissions"}}"#.into(),
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"mode","response":{"mode":"bypassPermissions"}}}"#.into(),
+        format!(">>> {}", user_line(u, "clean up")),
+        system_init().replace("\"default\"", "\"bypassPermissions\""),
+        replay(u, "clean up"),
+        "### await $FAKE_CLAUDE_DIR/ask".into(),
+        request.to_string(),
+        "### await $FAKE_CLAUDE_DIR/read".into(),
+        format!(">>> {answer}"),
+        result(),
+        "### hang".into(),
+    ]
+    .join("\n");
+    let mut live = Live::with_config(
+        &[&script],
+        &[],
+        "agents:\n  default_mode:\n    claude: bypassPermissions\n",
+    );
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    assert_eq!(
+        app.act(send(session, "clean up", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the turn to start", || {
+        live.live_state(&id).last_turn.is_some()
+    });
+    drop(app);
+    let answers = |live: &Live| {
+        accepted(live, &id, "1")
+            .iter()
+            .filter(|(_, p)| String::from_utf8_lossy(p).contains("perm-1"))
+            .count()
+    };
+    live.kill9();
+    fs::write(live.fake.path().join("ask"), "").unwrap();
+    live.start();
+    wait_until("the command to go back", || answers(&live) == 1);
+    for rebuild in [false, true] {
+        live.kill9();
+        if rebuild {
+            let dir = live.env.paths.data_dir.clone();
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = fs::remove_file(dir.join(format!("cache.sqlite{suffix}")));
+            }
+        }
+        live.start();
+        wait_until("the request to be read again", || {
+            requests(&live, session).len() == 1
+        });
+        assert!(live.live_state(&id).open_requests.is_empty());
+    }
+    fs::write(live.fake.path().join("read"), "").unwrap();
+    ended(&live, session);
+    assert_eq!(answers(&live), 1);
+    assert!(went_back(&requests(&live, session)[0].1));
+}

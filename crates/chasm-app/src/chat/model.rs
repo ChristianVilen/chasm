@@ -2097,6 +2097,7 @@ mod tests {
                         always: None,
                         options: None,
                         subagent: None,
+                        flagged: None,
                     },
                     resolution,
                 },
@@ -2123,6 +2124,7 @@ mod tests {
                     Some(Resolution::Denied {
                         action: None,
                         message: None,
+                        sent_back: false,
                     }),
                 ),
                 request(6, Some(Resolution::Refused {})),
@@ -2479,6 +2481,7 @@ mod tests {
                         always: None,
                         options: None,
                         subagent: None,
+                        flagged: None,
                     },
                     resolution: resolution.clone(),
                 },

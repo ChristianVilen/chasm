@@ -1126,6 +1126,7 @@ impl Mapper {
                     options: None,
                     // A subagent's own call names the subagent's task.
                     subagent: text(&request["agent_id"]).map(TaskId),
+                    flagged: flagged(request),
                 },
             ),
             _ => (
@@ -1274,6 +1275,7 @@ impl Mapper {
             Resolution::Denied {
                 action: None,
                 message: message("error", response),
+                sent_back: false,
             }
         } else {
             match answer["behavior"].as_str() {
@@ -1293,6 +1295,8 @@ impl Mapper {
                 Some("deny") => Resolution::Denied {
                     action: None,
                     message: message("message", answer),
+                    // Only chasm's own answers say that no person gave them.
+                    sent_back: answer["decisionClassification"] == DECIDED_BY_HOST,
                 },
                 _ => return,
             }
@@ -1900,6 +1904,43 @@ pub fn command_prompt(text: &str) -> Option<String> {
         Some(args) => format!("{name} {args}"),
         None => name.to_owned(),
     })
+}
+
+/// What a permission answer's `decisionClassification` says when the host
+/// decided by itself, with nobody asked.
+pub const DECIDED_BY_HOST: &str = "config";
+
+/// Why Claude's safety check holds a shell command that Claude may be able
+/// to write so that the check can verify it: a delete of what the check
+/// can't pin down, or a command it couldn't finish checking.
+///
+/// `classifier_approvable` is there only when a safety check asks, by
+/// itself or for one part of a compound command (`subcommandResults`), and
+/// false when a person has to answer it. Left to the user are the checks
+/// that no rewriting answers, or that the user set up: other tools' (files
+/// Claude protects, a file sent to a connector, a message to another
+/// machine), those `decision_reason_code` names otherwise (reads outside
+/// the working directories), and calls an ask rule or a hook asks about as
+/// well.
+fn flagged(request: &Value) -> Option<String> {
+    let shell = matches!(
+        request["tool_name"].as_str(),
+        Some("Bash" | "PowerShell" | "Monitor")
+    );
+    let check = matches!(
+        request["decision_reason_type"].as_str(),
+        Some("safetyCheck" | "subcommandResults")
+    ) && request["classifier_approvable"] == false
+        && matches!(
+            request["decision_reason_code"].as_str(),
+            None | Some("wide_removal")
+        );
+    let asked_otherwise = !request["matched_ask_rule"].is_null()
+        || request["hook_asked"] == true
+        || request["requires_user_interaction"] == true;
+    (shell && check && !asked_otherwise)
+        .then(|| text(&request["decision_reason"]))
+        .flatten()
 }
 
 /// The allow rules among a `can_use_tool` request's suggested permission

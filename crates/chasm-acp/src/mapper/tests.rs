@@ -758,6 +758,7 @@ fn permission_requests_are_approvals_resolved_by_the_written_answer() {
             Resolution::Denied {
                 action: None,
                 message: None,
+                sent_back: false,
             },
         ),
         (
@@ -800,6 +801,7 @@ fn permission_requests_are_approvals_resolved_by_the_written_answer() {
                         reject: Some("no".into()),
                     }),
                     subagent: None,
+                    flagged: None,
                 },
             }
         );

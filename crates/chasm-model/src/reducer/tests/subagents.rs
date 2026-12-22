@@ -555,6 +555,7 @@ fn a_run_ending_stops_its_subagents_and_makes_no_report() {
             always: None,
             options: None,
             subagent: Some(task_id("a1")),
+            flagged: None,
         },
     });
     assert_eq!(
@@ -1007,6 +1008,7 @@ fn replay_from_any_checkpoint_agrees_with_one_fold() {
             how: Resolution::Denied {
                 action: None,
                 message: None,
+                sent_back: false,
             },
         },
         step("a1", "t2", StepKind::Command, StepState::Failed),
@@ -1410,6 +1412,7 @@ fn steps_are_taken_in_order_and_settled_by_name() {
         how: Resolution::Denied {
             action: None,
             message: None,
+            sent_back: false,
         },
     });
     f.ev(step("a1", "t4", StepKind::Edit, StepState::Denied));
@@ -1708,6 +1711,7 @@ fn the_step_an_approval_names_is_the_one_waiting() {
         how: Resolution::Denied {
             action: None,
             message: None,
+            sent_back: false,
         },
     });
     assert_eq!(tape_of(&f, "a1").steps[3].state, StepState::Denied);

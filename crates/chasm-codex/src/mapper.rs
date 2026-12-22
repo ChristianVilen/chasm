@@ -525,6 +525,7 @@ impl CodexMapper {
             None if declined => Resolution::Denied {
                 action: None,
                 message: None,
+                sent_back: false,
             },
             Some(decision @ ("accept" | ACCEPT_FOR_SESSION)) => Resolution::Approved {
                 action: None,
@@ -535,6 +536,7 @@ impl CodexMapper {
             Some(_) => Resolution::Denied {
                 action: None,
                 message: None,
+                sent_back: false,
             },
             None => Resolution::Answered {
                 action: None,
@@ -1622,6 +1624,7 @@ impl CodexMapper {
                     always: offered.then(always),
                     options: None,
                     subagent: None,
+                    flagged: None,
                 }
             }
             "item/fileChange/requestApproval" => {
@@ -1640,6 +1643,7 @@ impl CodexMapper {
                     always: Some(always()),
                     options: None,
                     subagent: None,
+                    flagged: None,
                 }
             }
             "item/tool/requestUserInput" => match questions(&params["questions"]) {

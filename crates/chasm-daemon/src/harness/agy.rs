@@ -466,6 +466,7 @@ mod tests {
             always: None,
             options,
             subagent: None,
+            flagged: None,
         }
     }
 

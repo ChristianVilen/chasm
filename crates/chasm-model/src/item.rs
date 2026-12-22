@@ -1007,6 +1007,7 @@ mod subagent_tests {
                 always: None,
                 options: None,
                 subagent: Some(TaskId("a1".into())),
+                flagged: None,
             },
             opened_ms: 0,
         }];

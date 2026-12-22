@@ -30,6 +30,8 @@ The composer supports a few shortcuts that work consistently across harnesses:
 
 When an agent wants to run a shell command or edit files outside its current permission mode, Chasm pauses the turn and shows an inline approval card right above the composer. You can approve or deny the action directly from the card (or adjust the session's permission mode in the composer footer to grant more autonomy). When an agent asks a multiple-choice question, press `1`–`9` to pick an option directly (`Esc` leaves the composer if you're typing so digits pick again). A question shown inside the conversation doesn't pause the agent, so `Esc` still stops the turn there: press `Tab` in the composer to move to the question, then a digit to answer it.
 
+In **Bypass permissions** mode, agents run commands and edit files without asking. Claude Code still stops at a shell command it thinks might delete something it can't pin down, such as `rm -rf $DIR/*` when `$DIR` could be empty. Chasm sends such a command back to Claude without running it, so Claude can check it and write it more safely; the chat shows it as **Sent back to Claude**. If Claude, or one of its subagents, has three commands sent back in a row in one turn, Chasm asks you about the next one.
+
 ![Agent chat showing an inline command approval prompt and composer controls](../../assets/screenshots/approval.png)
 
 <p class="media-caption">Approve or deny commands inline, with model and mode controls right below.</p>

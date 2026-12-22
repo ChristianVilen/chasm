@@ -294,6 +294,7 @@ pub(crate) fn approval(n: &str) -> OpenRequest {
             always: None,
             options: None,
             subagent: Some(task_id(n)),
+            flagged: None,
         },
         opened_ms: STARTED_MS + 100_000,
     }

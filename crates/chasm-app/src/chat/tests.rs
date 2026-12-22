@@ -487,6 +487,7 @@ pub(super) fn approval(provider: &str, command: &str) -> chasm_model::OpenReques
             }),
             options: None,
             subagent: None,
+            flagged: None,
         },
         opened_ms: 0,
     }

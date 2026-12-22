@@ -271,6 +271,7 @@ impl State {
             }
         }
         (self.live.open_requests).retain(|r| r.req.subagent() != Some(task));
+        (self.live.sending_back).retain(|r| r.req.subagent() != Some(task));
     }
 
     /// Keeps the task and the report of open subagent item `id` telling

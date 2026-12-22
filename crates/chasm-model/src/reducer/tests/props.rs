@@ -386,6 +386,7 @@ impl Interp {
                         // Some a subagent asks, known or not.
                         subagent: (self.events.len().is_multiple_of(3))
                             .then(|| task_id(self.events.len() as u8)),
+                        flagged: None,
                     },
                 });
             }
@@ -411,6 +412,7 @@ impl Interp {
                     2 => Resolution::Denied {
                         action: None,
                         message: Some("no".into()),
+                        sent_back: false,
                     },
                     _ => Resolution::Cancelled {},
                 };

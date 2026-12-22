@@ -73,7 +73,9 @@
 //! - `can_use_tool`: `AskUserQuestion` becomes `Request::Question`, any
 //!   other tool `Request::Approval`. The answer chasm writes is echoed on
 //!   stdout as a `control_response`, which resolves it as approved,
-//!   answered or denied.
+//!   answered or denied. An approval carries the reason of a safety
+//!   check on a shell command as `flagged`, and a denial that says the
+//!   host decided it (`decisionClassification`) is one chasm sent back.
 //!
 //! Every other subtype opens a `Request::Unsupported` carrying the frame,
 //! for the session to refuse. `control_cancel_request` resolves an open
@@ -85,7 +87,7 @@ pub mod protocol;
 mod tools;
 
 pub use commands::initialize_commands;
-pub use mapper::{Mapper, command_prompt};
+pub use mapper::{DECIDED_BY_HOST, Mapper, command_prompt};
 pub use tools::{content_text, tool_kind};
 
 /// The models Claude's `initialize` answer lists, in its order, as its

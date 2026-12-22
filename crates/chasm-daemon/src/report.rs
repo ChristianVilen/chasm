@@ -1463,6 +1463,7 @@ mod tests {
                 always: None,
                 options: None,
                 subagent: None,
+                flagged: None,
             },
             opened_ms: NOW,
         });

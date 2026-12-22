@@ -1182,7 +1182,8 @@ fn a_question_answered_with_nothing_is_denied() {
         [
             Resolution::Denied {
                 action: None,
-                message: None
+                message: None,
+                sent_back: false,
             },
             Resolution::Answered {
                 action: None,
@@ -1224,7 +1225,8 @@ fn a_request_codex_withdrew_is_cancelled_and_an_answered_one_resolved() {
                 "0".to_owned(),
                 Resolution::Denied {
                     action: None,
-                    message: None
+                    message: None,
+                    sent_back: false,
                 }
             ),
             ("1".to_owned(), Resolution::Cancelled {}),

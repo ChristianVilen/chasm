@@ -280,6 +280,15 @@ pub(crate) trait HarnessDriver: Sync {
     /// takes, such as another harness's always-allow offer.
     fn reply(&self, provider: &str, req: &Request, reply: Reply<'_>) -> Option<Vec<u8>>;
 
+    /// The write sending the call that request `provider` asks about back
+    /// to the agent, which flagged it for `reason`: a denial that reads as
+    /// chasm's own, and leaves the turn running. `None` for a harness whose
+    /// requests are never
+    /// [flagged](chasm_model::Request::Approval::flagged).
+    fn send_back(&self, _provider: &str, _reason: &str) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Checks that the harness can still resume its session `native`, last
     /// run by `session`, restoring what it needs if it can: the check, a
     /// note on it, and the length of the transcript checked, if any.

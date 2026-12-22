@@ -1748,6 +1748,7 @@ mod tests {
                 always: None,
                 options: None,
                 subagent: None,
+                flagged: None,
             },
             opened_ms,
         }
@@ -1833,6 +1834,7 @@ mod tests {
                 always: None,
                 options: None,
                 subagent: Some(TaskId("b1".into())),
+                flagged: None,
             },
             opened_ms: 50,
         }];

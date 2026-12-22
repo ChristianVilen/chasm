@@ -126,7 +126,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::{CanonicalEvent, Delta, Resolution, RunOutcome, TurnOutcome};
+use crate::event::{CanonicalEvent, Delta, Request, Resolution, RunOutcome, TurnOutcome};
 use crate::id::TaskId;
 use crate::id::{AtKind, ItemId, RunSeq, ScopeId, TurnId};
 use crate::item::{Item, ItemBody, ItemKind, ItemStatus, Notice, ToolOutcome, ToolResult};
@@ -221,6 +221,26 @@ pub struct State {
     /// ([`CanonicalEvent::AnsweredLocally`]): it ends with no work time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answered_locally: Option<TurnId>,
+    /// Who asked each call sent back this turn, a subagent or the agent
+    /// itself (`None`), since the user last answered one of its flagged
+    /// calls: [`MAX_SENT_BACK`] each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sent_back: Vec<Option<TaskId>>,
+}
+
+/// How many flagged calls in a row chasm sends back to an agent, or to one
+/// of its subagents, in a turn. The user is asked about the next, so an
+/// agent that can't satisfy the check doesn't loop.
+pub const MAX_SENT_BACK: usize = 3;
+
+fn flagged(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::Approval {
+            flagged: Some(_),
+            ..
+        }
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -395,6 +415,7 @@ impl State {
                 if turn.run == run && self.live.last_turn.is_none_or(|last| turn > last) {
                     if !matches!(cause, crate::TurnCause::Steer { .. }) {
                         self.settle_retry(&mut out);
+                        self.sent_back.clear();
                     }
                     let replaced = std::mem::replace(&mut self.live.turn, TurnState::Idle {});
                     if matches!(cause, crate::TurnCause::Steer { .. })
@@ -574,12 +595,19 @@ impl State {
                 if id.run != run || self.is_known(&item_id) {
                     return out;
                 }
-                self.live.open_requests.push(OpenRequest {
+                let open = OpenRequest {
                     id: id.clone(),
                     req: req.clone(),
                     opened_ms: ev.at_ms,
-                });
-                self.step_asked(&req, StepState::Running, StepState::Waiting);
+                };
+                let sent_back = self.sends_back(&req);
+                if sent_back {
+                    self.sent_back.push(req.subagent().cloned());
+                    self.live.sending_back.push(open);
+                } else {
+                    self.live.open_requests.push(open);
+                    self.step_asked(&req, StepState::Running, StepState::Waiting);
+                }
                 let item = Item {
                     id: item_id,
                     scope: ScopeId::Main {},
@@ -590,7 +618,13 @@ impl State {
                     body: ItemBody::Request {
                         id,
                         req,
-                        resolution: None,
+                        // Nothing waits on the user, so it never reads as
+                        // a request that does.
+                        resolution: sent_back.then_some(Resolution::Denied {
+                            action: None,
+                            message: None,
+                            sent_back,
+                        }),
                     },
                 };
                 self.open_item(item, &mut out);
@@ -609,12 +643,29 @@ impl State {
                         Resolution::Denied { .. } => StepState::Denied,
                         _ => StepState::Running,
                     };
-                    asked = Some((req.clone(), to));
+                    let by_user = matches!(
+                        how,
+                        Resolution::Approved { .. }
+                            | Resolution::Denied {
+                                sent_back: false,
+                                ..
+                            }
+                    );
+                    asked = Some((req.clone(), to, by_user));
                     *resolution = Some(how);
                 }
+                let waited = self.live.open_requests.iter().any(|r| r.id == id);
                 self.live.open_requests.retain(|r| r.id != id);
-                if let Some((req, to)) = asked {
-                    self.step_asked(&req, StepState::Waiting, to);
+                self.live.sending_back.retain(|r| r.id != id);
+                if let Some((req, to, by_user)) = asked {
+                    let from = match waited {
+                        true => StepState::Waiting,
+                        false => StepState::Running,
+                    };
+                    self.step_asked(&req, from, to);
+                    if by_user && flagged(&req) {
+                        self.sent_back.retain(|by| by.as_ref() != req.subagent());
+                    }
                 }
                 self.close(ix, &mut out);
             }
@@ -966,6 +1017,18 @@ impl State {
         } else {
             out.push(open.into_upsert());
         }
+    }
+
+    /// Whether chasm sends `req` back to the agent instead of asking the
+    /// user: a call its safety check flagged while it bypasses permissions,
+    /// unless [`MAX_SENT_BACK`] of the same agent's went back already.
+    fn sends_back(&self, req: &Request) -> bool {
+        let mode = self.live.mode.as_deref().and_then(crate::AgentMode::parse);
+        let before = self
+            .sent_back
+            .iter()
+            .filter(|by| by.as_ref() == req.subagent());
+        flagged(req) && mode == Some(crate::AgentMode::Bypass) && before.count() < MAX_SENT_BACK
     }
 
     fn run_started(
@@ -1488,6 +1551,8 @@ impl State {
             self.live.last_worked_ms = self.worked_ms(at_ms);
         }
         self.live.open_requests.clear();
+        self.live.sending_back.clear();
+        self.sent_back.clear();
         self.live.rate_limit_rejection = None;
         // Nothing of a run fills its reports once it has ended.
         self.reports.clear();

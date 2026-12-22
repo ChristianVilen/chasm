@@ -456,6 +456,13 @@ pub enum Request {
         /// once, for a provider whose answer picks one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         options: Option<ApprovalOptions>,
+        /// Why the agent's own safety check holds this call, in its words,
+        /// when the agent may be able to write the call so that the check
+        /// passes it. While the agent bypasses permissions, chasm sends
+        /// such a call back to it instead of asking the user
+        /// ([`LiveState::sending_back`](crate::LiveState::sending_back)).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flagged: Option<String>,
     },
     Question {
         questions: Vec<Question>,
@@ -510,6 +517,7 @@ impl CanonicalEvent {
             "decline" => Resolution::Denied {
                 action: None,
                 message: None,
+                sent_back: false,
             },
             "cancel" => Resolution::Cancelled {},
             _ => return None,
@@ -628,6 +636,10 @@ pub enum Resolution {
         action: Option<ActionId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// chasm sent the call back by itself, for the agent to check and
+        /// write differently; the user wasn't asked.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sent_back: bool,
     },
     /// A question was answered. `answers` holds the answer to each
     /// question, in the questions' order, for an agent whose answer says:

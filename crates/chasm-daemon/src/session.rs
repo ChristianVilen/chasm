@@ -1213,7 +1213,9 @@ impl Actor {
             live.turn.clone(),
             live.last_turn,
             live.handshake.clone(),
-            live.open_requests.iter().map(|r| r.id.clone()).collect(),
+            (live.open_requests.iter().chain(&live.sending_back))
+                .map(|r| r.id.clone())
+                .collect(),
             live.choices_answered,
             self.projector().missed_steers().to_vec(),
             live.mode_answer.as_ref().map(|a| a.id.clone()),
