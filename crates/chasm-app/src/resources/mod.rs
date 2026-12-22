@@ -886,7 +886,7 @@ pub fn idle_agents<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -972,7 +972,7 @@ mod tests {
 
     const MB: u64 = 1024 * 1024;
 
-    pub(super) fn job(owner: JobOwner, role: JobRole, pid: i32, footprint: u64) -> Job {
+    pub(crate) fn job(owner: JobOwner, role: JobRole, pid: i32, footprint: u64) -> Job {
         Job {
             owner,
             worktree: None,
@@ -1002,7 +1002,7 @@ mod tests {
         j
     }
 
-    pub(super) fn snapshot(jobs: Vec<Job>, pressure: Option<MemoryPressure>) -> JobsSnapshot {
+    pub(crate) fn snapshot(jobs: Vec<Job>, pressure: Option<MemoryPressure>) -> JobsSnapshot {
         JobsSnapshot {
             daemon_footprint: None,
             sampled_at_ms: 0,

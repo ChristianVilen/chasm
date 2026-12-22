@@ -228,9 +228,10 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .is_some_and(|w| w.project == project.group.id);
     // No line in any card, as a quiet card shows none.
     let quiet = project.lines().next().is_none();
+    let inactive = !current && project.inactive(cx.props.ops, cx.props.ports, cx.props.mark);
     let (color, weight) = match () {
-        _ if project.empty && current => (style::text2(), FontWeight::MEDIUM),
-        _ if project.empty => (style::faint(), FontWeight::MEDIUM),
+        _ if inactive => (style::faint(), FontWeight::MEDIUM),
+        _ if project.empty => (style::text2(), FontWeight::MEDIUM),
         _ if quiet => (style::muted(), FontWeight::MEDIUM),
         _ if current => (style::text(), FontWeight::SEMIBOLD),
         _ => (style::text2(), FontWeight::SEMIBOLD),
@@ -390,8 +391,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
         .map(|d| {
-            let faded = project.empty && !current;
-            let image = (cx.props.icons).map(|icons| project_icon(project.group, icons, faded));
+            let image = (cx.props.icons).map(|icons| project_icon(project.group, icons, inactive));
             // A single click on it folds the project.
             let folds = |d: Div| {
                 let id = format!("fold-{}", project.group.id.0);

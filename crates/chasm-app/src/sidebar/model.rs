@@ -351,6 +351,20 @@ impl ShellRow {
                 | TerminalLifecycle::Blocked { .. }
         )
     }
+
+    /// Whether it runs something, or couldn't start or be reached: a shell
+    /// at its prompt and one that exited are at rest.
+    pub fn busy(&self) -> bool {
+        match self.lifecycle {
+            TerminalLifecycle::Starting {} | TerminalLifecycle::Running {} => {
+                self.program.is_some()
+                    || (self.foreground.as_deref())
+                        .is_some_and(|f| chasm_protocol::project_close_command(f).is_some())
+            }
+            TerminalLifecycle::Blocked { .. } | TerminalLifecycle::Failed { .. } => true,
+            TerminalLifecycle::Exited { .. } => false,
+        }
+    }
 }
 
 /// The setup of the new worktree a session was made in, which holds the

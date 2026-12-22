@@ -64,6 +64,10 @@ use chasm_protocol::{
 use super::folds::Folds;
 use super::model::{AgentRow, ProjectGroup, ShellRow, SidebarModel, WorktreeGroup};
 use super::traversal::Key;
+use super::{Mark, WorktreeOp, agent_glyph_tone};
+use crate::icons::Icon;
+use crate::resources::Ports;
+use crate::style::GlyphTone;
 use crate::workspace::{self, Selection};
 
 /// The lines with a shortcut number, from 1.
@@ -308,6 +312,39 @@ impl<'a> FocusProject<'a> {
     /// list under it, so nothing to fold.
     pub fn bare(&self) -> bool {
         self.empty && self.cards.is_empty()
+    }
+
+    /// Whether its heading is dim: it is empty, or nothing in it runs or
+    /// asks for the user. Its agents have all stopped calmly, its shells
+    /// are at their prompts with nothing new to see, and no worktree of its
+    /// merges or is being removed, or failed to.
+    pub fn inactive(
+        &self,
+        ops: &HashMap<WorktreeRef, WorktreeOp>,
+        ports: &Ports,
+        mark: &dyn Fn(TerminalId) -> Mark,
+    ) -> bool {
+        let stopped = |a: &AgentLine| {
+            agent_glyph_tone(a.row) == (Icon::StatusStopped, GlyphTone::Faint)
+                && ports.agent(a.id, &[]).is_empty()
+        };
+        let at_rest = |s: &ShellRow| {
+            !s.busy() && mark(s.id) == Mark::None && ports.window(&[s.id]).is_empty()
+        };
+        let strays =
+            self.cards.iter().any(|c| c.strays) || self.former.iter().any(|c| c.removed.is_some());
+        // Every shell, as one split beside an agent has no line.
+        let mut shells = (self.group.worktrees.iter())
+            .flat_map(|w| &w.shells)
+            .chain(&self.group.loose_shells);
+        self.empty
+            || !strays
+                && self.lines().all(|l| match &l.kind {
+                    LineKind::Agent(a) => stopped(a),
+                    LineKind::Window(_) | LineKind::Shell(_) => true,
+                })
+                && shells.all(at_rest)
+                && !ops.keys().any(|w| w.project == self.group.id)
     }
 
     /// Its agents, each once, in line order, folded workers included.
@@ -2181,6 +2218,210 @@ mod tests {
         assert_eq!(shown(Some(&folds), &order), listed(true));
         // Not kept, it has nothing to list it by.
         assert_eq!(shown(None, &[]), None);
+    }
+
+    /// What a test of [`FocusProject::inactive`] has besides rows.
+    #[derive(Default)]
+    struct Around {
+        windows: Vec<Window>,
+        strays: Vec<WorktreeRef>,
+        ops: HashMap<WorktreeRef, WorktreeOp>,
+        ports: Ports,
+        mark: Mark,
+    }
+
+    /// Whether the project, kept and of `rows`, is inactive, which folding
+    /// it doesn't change.
+    fn inactive(rows: Vec<Row>, around: Around) -> bool {
+        let m = model(&[project(), rows].concat());
+        let v = view(vec![("/a", around.windows)]);
+        let mut folded = Folds::default();
+        folded.folded.insert(ProjectId("p".into()));
+        let [open, folded] = [None, Some(&folded)].map(|folds| {
+            let shown = Presentation {
+                folds,
+                order: &[ProjectId("p".into())],
+                strays: &around.strays,
+                ..Default::default()
+            };
+            FocusModel::build(&m, Some(&v), shown).projects[0].inactive(
+                &around.ops,
+                &around.ports,
+                &|_| around.mark,
+            )
+        });
+        assert_eq!(open, folded);
+        open
+    }
+
+    fn stopped(n: u16) -> SessionSummary {
+        summary(n, "/a", crate::sidebar::model::ended_status())
+    }
+
+    #[test]
+    fn a_project_is_inactive_while_its_agents_are_all_stopped() {
+        let with = |rows| inactive(rows, Around::default());
+        let one = || Row::Session(stopped(1));
+        assert!(with(vec![]));
+        assert!(with(vec![one()]));
+        assert!(with(vec![one(), Row::Session(stopped(2))]));
+
+        // Beside any other agent it is active.
+        let ended = |status, starting| SessionStatus::Ended {
+            outcome: chasm_model::RunOutcome::Exited {
+                status: Some(status),
+                signal: None,
+            },
+            at_ms: 0,
+            stopped: false,
+            rebooted: false,
+            starting,
+            lost: false,
+        };
+        for status in [
+            SessionStatus::New {},
+            SessionStatus::Idle {},
+            SessionStatus::Working {},
+            SessionStatus::Blocked {},
+            SessionStatus::Failed {
+                message: "error".into(),
+            },
+            ended(0, true),
+            ended(1, false),
+        ] {
+            let other = session(2, "/b", status.clone());
+            assert!(!with(vec![one(), other]), "{status:?}");
+        }
+        for effective_attention in [
+            done(1),
+            approval(1),
+            cause(AttentionReason::Question {}, 1),
+            cause(AttentionReason::RunLost { interrupt: None }, 1),
+        ] {
+            let agent = SessionSummary {
+                effective_attention,
+                ..stopped(1)
+            };
+            assert!(!with(vec![Row::Session(agent.clone())]), "{agent:?}");
+        }
+        let failed = SessionSummary {
+            last_turn_failed: true,
+            ..stopped(1)
+        };
+        assert!(!with(vec![Row::Session(failed)]));
+    }
+
+    #[test]
+    fn terminals_keep_a_project_active_while_they_run_something() {
+        let shell = |change: &dyn Fn(&mut TerminalRow)| {
+            let mut row = terminal(1, "/a");
+            if let Row::Terminal(t) = &mut row {
+                change(t);
+            }
+            row
+        };
+        let exited = TerminalLifecycle::Exited {
+            status: Some(0),
+            signal: None,
+        };
+        let failed = TerminalLifecycle::Failed {
+            message: "error".into(),
+        };
+        let command = || {
+            Some(chasm_protocol::TerminalCommand {
+                command: "npm run dev".into(),
+                name: None,
+            })
+        };
+        let cases = [
+            ("at its prompt", shell(&|_| ()), true),
+            (
+                "running vim",
+                shell(&|t| t.foreground = Some("vim".into())),
+                false,
+            ),
+            // What runs it is a shell.
+            ("made to run", shell(&|t| t.command = command()), false),
+            (
+                "exited",
+                shell(&|t| {
+                    t.command = command();
+                    t.lifecycle = exited.clone();
+                }),
+                true,
+            ),
+            ("failed", shell(&|t| t.lifecycle = failed.clone()), false),
+        ];
+        for (what, row, dim) in cases {
+            // In a tab of its own, split beside the agent, and without one.
+            for windows in [
+                vec![window(1, &[agent(1)]), window(2, &[term(1)])],
+                vec![window(1, &[agent(1), term(1)])],
+            ] {
+                let around = Around {
+                    windows,
+                    ..Default::default()
+                };
+                let rows = vec![Row::Session(stopped(1)), row.clone()];
+                assert_eq!(inactive(rows, around), dim, "{what}");
+            }
+            assert_eq!(inactive(vec![row], Around::default()), dim, "{what}");
+        }
+        for mark in [Mark::Command, Mark::Bell] {
+            let around = Around {
+                mark,
+                ..Default::default()
+            };
+            assert!(!inactive(vec![terminal(1, "/a")], around), "{mark:?}");
+        }
+    }
+
+    #[test]
+    fn processes_and_merges_keep_a_project_of_stopped_agents_active() {
+        use chasm_protocol::{JobOwner, JobRole, Port};
+        let with = |around| {
+            let rows = vec![Row::Session(stopped(1)), terminal(1, "/a")];
+            inactive(rows, around)
+        };
+        for owner in [
+            JobOwner::Agent { session: sid(1) },
+            JobOwner::Terminal { terminal: tid(1) },
+        ] {
+            use crate::resources::tests::{job, snapshot};
+            let mut server = job(owner, JobRole::Command {}, 1, 0);
+            server.ports.push(Port {
+                port: 3000,
+                web: Some(true),
+                named_url: None,
+            });
+            let around = Around {
+                ports: Ports::of(&snapshot(vec![server], None)),
+                ..Default::default()
+            };
+            assert!(!with(around));
+        }
+        assert!(!with(Around {
+            strays: vec![wt("/b")],
+            ..Default::default()
+        }));
+        let merging = |worktree| Around {
+            ops: HashMap::from([(
+                worktree,
+                WorktreeOp {
+                    state: crate::sidebar::WorktreeOpState::Merging,
+                    detail: String::new(),
+                    sheet: false,
+                    merge: None,
+                },
+            )]),
+            ..Default::default()
+        };
+        assert!(!with(merging(wt("/b"))));
+        let elsewhere = WorktreeRef {
+            project: ProjectId("q".into()),
+            path: "/q".into(),
+        };
+        assert!(with(merging(elsewhere)));
     }
 
     #[test]
