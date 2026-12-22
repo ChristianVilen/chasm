@@ -75,6 +75,8 @@ The panel shows a file tree alongside a syntax-highlighted diff (unified or side
 - **Uncommitted changes:** working tree edits not yet committed
 - **Turn changes:** changes made during a single agent turn, with controls to step backward and forward through turns
 
+Drag the panel's left edge to change its width, or double-click the edge to go back to the default. Chasm remembers the width as a share of the window.
+
 Clicking a file link in a chat opens that file directly in the panel's read-only viewer at the cited line, and you can toggle straight to its diff if the branch modified it.
 
 To give targeted feedback, click any line in the diff to write an inline comment. Press `↩` or click **Add comment** to collect it. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send to** followed by the agent's name to deliver all of them as one structured prompt.

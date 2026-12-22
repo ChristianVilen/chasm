@@ -36,20 +36,21 @@ use chasm_ui::reveal::Reveal;
 use chasm_ui::selectable::{Scroller, TextSelection};
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, CursorStyle, Div, DragMoveEvent, ElementId,
-    EmptyView, Entity, EntityId, Focusable as _, FollowMode, Global, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful,
-    Window, canvas, div, list, prelude::*, px, relative,
+    AnimationExt as _, AnyElement, App, Context, Div, DragMoveEvent, ElementId, EmptyView, Entity,
+    EntityId, Focusable as _, FollowMode, Global, ListAlignment, ListOffset, ListState,
+    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful, Window,
+    canvas, div, list, prelude::*, px, relative,
 };
-use serde_json::{Map, Value};
 
 use super::ChatView;
 use super::model::{self, Row};
 use super::output::{Output, whole_text};
 use super::reveal::Shown;
 use super::ui;
+use crate::display_blob;
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
+use crate::side_line::side_line;
 use crate::style;
 use crate::style::Typed as _;
 use crate::subagents::{self, Subagent, TapeForm};
@@ -192,9 +193,6 @@ pub(super) fn pane_max_width(rem: Pixels) -> Pixels {
 /// chosen: what each has at the half where the pane first goes beside
 /// the conversation.
 const MIN_SIDE: gpui::Rems = style::r(380.);
-/// How wide the strip that drags the line is: its 1 px line and 4 px to
-/// either side, as a split's divider.
-const GRAB: f32 = 9.;
 /// The key of the `display` blob the chosen width is kept under.
 const WIDTH_KEY: &str = "subagent_pane_width";
 
@@ -221,28 +219,14 @@ impl PaneWidth {
     /// The width kept in a `display` blob; none when it has none or isn't
     /// readable.
     pub fn parse(blob: Option<&str>) -> Self {
-        let width = blob
-            .and_then(|b| serde_json::from_str::<Value>(b).ok())
-            .and_then(|v| v.get(WIDTH_KEY)?.as_u64())
-            .and_then(|w| u32::try_from(w).ok());
-        Self(width)
+        let width = display_blob::number(blob, WIDTH_KEY);
+        Self(width.and_then(|w| u32::try_from(w).ok()))
     }
 
     /// `blob` with this width in it, none for the default, and the rest
     /// kept; `None` if `blob` isn't a JSON object, which it would lose.
     pub fn patch(self, blob: Option<&str>) -> Option<String> {
-        let mut root = match blob {
-            None => Map::new(),
-            Some(b) => match serde_json::from_str::<Value>(b).ok()? {
-                Value::Object(root) => root,
-                _ => return None,
-            },
-        };
-        match self.0 {
-            None => root.remove(WIDTH_KEY),
-            Some(w) => root.insert(WIDTH_KEY.into(), w.into()),
-        };
-        Some(Value::Object(root).to_string())
+        display_blob::with_number(blob, WIDTH_KEY, self.0.map(u64::from))
     }
 }
 
@@ -395,33 +379,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let view = cx.entity_id();
-        let group = SharedString::from("agent-pane-line");
-        div()
-            .id("agent-pane-line")
-            .debug_selector(|| "agent-pane-line".to_owned())
-            .group(group.clone())
-            .absolute()
-            .occlude()
-            .top_0()
-            .bottom_0()
-            // The border is the pane's first pixel; the strip centres on
-            // it.
-            .left(px(-1. - (GRAB - 1.) / 2.))
-            .w(px(GRAB))
-            .flex()
-            .justify_center()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .child(
-                div()
-                    .w(px(1.))
-                    .h_full()
-                    .bg(if dragging {
-                        style::stripe()
-                    } else {
-                        style::border()
-                    })
-                    .group_hover(group, |s| s.bg(style::stripe())),
-            )
+        side_line("agent-pane-line", dragging)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {

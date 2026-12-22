@@ -227,7 +227,7 @@ impl Shell {
             && self.prefix.is_armed()
             && self.popup.is_none()
         {
-            match self.leader_blocked(next, cx) {
+            match self.leader_blocked(next, window, cx) {
                 Some(why) => {
                     self.cancel_prefix(window, cx);
                     self.hint(why, cx);
@@ -284,7 +284,7 @@ impl Shell {
                 }
                 // A pane at the edge has nothing to swap with: the key
                 // does nothing and the mode stays on.
-                if self.blocked(cmd, cx).is_none() {
+                if self.key_blocked(cmd, window, cx).is_none() {
                     self.run(cmd, window, cx);
                 }
                 cx.notify();
@@ -302,12 +302,21 @@ impl Shell {
         }
     }
 
+    /// Why `cmd` can't run from where the prefix was armed: in the changes
+    /// panel, the resize keys need no second pane.
+    fn key_blocked(&self, cmd: prefix::Cmd, window: &Window, cx: &App) -> Option<SharedString> {
+        match self.resizes_changes(cmd, window, cx) {
+            true => None,
+            false => self.blocked(cmd, cx),
+        }
+    }
+
     /// Why no key after `leader` can do anything here, as when there is
     /// one pane to resize; `None` if one can.
-    fn leader_blocked(&self, leader: &Leader, cx: &App) -> Option<SharedString> {
+    fn leader_blocked(&self, leader: &Leader, window: &Window, cx: &App) -> Option<SharedString> {
         let mut why = None;
         for (_, cmd) in self.keymap.keys_after(leader) {
-            let text = self.blocked(cmd, cx)?;
+            let text = self.key_blocked(cmd, window, cx)?;
             why.get_or_insert(text);
         }
         why

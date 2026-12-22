@@ -265,6 +265,11 @@ impl Shell {
             {
                 return;
             }
+            // With the keys, the changes panel is what the resize keys
+            // size, rather than the pane beside it.
+            Cmd::Resize(direction) if self.resizes_changes(cmd, window, cx) => {
+                return self.step_changes_line(direction, window, cx);
+            }
             // Find acts on what has focus: the chat, the terminal or the
             // changes panel.
             Cmd::Find => return self.dispatch_find(Find::Open, window, cx),

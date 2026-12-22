@@ -32,7 +32,7 @@ Press and release the prefix key, then press the command key. Press the prefix k
 A few prefix keys lead a two-key sequence:
 
 - **`a` for agents:** Bare keys act on shells (`c`, `v`, `s`); prefixing with `a` acts on agents (`a c` new agent tab, `a v` / `a s` agent splits, `a n` new worktree with agent, `a i` agent in…).
-- **`r` to resize (sticky):** Press `<prefix> r`, then tap `h`/`j`/`k`/`l` or arrow keys repeatedly to move dividers. Press any other key to exit resize mode.
+- **`r` to resize (sticky):** Press `<prefix> r`, then tap `h`/`j`/`k`/`l` or arrow keys repeatedly to move dividers. While the Changes panel has focus, left and right move its edge instead. Press any other key to exit resize mode.
 - **`m` to move/swap (sticky):** Press `<prefix> m`, then tap `h`/`j`/`k`/`l` (or arrows, `b`/`n`) to swap panes, or `u`/`d` to move the current project up or down in the sidebar.
 
 If you prefer direct shortcuts only, you can disable the prefix key by setting `keys.prefix_key: none` in [Configuration](/configuration/).

@@ -9,6 +9,7 @@
 mod archive;
 mod banners;
 mod browser;
+mod changes_split;
 mod chosen;
 mod command_popup;
 mod commands;
@@ -596,6 +597,8 @@ pub struct Shell {
     pane_width: chat::PaneWidth,
     /// The changes panel's tree's share, as dragged.
     tree_share: crate::changes::TreeShare,
+    /// The changes panel's share of the window, and its line's drag.
+    changes_split: changes_split::ChangesSplit,
     /// The changes panel's toolbar choices as last read or stored, which
     /// the panels' global follows.
     changes_prefs: crate::changes::ChangesPrefs,
@@ -1017,6 +1020,7 @@ impl Shell {
             display_dirty: false,
             pane_width: chat::PaneWidth::default(),
             tree_share: crate::changes::TreeShare::default(),
+            changes_split: Default::default(),
             changes_prefs: Default::default(),
             display_seen: None,
             display_sent: None,
@@ -1505,6 +1509,8 @@ impl Shell {
                 terminal_size.offset = text_size::parse_terminal(view.display.as_deref());
                 self.pane_width = chat::PaneWidth::parse(view.display.as_deref());
                 self.tree_share = crate::changes::TreeShare::parse(view.display.as_deref());
+                self.changes_split.share =
+                    changes_split::PanelShare::parse(view.display.as_deref());
                 self.changes_prefs = crate::changes::ChangesPrefs::parse(view.display.as_deref());
                 self.sidebar_hidden = sidebar::hidden_in(view.display.as_deref());
                 self.sort_choice = sidebar::SortChoice::read(view.display.as_deref());
@@ -2439,6 +2445,7 @@ impl Shell {
             .and_then(|blob| text_size::patch_terminal(self.terminal_size.offset, Some(&blob)))
             .and_then(|blob| self.pane_width.patch(Some(&blob)))
             .and_then(|blob| self.tree_share.patch(Some(&blob)))
+            .and_then(|blob| self.changes_split.share.patch(Some(&blob)))
             .and_then(|blob| self.changes_prefs.patch(Some(&blob)))
             .and_then(|blob| sidebar::patch_hidden(self.sidebar_hidden, Some(&blob)))
             .and_then(|blob| sidebar::SortChoice::patch(self.sort_choice, Some(&blob)))
@@ -3876,22 +3883,10 @@ impl Shell {
                 .child(div().flex_1().min_h_0().child(changes.clone()));
         }
         let main = self.main_area(window, cx);
-        let Some(changes) = self.shown_changes() else {
-            return main;
-        };
-        div().flex_1().min_w_0().h_full().flex().child(main).child(
-            div()
-                .flex_none()
-                .w(relative(0.45))
-                .min_w(style::r(320.))
-                .h_full()
-                .flex()
-                .flex_col()
-                .border_l_1()
-                .border_color(style::border())
-                .children(self.changes_title_row())
-                .child(div().flex_1().min_h_0().child(changes.clone())),
-        )
+        match self.shown_changes().cloned() {
+            Some(changes) => self.beside_changes(main, changes, window, cx),
+            None => main,
+        }
     }
 
     /// A worktree's tab strip at the window's top edge, what the window
@@ -4644,12 +4639,14 @@ impl Shell {
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
                 this.release_drag(event.position, cx);
                 this.release_browser_divider(event, cx);
+                this.release_changes_line(event.position.x, cx);
             }))
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
                     this.release_drag(event.position, cx);
                     this.release_browser_divider(event, cx);
+                    this.release_changes_line(event.position.x, cx);
                 }),
             )
             // A click disarms the prefix and goes on to what it clicked.

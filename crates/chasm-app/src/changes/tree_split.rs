@@ -13,9 +13,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{Bounds, CursorStyle, DragMoveEvent, EmptyView, EntityId, Global, MouseUpEvent};
-use serde_json::{Map, Value};
 
 use super::*;
+use crate::display_blob;
 
 /// A row of the tree, in design pixels.
 pub(super) const ROW: f32 = 22.;
@@ -44,7 +44,7 @@ impl Global for TreeShare {}
 
 impl TreeShare {
     fn of(share: f32) -> Self {
-        Self(Some((share.clamp(0., 1.) * 1000.).round() as u16))
+        Self(Some(display_blob::thousandths(share)))
     }
 
     fn get(self) -> Option<f32> {
@@ -54,30 +54,14 @@ impl TreeShare {
     /// The share kept in a `display` blob; none when it has none or isn't
     /// readable.
     pub fn parse(blob: Option<&str>) -> Self {
-        let share = blob
-            .and_then(|b| serde_json::from_str::<Value>(b).ok())
-            .and_then(|v| v.get(SHARE_KEY)?.as_u64())
-            .and_then(|s| u16::try_from(s).ok())
-            .filter(|s| *s <= 1000);
-        Self(share)
+        Self(display_blob::share(blob, SHARE_KEY))
     }
 
     /// `blob` with this share in it, none for the automatic height, and
     /// the rest kept; `None` if `blob` isn't a JSON object, which it would
     /// lose.
     pub fn patch(self, blob: Option<&str>) -> Option<String> {
-        let mut root = match blob {
-            None => Map::new(),
-            Some(b) => match serde_json::from_str::<Value>(b).ok()? {
-                Value::Object(root) => root,
-                _ => return None,
-            },
-        };
-        match self.0 {
-            None => root.remove(SHARE_KEY),
-            Some(s) => root.insert(SHARE_KEY.into(), s.into()),
-        };
-        Some(Value::Object(root).to_string())
+        display_blob::with_number(blob, SHARE_KEY, self.0.map(u64::from))
     }
 }
 
