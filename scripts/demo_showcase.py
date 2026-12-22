@@ -2,7 +2,7 @@
 
 Run by demo-app inside the demo's isolated environment (HOME is the
 fixture's own), as `demo_showcase.py FIXTURE ROOT CLOCK`. It writes three
-invented projects with real git history and worktrees under ~/code, the
+invented projects with icons, real git history and worktrees under ~/code, the
 fake agents' scripts, a fake gh, past sessions for History, and a config
 whose terminals play scripted output; then it starts chasmd and plays each
 session's scripted turns with the demo clock set to when they happened.
@@ -210,6 +210,14 @@ HANDBOOK_FILES = {
 }
 
 
+# Where each project keeps the icon the sidebar finds.
+ICONS = {
+    "lumen": "public/favicon.svg",
+    "ferrite": "assets/icon.svg",
+    "handbook": "public/favicon.svg",
+}
+
+
 def repositories():
     lumen, ferrite, handbook = CODE / "lumen", CODE / "ferrite", CODE / "handbook"
     for repo, files, origin, start in (
@@ -219,7 +227,8 @@ def repositories():
     ):
         run("git", "init", "-q", "-b", "main", repo)
         git(repo, "config", "core.hooksPath", "/dev/null")
-        commit(repo, files, "initial commit", NOW - start)
+        icon = (ROOT / f"scripts/demo_icons/{repo.name}.svg").read_text()
+        commit(repo, {**files, ICONS[repo.name]: icon}, "initial commit", NOW - start)
         git(repo, "remote", "add", "origin", f"git@github.com:{origin}.git")
     commit(
         lumen,
