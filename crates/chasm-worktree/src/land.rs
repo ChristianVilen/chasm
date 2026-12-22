@@ -688,7 +688,7 @@ fn ensure_on(tools: &Tools, dir: &Path, branch: &str) -> Result<(), String> {
 }
 
 /// The marker of a rebase, merge or cherry-pick under way in `dir`.
-fn operation_under_way(tools: &Tools, dir: &Path) -> Result<Option<&'static str>, String> {
+pub fn operation_under_way(tools: &Tools, dir: &Path) -> Result<Option<&'static str>, String> {
     for marker in [
         "rebase-merge",
         "rebase-apply",
@@ -815,15 +815,28 @@ pub fn stopped_rebase(tools: &Tools, dir: &Path) -> Option<Vec<String>> {
     Some(files.lines().map(str::to_owned).collect())
 }
 
-/// Rebases the worktree's branch onto `onto`, else its base as `land`
-/// finds it. Refuses uncommitted changes.
-pub fn rebase(
+/// A rebase to do, with nothing touched yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebasePlan {
+    /// None when HEAD is detached.
+    pub branch: Option<String>,
+    /// The revision to rebase onto, and its commit.
+    pub onto: String,
+    pub target: String,
+    /// HEAD.
+    pub before: String,
+    /// HEAD has `target` already.
+    pub up_to_date: bool,
+}
+
+/// The rebase of the worktree's branch onto `onto`, else its base as `land`
+/// finds it. Doesn't look at uncommitted changes.
+pub fn rebase_plan(
+    tools: &Tools,
     project: &Project,
     worktree: &Worktree,
     onto: Option<&str>,
-    ctx: &mut StepCtx<'_>,
-) -> Result<Rebased, StepError> {
-    let tools = ctx.tools;
+) -> Result<RebasePlan, StepError> {
     let dir = &worktree.path;
     if dir == &project.root {
         return Err(fail("that is the project's main worktree"));
@@ -853,18 +866,47 @@ pub fn rebase(
             .ok_or_else(|| fail(format!("{rev} names no commit")))
     };
     let target = commit(&onto)?;
-    ensure_clean(tools, dir, branch.as_deref(), "it").map_err(fail)?;
     let before = commit("HEAD")?;
     let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let up_to_date = merge::is_ancestor(tools, dir, &target, &before, by)
         .ok_or_else(|| fail("git couldn't tell how the two relate"))?;
-    let count = |head: &str| {
-        let range = format!("{target}..{head}");
-        git::maybe(tools, dir, ["rev-list", "--count", range.as_str()])
-            .ok()
-            .flatten()
-            .and_then(|n| n.trim().parse().ok())
-    };
+    Ok(RebasePlan {
+        branch,
+        onto,
+        target,
+        before,
+        up_to_date,
+    })
+}
+
+/// The commits `head` has beyond `base`, if git can count them.
+pub fn commits_beyond(tools: &Tools, dir: &Path, base: &str, head: &str) -> Option<u64> {
+    let range = format!("{base}..{head}");
+    git::maybe(tools, dir, ["rev-list", "--count", range.as_str()])
+        .ok()
+        .flatten()
+        .and_then(|n| n.trim().parse().ok())
+}
+
+/// Rebases the worktree's branch onto `onto`, else its base as `land`
+/// finds it. Refuses uncommitted changes.
+pub fn rebase(
+    project: &Project,
+    worktree: &Worktree,
+    onto: Option<&str>,
+    ctx: &mut StepCtx<'_>,
+) -> Result<Rebased, StepError> {
+    let tools = ctx.tools;
+    let dir = &worktree.path;
+    let RebasePlan {
+        branch,
+        onto,
+        target,
+        before,
+        up_to_date,
+    } = rebase_plan(tools, project, worktree, onto)?;
+    ensure_clean(tools, dir, branch.as_deref(), "it").map_err(fail)?;
+    let count = |head: &str| commits_beyond(tools, dir, &target, head);
     if up_to_date {
         return Ok(Rebased {
             branch,
@@ -876,7 +918,8 @@ pub fn rebase(
     }
     (ctx.on_line)(&format!("rebasing onto {onto}"));
     rebase_onto(tools, dir, &onto, None)?;
-    let after = commit("HEAD")?;
+    let after = (git::commit(tools, dir, "HEAD").map_err(fail)?)
+        .ok_or_else(|| fail("HEAD names no commit"))?;
     Ok(Rebased {
         commits: count(&after),
         after,

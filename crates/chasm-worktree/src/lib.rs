@@ -12,10 +12,14 @@
 //!   pushed, what would conflict, and a stopped rebase.
 //! - [`inspect`]: what removing a worktree would lose, and the token a
 //!   removal is checked against.
+//! - [`changeset`]: a worktree's uncommitted changes, kept as they are
+//!   before each path is rewritten, and put back path by path.
 //! - [`checkpoint`]: a worktree's files before a prompt, under
 //!   `refs/chasm/checkpoints/`, and putting them back.
 //! - [`snapshot`]: what a removal kept, under `refs/chasm/removed/`, and
 //!   restoring it as a new worktree.
+//! - [`publish`]: pushing a branch, and making one at a detached HEAD.
+//! - [`rebase`]: a stopped rebase, and changes set aside for one.
 //! - [`remove`]: the checked removal.
 //! - [`land`]: a worktree's branch merged into its base branch.
 //! - [`list`]: the worktrees with their base and state.
@@ -32,6 +36,7 @@
 // Children start through chasm_core::spawn (see clippy.toml), except in tests.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+pub mod changeset;
 pub mod checkpoint;
 pub mod config;
 pub mod create;
@@ -47,6 +52,8 @@ pub mod naming;
 pub mod panes;
 pub mod pr;
 pub mod procs;
+pub mod publish;
+pub mod rebase;
 pub mod remove;
 pub mod size;
 pub mod snapshot;
@@ -59,3 +66,17 @@ pub use hooks::{FailKind, StepCtx, StepError};
 pub use inspect::{Inspection, Token};
 pub use remove::{BranchOutcome, RemoveError, RemovePlan, RemoveStep, Removed};
 pub use snapshot::Snapshot;
+
+#[cfg(test)]
+mod testing;
+
+/// Called halfway through rewriting a worktree's files, with what is being
+/// rewritten: a test's place to end the process.
+#[doc(hidden)]
+pub static HALFWAY: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+fn halfway(what: &str) {
+    if let Some(call) = HALFWAY.get().filter(|_| cfg!(debug_assertions)) {
+        call(what);
+    }
+}

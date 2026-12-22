@@ -248,7 +248,11 @@ fn text(out: Vec<u8>) -> String {
 /// The ignored files and directories under `top` that putting `tree` in
 /// place would write over: a checkpoint keeps only what git doesn't
 /// ignore, so they couldn't be put back.
-fn overwritten_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<Vec<String>, git::Error> {
+pub(crate) fn overwritten_ignored(
+    tools: &Tools,
+    top: &Path,
+    tree: &str,
+) -> Result<Vec<String>, git::Error> {
     let split = |out: Vec<u8>| -> Vec<String> {
         String::from_utf8_lossy(&out)
             .split('\0')

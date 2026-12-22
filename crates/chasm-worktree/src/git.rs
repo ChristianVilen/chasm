@@ -93,6 +93,37 @@ where
     }
 }
 
+/// Runs `cmd` with `args` and `input` as its stdin; its stdout, or an error
+/// as [`run`]'s.
+pub(crate) fn run_fed<I, S>(mut cmd: Command, args: I, input: &[u8]) -> Result<Vec<u8>, Error>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    use std::io::{Seek, Write};
+    use std::process::Stdio;
+    cmd.args(args);
+    // Through a file: git may write more than a pipe holds before it has
+    // read everything.
+    let fed = (|| {
+        let mut file = tempfile::tempfile()?;
+        file.write_all(input)?;
+        file.rewind()?;
+        chasm_core::spawn::spawn(
+            cmd.stdin(file)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )?
+        .wait_with_output()
+    })();
+    let output =
+        fed.map_err(|e| Error::not_started(format!("cannot run {}: {e}", describe(&cmd)), &e))?;
+    match output.status.success() {
+        true => Ok(output.stdout),
+        false => Err(Error::ended(failed(&cmd, &output), output.status)),
+    }
+}
+
 /// Runs git in `dir` and returns its trimmed stdout as text.
 pub fn text<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<String, Error>
 where

@@ -1,0 +1,299 @@
+//! What rebasing with uncommitted changes needs beside git's rebase:
+//! merging changes set aside onto commits that moved, and going on with,
+//! aborting and undoing a rebase.
+//!
+//! The changes are kept with [`changeset::keep`] and taken out of the files
+//! with [`changeset::put`]; this says what they come to on another HEAD.
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
+
+use chasm_catalog::Tools;
+
+use crate::changeset::{self, Change, Dirty, Entry, File, Kept, Kind, Scan, State};
+use crate::{git, history};
+
+/// The changes of `scan` that would stop a rebase or could be overwritten
+/// by it, to set aside; an error for some that can't be.
+pub fn to_set_aside(scan: &Scan) -> Vec<&Dirty> {
+    (scan.files.iter())
+        .filter(|f| !changeset::set_aside_leaves(f))
+        .collect()
+}
+
+/// What putting changes back comes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Back {
+    Ready {
+        changes: Vec<Change>,
+        /// Files that conflict, marked or as they were set aside.
+        conflicts: Vec<String>,
+    },
+    /// These files conflict with the commits now below them.
+    Conflicts(Vec<String>),
+}
+
+/// The changes `aside`, set aside at commit `from`, on HEAD `onto` with
+/// nothing uncommitted. A file both have as it was comes back exactly,
+/// staged or not; one the commits changed is merged and not staged, unless
+/// all of its change was. With `markers`, conflicts are left in the files
+/// for someone to resolve; what has no lines to mark comes back as it was
+/// set aside.
+pub fn put_back(
+    tools: &Tools,
+    top: &Path,
+    aside: &Kept,
+    from: &str,
+    onto: &str,
+    markers: bool,
+) -> Result<Back, git::Error> {
+    let kept: Vec<String> = aside.changes.iter().map(|c| c.path.clone()).collect();
+    let work = (aside.work_tree.as_deref()).ok_or("the changes were kept without a tree")?;
+    let (merged, conflicts) = merge(tools, top, from, onto, work)?;
+    if !conflicts.is_empty() && !markers {
+        return Ok(Back::Conflicts(conflicts));
+    }
+    let mut paths: BTreeSet<String> = kept.iter().cloned().collect();
+    paths.extend(changed(tools, top, onto, &merged)?);
+    let paths: Vec<String> = paths.into_iter().collect();
+    let wanted: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let tree = |rev: &str| changeset::entries(tools, top, rev, &wanted);
+    let (old, new, theirs) = (tree(from)?, tree(onto)?, tree(work)?);
+    let mut target = changeset::checked_out(tools, top, &merged, &paths)?;
+    let mut clean = changeset::states(tools, top, &paths, &HashSet::new())?;
+    let mut changes = Vec::new();
+    for path in &paths {
+        let before = clean.remove(path).ok_or("a path was listed twice")?;
+        let was = aside.changes.iter().find(|c| c.path == *path);
+        let after = match was {
+            Some(was) if old.get(path) == new.get(path) => was.before.clone(),
+            _ => {
+                let mut merged = target.remove(path);
+                // A conflict in a file with no lines to mark leaves the
+                // commits' file in the merge: they have it already.
+                if conflicts.contains(path)
+                    && merged.as_ref().map(|(_, e)| e) == new.get(path)
+                    && let Some(was) = was
+                {
+                    merged = match (&was.before.file, theirs.get(path)) {
+                        (File::Absent {}, _) | (_, None) => None,
+                        (file, Some(entry)) => Some((file.clone(), entry.clone())),
+                    };
+                }
+                let staged = was.is_some_and(|w| {
+                    w.before.index.as_ref() == theirs.get(path) && w.before.index != w.after.index
+                });
+                let entry: Option<Entry> = match (&merged, staged && !conflicts.contains(path)) {
+                    (Some((_, entry)), true) => Some(entry.clone()),
+                    (None, true) => None,
+                    (_, false) => new.get(path).cloned(),
+                };
+                State {
+                    file: merged.map_or(File::Absent {}, |(file, _)| file),
+                    index: entry,
+                    intent: false,
+                }
+            }
+        };
+        if before != after {
+            changes.push(Change {
+                path: path.clone(),
+                before,
+                after,
+            });
+        }
+    }
+    Ok(Back::Ready { changes, conflicts })
+}
+
+/// The tree merging `work`, made from commit `from`, onto commit `onto`
+/// gives, with conflicts marked in it, and the files in conflict.
+fn merge(
+    tools: &Tools,
+    top: &Path,
+    from: &str,
+    onto: &str,
+    work: &str,
+) -> Result<(String, Vec<String>), git::Error> {
+    // Commits that share `from`'s tree alone, so that is what git merges
+    // against: the real ones share another once they are rebased.
+    let commit = |tree: &str, parent: Option<&str>| -> Result<String, git::Error> {
+        let mut cmd = git::command(tools, top);
+        for who in ["AUTHOR", "COMMITTER"] {
+            cmd.env(format!("GIT_{who}_NAME"), "chasm")
+                .env(format!("GIT_{who}_EMAIL"), "chasm@localhost")
+                .env(format!("GIT_{who}_DATE"), "@0 +0000");
+        }
+        let mut args = vec!["commit-tree", tree, "-m", "chasm"];
+        args.extend(parent.into_iter().flat_map(|p| ["-p", p]));
+        Ok(String::from_utf8_lossy(&git::run_with(cmd, args)?)
+            .trim()
+            .to_owned())
+    };
+    let base = commit(&format!("{from}^{{tree}}"), None)?;
+    let ours = commit(&format!("{onto}^{{tree}}"), Some(&base))?;
+    let theirs = commit(work, Some(&base))?;
+    let mut cmd = git::command(tools, top);
+    cmd.args([
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        &ours,
+        &theirs,
+    ]);
+    let out = git::output_by(&mut cmd, None)?;
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(git::Error::ended(git::failed(&cmd, &out), out.status));
+    }
+    let mut fields = (out.stdout.split(|&b| b == 0))
+        .filter(|f| !f.is_empty())
+        .map(|f| String::from_utf8_lossy(f).into_owned());
+    let tree = fields.next().ok_or("git merge-tree wrote no tree")?;
+    let mut conflicts: Vec<String> = fields.collect();
+    conflicts.sort();
+    conflicts.dedup();
+    Ok((tree, conflicts))
+}
+
+/// The paths that differ between two commits or trees.
+fn changed(tools: &Tools, top: &Path, a: &str, b: &str) -> Result<Vec<String>, git::Error> {
+    let args = ["diff-tree", "-r", "-z", "--no-renames", "--name-only", a, b];
+    let out = git::run(tools, top, args)?;
+    Ok(out
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect())
+}
+
+/// The files of `scan` still in conflict: with conflict markers in them, or
+/// that git can't mark, until they are added.
+pub fn unresolved(tools: &Tools, top: &Path, scan: &Scan) -> Result<Vec<String>, git::Error> {
+    let conflicted: Vec<&str> = (scan.files.iter())
+        .filter(|f| f.kind == Kind::Unmerged)
+        .map(|f| f.path.as_str())
+        .collect();
+    if conflicted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let out = git::run(tools, top, ["ls-files", "--unmerged", "-z"])?;
+    let mut sides: HashSet<(String, u8)> = HashSet::new();
+    for record in out.split(|&b| b == 0) {
+        let Some(at) = record.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        // `mode oid stage`; only a regular file has lines to mark.
+        if record.starts_with(b"100") {
+            let path = String::from_utf8_lossy(&record[at + 1..]).into_owned();
+            sides.insert((path, record[at - 1]));
+        }
+    }
+    let mut out = Vec::new();
+    for path in conflicted {
+        let both = b"23"
+            .iter()
+            .all(|side| sides.contains(&(path.to_owned(), *side)));
+        if !both || !marked_as_text(tools, top, path)? || !resolved(&top.join(path)) {
+            out.push(path.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// Whether git merges `path` by lines: its attributes may name another way.
+fn marked_as_text(tools: &Tools, top: &Path, path: &str) -> Result<bool, git::Error> {
+    let out = git::run(tools, top, ["check-attr", "-z", "merge", "--", path])?;
+    let value = out.split(|&b| b == 0).nth(2).unwrap_or_default();
+    Ok(matches!(value, b"unspecified" | b"set" | b"text"))
+}
+
+/// Whether the text file at `path` has no conflict markers.
+fn resolved(path: &Path) -> bool {
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok(text) = std::fs::read(path) else {
+        return false;
+    };
+    !text.contains(&0)
+        && !(text.split(|&b| b == b'\n')).any(|line| {
+            [&b"<<<<<<<"[..], b"|||||||", b">>>>>>>"]
+                .iter()
+                .any(|marker| line.starts_with(marker))
+        })
+}
+
+/// Goes on with the rebase stopped at `top` with the files of `scan` as
+/// they are, none of them unresolved. Untracked files and submodules at
+/// other commits aren't taken in.
+pub fn go_on(tools: &Tools, top: &Path, scan: &Scan) -> Result<(), git::Error> {
+    let mut changed = Vec::new();
+    for file in &scan.files {
+        let tracked = file.head.is_some() || file.index.is_some() || file.kind == Kind::Unmerged;
+        if tracked && matches!(file.kind, Kind::File | Kind::Unmerged) {
+            if file.unnamed {
+                return Err(format!("the name of {} isn't UTF-8", file.path).into());
+            }
+            changed.extend_from_slice(file.path.as_bytes());
+            changed.push(0);
+        }
+    }
+    if !changed.is_empty() {
+        let args = ["update-index", "--add", "--remove", "-z", "--stdin"];
+        git::run_fed(git::leased(tools, top), args, &changed)?;
+    }
+    let mut cmd = git::leased(tools, top);
+    // Each commit keeps its message: git opens no editor for `:`.
+    cmd.env("GIT_EDITOR", ":").env("GIT_SEQUENCE_EDITOR", ":");
+    git::run_with(cmd, ["rebase", "--continue"]).map(drop)
+}
+
+/// Puts the branch and the files back to before the rebase stopped at
+/// `top`.
+pub fn abort(tools: &Tools, top: &Path) -> Result<(), git::Error> {
+    git::run_leased(tools, top, ["rebase", "--abort"]).map(drop)
+}
+
+/// Rebases what is checked out at `top` onto commit `onto`. No other branch
+/// moves with it, whatever the config says, as undoing it moves one back.
+pub fn start(tools: &Tools, top: &Path, onto: &str) -> Result<(), git::Error> {
+    let args = [
+        "rebase",
+        "--no-autostash",
+        "--no-update-refs",
+        "--end-of-options",
+        onto,
+    ];
+    git::run_leased(tools, top, args).map(drop)
+}
+
+/// Refuses checking out `commit` at `top` if that would write over files
+/// git ignores, which nothing keeps.
+pub fn keeps_ignored(tools: &Tools, top: &Path, commit: &str) -> Result<(), git::Error> {
+    let overwritten = crate::checkpoint::overwritten_ignored(tools, top, commit)?;
+    match overwritten.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "it would overwrite files git ignores: {}",
+            overwritten.join(", ")
+        )
+        .into()),
+    }
+}
+
+/// Moves the branch checked out at `top`, with nothing uncommitted, back to
+/// `commit`. Refuses to write over files git ignores.
+pub fn move_to(tools: &Tools, top: &Path, commit: &str) -> Result<(), git::Error> {
+    keeps_ignored(tools, top, commit)?;
+    git::run_leased(tools, top, ["reset", "-q", "--keep", commit]).map(drop)
+}
+
+/// The rebase under way at `top`, whichever way it was started.
+pub fn under_way(tools: &Tools, top: &Path) -> Result<Option<history::Rebase>, git::Error> {
+    history::rebase(tools, top, None)
+}
+
+#[cfg(test)]
+mod tests;

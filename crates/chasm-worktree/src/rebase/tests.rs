@@ -1,0 +1,250 @@
+use std::fs;
+
+use super::*;
+use crate::changeset::{Side, keep, put, scan, to_head};
+use crate::testing::{commit, git, head, read, repo, snapshot, tools, write};
+
+const ASIDE: &str = "refs/chasm/changes/one-aside";
+const BACK: &str = "refs/chasm/changes/one-back";
+
+/// Sets everything at `dir` aside.
+fn aside(dir: &Path) -> Kept {
+    let scan = scan(&tools(), dir).unwrap();
+    let files = to_set_aside(&scan);
+    let changes = to_head(&tools(), dir, scan.head.as_deref(), &files).unwrap();
+    let kept = keep(&tools(), dir, ASIDE, changes, Some(&files), &[], 0).unwrap();
+    put(&tools(), dir, &kept, Side::After).unwrap();
+    kept
+}
+
+fn back(dir: &Path, aside: &Kept, from: &str, markers: bool) -> Result<(), Vec<String>> {
+    match put_back(&tools(), dir, aside, from, &head(dir), markers).unwrap() {
+        Back::Conflicts(paths) => Err(paths),
+        Back::Ready { changes, .. } => {
+            let kept = keep(&tools(), dir, BACK, changes, None, &[], 0).unwrap();
+            put(&tools(), dir, &kept, Side::Before).unwrap();
+            put(&tools(), dir, &kept, Side::After).unwrap();
+            Ok(())
+        }
+    }
+}
+
+const LINES: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+
+/// `main` a commit ahead of `topic`, checked out with a commit of its own.
+fn diverged() -> tempfile::TempDir {
+    let tmp = repo(&[("a.txt", LINES), ("b.txt", "b\n"), ("c.txt", "c\n")]);
+    let dir = tmp.path();
+    git(dir, &["switch", "-q", "-c", "topic"]);
+    write(dir, "topic.txt", "t\n");
+    commit(dir, "topic");
+    git(dir, &["switch", "-q", "main"]);
+    write(dir, "a.txt", LINES.replace('1', "one"));
+    commit(dir, "main moves");
+    git(dir, &["switch", "-q", "topic"]);
+    tmp
+}
+
+fn rebase(dir: &Path) {
+    let onto = git(dir, &["rev-parse", "main"]);
+    start(&tools(), dir, onto.trim()).unwrap();
+}
+
+#[test]
+fn changes_come_back_merged_where_the_commits_changed_the_file() {
+    let tmp = diverged();
+    let dir = tmp.path();
+    write(dir, "a.txt", LINES.replace('9', "nine"));
+    write(dir, "b.txt", "staged\n");
+    git(dir, &["add", "b.txt"]);
+    write(dir, "b.txt", "and more\n");
+    fs::remove_file(dir.join("c.txt")).unwrap();
+    write(dir, "new.bin", b"\0\xff");
+    let from = head(dir);
+    let status = git(dir, &["status", "--porcelain"]);
+    let kept = aside(dir);
+    assert_eq!(git(dir, &["status", "--porcelain"]), "");
+    rebase(dir);
+    back(dir, &kept, &from, false).unwrap();
+    assert_eq!(
+        read(dir, "a.txt").unwrap(),
+        LINES.replace('1', "one").replace('9', "nine")
+    );
+    assert_eq!(git(dir, &["show", ":b.txt"]), "staged\n");
+    assert_eq!(read(dir, "b.txt").as_deref(), Some("and more\n"));
+    assert_eq!(fs::read(dir.join("new.bin")).unwrap(), b"\0\xff");
+    assert_eq!(git(dir, &["status", "--porcelain"]), status);
+}
+
+#[test]
+fn a_conflict_leaves_the_changes_set_aside_until_asked_for() {
+    let tmp = diverged();
+    let dir = tmp.path();
+    write(dir, "a.txt", LINES.replace('1', "uno"));
+    write(dir, "b.txt", "mine\n");
+    let from = head(dir);
+    let kept = aside(dir);
+    rebase(dir);
+    assert_eq!(back(dir, &kept, &from, false), Err(vec!["a.txt".into()]));
+    assert_eq!(git(dir, &["status", "--porcelain"]), "");
+    back(dir, &kept, &from, true).unwrap();
+    let text = read(dir, "a.txt").unwrap();
+    assert!(text.contains("<<<<<<<") && text.contains("uno") && text.contains("one"));
+    assert_eq!(read(dir, "b.txt").as_deref(), Some("mine\n"));
+}
+
+#[test]
+fn a_binary_conflict_comes_back_as_it_was_set_aside() {
+    let tmp = repo(&[("x.bin", "\0one")]);
+    let dir = tmp.path();
+    git(dir, &["switch", "-q", "-c", "topic"]);
+    write(dir, "t.txt", "t\n");
+    commit(dir, "topic");
+    git(dir, &["switch", "-q", "main"]);
+    write(dir, "x.bin", "\0two");
+    commit(dir, "two");
+    git(dir, &["switch", "-q", "topic"]);
+    write(dir, "x.bin", "\0mine");
+    let from = head(dir);
+    let kept = aside(dir);
+    rebase(dir);
+    back(dir, &kept, &from, true).unwrap();
+    assert_eq!(read(dir, "x.bin").as_deref(), Some("\0mine"));
+}
+
+#[test]
+fn a_file_the_commits_deleted_conflicts_and_isnt_lost() {
+    let tmp = repo(&[("a.txt", LINES), ("t.txt", "t\n")]);
+    let dir = tmp.path();
+    git(dir, &["switch", "-q", "-c", "topic"]);
+    write(dir, "t.txt", "t2\n");
+    commit(dir, "topic");
+    git(dir, &["switch", "-q", "main"]);
+    git(dir, &["rm", "-q", "a.txt"]);
+    commit(dir, "delete");
+    git(dir, &["switch", "-q", "topic"]);
+    write(dir, "a.txt", LINES.replace('5', "five"));
+    let from = head(dir);
+    let kept = aside(dir);
+    rebase(dir);
+    assert_eq!(back(dir, &kept, &from, false), Err(vec!["a.txt".into()]));
+    back(dir, &kept, &from, true).unwrap();
+    assert_eq!(read(dir, "a.txt").unwrap(), LINES.replace('5', "five"));
+}
+
+#[test]
+fn a_rename_in_the_commits_takes_the_change_along() {
+    let tmp = repo(&[("a.txt", LINES), ("t.txt", "t\n")]);
+    let dir = tmp.path();
+    git(dir, &["switch", "-q", "-c", "topic"]);
+    write(dir, "t.txt", "t2\n");
+    commit(dir, "topic");
+    git(dir, &["switch", "-q", "main"]);
+    git(dir, &["mv", "a.txt", "moved.txt"]);
+    commit(dir, "rename");
+    git(dir, &["switch", "-q", "topic"]);
+    write(dir, "a.txt", LINES.replace('5', "five"));
+    let from = head(dir);
+    let kept = aside(dir);
+    rebase(dir);
+    back(dir, &kept, &from, false).unwrap();
+    assert_eq!(read(dir, "a.txt"), None);
+    assert_eq!(read(dir, "moved.txt").unwrap(), LINES.replace('5', "five"));
+}
+
+/// `topic` stopped on a conflict in `a.txt` while it is rebased.
+fn stopped() -> tempfile::TempDir {
+    let tmp = diverged();
+    let dir = tmp.path();
+    write(dir, "a.txt", LINES.replace('1', "uno"));
+    commit(dir, "conflicts");
+    write(dir, "after.txt", "after\n");
+    commit(dir, "after");
+    let onto = git(dir, &["rev-parse", "main"]);
+    start(&tools(), dir, onto.trim()).unwrap_err();
+    tmp
+}
+
+fn left(dir: &Path) -> Vec<String> {
+    unresolved(&tools(), dir, &scan(&tools(), dir).unwrap()).unwrap()
+}
+
+#[test]
+fn going_on_takes_resolved_files_in_and_leaves_untracked_ones() {
+    let tmp = stopped();
+    let dir = tmp.path();
+    assert_eq!(left(dir), ["a.txt"]);
+    assert!(under_way(&tools(), dir).unwrap().is_some());
+    write(dir, "a.txt", LINES.replace('1', "both"));
+    write(dir, "note.txt", "n\n");
+    assert_eq!(left(dir), Vec::<String>::new());
+    go_on(&tools(), dir, &scan(&tools(), dir).unwrap()).unwrap();
+    assert!(under_way(&tools(), dir).unwrap().is_none());
+    assert_eq!(git(dir, &["status", "--porcelain"]), "?? note.txt\n");
+    assert_eq!(
+        git(dir, &["log", "--format=%s", "main.."]),
+        "after\nconflicts\ntopic\n"
+    );
+    assert_eq!(git(dir, &["branch", "--show-current"]).trim(), "topic");
+}
+
+#[test]
+fn a_file_deleted_on_one_side_is_resolved_only_once_added() {
+    let tmp = repo(&[("a.txt", LINES)]);
+    let dir = tmp.path();
+    git(dir, &["switch", "-q", "-c", "topic"]);
+    write(dir, "a.txt", LINES.replace('1', "uno"));
+    commit(dir, "edit");
+    git(dir, &["switch", "-q", "main"]);
+    git(dir, &["rm", "-q", "a.txt"]);
+    write(dir, "z.txt", "z\n");
+    commit(dir, "delete");
+    git(dir, &["switch", "-q", "topic"]);
+    let onto = git(dir, &["rev-parse", "main"]);
+    start(&tools(), dir, onto.trim()).unwrap_err();
+    assert_eq!(left(dir), ["a.txt"]);
+    git(dir, &["add", "a.txt"]);
+    assert_eq!(left(dir), Vec::<String>::new());
+}
+
+#[test]
+fn aborting_puts_the_branch_back() {
+    let tmp = stopped();
+    let dir = tmp.path();
+    let was = git(dir, &["rev-parse", "topic"]);
+    abort(&tools(), dir).unwrap();
+    assert_eq!(head(dir), was.trim());
+    assert_eq!(git(dir, &["branch", "--show-current"]).trim(), "topic");
+    assert_eq!(git(dir, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn moving_back_refuses_to_overwrite_an_ignored_file() {
+    let tmp = repo(&[("a.txt", "a\n"), ("gen.txt", "g\n")]);
+    let dir = tmp.path();
+    let first = head(dir);
+    git(dir, &["rm", "-q", "gen.txt"]);
+    write(dir, ".gitignore", "gen.txt\n");
+    let second = commit(dir, "ignore it");
+    write(dir, "gen.txt", "made\n");
+    let was = snapshot(dir);
+    let e = move_to(&tools(), dir, &first).unwrap_err();
+    assert!(e.message.contains("gen.txt"), "{}", e.message);
+    assert_eq!((head(dir), snapshot(dir)), (second, was));
+    fs::remove_file(dir.join("gen.txt")).unwrap();
+    move_to(&tools(), dir, &first).unwrap();
+    assert_eq!(head(dir), first);
+}
+
+#[test]
+fn a_branch_stacked_below_stays_where_it_is() {
+    let tmp = diverged();
+    let dir = tmp.path();
+    git(dir, &["config", "rebase.updateRefs", "true"]);
+    git(dir, &["branch", "below"]);
+    let below = head(dir);
+    write(dir, "more.txt", "m\n");
+    commit(dir, "more");
+    rebase(dir);
+    assert_eq!(git(dir, &["rev-parse", "below"]).trim(), below);
+}
