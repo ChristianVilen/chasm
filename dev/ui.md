@@ -191,6 +191,8 @@ Say that a routine action went as asked (removed, merged, rebased, copied) with 
 
 `just demo-app` runs chasm-app against a demo fixture. A window launched from a background shell opens behind other windows, and GPUI doesn't draw a covered window, so captures show its first frame ("Connecting to chasmd…") however far it got. Check the app's stderr instead: it prints `chasm-app: welcomed by chasmd on channel <channel>` and then `chasm-app: ready on channel <channel>`.
 
+`scripts/demo-app` needs [Bun](https://bun.sh) 1.5 or later, on PATH or in `~/.bun/bin`. Its code is `scripts/demo/`, which runs without installing anything. `scripts/check-demo-types` type-checks it and `scripts/test-demo-code` runs its unit tests; `just check` runs both.
+
 To drive the window offscreen, start it with `scripts/demo-app --control --state DIR` (debug builds only). See `scripts/demo-app --help` for input and capture commands. `scripts/demo-app up --control --scenario showcase --state DIR` (DIR outside `$HOME`) starts a realistic, seeded demo with a frozen clock, and `scripts/demo-app shoot` takes its scenes to PNGs, failing if any of the user's own strings show up in them.
 
 In a hidden debug window, `wait-id` waits up to three seconds for a named control to paint and prints its bounds in points (`x= y= width= height=`). `click-id` waits the same way, moves the pointer to the center and clicks only if the bounds stay the same after hover. Both commands reject duplicate IDs, clipped controls and covered centers immediately.

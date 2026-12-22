@@ -67,6 +67,15 @@ command = ["scripts/test-prepare-check"]
 name = "demo-agents"
 command = ["scripts/test-demo-agents"]
 
+# demo-app's code, which Bun runs.
+[[check]]
+name = "demo-types"
+command = ["scripts/check-demo-types"]
+
+[[check]]
+name = "demo-code"
+command = ["scripts/test-demo-code"]
+
 [[check]]
 name = "local-check-route"
 command = ["scripts/test-route-check"]
@@ -141,6 +150,8 @@ checks = [
   "claude-cargo-guard",
   "bench",
   "demo-agents",
+  "demo-types",
+  "demo-code",
   "test-procs",
   "prepare-check",
   "local-check-route",

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Type-checks demo-app's code, scripts/demo, with Bun. Installs Bun's type
+# definitions first, which only this needs.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/demo"
+PATH="$PATH:${HOME:-}/.bun/bin"
+
+bun install --frozen-lockfile --silent
+bun check --no-pretty

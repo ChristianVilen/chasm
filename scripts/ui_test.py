@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -11,6 +12,14 @@ import unittest
 from unittest.mock import patch
 
 import ui
+
+# demo-app's own code, run with stand-ins for what a test can't have.
+DEMO_TESTS = ui.SCRIPTS / "demo/test"
+
+
+def bun():
+    found = shutil.which("bun") or Path.home() / ".bun/bin/bun"
+    return [str(found), "--no-env-file", "--config=/dev/null"]
 
 
 class Batch(unittest.TestCase):
@@ -72,16 +81,8 @@ class Batch(unittest.TestCase):
         state = self.out / "state"
         state.mkdir(parents=True)
         demo = self.out.parent / "demo"
-        demo.write_text(ui.DEMO.read_text().replace("png_size() {", """
-load() { :; }
-control() {
-    case "$1" in
-        info) echo scale=2 ;;
-        capture*) touch "${1#capture }"; kill -KILL "$$" ;;
-    esac
-}
-png_size() {
-"""))
+        demo.write_text(f"#!/bin/bash\nexec {shlex.join(bun())} "
+                        f"{shlex.quote(str(DEMO_TESTS / 'shot.ts'))} \"$@\"\n")
         demo.chmod(0o700)
         with (patch.dict(os.environ, TMPDIR=str(self.out.parent)),
               patch.object(ui, "DEMO", demo),
@@ -95,17 +96,27 @@ png_size() {
         sessions.mkdir(parents=True)
         (sessions / "session.jsonl").write_text(json.dumps(
             dict(type="summary", summary="Synthetic session title")))
-        source = ui.DEMO.read_text()
-        collect = source[source.index("needles() {"):source.index("# Recognizes the text")]
-        code = """set -euo pipefail
-linux=false
-id() { echo synthetic; }
-hostname() { echo synthetic; }
-awk() { cat >/dev/null; return 2; }
-""" + collect + "needles | cat >/dev/null || exit 1"
-        result = subprocess.run(["bash", "-c", code], env=dict(os.environ, HOME=str(self.out)),
-                                capture_output=True, timeout=5)
-        self.assertEqual(result.returncode, 1)
+        tools = self.out / "bin"
+        tools.mkdir()
+        env = dict(os.environ, HOME=str(self.out), PATH=f"{tools}:{os.environ['PATH']}")
+
+        def collect(**statuses):
+            for name in ("id", "hostname", "getent"):
+                tool = tools / name
+                tool.write_text(f"#!/bin/sh\necho synthetic\nexit {statuses.get(name, 0)}\n")
+                tool.chmod(0o700)
+            return subprocess.run([*bun(), DEMO_TESTS / "needles.ts"], env=env,
+                                  capture_output=True, timeout=5)
+
+        # The home, the account, the machine, the title and, where id
+        # gives it, the full name.
+        self.assertIn(collect().stdout, (b"4\n", b"5\n"))
+        failures = [dict(hostname=2)]
+        failures.append(dict(id=2) if os.uname().sysname == "Darwin" else dict(getent=2))
+        for statuses in failures:
+            result = collect(**statuses)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
 
     @unittest.skipUnless(os.uname().sysname == "Darwin" and shutil.which("magick"),
                          "requires macOS Vision and ImageMagick")
@@ -132,30 +143,10 @@ echo "chasm-app: ready"
                             label, root / f"{name}.png"], check=True)
 
         # Run shoot and Vision with synthetic frames and needles.
-        source = ui.DEMO.read_text()
-        scanner = source[source.index("ocr() {"):source.index("# shoot's exit")]
-        start = source.index("shoot_down() {")
-        group = source[start:source.index('\ncase "$command" in', start)]
-        start = source.index("    scenes=${scenes:-")
-        shoot = source[start:source.index("\n    exit\n", start)]
-        script = """set -euo pipefail
-out=$1; mode=$2; scenes=$3; args=("$out"); size=900x200; scale=1; build=false
-all_scenes="overview approval history"; agents_order=""; agent_stories=""
-die() { echo "$*" >&2; exit 1; }
-say() { echo "$*" >&2; }
-load() { :; }
-isolation() { :; }
-needles() { echo syntheticsecret; }
-scene() { :; }
-undo_scene() { :; }
-sleep() { :; }
-control() { [[ $1 != capture* ]] || cp "$s.png" "${1#capture }"; }
-""" + scanner + 'if [[ $mode == batch ]]; then scan "" "$out"; exit; fi\n' + group + shoot
-
         def check(first, second, old, error=None, mode="shoot", scenes="overview,approval"):
             for name, image in (("overview.png", first), ("approval.png", second), (stale, old)):
                 shutil.copyfile(root / f"{image}.png", root / name)
-            result = subprocess.run(["/bin/bash", "-c", script, demo, self.out, mode, scenes],
+            result = subprocess.run([*bun(), DEMO_TESTS / "shoot.ts", demo, self.out, mode, scenes],
                                     cwd=root, capture_output=True, timeout=30)
             self.assertEqual(result.returncode == 0, error is None, result.stderr)
             if error:
@@ -164,7 +155,7 @@ control() { [[ $1 != capture* ]] || cp "$s.png" "${1#capture }"; }
         shutil.copyfile(root / "blank.png", self.out / "history.png")
         check("control", "other", "blank")
         (self.out / "history.png").unlink()
-        check("control", "other", "blank", b"OCR failed", "batch")
+        check("control", "other", "blank", b"OCR failed", "scan")
         check("other", "other", "control", b"OCR found none")
         check("control", "blank", "control", b"OCR failed")
         check("control", "other", "blank", b"duplicate scene", scenes="overview,overview")
@@ -176,17 +167,10 @@ control() { [[ $1 != capture* ]] || cp "$s.png" "${1#capture }"; }
         self.out.mkdir()
         data = self.out / "data"
         data.write_bytes(b"yard-portal\0clean")
-        source = ui.DEMO.read_text()
-        scan = source[source.index("scan() ("):].split("\n)\n", 1)[0]
-        script = root / "scan"
-        script.write_text("""set -euo pipefail
-die() { echo "$*" >&2; exit 1; }
-needles() { printf '%s\\n' '  ' "$PATTERN"; return "$STATUS"; }
-ocr() { printf '%100000s\\n%s\\n' "" "$OCR"; }
-""" + scan + '\n)\nscan "$1" "$2"\n')
         env = dict(os.environ, TMPDIR=str(root), PATTERN="-Synthetic.*", STATUS="0",
                    OCR="yard-portal", PATH=f"{root}:{os.environ['PATH']}")
-        argv = ["bash", script, self.out, self.out]
+        script = [*bun(), DEMO_TESTS / "scan.ts"]
+        argv = [*script, self.out, self.out]
 
         def check(ok, **changes):
             result = subprocess.run(argv, env=dict(env, **changes), capture_output=True,
@@ -220,7 +204,7 @@ exec /usr/bin/grep "$@"
         check(False, FAIL="1")
         env["OCR"] = "yard-portal -SYNTHETIC.*"
         with patch.dict(os.environ, env), self.assertRaisesRegex(ui.Failure, "timed out"):
-            ui.command(["bash", script, "", self.out], 1, private=True)
+            ui.command([*script, "", self.out], 1, private=True)
         self.assertTrue((root / "matching").exists())
         for path in root.rglob("*"):
             if path.is_file():

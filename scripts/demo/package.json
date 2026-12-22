@@ -1,0 +1,9 @@
+{
+  "name": "chasm-demo-app",
+  "private": true,
+  "packageManager": "bun@1.5.0",
+  "type": "module",
+  "devDependencies": {
+    "@types/bun": "1.5.0"
+  }
+}

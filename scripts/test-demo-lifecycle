@@ -155,6 +155,8 @@ def partial_failure(tmp):
     scripts.mkdir(parents=True)
     for name in ("demo-app", "demo_linux.py"):
         shutil.copy(SCRIPTS / name, scripts)
+    shutil.copytree(SCRIPTS / "demo", scripts / "demo",
+                    ignore=shutil.ignore_patterns("node_modules"))
     state = tmp / "partial"
     demo(*UP, "--no-build", "--state", state, fail=True, script=scripts / "demo-app")
     assert not state.exists() and not (RUNTIME / channel(state)).exists()

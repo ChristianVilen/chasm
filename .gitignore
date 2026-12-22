@@ -5,3 +5,4 @@
 # A vendored crate is built from the workspace, under its Cargo.lock.
 /vendor/*/Cargo.lock
 __pycache__/
+/scripts/demo/node_modules/

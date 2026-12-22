@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Runs the unit tests of demo-app's code, scripts/demo, without a demo.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/demo"
+PATH="$PATH:${HOME:-}/.bun/bin"
+
+bun test --no-env-file

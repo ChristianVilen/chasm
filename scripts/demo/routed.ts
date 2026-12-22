@@ -1,0 +1,227 @@
+// Routed demos, which run on the Linux worker (see the usage). On the Mac,
+// DIR holds only `routed.env`, naming the worker, the fixture there and this
+// checkout; the fixture is /tmp/chasm-routed-<id>/fixture on the worker,
+// beside the launcher's log and uploaded files (see demo_linux.py).
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { demoApp, demoVars, env, linux, root } from "./env";
+import { shotDirectory } from "./drive";
+import { fullPath, isDirectory, isFile, logical, pngSize } from "./fixture";
+import { usage, type Options } from "./options";
+import { die, exit, print, say, write } from "./output";
+import { captureBytes, must, output, pipeline, run, type Options as RunOptions } from "./proc";
+import { basename, dirname, pairs, quote } from "./text";
+
+const HANDLE = "routed.env";
+const routeCheck = `${root}/scripts/route-check`;
+
+/** Where a routed demo runs. */
+interface Worker {
+  host: string;
+  fixture: string;
+}
+
+/** In this checkout's git directory once it has routed a demo, for reap. */
+async function routedMark(): Promise<string> {
+  return `${await output(["git", "-C", root, "rev-parse", "--absolute-git-dir"])}/chasm-demo-routed`;
+}
+
+/** The command that runs `argv` on the worker, in this checkout's mirror
+ * there. */
+function onWorker(worker: Worker, argv: string[]): [string[], RunOptions] {
+  return [
+    [routeCheck, "exec", "--exclude", "history", "--", ...argv],
+    { cwd: root, env: { ...env, RROUTE: "1", RROUTE_HOST: worker.host } },
+  ];
+}
+
+const hasHandle = (state: string) => state !== "" && isFile(`${state}/${HANDLE}`);
+
+function load(state: string): Worker {
+  const handle = new Map(pairs(readFileSync(`${state}/${HANDLE}`, "utf8")));
+  const [host = "", fixture = "", owner = ""] = ["host", "fixture", "root"].map((key) => handle.get(key));
+  if (!/^\/tmp\/chasm-routed-[0-9a-f]{16}\/fixture$/.test(fixture) || !host || host.startsWith("-")) {
+    die(`${state}/${HANDLE} names no routed demo`);
+  }
+  if (owner !== root) die(`${state} is a demo of ${owner}; use its scripts/demo-app`);
+  return { host, fixture };
+}
+
+/** The arguments as given, for the worker: --state names the fixture
+ * there, without --remote. */
+function forwarded({ given }: Options, { fixture }: Worker): string[] {
+  const args: string[] = [];
+  for (let i = 0; i < given.length; i++) {
+    if (given[i] === "--") return [...args, ...given.slice(i)];
+    if (given[i] === "--state") {
+      args.push("--state", fixture);
+      i++;
+    } else if (given[i] !== "--remote") {
+      args.push(given[i]!);
+    }
+  }
+  return args;
+}
+
+/** Runs the command on the worker, if it is one for a routed demo. Returns
+ * whether it did. */
+export async function route(options: Options): Promise<boolean> {
+  const { command, state } = options;
+  if (linux || env.RROUTE_SIDE) return false;
+  const routed = hasHandle(state);
+  if (command !== "run") {
+    if (!routed) return false;
+    await dispatch(options, load(state));
+    return true;
+  }
+  if (options.local && routed) die(`${state} is a routed demo; omit --local`);
+  if (!options.control && !options.headless) return false;
+  const wanted = env.RROUTE !== "0" && !options.local && !options.foreground &&
+    (options.remote || env.RROUTE === "1" || (state !== "" && !isFile(`${state}/demo.env`)));
+  return (routed || wanted) && up(options);
+}
+
+async function dispatch(options: Options, worker: Worker): Promise<void> {
+  const { command, args, state } = options;
+  const there = (...argv: string[]) => must(...onWorker(worker, ["scripts/demo-app", ...argv]));
+  switch (command) {
+    case "shot":
+      return shot(options, worker);
+    case "frames":
+      return die("frames runs on a local demo only");
+    case "paste":
+    case "drop":
+    case "pick":
+      return upload(options, worker, there);
+    case "scan":
+      await there("scan", "--state", worker.fixture);
+      if (args.length > 0) await must([demoApp, "scan-shots", args[0]!]);
+      return;
+    case "down":
+      await there(...forwarded(options, worker));
+      if (options.dryRun) return;
+      rmSync(`${state}/${HANDLE}`, { force: true });
+      if ((await run(["rmdir", state], { stderr: "null" })) !== 0) say(`kept ${state}, which holds other files`);
+      return;
+    default:
+      return there(...forwarded(options, worker));
+  }
+}
+
+/** A new handle in `state` for a demo on the worker, or undefined if no
+ * worker answers and RROUTE lets the demo run here then. */
+async function newHandle(state: string): Promise<Worker | undefined> {
+  if (existsSync(state) && !(isDirectory(state) && readdirSync(state).length === 0)) {
+    die(`--state ${state}: a routed demo needs a new or empty directory`);
+  }
+  const status = await run([routeCheck, "gate-status"]);
+  if (status === 1) {
+    if (env.RROUTE === "1") die("RROUTE=1: no Linux worker answers");
+    say("no Linux worker answers; running the demo on this Mac");
+    return undefined;
+  }
+  if (status !== 0) die(`cannot reach the Linux worker (route-check gate-status exited ${status})`);
+  const host = await output([routeCheck, "host"]);
+  if (!host) die("no Linux worker is configured");
+  const fixture = `/tmp/chasm-routed-${randomBytes(8).toString("hex")}/fixture`;
+  const mask = process.umask(0o077);
+  mkdirSync(state, { recursive: true });
+  writeFileSync(`${state}/${HANDLE}`, `host=${host}\nfixture=${fixture}\nroot=${root}\n`);
+  process.umask(mask);
+  return { host, fixture };
+}
+
+/** Starts the demo on the worker and ends the script with its status, or
+ * returns false to run it here. */
+async function up(options: Options): Promise<false> {
+  const { state } = options;
+  if (!state) die("a routed demo needs --state DIR");
+  const worker = hasHandle(state) ? load(state) : await newHandle(state);
+  if (!worker) return false;
+  writeFileSync(await routedMark(), "");
+  let args = forwarded(options, worker);
+  if (args[0] !== "up") args = ["up", ...args];
+  say(`routed to ${worker.host}, where the demo runs until down --state ${state}`);
+  const [argv, runOptions] = onWorker(worker, ["env", ...demoVars(), "scripts/demo-app", ...args, "--detach"]);
+  // Its hints name the handle, not the fixture there. Bytes pass as they
+  // are, a line at a time.
+  const here = Buffer.from(`--state ${quote(state)}`).toString("latin1");
+  let partial = "";
+  const { status } = await captureBytes(argv, runOptions, (chunk) => {
+    const lines = (partial + Buffer.from(chunk).toString("latin1")).split("\n");
+    partial = lines.pop()!;
+    for (const line of lines) {
+      write(1, Buffer.from(`${line.replaceAll("\0", "").replaceAll(`--state ${worker.fixture}`, () => here)}\n`, "latin1"));
+    }
+  });
+  if (status !== 0) say(`if it left anything there: scripts/demo-app down --state ${state}`);
+  exit(status);
+}
+
+/** Takes the shot there and writes it to the PNG args[0] names here. */
+async function shot({ args, size, scale }: Options, worker: Worker): Promise<void> {
+  if (args.length !== 1) usage();
+  const dest = fullPath(args[0]!);
+  const sizes = [...(size ? ["--size", size] : []), ...(scale ? ["--scale", scale] : [])];
+  const dir = await shotDirectory();
+  // Its size on a line, then the PNG in base64.
+  const script = `set -euo pipefail
+    t="$(mktemp -d)"
+    trap "rm -rf \\"\\$t\\"" EXIT
+    line="$(scripts/demo-app shot --state "$@" "$t/shot.png")"
+    printf "%s\\n" "\${line##* }"
+    base64 -w0 "$t/shot.png"`;
+  const [argv, runOptions] = onWorker(worker, ["bash", "-c", script, "routed-shot", worker.fixture, ...sizes]);
+  const { status, bytes } = await captureBytes(argv, runOptions);
+  if (status !== 0) exit(status);
+  const line = bytes.indexOf("\n");
+  if (line < 0) die("no shot came back");
+  const dims = bytes.subarray(0, line).toString().trim();
+  const file = `${dir}/shot.png`;
+  writeFileSync(file, Buffer.from(bytes.subarray(line + 1).toString("latin1"), "base64"));
+  if (!/^[1-9][0-9]*x[1-9][0-9]*$/.test(dims) || (await pngSize(file)).out !== dims.replace("x", " ")) {
+    die("invalid PNG");
+  }
+  await must(["mv", file, dest]);
+  print(`${args[0]} ${dims}`);
+}
+
+/** Copies the files paste, drop or pick names to the worker, then pastes,
+ * drops or picks those copies there. */
+async function upload(
+  { command, args, asText }: Options, worker: Worker, there: (...argv: string[]) => Promise<void>,
+): Promise<void> {
+  if (command === "paste" ? args.length !== 1 : args.length < (command === "pick" ? 1 : 3)) usage();
+  const files = command === "drop" ? args.slice(2) : args;
+  const dir = `${dirname(worker.fixture)}/in/${randomBytes(4).toString("hex")}`;
+  const names: string[] = [];
+  const tarred: string[] = [];
+  for (const file of files) {
+    if (!existsSync(file)) die(`no file ${file}`);
+    const name = basename(file);
+    if (names.includes(name) || name.includes(" ")) die(`${file}: routed files need distinct names without spaces`);
+    names.push(name);
+    tarred.push("-C", logical(dirname(file)), name);
+  }
+  const copied = await pipeline(
+    [["tar", "--format", "ustar", "-cf", "-", ...tarred], { env: { ...env, COPYFILE_DISABLE: "1" } }],
+    [["ssh", "-o", "BatchMode=yes", worker.host, `umask 077 && mkdir -p '${dir}' && tar -C '${dir}' -xf -`]],
+  );
+  if (copied !== 0) die(`cannot copy the files to ${worker.host}`);
+  const copies = names.map((name) => `${dir}/${name}`);
+  const first = command === "drop" ? args.slice(0, 2) : command === "paste" && asText ? ["--as-text"] : [];
+  await there(command, "--state", worker.fixture, ...first, ...copies);
+}
+
+/** Also reaps the routed demos on the worker, if this checkout has routed
+ * any and the worker answers without waking it. */
+export async function reapRouted({ dryRun, leaving }: Options): Promise<void> {
+  if (linux || env.RROUTE_SIDE || env.RROUTE === "0" || !isFile(await routedMark())) return;
+  const argv = [
+    routeCheck, "exec", "--no-wake", "--exclude", "history", "--", "scripts/demo-app", "reap",
+    ...(dryRun ? ["--dry-run"] : []), ...(leaving ? ["--leaving", leaving] : []),
+  ];
+  if ((await run(argv, { cwd: root, env: { ...env, RROUTE: "1" } })) !== 0) {
+    say("could not reap the routed demos on the Linux worker");
+  }
+}
