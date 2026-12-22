@@ -52,7 +52,7 @@ Configure how Chasm looks and how projects and worktrees are ordered:
 
 ```yaml
 ui:
-  theme: system              # default, system, or any built-in theme name
+  theme: system              # system, a built-in name, or a custom theme name
   light_theme: catppuccin-latte
   dark_theme: default
   text_size: 14              # body text size in px (11–22)
@@ -71,7 +71,7 @@ sidebar:
 
 On Linux, Chasm draws its own title bar buttons, border, rounded corners and shadow by default. Set `ui.window_decorations: server` to use your desktop's title bar and frame instead, as on KDE Plasma with Breeze. On Windows, Chasm hides the system title bar by default and draws minimize, maximize and close buttons in its top row. Windows still handles dragging, double-click to maximize, the window menu and snap layouts there. Set `ui.window_decorations: server` to keep the Windows title bar. The `CHASM_WINDOW_DECORATIONS` environment variable (`client` or `server`) overrides the setting. Chasm reads both when it starts, so restart it after changing either. Desktops that only support one kind, such as GNOME, which has no server-side decorations, use that kind whatever you set.
 
-Built-in themes include `default` (Default Dark), `catppuccin-latte`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `tokyo-night`, `tokyo-night-storm`, `tokyo-night-day`, `gruvbox-dark`, `gruvbox-light`, `nord`, `dracula`, `rose-pine`, `rose-pine-moon`, `rose-pine-dawn`, `one-dark`, `solarized-dark`, `solarized-light`, `github-dark`, `github-light`, and `kanagawa`.
+Set `ui.theme` to a theme name or use `system` to switch between `ui.light_theme` and `ui.dark_theme` with the OS. All three settings accept built-in and custom themes. See [Themes](/themes/) for the built-in names and how to make your own.
 
 ## Terminal
 

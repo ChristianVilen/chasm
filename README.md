@@ -205,7 +205,7 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
 
 <p align="center">
   <img src="assets/readme/themes.webp" alt="Chasm workspace sliced across five dark and light themes: Catppuccin Mocha, Tokyo Night Day, Gruvbox Dark, Rosé Pine Dawn, and Dracula" />
-  <br /><sub><strong>20+ built-in themes.</strong> Catppuccin, Tokyo Night, Gruvbox, Rosé Pine, Dracula, Kanagawa, Nord, Solarized, and more — dark, light, or automatic with your OS.</sub>
+  <br /><sub><strong>20+ built-in themes.</strong> Catppuccin, Tokyo Night, Gruvbox, Rosé Pine, Dracula, Kanagawa, Nord, Solarized, and more — dark, light, or automatic with your OS. <a href="https://chasm.raine.dev/themes/">Make your own with eight colours.</a></sub>
 </p>
 
 ## Credits
