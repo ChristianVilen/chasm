@@ -64,6 +64,8 @@ struct FileKey {
     modified_ms: i64,
     /// An icon's side on screen, in pixels.
     pixels: u32,
+    /// Whether the theme is dark, which an SVG's own style can follow.
+    dark: bool,
 }
 
 impl FileKey {
@@ -73,6 +75,7 @@ impl FileKey {
             path: path.clone(),
             modified_ms: image.modified_ms,
             pixels,
+            dark,
         }
     }
 }
@@ -241,15 +244,15 @@ impl ProjectIcons {
 /// Whether the file at `path` can be a project's icon.
 pub fn readable(path: PathBuf, cx: &App) -> Task<bool> {
     let svg = cx.svg_renderer();
-    cx.background_spawn(async move { read(&path, 32, &svg).is_some() })
+    cx.background_spawn(async move { read(&path, 32, false, &svg).is_some() })
 }
 
 fn read_file(key: FileKey, cx: &mut Context<Shell>) -> Task<()> {
     let svg = cx.svg_renderer();
     cx.spawn(async move |shell, cx| {
-        let (path, pixels) = (key.path.clone(), key.pixels);
+        let (path, pixels, dark) = (key.path.clone(), key.pixels, key.dark);
         let read = cx
-            .background_spawn(async move { read(Path::new(&path), pixels, &svg) })
+            .background_spawn(async move { read(Path::new(&path), pixels, dark, &svg) })
             .await;
         let _ = shell.update(cx, |shell, cx| {
             shell.project_icons.landed(key, read);
@@ -258,9 +261,15 @@ fn read_file(key: FileKey, cx: &mut Context<Shell>) -> Task<()> {
     })
 }
 
-/// The image at `path` within `pixels` on each side, and whether it reads
-/// at an icon's size.
-fn read(path: &Path, pixels: u32, svg: &SvgRenderer) -> Option<(Arc<RenderImage>, bool)> {
+/// The image at `path` within `pixels` on each side, without its clear
+/// margins, and whether it reads at an icon's size. `None` if it shows
+/// nothing.
+fn read(
+    path: &Path,
+    pixels: u32,
+    dark: bool,
+    svg: &SvgRenderer,
+) -> Option<(Arc<RenderImage>, bool)> {
     let meta = path.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_FILE {
         return None;
@@ -276,13 +285,108 @@ fn read(path: &Path, pixels: u32, svg: &SvgRenderer) -> Option<(Arc<RenderImage>
         )
         .ok()?;
     }
-    let read = local_image::read_bytes(bytes, Some((pixels, pixels)), svg)?;
-    let (w, h) = (read.natural.0 as f32, read.natural.1 as f32);
-    Some((read.image, w.max(h) / w.min(h).max(1.) <= MAX_ASPECT))
+    if local_image::is_svg(&bytes)
+        && let Ok(text) = std::str::from_utf8(&bytes)
+    {
+        bytes = themed(text, dark).into_bytes();
+    }
+    let read = |side: u32| {
+        let read = local_image::read_bytes(bytes.clone(), Some((side, side)), svg)?;
+        let drawn = drawn(&read.image)?;
+        Some((read.image, drawn))
+    };
+    let (mut image, mut area) = read(pixels)?;
+    let size = image.size(0);
+    let whole = size.width.0.max(size.height.0) as u32;
+    let longest = area.width.max(area.height);
+    // Read larger, so what is drawn fills the icon.
+    if longest * 20 < whole * 19 {
+        let side = (pixels * whole).div_ceil(longest).min(pixels * 4);
+        (image, area) = read(side)?;
+        image = cropped(&image, area)?;
+    }
+    let (w, h) = (area.width as f32, area.height as f32);
+    Some((image, w.max(h) / w.min(h).max(1.) <= MAX_ASPECT))
+}
+
+/// Part of an image, in pixels.
+#[derive(Clone, Copy)]
+struct Area {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+/// The part of `image` that isn't clear, if any is.
+fn drawn(image: &RenderImage) -> Option<Area> {
+    let width = image.size(0).width.0 as u32;
+    let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+    for (i, pixel) in image.as_bytes(0)?.as_chunks::<4>().0.iter().enumerate() {
+        // Fainter than can be seen.
+        if pixel[3] < 13 {
+            continue;
+        }
+        let (x, y) = (i as u32 % width, i as u32 / width);
+        (left, right) = (left.min(x), right.max(x));
+        (top, bottom) = (top.min(y), bottom.max(y));
+    }
+    (left <= right).then(|| Area {
+        x: left,
+        y: top,
+        width: right - left + 1,
+        height: bottom - top + 1,
+    })
+}
+
+fn cropped(image: &RenderImage, area: Area) -> Option<Arc<RenderImage>> {
+    let size = image.size(0);
+    let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+    // Its bytes stay in the order the image has them.
+    let whole = image::RgbaImage::from_raw(width, height, image.as_bytes(0)?.to_vec())?;
+    let part =
+        image::imageops::crop_imm(&whole, area.x, area.y, area.width, area.height).to_image();
+    Some(Arc::new(RenderImage::new([image::Frame::new(part)])))
+}
+
+/// The SVG `text` with its style as a browser would apply it in a dark or
+/// light theme, in the CSS the renderer knows: it takes no `:root` and
+/// skips `@media`.
+fn themed(text: &str, dark: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("@media") {
+        let (before, media) = rest.split_at(at);
+        let Some((condition, body)) = media.split_once('{') else {
+            break;
+        };
+        let mut depth = 1;
+        let end = body.find(|c| {
+            depth += match c {
+                '{' => 1,
+                '}' => -1,
+                _ => 0,
+            };
+            depth == 0
+        });
+        let Some(end) = end else {
+            break;
+        };
+        out.push_str(before);
+        let condition: String = condition.split_whitespace().collect();
+        let scheme = if dark { "dark" } else { "light" };
+        if condition == format!("@media(prefers-color-scheme:{scheme})") {
+            out.push_str(&body[..end]);
+        }
+        rest = &body[end + 1..];
+    }
+    out.push_str(rest);
+    out.replace(":root", "svg")
 }
 
 /// Whether enough of `image` differs in brightness from `background` to
-/// make it out.
+/// make it out. A filled tile takes less, as what is on it stands out from
+/// the tile.
 fn stands_out(image: &RenderImage, background: Rgba) -> bool {
     let Some(bytes) = image.as_bytes(0) else {
         return true;
@@ -303,7 +407,9 @@ fn stands_out(image: &RenderImage, background: Rgba) -> bool {
             clear += weight;
         }
     }
-    clear * 10 >= drawn
+    let area = u32::try_from(bytes.len() / 4).unwrap_or(u32::MAX);
+    let tile = drawn / 255 >= area / 5 * 4;
+    clear * if tile { 50 } else { 10 } >= drawn
 }
 
 /// What stands for `project` where it has no image.
@@ -364,7 +470,7 @@ mod tests {
              <rect width=\"{width}\" height=\"{height}\" fill=\"{fill}\"/></svg>"
         );
         std::fs::write(&path, document).unwrap();
-        read(&path, 36, &svg()).unwrap()
+        read(&path, 36, false, &svg()).unwrap()
     }
 
     #[test]
@@ -381,7 +487,7 @@ mod tests {
         image::RgbaImage::from_pixel(32, 32, image::Rgba([255, 0, 0, 255]))
             .save_with_format(&path, image::ImageFormat::Ico)
             .unwrap();
-        assert!(read(&path, 36, &svg()).is_some());
+        assert!(read(&path, 36, false, &svg()).is_some());
     }
 
     #[test]
@@ -398,9 +504,58 @@ mod tests {
         let document = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"720\" height=\"72\">\
              <rect y=\"30\" width=\"720\" height=\"4\" fill=\"#111\"/></svg>";
         std::fs::write(&path, document).unwrap();
-        let line = read(&path, 36, &svg()).unwrap().0;
+        let line = read(&path, 36, false, &svg()).unwrap().0;
         assert!(!stands_out(&line, gpui::rgb(0x191a1e)));
         assert!(stands_out(&line, gpui::rgb(0xe6e9ef)));
+    }
+
+    fn document(body: &str) -> Option<(Arc<RenderImage>, bool)> {
+        themed_document(body, false)
+    }
+
+    fn themed_document(body: &str, dark: bool) -> Option<(Arc<RenderImage>, bool)> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("icon.svg");
+        let head = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">";
+        std::fs::write(&path, format!("{head}{body}</svg>")).unwrap();
+        read(&path, 36, dark, &svg())
+    }
+
+    #[test]
+    fn a_blank_image_is_none() {
+        assert!(document("<path d=\"M0 0h9v9z\" fill=\"none\"/>").is_none());
+    }
+
+    #[test]
+    fn clear_margins_are_cut() {
+        let icon = document("<rect x=\"10\" y=\"10\" width=\"80\" height=\"80\"/>").unwrap();
+        let size = icon.0.size(0);
+        assert!((35..=38).contains(&size.width.0), "{size:?}");
+        assert_eq!(size.width, size.height);
+        // A wordmark on a square canvas is one still.
+        assert!(
+            !document("<rect y=\"40\" width=\"100\" height=\"20\"/>")
+                .unwrap()
+                .1
+        );
+    }
+
+    #[test]
+    fn an_svgs_own_style_follows_the_theme() {
+        let body = "<style>:root { fill: #000 } @media (prefers-color-scheme: dark) \
+             { :root { fill: #fff } }</style><rect width=\"100\" height=\"100\"/>";
+        let middle = |dark| {
+            let image = themed_document(body, dark).unwrap().0;
+            image.as_bytes(0).unwrap()[4 * (36 * 18 + 18)]
+        };
+        assert_eq!((middle(false), middle(true)), (0, 255));
+    }
+
+    #[test]
+    fn a_tile_stands_out_by_what_is_on_it() {
+        let tile = "<rect width=\"100\" height=\"100\" fill=\"#fff\"/>\
+             <rect x=\"40\" y=\"40\" width=\"20\" height=\"20\" fill=\"#60c\"/>";
+        assert!(stands_out(&document(tile).unwrap().0, gpui::rgb(0xe6e9ef)));
     }
 
     #[test]

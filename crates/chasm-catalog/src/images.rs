@@ -75,6 +75,10 @@ struct Candidate<'a> {
     base: String,
     extension: String,
     theme: Theme,
+    /// The path as `base`, without the pixel size.
+    series: String,
+    /// The pixel size a bitmap's name ends in.
+    size: Option<u32>,
     /// Lower is likelier: how well the format scales, what the file is
     /// called, and how deep it is.
     rank: (u8, u8, usize),
@@ -88,6 +92,15 @@ fn rank<'a>(files: impl Iterator<Item = &'a str>, name: &str) -> Vec<Image> {
     found.sort_by(|a, b| (a.rank, a.theme, a.path).cmp(&(b.rank, b.theme, b.path)));
     let mut images = Vec::new();
     for image in &found {
+        // The largest of the sizes a bitmap comes in stands for them all.
+        let larger = |other: &Candidate| {
+            (&other.series, &other.extension, other.theme)
+                == (&image.series, &image.extension, image.theme)
+                && other.size > image.size
+        };
+        if image.size.is_some() && found.iter().any(larger) {
+            continue;
+        }
         let counterpart = |theme| {
             found.iter().find(|other| {
                 other.theme == theme
@@ -153,14 +166,22 @@ fn candidate<'a>(path: &'a str, name: &str) -> Option<Candidate<'a>> {
         _ => 1,
     };
     let depth = path.matches('/').count();
-    let base = if dir.is_empty() {
-        stem.to_owned()
-    } else {
-        format!("{dir}/{stem}")
+    let within = |stem: &str| match dir {
+        "" => stem.to_owned(),
+        dir => format!("{dir}/{stem}"),
     };
+    let sizeless = without_size(stem);
+    let size = (stem[sizeless.len()..]
+        .trim_start_matches('-')
+        .split('x')
+        .next())
+    .filter(|_| !vector)
+    .and_then(|size| size.parse().ok());
     Some(Candidate {
         path,
-        base,
+        base: within(stem),
+        series: within(sizeless),
+        size,
         extension: extension.to_owned(),
         theme,
         rank: (format, kind, depth),
@@ -219,6 +240,26 @@ mod tests {
                 "static/apple-touch-icon.png",
                 "static/favicon-32x32.png",
                 "static/favicon.ico",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_largest_size_stands_for_the_others() {
+        let files = [
+            "assets/app-128.png",
+            "assets/app-32.png",
+            "assets/app-512.png",
+            "web/favicon-16x16.png",
+            "web/favicon-32x32.png",
+            "web/favicon.png",
+        ];
+        assert_eq!(
+            paths("app", &files),
+            [
+                "assets/app-512.png",
+                "web/favicon-32x32.png",
+                "web/favicon.png"
             ]
         );
     }
