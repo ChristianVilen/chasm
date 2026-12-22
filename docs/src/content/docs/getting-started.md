@@ -52,6 +52,10 @@ This installs Chasm into `%LOCALAPPDATA%\Programs\Chasm` and adds a Start menu s
 
 > The Windows build is currently a preview and is not yet Authenticode-signed, so Windows SmartScreen may warn on first launch.
 
+### Shell completion
+
+To complete `chasm` commands, agents and branches with `Tab`, add one line to your shell's startup file. See [Shell completion](/shell-completion/).
+
 ### Agent CLIs
 
 Chasm runs the coding agent CLIs you already have installed (**Claude Code**, **Codex**, **Antigravity**, **Pi**, and **OpenCode**) using your existing accounts and logins. Install whichever agent CLIs you use before starting a chat.

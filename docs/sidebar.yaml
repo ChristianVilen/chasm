@@ -6,4 +6,4 @@
 - group: Guides
   pages: [agents, watches, worktrees, terminals, profiles-and-history]
 - group: Reference
-  pages: [configuration, changelog]
+  pages: [configuration, shell-completion, changelog]

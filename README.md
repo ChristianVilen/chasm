@@ -59,6 +59,7 @@ Read the full documentation at **[chasm.raine.dev](https://chasm.raine.dev)**, o
 - [Terminals](https://chasm.raine.dev/terminals/): GPU terminals, nested splits, overlay popups, and persistent sessions
 - [Profiles & history](https://chasm.raine.dev/profiles-and-history/): isolated work/personal accounts, usage meters, and session search
 - [Configuration](https://chasm.raine.dev/configuration/): `config.yaml` and `.chasm.yaml` reference
+- [Shell completion](https://chasm.raine.dev/shell-completion/): `Tab` for commands, agents, branches and worktrees in zsh, bash and fish
 
 ## Performance
 

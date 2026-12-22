@@ -1,8 +1,14 @@
 #![cfg(unix)]
-//! What the shell's completion of `chasm` offers.
+//! What Tab offers. The scripts the shells source are driven by hand in
+//! real shells; here their side of the conversation is spoken.
+
+mod support;
 
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
+
+use support::{Chasm, chasm_bin};
 
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -14,24 +20,44 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {out:?}");
 }
 
-/// What bash is offered for the last of `words`, in `dir`.
-fn offered(dir: &Path, words: &[&str]) -> Vec<String> {
-    let out = Command::new(env!("CARGO_BIN_EXE_chasm"))
-        .current_dir(dir)
-        .env("COMPLETE", "bash")
-        .env("_CLAP_IFS", "\n")
-        .env("_CLAP_COMPLETE_INDEX", (words.len() - 1).to_string())
-        .arg("--")
+/// A `chasm` with nothing of the user's in reach and no chasmd.
+fn alone(home: &Path, dir: &Path) -> Command {
+    let mut cmd = Command::new(chasm_bin());
+    cmd.current_dir(dir)
+        .env("HOME", home)
+        .env("CHASM_CHANNEL", format!("test-tab-{}", std::process::id()))
+        .env("CHASM_CONFIG", home.join("config.yaml"))
+        .env_remove("CHASM_SESSION")
+        .env_remove("CHASM_WORKTREE");
+    cmd
+}
+
+/// The values `cmd` offers for the last of `words`, each with its
+/// description, as fish reads them.
+fn described(mut cmd: Command, words: &[&str]) -> Vec<(String, String)> {
+    let out = cmd
+        .env("COMPLETE", "fish")
+        .args(["--", "chasm"])
         .args(words)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let mut names: Vec<_> = (String::from_utf8(out.stdout).unwrap().lines())
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect();
-    names.sort();
-    names
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    (String::from_utf8(out.stdout).unwrap().lines())
+        .map(|line| {
+            let (value, help) = line.split_once('\t').unwrap_or((line, ""));
+            (value.to_owned(), help.to_owned())
+        })
+        .collect()
+}
+
+fn offered(cmd: Command, words: &[&str]) -> Vec<String> {
+    let found = described(cmd, words).into_iter();
+    found.map(|(value, _)| value).collect()
+}
+
+/// A home and a directory in no repository.
+fn empty() -> (tempfile::TempDir, tempfile::TempDir) {
+    (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap())
 }
 
 #[test]
@@ -44,28 +70,300 @@ fn branches_complete_from_what_was_fetched() {
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
     git(&repo, &["branch", "fix-login"]);
     git(&repo, &["branch", "topic"]);
+    git(&repo, &["tag", "v1"]);
     git(&repo, &["remote", "add", "origin", at]);
     git(&repo, &["push", "-q", "origin", "main", "topic"]);
     git(&repo, &["branch", "-q", "-D", "topic"]);
     // Completing asks no remote.
     std::fs::remove_dir_all(&origin).unwrap();
 
-    let all = ["fix-login", "main", "origin/topic"];
     let named = |words: &[&str]| {
-        let mut found = offered(&repo, words);
-        found.retain(|w| !w.starts_with('-'));
+        let mut found = offered(alone(home.path(), &repo), words);
+        found.sort();
         found
     };
-    assert_eq!(named(&["chasm", "add", ""]), all);
-    assert_eq!(named(&["chasm", "worktree", "add", "fi"]), ["fix-login"]);
-    assert_eq!(named(&["chasm", "add", "origin/"]), ["origin/topic"]);
-    assert_eq!(
-        named(&["chasm", "agent", "new", "--branch", "ori"]),
-        ["origin/topic"]
-    );
-    assert_eq!(named(&["chasm", "add", "x", "--base", "m"]), ["main"]);
+    let all = ["fix-login", "main", "origin/topic"];
+    assert_eq!(named(&["add", ""]), all);
+    assert_eq!(named(&["worktree", "add", "fi"]), ["fix-login"]);
+    assert_eq!(named(&["add", "origin/"]), ["origin/topic"]);
+    let new = ["agent", "new", "--branch", "ori"];
+    assert_eq!(named(&new), ["origin/topic"]);
+    assert_eq!(named(&["add", "--base=fi"]), ["--base=fix-login"]);
+    // A base may be any revision, one a local branch tracks too.
+    let revisions = ["fix-login", "main", "origin/main", "origin/topic", "v1"];
+    assert_eq!(named(&["add", "x", "--base", ""]), revisions);
+    assert_eq!(named(&["worktree", "merge", "--into", ""]), all[..2]);
+    // `--project` names another repository than the one here.
+    let (_, outside) = empty();
+    let from = ["add", "--project", repo.to_str().unwrap(), "fi"];
+    let found = offered(alone(home.path(), outside.path()), &from);
+    assert_eq!(found, ["fix-login"]);
     // Outside a repository there is nothing to offer, and no error.
-    let outside = tempfile::tempdir().unwrap();
-    let found = offered(outside.path(), &["chasm", "add", "fi"]);
+    let found = offered(alone(home.path(), outside.path()), &["add", ""]);
     assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn what_needs_no_chasmd_completes_without_one() {
+    let (home, dir) = empty();
+    let tab = |words: &[&str]| offered(alone(home.path(), dir.path()), words);
+    let none = Vec::<String>::new();
+
+    let commands = tab(&[""]);
+    assert!(commands.contains(&"worktree".into()) && !commands.iter().any(|c| c.starts_with('-')));
+    assert_eq!(tab(&["workt"]), ["worktree"]);
+    assert_eq!(tab(&["agent", "new", "--harn"]), ["--harness"]);
+    assert_eq!(tab(&["agent", "new", "--harness", "cl"]), ["claude"]);
+    assert_eq!(tab(&["agent", "new", "--harness=cl"]), ["--harness=claude"]);
+    assert_eq!(tab(&["pane", "split", "ri"]), ["right"]);
+    assert_eq!(
+        tab(&["agent", "new", "--harness", "pi", "--effort", "mi"]),
+        ["minimal"]
+    );
+    assert_eq!(
+        tab(&["worktree", "clean", "--include", "merged,g"]),
+        ["merged,gone"]
+    );
+    assert_eq!(tab(&["docs", "worktr"]), ["worktrees"]);
+    assert_eq!(
+        tab(&["docs", "worktrees#30"]),
+        ["worktrees#30-day-snapshots"]
+    );
+    assert_eq!(tab(&["changelog", "--since", "0.1.6"]), ["0.1.6"]);
+    assert_eq!(tab(&["ctl", "watch", "w"]), ["workspace"]);
+    // Flags where no value is due, else once a `-` is typed.
+    assert_eq!(tab(&["doctor", ""]), ["--plain", "--json", "--help"]);
+    assert!(tab(&["add", "x", "-"]).contains(&"--no-agent".into()));
+    // Text of the user's own.
+    assert_eq!(tab(&["agent", "new", ""]), none);
+    assert_eq!(tab(&["add", "x", "--prompt", ""]), none);
+    // A hidden command stays hidden, even alone.
+    assert_eq!(tab(&["ctl", "stop-r"]), none);
+}
+
+#[test]
+fn paths_complete() {
+    let (home, dir) = empty();
+    std::fs::create_dir(dir.path().join("my app")).unwrap();
+    std::fs::write(dir.path().join("my note.md"), "").unwrap();
+    let tab = |words: &[&str]| offered(alone(home.path(), dir.path()), words);
+    assert_eq!(tab(&["open", "my"]), ["my app/"]);
+    assert_eq!(tab(&["agent", "new", "--file", "my n"]), ["my note.md"]);
+}
+
+#[test]
+fn presets_come_from_the_config() {
+    let (home, dir) = empty();
+    let config = "agents:\n  presets:\n    reviewer: { harness: codex, model: gpt-5.5 }\n";
+    std::fs::write(home.path().join("config.yaml"), config).unwrap();
+    let tab = |words: &[&str]| described(alone(home.path(), dir.path()), words);
+    let preset = ("reviewer".to_owned(), "codex · gpt-5.5".to_owned());
+    assert_eq!(tab(&["add", "x", "-a", ""]), [preset]);
+}
+
+#[test]
+fn bash_gets_what_it_replaces_quoted() {
+    let (home, dir) = empty();
+    std::fs::create_dir(dir.path().join("my app")).unwrap();
+    let tab = |line: &str, words: &[&str], word: &str, kind: &str| {
+        let out = alone(home.path(), dir.path())
+            .env("COMPLETE", "bash")
+            .env("_CHASM_LINE", line)
+            .env("_CHASM_POINT", line.len().to_string())
+            .env("_CHASM_WORD", word)
+            .env("_CHASM_TYPE", kind)
+            .env("_CHASM_COLUMNS", "80")
+            .arg("--")
+            .args(words)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let split = ["chasm", "agent", "new", "--harness", "=", "cl"];
+    assert_eq!(
+        tab("chasm agent new --harness=cl", &split, "cl", "9"),
+        "claude \n"
+    );
+    assert_eq!(
+        tab("chasm open my", &["chasm", "open", "my"], "my", "9"),
+        "my\\ app/\n"
+    );
+    assert_eq!(
+        tab("chasm open \"my", &["chasm", "open", "\"my"], "my", "9"),
+        "my app/\n"
+    );
+    // Descriptions only where bash lists.
+    let start = ["chasm", "ctl", "sta"];
+    assert_eq!(tab("chasm ctl sta", &start, "sta", "9"), "start\nstatus\n");
+    let listed = tab("chasm ctl sta", &start, "sta", "63");
+    assert!(
+        listed.starts_with("start   (Start the channel's chasmd"),
+        "{listed}"
+    );
+}
+
+#[test]
+fn the_script_is_the_one_the_environment_asks_for() {
+    let (home, dir) = empty();
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        let by_command = alone(home.path(), dir.path())
+            .args(["completions", shell])
+            .output()
+            .unwrap();
+        let by_env = alone(home.path(), dir.path())
+            .env("COMPLETE", shell)
+            .output()
+            .unwrap();
+        assert!(by_command.status.success() && !by_command.stdout.is_empty());
+        assert_eq!(by_command.stdout, by_env.stdout, "{shell}");
+    }
+}
+
+/// A chasmd that accepts a connection and says nothing costs a moment, not
+/// the prompt.
+#[test]
+fn a_chasmd_that_does_not_answer_is_given_up_on() {
+    let chasm = Chasm::prepare("tab-mute", 0);
+    let _mute = std::os::unix::net::UnixListener::bind(&chasm.socket).unwrap();
+    let began = Instant::now();
+    let found = offered(chasm.command(&[]), &["agent", "read", ""]);
+    assert_eq!(found, Vec::<String>::new());
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+#[test]
+fn no_chasmd_is_started() {
+    let chasm = Chasm::prepare("tab-none", 0);
+    let agents = offered(chasm.command(&[]), &["agent", "read", ""]);
+    assert_eq!(agents, Vec::<String>::new());
+    assert!(!chasm.socket.exists());
+}
+
+#[test]
+fn what_chasmd_knows_completes() {
+    let chasm = Chasm::start("tab", 2);
+    let tab = |words: &[&str]| described(chasm.command(&[]), words);
+    let values = |words: &[&str]| offered(chasm.command(&[]), words);
+    let json = |args: &[&str]| serde_json::from_str::<serde_json::Value>(&chasm.ok(args)).unwrap();
+    let none = Vec::<String>::new();
+
+    // Agents: one idle after two turns, one asking a question.
+    chasm.ok(&["agent", "new", "--wait", "done first"]);
+    chasm.ok(&["agent", "send", "proj", "--wait", "done second"]);
+    assert_eq!(values(&["agent", "read", ""]), ["proj"]);
+    assert_eq!(values(&["agent", "read", "proj#"]), ["proj#2", "proj#1"]);
+    let asked = chasm.run(&["agent", "new", "--wait", "question"]);
+    assert_eq!(asked.status.code(), Some(3), "{}", support::text(&asked));
+    let agents = tab(&["agent", "send", ""]);
+    // The one that needs an answer first.
+    assert_eq!(agents[0].0, "proj/2");
+    assert!(agents[0].1.ends_with("(needs-you)"), "{agents:?}");
+    assert_eq!(agents[1].0, "proj/1");
+    assert_eq!(values(&["agent", "send", "proj/1", ""]), none);
+    assert_eq!(values(&["agent", "wait", "proj/2", ""]), ["proj/1"]);
+    assert_eq!(values(&["agent", "answer", ""]), ["proj/2"]);
+    let options = tab(&["agent", "answer", "proj/2", ""]);
+    let options: Vec<_> = options
+        .iter()
+        .map(|(v, h)| (v.as_str(), h.as_str()))
+        .collect();
+    let described = [
+        ("SQLite", "A file next to the app"),
+        ("Postgres", "The shared server"),
+    ];
+    assert_eq!(options, described);
+    let requests = tab(&["agent", "deny", "proj/2", "--request", ""]);
+    let question = "Which database should the cache use?";
+    assert_eq!(requests, [("1".to_owned(), question.to_owned())]);
+
+    // Whole IDs where a command takes only those.
+    let list = chasm.ok(&["agent", "list", "--json"]);
+    let ids: Vec<String> = (list.lines())
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .map(|v| v["session"].as_str().unwrap().to_owned())
+        .collect();
+    let mut sessions = values(&["ctl", "session", "info", ""]);
+    assert_eq!(sessions.remove(0), "current");
+    sessions.sort();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    assert_eq!(sessions, sorted);
+
+    // An archived agent is offered to `restore` alone.
+    chasm.ok(&["agent", "archive", "proj/1"]);
+    assert_eq!(values(&["agent", "send", ""]), ["proj"]);
+    assert_eq!(values(&["agent", "restore", ""]).len(), 1);
+    chasm.ok(&["agent", "restore", &values(&["agent", "restore", ""])[0]]);
+
+    // Heartbeats and watches of the agent named.
+    let beat = ["agent", "heartbeat", "add", "look", "--every", "1h"];
+    chasm.ok(&[&beat[..], &["--name", "ci", "--agent", "proj/1"]].concat());
+    let rm = ["agent", "heartbeat", "rm", "--agent", "proj/1", ""];
+    assert_eq!(tab(&rm), [("ci".to_owned(), "look".to_owned())]);
+    let file = chasm.home.path().join("watch.json");
+    let proposal = r#"{"title":"Issues","brief":"b","matches":"m","trigger":{"New":{}},
+        "lifetime":{"Ongoing":{}},"every_ms":900000,"model":{"harness":"Claude","model":"haiku"},
+        "sources":[{"source":"issues","argv":["/bin/echo","{}"],"records":"/data",
+        "key":{"Pointer":{"pointer":"/id"}},"coverage":"newest 30"}]}"#;
+    std::fs::write(&file, proposal).unwrap();
+    let file = file.to_str().unwrap();
+    chasm.ok(&[
+        "agent", "watch", "propose", "--agent", "proj/1", "--file", file,
+    ]);
+    let watches = tab(&["agent", "watch", "stop", "--agent", "proj/1", ""]);
+    assert_eq!(watches.len(), 1);
+    assert_eq!(watches[0].1, "Issues");
+
+    // Terminals, and the panes and tabs that show them.
+    let server = ["terminal", "create", "--name", "dev server"];
+    let made = json(&[&server[..], &["--command", "exec sleep 60", "--json"]].concat());
+    let id = |key: &str| made[key].as_str().unwrap().to_owned();
+    let terminals = tab(&["terminal", "read", ""]);
+    let named = "dev server in proj".to_owned();
+    assert_eq!(terminals, [(id("terminal"), named)]);
+    let panes = tab(&["pane", "focus", ""]);
+    assert!(
+        panes.contains(&(id("pane"), "dev server".into())),
+        "{panes:?}"
+    );
+    assert!(values(&["pane", "list", "--window", ""]).contains(&id("window")));
+
+    // Projects by name and by path, one of them with a space and a colon.
+    let other = chasm.home.path().join("My App: two");
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    chasm.ok(&["ctl", "project", "add", other.to_str().unwrap()]);
+    let list = ["agent", "list", "--project", "My"];
+    assert_eq!(values(&list), ["My App: two"]);
+    let roots = values(&["worktree", "list", "--project", ""]);
+    let real = std::fs::canonicalize(&other).unwrap();
+    assert!(
+        roots.contains(&real.to_str().unwrap().to_owned()),
+        "{roots:?}"
+    );
+
+    // Worktrees, by the names each command takes, and what removing kept.
+    chasm.ok(&["add", "topic/one", "--no-agent"]);
+    let linked = tab(&["worktree", "remove", ""]);
+    assert_eq!(linked, [("topic-one".to_owned(), "topic/one".to_owned())]);
+    assert_eq!(values(&["worktree", "remove", "topic/"]), ["topic/one"]);
+    assert_eq!(values(&["worktree", "path", ""]), ["topic-one", "main"]);
+    assert_eq!(
+        values(&["agent", "new", "--worktree", "topic"]),
+        ["topic-one"]
+    );
+    assert_eq!(values(&["agent", "remove", "topic"]), ["topic-one"]);
+    let at = &values(&["terminal", "list", "--worktree", ""])[..];
+    assert!(at.iter().any(|p| p.ends_with("/topic-one")), "{at:?}");
+    chasm.ok(&["worktree", "remove", "topic-one", "-f"]);
+    let kept = tab(&["worktree", "restore", ""]);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].1.starts_with("topic/one, removed "), "{kept:?}");
+    chasm.ok(&["worktree", "restore", &kept[0].0]);
 }

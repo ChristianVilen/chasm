@@ -97,6 +97,22 @@ pub fn agent_preset(paths: &ChannelPaths, name: &str) -> Result<chasm_config::Ag
     bail!("{message}")
 }
 
+/// `agents.presets`, as this channel's config file sets them.
+pub fn agent_presets(paths: &ChannelPaths) -> Result<Vec<(String, chasm_config::AgentPreset)>> {
+    let (_, parsed) = read(paths)?;
+    let presets = parsed.config.map(|c| c.agents.presets).unwrap_or_default();
+    Ok(presets.into_iter().collect())
+}
+
+/// The IDs of this channel's profiles.
+pub fn profiles(paths: &ChannelPaths) -> Result<Vec<String>> {
+    let (_, parsed) = read(paths)?;
+    let profiles = parsed.config.and_then(|c| c.profiles);
+    Ok(chasm_config::profile_ids(profiles.as_deref())
+        .into_iter()
+        .collect())
+}
+
 /// `agents.default_harness`, as this channel's config file sets it.
 pub fn default_harness(paths: &ChannelPaths) -> Result<Option<chasm_model::Harness>> {
     let (_, parsed) = read(paths)?;

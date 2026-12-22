@@ -189,12 +189,7 @@ enum Command {
         /// .chasm.yaml hooks: a new branch, unless a local one has the
         /// name. `origin/<branch>` makes a local branch tracking the
         /// remote's, fetched first
-        #[arg(
-            long,
-            conflicts_with = "worktree",
-            group = "create",
-            add = crate::complete::branches()
-        )]
+        #[arg(long, conflicts_with = "worktree", group = "create")]
         branch: Option<String>,
         /// Create a worktree for this GitHub pull request instead (a
         /// number, #number or URL): its head branch, based on its base.
@@ -212,7 +207,7 @@ enum Command {
         /// The revision --branch branches from, such as a branch,
         /// origin/main or another worktree's branch; by default the
         /// project's base_branch, else the current branch
-        #[arg(long, requires = "branch", add = crate::complete::branches())]
+        #[arg(long, requires = "branch")]
         base: Option<String>,
         /// Start it as this preset of `agents.presets` in the config file:
         /// a harness, model and effort the flags below override

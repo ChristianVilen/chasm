@@ -16,6 +16,64 @@ pub fn branches(tools: &Tools, project: &Project) -> Result<Vec<String>, String>
     git::local_branches(tools, &project.root).map_err(|e| e.to_string())
 }
 
+/// A revision by its short name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revision {
+    /// `<branch>`, `<remote>/<branch>` or `<tag>`.
+    pub name: String,
+    pub kind: RevisionKind,
+    /// The first line of its commit's message, or of an annotated tag's.
+    pub subject: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevisionKind {
+    Branch,
+    Remote,
+    Tag,
+}
+
+/// What a branch can start from or be rebased onto by name: the local
+/// branches, then every remote's as last fetched, then the tags, the
+/// latest of each first.
+pub fn revisions(tools: &Tools, project: &Project) -> Result<Vec<Revision>, String> {
+    let format = "--format=%(refname)%00%(symref)%00%(contents:subject)";
+    let args = ["for-each-ref", "--sort=-creatordate", format];
+    let refs = git::text(
+        tools,
+        &project.root,
+        args.into_iter()
+            .chain(["refs/heads", "refs/remotes", "refs/tags"]),
+    )?;
+    let mut out: Vec<Revision> = (refs.lines())
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\0');
+            let (full, symref) = (fields.next()?, fields.next()?);
+            let subject = fields.next()?.to_owned();
+            // `<remote>/HEAD` points at a branch rather than being one.
+            if !symref.is_empty() {
+                return None;
+            }
+            let (name, kind) = [
+                ("refs/heads/", RevisionKind::Branch),
+                ("refs/remotes/", RevisionKind::Remote),
+                ("refs/tags/", RevisionKind::Tag),
+            ]
+            .into_iter()
+            .find_map(|(prefix, kind)| Some((full.strip_prefix(prefix)?, kind)))?;
+            let name = name.to_owned();
+            Some(Revision {
+                name,
+                kind,
+                subject,
+            })
+        })
+        .filter(|r| !(r.kind == RevisionKind::Remote && r.name.starts_with(FORK_REMOTE)))
+        .collect();
+    out.sort_by_key(|r| r.kind as u8);
+    Ok(out)
+}
+
 /// A branch a new worktree can check out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkout {

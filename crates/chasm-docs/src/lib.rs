@@ -24,6 +24,14 @@ impl Page {
     pub fn body(&self) -> &'static str {
         self.source[self.body_start..].trim_start_matches('\n')
     }
+
+    /// Its sections, as the anchor that names each in `<page>#<section>`
+    /// and its heading.
+    pub fn sections(&self) -> Vec<(String, String)> {
+        (headings(self.body()).into_iter())
+            .map(|h| (h.anchor, h.text))
+            .collect()
+    }
 }
 
 /// Every page, in docs/sidebar.yaml's order.

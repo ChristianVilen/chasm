@@ -109,17 +109,7 @@ With a plain name like `fix-login`, Chasm checks out the local branch if it exis
 
 For a remote branch, run `chasm add origin/search` without `--base`. The same syntax works with `chasm agent new --branch`.
 
-#### Completing branch names
-
-Your shell can complete branch names for `chasm add` and `chasm agent new --branch`. Add the line for your shell to its startup file:
-
-```sh
-source <(COMPLETE=zsh chasm)      # ~/.zshrc, after compinit
-source <(COMPLETE=bash chasm)     # ~/.bashrc
-COMPLETE=fish chasm | source      # ~/.config/fish/config.fish
-```
-
-`Tab` then completes your local branches, and remote ones after `origin/`. It knows the remote branches you've already fetched. The same line completes Chasm's other commands and options.
+Your shell can complete branch and worktree names with `Tab`. See [Shell completion](/shell-completion/).
 
 ### Worktree setup
 

@@ -97,6 +97,18 @@ enum Commands {
     Update(update::UpdateCmd),
     /// Print the release notes of this chasm and the releases before it
     Changelog(update::ChangelogCmd),
+    /// Print the script that turns on Tab completion in a shell. Add its line
+    /// to the shell's startup file:
+    ///
+    /// zsh, in ~/.zshrc after compinit: source <(chasm completions zsh)
+    ///
+    /// bash, in ~/.bashrc: eval "$(chasm completions bash)"
+    ///
+    /// fish, in ~/.config/fish/config.fish: chasm completions fish | source
+    Completions {
+        #[arg(value_enum)]
+        shell: complete::ShellName,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -149,8 +161,8 @@ fn docs(page: Option<&str>, search: Option<&str>) -> ExitCode {
 }
 
 fn main() -> Result<ExitCode> {
-    // What the shell's own completion asks for; it exits then.
-    clap_complete::CompleteEnv::with_factory(<Cli as clap::CommandFactory>::command).complete();
+    // What the shell asks on Tab; it exits then.
+    complete::answer();
     // The crash reporter resolves channel paths outside the probe deadline
     // and prints private details even for panics caught by a probe.
     if std::env::args_os().nth(1).is_some_and(|s| s == "doctor") {
@@ -215,6 +227,10 @@ fn run() -> Result<ExitCode> {
     if let Commands::Docs { page, search } = command {
         return Ok(docs(page.as_deref(), search.as_deref()));
     }
+    if let Commands::Completions { shell } = command {
+        complete::print(shell)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Commands::Changelog(cmd) = &command {
         return Ok(update::changelog(cmd));
     }
@@ -233,6 +249,7 @@ fn run() -> Result<ExitCode> {
         | Commands::Doctor(_)
         | Commands::Skill { .. }
         | Commands::Docs { .. }
+        | Commands::Completions { .. }
         | Commands::Changelog(_) => {
             unreachable!("handled above")
         }

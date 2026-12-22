@@ -220,6 +220,27 @@ impl Session {
         }
     }
 
+    /// One fetch with a single deadline across all incoming frames.
+    pub fn fetch_with_timeout(
+        mut self,
+        what: chasm_protocol::FetchReq,
+        budget: Duration,
+    ) -> io::Result<Result<chasm_protocol::FetchBody, chasm_protocol::FetchError>> {
+        let req = FetchId(1);
+        self.send(&ClientMsg::Fetch { req, what })?;
+        let mut reader = Wait(&mut self.reader, std::time::Instant::now() + budget);
+        loop {
+            match wire::read::<ServerMsg>(&mut reader).map_err(wire::io_error)? {
+                Some(ServerMsg::FetchResult { req: r, body }) if r == req => return Ok(body),
+                Some(ServerMsg::Refused { reason }) => {
+                    return Err(io::Error::other(Refused(reason)));
+                }
+                None => return Err(io::ErrorKind::UnexpectedEof.into()),
+                _ => {}
+            }
+        }
+    }
+
     fn exchange(&mut self, request: &Request) -> io::Result<Response> {
         self.exchange_inner(request, None)
     }
