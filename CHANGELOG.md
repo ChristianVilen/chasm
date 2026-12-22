@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- New: See new GitHub issues and pull requests beside each project in the sidebar. Choose whether to count everything, only what involves you, or nothing.
+- New: Start an agent on an issue or pull request from the sidebar. Customize the available actions with `github.issue_actions` and `github.pr_actions`.
+- New: Projects have icons in the sidebar. Chasm finds one in the repository, or you can choose an image or emoji, or [ask an agent to make one](https://chasm.raine.dev/worktrees/#project-icons).
+- New: Hide project icons or chevrons in Settings → Sidebar. Click a project's icon to collapse it when chevrons are hidden.
+- New: Open an existing branch or pull request in a worktree with an agent or just a shell from “Open branch or PR…” (⇧⌘N on macOS, prefix g).
+- New: Choose a local or remote branch from “From branch…” in a new chat's location menu.
+- New: [Run `chasm add <branch>`](https://chasm.raine.dev/worktrees/#from-the-terminal) to open a worktree with your default agent. Use `origin/<branch>` to check out a remote branch, also supported in `chasm agent new --branch` and the app. [#9](https://github.com/raine/chasm/issues/9)
+- New: Enable shell completion to complete branch names with Tab in `chasm add` and `chasm agent new --branch`.
+- New: Merge a worktree while its agent is working. Chasm asks first if it needs to rebase the branch under the agent. From the CLI, use `chasm worktree merge --keep -f`.
+- New: Send a single diff comment straight to the chat with ⌘Enter or Ctrl+Enter, leaving other collected comments unsent.
+- New: Drag the left edge of the Changes panel to resize it.
+- New: Maximize the browser over the chat and restore it from its toolbar. Bind `maximise-browser` for keyboard access.
+- New: Text too long to send in full goes to the agent as a file with an excerpt. The paste chip tells you when this happens.
+- New: Turn on “Newest models only” under Claude in Settings → Agents to show only the newest version of each Claude family.
+- UX: Opening a branch or pull request shows its tab immediately, with Git's progress in the header. You can enter your first prompt while it downloads.
+- UX: Worktree setup appears above shells as well as agents, with the hook's output, Retry and Continue anyway.
+- UX: The sidebar shows each merge's place in the queue, how long checks have run, why an agent's last attempt failed and how many merges just landed.
+- UX: The worktree removal and cleanup dialogs show what each removal is doing and let you keep or delete all merged branches at once.
+- UX: Worktrees for pull requests from forks are named `pr-<number>-<branch>`. A plain `git push` updates the fork's branch.
+- UX: The Archived menu opens quickly even with thousands of sessions. It lists the latest 20, searches the rest by title or project and opens them all in History with the new Archived filter.
+- UX: Settings has a Sidebar page, headings on long pages and Tab navigation. Default settings show their config keys on hover or keyboard focus.
+- UX: Workers nested under their lead in the sidebar have Snooze and Archive buttons, keep their diff stats on hover and show their worktree, latest messages and processes together.
+- UX: Archiving a session or closing a terminal removes its sidebar row in one step. A double-click no longer affects the next row too.
+- UX: Opening an empty session leaves its worktree in place until you send the first prompt. Projects whose agents have all stopped are dimmed.
+- UX: Press Tab in the composer to reach an agent's open inline question, then a digit to answer it.
+- UX: In Bypass permissions mode, commands Claude Code flags as potentially dangerous go back to Claude to check and rewrite. You're asked after three consecutive attempts.
+- UX: Agents load Chasm's browser and terminal instructions only when needed, using less context.
+- UX: Agents handing work off are told when another agent is waiting for your answer, so they don't repeat its question.
+- UX: The paste-as-text shortcut appears in the paste chip's edit tooltip.
+- Perf: Long menus, including the emoji picker, open faster and use less memory.
+- Fix: Chasm restarts automatically after an incompatible update and restores what you were typing.
+- Fix: Switching worktrees while viewing a file no longer crashes the app.
+- Fix: Chasm fetches a remote branch before checking it out.
+- Fix: Opening a worktree from a pull request preserves your chosen model and effort.
+- Fix: Interrupting a merge command or its agent cancels the merge before it starts landing.
+- Fix: Restoring a worktree no longer offers a Cancel button that could leave it half restored.
+- Fix: Removing worktrees no longer waits for unrelated projects or shows their errors.
+- Fix: Worktree removal no longer asks for confirmation because of the `chasm` command itself or Powerlevel10k's gitstatusd.
+- Fix: Try again or a new prompt recovers a Claude session stuck on “Not signed in” when Claude is already signed in.
+- Fix: Codex's automatic approvals no longer appear as errors in chat.
+- Fix: `/worktree -a opencode` starts OpenCode, and `/pr` watches CI for the commit it pushed.
+- Fix: Agent hover cards identify prompts sent by another agent or Chasm, and long messages fit inside the card.
+- Fix: Worktree hover cards no longer overlap diff tooltips, and multi-selected sidebar rows are highlighted consistently.
+- Fix: Commands and paths in chat line up with their verbs.
+- Fix: On macOS, web previews support pages' own right-click menus, and arrow keys no longer type characters into fields.
+- Fix: On Linux, web previews handle Shift, Alt and Control combinations reliably.
+- Fix: On Linux, emoji appear in color and align with surrounding text.
+- Fix: On Linux, stopping Claude's background commands and cleaning up processes left by crashed agents or interrupted hooks work again after waking from suspend.
+- Breaking: Replace `--yes` with `-f` (`--force`) in scripts using `chasm worktree remove`, `chasm agent remove` or `chasm worktree clean`.
+
 ## v0.1.7 (2026-12-21)
 
 - New: Ask an agent to [watch something in the background](https://chasm.raine.dev/watches/) and tell you in the same chat when it finds a match. Review the command and schedule before starting the watch.
