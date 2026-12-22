@@ -279,8 +279,6 @@ pub enum WorktreeOpState {
     MergeFailed,
     RemoveFailed,
     Setup(Setup),
-    /// Its setup ended while the user was elsewhere.
-    Ready,
 }
 
 impl WorktreeOpState {
@@ -2107,7 +2105,6 @@ fn op_glyph(op: &WorktreeOp) -> Option<AnyElement> {
         return merge.glyph(style::icon::I13);
     }
     Some(match op.state {
-        WorktreeOpState::Ready => return None,
         state if state.running() => {
             status_icon(Icon::StatusRunning, style::icon::I13, style::working())
         }
@@ -2133,7 +2130,6 @@ fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
                 WorktreeOpState::Setup(Setup::Running) => (op.detail.as_str(), style::muted()),
                 WorktreeOpState::Setup(Setup::Failed) => (op.detail.as_str(), style::fail()),
                 WorktreeOpState::Setup(Setup::Interrupted) => (op.detail.as_str(), style::wait()),
-                WorktreeOpState::Ready => ("ready", style::run()),
                 WorktreeOpState::Merging => ("merging…", style::muted()),
                 WorktreeOpState::Removing => ("removing…", style::muted()),
                 WorktreeOpState::Review => ("review", style::wait()),

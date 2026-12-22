@@ -1207,7 +1207,7 @@ impl Shell {
         self.all = Rc::new(model);
         let before = self.model.setups.clone();
         self.model = self.scoped(reuse.then_some(&self.model));
-        self.setups_changed(&before, self.loaded && !fresh_snapshot, cx);
+        self.setups_changed(&before, cx);
         self.jobs_model_changed(cx);
         self.refresh_switcher(cx);
         self.loaded = true;
@@ -1667,9 +1667,6 @@ impl Shell {
             self.unfold_workers_showing(selection, cx);
         }
         self.worktree = worktree;
-        if let Some(worktree) = self.worktree.clone() {
-            self.setup_seen(&worktree);
-        }
         self.recorded = recorded;
         self.place = place;
         self.tab = tab;

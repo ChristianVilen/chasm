@@ -8,7 +8,7 @@
 //! dismissed. The steps and the running one's output open over the pane.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use chasm_model::{ActionId, SessionId};
@@ -50,8 +50,6 @@ pub(super) struct Setups {
     acted: Option<Acted>,
     /// What the user should know of worktrees, until dismissed.
     warnings: HashMap<WorktreeRef, SharedString>,
-    /// Worktrees whose setup ended while the user was elsewhere.
-    ready: HashSet<WorktreeRef>,
     /// Where the user was when they asked for a create, to go back to if
     /// they stop it.
     from: HashMap<ActionId, From>,
@@ -270,23 +268,8 @@ impl Shell {
         self.setups.from.insert(id, from);
     }
 
-    /// Takes in that the setups `before` are now the model's: `carried_on`
-    /// unless the view started over.
-    pub(super) fn setups_changed(
-        &mut self,
-        before: &[WorktreeOpRow],
-        carried_on: bool,
-        cx: &mut Context<Self>,
-    ) {
-        for row in before.iter().filter(|_| carried_on) {
-            let worktree = row.worktree();
-            if !self.model.setups.iter().any(|now| now.id == row.id)
-                && self.model.worktree(&worktree).is_some()
-                && self.worktree.as_ref() != Some(&worktree)
-            {
-                self.setups.ready.insert(worktree);
-            }
-        }
+    /// Takes in that the setups `before` are now the model's.
+    pub(super) fn setups_changed(&mut self, before: &[WorktreeOpRow], cx: &mut Context<Self>) {
         let gone = |op: &ActionId| !self.model.setups.iter().any(|row| row.id == *op);
         let ended = |op: &ActionId| gone(op) && before.iter().any(|row| row.id == *op);
         let ended: Vec<_> = self.setups.from.keys().copied().filter(ended).collect();
@@ -296,17 +279,6 @@ impl Shell {
             self.setups.from.remove(&op);
         }
         self.wake_for_setups(cx);
-    }
-
-    /// The worktrees whose setup ended while they weren't in view, which
-    /// they weren't since.
-    pub(super) fn ready_setups(&self) -> impl Iterator<Item = &WorktreeRef> {
-        self.setups.ready.iter()
-    }
-
-    /// `worktree` came into view.
-    pub(super) fn setup_seen(&mut self, worktree: &WorktreeRef) {
-        self.setups.ready.remove(worktree);
     }
 
     /// Redraws once a running step passes the next length of time that
@@ -1180,13 +1152,14 @@ mod tests {
         };
         select(cx, 1, other);
         assert!(!drawn(cx, "setup-status"));
-        // One that ends meanwhile is ready until the user gets there.
+        assert!(drawn(cx, tag));
+        // One that ends meanwhile leaves the line as any other's.
         let ended = vec![Op::Remove(Key::WorktreeOp { id: op_id() })];
         deliver(cx, 2, ended);
-        assert_eq!(state(&shell, cx), Some(Shown::Ready));
+        assert_eq!(state(&shell, cx), None);
+        assert!(!drawn(cx, tag));
         select(cx, 2, new());
         assert!(!drawn(cx, "setup-status"));
-        assert_eq!(state(&shell, cx), None);
         // Nothing moved for it.
         assert_eq!(cx.debug_bounds("empty-worktree-body"), Some(top));
     }

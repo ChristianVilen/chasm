@@ -160,15 +160,6 @@ impl Shell {
                 (row.worktree(), op)
             })
             .collect();
-        for worktree in self.ready_setups() {
-            let op = || WorktreeOp {
-                state: WorktreeOpState::Ready,
-                detail: "Its setup is done".into(),
-                sheet: false,
-                merge: None,
-            };
-            ops.entry(worktree.clone()).or_insert_with(op);
-        }
         for m in self.model.merges.values() {
             if (ops.get(&m.worktree)).is_some_and(|op: &WorktreeOp| op.merge.is_some()) {
                 continue;

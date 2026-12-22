@@ -128,7 +128,7 @@ As Chasm creates the worktree, it runs through your repository's setup steps in 
 3. Runs your `post_create` hooks (such as installing dependencies).
 4. Starts the commands of the project's configured panes, if you opened the worktree with an agent.
 
-The header of the worktree's tab shows the step that is running and, while git fetches or checks out files, how much is done. Click the step to see its output. The worktree's line in the sidebar shows the progress too, and says **ready** if the setup finishes while you're elsewhere.
+The header of the worktree's tab shows the step that is running and, while git fetches or checks out files, how much is done. Click the step to see its output. The worktree's line in the sidebar shows the progress too.
 
 - **Cancel**, until the files are checked out, removes the worktree again and takes you back to where you were. A prompt you've written stays in the archived session.
 - **Skip**, while a hook runs, stops that hook and goes on with the next step.
