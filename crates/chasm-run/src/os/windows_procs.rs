@@ -237,6 +237,12 @@ pub fn boot_time_us() -> Option<u64> {
 pub fn earliest_start_us(wall_us: u64) -> u64 {
     wall_us.saturating_sub(1_000_000)
 }
+
+/// When a process whose recorded start is `start_us` started by the wall
+/// clock, in Unix milliseconds. Windows records starts by the wall clock.
+pub fn started_wall_ms(start_us: u64) -> i64 {
+    (start_us / 1000) as i64
+}
 fn tree(table: &[Proc], root: &Proc, spare: &impl Fn(&Proc) -> bool) -> Vec<Proc> {
     let mut found = vec![root.clone()];
     let mut i = 0;
