@@ -36,6 +36,7 @@ PROMPT
   brief result.
 - These workers report to you. For work the user only wants handed off, add
   `--detach`.
+- Quote the heredoc delimiter, or your shell runs what is in backticks.
 - Use `--base` for another base, or `--worktree` instead of `--branch` for
   an existing worktree.
 - Without `--harness` or `--agent` the worker runs your harness. Its model

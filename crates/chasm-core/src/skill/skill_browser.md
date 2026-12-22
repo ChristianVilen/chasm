@@ -11,6 +11,7 @@ needed (`chasm skill terminal`).
 ```sh
 chasm browser open 5173
 chasm browser open http://127.0.0.1:5173/settings --split left
+chasm browser open                     # show the current page again, or the server list
 ```
 
 Only local HTTP(S) addresses open. Success means the app was sent the

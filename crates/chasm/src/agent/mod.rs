@@ -76,7 +76,9 @@ pub struct AgentCmd {
 struct Wait {
     /// Wait until the agent's turn ends, it needs you, or its run fails,
     /// then print what `read` prints. Exits 0 when done, 3 when it needs
-    /// you, 4 when it failed, 5 on timeout
+    /// you, 4 when it failed, 5 on timeout. From an agent (CHASM_SESSION),
+    /// also returns once another agent's message or a report reaches it,
+    /// exiting 6 while the agent may still be working
     #[arg(long)]
     wait: bool,
     /// How long `--wait` waits, such as 90s, 10m or 1h; 0 waits for good

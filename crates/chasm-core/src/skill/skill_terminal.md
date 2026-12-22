@@ -49,6 +49,9 @@ chasm terminal read <terminal-id> --lines 1000  # more scrollback
 chasm terminal close <terminal-id>              # ends the command, removes its pane
 ```
 
+A terminal can stay listed after its command ended, as `exited`, `killed` or
+`failed`. Only `running` means it is up.
+
 `read` works on any listed terminal, the user's shells included. A
 full-screen program such as `vim` shows only its visible screen.
 

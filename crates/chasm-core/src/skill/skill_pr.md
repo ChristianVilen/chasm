@@ -38,9 +38,10 @@ and pushing are visible to others, so the user confirms both first.
    (`git log --reverse <base>..HEAD` and the diff). The title is one line
    in the project's commit style. The body says what changed and why,
    for a reviewer, with how it was tested when the commits say. If the
-   repository has a pull request template, fill in its sections instead.
-   Follow the project's own rules for pull request descriptions if it has
-   any.
+   repository has a pull request template (in `.github/`, `docs/` or the
+   root, or several in a `PULL_REQUEST_TEMPLATE/` directory), fill in its
+   sections instead. Follow the project's own rules for pull request
+   descriptions if it has any.
 6. Show the user the remote and branch you will push, the target
    repository and base, the title and the full body. Ask them to confirm
    or edit, and wait for their answer. Don't push or create anything
