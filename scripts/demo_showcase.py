@@ -840,8 +840,10 @@ def yard_passkey(cwd):
              ("Plan the WebAuthn flow", "Planning the WebAuthn flow", "in_progress"),
              ("Add the passkeys table", "Adding the passkeys table", "pending"),
              ("Fix the sign-in selector", "Fixing the sign-in selector", "pending")])
-    chunks = words(PASSKEY_REPLY)
-    c.stream(chunks, held_from=len(chunks) * 2 // 5)
+    # Held after the code block: the app highlights a block only once the
+    # reply has moved past it.
+    held = PASSKEY_REPLY.index("a label. I'll switch")
+    c.stream(words(PASSKEY_REPLY), held_from=len(words(PASSKEY_REPLY[:held])))
     c.end()
     c.raw("### eof")
     return c
