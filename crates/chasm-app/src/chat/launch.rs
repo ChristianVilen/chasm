@@ -475,7 +475,8 @@ impl ChatView {
     }
 
     /// Sends a held prompt once chasmd has `answered` every choice, unless
-    /// it refused one or the user changed the prompt since.
+    /// it refused one or the composer no longer shows just that prompt: one
+    /// recalled over it or a file attached is the user's to send.
     pub(super) fn send_held(&mut self, answered: bool, cx: &mut Context<Self>) {
         if !answered {
             return;
@@ -483,6 +484,8 @@ impl ChatView {
         if let Some(held) = self.launch.held.take()
             && held.refused.is_empty()
             && self.draft_text(cx) == held.prompt
+            && self.editor.read(cx).text() == held.prompt
+            && self.draft_attachments(cx).is_empty()
         {
             self.send(SendMode::Queue, cx);
         }

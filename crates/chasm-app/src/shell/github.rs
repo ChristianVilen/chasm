@@ -877,6 +877,7 @@ fn button(
 
 #[cfg(test)]
 mod tests {
+    use chasm_model::ActionId;
     use chasm_protocol::layout::{LayoutAction, PlaceResource};
     use chasm_protocol::{ActResult, Checks, PrBase, PullRequest, Rejection, Row};
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
@@ -1594,13 +1595,9 @@ mod tests {
         assert_eq!(starts(cx).len(), 1);
     }
 
-    /// Starts an action that sends in the main checkout, and answers its
-    /// model and effort with `model` and `effort`.
-    fn start_in_main(
-        cx: &mut TestAppContext,
-        model: ActResult,
-        effort: ActResult,
-    ) -> (Entity<Shell>, &mut VisualTestContext) {
+    /// Starts an action that sends in the main checkout, and returns what
+    /// its prompt waits on: its model's and its effort's choice.
+    fn hold(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext, [ActionId; 2]) {
         let (shell, cx) = open_popover(cx);
         start(&shell, cx, 12, &action("Ask", true, true));
         show_chat(cx);
@@ -1613,14 +1610,25 @@ mod tests {
         let asked: Vec<_> = (acted(cx).into_iter())
             .filter_map(|(id, a)| Some((id, chosen(&a)?)))
             .collect();
-        let [(set_model, m), (set_effort, e)] = &asked[..] else {
+        let [(model, m), (effort, e)] = &asked[..] else {
             panic!("{asked:?}")
         };
         assert_eq!((m.as_str(), e.as_str()), ("gpt-5.6", "high"));
         assert_eq!(starts(cx), [], "sent before its model was taken");
-        ack(cx, *set_model, model);
+        let choices = [*model, *effort];
+        (shell, cx, choices)
+    }
+
+    /// [`hold`], its model and effort answered with `model` and `effort`.
+    fn start_in_main(
+        cx: &mut TestAppContext,
+        model: ActResult,
+        effort: ActResult,
+    ) -> (Entity<Shell>, &mut VisualTestContext) {
+        let (shell, cx, [set_model, set_effort]) = hold(cx);
+        ack(cx, set_model, model);
         assert_eq!(starts(cx), [], "sent before its effort was taken");
-        ack(cx, *set_effort, effort);
+        ack(cx, set_effort, effort);
         (shell, cx)
     }
 
@@ -1667,23 +1675,89 @@ mod tests {
         );
     }
 
+    /// Once its choices are taken, a held prompt the user did `touch` to
+    /// isn't sent, and the draft is `left`.
+    #[track_caller]
+    fn stays_after(
+        cx: &mut TestAppContext,
+        touch: impl FnOnce(&Entity<Shell>, &mut VisualTestContext),
+        left: &str,
+    ) {
+        let (shell, cx, choices) = hold(cx);
+        touch(&shell, cx);
+        for id in choices {
+            ack(cx, id, taken());
+        }
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(starts(cx), []);
+        assert_eq!(draft(cx), left);
+    }
+
+    fn with_actions(
+        cx: &mut VisualTestContext,
+        f: impl FnOnce(&mut crate::actions::Actions, &mut Context<crate::actions::Actions>),
+    ) {
+        cx.update(|_, cx| crate::actions::Actions::global(cx).update(cx, f));
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
     fn a_prompt_edited_before_its_choices_are_taken_stays(cx: &mut TestAppContext) {
-        let (shell, cx) = open_popover(cx);
-        start(&shell, cx, 12, &action("Ask", true, true));
-        show_chat(cx);
-        let session: chasm_model::SessionId = id(2);
-        cx.update(|_, cx| {
-            let actions = crate::actions::Actions::global(cx);
-            actions.update(cx, |a, cx| a.edited(session, "Wait", cx));
+        let edit = |_: &Entity<Shell>, cx: &mut VisualTestContext| {
+            with_actions(cx, |a, cx| a.edited(id(2), "Wait", cx));
+        };
+        stays_after(cx, edit, "Wait");
+    }
+
+    /// Presses the key that recalls an earlier prompt.
+    fn recall(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> FetchId {
+        shell.update_in(cx, |shell, window, cx| {
+            let chat = shell.selected_chat().unwrap().clone();
+            chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
         });
-        for (id, a) in acted(cx) {
-            if matches!(a, Action::SetModel { .. } | Action::SetEffort { .. }) {
-                ack(cx, id, taken());
-            }
-        }
-        assert_eq!(starts(cx), []);
-        assert_eq!(draft(cx), "Wait");
+        cx.run_until_parked();
+        cx.dispatch_action(crate::chat::composer::RecallBack);
+        cx.run_until_parked();
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.read_with(cx, |hub, _| {
+            (hub.asked().iter())
+                .find(|(_, what)| matches!(what, FetchReq::PromptHistory { .. }))
+                .map(|(id, _)| *id)
+                .expect("earlier prompts asked for")
+        })
+    }
+
+    #[gpui::test]
+    fn a_prompt_recalled_over_a_held_one_isnt_sent(cx: &mut TestAppContext) {
+        let recalled = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+            let req = recall(shell, cx);
+            let hub = cx.update(|_, cx| SyncHub::global(cx));
+            hub.update(cx, |hub, cx| {
+                let prompts = vec!["Drop the database".to_owned()];
+                hub.answer(req, Ok(FetchBody::PromptHistory { prompts }), cx)
+            });
+            cx.run_until_parked();
+        };
+        stays_after(cx, recalled, ASKED);
+    }
+
+    #[gpui::test]
+    fn a_file_attached_to_a_held_prompt_isnt_sent(cx: &mut TestAppContext) {
+        let attach = |_: &Entity<Shell>, cx: &mut VisualTestContext| {
+            let image = chasm_model::Attachment::Image {
+                blob: "a".repeat(64).parse().unwrap(),
+                media_type: "image/png".into(),
+                width: 1,
+                height: 1,
+                bytes: 1,
+                name: None,
+                layout: None,
+                callouts: None,
+            };
+            with_actions(cx, |a, cx| a.set_attachments(id(2), vec![image], cx));
+        };
+        stays_after(cx, attach, ASKED);
     }
 
     /// The config checks a preset without a harness as Claude's.
