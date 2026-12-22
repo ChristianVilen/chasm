@@ -52,6 +52,13 @@ impl PartialEq for Shown {
     }
 }
 
+/// What a project without a choice shows.
+#[derive(Clone, Copy)]
+pub enum Automatic<'a> {
+    Image(&'a ProjectImage),
+    Letter,
+}
+
 /// The images that stand for projects; one that isn't here has its letter.
 pub type Icons = Rc<BTreeMap<ProjectId, Shown>>;
 
@@ -189,6 +196,19 @@ impl ProjectIcons {
             }),
             Read::Reading { .. } | Read::Failed => None,
         }
+    }
+
+    /// Which of `images` a project without a choice shows, once those before
+    /// it are read.
+    pub fn automatic<'a>(&self, images: &'a [ProjectImage], dark: bool) -> Option<Automatic<'a>> {
+        for image in images {
+            match self.reads.get(&FileKey::of(image, dark, self.pixels))? {
+                Read::Reading { .. } => return None,
+                Read::Ready { fit: true, .. } => return Some(Automatic::Image(image)),
+                Read::Ready { .. } | Read::Failed => {}
+            }
+        }
+        Some(Automatic::Letter)
     }
 
     /// `chosen`, or the first of `images` fit to be an icon. Later ones are

@@ -19,6 +19,7 @@ use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
 use gpui::{AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, prelude::*};
 
 use super::model::{AgentRow, ProjectGroup};
+use super::project_icon::Automatic;
 use crate::actions::focus::{FocusOp, UndoOffer};
 use crate::icons::Icon;
 use crate::style;
@@ -945,11 +946,13 @@ fn pull_request(pr: Option<&str>, branchless: Option<&str>, can_start: bool) -> 
     }
 }
 
-/// The icons `project` can have, the one it has checked. `picture` draws
-/// an image once it is read.
+/// The icons `project` can have, the one it has checked. `automatic` is
+/// what it shows without a choice, once known, and `picture` draws an image
+/// once it is read.
 pub fn icon_menu(
     project: &ProjectGroup,
     can_act: bool,
+    automatic: Option<Automatic>,
     picture: impl Fn(&ProjectImage) -> Option<chasm_ui::menu::Picture>,
 ) -> Vec<MenuItem<Pick>> {
     let id = &project.id;
@@ -958,17 +961,27 @@ pub fn icon_menu(
         let checked = chosen == icon.as_ref();
         item(label, None, Pick::SetIcon(id.clone(), icon)).checked(checked)
     };
+    let inside = |image: &ProjectImage| {
+        let path = Path::new(&image.path);
+        path.strip_prefix(&project.root)
+            .unwrap_or(path)
+            .to_path_buf()
+    };
+    let mut row = set("Automatic".into(), None);
+    row.detail = automatic.map(|shown| match shown {
+        Automatic::Image(image) => inside(image).to_string_lossy().into_owned().into(),
+        Automatic::Letter => "first letter".into(),
+    });
     let mut items = vec![
         heading(format!("Icon of {}", project.name)),
-        set("Automatic".into(), None),
+        row,
         set("First letter".into(), Some(ProjectIcon::Letter {})),
     ];
     if !project.images.is_empty() {
         items.push(separator());
     }
     items.extend(project.images.iter().map(|image| {
-        let path = Path::new(&image.path);
-        let inside = path.strip_prefix(&project.root).unwrap_or(path);
+        let inside = inside(image);
         let name = inside.file_name().unwrap_or_default().to_string_lossy();
         let dir = inside.parent().unwrap_or(Path::new("")).to_string_lossy();
         let icon = ProjectIcon::Image {
@@ -2844,7 +2857,11 @@ pub(crate) mod tests {
                 loose: Vec::new(),
                 loose_shells: Vec::new(),
             };
-            let items = icon_menu(&project, true, |_| None);
+            let shown = Automatic::Image(&project.images[0]);
+            let items = icon_menu(&project, true, Some(shown), |_| None);
+            assert_eq!(items[1].detail.as_deref(), Some("docs/favicon.svg"));
+            let items = icon_menu(&project, true, Some(Automatic::Letter), |_| None);
+            assert_eq!(items[1].detail.as_deref(), Some("first letter"));
             let checked: Vec<_> = (items.iter().filter(|i| i.checked))
                 .map(|i| i.label.to_string())
                 .collect();
