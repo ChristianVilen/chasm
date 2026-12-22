@@ -80,12 +80,19 @@ export function trap(statuses: Partial<Record<Trapped, number>>): void {
 /** The statuses a shell gives a script ended by a signal. */
 export const SHELL_STATUSES = { SIGINT: 130, SIGTERM: 143 };
 
+/** Ends the script if trapped signals have arrived, an interrupt's status
+ * first. It takes them all, or the next would end the exit handler. */
 function runTraps(): void {
-  for (const signal of pending) {
-    pending.delete(signal);
-    const status = traps.get(signal);
-    if (status !== undefined) throw new Exit(status);
-  }
+  const [status] = (["SIGINT", "SIGTERM"] as const).filter((signal) => pending.has(signal))
+    .flatMap((signal) => traps.get(signal) ?? []);
+  pending.clear();
+  if (status !== undefined) throw new Exit(status);
+}
+
+/** Gives signals sent together the time to arrive. */
+async function arrivals(more: boolean): Promise<void> {
+  await Bun.sleep(0);
+  if (more || pending.size > 0) await Bun.sleep(20);
 }
 
 async function runExitHandler(): Promise<number | undefined> {
@@ -132,7 +139,7 @@ async function settled(before: number): Promise<void> {
 
 /** Takes the signals that have arrived already. */
 async function settle(before: number): Promise<void> {
-  await Bun.sleep(0);
+  await arrivals(false);
   await settled(before);
   runTraps();
 }
@@ -161,7 +168,7 @@ export async function foreground<R>(
   try {
     ended = await child();
     // The child's end can be seen before the signal both of them got.
-    await Bun.sleep(ended.signal ? 20 : 0);
+    await arrivals(ended.signal !== null);
   } finally {
     clearTimeout(count);
     children -= counted;
@@ -178,9 +185,8 @@ export async function foreground<R>(
 export async function pause(ms: number): Promise<void> {
   const before = ending;
   const woken = new Promise<void>((resolve) => (wake = resolve));
-  runTraps();
-  const timer = Bun.sleep(ms);
-  await Promise.race([woken, timer]);
+  if (pending.size === 0) await Promise.race([woken, Bun.sleep(ms)]);
+  await arrivals(false);
   await settled(before);
   runTraps();
 }

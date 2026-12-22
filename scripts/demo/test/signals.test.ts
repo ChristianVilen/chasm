@@ -4,39 +4,37 @@ import { join } from "node:path";
 
 const CLEAN = ["cleaning", "cleaned"];
 
-/** Runs traps.ts, sends it a signal once it has started its child, alone
- * or with its process group, and returns how it ended. */
+/** Runs traps.ts, sends it signals once its child says it has started,
+ * alone or with its process group, and returns how it ended. */
 async function signaled(
-  signal: NodeJS.Signals, group: boolean, args: string[], prefix: string[] = [],
+  signals: NodeJS.Signals[], group: boolean, args: string[], prefix: string[] = [],
 ): Promise<{ status: number | string; said: string[] }> {
   const script = Bun.spawn([...prefix, process.execPath, join(import.meta.dir, "traps.ts"), ...args], {
-    detached: true, stdin: "ignore", stdout: "pipe", stderr: "inherit",
+    detached: true, stdin: "ignore", stdout: "pipe", stderr: "pipe",
   });
-  const reader = script.stdout.getReader();
-  let said = "";
-  while (!said.includes("ready\n")) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    said += Buffer.from(value).toString();
+  const said = new Response(script.stdout).text();
+  let announced = "";
+  for await (const chunk of script.stderr) {
+    announced += Buffer.from(chunk).toString();
+    if (announced !== "started\n") continue;
+    for (const signal of signals) process.kill(group ? -script.pid : script.pid, constants.signals[signal]);
   }
-  await Bun.sleep(300);
-  process.kill(group ? -script.pid : script.pid, constants.signals[signal]);
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    said += Buffer.from(value).toString();
-  }
+  expect(announced).toBe("started\n");
   await script.exited;
-  return { status: script.signalCode ?? script.exitCode!, said: said.trim().split("\n").slice(1) };
+  return { status: script.signalCode ?? script.exitCode!, said: (await said).split("\n").slice(0, -1) };
 }
 
-const SLEEP = ["sleep", "0.8"];
+// The children say on stderr that they have started, once they are ready for
+// signals and the script, which is told nothing of it, waits for them.
+const child = (code: string) => ["perl", "-e", code];
+const STARTED = `select undef, undef, undef, 0.2; print STDERR "started\\n";`;
+const SLEEP = child(`${STARTED} select undef, undef, undef, 0.8`);
 /** Outlives the test's patience, and the script, whose output it leaves. */
-const LINGER = ["bash", "-c", "exec sleep 6 >/dev/null 2>&1"];
+const LINGER = child(`${STARTED} close STDOUT; close STDERR; sleep 6`);
 /** Takes an interrupt and ends as it likes. */
-const catching = (status: number) => ["bash", "-c", `trap 'exit ${status}' INT; sleep 0.8; exit 9`];
+const catching = (status: number) => child(`$SIG{INT} = sub { exit ${status} }; ${STARTED} sleep 1; exit 9`);
 
-const cases: [string, NodeJS.Signals, boolean, string[], number | string, string[]][] = [
+const cases: [string, NodeJS.Signals | NodeJS.Signals[], boolean, string[], number | string, string[]][] = [
   ["an untrapped interrupt ends the script with its child", "SIGINT", true, ["none", "run", ...SLEEP], "SIGINT", []],
   ["and in a capture", "SIGINT", true, ["none", "capture", ...SLEEP], "SIGINT", []],
   ["but not one only the script gets", "SIGINT", false, ["none", "run", ...SLEEP], 0, ["after"]],
@@ -52,28 +50,42 @@ const cases: [string, NodeJS.Signals, boolean, string[], number | string, string
   ["a quit ends the child, whose status counts", "SIGQUIT", true, ["exit", "run", ...SLEEP], 131, CLEAN],
   ["but not the script", "SIGQUIT", false, ["exit", "run", ...SLEEP], 0, ["after", ...CLEAN]],
   ["also to the group", "SIGTERM", true, ["all", "capture", ...SLEEP], 143, CLEAN],
+  ["an interrupt and a SIGTERM clean up once", ["SIGINT", "SIGTERM"], false, ["all", "run", ...SLEEP], 130, CLEAN],
+  ["in either order", ["SIGTERM", "SIGINT"], false, ["all", "run", ...SLEEP], 130, CLEAN],
+  ["and to the group", ["SIGINT", "SIGTERM"], true, ["all", "run", ...SLEEP], 130, CLEAN],
+  ["in either order too", ["SIGTERM", "SIGINT"], true, ["all", "run", ...SLEEP], 130, CLEAN],
 ];
 for (const [name, signal, group, args, status, said] of cases) {
   test.concurrent(name, async () => {
-    expect(await signaled(signal, group, args)).toEqual({ status, said });
+    expect(await signaled([signal].flat(), group, args)).toEqual({ status, said });
   });
 }
 
-test("nothing starts once a signal has begun the cleanup", async () => {
-  const script = Bun.spawn(
-    [process.execPath, join(import.meta.dir, "traps.ts"), "exit", "race", "echo", "child"], { stdout: "pipe" },
-  );
-  expect(await new Response(script.stdout).text()).toBe("ready\ncleaning\ncleaned\n");
+/** Runs traps.ts, which sends itself the signals its arguments name. */
+async function raising(...args: string[]): Promise<{ status: number | string; said: string[] }> {
+  const script = Bun.spawn([process.execPath, join(import.meta.dir, "traps.ts"), ...args], { stdout: "pipe" });
+  const said = (await new Response(script.stdout).text()).split("\n").slice(0, -1);
   await script.exited;
-  expect(script.signalCode).toBe("SIGHUP");
+  return { status: script.signalCode ?? script.exitCode!, said };
+}
+
+test("nothing starts once a signal has begun the cleanup", async () => {
+  expect(await raising("exit", "race", "SIGHUP", "echo", "child")).toEqual({ status: "SIGHUP", said: CLEAN });
 });
 
+for (const both of ["SIGINT,SIGTERM", "SIGTERM,SIGINT"]) {
+  test.concurrent(`${both} together clean up once, without a child or before one`, async () => {
+    expect(await raising("all", "pause", both)).toEqual({ status: 130, said: CLEAN });
+    expect(await raising("all", "race", both, "echo", "child")).toEqual({ status: 130, said: CLEAN });
+  });
+}
+
 test.concurrent("a signal ignored from the start stays ignored, by children too", async () => {
-  const ended = await signaled("SIGINT", true, ["all", "run", ...SLEEP], ["bash", "-c", `trap '' INT; exec "$@"`, "bash"]);
+  const ended = await signaled(["SIGINT"], true, ["all", "run", ...SLEEP], ["bash", "-c", `trap '' INT; exec "$@"`, "bash"]);
   expect(ended).toEqual({ status: 0, said: ["after", ...CLEAN] });
 });
 
-test.concurrent("a gone reader ends the script as SIGPIPE does, after its cleanup", async () => {
+test.concurrent("a gone reader ends the script as SIGPIPE does", async () => {
   const run = `set +o pipefail; "$@" | true; echo "\${PIPESTATUS[0]}"`;
   const script = Bun.spawn(
     ["bash", "-c", run, "bash", process.execPath, join(import.meta.dir, "traps.ts"), "none", "run", "sleep", "0.3"],
