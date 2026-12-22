@@ -36,7 +36,8 @@ pub(crate) fn fetch(
         }
         FetchReq::RemovedWorktrees { project }
         | FetchReq::PullRequests { project }
-        | FetchReq::Branches { project } => project,
+        | FetchReq::Branches { project }
+        | FetchReq::CheckoutBranches { project, .. } => project,
         _ => unreachable!("only worktree fetches come here"),
     };
     let project = project_of(shared, project_id)
@@ -110,6 +111,21 @@ pub(crate) fn fetch(
         FetchReq::Branches { .. } => Ok(FetchBody::Branches {
             branches: chasm_worktree::list::branches(&tools, &project).map_err(internal)?,
         }),
+        FetchReq::CheckoutBranches { ask_remotes, .. } => {
+            let found = chasm_worktree::list::checkouts(&tools, &project, *ask_remotes)
+                .map_err(internal)?;
+            Ok(FetchBody::CheckoutBranches {
+                branches: (found.branches.into_iter())
+                    .map(|b| chasm_protocol::CheckoutBranch {
+                        name: b.name,
+                        remote: b.remote,
+                        author: b.author,
+                        at_ms: b.at_ms,
+                    })
+                    .collect(),
+                unreachable: found.unreachable,
+            })
+        }
         FetchReq::PullRequests { .. } => {
             let repo = chasm_worktree::pr::repo(&tools, shared.settings.hosts(), &project, None)
                 .map_err(internal)?;

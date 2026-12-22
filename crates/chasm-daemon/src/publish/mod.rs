@@ -1327,6 +1327,7 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
         what @ (FetchReq::RemovedWorktrees { .. }
         | FetchReq::PullRequests { .. }
         | FetchReq::Branches { .. }
+        | FetchReq::CheckoutBranches { .. }
         | FetchReq::WorktreeLog { .. }) => {
             let job_shared = shared.clone();
             submit_fetch(

@@ -25,16 +25,19 @@ Each project has an icon beside its name. Chasm looks for a favicon, app icon or
 Open a new worktree from a project's menu or the command palette. You can:
 
 - **Start a new branch** from your repository's default base branch (or another branch you pick).
-- **Check out an existing branch** by entering its local name and choosing **Use that branch**, or enter a [remote branch](#checking-out-a-remote-branch) such as `origin/search`.
+- **Check out an existing branch** with **From branch…**, which lists local and [remote branches](#checking-out-a-remote-branch).
 - **Skip naming the branch:** if you create a worktree along with an initial agent prompt and leave the branch name blank, Chasm generates a short branch name from your prompt automatically.
 
 ### Checking out a remote branch
 
 1. Press `⌘N` on macOS or `Ctrl+Alt+N` on Linux, or choose **New worktree** from the command palette.
-2. In the field that says **named on send**, type `origin/search`. Leave the **from** field untouched.
-3. Write your first prompt and press `Enter`.
+2. Click the project's name in the composer, or press `⌥L` on macOS or `Alt+L` on Linux, and choose **From branch…**.
+3. Pick the branch. You can filter by its name or its latest commit's author.
+4. Write your first prompt and press `Enter`.
 
-Chasm opens a worktree on a local `search` branch that tracks `origin/search`. The default merge target is the project's main branch. If you already have a local `search` branch, enter `search` and choose **Use that branch**.
+The list opens with the branches you've already fetched, then adds new ones from your remotes. Choosing a branch that already has a worktree opens that worktree. If you know the name, you can also type `origin/search` in the field that says **named on send**.
+
+Chasm opens a worktree on a local `search` branch that tracks `origin/search`. The default merge target is the project's main branch. If you already have a local `search` branch, the list shows that one instead.
 
 Chasm fetches the branch first, so you get its latest commits. If the fetch fails, such as when you're offline, Chasm uses the copy you fetched before and warns that it may be out of date.
 

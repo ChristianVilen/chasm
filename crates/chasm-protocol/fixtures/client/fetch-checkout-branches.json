@@ -1,0 +1,11 @@
+{
+  "Fetch": {
+    "req": 14,
+    "what": {
+      "CheckoutBranches": {
+        "project": "p-chasm",
+        "ask_remotes": true
+      }
+    }
+  }
+}

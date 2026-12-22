@@ -1,0 +1,25 @@
+{
+  "FetchResult": {
+    "req": 14,
+    "body": {
+      "Ok": {
+        "CheckoutBranches": {
+          "branches": [
+            {
+              "name": "origin/search",
+              "remote": "origin"
+            },
+            {
+              "name": "main",
+              "author": "Ada",
+              "at_ms": 1764850000000
+            }
+          ],
+          "unreachable": [
+            "team"
+          ]
+        }
+      }
+    }
+  }
+}

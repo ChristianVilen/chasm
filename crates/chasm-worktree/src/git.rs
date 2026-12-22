@@ -332,6 +332,27 @@ pub fn local_branches(tools: &Tools, dir: &Path) -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
+/// The full names of the refs of `remote` that match `pattern`, asked of
+/// the remote itself. A pattern matches the end of a ref's name too.
+pub fn ls_remote(
+    tools: &Tools,
+    dir: &Path,
+    remote: &str,
+    pattern: &str,
+    deadline: Instant,
+) -> Result<Vec<String>, Error> {
+    let mut cmd = command(tools, dir);
+    // A remote asking for credentials fails rather than waits.
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null());
+    let listed = run_with_by(cmd, ["ls-remote", remote, pattern], Some(deadline))?;
+    Ok(String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(_, name)| name.to_owned())
+        .collect())
+}
+
 /// Whether local branch `branch` exists: a branch of exactly that name,
 /// not any revision `refs/heads/{branch}` resolves to, such as `main~1`.
 pub fn branch_exists(tools: &Tools, dir: &Path, branch: &str) -> Result<bool, Error> {

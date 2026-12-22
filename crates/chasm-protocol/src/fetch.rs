@@ -180,6 +180,14 @@ pub enum FetchReq {
     /// The names of the project's local branches, the checked-out ones
     /// too, for choosing what a new worktree starts from.
     Branches { project: ProjectId },
+    /// The branches a new worktree of the project can check out, local and
+    /// of its remotes, as git last fetched them. With `ask_remotes`, each
+    /// remote is asked which it has now, which takes as long as they do.
+    CheckoutBranches {
+        project: ProjectId,
+        #[serde(default, skip_serializing_if = "is_false")]
+        ask_remotes: bool,
+    },
     /// The repositories the user may open: the registered projects whose
     /// root is still there, and the git repositories directly under
     /// chasmd's project roots, by path.
@@ -336,6 +344,15 @@ pub enum FetchBody {
     },
     Branches {
         branches: Vec<String>,
+    },
+    CheckoutBranches {
+        /// Those not fetched yet first, then the latest commit's first. A
+        /// remote's branch is left out where a local one has its name.
+        branches: Vec<CheckoutBranch>,
+        /// The remotes that didn't answer; their branches are as last
+        /// fetched.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unreachable: Vec<String>,
     },
     PullRequests {
         /// `owner/name`.
@@ -580,6 +597,22 @@ pub struct PromptSummary {
 
 impl PromptSummary {
     pub const CHARS: usize = 400;
+}
+
+/// A branch to check out in a new worktree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckoutBranch {
+    /// As a create takes it: `search`, or `origin/search` for a remote's.
+    pub name: String,
+    /// The remote it is on; none for a local branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// Who wrote its latest commit; empty if it isn't fetched yet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    /// When its latest commit was made; none if it isn't fetched yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<i64>,
 }
 
 /// A pull request to pick for a new worktree.

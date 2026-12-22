@@ -18,7 +18,7 @@ use chasm_worktree::inspect::{self, Upstream};
 use chasm_worktree::land::{self, LandRequest, Landed};
 use chasm_worktree::remove::{self, BranchOutcome, RemoveError};
 use chasm_worktree::snapshot::{self, EXPIRY_MS};
-use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, create};
+use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, create, list};
 
 mod support;
 use support::{link_script, real_git};
@@ -2657,4 +2657,49 @@ fn an_unreachable_remotes_branch_is_the_copy_fetched_before() {
     sb.git(&sb.root, &["remote", "rename", "origin", "team"]);
     let plan = plan_named(&sb, "team/other", None).unwrap();
     assert!(matches!(plan.source, create::Source::NewBranch { .. }));
+}
+
+#[test]
+fn branches_to_check_out_are_local_ones_and_what_remotes_have() {
+    let sb = Sandbox::new("");
+    fetched_branch(&sb, "origin", "topic");
+    fetched_branch(&sb, "fork-ada", "patch");
+    let origin = sb.base().join("origin.git");
+    sb.git(
+        &sb.root,
+        &["push", "-q", "origin", "origin/topic:refs/heads/gone"],
+    );
+    sb.git(&sb.root, &["remote", "set-head", "origin", "main"]);
+    sb.git(&origin, &["branch", "-D", "gone"]);
+    sb.git(&origin, &["branch", "late", "topic"]);
+    let names = |ask: bool| {
+        let found = list::checkouts(&sb.tools, &sb.project(), ask).unwrap();
+        let mut names: Vec<_> = found.branches.iter().map(|b| b.name.clone()).collect();
+        // Those of one second are in no order.
+        let late = found.branches.first().filter(|b| b.at_ms.is_none());
+        if ask && found.unreachable.is_empty() {
+            assert_eq!(late.unwrap().name, "origin/late");
+        } else {
+            assert_eq!(late, None);
+        }
+        names.sort();
+        (names, found.unreachable)
+    };
+    let as_fetched = ["main", "origin/gone", "origin/topic"].map(str::to_owned);
+    assert_eq!(names(false), (as_fetched.to_vec(), vec![]));
+    let now = ["main", "origin/late", "origin/topic"].map(str::to_owned);
+    assert_eq!(names(true), (now.to_vec(), vec![]));
+
+    let gone = sb.base().join("gone.git");
+    let gone = gone.to_str().unwrap();
+    sb.git(&sb.root, &["remote", "set-url", "origin", gone]);
+    assert_eq!(
+        names(true),
+        (as_fetched.to_vec(), vec!["origin".to_owned()])
+    );
+
+    // A local branch stands for the remotes' of its name.
+    sb.git(&sb.root, &["branch", "-q", "topic", "origin/topic"]);
+    let local = ["main", "origin/gone", "topic"].map(str::to_owned);
+    assert_eq!(names(false), (local.to_vec(), vec![]));
 }

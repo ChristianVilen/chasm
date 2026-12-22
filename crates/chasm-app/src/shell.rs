@@ -62,6 +62,7 @@ mod view_file_tests;
 #[cfg(test)]
 mod watch_tests;
 mod worktree_log;
+pub(crate) use worktree_log::ago;
 #[cfg(test)]
 mod worktree_tests;
 

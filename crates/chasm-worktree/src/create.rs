@@ -398,20 +398,10 @@ fn tracked(tools: &Tools, root: &Path, remote: &str, branch: &str) -> Result<boo
 
 /// Asks `remote` whether it has `branch`.
 fn has_branch(tools: &Tools, root: &Path, remote: &str, branch: &str) -> Result<bool, String> {
-    let mut cmd = git::command(tools, root);
-    // A remote asking for credentials fails rather than waits.
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null());
     let full = format!("refs/heads/{branch}");
-    let listed = git::run_with_by(
-        cmd,
-        ["ls-remote", remote, full.as_str()],
-        Some(Instant::now() + REMOTE_TIMEOUT),
-    )?;
-    // A pattern matches the end of a ref's name too.
-    Ok(String::from_utf8_lossy(&listed)
-        .lines()
-        .any(|l| l.split_once('\t').is_some_and(|(_, name)| name == full)))
+    let deadline = Instant::now() + REMOTE_TIMEOUT;
+    let listed = git::ls_remote(tools, root, remote, &full, deadline)?;
+    Ok(listed.contains(&full))
 }
 
 /// Whether the repository at `root` has the local branch `name`.

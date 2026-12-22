@@ -246,7 +246,7 @@ fn age(ms: i64, now_ms: i64) -> String {
 }
 
 /// [`age`] in a sentence: "just now", "3d ago".
-fn ago(ms: i64, now_ms: i64) -> String {
+pub(crate) fn ago(ms: i64, now_ms: i64) -> String {
     match age(ms, now_ms).as_str() {
         "now" => "just now".to_owned(),
         a => format!("{a} ago"),
