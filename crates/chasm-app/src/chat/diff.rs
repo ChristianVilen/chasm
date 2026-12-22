@@ -1444,7 +1444,7 @@ mod tests {
         cx.update(|cx| {
             let view = cx.new(|_| ()).entity_id();
             let keyword = chasm_markup_view::Token::Keyword;
-            let dark_colors = style::chat_markup(true, 1.).syntax.unwrap();
+            let dark_colors = style::well_syntax_colors();
             let dark_segs = prepared.segments(0..1, Some(&dark_colors), view, cx);
             assert_eq!(dark_segs[0][0].color, dark_colors.color(keyword));
 
@@ -1454,7 +1454,7 @@ mod tests {
                 ThemeId::Default,
                 cx,
             );
-            let latte_colors = style::chat_markup(true, 1.).syntax.unwrap();
+            let latte_colors = style::well_syntax_colors();
             assert_ne!(latte_colors.color(keyword), dark_colors.color(keyword));
 
             let latte_segs = prepared.segments(0..1, Some(&latte_colors), view, cx);

@@ -2083,39 +2083,39 @@ fn join_or(names: &[&str]) -> String {
 }
 
 fn theme_setting(node: &Node, custom: &[ThemeId]) -> Result<ThemeSetting, String> {
-    let expected = || {
-        let names: Vec<_> = (ThemeSetting::ALL.iter().map(ThemeSetting::as_str))
-            .chain(custom.iter().map(ThemeId::as_str))
-            .collect();
-        join_or(&names)
-    };
-    let text = match &node.kind {
-        Kind::Scalar { text, .. } => text.as_str(),
-        _ => return Err(format!("expected {}, not {}", expected(), node.kind_name())),
+    let Kind::Scalar { text, .. } = &node.kind else {
+        return Err(format!(
+            "expected a theme's name or system, not {}",
+            node.kind_name()
+        ));
     };
     ThemeSetting::find(text.trim(), custom)
-        .ok_or_else(|| format!("expected {}, not {text:?}", expected()))
+        .ok_or_else(|| unknown_theme("a theme's name or system", text, custom))
 }
 
 fn theme_id(node: &Node, custom: &[ThemeId]) -> Result<ThemeId, String> {
-    let expected = || {
-        let names: Vec<_> = (ThemeId::ALL.iter().chain(custom))
-            .map(ThemeId::as_str)
-            .collect();
-        join_or(&names)
+    let Kind::Scalar { text, .. } = &node.kind else {
+        return Err(format!("expected a theme's name, not {}", node.kind_name()));
     };
-    let text = match &node.kind {
-        Kind::Scalar { text, .. } => text.as_str(),
-        _ => return Err(format!("expected {}, not {}", expected(), node.kind_name())),
+    ThemeId::find(text.trim(), custom).ok_or_else(|| unknown_theme("a theme's name", text, custom))
+}
+
+/// Says that `text` names no theme, and which it may be meant to.
+fn unknown_theme(expected: &str, text: &str, custom: &[ThemeId]) -> String {
+    let name = text.trim().to_lowercase().replace([' ', '_'], "-");
+    let names = || (ThemeId::ALL.iter().chain(custom)).map(ThemeId::as_str);
+    // A family's name, such as `gruvbox`, means one of its themes.
+    let mut near: Vec<_> = names()
+        .filter(|n| !name.is_empty() && n.starts_with(&name))
+        .collect();
+    if near.is_empty() {
+        near.extend(chasm_model::config::nearest(&name, names()));
+    }
+    let hint = match near.is_empty() || near.len() > 6 {
+        true => "Select theme… in the command palette lists them".to_owned(),
+        false => format!("did you mean {}?", join_or(&near)),
     };
-    let trimmed = text.trim();
-    if let Some(theme) = ThemeId::find(trimmed, custom) {
-        return Ok(theme);
-    }
-    if trimmed == ThemeSetting::System.as_str() {
-        return Err(format!("expected a theme ({}), not {text:?}", expected()));
-    }
-    Err(format!("expected {}, not {text:?}", expected()))
+    format!("expected {expected}, not {text:?}; {hint}")
 }
 
 fn spinner_style(node: &Node) -> Result<SpinnerStyle, String> {

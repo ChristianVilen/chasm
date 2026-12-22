@@ -886,23 +886,23 @@ pub fn parse_binding(text: &str) -> Result<KeyBinding, String> {
         return Ok(KeyBinding::Command(text.to_owned()));
     }
     let mut message = format!("expected a command, `popup <name>` or `none`, not {text:?}");
-    if let Some(near) = nearest_command(text) {
+    if let Some(near) = nearest(text, COMMAND_NAMES.iter().copied()) {
         message.push_str(&format!("; did you mean {near}?"));
     }
     Err(message)
 }
 
-/// The command named closest to `text`, if within [`NEAR`] edits.
-fn nearest_command(text: &str) -> Option<&'static str> {
-    COMMAND_NAMES
-        .iter()
-        .map(|name| (edit_distance(text, name), *name))
+/// The one of `names` closest to `text`, if within [`NEAR`] edits.
+pub fn nearest<'a>(text: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    names
+        .into_iter()
+        .map(|name| (edit_distance(text, name), name))
         .filter(|(distance, _)| *distance <= NEAR)
         .min_by_key(|(distance, _)| *distance)
         .map(|(_, name)| name)
 }
 
-/// How many edits apart a misspelt command and the one meant may be.
+/// How many edits apart a misspelt name and the one meant may be.
 const NEAR: usize = 3;
 
 /// The Levenshtein distance between `a` and `b`.
@@ -1064,8 +1064,9 @@ mod tests {
                     .to_owned()
             )
         );
-        assert_eq!(nearest_command("split-rite"), Some("split-right"));
-        assert_eq!(nearest_command("bogus"), None);
+        let command = |text| nearest(text, COMMAND_NAMES.iter().copied());
+        assert_eq!(command("split-rite"), Some("split-right"));
+        assert_eq!(command("bogus"), None);
         assert_eq!(edit_distance("kitten", "sitting"), 3);
         assert_eq!(edit_distance("", "abc"), 3);
     }

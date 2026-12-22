@@ -374,6 +374,12 @@ pub mod color {
         current().syntax
     }
 
+    /// The colours of code in files and diffs, which are on the well.
+    #[inline]
+    pub fn well_syntax() -> crate::scheme::SyntaxScheme {
+        current().well_syntax
+    }
+
     /// Markdown task checkbox and alert accent colours.
     pub mod markup {
         use gpui::Rgba;

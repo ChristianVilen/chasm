@@ -4,6 +4,7 @@ mod custom_theme;
 pub mod editor;
 pub mod keys;
 pub mod popups;
+mod theme_id;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,8 +12,9 @@ use crate::Harness;
 
 pub use custom_theme::{CustomColors, CustomTerminal, CustomTheme, Rgb, SYNTAX_ROLES};
 pub use editor::{Editor, Fill, Place, Template};
-pub use keys::{KeyBinding, Keys};
+pub use keys::{KeyBinding, Keys, nearest};
 pub use popups::{Dim, Dims, Dir, POPUP_SHELL_PRESET, Paste, Popup, SizeSpec};
+pub use theme_id::ThemeId;
 
 /// Default value of `ui.inactive_pane_opacity`.
 pub const DEFAULT_INACTIVE_PANE_OPACITY: f32 = 0.62;
@@ -25,163 +27,6 @@ pub const DEFAULT_LIGHT_THEME: ThemeId = ThemeId::CatppuccinLatte;
 
 /// Default value of `ui.dark_theme`.
 pub const DEFAULT_DARK_THEME: ThemeId = ThemeId::Default;
-
-/// A colour theme for the app: a built-in one, or one of the user's files.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ThemeId {
-    /// `default`: chasm's built-in dark theme.
-    #[default]
-    Default,
-    /// `catppuccin-latte`: Catppuccin Latte (light).
-    CatppuccinLatte,
-    /// `catppuccin-frappe`: Catppuccin Frappé (dark).
-    CatppuccinFrappe,
-    /// `catppuccin-macchiato`: Catppuccin Macchiato (dark).
-    CatppuccinMacchiato,
-    /// `catppuccin-mocha`: Catppuccin Mocha (dark).
-    CatppuccinMocha,
-    /// `tokyo-night`: Tokyo Night (dark).
-    TokyoNight,
-    /// `tokyo-night-storm`: Tokyo Night Storm (dark).
-    TokyoNightStorm,
-    /// `tokyo-night-day`: Tokyo Night Day (light).
-    TokyoNightDay,
-    /// `gruvbox-dark`: Gruvbox Dark (dark).
-    GruvboxDark,
-    /// `gruvbox-light`: Gruvbox Light (light).
-    GruvboxLight,
-    /// `nord`: Nord (dark).
-    Nord,
-    /// `dracula`: Dracula (dark).
-    Dracula,
-    /// `rose-pine`: Rosé Pine (dark).
-    RosePine,
-    /// `rose-pine-moon`: Rosé Pine Moon (dark).
-    RosePineMoon,
-    /// `rose-pine-dawn`: Rosé Pine Dawn (light).
-    RosePineDawn,
-    /// `one-dark`: One Dark (dark).
-    OneDark,
-    /// `solarized-dark`: Solarized Dark (dark).
-    SolarizedDark,
-    /// `solarized-light`: Solarized Light (light).
-    SolarizedLight,
-    /// `github-dark`: GitHub Dark (dark).
-    GitHubDark,
-    /// `github-light`: GitHub Light (light).
-    GitHubLight,
-    /// `kanagawa`: Kanagawa (dark).
-    Kanagawa,
-    /// A theme file of the user's, by the file's name.
-    Custom(#[serde(deserialize_with = "custom_theme::interned")] &'static CustomTheme),
-}
-
-struct ThemeMetadata {
-    slug: &'static str,
-    label: &'static str,
-    dark: bool,
-}
-
-impl ThemeId {
-    /// All built-in themes in display order.
-    pub const ALL: &[ThemeId] = &[
-        Self::Default,
-        Self::CatppuccinLatte,
-        Self::CatppuccinFrappe,
-        Self::CatppuccinMacchiato,
-        Self::CatppuccinMocha,
-        Self::TokyoNight,
-        Self::TokyoNightStorm,
-        Self::TokyoNightDay,
-        Self::GruvboxDark,
-        Self::GruvboxLight,
-        Self::Nord,
-        Self::Dracula,
-        Self::RosePine,
-        Self::RosePineMoon,
-        Self::RosePineDawn,
-        Self::OneDark,
-        Self::SolarizedDark,
-        Self::SolarizedLight,
-        Self::GitHubDark,
-        Self::GitHubLight,
-        Self::Kanagawa,
-    ];
-
-    const fn metadata(self) -> ThemeMetadata {
-        const fn entry(slug: &'static str, label: &'static str, dark: bool) -> ThemeMetadata {
-            ThemeMetadata { slug, label, dark }
-        }
-        match self {
-            Self::Default => entry("default", "Default Dark", true),
-            Self::CatppuccinLatte => entry("catppuccin-latte", "Catppuccin Latte", false),
-            Self::CatppuccinFrappe => entry("catppuccin-frappe", "Catppuccin Frappé", true),
-            Self::CatppuccinMacchiato => {
-                entry("catppuccin-macchiato", "Catppuccin Macchiato", true)
-            }
-            Self::CatppuccinMocha => entry("catppuccin-mocha", "Catppuccin Mocha", true),
-            Self::TokyoNight => entry("tokyo-night", "Tokyo Night", true),
-            Self::TokyoNightStorm => entry("tokyo-night-storm", "Tokyo Night Storm", true),
-            Self::TokyoNightDay => entry("tokyo-night-day", "Tokyo Night Day", false),
-            Self::GruvboxDark => entry("gruvbox-dark", "Gruvbox Dark", true),
-            Self::GruvboxLight => entry("gruvbox-light", "Gruvbox Light", false),
-            Self::Nord => entry("nord", "Nord", true),
-            Self::Dracula => entry("dracula", "Dracula", true),
-            Self::RosePine => entry("rose-pine", "Rosé Pine", true),
-            Self::RosePineMoon => entry("rose-pine-moon", "Rosé Pine Moon", true),
-            Self::RosePineDawn => entry("rose-pine-dawn", "Rosé Pine Dawn", false),
-            Self::OneDark => entry("one-dark", "One Dark", true),
-            Self::SolarizedDark => entry("solarized-dark", "Solarized Dark", true),
-            Self::SolarizedLight => entry("solarized-light", "Solarized Light", false),
-            Self::GitHubDark => entry("github-dark", "GitHub Dark", true),
-            Self::GitHubLight => entry("github-light", "GitHub Light", false),
-            Self::Kanagawa => entry("kanagawa", "Kanagawa", true),
-            Self::Custom(theme) => entry(theme.slug.as_str(), theme.name.as_str(), theme.dark),
-        }
-    }
-
-    pub const fn as_str(&self) -> &'static str {
-        self.metadata().slug
-    }
-
-    pub const fn label(&self) -> &'static str {
-        self.metadata().label
-    }
-
-    pub const fn is_dark(self) -> bool {
-        self.metadata().dark
-    }
-
-    pub const fn is_default(&self) -> bool {
-        matches!(self, Self::Default)
-    }
-
-    pub const fn is_custom(&self) -> bool {
-        matches!(self, Self::Custom(_))
-    }
-
-    /// Whether the config calls both the same, as it does a theme file
-    /// before and after an edit.
-    pub fn same_name(self, other: Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-
-    /// The built-in theme called `s`.
-    pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|id| id.as_str() == s)
-    }
-
-    /// The theme called `s`, built in or among `custom`.
-    pub fn find(s: &str, custom: &[Self]) -> Option<Self> {
-        Self::parse(s).or_else(|| custom.iter().copied().find(|id| id.as_str() == s))
-    }
-}
-
-impl std::fmt::Display for ThemeId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
 
 /// The values of `ui.theme`: a fixed theme, or `system` to follow
 /// the OS appearance using `ui.light_theme` and `ui.dark_theme`.

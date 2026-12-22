@@ -21,10 +21,19 @@ use syntect::util::LinesWithEndings;
 pub enum Token {
     Comment = 1,
     Keyword,
+    /// A keyword that brings in or gives out names, such as `use`.
+    Import,
+    Return,
+    /// A keyword that declares or modifies, such as `let` and `pub`.
+    Declaration,
+    /// A keyword that starts a function, such as `fn`.
+    FunctionKeyword,
     /// Symbols such as `+` and `=>`; an operator that is a word is a keyword.
     Operator,
     /// Brackets, separators and terminators.
     Punctuation,
+    /// The brackets of tags.
+    TagPunctuation,
     String,
     /// An escape or placeholder in a string, and the marks around code in one.
     Escape,
@@ -32,7 +41,9 @@ pub enum Token {
     /// An escape inside a regular expression, bold.
     RegexpEscape,
     Number,
-    /// `true`, `null` and the like, and names in capitals.
+    /// `true`, `null` and the like.
+    Boolean,
+    /// Names in capitals.
     Constant,
     Type,
     /// The language's own types, such as `u32` and `string`.
@@ -41,6 +52,8 @@ pub enum Token {
     /// Functions the language comes with.
     BuiltinFunction,
     Macro,
+    /// A name that nothing tells more about, such as a local variable's.
+    Identifier,
     /// A variable the grammar tells from other names, as by its `$`.
     Variable,
     /// `self`, `this` and `super`.
@@ -71,22 +84,29 @@ pub enum Token {
 }
 
 impl Token {
-    pub const ALL: [Token; 32] = [
+    pub const ALL: [Token; 39] = [
         Token::Comment,
         Token::Keyword,
+        Token::Import,
+        Token::Return,
+        Token::Declaration,
+        Token::FunctionKeyword,
         Token::Operator,
         Token::Punctuation,
+        Token::TagPunctuation,
         Token::String,
         Token::Escape,
         Token::Regexp,
         Token::RegexpEscape,
         Token::Number,
+        Token::Boolean,
         Token::Constant,
         Token::Type,
         Token::BuiltinType,
         Token::Function,
         Token::BuiltinFunction,
         Token::Macro,
+        Token::Identifier,
         Token::Variable,
         Token::BuiltinVariable,
         Token::Parameter,
@@ -125,6 +145,7 @@ const SCOPES: &[(&str, Option<Token>)] = &[
          support.type.builtin.tsx",
         Some(Token::Constant),
     ),
+    ("constant.language", Some(Token::Boolean)),
     ("constant.numeric, keyword.other.unit", Some(Token::Number)),
     (
         "constant.other.color, constant.other.rgb-value",
@@ -140,7 +161,8 @@ const SCOPES: &[(&str, Option<Token>)] = &[
         "constant.other.database-name, constant.other.table-name",
         None,
     ),
-    ("keyword, storage", Some(Token::Keyword)),
+    ("keyword", Some(Token::Keyword)),
+    ("storage, keyword.declaration", Some(Token::Declaration)),
     (
         "keyword.operator, storage.type.function.arrow",
         Some(Token::Operator),
@@ -153,11 +175,12 @@ const SCOPES: &[(&str, Option<Token>)] = &[
          punctuation.section, punctuation.definition.block, \
          punctuation.definition.parameters, punctuation.definition.generic, \
          punctuation.definition.typeparameters, punctuation.definition.table, \
-         punctuation.definition.key-value, punctuation.definition.tag, \
+         punctuation.definition.key-value, \
          punctuation.definition.array, punctuation.definition.dictionary, \
          meta.brace",
         Some(Token::Punctuation),
     ),
+    ("punctuation.definition.tag", Some(Token::TagPunctuation)),
     (
         "entity.name.type, entity.name.class, entity.name.struct, \
          entity.name.enum, entity.name.union, entity.name.trait, \
@@ -373,6 +396,8 @@ enum Names {
     Rust,
     /// Types are capitalized, as in Python and TypeScript.
     Capitalized,
+    /// What a capital means varies, as in Go and C.
+    Cased,
     /// Nothing can be told from a name.
     Unknown,
 }
@@ -384,6 +409,8 @@ impl Names {
             "Python" | "TypeScript" | "TypeScriptReact" | "JavaScript" | "JavaScript (Babel)" => {
                 Self::Capitalized
             }
+            "C" | "C#" | "C++" | "Dart" | "Go" | "Java" | "Kotlin" | "Lua" | "Objective-C"
+            | "Ruby" | "Scala" | "Swift" | "Zig" => Self::Cased,
             _ => Self::Unknown,
         }
     }
@@ -396,9 +423,21 @@ impl Names {
             }
             // Rust's grammar scopes primitive types like `let`
             // (storage.type).
-            Token::Keyword if self == Self::Rust && RUST_PRIMITIVES.contains(&word) => {
+            Token::Declaration if self == Self::Rust && RUST_PRIMITIVES.contains(&word) => {
                 Token::BuiltinType
             }
+            Token::Keyword | Token::Declaration => match word {
+                "return" => Token::Return,
+                "fn" | "func" | "fun" | "function" | "def" | "lambda" => Token::FunctionKeyword,
+                "use" | "import" | "from" | "export" | "using" | "package" | "#include"
+                | "#import"
+                    // Elsewhere these can mean other things, as `from` in SQL.
+                    if self != Self::Unknown =>
+                {
+                    Token::Import
+                }
+                _ => token,
+            },
             _ => token,
         }
     }
@@ -424,23 +463,25 @@ impl Names {
 
     /// The class of `word` between `before` and `after`.
     fn class(self, before: &str, word: &str, after: &str) -> Option<Token> {
-        let capital = word.starts_with(|c: char| c.is_uppercase());
-        if capital {
-            let lower = word.contains(|c: char| c.is_lowercase());
-            return Some(if lower || word.len() == 1 {
-                Token::Type
-            } else {
-                Token::Constant
-            });
-        }
         if word.starts_with(|c: char| c.is_numeric()) {
             return None;
+        }
+        if word.starts_with(|c: char| c.is_uppercase()) {
+            let lower = word.contains(|c: char| c.is_lowercase());
+            return match self {
+                Self::Cased => None,
+                _ if lower || word.len() == 1 => Some(Token::Type),
+                _ => Some(Token::Constant),
+            };
         }
         if self == Self::Rust && (after.starts_with('(') || after.starts_with("::<")) {
             return Some(Token::Function);
         }
-        let member = before.ends_with('.') && !before.ends_with("..");
-        member.then_some(Token::Property)
+        let member = (before.ends_with('.') && !before.ends_with("..")) || before.ends_with("->");
+        Some(match member && !after.starts_with('(') {
+            true => Token::Property,
+            false => Token::Identifier,
+        })
     }
 }
 
@@ -508,7 +549,7 @@ mod tests {
     fn rust_is_classified() {
         let tokens = classes("rust", "// hi\nfn main() { let x = \"s\"; }");
         assert!(tokens.contains(&("// hi\n".into(), Token::Comment)));
-        assert!(tokens.contains(&("fn".into(), Token::Keyword)));
+        assert!(tokens.contains(&("fn".into(), Token::FunctionKeyword)));
         assert!(tokens.contains(&("main".into(), Token::Function)));
         assert!(tokens.contains(&("\"s\"".into(), Token::String)));
         let tokens = classes("rust", "let v: Vec<u8> = Vec::new();");
@@ -527,12 +568,16 @@ mod tests {
                 "{primitive}: {tokens:?}"
             );
         }
-        for keyword in ["fn", "let", "mut", "as"] {
+        for keyword in ["let", "mut"] {
             assert!(
-                tokens.contains(&(keyword.into(), Token::Keyword)),
+                tokens.contains(&(keyword.into(), Token::Declaration)),
                 "{keyword}: {tokens:?}"
             );
         }
+        assert!(
+            tokens.contains(&("as".into(), Token::Keyword)),
+            "{tokens:?}"
+        );
     }
 
     #[track_caller]
@@ -570,8 +615,53 @@ mod tests {
             ],
         );
         // Go capitalizes what it exports, whatever that is.
-        let go = classes("go", "func f() { Limit = 1 }");
+        let go = classes("go", "func f() { Limit = count + at.size }");
         assert!(!go.iter().any(|(word, _)| word == "Limit"), "{go:?}");
+        assert!(go.contains(&("count".into(), Token::Identifier)), "{go:?}");
+        assert!(go.contains(&("size".into(), Token::Property)), "{go:?}");
+        // Names in what may be prose are left alone.
+        let plain = classes("markdown", "some words");
+        assert!(plain.is_empty(), "{plain:?}");
+    }
+
+    #[test]
+    fn plain_names_are_identifiers() {
+        for (lang, text) in [
+            ("rust", "let wait = tries;"),
+            ("ts", "const wait = tries;"),
+            ("python", "wait = tries\n"),
+            ("java", "int wait = tries;"),
+        ] {
+            assert_classes(lang, text, &[("tries", Token::Identifier)]);
+        }
+    }
+
+    #[test]
+    fn literals_are_apart_from_names_in_capitals() {
+        for (lang, text, literal) in [
+            ("rust", "let a = true || LIMIT;", "true"),
+            ("ts", "const a = null || LIMIT;", "null"),
+            ("python", "a = None or LIMIT\n", "None"),
+        ] {
+            assert_classes(
+                lang,
+                text,
+                &[(literal, Token::Boolean), ("LIMIT", Token::Constant)],
+            );
+        }
+        assert_classes("json", "[true]", &[("true", Token::Boolean)]);
+    }
+
+    #[test]
+    fn imports_are_apart_from_other_keywords() {
+        assert_classes("rust", "use a::b;", &[("use", Token::Import)]);
+        assert_classes("c", "#include <a.h>\n", &[("#include", Token::Import)]);
+        assert_classes(
+            "python",
+            "from a import b\n",
+            &[("from", Token::Import), ("import", Token::Import)],
+        );
+        assert_classes("sql", "select a from b", &[("from", Token::Keyword)]);
     }
 
     #[test]
@@ -579,6 +669,37 @@ mod tests {
         let tokens = classes("tsx", "const a = <p>Hello World</p>;");
         assert!(!tokens.iter().any(|(word, _)| word.contains("Hello")));
         assert!(tokens.contains(&("p".into(), Token::Tag)), "{tokens:?}");
+        assert!(
+            tokens.contains(&("<".into(), Token::TagPunctuation)),
+            "{tokens:?}"
+        );
+    }
+
+    #[test]
+    fn keywords_that_declare_are_apart_from_those_that_control() {
+        for (lang, text, declares, function) in [
+            (
+                "ts",
+                "const f = function () { return 1; }",
+                "const",
+                "function",
+            ),
+            ("rust", "pub fn f() { return; }", "pub", "fn"),
+            (
+                "java",
+                "public class A { int f() { return 1; } }",
+                "public",
+                "",
+            ),
+            ("go", "func f() { return }", "", "func"),
+            ("python", "def f():\n    return 1\n", "", "def"),
+        ] {
+            let mut expected = vec![("return", Token::Return)];
+            expected.extend((!declares.is_empty()).then_some((declares, Token::Declaration)));
+            expected.extend((!function.is_empty()).then_some((function, Token::FunctionKeyword)));
+            assert_classes(lang, text, &expected);
+        }
+        assert_classes("js", "if (a) {}", &[("if", Token::Keyword)]);
     }
 
     #[test]

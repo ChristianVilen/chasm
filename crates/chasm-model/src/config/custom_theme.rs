@@ -1,7 +1,7 @@
 //! A colour theme the user wrote as a file, as far as the file says it:
 //! the app derives the rest of the colours.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -51,26 +51,33 @@ pub struct CustomColors {
     pub muted: Option<Rgb>,
     /// An agent's question to the user.
     pub question: Option<Rgb>,
-    /// Highlighted code's colours, in [`SYNTAX_ROLES`]' order.
-    pub syntax: [Option<Rgb>; SYNTAX_ROLES.len()],
+    /// Highlighted code's colours, by their names in [`SYNTAX_ROLES`].
+    pub syntax: BTreeMap<String, Rgb>,
     pub terminal: CustomTerminal,
 }
 
 /// The keys of a theme file's `syntax` colours.
-pub const SYNTAX_ROLES: [&str; 29] = [
+pub const SYNTAX_ROLES: [&str; 36] = [
     "keyword",
+    "import",
+    "return",
+    "declaration",
+    "function_keyword",
     "operator",
     "punctuation",
+    "tag_punctuation",
     "string",
     "escape",
     "regexp",
     "number",
+    "boolean",
     "constant",
     "type",
     "builtin_type",
     "function",
     "builtin_function",
     "macro",
+    "identifier",
     "variable",
     "builtin_variable",
     "parameter",

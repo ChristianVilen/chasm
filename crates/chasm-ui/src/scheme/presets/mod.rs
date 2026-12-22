@@ -6,15 +6,61 @@
 //! minimal compile-time WCAG contrast calibration only where a raw swatch falls
 //! below target contrast on an app surface.
 
+mod alabaster;
+mod andromeda;
+mod apprentice;
+mod aura;
+mod ayu;
+mod cobalt2;
+mod cyberdream;
+mod doom_one;
 mod dracula;
+mod everforest;
+mod flexoki;
 mod github;
 mod gruvbox;
+mod gruvbox_material;
+mod halcyon;
+mod horizon;
+mod houston;
+mod iceberg;
 mod kanagawa;
+mod material;
+mod melange;
+mod moonfly;
+mod moonlight;
+mod night_owl;
+mod nightfly;
+mod nightfox;
+mod noctis;
 mod nord;
+mod nordic;
+mod oceanic_next;
 mod one_dark;
+mod one_half;
+mod one_light;
+mod oxocarbon;
+mod railscasts;
 mod rose_pine;
+mod selenized;
+mod seti;
+mod shades_of_purple;
+mod snazzy;
 mod solarized;
+mod sonokai;
+mod spacegray;
+mod srcery;
+mod synthwave_84;
+mod tender;
 mod tokyo_night;
+mod tomorrow;
+mod vague;
+mod vesper;
+mod vitesse;
+mod vs_code;
+mod xcode;
+mod zenbones;
+mod zero_x96f;
 
 use chasm_config::ThemeId;
 use gpui::Rgba;
@@ -27,25 +73,75 @@ use super::{
     rgb_bytes, rgba, rgba_to_bytes,
 };
 
+pub use alabaster::ALABASTER;
+pub use andromeda::ANDROMEDA;
+pub use apprentice::APPRENTICE;
+pub use aura::AURA;
+pub use ayu::{AYU_DARK, AYU_LIGHT, AYU_MIRAGE};
+pub use cobalt2::COBALT2;
+pub use cyberdream::CYBERDREAM;
+pub use doom_one::DOOM_ONE;
 pub use dracula::DRACULA;
-pub use github::{GITHUB_DARK, GITHUB_LIGHT};
+pub use everforest::{EVERFOREST_DARK, EVERFOREST_LIGHT};
+pub use flexoki::{FLEXOKI_DARK, FLEXOKI_LIGHT};
+pub use github::{GITHUB_DARK, GITHUB_DARK_DIMMED, GITHUB_DARK_HIGH_CONTRAST, GITHUB_LIGHT};
 pub use gruvbox::{GRUVBOX_DARK, GRUVBOX_LIGHT};
-pub use kanagawa::KANAGAWA;
+pub use gruvbox_material::{GRUVBOX_MATERIAL_DARK, GRUVBOX_MATERIAL_LIGHT};
+pub use halcyon::HALCYON;
+pub use horizon::HORIZON;
+pub use houston::HOUSTON;
+pub use iceberg::{ICEBERG_DARK, ICEBERG_LIGHT};
+pub use kanagawa::{KANAGAWA, KANAGAWA_DRAGON, KANAGAWA_LOTUS};
+pub use material::{MATERIAL_DARKER, MATERIAL_OCEAN, MATERIAL_PALENIGHT};
+pub use melange::{MELANGE_DARK, MELANGE_LIGHT};
+pub use moonfly::MOONFLY;
+pub use moonlight::MOONLIGHT;
+pub use night_owl::{LIGHT_OWL, NIGHT_OWL};
+pub use nightfly::NIGHTFLY;
+pub use nightfox::{CARBONFOX, DAWNFOX, DAYFOX, DUSKFOX, NIGHTFOX, TERAFOX};
+pub use noctis::{NOCTIS, NOCTIS_LUX};
 pub use nord::NORD;
+pub use nordic::NORDIC;
+pub use oceanic_next::OCEANIC_NEXT;
 pub use one_dark::ONE_DARK;
+pub use one_half::{ONE_HALF_DARK, ONE_HALF_LIGHT};
+pub use one_light::ONE_LIGHT;
+pub use oxocarbon::OXOCARBON;
+pub use railscasts::RAILSCASTS;
 pub use rose_pine::{ROSE_PINE, ROSE_PINE_DAWN, ROSE_PINE_MOON};
+pub use selenized::{SELENIZED_DARK, SELENIZED_LIGHT};
+pub use seti::SETI;
+pub use shades_of_purple::SHADES_OF_PURPLE;
+pub use snazzy::SNAZZY;
 pub use solarized::{SOLARIZED_DARK, SOLARIZED_LIGHT};
-pub use tokyo_night::{TOKYO_NIGHT, TOKYO_NIGHT_DAY, TOKYO_NIGHT_STORM};
+pub use sonokai::SONOKAI;
+pub use spacegray::SPACEGRAY;
+pub use srcery::SRCERY;
+pub use synthwave_84::SYNTHWAVE_84;
+pub use tender::TENDER;
+pub use tokyo_night::{TOKYO_NIGHT, TOKYO_NIGHT_DAY, TOKYO_NIGHT_MOON, TOKYO_NIGHT_STORM};
+pub use tomorrow::{TOMORROW, TOMORROW_NIGHT, TOMORROW_NIGHT_BLUE, TOMORROW_NIGHT_EIGHTIES};
+pub use vague::VAGUE;
+pub use vesper::VESPER;
+pub use vitesse::{VITESSE_DARK, VITESSE_LIGHT};
+pub use vs_code::{ABYSS, KIMBIE_DARK, MONOKAI, QUIET_LIGHT, VS_CODE_DARK, VS_CODE_LIGHT};
+pub use xcode::{XCODE_DARK, XCODE_LIGHT};
+pub use zenbones::{ZENBONES_DARK, ZENBONES_LIGHT};
+pub use zero_x96f::HEX_96F;
 
 pub(crate) const BLACK: Rgba = rgb(0x000000);
 pub(crate) const WHITE: Rgba = rgb(0xffffff);
 
-/// Primary text reserves extra headroom above 4.5:1 across interactive surfaces
+/// Primary text reserves extra headroom above 4.5:1 on the surfaces it is read on
 /// so `text` stays visually stronger than `text2` and translucent selection /
 /// search highlights retain usable alpha without eroding readability.
 pub(crate) const MIN_PRIMARY_TEXT_CONTRAST: f64 = 5.4;
 
-/// WCAG AA contrast floor for secondary text, accents, syntax, alerts, diffs,
+/// Primary text's floor where it only passes: hovered and selected rows, and
+/// diffs. Above [`MIN_AA_CONTRAST`], or `text2` would catch up with it there.
+const MIN_ROW_TEXT_CONTRAST: f64 = 5.0;
+
+/// WCAG AA contrast floor for secondary text, accents, alerts, diffs,
 /// highlights, and terminal foregrounds.
 const MIN_AA_CONTRAST: f64 = 4.5;
 
@@ -53,7 +149,7 @@ const MIN_AA_CONTRAST: f64 = 4.5;
 /// collapse `muted` and `faint` onto the same luminance stop.
 const MIN_MUTED_CONTRAST: f64 = 4.35;
 
-/// Minimum contrast floor for faint metadata, comments, and subtle status roles.
+/// Minimum contrast floor for faint metadata and subtle status roles.
 const MIN_FAINT_CONTRAST: f64 = 4.0;
 
 /// WCAG non-text UI contrast floor for checkbox borders and hollow cursors.
@@ -128,6 +224,10 @@ const fn ensure_neutral(fg: Rgba, bgs: &[Rgba], text: Rgba, pole: Rgba, min_rati
     ensure_contrast_on_all(lifted, bgs, pole, min_ratio)
 }
 
+const fn lesser(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
 /// Builds a static [`ColorScheme`] from `p`, deriving dark/light polarity from
 /// `id.is_dark()`.
 pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme {
@@ -164,12 +264,15 @@ pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme 
         (s.well, diff_add_bg, diff_rem_bg)
     };
     let text = ensure_readable(
-        t.text,
-        &[
-            s.bg, s.panel, s.panel2, s.hover, s.sel, deepest, added, removed,
-        ],
+        ensure_readable(
+            t.text,
+            &[s.bg, s.panel, s.panel2],
+            is_dark,
+            MIN_PRIMARY_TEXT_CONTRAST,
+        ),
+        &[s.hover, s.sel, deepest, added, removed],
         is_dark,
-        MIN_PRIMARY_TEXT_CONTRAST,
+        MIN_ROW_TEXT_CONTRAST,
     );
     let strong = if is_dark {
         ensure_contrast_on_all(t.strong, &[s.bg, s.panel2], pole, MIN_PRIMARY_TEXT_CONTRAST)
@@ -196,9 +299,10 @@ pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme 
     let muted = ensure_readable(t.muted, &[s.bg, s.well], is_dark, MIN_MUTED_CONTRAST);
     let faint = ensure_readable(t.faint, &[s.bg, s.well], is_dark, MIN_FAINT_CONTRAST);
 
-    let syntax = p
+    let syntax = p.syntax.readable(&[s.bg, s.panel], is_dark);
+    let well_syntax = p
         .syntax
-        .readable(&[s.bg, s.panel, s.well, diff_add_bg, diff_rem_bg], is_dark);
+        .readable(&[s.well, diff_add_bg, diff_rem_bg], is_dark);
     let (diff_added, diff_removed) = if is_dark {
         (
             ensure_contrast_on_all(mix(green, 0.72, text), &[s.bg], WHITE, MIN_AA_CONTRAST),
@@ -218,6 +322,22 @@ pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme 
 
     let hl_surfaces = [s.bg, s.panel2];
     let highlights = if is_dark {
+        // The match at hand is as strong as text on it allows, and the others
+        // stay clearly weaker, where dim text leaves room for little.
+        let found_current = cap_highlight_alpha(
+            mix(orange, 0.50, s.well),
+            0.85,
+            text,
+            &hl_surfaces,
+            MIN_AA_CONTRAST,
+        );
+        let found = cap_highlight_alpha(
+            mix(yellow, 0.50, s.well),
+            lesser(found_current.a * 0.6, 0.32),
+            text,
+            &hl_surfaces,
+            MIN_AA_CONTRAST,
+        );
         HighlightScheme {
             selection: cap_highlight_alpha(
                 mix(accent, 0.55, s.well),
@@ -227,55 +347,23 @@ pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme 
                 MIN_AA_CONTRAST,
             ),
             inactive_selection: s.sel,
-            found: cap_highlight_alpha(
-                mix(yellow, 0.46, s.well),
-                0.34,
-                text,
-                &hl_surfaces,
-                MIN_AA_CONTRAST,
-            ),
-            found_current: cap_highlight_alpha(
-                mix(orange, 0.48, s.well),
-                0.44,
-                text,
-                &hl_surfaces,
-                MIN_AA_CONTRAST,
-            ),
-            find_bar_found: cap_highlight_alpha(
-                mix(yellow, 0.48, s.well),
-                0.38,
-                text,
-                &hl_surfaces,
-                MIN_AA_CONTRAST,
-            ),
-            find_bar_current: cap_highlight_alpha(
-                mix(orange, 0.50, s.well),
-                0.48,
-                text,
-                &hl_surfaces,
-                MIN_AA_CONTRAST,
-            ),
+            found,
+            found_current,
+            find_bar_found: found,
+            find_bar_current: found_current,
         }
     } else {
         // Light-mode highlights use brighter washes (yellow for ordinary
         // matches, warm orange for the active match) so the focused match stays
         // clearly stronger than ordinary matches without eroding text contrast.
-        let found_tint = mix(a.yellow, 0.65, WHITE);
+        let found_tint = mix(a.yellow, 0.95, WHITE);
         let current_tint = mix(a.orange, 0.72, WHITE);
         let found_current =
             cap_highlight_alpha(current_tint, 0.44, text, &hl_surfaces, MIN_AA_CONTRAST);
-        let found_cap = if found_current.a * 0.60 < 0.22 {
-            found_current.a * 0.60
-        } else {
-            0.22
-        };
+        let found_cap = lesser(found_current.a * 0.65, 0.34);
         let find_bar_current =
             cap_highlight_alpha(current_tint, 0.48, text, &hl_surfaces, MIN_AA_CONTRAST);
-        let find_bar_cap = if find_bar_current.a * 0.60 < 0.24 {
-            find_bar_current.a * 0.60
-        } else {
-            0.24
-        };
+        let find_bar_cap = lesser(find_bar_current.a * 0.65, 0.38);
         HighlightScheme {
             selection: cap_highlight_alpha(
                 mix(a.accent, 0.75, WHITE),
@@ -424,6 +512,7 @@ pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme 
         highlights,
 
         syntax,
+        well_syntax,
 
         markup: MarkupScheme {
             checkbox_checked: accent,

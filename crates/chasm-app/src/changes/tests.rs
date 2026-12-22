@@ -2414,10 +2414,7 @@ fn theme_switch_updates_syntax_and_rendered_markdown_without_reloading(cx: &mut 
     let (initial_syntax, initial_md_text, initial_blocks) = view.read_with(cx, |view, _| {
         let rendered = view.rendered().unwrap();
         (
-            view.syntax
-                .as_ref()
-                .unwrap()
-                .color(chasm_markup_view::Token::Keyword),
+            view.syntax.color(chasm_markup_view::Token::Keyword),
             rendered.style().text_color,
             rendered.list.item_count(),
         )
@@ -2445,10 +2442,7 @@ fn theme_switch_updates_syntax_and_rendered_markdown_without_reloading(cx: &mut 
     let (latte_syntax, latte_md_text, latte_blocks) = view.read_with(cx, |view, _| {
         let rendered = view.rendered().unwrap();
         (
-            view.syntax
-                .as_ref()
-                .unwrap()
-                .color(chasm_markup_view::Token::Keyword),
+            view.syntax.color(chasm_markup_view::Token::Keyword),
             rendered.style().text_color,
             rendered.list.item_count(),
         )

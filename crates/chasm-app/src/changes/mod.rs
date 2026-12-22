@@ -474,7 +474,7 @@ pub struct ChangesView {
     /// Device pixels to a point, at the last frame.
     scale: f32,
     /// The colours of highlighted code; they don't follow the zoom.
-    syntax: Option<chasm_markup_view::SyntaxColors>,
+    syntax: chasm_markup_view::SyntaxColors,
     /// The theme colour revision `syntax`, diffs, and rendered Markdown use.
     color_revision: style::ColorRevision,
     /// The panel covers the tabs.
@@ -682,7 +682,7 @@ impl ChangesView {
             wrap_on: false,
             ch: px(7.),
             scale: 2.,
-            syntax: style::chat_markup(true, 1.).syntax,
+            syntax: style::well_syntax_colors(),
             color_revision: style::ColorRevision::current(cx),
             maximised: false,
             ignore_whitespace: prefs.ignore_whitespace,
@@ -2211,7 +2211,7 @@ impl ChangesView {
         if !self.color_revision.changed(cx) {
             return;
         }
-        self.syntax = style::chat_markup(true, 1.).syntax;
+        self.syntax = style::well_syntax_colors();
         style::refresh_found_colors(&self.selection, cx);
         if let Some(viewing) = self.viewing.as_mut() {
             style::refresh_found_colors(&viewing.selection, cx);

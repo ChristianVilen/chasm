@@ -55,18 +55,25 @@ const fn dark_text(muted: Rgba) -> TextRamp {
 const fn dark_syntax(bg: Rgba) -> SyntaxScheme {
     SyntaxScheme {
         keyword: MAGENTA,
+        import: rgb(0x7dcfff),
+        return_: rgb(0x9d7cd8),
+        declaration: rgb(0x9d7cd8),
+        function_keyword: rgb(0xbb9af7),
         operator: rgb(0x89ddff),
         punctuation: FG_DARK,
+        tag_punctuation: rgb(0x2ac3de),
         string: GREEN,
         escape: MAGENTA,
         regexp: rgb(0xb4f9f8),
         number: ORANGE,
+        boolean: rgb(0xff9e64),
         constant: ORANGE,
         ty: BLUE1,
         builtin_type: mix(BLUE1, 0.8, bg),
         function: BLUE,
         builtin_function: BLUE1,
         macro_: CYAN,
+        identifier: FG,
         variable: FG,
         builtin_variable: RED,
         parameter: YELLOW,
@@ -195,18 +202,25 @@ const DAY_PALETTE: PresetPalette = PresetPalette {
     },
     syntax: SyntaxScheme {
         keyword: DAY_MAGENTA,
+        import: rgb(0x007197),
+        return_: rgb(0x7847bd),
+        declaration: rgb(0x7847bd),
+        function_keyword: rgb(0x9854f1),
         operator: rgb(0x006a83),
         punctuation: DAY_FG_DARK,
+        tag_punctuation: rgb(0x188092),
         string: rgb(0x587539),
         escape: DAY_MAGENTA,
         regexp: rgb(0x2e5857),
         number: rgb(0xb15c00),
+        boolean: rgb(0xb15c00),
         constant: rgb(0xb15c00),
         ty: rgb(0x188092),
         builtin_type: mix(rgb(0x188092), 0.8, DAY_BG),
         function: DAY_BLUE,
         builtin_function: rgb(0x188092),
         macro_: rgb(0x007197),
+        identifier: DAY_FG,
         variable: DAY_FG,
         builtin_variable: DAY_RED,
         parameter: rgb(0x8c6c3e),
@@ -245,3 +259,101 @@ pub static TOKYO_NIGHT_STORM: ColorScheme = build_preset(ThemeId::TokyoNightStor
 
 /// Tokyo Night Day (light).
 pub static TOKYO_NIGHT_DAY: ColorScheme = build_preset(ThemeId::TokyoNightDay, &DAY_PALETTE);
+
+const MOON_BG: Rgba = rgb(0x222436);
+const MOON_FG: Rgba = rgb(0xc8d3f5);
+const MOON_FG_DARK: Rgba = rgb(0x828bb8);
+const MOON_BG_HIGHLIGHT: Rgba = rgb(0x2f334d);
+const MOON_PURPLE: Rgba = rgb(0xfca7ea);
+
+const MOON_PALETTE: PresetPalette = PresetPalette {
+    surfaces: SurfaceRamp {
+        // Darker than any Moon background: comments on a diff's tint over
+        // `bg_dark1` would be drawn far lighter than upstream's.
+        well: mix(rgb(0x191b29), 0.60, BLACK),
+        bg: MOON_BG,
+        // `bg_dark`
+        panel: rgb(0x1e2030),
+        panel2: MOON_BG_HIGHLIGHT,
+        // `PmenuSel`
+        hover: rgb(0x363c58),
+        // The shade of `PmenuSel` before it is blended into the background.
+        sel: FG_GUTTER,
+        border: mix(MOON_BG_HIGHLIGHT, 0.50, FG_GUTTER),
+        // `terminal_black`
+        edge: rgb(0x444a73),
+        // `dark3`
+        edge_hover: rgb(0x545c7e),
+    },
+    text: TextRamp {
+        text: MOON_FG,
+        strong: mix(MOON_FG, 0.80, WHITE),
+        text2: mix(MOON_FG, 0.55, MOON_FG_DARK),
+        muted: mix(MOON_FG, 0.20, MOON_FG_DARK),
+        // `dark5`, as in the other variants
+        faint: DARK5,
+    },
+    accents: AccentSet {
+        accent: rgb(0x82aaff),
+        red: rgb(0xff757f),
+        green: rgb(0xc3e88d),
+        yellow: rgb(0xffc777),
+        orange: rgb(0xff966c),
+        purple: rgb(0xc099ff),
+        cyan: rgb(0x86e1fc),
+        ask: MOON_PURPLE,
+    },
+    syntax: SyntaxScheme {
+        keyword: rgb(0xc099ff),
+        import: rgb(0x86e1fc),
+        return_: rgb(0xfca7ea),
+        // `@keyword`: `if` and the like are `Statement`s.
+        declaration: MOON_PURPLE,
+        function_keyword: rgb(0xc099ff),
+        operator: rgb(0x89ddff),
+        punctuation: MOON_FG_DARK,
+        tag_punctuation: rgb(0x65bcff),
+        string: rgb(0xc3e88d),
+        escape: rgb(0xc099ff),
+        regexp: rgb(0xb4f9f8),
+        number: rgb(0xff966c),
+        boolean: rgb(0xff966c),
+        constant: rgb(0xff966c),
+        ty: rgb(0x65bcff),
+        builtin_type: rgb(0x589ed7),
+        function: rgb(0x82aaff),
+        builtin_function: rgb(0x65bcff),
+        macro_: rgb(0x86e1fc),
+        identifier: MOON_FG,
+        variable: MOON_FG,
+        builtin_variable: rgb(0xff757f),
+        parameter: rgb(0xffc777),
+        property: rgb(0x4fd6be),
+        key: rgb(0x4fd6be),
+        tag: rgb(0xc099ff),
+        attribute: rgb(0x4fd6be),
+        annotation: rgb(0x86e1fc),
+        comment: rgb(0x636da6),
+        heading: rgb(0x82aaff),
+        list_marker: rgb(0x89ddff),
+        inserted: rgb(0xb8db87),
+        deleted: rgb(0xe26a75),
+        changed: rgb(0x7ca1f2),
+        diff_range: rgb(0x86e1fc),
+        invalid: rgb(0xc53b53),
+    },
+    terminal: TerminalSpec {
+        background: MOON_BG,
+        foreground: MOON_FG,
+        cursor: MOON_FG,
+        selection: rgb(0x2d3f76),
+        // Verbatim from `extras/ghostty/tokyonight_moon`
+        ansi: ansi([
+            0x1b1d2b, 0xff757f, 0xc3e88d, 0xffc777, 0x82aaff, 0xc099ff, 0x86e1fc, 0x828bb8,
+            0x444a73, 0xff8d94, 0xc7fb6d, 0xffd8ab, 0x9ab8ff, 0xcaabff, 0xb2ebff, 0xc8d3f5,
+        ]),
+    },
+};
+
+/// Tokyo Night Moon (dark).
+pub static TOKYO_NIGHT_MOON: ColorScheme = build_preset(ThemeId::TokyoNightMoon, &MOON_PALETTE);

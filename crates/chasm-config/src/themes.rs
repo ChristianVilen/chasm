@@ -241,8 +241,9 @@ impl Reader {
             question: color("question"),
             ..CustomColors::default()
         };
-        for (slot, role) in colors.syntax.iter_mut().zip(SYNTAX_ROLES) {
-            *slot = color(&format!("syntax.{role}"));
+        for role in SYNTAX_ROLES {
+            let given = color(&format!("syntax.{role}"));
+            colors.syntax.extend(given.map(|c| (role.to_owned(), c)));
         }
         let terminal = &mut colors.terminal;
         terminal.background = color("terminal.background");
@@ -463,13 +464,9 @@ mod tests {
         assert_eq!(colors.orange, Some([0xe6, 0x98, 0x75]));
         assert_eq!(colors.selected, Some([0x37, 0x41, 0x45]));
         assert_eq!(colors.panel, None);
-        let given = SYNTAX_ROLES
-            .iter()
-            .zip(colors.syntax)
-            .filter(|(_, c)| c.is_some());
         assert_eq!(
-            given.collect::<Vec<_>>(),
-            [(&"type", Some([0x7f, 0xbb, 0xb3]))]
+            colors.syntax,
+            [("type".to_owned(), [0x7f, 0xbb, 0xb3])].into()
         );
         assert_eq!(colors.terminal.cursor, Some([0xff; 3]));
         assert_eq!(colors.terminal.ansi[15], Some([0xff, 0xfb, 0xef]));

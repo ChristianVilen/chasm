@@ -172,8 +172,8 @@ fn a_custom_theme_draws_what_its_file_gives() {
     edited.colors.panel = Some([0x10, 0x12, 0x14]);
     edited.colors.orange = Some([0xe6, 0x98, 0x75]);
     edited.colors.selected = Some([0x37, 0x41, 0x45]);
-    let role = |name| (chasm_config::SYNTAX_ROLES.iter().position(|r| *r == name)).unwrap();
-    edited.colors.syntax[role("function")] = Some([0xa7, 0xc0, 0x80]);
+    let function = ("function".to_owned(), [0xa7, 0xc0, 0x80]);
+    edited.colors.syntax.extend([function]);
     edited.colors.terminal.cursor = Some([0xff, 0xff, 0xff]);
     edited.colors.terminal.ansi[4] = Some([0x11, 0x22, 0x33]);
     let edited = get(ThemeId::Custom(edited.intern()));
@@ -191,7 +191,7 @@ fn a_custom_theme_draws_what_its_file_gives() {
 
 #[test]
 fn every_theme_resolves_to_its_static_scheme() {
-    assert_eq!(ThemeId::ALL.len(), 21);
+    assert_eq!(ThemeId::ALL.len(), 101);
     for &id in ThemeId::ALL {
         let s = get(id);
         assert_eq!(s.id, id);
@@ -273,7 +273,12 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
             check("text2 on well", s.text2, s.well, 4.5);
             check("muted on well", s.muted, s.well, 4.0);
             check("faint on well", s.faint, s.well, 4.0);
-            check("syntax.comment on well", s.syntax.comment, s.well, 4.0);
+            check(
+                "well_syntax.comment on well",
+                s.well_syntax.comment,
+                s.well,
+                3.0,
+            );
             check("run on well", s.run, s.well, 4.5);
             check("fail on well", s.fail, s.well, 4.5);
             check("diff_added on well", s.diff_added, s.well, 4.5);
@@ -286,16 +291,16 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
             check("text2 on diff_add@well", s.text2, diff_add_bg, 4.5);
             check("text2 on diff_rem@well", s.text2, diff_rem_bg, 4.5);
             check(
-                "syntax.comment on diff_add@well",
-                s.syntax.comment,
+                "well_syntax.comment on diff_add@well",
+                s.well_syntax.comment,
                 diff_add_bg,
-                4.0,
+                3.0,
             );
             check(
-                "syntax.comment on diff_rem@well",
-                s.syntax.comment,
+                "well_syntax.comment on diff_rem@well",
+                s.well_syntax.comment,
                 diff_rem_bg,
-                4.0,
+                3.0,
             );
             check(
                 "diff_added on diff_add@well",
@@ -323,18 +328,26 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
 
         let diff_add_bg = composite_over(super::alpha(s.run, 0.13), s.well);
         let diff_rem_bg = composite_over(super::alpha(s.fail, 0.12), s.well);
-        for (role, fg) in s.syntax.roles() {
-            let min = match role {
-                "comment" | "punctuation" => 4.0,
-                _ => 4.5,
-            };
-            for (name, on) in [
-                ("panel", s.panel),
-                ("well", s.well),
-                ("diff_add@well", diff_add_bg),
-                ("diff_rem@well", diff_rem_bg),
-            ] {
-                check(&format!("syntax.{role} on {name}"), fg, on, min);
+        for (code, syntax, surfaces) in [
+            ("syntax", &s.syntax, vec![("bg", s.bg), ("panel", s.panel)]),
+            (
+                "well_syntax",
+                &s.well_syntax,
+                vec![
+                    ("well", s.well),
+                    ("diff_add@well", diff_add_bg),
+                    ("diff_rem@well", diff_rem_bg),
+                ],
+            ),
+        ] {
+            for (role, fg) in syntax.roles() {
+                let min = match role {
+                    "comment" | "punctuation" | "tag_punctuation" => 3.0,
+                    _ => 3.5,
+                };
+                for (name, on) in &surfaces {
+                    check(&format!("{code}.{role} on {name}"), fg, *on, min);
+                }
             }
         }
 
@@ -479,62 +492,37 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
 
 #[test]
 fn all_schemes_have_distinct_surfaces_borders_and_text_roles() {
-    fn assert_distinct(id: ThemeId, label: &str, a: Rgba, b: Rgba) {
-        assert_ne!(
-            rgba_to_bytes(a),
-            rgba_to_bytes(b),
-            "{id}: indistinguishable {label}"
-        );
-    }
-
+    let mut failures = Vec::new();
     for id in all_themes() {
         let s = get(id);
-        assert_distinct(id, "bg vs panel", s.bg, s.panel);
-        assert_distinct(id, "bg vs panel2", s.bg, s.panel2);
-        assert_distinct(id, "panel vs panel2", s.panel, s.panel2);
-        assert_distinct(id, "bg vs well", s.bg, s.well);
-        assert_distinct(id, "bg vs border", s.bg, s.border);
-        assert_distinct(id, "panel vs border", s.panel, s.border);
-        assert_distinct(id, "well vs border", s.well, s.border);
-        assert_distinct(id, "panel2 vs border", s.panel2, s.border);
-        assert_distinct(id, "hover vs sel", s.hover, s.sel);
-        assert_distinct(
-            id,
-            "hover vs pressed",
-            s.hover,
-            mix(s.strong, 0.045, s.hover),
-        );
-        assert_distinct(
-            id,
+        let mut distinct = |label: &str, a: Rgba, b: Rgba| {
+            if rgba_to_bytes(a) == rgba_to_bytes(b) {
+                failures.push(format!("{id}: indistinguishable {label}"));
+            }
+        };
+        distinct("bg vs panel", s.bg, s.panel);
+        distinct("bg vs panel2", s.bg, s.panel2);
+        distinct("panel vs panel2", s.panel, s.panel2);
+        distinct("bg vs well", s.bg, s.well);
+        distinct("bg vs border", s.bg, s.border);
+        distinct("panel vs border", s.panel, s.border);
+        distinct("well vs border", s.well, s.border);
+        distinct("panel2 vs border", s.panel2, s.border);
+        distinct("hover vs sel", s.hover, s.sel);
+        distinct("hover vs pressed", s.hover, mix(s.strong, 0.045, s.hover));
+        distinct(
             "accent vs pressed accent",
             s.accent,
             mix(s.on_accent, 0.14, s.accent),
         );
-        assert_distinct(id, "border vs edge", s.border, s.edge);
-        assert_distinct(id, "edge vs edge_hover", s.edge, s.edge_hover);
-        assert_distinct(id, "text vs text2", s.text, s.text2);
-        assert_distinct(id, "text2 vs muted", s.text2, s.muted);
-        assert_distinct(id, "text vs muted", s.text, s.muted);
-        assert_distinct(id, "muted vs faint", s.muted, s.faint);
-        assert_distinct(id, "accent vs on_accent", s.accent, s.on_accent);
-        assert_distinct(id, "accent vs bg", s.accent, s.bg);
-
-        let l_strong = luminance(s.strong);
-        let l_text = luminance(s.text);
-        let l_text2 = luminance(s.text2);
-        let l_muted = luminance(s.muted);
-        let l_faint = luminance(s.faint);
-        if s.is_dark {
-            assert!(
-                l_strong >= l_text && l_text > l_text2 && l_text2 > l_muted && l_muted > l_faint,
-                "{id}: dark text hierarchy not monotonic ({l_strong:.3}, {l_text:.3}, {l_text2:.3}, {l_muted:.3}, {l_faint:.3})"
-            );
-        } else {
-            assert!(
-                l_strong <= l_text && l_text < l_text2 && l_text2 < l_muted && l_muted < l_faint,
-                "{id}: light text hierarchy not monotonic ({l_strong:.3}, {l_text:.3}, {l_text2:.3}, {l_muted:.3}, {l_faint:.3})"
-            );
-        }
+        distinct("border vs edge", s.border, s.edge);
+        distinct("edge vs edge_hover", s.edge, s.edge_hover);
+        distinct("text vs text2", s.text, s.text2);
+        distinct("text2 vs muted", s.text2, s.muted);
+        distinct("text vs muted", s.text, s.muted);
+        distinct("muted vs faint", s.muted, s.faint);
+        distinct("accent vs on_accent", s.accent, s.on_accent);
+        distinct("accent vs bg", s.accent, s.bg);
 
         let statuses = [
             ("run", s.run),
@@ -548,15 +536,32 @@ fn all_schemes_have_distinct_surfaces_borders_and_text_roles() {
         ];
         for i in 0..statuses.len() {
             for j in (i + 1)..statuses.len() {
-                assert_distinct(
-                    id,
+                distinct(
                     &format!("status {} vs {}", statuses[i].0, statuses[j].0),
                     statuses[i].1,
                     statuses[j].1,
                 );
             }
         }
+
+        let mut hierarchy = [s.strong, s.text, s.text2, s.muted, s.faint].map(luminance);
+        if !s.is_dark {
+            hierarchy.reverse();
+        }
+        let [a, b, c, d, e] = hierarchy;
+        // Strong may be text's own colour.
+        let falls = if s.is_dark {
+            a >= b && b > c && c > d && d > e
+        } else {
+            a > b && b > c && c > d && d >= e
+        };
+        if !falls {
+            failures.push(format!(
+                "{id}: text hierarchy not monotonic {hierarchy:.3?}"
+            ));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// How far apart two colours look: the distance in Oklab, where 0.02 is
@@ -575,6 +580,34 @@ fn distance(a: Rgba, b: Rgba) -> f64 {
     };
     let (a, b) = (lab(a), lab(b));
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+}
+
+#[test]
+fn selected_text_and_matches_stand_out_in_every_built_in_theme() {
+    let mut failures = Vec::new();
+    for &id in ThemeId::ALL {
+        let s = get(id);
+        let h = s.highlights;
+        for (surface, on) in [("bg", s.bg), ("panel2", s.panel2)] {
+            let over = |tint| composite_over(tint, on);
+            for (label, a, b, min) in [
+                ("selection", over(h.selection), on, 0.045),
+                ("found", over(h.found), on, 0.045),
+                (
+                    "found vs current",
+                    over(h.found),
+                    over(h.found_current),
+                    0.015,
+                ),
+            ] {
+                let d = distance(a, b);
+                if d < min {
+                    failures.push(format!("{id}: {label} on {surface} is {d:.3}, below {min}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

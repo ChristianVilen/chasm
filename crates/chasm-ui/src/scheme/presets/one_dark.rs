@@ -63,13 +63,19 @@ const ONE_DARK_PALETTE: PresetPalette = PresetPalette {
     },
     syntax: SyntaxScheme {
         keyword: PURPLE,
+        import: PURPLE,
+        return_: PURPLE,
+        declaration: PURPLE,
+        function_keyword: PURPLE,
         operator: CYAN,
         punctuation: FG,
+        tag_punctuation: FG,
         string: GREEN,
         escape: CYAN,
         // Atom's; OneDark-Pro has red.
         regexp: CYAN,
         number: ORANGE,
+        boolean: ORANGE,
         constant: ORANGE,
         ty: YELLOW,
         // OneDark-Pro's in most languages; Atom has purple.
@@ -77,6 +83,7 @@ const ONE_DARK_PALETTE: PresetPalette = PresetPalette {
         function: BLUE,
         builtin_function: CYAN,
         macro_: ORANGE,
+        identifier: FG,
         variable: RED,
         // OneDark-Pro's, which keeps `this` apart from its members; Atom has
         // red.

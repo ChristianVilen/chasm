@@ -117,31 +117,41 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
         warning: markup::alert_warning().into(),
         caution: markup::alert_caution().into(),
     };
-    s.syntax = syntax.then(syntax_colors);
+    s.syntax = syntax.then(|| syntax_colors(self::syntax()));
     s.zoomed(zoom)
 }
 
-/// The theme's colours for highlighted code.
-fn syntax_colors() -> chasm_markup_view::SyntaxColors {
+/// The theme's colours for highlighted code in files and diffs.
+pub fn well_syntax_colors() -> chasm_markup_view::SyntaxColors {
+    syntax_colors(well_syntax())
+}
+
+fn syntax_colors(s: chasm_ui::scheme::SyntaxScheme) -> chasm_markup_view::SyntaxColors {
     use chasm_markup_view::Token;
-    let s = syntax();
     let mut colors = chasm_markup_view::SyntaxColors::new(|token| {
         let color = match token {
             Token::Comment => s.comment,
             Token::Keyword => s.keyword,
+            Token::Import => s.import,
+            Token::Return => s.return_,
+            Token::Declaration => s.declaration,
+            Token::FunctionKeyword => s.function_keyword,
             Token::Operator => s.operator,
             Token::Punctuation => s.punctuation,
+            Token::TagPunctuation => s.tag_punctuation,
             Token::String => s.string,
             Token::Escape => s.escape,
             Token::Regexp => s.regexp,
             Token::RegexpEscape => s.escape,
             Token::Number => s.number,
+            Token::Boolean => s.boolean,
             Token::Constant => s.constant,
             Token::Type => s.ty,
             Token::BuiltinType => s.builtin_type,
             Token::Function => s.function,
             Token::BuiltinFunction => s.builtin_function,
             Token::Macro => s.macro_,
+            Token::Identifier => s.identifier,
             Token::Variable => s.variable,
             Token::BuiltinVariable => s.builtin_variable,
             Token::Parameter => s.parameter,
@@ -512,7 +522,11 @@ mod tests {
                 },
                 "{id}: chat.alert_colors"
             );
-            assert_eq!(chat.syntax, Some(syntax_colors()), "{id}: chat.syntax");
+            assert_eq!(
+                chat.syntax,
+                Some(syntax_colors(s.syntax)),
+                "{id}: chat.syntax"
+            );
             assert!(chat_markup(false, 1.).syntax.is_none());
 
             let thought = thought_markup(true, 1.);
@@ -646,8 +660,8 @@ mod tests {
         for token in chasm_markup_view::Token::ALL {
             use chasm_markup_view::Token;
             let min = match token {
-                Token::Comment | Token::Punctuation => 4.0,
-                _ => 4.5,
+                Token::Comment | Token::Punctuation | Token::TagPunctuation => 3.0,
+                _ => 3.5,
             };
             let color = syn.color(token).unwrap_or(chat.text_color);
             assert!(

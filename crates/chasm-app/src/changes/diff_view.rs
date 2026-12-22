@@ -587,7 +587,7 @@ impl ChangesView {
             return div().into_any_element();
         };
         let code = prepared
-            .segments(row..row + 1, self.syntax.as_ref(), view, cx)
+            .segments(row..row + 1, Some(&self.syntax), view, cx)
             .pop()
             .map(|code| code.to_vec())
             .unwrap_or_default();

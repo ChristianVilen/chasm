@@ -287,7 +287,7 @@ impl ChatView {
         }
     }
 
-    /// An edit's rows, highlighted in the chat's code colours, their code
+    /// An edit's rows, highlighted in the well's code colours, their code
     /// paragraphs of `select`'s body from its key on.
     pub(in crate::chat) fn diff_rows(
         &mut self,
@@ -296,11 +296,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let view = cx.entity_id();
-        let colors = self.markup.syntax.clone();
+        let colors = style::well_syntax_colors();
         let path = edit.input.get("file_path").and_then(|p| p.as_str());
         let open = self.line_opener(path.unwrap_or(""), cx);
-        self.diffs
-            .rows(edit, colors.as_ref(), view, select, open, cx)
+        self.diffs.rows(edit, Some(&colors), view, select, open, cx)
     }
 }
 

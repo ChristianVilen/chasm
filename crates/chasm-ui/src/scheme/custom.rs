@@ -157,17 +157,20 @@ fn syntax(
 ) -> SyntaxScheme {
     let c = &theme.colors;
     let given = |role: &str| {
-        let at = SYNTAX_ROLES.iter().position(|r| *r == role)?;
-        c.syntax[at].map(opaque)
+        debug_assert!(SYNTAX_ROLES.contains(&role), "{role}");
+        c.syntax.get(role).copied().map(opaque)
     };
     let or = |role: &str, color: Rgba| given(role).unwrap_or(color);
     let text = opaque(c.foreground);
     let [accent, red, green] = [c.accent, c.red, c.green].map(opaque);
     let [yellow, purple, cyan] = [c.yellow, c.purple, c.cyan].map(opaque);
     let keyword = or("keyword", purple);
+    let declaration = or("declaration", keyword);
+    let punctuation = or("punctuation", muted);
     let string = or("string", green);
     let escape = or("escape", cyan);
     let number = or("number", orange);
+    let constant = or("constant", number);
     let ty = or("type", yellow);
     let function = or("function", accent);
     let builtin_function = or("builtin_function", function);
@@ -176,18 +179,25 @@ fn syntax(
     let tag = or("tag", red);
     SyntaxScheme {
         keyword,
+        import: or("import", keyword),
+        return_: or("return", keyword),
+        declaration,
+        function_keyword: or("function_keyword", declaration),
         operator: or("operator", text2),
-        punctuation: or("punctuation", muted),
+        punctuation,
+        tag_punctuation: or("tag_punctuation", punctuation),
         string,
         escape,
         regexp: or("regexp", escape),
         number,
-        constant: or("constant", number),
+        boolean: or("boolean", constant),
+        constant,
         ty,
         builtin_type: or("builtin_type", ty),
         function,
         builtin_function,
         macro_: or("macro", builtin_function),
+        identifier: or("identifier", text),
         variable: or("variable", text),
         builtin_variable: or("builtin_variable", red),
         parameter: or("parameter", text),

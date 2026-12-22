@@ -2099,163 +2099,54 @@ fn scripts_bind_only_personal_names_without_arguments() {
 
 #[test]
 fn theme_types_parse_format_and_resolve() {
-    let expected = [
-        (ThemeId::Default, "default", "Default Dark", true, true),
-        (
-            ThemeId::CatppuccinLatte,
-            "catppuccin-latte",
-            "Catppuccin Latte",
-            false,
-            false,
-        ),
-        (
-            ThemeId::CatppuccinFrappe,
-            "catppuccin-frappe",
-            "Catppuccin Frappé",
-            true,
-            false,
-        ),
-        (
-            ThemeId::CatppuccinMacchiato,
-            "catppuccin-macchiato",
-            "Catppuccin Macchiato",
-            true,
-            false,
-        ),
-        (
-            ThemeId::CatppuccinMocha,
-            "catppuccin-mocha",
-            "Catppuccin Mocha",
-            true,
-            false,
-        ),
-        (
-            ThemeId::TokyoNight,
-            "tokyo-night",
-            "Tokyo Night",
-            true,
-            false,
-        ),
-        (
-            ThemeId::TokyoNightStorm,
-            "tokyo-night-storm",
-            "Tokyo Night Storm",
-            true,
-            false,
-        ),
-        (
-            ThemeId::TokyoNightDay,
-            "tokyo-night-day",
-            "Tokyo Night Day",
-            false,
-            false,
-        ),
-        (
-            ThemeId::GruvboxDark,
-            "gruvbox-dark",
-            "Gruvbox Dark",
-            true,
-            false,
-        ),
-        (
-            ThemeId::GruvboxLight,
-            "gruvbox-light",
-            "Gruvbox Light",
-            false,
-            false,
-        ),
-        (ThemeId::Nord, "nord", "Nord", true, false),
-        (ThemeId::Dracula, "dracula", "Dracula", true, false),
-        (ThemeId::RosePine, "rose-pine", "Rosé Pine", true, false),
-        (
-            ThemeId::RosePineMoon,
-            "rose-pine-moon",
-            "Rosé Pine Moon",
-            true,
-            false,
-        ),
-        (
-            ThemeId::RosePineDawn,
-            "rose-pine-dawn",
-            "Rosé Pine Dawn",
-            false,
-            false,
-        ),
-        (ThemeId::OneDark, "one-dark", "One Dark", true, false),
-        (
-            ThemeId::SolarizedDark,
-            "solarized-dark",
-            "Solarized Dark",
-            true,
-            false,
-        ),
-        (
-            ThemeId::SolarizedLight,
-            "solarized-light",
-            "Solarized Light",
-            false,
-            false,
-        ),
-        (
-            ThemeId::GitHubDark,
-            "github-dark",
-            "GitHub Dark",
-            true,
-            false,
-        ),
-        (
-            ThemeId::GitHubLight,
-            "github-light",
-            "GitHub Light",
-            false,
-            false,
-        ),
-        (ThemeId::Kanagawa, "kanagawa", "Kanagawa", true, false),
-    ];
-    assert_eq!(ThemeId::ALL.len(), 21);
-    assert_eq!(ThemeId::ALL.len(), expected.len());
-    assert_eq!(ThemeId::ALL.iter().filter(|id| id.is_dark()).count(), 15);
-    assert_eq!(ThemeId::ALL.iter().filter(|id| !id.is_dark()).count(), 6);
-
-    for (index, (id, slug, label, dark, is_default)) in expected.into_iter().enumerate() {
-        assert_eq!(ThemeId::ALL[index], id);
-        assert_eq!(id.as_str(), slug);
+    let fold = |label: &str| {
+        let label = label.to_lowercase().replace('é', "e");
+        label.replace(' ', "-").replace('\'', "")
+    };
+    for (at, &id) in ThemeId::ALL.iter().enumerate() {
+        let slug = id.as_str();
+        if id == ThemeId::Default {
+            assert_eq!((at, slug, id.label()), (0, "default", "Default Dark"));
+        } else {
+            assert_eq!(slug, fold(id.label()), "a theme is called by its name");
+        }
         assert_eq!(id.to_string(), slug);
-        assert_eq!(id.label(), label);
-        assert_eq!(id.is_dark(), dark);
-        assert_eq!(id.is_default(), is_default);
+        assert_eq!(id.is_default(), id == ThemeId::Default);
         assert_eq!(ThemeId::parse(slug), Some(id));
+        assert!(!id.is_custom());
 
         let setting = ThemeSetting::Fixed(id);
         assert_eq!(setting.as_str(), slug);
         assert_eq!(setting.to_string(), slug);
-        assert_eq!(setting.label(), label);
-        assert_eq!(setting.is_default(), is_default);
+        assert_eq!(setting.label(), id.label());
+        assert_eq!(setting.is_default(), id.is_default());
         assert_eq!(ThemeSetting::parse(slug), Some(setting));
-        assert_eq!(
-            setting.resolve(false, ThemeId::CatppuccinLatte, ThemeId::CatppuccinMocha),
-            id
-        );
-        assert_eq!(
-            setting.resolve(true, ThemeId::CatppuccinLatte, ThemeId::CatppuccinMocha),
-            id
-        );
+        for dark in [false, true] {
+            let resolved =
+                setting.resolve(dark, ThemeId::CatppuccinLatte, ThemeId::CatppuccinMocha);
+            assert_eq!(resolved, id);
+        }
     }
+    // By name after the default, which also has each only once.
+    let names: Vec<_> = (ThemeId::ALL[1..].iter())
+        .map(|id| fold(id.label()))
+        .collect();
+    assert!(names.is_sorted_by(|a, b| a < b), "{names:?}");
+    assert!(ThemeId::CatppuccinMocha.is_dark());
+    assert!(!ThemeId::CatppuccinLatte.is_dark());
 
     assert_eq!(ThemeId::default(), ThemeId::Default);
     assert_eq!(
         ThemeSetting::default(),
         ThemeSetting::Fixed(ThemeId::Default)
     );
-    let mut expected_settings = Vec::with_capacity(expected.len() + 1);
-    expected_settings.push(ThemeSetting::Fixed(ThemeId::Default));
-    expected_settings.push(ThemeSetting::System);
-    expected_settings.extend(
-        expected[1..]
-            .iter()
-            .map(|&(id, ..)| ThemeSetting::Fixed(id)),
+    assert_eq!(ThemeSetting::ALL.len(), ThemeId::ALL.len() + 1);
+    assert_eq!(
+        ThemeSetting::ALL[..2],
+        [ThemeSetting::default(), ThemeSetting::System]
     );
-    assert_eq!(ThemeSetting::ALL, expected_settings.as_slice());
+    let after = ThemeSetting::ALL[2..].iter().copied();
+    assert!(after.eq(ThemeId::ALL[1..].iter().map(|&id| ThemeSetting::Fixed(id))));
 
     assert_eq!(ThemeSetting::System.as_str(), "system");
     assert_eq!(ThemeSetting::System.to_string(), "system");
@@ -2324,14 +2215,6 @@ fn theme_keys_parse_override_and_diagnose() {
         assert_eq!(cfg.ui.dark_theme, id, "{slug}");
     }
 
-    let expected_builtins = join_or(&ThemeId::ALL.iter().map(ThemeId::as_str).collect::<Vec<_>>());
-    let expected_settings = join_or(
-        &ThemeSetting::ALL
-            .iter()
-            .map(ThemeSetting::as_str)
-            .collect::<Vec<_>>(),
-    );
-
     // Reject "system" for light_theme/dark_theme and unknown names, keeping other valid keys
     let parsed = parse(
         "ui:\n  theme: system\n  light_theme: system\n  dark_theme: unknown\n  text_size: 16\n",
@@ -2347,21 +2230,22 @@ fn theme_keys_parse_override_and_diagnose() {
     assert_eq!(
         rendered(&parsed),
         [
-            format!(
-                "config.yaml:3: ui.light_theme: expected a theme ({expected_builtins}), not \"system\""
-            ),
-            format!("config.yaml:4: ui.dark_theme: expected {expected_builtins}, not \"unknown\""),
+            "config.yaml:3: ui.light_theme: expected a theme's name, not \"system\"; \
+             Select theme… in the command palette lists them",
+            "config.yaml:4: ui.dark_theme: expected a theme's name, not \"unknown\"; \
+             Select theme… in the command palette lists them",
         ]
     );
 
-    let bad_theme = parse("ui:\n  theme: solarized\n  dark_theme: system\n");
+    // A family's name and a misspelt one say what may be meant.
+    let bad_theme = parse("ui:\n  theme: solarized\n  dark_theme: Tokio Night\n");
     assert_eq!(
         rendered(&bad_theme),
         [
-            format!("config.yaml:2: ui.theme: expected {expected_settings}, not \"solarized\""),
-            format!(
-                "config.yaml:3: ui.dark_theme: expected a theme ({expected_builtins}), not \"system\""
-            ),
+            "config.yaml:2: ui.theme: expected a theme's name or system, not \"solarized\"; \
+             did you mean solarized-dark or solarized-light?",
+            "config.yaml:3: ui.dark_theme: expected a theme's name, not \"Tokio Night\"; \
+             did you mean tokyo-night?",
         ]
     );
 
@@ -3028,7 +2912,7 @@ fn a_theme_file_can_be_chosen_wherever_a_theme_can() {
         red: \"#e67e80\"\ngreen: \"#a7c080\"\nyellow: \"#dbbc7f\"\npurple: \"#d699b6\"\n\
         cyan: \"#83c092\"\n";
     fs::write(&file, theme).unwrap();
-    let text = "ui:\n  theme: mine\n  dark_theme: mine\n  light_theme: nope\n";
+    let text = "ui:\n  theme: mine\n  dark_theme: mine\n  light_theme: min\n";
     fs::write(&path, text).unwrap();
     let parsed = load(&path, "stable", dir.path());
     let ui = &parsed.config.as_ref().unwrap().ui;
@@ -3037,7 +2921,7 @@ fn a_theme_file_can_be_chosen_wherever_a_theme_can() {
     assert_eq!(ui.dark_theme, mine);
     // The names a theme can have include the user's.
     assert_eq!(parsed.diagnostics.len(), 1);
-    assert!(parsed.diagnostics[0].message.contains("kanagawa or mine,"));
+    assert!(parsed.diagnostics[0].message.contains("did you mean mine?"));
     assert!(parsed.watch.contains(&file));
 
     // Written by name, once its file is known.

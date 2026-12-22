@@ -1,6 +1,6 @@
 //! Colour schemes for the app: chasm's default dark theme, the four official
-//! Catppuccin flavours, 16 classic dark and light developer themes, and those
-//! derived from the user's theme files ([`custom`]).
+//! Catppuccin flavours, other editor themes ([`presets`]), and those derived
+//! from the user's theme files ([`custom`]).
 //!
 //! Each scheme is a plain `'static` [`ColorScheme`] value holding every colour
 //! role used across UI chrome, overlays, shadows, selection/find highlights,
@@ -20,11 +20,6 @@ use gpui::Rgba;
 pub use catppuccin::{FRAPPE, LATTE, MACCHIATO, MOCHA};
 pub use contrast::contrast;
 pub use default::DEFAULT;
-pub use presets::{
-    DRACULA, GITHUB_DARK, GITHUB_LIGHT, GRUVBOX_DARK, GRUVBOX_LIGHT, KANAGAWA, NORD, ONE_DARK,
-    ROSE_PINE, ROSE_PINE_DAWN, ROSE_PINE_MOON, SOLARIZED_DARK, SOLARIZED_LIGHT, TOKYO_NIGHT,
-    TOKYO_NIGHT_DAY, TOKYO_NIGHT_STORM,
-};
 
 /// Opaque RGB colour from a `0xRRGGBB` hex literal.
 pub(crate) const fn rgb(hex: u32) -> Rgba {
@@ -158,7 +153,12 @@ pub struct ColorScheme {
 
     // Domain sub-schemes
     pub highlights: HighlightScheme,
+    /// Code in chats.
     pub syntax: SyntaxScheme,
+    /// Code on the well, in files and on a diff's tinted rows. The tints
+    /// make some colours harder to read, so these may be moved further from
+    /// the theme's own than [`Self::syntax`].
+    pub well_syntax: SyntaxScheme,
     pub markup: MarkupScheme,
     pub terminal: TerminalScheme,
 }
@@ -214,6 +214,13 @@ pub struct HighlightScheme {
     pub find_bar_current: Rgba,
 }
 
+/// The contrast code keeps on what it is drawn on. It is below WCAG AA's 4.5,
+/// as most light editor themes are: at 4.5 half their colours would be others.
+const MIN_CODE_CONTRAST: f64 = 3.5;
+
+/// The contrast of comments and punctuation, which themes mean to be fainter.
+const MIN_FAINT_CODE_CONTRAST: f64 = 3.0;
+
 /// Declares [`SyntaxScheme`], with what goes over all its roles.
 macro_rules! syntax_scheme {
     ($($(#[$doc:meta])* $role:ident,)*) => {
@@ -228,21 +235,24 @@ macro_rules! syntax_scheme {
             /// on any of `surfaces`. Comments and punctuation may be fainter.
             const fn readable(self, surfaces: &[Rgba], lighter: bool) -> Self {
                 let mut on = Self {
-                    $($role: contrast::ensure_readable(self.$role, surfaces, lighter, 4.5),)*
+                    $($role: contrast::ensure_readable(self.$role, surfaces, lighter, MIN_CODE_CONTRAST),)*
                 };
-                on.comment = contrast::ensure_readable(self.comment, surfaces, lighter, 4.);
+                on.comment = contrast::ensure_readable(self.comment, surfaces, lighter, MIN_FAINT_CODE_CONTRAST);
                 on.punctuation =
-                    contrast::ensure_readable(self.punctuation, surfaces, lighter, 4.);
+                    contrast::ensure_readable(self.punctuation, surfaces, lighter, MIN_FAINT_CODE_CONTRAST);
+                on.tag_punctuation =
+                    contrast::ensure_readable(self.tag_punctuation, surfaces, lighter, MIN_FAINT_CODE_CONTRAST);
                 on
             }
 
             /// Every role's name, as theme files have it, and colour.
             #[cfg(test)]
             fn roles(&self) -> Vec<(&'static str, Rgba)> {
-                // `type` and `macro` can't name fields.
+                // Rust's own words can't name fields.
                 let name = |field| match field {
                     "ty" => "type",
                     "macro_" => "macro",
+                    "return_" => "return",
                     field => field,
                 };
                 vec![$((name(stringify!($role)), self.$role),)*]
@@ -253,16 +263,27 @@ macro_rules! syntax_scheme {
 
 syntax_scheme! {
     keyword,
+    /// Keywords that bring in or give out names, such as `use`.
+    import,
+    return_,
+    /// Keywords that declare or modify, such as `let` and `pub`.
+    declaration,
+    /// Keywords that start a function, such as `fn`.
+    function_keyword,
     /// Symbols such as `+` and `=>`.
     operator,
     /// Brackets, separators and terminators.
     punctuation,
+    /// The brackets of tags.
+    tag_punctuation,
     string,
     /// Escapes and placeholders in strings.
     escape,
     regexp,
     number,
-    /// `true`, `null` and names in capitals.
+    /// `true`, `null` and the like.
+    boolean,
+    /// Names in capitals.
     constant,
     ty,
     /// The language's own types.
@@ -271,6 +292,8 @@ syntax_scheme! {
     /// Functions the language comes with.
     builtin_function,
     macro_,
+    /// Names nothing tells more about, such as a local variable's.
+    identifier,
     /// Variables a grammar tells from other names, as by their `$`.
     variable,
     /// `self`, `this` and `super`.
@@ -331,26 +354,106 @@ pub struct TerminalScheme {
 pub fn get(id: ThemeId) -> &'static ColorScheme {
     match id {
         ThemeId::Default => &DEFAULT,
-        ThemeId::CatppuccinLatte => &LATTE,
+        ThemeId::Hex96f => &presets::HEX_96F,
+        ThemeId::Abyss => &presets::ABYSS,
+        ThemeId::Alabaster => &presets::ALABASTER,
+        ThemeId::Andromeda => &presets::ANDROMEDA,
+        ThemeId::Apprentice => &presets::APPRENTICE,
+        ThemeId::Aura => &presets::AURA,
+        ThemeId::AyuDark => &presets::AYU_DARK,
+        ThemeId::AyuLight => &presets::AYU_LIGHT,
+        ThemeId::AyuMirage => &presets::AYU_MIRAGE,
+        ThemeId::Carbonfox => &presets::CARBONFOX,
         ThemeId::CatppuccinFrappe => &FRAPPE,
+        ThemeId::CatppuccinLatte => &LATTE,
         ThemeId::CatppuccinMacchiato => &MACCHIATO,
         ThemeId::CatppuccinMocha => &MOCHA,
-        ThemeId::TokyoNight => &TOKYO_NIGHT,
-        ThemeId::TokyoNightStorm => &TOKYO_NIGHT_STORM,
-        ThemeId::TokyoNightDay => &TOKYO_NIGHT_DAY,
-        ThemeId::GruvboxDark => &GRUVBOX_DARK,
-        ThemeId::GruvboxLight => &GRUVBOX_LIGHT,
-        ThemeId::Nord => &NORD,
-        ThemeId::Dracula => &DRACULA,
-        ThemeId::RosePine => &ROSE_PINE,
-        ThemeId::RosePineMoon => &ROSE_PINE_MOON,
-        ThemeId::RosePineDawn => &ROSE_PINE_DAWN,
-        ThemeId::OneDark => &ONE_DARK,
-        ThemeId::SolarizedDark => &SOLARIZED_DARK,
-        ThemeId::SolarizedLight => &SOLARIZED_LIGHT,
-        ThemeId::GitHubDark => &GITHUB_DARK,
-        ThemeId::GitHubLight => &GITHUB_LIGHT,
-        ThemeId::Kanagawa => &KANAGAWA,
+        ThemeId::Cobalt2 => &presets::COBALT2,
+        ThemeId::Cyberdream => &presets::CYBERDREAM,
+        ThemeId::Dawnfox => &presets::DAWNFOX,
+        ThemeId::Dayfox => &presets::DAYFOX,
+        ThemeId::DoomOne => &presets::DOOM_ONE,
+        ThemeId::Dracula => &presets::DRACULA,
+        ThemeId::Duskfox => &presets::DUSKFOX,
+        ThemeId::EverforestDark => &presets::EVERFOREST_DARK,
+        ThemeId::EverforestLight => &presets::EVERFOREST_LIGHT,
+        ThemeId::FlexokiDark => &presets::FLEXOKI_DARK,
+        ThemeId::FlexokiLight => &presets::FLEXOKI_LIGHT,
+        ThemeId::GitHubDark => &presets::GITHUB_DARK,
+        ThemeId::GitHubDarkDimmed => &presets::GITHUB_DARK_DIMMED,
+        ThemeId::GitHubDarkHighContrast => &presets::GITHUB_DARK_HIGH_CONTRAST,
+        ThemeId::GitHubLight => &presets::GITHUB_LIGHT,
+        ThemeId::GruvboxDark => &presets::GRUVBOX_DARK,
+        ThemeId::GruvboxLight => &presets::GRUVBOX_LIGHT,
+        ThemeId::GruvboxMaterialDark => &presets::GRUVBOX_MATERIAL_DARK,
+        ThemeId::GruvboxMaterialLight => &presets::GRUVBOX_MATERIAL_LIGHT,
+        ThemeId::Halcyon => &presets::HALCYON,
+        ThemeId::Horizon => &presets::HORIZON,
+        ThemeId::Houston => &presets::HOUSTON,
+        ThemeId::IcebergDark => &presets::ICEBERG_DARK,
+        ThemeId::IcebergLight => &presets::ICEBERG_LIGHT,
+        ThemeId::Kanagawa => &presets::KANAGAWA,
+        ThemeId::KanagawaDragon => &presets::KANAGAWA_DRAGON,
+        ThemeId::KanagawaLotus => &presets::KANAGAWA_LOTUS,
+        ThemeId::KimbieDark => &presets::KIMBIE_DARK,
+        ThemeId::LightOwl => &presets::LIGHT_OWL,
+        ThemeId::MaterialDarker => &presets::MATERIAL_DARKER,
+        ThemeId::MaterialOcean => &presets::MATERIAL_OCEAN,
+        ThemeId::MaterialPalenight => &presets::MATERIAL_PALENIGHT,
+        ThemeId::MelangeDark => &presets::MELANGE_DARK,
+        ThemeId::MelangeLight => &presets::MELANGE_LIGHT,
+        ThemeId::Monokai => &presets::MONOKAI,
+        ThemeId::Moonfly => &presets::MOONFLY,
+        ThemeId::Moonlight => &presets::MOONLIGHT,
+        ThemeId::NightOwl => &presets::NIGHT_OWL,
+        ThemeId::Nightfly => &presets::NIGHTFLY,
+        ThemeId::Nightfox => &presets::NIGHTFOX,
+        ThemeId::Noctis => &presets::NOCTIS,
+        ThemeId::NoctisLux => &presets::NOCTIS_LUX,
+        ThemeId::Nord => &presets::NORD,
+        ThemeId::Nordic => &presets::NORDIC,
+        ThemeId::OceanicNext => &presets::OCEANIC_NEXT,
+        ThemeId::OneDark => &presets::ONE_DARK,
+        ThemeId::OneHalfDark => &presets::ONE_HALF_DARK,
+        ThemeId::OneHalfLight => &presets::ONE_HALF_LIGHT,
+        ThemeId::OneLight => &presets::ONE_LIGHT,
+        ThemeId::Oxocarbon => &presets::OXOCARBON,
+        ThemeId::QuietLight => &presets::QUIET_LIGHT,
+        ThemeId::Railscasts => &presets::RAILSCASTS,
+        ThemeId::RosePine => &presets::ROSE_PINE,
+        ThemeId::RosePineDawn => &presets::ROSE_PINE_DAWN,
+        ThemeId::RosePineMoon => &presets::ROSE_PINE_MOON,
+        ThemeId::SelenizedDark => &presets::SELENIZED_DARK,
+        ThemeId::SelenizedLight => &presets::SELENIZED_LIGHT,
+        ThemeId::Seti => &presets::SETI,
+        ThemeId::ShadesOfPurple => &presets::SHADES_OF_PURPLE,
+        ThemeId::Snazzy => &presets::SNAZZY,
+        ThemeId::SolarizedDark => &presets::SOLARIZED_DARK,
+        ThemeId::SolarizedLight => &presets::SOLARIZED_LIGHT,
+        ThemeId::Sonokai => &presets::SONOKAI,
+        ThemeId::Spacegray => &presets::SPACEGRAY,
+        ThemeId::Srcery => &presets::SRCERY,
+        ThemeId::Synthwave84 => &presets::SYNTHWAVE_84,
+        ThemeId::Tender => &presets::TENDER,
+        ThemeId::Terafox => &presets::TERAFOX,
+        ThemeId::TokyoNight => &presets::TOKYO_NIGHT,
+        ThemeId::TokyoNightDay => &presets::TOKYO_NIGHT_DAY,
+        ThemeId::TokyoNightMoon => &presets::TOKYO_NIGHT_MOON,
+        ThemeId::TokyoNightStorm => &presets::TOKYO_NIGHT_STORM,
+        ThemeId::Tomorrow => &presets::TOMORROW,
+        ThemeId::TomorrowNight => &presets::TOMORROW_NIGHT,
+        ThemeId::TomorrowNightBlue => &presets::TOMORROW_NIGHT_BLUE,
+        ThemeId::TomorrowNightEighties => &presets::TOMORROW_NIGHT_EIGHTIES,
+        ThemeId::Vague => &presets::VAGUE,
+        ThemeId::Vesper => &presets::VESPER,
+        ThemeId::VitesseDark => &presets::VITESSE_DARK,
+        ThemeId::VitesseLight => &presets::VITESSE_LIGHT,
+        ThemeId::VsCodeDark => &presets::VS_CODE_DARK,
+        ThemeId::VsCodeLight => &presets::VS_CODE_LIGHT,
+        ThemeId::XcodeDark => &presets::XCODE_DARK,
+        ThemeId::XcodeLight => &presets::XCODE_LIGHT,
+        ThemeId::ZenbonesDark => &presets::ZENBONES_DARK,
+        ThemeId::ZenbonesLight => &presets::ZENBONES_LIGHT,
         ThemeId::Custom(theme) => custom::scheme(theme),
     }
 }

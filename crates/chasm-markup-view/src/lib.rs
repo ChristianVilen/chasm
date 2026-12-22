@@ -278,11 +278,18 @@ impl SyntaxColors {
         Self::new(|token| {
             let (light, dark_hex) = match token {
                 Token::Comment => (0x59636eff, 0x9198a1ff),
-                Token::Keyword | Token::Operator | Token::Escape => (0xcf222eff, 0xff7b72ff),
+                Token::Keyword
+                | Token::Import
+                | Token::Return
+                | Token::Declaration
+                | Token::FunctionKeyword
+                | Token::Operator
+                | Token::Escape => (0xcf222eff, 0xff7b72ff),
                 Token::String | Token::Regexp => (0x0a3069ff, 0xa5d6ffff),
                 Token::RegexpEscape | Token::Key => (0x116329ff, 0x7ee787ff),
                 Token::Tag => (0x0550aeff, 0x7ee787ff),
                 Token::Number
+                | Token::Boolean
                 | Token::Constant
                 | Token::BuiltinType
                 | Token::BuiltinVariable
@@ -299,6 +306,8 @@ impl SyntaxColors {
                 Token::DiffRange => (0x8250dfff, 0xd2a8ffff),
                 Token::Invalid => (0x82071eff, 0xf85149ff),
                 Token::Punctuation
+                | Token::TagPunctuation
+                | Token::Identifier
                 | Token::Parameter
                 | Token::Property
                 | Token::Bold
