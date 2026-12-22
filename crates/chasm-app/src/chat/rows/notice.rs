@@ -53,13 +53,11 @@ impl ChatView {
     }
 
     /// The rule heading a side chat: "Context from" its parent, whose name
-    /// shows the parent, over what its start left out.
+    /// shows the parent.
     pub(in crate::chat::rows) fn render_side_chat(
         &self,
         from: chasm_model::SessionId,
         title: Option<&str>,
-        mid_turn: bool,
-        no_reply: bool,
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -76,7 +74,7 @@ impl ChatView {
         let glyph = icon(Icon::Messages, style::icon::I12)
             .text_color(style::faint())
             .into_any_element();
-        let rule = divider(
+        divider(
             "Context from".to_owned(),
             style::faint(),
             Some(glyph),
@@ -84,32 +82,7 @@ impl ChatView {
             self.select_at(ix, 0),
             None,
             false,
-        );
-        // With no finished reply there is no conversation to continue,
-        // but the agent still got a digest of what the parent had done.
-        let note = match (no_reply, mid_turn) {
-            (true, true) => Some(
-                "It had no finished reply and its turn was running: this chat got a summary of it so far instead of its conversation",
-            ),
-            (true, false) => Some(
-                "It had no finished reply: this chat got a summary of its activity instead of its conversation",
-            ),
-            (false, true) => Some("Its turn was running: this chat got a summary of it so far"),
-            (false, false) => None,
-        };
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(style::space::S4)
-            .child(div().w_full().child(rule))
-            .children(note.map(|note| {
-                div()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child(plain(note.to_owned()).selectable(Some(self.select_at(ix, 1))))
-            }))
-            .into_any_element()
+        )
     }
 
     /// The notice that something was published, linking to it.

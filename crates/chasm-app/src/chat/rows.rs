@@ -470,14 +470,8 @@ impl ChatView {
                 notice: notice @ Notice::HandedOver { from, .. },
             } => self.render_handed_over(notice, *from, ix, cx),
             ItemBody::Notice {
-                notice:
-                    Notice::SideChat {
-                        from,
-                        title,
-                        mid_turn,
-                        no_reply,
-                    },
-            } => self.render_side_chat(*from, title.as_deref(), *mid_turn, *no_reply, ix, cx),
+                notice: Notice::SideChat { from, title, .. },
+            } => self.render_side_chat(*from, title.as_deref(), ix, cx),
             ItemBody::Notice {
                 notice: notice @ Notice::Published { url, .. },
             } => self.render_published(notice, url, ix),
