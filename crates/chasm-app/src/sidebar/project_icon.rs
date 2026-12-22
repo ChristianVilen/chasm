@@ -204,11 +204,16 @@ impl ProjectIcons {
     ) -> Shown {
         let images = images.iter().map(|image| (image, false));
         for (image, chosen) in chosen.iter().map(|image| (image, true)).chain(images) {
+            let swapped = self.counterpart(image, dark, pixels, used, cx);
             match self.read(image, dark, pixels, used, cx) {
                 Read::Reading { .. } => return Shown::Reading,
                 Read::Ready { image, fit } if *fit || chosen => {
+                    let plate = !stands_out(image, style::panel());
+                    if plate && let Some(shown) = swapped {
+                        return shown;
+                    }
                     return Shown::Image {
-                        plate: !stands_out(image, style::panel()),
+                        plate,
                         image: image.clone(),
                     };
                 }
@@ -216,6 +221,33 @@ impl ProjectIcons {
             }
         }
         Shown::Letter
+    }
+
+    /// What to show for `image` if its file for this theme is lost against
+    /// the sidebar: its other one, where that isn't. A name such as
+    /// `logo-dark` can mean a dark logo as well as one for a dark
+    /// background.
+    fn counterpart(
+        &mut self,
+        image: &ProjectImage,
+        dark: bool,
+        pixels: u32,
+        used: &mut HashSet<FileKey>,
+        cx: &mut Context<Shell>,
+    ) -> Option<Shown> {
+        let other = ProjectImage {
+            path: image.dark.clone()?,
+            dark: Some(image.path.clone()),
+            modified_ms: image.modified_ms,
+        };
+        match self.read(&other, dark, pixels, used, cx) {
+            Read::Reading { .. } => Some(Shown::Reading),
+            Read::Ready { image, .. } if stands_out(image, style::panel()) => Some(Shown::Image {
+                image: image.clone(),
+                plate: false,
+            }),
+            Read::Ready { .. } | Read::Failed => None,
+        }
     }
 
     /// The read of `image`, started if it hasn't been.

@@ -136,12 +136,16 @@ fn candidate<'a>(path: &'a str, name: &str) -> Option<Candidate<'a>> {
         return None;
     }
     let (stem, extension) = file.rsplit_once('.')?;
-    let (stem, theme) = if let Some(stem) = stem.strip_suffix("-dark") {
-        (stem, Theme::Dark)
-    } else if let Some(stem) = stem.strip_suffix("-light") {
-        (stem, Theme::Light)
-    } else {
-        (stem, Theme::Any)
+    let (stem, mut theme) = without_theme(stem, name);
+    let stem = stem.as_str();
+    // Counterparts can also have a directory each.
+    let (parent, last) = dir.rsplit_once('/').unwrap_or(("", dir));
+    let dir = match THEMES.iter().find(|(word, _)| *word == last) {
+        Some((_, of)) if theme == Theme::Any => {
+            theme = *of;
+            parent
+        }
+        _ => dir,
     };
     let vector = extension == "svg";
     // A bitmap favicon is a few pixels wide; a touch icon is made to be
@@ -186,6 +190,36 @@ fn candidate<'a>(path: &'a str, name: &str) -> Option<Candidate<'a>> {
         theme,
         rank: (format, kind, depth),
     })
+}
+
+/// The words that tell which background an image is for. A white image is
+/// for a dark one.
+const THEMES: [(&str, Theme); 4] = [
+    ("dark", Theme::Dark),
+    ("white", Theme::Dark),
+    ("light", Theme::Light),
+    ("black", Theme::Light),
+];
+
+/// `stem` without the word for its background, which comes first, last or
+/// before the pixel size, and that background. A word in the project's own
+/// `name` isn't one.
+fn without_theme(stem: &str, name: &str) -> (String, Theme) {
+    const SEPARATORS: [char; 3] = ['-', '_', '.'];
+    let core = without_size(stem);
+    let size = &stem[core.len()..];
+    for (word, theme) in THEMES {
+        let last = (core.strip_suffix(word))
+            .and_then(|rest| rest.strip_suffix(SEPARATORS))
+            .filter(|_| core != name);
+        let first = (core.strip_prefix(word))
+            .and_then(|rest| rest.strip_prefix(SEPARATORS))
+            .filter(|_| !core.starts_with(name));
+        if let Some(rest) = last.or(first) {
+            return (format!("{rest}{size}"), theme);
+        }
+    }
+    (stem.to_owned(), Theme::Any)
 }
 
 /// `stem` without the pixel size a name such as `favicon-32x32` or
@@ -242,6 +276,31 @@ mod tests {
                 "static/favicon.ico",
             ]
         );
+    }
+
+    #[test]
+    fn counterparts_are_told_by_the_usual_names() {
+        for (light, dark) in [
+            ("icon-light-32x32.png", "icon-dark-32x32.png"),
+            ("icon-32x32.png", "icon-32x32-dark.png"),
+            ("logo.svg", "logo_dark.svg"),
+            ("logo.svg", "logo.dark.svg"),
+            ("light-logo.svg", "dark-logo.svg"),
+            ("logo-black.svg", "logo-white.svg"),
+            ("img/light/logo.svg", "img/dark/logo.svg"),
+            ("img/logo.svg", "img/dark/logo.svg"),
+        ] {
+            assert_eq!(
+                ranked("app", &[dark, light]),
+                [(light.to_owned(), Some(dark.to_owned()))]
+            );
+        }
+        // The project's name can have such a word itself.
+        assert_eq!(
+            ranked("dark-app", &["dark-app.svg", "dark-app-dark.svg"]),
+            [("dark-app.svg".into(), Some("dark-app-dark.svg".into()))]
+        );
+        assert_eq!(paths("app-dark", &["app-dark.svg"]), ["app-dark.svg"]);
     }
 
     #[test]
