@@ -267,7 +267,7 @@ def run(ui):
             record = json.loads((fake / f"record-{received.name.removeprefix('received-')}")
                                 .read_text())
             owner = record["env"].get("CHASM_SESSION", "")
-            ui.check(record["cwd"] == seed["worktree_utf8"], "the chat started elsewhere")
+            ui.check(record["cwd"] == seed["worktree_gps"], "the chat started elsewhere")
             ui.wait_id(f"session-title-{owner}")
             ui.demo("keys", *"keepdraft")
 

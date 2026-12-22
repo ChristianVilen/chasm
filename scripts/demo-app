@@ -76,8 +76,8 @@ terminals draw in the fonts the user picked.
 
 The lab scenario (the default) is the test bed described next. The
 showcase scenario is for screenshots and videos: three invented projects
-under ~/code (lumen, a web app; ferrite, a Rust CLI; handbook, a docs
-site) with git history, worktrees on branches with pull requests in
+under ~/code (yard-portal, a web app; buoy-fw, Rust firmware; trail-tiles,
+a map build) with git history, worktrees on branches with pull requests in
 every state, and sessions of Claude, Codex, Pi and agy in every
 attention state: streaming a reply, waiting for an approval and for an
 answer, done, failed and snoozed, with diffs, task lists, rewind
@@ -89,11 +89,11 @@ DIR must be outside the user's home.
 
 Its fake gh also lists each project's open issues and pull requests,
 silently at first, as the sidebar's inbox takes a first look. `trigger
---state DIR inbox` adds new ones to lumen (review requested, assigned,
-mentioned, draft, and passing, failing and pending checks) and the
-project scratch, which has no GitHub remote. ferrite and handbook keep
-open ones with nothing new; lumen's and ferrite's pull requests checked
-out in worktrees are never new.
+--state DIR inbox` adds new ones to yard-portal (review requested,
+assigned, mentioned, draft, and passing, failing and pending checks) and
+the project scratch, which has no GitHub remote. The other projects keep
+open ones with nothing new; pull requests checked out in worktrees are
+never new.
 
 The agents scenario plays the native subagents prototype
 (scripts/demo_agents.py): a project chasm whose ui-dialog-redesign
@@ -973,17 +973,17 @@ ictl() {
   icli ctl "$@"
 }
 
-# Gives the showcase's inboxes new issues and pull requests: once lumen has
-# had its silent first look, its gh reports more of them. Naming the level
-# already in force in the config has chasmd read them again at once. Also
-# adds scratch, a project with no GitHub remote.
+# Gives the showcase's inboxes new issues and pull requests: once
+# yard-portal has had its silent first look, its gh reports more of them.
+# Naming the level already in force in the config has chasmd read them again
+# at once. Also adds scratch, a project with no GitHub remote.
 trigger_inbox() {
   local i
   for ((i = 0; i < 300; i++)); do
-    [[ -e "$state/fake/inbox-read-lumen" ]] && break
+    [[ -e "$state/fake/inbox-read-yard-portal" ]] && break
     sleep 0.1
   done
-  [[ -e "$state/fake/inbox-read-lumen" ]] || die "trigger inbox: chasmd hasn't looked at lumen yet"
+  [[ -e "$state/fake/inbox-read-yard-portal" ]] || die "trigger inbox: chasmd hasn't looked at yard-portal yet"
   : >"$state/fake/inbox-new"
   # shellcheck disable=SC2016
   env -i "${iso[@]}" /bin/bash -c '
@@ -1553,12 +1553,12 @@ scene() {
     overview) ictl layout select "$worktree_passkey" >/dev/null ;;
     approval) ictl layout select "$worktree_invoice" >/dev/null ;;
     diff-review)
-      ictl layout select "$worktree_utf8" >/dev/null
+      ictl layout select "$worktree_gps" >/dev/null
       sleep 1
       control "keys $prefix_key d" >/dev/null
       ;;
     focus-mode)
-      ictl layout select "$worktree_json" >/dev/null
+      ictl layout select "$worktree_packets" >/dev/null
       sleep 1
       control "keys $palette_key" >/dev/null
       control "keys f o c u s space o n space t h i s enter" >/dev/null
@@ -1758,7 +1758,7 @@ SWIFT
 # Check fixture $1 and the named PNGs in $2 (all recursively if unnamed)
 # for needles' strings. Report how many matched, never which.
 scan() (
-  local fixture=$1 shots=${2:-} text="" path marker='lumen|acme' names='lumen|ferrite|handbook|acme'
+  local fixture=$1 shots=${2:-} text="" path marker='yard-portal|acme' names='yard-portal|buoy-fw|trail-tiles|acme'
   local -a files=()
   # The agents scenario's own names.
   if [[ -n "${story:-}" ]]; then

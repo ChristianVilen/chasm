@@ -111,12 +111,12 @@ def worktree(repo, branch, files=None, message=None, at=None, who="mira", dirty=
     return path
 
 
-LUMEN_FILES = {
-    "README.md": "# Lumen\n\nThe customer portal: billing, invoices and sign-in.\n\n"
+YARD_FILES = {
+    "README.md": "# Yard Portal\n\nThe rental yard's customer portal: hires, invoices and sign-in.\n\n"
     "```sh\nnpm install\nnpm run dev\n```\n",
     "package.json": json.dumps(
         {
-            "name": "lumen",
+            "name": "yard-portal",
             "private": True,
             "type": "module",
             "scripts": {"dev": "vite", "build": "vite build", "test": "vitest run"},
@@ -167,86 +167,130 @@ export function invoiceTotal(items: LineItem[], taxRate: number): number {
 """,
 }
 
-FERRITE_FILES = {
-    "README.md": "# ferrite\n\nA fast, friendly file finder.\n\n```sh\ncargo install ferrite\nfe 'TODO' src/\n```\n",
-    "Cargo.toml": '[package]\nname = "ferrite"\nversion = "0.9.2"\nedition = "2024"\n\n'
-    '[dependencies]\nclap = { version = "4", features = ["derive"] }\nignore = "0.4"\n',
-    "src/main.rs": """use clap::Parser;
+BUOY_FILES = {
+    "README.md": "# buoy-fw\n\nFirmware for the wave buoys: motion, water temperature and GPS over LoRa.\n\n"
+    "```sh\ncargo run --release  # flash and attach\ncargo test           # on this machine\n```\n",
+    "Cargo.toml": '[package]\nname = "buoy-fw"\nversion = "0.9.2"\nedition = "2024"\n\n'
+    '[dependencies]\nembassy-executor = "0.9"\nembassy-nrf = { version = "0.8", features = ["nrf52840"] }\n'
+    'heapless = "0.9"\nserde = { version = "1", default-features = false, features = ["derive"] }\n'
+    'serde-json-core = "0.6"\n',
+    "src/main.rs": """#![no_std]
+#![no_main]
 
-mod walk;
+use buoy_fw::{board::Board, gps};
+use embassy_executor::Spawner;
 
-#[derive(Parser)]
-struct Args {
-    pattern: String,
-    #[arg(default_value = ".")]
-    root: std::path::PathBuf,
-}
-
-fn main() {
-    let args = Args::parse();
-    for hit in walk::search(&args.root, &args.pattern) {
-        println!("{}", hit.display());
+#[embassy_executor::main]
+async fn main(_spawner: Spawner) {
+    let mut board = Board::new(embassy_nrf::init(Default::default()));
+    loop {
+        let line = board.gps.read_line().await;
+        if let Some(fix) = gps::parse(&line) {
+            board.radio.send(&fix).await;
+        }
     }
 }
 """,
-    "src/walk.rs": """use std::path::{Path, PathBuf};
+    "src/gps.rs": """/// A position in degrees, north and east positive.
+pub struct Fix {
+    pub lat: f32,
+    pub lon: f32,
+}
 
-pub fn search(root: &Path, pattern: &str) -> Vec<PathBuf> {
-    ignore::Walk::new(root)
-        .filter_map(Result::ok)
-        .filter(|e| e.path().to_str().unwrap().contains(pattern))
-        .map(|e| e.into_path())
-        .collect()
+pub fn parse(line: &[u8]) -> Option<Fix> {
+    let text = core::str::from_utf8(line).unwrap();
+    let mut fields = text.strip_prefix("$GPGGA,")?.split(',').skip(1);
+    let lat = degrees(fields.next()?, fields.next()?)?;
+    let lon = degrees(fields.next()?, fields.next()?)?;
+    Some(Fix { lat, lon })
+}
+
+/// `value` is degrees and minutes run together, as in 5321.68.
+fn degrees(value: &str, side: &str) -> Option<f32> {
+    let raw: f32 = value.parse().ok()?;
+    let whole = (raw / 100.0) as i32 as f32;
+    let degrees = whole + (raw - whole * 100.0) / 60.0;
+    Some(if matches!(side, "S" | "W") { -degrees } else { degrees })
+}
+""",
+    "src/packet.rs": """use heapless::String;
+
+#[derive(serde::Serialize)]
+pub struct Reading {
+    pub wave_height_m: f32,
+    pub wave_period_s: f32,
+    pub water_temp_c: f32,
+    pub battery_v: f32,
+}
+
+pub fn encode(reading: &Reading) -> String<128> {
+    serde_json_core::to_string(reading).unwrap()
 }
 """,
 }
 
-HANDBOOK_FILES = {
-    "README.md": "# Handbook\n\nFernhill's developer docs, built with Astro.\n",
-    "package.json": '{\n  "name": "handbook",\n  "private": true,\n  "scripts": {\n'
-    '    "dev": "astro dev",\n    "build": "astro build",\n    "lint:links": "lychee dist"\n  }\n}\n',
-    "src/content/docs/index.mdx": "---\ntitle: Welcome\n---\n\nStart with the [quickstart](/quickstart/).\n",
-    "src/content/docs/quickstart.mdx": "---\ntitle: Quickstart\n---\n\n1. Install the CLI.\n2. Sign in.\n",
+TRAIL_FILES = {
+    "README.md": "# trail-tiles\n\nBuilds the hiking club's offline map tiles from open elevation and path data.\n\n"
+    "```sh\nmake tiles REGION=north\nmake check\n```\n",
+    "Makefile": "tiles:\n\tpython -m tiles.build $(REGION)\n\ncheck:\n\tpython -m tiles.check build\n",
+    "tiles/build.py": """from .grid import tiles_in
+from .render import render
+
+
+def build(region, zooms=range(8, 16)):
+    for zoom in zooms:
+        for tile in tiles_in(region, zoom):
+            render(tile, buffer=0).save(tile.path)
+""",
+    "tiles/huts.py": """def icon(hut):
+    return "hut"
+""",
 }
 
 
 # Where each project keeps the icon the sidebar finds.
 ICONS = {
-    "lumen": "public/favicon.svg",
-    "ferrite": "assets/icon.svg",
-    "handbook": "public/favicon.svg",
+    "yard-portal": "public/favicon.svg",
+    "buoy-fw": "assets/icon.svg",
+    "trail-tiles": "docs/icon.svg",
 }
 
 
+# What the fix in fix/gps-noise says above `parse`.
+GPS_DOC = """/// The position in a GGA sentence. Line noise gives `None`:
+/// the receiver sends another within a second.
+"""
+
+
 def repositories():
-    lumen, ferrite, handbook = CODE / "lumen", CODE / "ferrite", CODE / "handbook"
-    for repo, files, origin, start in (
-        (lumen, LUMEN_FILES, "fernhill/lumen", 40 * DAY),
-        (ferrite, FERRITE_FILES, "fernhill/ferrite", 90 * DAY),
-        (handbook, HANDBOOK_FILES, "fernhill/handbook", 20 * DAY),
+    yard, buoy, trail = (CODE / name for name in ICONS)
+    for repo, files, start in (
+        (yard, YARD_FILES, 40 * DAY),
+        (buoy, BUOY_FILES, 90 * DAY),
+        (trail, TRAIL_FILES, 20 * DAY),
     ):
         run("git", "init", "-q", "-b", "main", repo)
         git(repo, "config", "core.hooksPath", "/dev/null")
         icon = (ROOT / f"scripts/demo_icons/{repo.name}.svg").read_text()
         commit(repo, {**files, ICONS[repo.name]: icon}, "initial commit", NOW - start)
-        git(repo, "remote", "add", "origin", f"git@github.com:{origin}.git")
+        git(repo, "remote", "add", "origin", f"git@github.com:fernhill/{repo.name}.git")
     commit(
-        lumen,
+        yard,
         {"src/api/limits.ts": "export const limits = {\n  publicRequestsPerMinute: 120,\n  burst: 20,\n};\n"},
         "api: allow short bursts above the rate limit",
         NOW - 3 * DAY,
         "jun",
     )
     commit(
-        ferrite,
-        {"CHANGELOG.md": "# Changelog\n\n## 0.9.2\n\n- Skip unreadable directories instead of failing.\n"},
+        buoy,
+        {"CHANGELOG.md": "# Changelog\n\n## 0.9.2\n\n- Keep sampling while the radio is out of range.\n"},
         "release 0.9.2",
         NOW - 6 * DAY,
         "sol",
     )
     w = {}
     w["passkey"] = worktree(
-        lumen,
+        yard,
         "feature/passkey-login",
         {"src/auth/passkey.ts": "// Passkey sign-in: WebAuthn assertion against the stored key.\n"
          "export async function signInWithPasskey(): Promise<void> {}\n"},
@@ -254,10 +298,10 @@ def repositories():
         NOW - 2 * HOUR,
     )
     w["invoice"] = worktree(
-        lumen,
+        yard,
         "fix/invoice-rounding",
         dirty={
-            "src/billing/invoice.ts": LUMEN_FILES["src/billing/invoice.ts"]
+            "src/billing/invoice.ts": YARD_FILES["src/billing/invoice.ts"]
             .replace(
                 "export function lineTotal",
                 "/** Rounds to whole cents, half away from zero. */\n"
@@ -279,63 +323,56 @@ describe("roundCents", () => {
 
 describe("invoiceTotal", () => {
   it("adds tax to the rounded lines", () => {
-    const items = [{ description: "Seat", quantity: 3, unitPrice: 19.99 }];
-    expect(invoiceTotal(items, 0.2)).toBe(71.96);
+    const items = [{ description: "Mini excavator, day", quantity: 3, unitPrice: 189.99 }];
+    expect(invoiceTotal(items, 0.2)).toBe(683.96);
   });
 });
 """,
         },
     )
     w["vite"] = worktree(
-        lumen,
+        yard,
         "chore/upgrade-vite",
-        {"package.json": LUMEN_FILES["package.json"].replace("^7.1.0", "^7.2.4")},
+        {"package.json": YARD_FILES["package.json"].replace("^7.1.0", "^7.2.4")},
         "deps: vite 7.2",
         NOW - DAY - 2 * HOUR,
         "jun",
     )
-    w["json"] = worktree(ferrite, "feature/json-output")
-    w["utf8"] = worktree(
-        ferrite,
-        "fix/utf8-paths",
+    w["packets"] = worktree(buoy, "feature/compact-packets")
+    w["gps"] = worktree(
+        buoy,
+        "fix/gps-noise",
         dirty={
-            "src/walk.rs": """use std::path::{Path, PathBuf};
-
-/// Every path under `root` whose name contains `pattern`. Names that
-/// aren't UTF-8 are compared lossily, so they are found, not skipped.
-pub fn search(root: &Path, pattern: &str) -> Vec<PathBuf> {
-    ignore::Walk::new(root)
-        .filter_map(Result::ok)
-        .filter(|e| e.path().to_string_lossy().contains(pattern))
-        .map(|e| e.into_path())
-        .collect()
-}
-""",
-            "tests/non_utf8.rs": """use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
+            "src/gps.rs": BUOY_FILES["src/gps.rs"]
+            .replace("pub fn parse", GPS_DOC + "pub fn parse")
+            .replace("from_utf8(line).unwrap()", "from_utf8(line).ok()?"),
+            "tests/gps_noise.rs": """use buoy_fw::gps::parse;
 
 #[test]
-fn finds_files_with_non_utf8_names() {
-    let dir = tempfile::tempdir().unwrap();
-    let name = OsStr::from_bytes(b"caf\\xe9-notes.txt");
-    std::fs::write(dir.path().join(name), "").unwrap();
-    let hits = ferrite::walk::search(dir.path(), "notes");
-    assert_eq!(hits.len(), 1);
+fn skips_a_sentence_with_line_noise() {
+    let noisy = b"$GPGGA,092751,53\xff1.68,N,00630.34,W,1,8";
+    assert!(parse(noisy).is_none());
+}
+
+#[test]
+fn reads_the_sentence_after_it() {
+    let clean = b"$GPGGA,092752,5321.68,N,00630.34,W,1,8";
+    let fix = parse(clean).unwrap();
+    assert!((fix.lat - 53.3613).abs() < 0.001);
 }
 """,
         },
     )
-    w["mmap"] = worktree(ferrite, "perf/mmap-reader")
-    w["quickstart"] = worktree(
-        handbook,
-        "docs/quickstart",
-        {"src/content/docs/quickstart.mdx": HANDBOOK_FILES["src/content/docs/quickstart.mdx"]
-         + "3. Create your first project with `fern new`.\n"},
-        "docs: quickstart's third step",
+    w["fifo"] = worktree(buoy, "perf/motion-fifo")
+    w["huts"] = worktree(
+        trail,
+        "feature/winter-huts",
+        {"tiles/huts.py": "def icon(hut):\n    if hut.open_in_winter:\n        return \"hut-winter\"\n    return \"hut\"\n"},
+        "mark huts that stay open in winter",
         NOW - 6 * DAY,
         "sol",
     )
-    return lumen, ferrite, handbook, w
+    return yard, buoy, trail, w
 
 
 # --- fake gh -----------------------------------------------------------
@@ -346,7 +383,7 @@ fn finds_files_with_non_utf8_names() {
 # (name, status, conclusion) and reviews as (login, state), a REQUESTED
 # state for a review asked for.
 PULLS = {
-    "fernhill/lumen": {
+    "fernhill/yard-portal": {
         "feature/passkey-login": (214, "Sign in with passkeys", "OPEN", False, "FAILURE", "mira", 2, {
             "review": "REVIEW_REQUIRED", "mergeable": "MERGEABLE", "updated": 1,
             "checks": [("e2e (webkit)", "COMPLETED", "FAILURE"), ("e2e (chromium)", "COMPLETED", "FAILURE"),
@@ -364,26 +401,26 @@ PULLS = {
             "review": "APPROVED", "mergeable": "UNKNOWN", "updated": 30,
             "checks": [("build", "COMPLETED", "SUCCESS")], "reviews": [("mira", "APPROVED")]}),
     },
-    "fernhill/ferrite": {
-        "feature/json-output": (88, "Add --json output", "OPEN", False, "SUCCESS", "sol", 4, {
+    "fernhill/buoy-fw": {
+        "feature/compact-packets": (88, "Pack readings into smaller packets", "OPEN", False, "SUCCESS", "sol", 4, {
             "review": "APPROVED", "mergeable": "MERGEABLE", "updated": 5,
-            "checks": [(f"test ({os})", "COMPLETED", "SUCCESS") for os in ("ubuntu", "macos", "windows")]
+            "checks": [(f"build ({b})", "COMPLETED", "SUCCESS") for b in ("rev-b", "rev-c", "devkit")]
                       + [("clippy", "COMPLETED", "SUCCESS"), ("fmt", "COMPLETED", "SUCCESS"),
-                         ("msrv", "COMPLETED", "SKIPPED")],
+                         ("bench rig", "COMPLETED", "SKIPPED")],
             "reviews": [("mira", "APPROVED"), ("jun", "APPROVED")]}),
-        "fix/utf8-paths": (91, "Find files whose names aren't UTF-8", "OPEN", False, "PENDING", "mira", 1, {
+        "fix/gps-noise": (91, "Skip GPS sentences with line noise", "OPEN", False, "PENDING", "mira", 1, {
             "review": "REVIEW_REQUIRED", "mergeable": "MERGEABLE", "updated": 0,
-            "checks": [("test (windows)", "IN_PROGRESS", None), ("test (macos)", "QUEUED", None),
-                       ("test (ubuntu)", "COMPLETED", "SUCCESS"), ("clippy", "COMPLETED", "SUCCESS"),
+            "checks": [("build (rev-c)", "IN_PROGRESS", None), ("bench rig", "QUEUED", None),
+                       ("test", "COMPLETED", "SUCCESS"), ("clippy", "COMPLETED", "SUCCESS"),
                        ("fmt", "COMPLETED", "SUCCESS")],
             "reviews": [("sol", "APPROVED")]}),
     },
-    "fernhill/handbook": {
-        "docs/quickstart": (41, "Quickstart: create a project, invite your team, connect the billing "
-                                "provider and publish the first release from the dashboard", "OPEN",
-                            False, "SUCCESS", "sol", 6, {
+    "fernhill/trail-tiles": {
+        "feature/winter-huts": (41, "Winter huts: mark the ones that stay open, show their beds and stoves, "
+                                    "and hide the summer-only paths between them", "OPEN",
+                                False, "SUCCESS", "sol", 6, {
             "review": "CHANGES_REQUESTED", "mergeable": "CONFLICTING", "updated": 26,
-            "checks": [("links", "COMPLETED", "SUCCESS"), ("spelling", "COMPLETED", "SUCCESS")],
+            "checks": [("edges", "COMPLETED", "SUCCESS"), ("pytest", "COMPLETED", "SUCCESS")],
             "reviews": [("mira", "CHANGES_REQUESTED"), ("jun", "APPROVED")]}),
     },
 }
@@ -395,7 +432,7 @@ PULLS = {
 # The signed-in user is the repositories' owner, so everything counts.
 DAYS = 24 * 60
 INBOX = {
-    "fernhill/lumen": [
+    "fernhill/yard-portal": [
         (214, True, "Sign in with passkeys", "mira", 2 * DAYS, {"checks": "FAILURE"}),
         (219, True, "Round invoice totals to whole cents", "mira", 40, {"draft": True, "checks": "SUCCESS"}),
         (203, False, "Invoices show the wrong currency for Swiss accounts", "jun", 9 * DAYS, {}),
@@ -411,17 +448,17 @@ INBOX = {
         (221, True, "Cache the pricing table", "jun", 31,
          {"later": True, "involves": "review", "checks": "SUCCESS"}),
     ],
-    "fernhill/ferrite": [
-        (88, True, "Add --json output", "sol", 4 * DAYS, {"checks": "SUCCESS"}),
-        (91, True, "Find files whose names aren't UTF-8", "mira", DAYS, {"checks": "PENDING"}),
-        (87, False, "Panics on a file name that isn't UTF-8", "jun", 3 * DAYS, {}),
-        (79, False, "Respect .gitignore in parent directories", "sol", 15 * DAYS, {}),
+    "fernhill/buoy-fw": [
+        (88, True, "Pack readings into smaller packets", "sol", 4 * DAYS, {"checks": "SUCCESS"}),
+        (91, True, "Skip GPS sentences with line noise", "mira", DAYS, {"checks": "PENDING"}),
+        (87, False, "Buoy resets when the GPS line is noisy", "jun", 3 * DAYS, {}),
+        (79, False, "Clock drifts after a week without a GPS fix", "sol", 15 * DAYS, {}),
     ],
-    "fernhill/handbook": [
-        (41, True, "Quickstart: create a project, invite your team, connect the billing provider and "
-                   "publish the first release from the dashboard", "sol", 6 * DAYS, {"checks": "SUCCESS"}),
-        (38, False, "Search finds nothing for two-letter words", "jun", 8 * DAYS, {}),
-        (35, False, "Document the deploy previews", "mira", 20 * DAYS, {}),
+    "fernhill/trail-tiles": [
+        (41, True, "Winter huts: mark the ones that stay open, show their beds and stoves, and hide the "
+                   "summer-only paths between them", "sol", 6 * DAYS, {"checks": "SUCCESS"}),
+        (38, False, "Contour lines disappear at zoom 12", "jun", 8 * DAYS, {}),
+        (35, False, "Add the new ferry stops", "mira", 20 * DAYS, {}),
     ],
 }
 
@@ -512,43 +549,44 @@ def fake_gh():
 PROMPT = "\x1b[36m%s\x1b[0m \x1b[35m❯\x1b[0m "
 
 TERMINALS = {
-    "utf8-paths": (
+    "gps-noise": (
         "cargo test",
-        """   Compiling ferrite v0.9.2 (~/code/ferrite__worktrees/utf8-paths)
+        """   Compiling buoy-fw v0.9.2 (~/code/buoy-fw__worktrees/gps-noise)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 2.84s
-     Running unittests src/main.rs (target/debug/deps/ferrite-3f9c2a1e)
+     Running unittests src/lib.rs (target/debug/deps/buoy_fw-3f9c2a1e)
 
 running 14 tests
-test walk::tests::empty_root ... ok
-test walk::tests::finds_nested ... ok
-test walk::tests::respects_gitignore ... ok
-test walk::tests::skips_unreadable ... ok
-test output::tests::plain_paths ... ok
-test output::tests::relative_to_cwd ... ok
-test cli::tests::default_root ... ok
-test cli::tests::pattern_required ... ok
-test cli::tests::hidden_flag ... ok
-test walk::tests::follows_symlinks_once ... ok
-test walk::tests::max_depth ... ok
-test walk::tests::case_insensitive ... ok
-test walk::tests::glob_pattern ... ok
-test walk::tests::sorted_output ... ok
+test gps::tests::reads_a_fix ... ok
+test gps::tests::south_and_west_are_negative ... ok
+test gps::tests::ignores_other_sentences ... ok
+test gps::tests::needs_every_field ... ok
+test packet::tests::fits_one_frame ... ok
+test packet::tests::keeps_two_decimals ... ok
+test waves::tests::flat_water ... ok
+test waves::tests::steady_swell ... ok
+test waves::tests::short_chop ... ok
+test waves::tests::ignores_the_mooring_tug ... ok
+test waves::tests::period_from_crossings ... ok
+test battery::tests::full ... ok
+test battery::tests::sags_when_cold ... ok
+test battery::tests::warns_when_low ... ok
 
 test result: \x1b[32mok\x1b[0m. 14 passed; 0 failed; 0 ignored; finished in 0.04s
 
-     Running tests/non_utf8.rs (target/debug/deps/non_utf8-8b1d07c4)
+     Running tests/gps_noise.rs (target/debug/deps/gps_noise-8b1d07c4)
 
-running 1 test
-test finds_files_with_non_utf8_names ... ok
+running 2 tests
+test skips_a_sentence_with_line_noise ... ok
+test reads_the_sentence_after_it ... ok
 
-test result: \x1b[32mok\x1b[0m. 1 passed; 0 failed; 0 ignored; finished in 0.01s
+test result: \x1b[32mok\x1b[0m. 2 passed; 0 failed; 0 ignored; finished in 0.01s
 """,
         False,
     ),
     "passkey-login": (
         "npm run dev",
         """
-> lumen@0.1.0 dev
+> yard-portal@0.1.0 dev
 > vite
 
 
@@ -697,7 +735,7 @@ def words(text, size=3):
     return ["".join(tokens[i:i + size]) for i in range(0, len(tokens), size)]
 
 
-def lumen_main(cwd):
+def yard_main(cwd):
     c = Claude(cwd, "6b1f0c3e-2d4a-4e8b-9f17-3c5a7e9d1b20")
     c.prompt("The public API's rate limit is a flat 120/min. Make it per API key and return the standard headers.")
     c.thinking("Find where the limit is enforced, then where keys are resolved. "
@@ -731,7 +769,7 @@ def lumen_main(cwd):
                      "+    return new Response(\"Too many requests\", { status: 429, headers });",
                      "   }"])])
     c.tool("Bash", {"command": "npm test -- api", "description": "Run the API tests"},
-           " RUN  v3.2.4 ~/code/lumen\n\n ✓ src/api/bucket.test.ts (6 tests) 4ms\n ✓ src/api/middleware.test.ts (9 tests) 11ms\n\n"
+           " RUN  v3.2.4 ~/code/yard-portal\n\n ✓ src/api/bucket.test.ts (6 tests) 4ms\n ✓ src/api/middleware.test.ts (9 tests) 11ms\n\n"
            " Test Files  2 passed (2)\n      Tests  15 passed (15)\n   Duration  412ms")
     c.text("Rate limiting is now **per API key**, with a token bucket instead of a fixed counter.\n\n"
            "| Setting | Value |\n|---|---|\n| Refill | 120 tokens / minute |\n| Burst | 20 |\n| Unkeyed clients | by address |\n\n"
@@ -790,7 +828,7 @@ Starting with the table and the options endpoint now. The migration adds `passke
 """
 
 
-def lumen_passkey(cwd):
+def yard_passkey(cwd):
     c = Claude(cwd, "1c9e4a7b-5f20-4d3c-8e61-9a2b7d4f0c58")
     c.prompt("Finish passkey sign-in on this branch and get CI green again.")
     c.text("Let me look at the stub and the failing check.")
@@ -809,66 +847,66 @@ def lumen_passkey(cwd):
     return c
 
 
-def ferrite_main(cwd):
+def buoy_main(cwd):
     c = Claude(cwd, "4e7a2c91-0b3d-4f58-a6e2-7d1c9b3f5a04")
-    c.prompt("Profile the release build on the linux-kernel corpus and find the hot spots.")
+    c.prompt("Measure the sleep current on the bench rig and find what keeps the chip awake.")
     c.text("Building in release mode first.")
-    c.tool("Bash", {"command": "cargo build --release", "description": "Build the release binary"},
-           "   Compiling ferrite v0.9.2\n    Finished `release` profile [optimized] target(s) in 18.42s")
-    c.tool("Bash", {"command": "hyperfine 'target/release/fe TODO ~/corpus/linux'", "description": "Time a search"},
-           "Benchmark 1: target/release/fe TODO ~/corpus/linux\n  Time (mean ± σ):     1.284 s ±  0.031 s\n  Range (min … max):   1.241 s …  1.339 s    10 runs")
+    c.tool("Bash", {"command": "cargo build --release", "description": "Build the release firmware"},
+           "   Compiling buoy-fw v0.9.2\n    Finished `release` profile [optimized] target(s) in 18.42s")
+    c.tool("Bash", {"command": "bench/measure --sleep 60", "description": "Measure a minute of sleep"},
+           "average   412 µA   (goal 40 µA)\npeak     14.2 mA\nwakeups   31 /s     uart0 29, rtc1 2")
     c.end(error='API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}')
     c.mark("turn-1")
     c.raw("### exit 0")
     return c
 
 
-def ferrite_utf8(cwd):
+GPS_PROMPT = "Noise on the GPS line makes the buoy panic and restart (issue #87). Fix it and add a test."
+
+
+def buoy_gps(cwd):
     c = Claude(cwd, "8d2b6f40-3a1e-4c97-b5d8-0e4f2a6c9b13")
-    c.prompt("Files with non-UTF-8 names make ferrite panic (issue #87). Fix it and add a test.")
-    c.tool("Grep", {"pattern": "to_str\\(\\)\\.unwrap", "path": "src"},
-           "src/walk.rs:6:        .filter(|e| e.path().to_str().unwrap().contains(pattern))")
-    c.text("`to_str()` returns `None` for a name that isn't UTF-8, and the `unwrap` panics. "
-           "Comparing a lossy conversion keeps those files searchable instead of dropping them.")
+    c.prompt(GPS_PROMPT)
+    c.tool("Grep", {"pattern": "from_utf8\\(.*unwrap", "path": "src"},
+           "src/gps.rs:8:    let text = core::str::from_utf8(line).unwrap();")
+    c.text("`from_utf8` fails when noise flips a byte, and the `unwrap` panics, which restarts the board. "
+           "The receiver sends a sentence every second, so skipping the bad one loses nothing.")
     c.todos([("Reproduce the panic", "Reproducing the panic", "completed"),
-             ("Compare names lossily", "Comparing names lossily", "completed"),
+             ("Skip noisy sentences", "Skipping noisy sentences", "completed"),
              ("Add a regression test", "Adding a regression test", "completed"),
              ("Run the suite", "Running the suite", "completed")])
-    c.edit("src/walk.rs", ".filter(|e| e.path().to_str().unwrap().contains(pattern))",
-           ".filter(|e| e.path().to_string_lossy().contains(pattern))",
-           [hunk(1, [" use std::path::{Path, PathBuf};", " ",
-                     "+/// Every path under `root` whose name contains `pattern`. Names that",
-                     "+/// aren't UTF-8 are compared lossily, so they are found, not skipped.",
-                     " pub fn search(root: &Path, pattern: &str) -> Vec<PathBuf> {",
-                     "     ignore::Walk::new(root)",
-                     "         .filter_map(Result::ok)",
-                     "-        .filter(|e| e.path().to_str().unwrap().contains(pattern))",
-                     "+        .filter(|e| e.path().to_string_lossy().contains(pattern))",
-                     "         .map(|e| e.into_path())"])])
-    c.tool("Write", {"file_path": "tests/non_utf8.rs", "content": "#[test]\nfn finds_files_with_non_utf8_names() { … }\n"},
-           "File created successfully at: tests/non_utf8.rs",
-           result={"type": "create", "filePath": "tests/non_utf8.rs", "structuredPatch": []})
+    doc = GPS_DOC.splitlines()
+    c.edit("src/gps.rs", "let text = core::str::from_utf8(line).unwrap();",
+           "let text = core::str::from_utf8(line).ok()?;",
+           [hunk(4, ["     pub lon: f32,", " }", " ", *("+" + line for line in doc),
+                     " pub fn parse(line: &[u8]) -> Option<Fix> {",
+                     "-    let text = core::str::from_utf8(line).unwrap();",
+                     "+    let text = core::str::from_utf8(line).ok()?;",
+                     "     let mut fields = text.strip_prefix(\"$GPGGA,\")?.split(',').skip(1);"])])
+    c.tool("Write", {"file_path": "tests/gps_noise.rs", "content": "#[test]\nfn skips_a_sentence_with_line_noise() { … }\n"},
+           "File created successfully at: tests/gps_noise.rs",
+           result={"type": "create", "filePath": "tests/gps_noise.rs", "structuredPatch": []})
     c.tool("Bash", {"command": "cargo test", "description": "Run the tests"},
-           "running 14 tests\n..............\ntest result: ok. 14 passed; 0 failed\n\nrunning 1 test\n"
-           "test finds_files_with_non_utf8_names ... ok\n\ntest result: ok. 1 passed; 0 failed")
-    c.text("Fixed. `search` compares `to_string_lossy()` instead of unwrapping `to_str()`:\n\n"
-           "```rust\n.filter(|e| e.path().to_string_lossy().contains(pattern))\n```\n\n"
-           "- A name like `caf\\xe9-notes.txt` is now **found** rather than crashing the walk\n"
-           "- `tests/non_utf8.rs` creates such a file and checks it is listed\n\n"
-           "All 15 tests pass. The PR description can reference #87.")
+           "running 14 tests\n..............\ntest result: ok. 14 passed; 0 failed\n\nrunning 2 tests\n"
+           "..\ntest result: ok. 2 passed; 0 failed")
+    c.text("Fixed. `parse` gives up on a sentence that isn't UTF-8 instead of unwrapping it:\n\n"
+           "```rust\nlet text = core::str::from_utf8(line).ok()?;\n```\n\n"
+           "- A noisy sentence is now **skipped**, and the next one a second later gives the position\n"
+           "- `tests/gps_noise.rs` parses one with a flipped byte, then a clean one\n\n"
+           "All 16 tests pass. The PR description can reference #87.")
     c.end()
     c.mark("turn-1")
     c.raw("### exit 0")
     return c
 
 
-def ferrite_mmap(cwd):
+def buoy_fifo(cwd):
     c = Claude(cwd, "2a5c8e13-7f4b-4d09-9c36-b1e0d7a4f285")
-    c.prompt("Would memory-mapping large files speed up content search?")
-    c.text("Probably, for files over a few hundred KB. Reading them into a buffer costs a copy, "
-           "while `memmap2` lets the matcher scan the page cache directly. For small files the "
-           "mapping's setup costs more than it saves, so I'd switch at **256 KB**. "
-           "I'll benchmark both once the JSON output lands.")
+    c.prompt("Would letting the motion sensor buffer its samples save power?")
+    c.text("Yes, a good deal. The chip wakes for every sample now, 26 times a second, and each wake costs "
+           "more than the read itself. The sensor's FIFO holds 512 samples, so waking once it is "
+           "**half full** means one longer read every 10 seconds. "
+           "I'll measure both on the bench once the smaller packets land.")
     c.end()
     c.mark("turn-1")
     c.raw("### exit 0")
@@ -876,21 +914,24 @@ def ferrite_mmap(cwd):
 
 
 QUESTIONS = {"questions": [
-    {"question": "Which shape should --json print?", "header": "Shape", "multiSelect": False, "options": [
-        {"label": "One object per line", "description": "NDJSON, streams as results arrive"},
-        {"label": "One array", "description": "Valid JSON, printed once the search ends"}]},
-    {"question": "Which fields should each match carry?", "header": "Fields", "multiSelect": True, "options": [
-        {"label": "path", "description": "Relative to the search root"},
-        {"label": "line", "description": "1-based line number"},
-        {"label": "column", "description": "Byte offset in the line"},
-        {"label": "text", "description": "The matching line"}]},
-    {"question": "Should paths that aren't UTF-8 be included?", "header": "Encoding", "multiSelect": False, "options": [
-        {"label": "As bytes", "description": "Base64 in a path_bytes field"},
-        {"label": "Lossily", "description": "Replacement characters in path"}]},
+    {"question": "How should a packet be encoded?", "header": "Encoding", "multiSelect": False, "options": [
+        {"label": "Fixed layout", "description": "11 bytes, but both ends must change together"},
+        {"label": "CBOR", "description": "About 24 bytes, and fields can be added later"}]},
+    {"question": "Which readings should every packet carry?", "header": "Readings", "multiSelect": True, "options": [
+        {"label": "Wave height", "description": "Significant height over the interval"},
+        {"label": "Wave period", "description": "Mean time between crests"},
+        {"label": "Water temperature", "description": "To a tenth of a degree"},
+        {"label": "Battery", "description": "Voltage under load"}]},
+    {"question": "What should happen to a packet no one acknowledges?", "header": "Retries", "multiSelect": False, "options": [
+        {"label": "Send it with the next", "description": "Nothing is lost, packets grow"},
+        {"label": "Drop it", "description": "Saves power, leaves gaps"}]},
 ]}
 
 
-def ferrite_json():
+PACKETS_PROMPT = "Pack each reading into a smaller radio packet, so the buoy can report every ten minutes."
+
+
+def buoy_packets():
     """An agy turn that reads a file, then asks QUESTIONS as a form and
     waits for the answers."""
     sid = "5f0d3b82-9e6a-4c1f-8a27-d4b9e1c6f730"
@@ -899,7 +940,7 @@ def ferrite_json():
     # The handshake, which the scenario's own session ID stands in for.
     for i in range(4):
         s.add(sub(s.t(i), "5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07", sid))
-    prompt = "Add a --json flag that prints matches as JSON for editor integrations."
+    prompt = PACKETS_PROMPT
 
     def update(**u):
         return {"dir": "out", "msg": {"jsonrpc": "2.0", "method": "session/update",
@@ -907,15 +948,15 @@ def ferrite_json():
 
     s.add({"dir": "in", "msg": {"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {
         "sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}}})
-    read = {"Path": "src/main.rs"}
-    call = {"name": "view_file", "args": read, "kind": "read", "title": "File main.rs", "rawInput": read}
-    output = FERRITE_FILES["src/main.rs"]
+    read = {"Path": "src/packet.rs"}
+    call = {"name": "view_file", "args": read, "kind": "read", "title": "File packet.rs", "rawInput": read}
+    output = BUOY_FILES["src/packet.rs"]
     s.add(update(sessionUpdate="tool_call", toolCallId="c1", status="in_progress", **call))
     s.add(update(sessionUpdate="tool_call_update", toolCallId="c1", status="completed", **call,
                  rawOutput={"output": output},
                  content=[{"type": "content", "content": {"type": "text", "text": output}}]))
     s.add(update(sessionUpdate="agent_message_chunk", content={"type": "text", "text":
-                 "A few choices shape the format, and editors will depend on it, so I'd rather ask first."}))
+                 "A few choices shape the packet, and the shore station depends on it, so I'd rather ask first."}))
     questions = [{"is_multi_select": q["multiSelect"], "options": [o["label"] for o in q["options"]],
                   "question": q["question"]} for q in QUESTIONS["questions"]]
     ask = {"name": "ask_question", "args": {"questions": questions}, "kind": "other",
@@ -1088,30 +1129,30 @@ def pi(cwd, title, prompt, tools, final):
 # Past sessions for History and ⌘K: harness, days ago, worktree, prompt,
 # reply.
 PAST = [
-    ("claude", 0.3, "lumen", "Why does the invoice PDF render the logo twice?",
+    ("claude", 0.3, "yard-portal", "Why does the invoice PDF render the logo twice?",
      "The template includes the header partial and the layout adds it again. I removed the include from `invoice.hbs`."),
     ("codex", 0.8, "invoice-rounding", "write a failing test for the rounding bug",
-     "Added `invoice.test.ts`: three seats at 19.99 with 20% tax should total 71.96 and currently give 71.964."),
+     "Added `invoice.test.ts`: three days at 189.99 with 20% tax should total 683.96 and currently give 683.964."),
     ("pi", 1.2, "upgrade-vite", "Upgrade Vite and fix whatever breaks",
      "Vite 7.2 needed `resolve.conditions` for the auth package; the build and tests pass."),
     ("claude", 2.0, "passkey-login", "Sketch how passkeys would fit next to passwords",
      "A passkey button above the password form, a `passkeys` table, and two endpoints for the WebAuthn ceremony."),
-    ("claude", 3.5, "ferrite", "Add shell completions for zsh and fish",
-     "`fe completions zsh|fish|bash` prints the script, generated by `clap_complete`."),
-    ("codex", 4.0, "json-output", "survey how ripgrep and fd shape their JSON output",
-     "ripgrep prints one object per event (begin, match, end); fd has no JSON mode. NDJSON per match suits editors best."),
-    ("pi", 5.5, "quickstart", "Rewrite the quickstart for someone who has never used a terminal",
-     "Each step now says what to type and what you should see, with a screenshot placeholder after the sign-in."),
-    ("claude", 8.0, "handbook", "Set up link checking in CI",
-     "A `lint:links` job builds the site and runs lychee on `dist`, failing on broken internal links."),
-    ("claude", 12.0, "ferrite", "Why is the walk slower inside git repositories?",
-     "Parsing nested `.gitignore` files: each directory re-reads its parents'. Caching the parsed matchers per directory halves the time."),
-    ("codex", 17.0, "lumen", "migrate the date formatting to Intl",
+    ("claude", 3.5, "buoy-fw", "Add a bench command that prints raw sensor values",
+     "Send `raw` over the debug serial port and the buoy prints motion, temperature and battery ten times a second."),
+    ("codex", 4.0, "compact-packets", "survey how other LoRa sensors pack their readings",
+     "Most use a fixed layout per firmware version. Cayenne LPP tags each value with a type; CBOR is larger but can grow."),
+    ("pi", 5.5, "winter-huts", "Which huts publish their winter opening times?",
+     "41 of 63 do, in the club's hut register. The other 22 need a phone call, so I listed them with their numbers."),
+    ("claude", 8.0, "trail-tiles", "Build the tiles every night in CI",
+     "A `nightly` job rebuilds only the regions whose source data changed and publishes them once `make check` passes."),
+    ("claude", 12.0, "buoy-fw", "Why does the battery drain faster in rough weather?",
+     "Each wave over the threshold wakes the radio as well as the chip. Waking only the chip saves about a third."),
+    ("codex", 17.0, "yard-portal", "migrate the date formatting to Intl",
      "Replaced `moment` with `Intl.DateTimeFormat` in 14 places; the bundle is 64 KB smaller."),
-    ("pi", 24.0, "handbook", "Draft a style guide for the docs",
-     "Sentence-case headings, second person, one idea per paragraph, and code samples that run as written."),
-    ("claude", 33.0, "lumen", "Plan the billing page redesign",
-     "Three sections: current plan, usage this month, and invoices, with the plan change as a side sheet."),
+    ("pi", 24.0, "trail-tiles", "Draft a legend for the printed map",
+     "Paths by difficulty first, then huts, water and viewpoints, each with the symbol exactly as the tiles draw it."),
+    ("claude", 33.0, "yard-portal", "Plan the billing page redesign",
+     "Three sections: machines on hire, what is due this month, and past invoices, with payment details as a side sheet."),
 ]
 
 
@@ -1227,10 +1268,10 @@ def main():
     profiles()
     accounts()
     terminals()
-    lumen, ferrite, handbook, w = repositories()
+    yard, buoy, trail, w = repositories()
     fake_gh()
-    paths = {"lumen": lumen, "ferrite": ferrite, "handbook": handbook,
-             **{p.name: p for p in w.values()}}
+    repos = (yard, buoy, trail)
+    paths = {p.name: p for p in (*repos, *w.values())}
     history(paths)
     for name, fake in (("claude", "fake-claude"), ("codex", "fake-codex"), ("pi", "fake-pi"),
                        ("agy", "fake-agy")):
@@ -1240,20 +1281,21 @@ def main():
 
     set_clock(NOW - 7 * DAY)
     chasm("start")
-    for repo in (lumen, ferrite, handbook):
+    for repo in repos:
         chasm("project", "add", repo)
 
     sessions = {}
     # Over: recorded runs, oldest first.
-    sid, n = session(w["quickstart"], "pi", pi(
-        w["quickstart"], "quickstart", "Check the quickstart against the CLI's current flags",
-        [("fern new --help", "Usage: fern new [OPTIONS] <NAME>\n\nOptions:\n  --template <T>  starter|blog|docs\n  -h, --help\n")],
-        "The quickstart matches the CLI, except step 3 should mention `--template docs`, which is what most readers want. "
-        "I updated it and the page builds.").text(), [(6 * DAY, "Check the quickstart against the CLI's current flags")])
-    wait_exit(DIRS["pi"], n, "the quickstart session")
-    sid, n = session(w["mmap"], "claude", ferrite_mmap(w["mmap"]).script(),
-                     [(2 * DAY, "Would memory-mapping large files speed up content search?")])
-    wait_exit(DIRS["claude"], n, "the mmap session")
+    sid, n = session(w["huts"], "pi", pi(
+        w["huts"], "winter-huts", "Mark the huts that stay open in winter",
+        [("make tiles REGION=north", "north: 63 huts, 1284 tiles\nwrote build/north in 41 s\n")],
+        "Huts that stay open now have a **snowflake** beside their symbol. "
+        "In the north that is 18 of 63, and the tiles are no larger.").text(),
+        [(6 * DAY, "Mark the huts that stay open in winter")])
+    wait_exit(DIRS["pi"], n, "the winter huts session")
+    sid, n = session(w["fifo"], "claude", buoy_fifo(w["fifo"]).script(),
+                     [(2 * DAY, "Would letting the motion sensor buffer its samples save power?")])
+    wait_exit(DIRS["claude"], n, "the fifo session")
     sessions["snoozed"] = sid
     sid, n = session(w["vite"], "pi", pi(
         w["vite"], "upgrade-vite", "Upgrade Vite to 7.2 and make sure the build still works",
@@ -1263,30 +1305,31 @@ def main():
         "Upgraded to **Vite 7.2.4**. The build passes with no config changes and the bundle is 3 KB smaller.").text(),
         [(DAY + 3 * HOUR, "Upgrade Vite to 7.2 and make sure the build still works")])
     wait_exit(DIRS["pi"], n, "the vite session")
-    sid, n = session(handbook, "codex", codex(
-        handbook, "Find and fix the broken links in the docs", "I'll build the site and run the link checker.",
-        "npm run lint:links", "🔍 128 Total ✅ 125 OK 🚫 3 Errors\n[404] /guides/deploy/ | src/content/docs/index.mdx\n",
-        "Fixed 3 broken links:\n\n- `/guides/deploy/` → `/deploy/` (the page moved)\n- two anchors in `quickstart.mdx` "
-        "that changed with the headings\n\n`npm run lint:links` now reports 128 OK.", approve=False).text(),
-        [(4 * HOUR, "Find and fix the broken links in the docs")])
-    wait_exit(DIRS["codex"], n, "the handbook session")
-    sid, n = session(lumen, "claude", lumen_main(lumen).script(),
+    sid, n = session(trail, "codex", codex(
+        trail, "Find and fix the gaps at the tile edges", "I'll build one region and compare neighbouring tiles.",
+        "make check", "1284 tiles, 5012 shared edges\n37 edges differ, all where a path crosses them\n",
+        "Paths now meet at the tile edges. Each tile was drawn without looking at its neighbours, so a path's "
+        "outline stopped at the edge.\n\n- `render` draws a **16 px buffer** around the tile and crops it\n"
+        "- `make check` now finds 0 differing edges out of 5,012", approve=False).text(),
+        [(4 * HOUR, "Find and fix the gaps at the tile edges")])
+    wait_exit(DIRS["codex"], n, "the trail-tiles session")
+    sid, n = session(yard, "claude", yard_main(yard).script(),
                      [(3 * HOUR, "The public API's rate limit is a flat 120/min. Make it per API key and return the standard headers."),
                       (2 * HOUR + 40 * MIN, "Document the headers in the API reference.")])
-    wait_exit(DIRS["claude"], n, "the lumen session")
+    wait_exit(DIRS["claude"], n, "the yard-portal session")
     sessions["rewind"] = sid
-    sid, n = session(ferrite, "claude", ferrite_main(ferrite).script(),
-                     [(55 * MIN, "Profile the release build on the linux-kernel corpus and find the hot spots.")])
-    wait_exit(DIRS["claude"], n, "the ferrite session")
+    sid, n = session(buoy, "claude", buoy_main(buoy).script(),
+                     [(55 * MIN, "Measure the sleep current on the bench rig and find what keeps the chip awake.")])
+    wait_exit(DIRS["claude"], n, "the buoy-fw session")
     sessions["failed"] = sid
-    sid, n = session(w["utf8"], "claude", ferrite_utf8(w["utf8"]).script(),
-                     [(25 * MIN, "Files with non-UTF-8 names make ferrite panic (issue #87). Fix it and add a test.")])
-    wait_exit(DIRS["claude"], n, "the utf8 session")
+    sid, n = session(w["gps"], "claude", buoy_gps(w["gps"]).script(),
+                     [(25 * MIN, GPS_PROMPT)])
+    wait_exit(DIRS["claude"], n, "the gps session")
     sessions["diff"] = sid
 
     # Live: waiting on the user, or working.
-    sid, n = session(w["json"], "agy", ferrite_json().text(),
-                     [(9 * MIN, "Add a --json flag that prints matches as JSON for editor integrations.")])
+    sid, n = session(w["packets"], "agy", buoy_packets().text(),
+                     [(9 * MIN, PACKETS_PROMPT)])
     wait_blocked(sid, "the question")
     sessions["question"] = sid
     sid, n = session(w["invoice"], "codex", codex(
@@ -1296,14 +1339,14 @@ def main():
         [(4 * MIN, "Invoice totals are off by a cent sometimes. Round to whole cents and add tests.")])
     wait_blocked(sid, "the approval")
     sessions["approval"] = sid
-    sid, n = session(w["passkey"], "claude", lumen_passkey(w["passkey"]).script(),
+    sid, n = session(w["passkey"], "claude", yard_passkey(w["passkey"]).script(),
                      [(2 * MIN, "Finish passkey sign-in on this branch and get CI green again.")])
     wait_for(DIRS["claude"] / "streaming", "the streaming reply")
     sessions["stream"] = sid
 
     set_clock(NOW - MIN)
     chasm("act", "snooze", sessions["snoozed"], "--until-needed")
-    chasm("act", "create-shell", w["utf8"])
+    chasm("act", "create-shell", w["gps"])
     chasm("act", "create-shell", w["passkey"])
     time.sleep(1)
     set_clock(NOW)
@@ -1311,7 +1354,7 @@ def main():
     env = [f"channel={os.environ['CHASM_CHANNEL']}", "scenario=showcase"]
     env += [f"session_{k}={v}" for k, v in sessions.items()]
     env += [f"worktree_{k}={v}" for k, v in w.items()]
-    env += [f"repo_{p.name}={p}" for p in (lumen, ferrite, handbook)]
+    env += [f"repo_{p.name.replace('-', '_')}={p}" for p in repos]
     if CLOCK_MODE == "live":
         CLOCK.unlink()
     ready = FIXTURE / "demo.env.tmp"

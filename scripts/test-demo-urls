@@ -117,7 +117,7 @@ def discover(proc, port, tree, service=""):
             if pid != proc.pid or action != "copy" or not url.startswith("http://"):
                 continue
             host = urlsplit(url).hostname
-            if host != f"{service}{tree}.lumen.localhost":
+            if host != f"{service}{tree}.yard-portal.localhost":
                 continue
             for dest in (url, f"http://localhost:{port}"):
                 for verb in ("open", "copy"):

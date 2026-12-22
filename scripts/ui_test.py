@@ -118,14 +118,14 @@ awk() { cat >/dev/null; return 2; }
 command=$1
 while [[ $1 != --state ]]; do shift; done
 if [[ $command == down ]]; then rm -r "$2"; exit; fi
-echo lumen >"$2/data"
+echo yard-portal >"$2/data"
 touch "$2/demo.env"
 echo "chasm-app: ready"
 """)
         demo.chmod(0o755)
         stale = self.out / "nested" / "old.png"
         stale.parent.mkdir(parents=True)
-        for name, label in (("control", "lumen project"), ("other", "demo project"),
+        for name, label in (("control", "yard-portal project"), ("other", "demo project"),
                             ("blank", " ")):
             subprocess.run(["magick", "-size", "900x200", "xc:white", "-font", "Arial",
                             "-pointsize", "72", "-gravity", "center", "-annotate", "0",
@@ -175,7 +175,7 @@ control() { [[ $1 != capture* ]] || cp "$s.png" "${1#capture }"; }
         root = self.out.parent
         self.out.mkdir()
         data = self.out / "data"
-        data.write_bytes(b"lumen\0clean")
+        data.write_bytes(b"yard-portal\0clean")
         source = ui.DEMO.read_text()
         scan = source[source.index("scan() ("):].split("\n)\n", 1)[0]
         script = root / "scan"
@@ -185,7 +185,7 @@ needles() { printf '%s\\n' '  ' "$PATTERN"; return "$STATUS"; }
 ocr() { printf '%100000s\\n%s\\n' "" "$OCR"; }
 """ + scan + '\n)\nscan "$1" "$2"\n')
         env = dict(os.environ, TMPDIR=str(root), PATTERN="-Synthetic.*", STATUS="0",
-                   OCR="lumen", PATH=f"{root}:{os.environ['PATH']}")
+                   OCR="yard-portal", PATH=f"{root}:{os.environ['PATH']}")
         argv = ["bash", script, self.out, self.out]
 
         def check(ok, **changes):
@@ -195,14 +195,14 @@ ocr() { printf '%100000s\\n%s\\n' "" "$OCR"; }
             self.assertEqual(result.returncode == 0, ok)
             self.assertEqual(b"scan: clean" in result.stdout, ok)
 
-        check(True, OCR="lumen -syntheticX")
-        check(False, OCR="lumen -SYNTHETIC.*")
+        check(True, OCR="yard-portal -syntheticX")
+        check(False, OCR="yard-portal -SYNTHETIC.*")
         check(False, OCR="no control")
         check(False, STATUS="1")
         check(False, PATTERN="")
-        data.write_bytes(b"lumen\0-synthetic.*")
+        data.write_bytes(b"yard-portal\0-synthetic.*")
         check(False)
-        data.write_bytes(b"lumen")
+        data.write_bytes(b"yard-portal")
 
         grep = root / "grep"
         grep.write_text("""#!/bin/bash
@@ -218,7 +218,7 @@ exec /usr/bin/grep "$@"
 """)
         grep.chmod(0o700)
         check(False, FAIL="1")
-        env["OCR"] = "lumen -SYNTHETIC.*"
+        env["OCR"] = "yard-portal -SYNTHETIC.*"
         with patch.dict(os.environ, env), self.assertRaisesRegex(ui.Failure, "timed out"):
             ui.command(["bash", script, "", self.out], 1, private=True)
         self.assertTrue((root / "matching").exists())
