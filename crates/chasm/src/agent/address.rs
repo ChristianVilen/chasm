@@ -455,6 +455,7 @@ mod tests {
             uncommitted: None,
             commits: 0,
             committed_ms: None,
+            created_ms: None,
             pr: None,
         })
     }
@@ -489,6 +490,7 @@ mod tests {
             stop: None,
             draft_preview: None,
             queued: 0,
+            unprompted: false,
             background: None,
             subagents: Vec::new(),
             open_request: None,

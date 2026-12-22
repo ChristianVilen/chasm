@@ -1050,10 +1050,21 @@ fn registered(
             uncommitted: None,
             commits: 0,
             committed_ms: None,
+            created_ms: checked_out_ms(&w.path),
             pr: None,
         })
         .collect();
     Ok((row, worktrees, Some(catalog)))
+}
+
+/// When the worktree at `path` was checked out: when its `.git`, which git
+/// makes with it, was created, or last written where the file system
+/// doesn't record that.
+fn checked_out_ms(path: &Path) -> Option<i64> {
+    let meta = std::fs::metadata(path.join(".git")).ok()?;
+    let at = meta.created().or_else(|_| meta.modified()).ok()?;
+    let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
 }
 
 /// The folder project registered at exactly `dir`, or `project` if it is
@@ -1126,6 +1137,7 @@ fn folder_worktree(row: &ProjectRow) -> WorktreeRow {
         uncommitted: None,
         commits: 0,
         committed_ms: None,
+        created_ms: None,
         pr: None,
     }
 }

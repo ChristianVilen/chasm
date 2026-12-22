@@ -1779,6 +1779,7 @@ pub(super) mod tests {
                 uncommitted: None,
                 commits: 0,
                 committed_ms: None,
+                created_ms: None,
                 pr: None,
             }));
             for _ in 0..agents {
@@ -1812,6 +1813,7 @@ pub(super) mod tests {
                     last_turn_failed: false,
                     draft_preview: None,
                     queued: 0,
+                    unprompted: false,
                     background: None,
                     subagents: Vec::new(),
                     open_request: None,
@@ -2887,6 +2889,7 @@ pub(super) mod tests {
                 uncommitted: None,
                 commits: 0,
                 committed_ms: None,
+                created_ms: None,
                 pr: None,
             }));
             all_rows.push(Row::Session(chasm_protocol::SessionSummary {
@@ -2917,6 +2920,7 @@ pub(super) mod tests {
                 stop: None,
                 draft_preview: None,
                 queued: 0,
+                unprompted: false,
                 background: None,
                 subagents: Vec::new(),
                 open_request: None,

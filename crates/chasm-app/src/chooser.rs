@@ -2680,6 +2680,7 @@ mod tests {
                 uncommitted: None,
                 commits: 0,
                 committed_ms: None,
+                created_ms: None,
                 // feat-login has a pull request open.
                 pr: (branch == "feat-login").then(|| PullRequest {
                     number: 482,
@@ -3186,6 +3187,7 @@ mod tests {
             last_turn_failed: false,
             draft_preview: None,
             queued: 0,
+            unprompted: false,
             background: None,
             subagents: Vec::new(),
             open_request: None,

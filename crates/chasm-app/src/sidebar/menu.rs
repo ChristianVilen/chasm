@@ -1546,6 +1546,7 @@ pub(crate) mod tests {
             stop: None,
             draft: false,
             queued: 0,
+            unprompted: false,
             setup: None,
             background: None,
             project: None,

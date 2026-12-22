@@ -536,6 +536,7 @@ impl Publisher {
             last_turn_failed: false,
             draft_preview: None,
             queued: u32::from(n),
+            unprompted: false,
             background: None,
             subagents: Vec::new(),
             open_request: None,

@@ -6971,6 +6971,34 @@ fn an_unstarted_session_shows_what_its_agent_starts_with() {
     );
 }
 
+/// A session's row says it was never prompted, across a restart of chasmd
+/// and whatever is drafted in it, until its first prompt, which counts as
+/// activity from when it is sent.
+#[test]
+fn a_session_is_unprompted_until_its_first_prompt() {
+    let mut live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    assert_eq!(app.act(set_draft(session)), done(Some(1)));
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("the row", |app| app.summary(index, session).is_some());
+    let opened = app.summary(index, session).unwrap();
+    assert!(opened.unprompted, "{opened:?}");
+    assert_eq!(opened.last_activity_ms, opened.created_ms);
+
+    let sent_ms = now_ns() as i64 / 1_000_000;
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    app.wait("the prompt", |app| {
+        app.summary(index, session).is_some_and(|s| !s.unprompted)
+    });
+    let prompted = app.summary(index, session).unwrap();
+    assert!(prompted.last_activity_ms >= sent_ms, "{prompted:?}");
+}
+
 /// `agents.default_mode` puts a new Claude session in its mode, which
 /// reaches Claude before its first prompt: bypassing permissions, which
 /// Claude takes as it was launched allowing it.

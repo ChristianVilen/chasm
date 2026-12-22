@@ -1645,6 +1645,7 @@ impl Actor {
             subagents: entry.facts.subagents.clone(),
             open_request: entry.facts.open_request.clone(),
             open_request_ids: entry.facts.open_request_ids.clone(),
+            unprompted: entry.facts.unprompted,
             created_ms: entry.created_ms,
             last_activity_ms: entry.facts.last_activity_ms.max(entry.created_ms),
         };

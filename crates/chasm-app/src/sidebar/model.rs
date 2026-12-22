@@ -83,7 +83,7 @@ impl Archived {
         let mut by_id = HashMap::with_capacity(rows.len());
         for (i, row) in rows.iter().enumerate() {
             by_id.insert(row.id, i);
-            if let Some(w) = &row.worktree {
+            if let Some(w) = row.worktree.as_ref().filter(|_| !row.unprompted) {
                 let at = row.last_activity_ms.max(row.created_ms);
                 let seen = latest
                     .entry(w.project.clone())
@@ -218,8 +218,10 @@ pub struct WorktreeGroup {
     pub pr: Option<PullRequest>,
     /// When its HEAD commit was made; see [`WorktreeRow::committed_ms`].
     pub committed_ms: Option<i64>,
+    /// When it was checked out; see [`WorktreeRow::created_ms`].
+    pub created_ms: Option<i64>,
     /// The latest activity of any session chasmd places in it, archived
-    /// ones and side chats included.
+    /// ones and side chats included, but not those never prompted.
     pub sessions_ms: Option<i64>,
     pub agents: Vec<AgentRow>,
     /// The shells created in it, wherever they `cd` to.
@@ -228,14 +230,20 @@ pub struct WorktreeGroup {
 
 impl WorktreeGroup {
     /// When work last happened in it, as far as Chasm can tell: the
-    /// latest of its HEAD commit, its sessions' activity and its shells'
-    /// creation. `None` when it knows of none.
+    /// latest of its HEAD commit, the activity of its sessions once prompted
+    /// and its shells' creation. `None` when it knows of none.
     pub fn recent_ms(&self) -> Option<i64> {
         let shells = self.shells.iter().map(|s| s.created_ms).max();
         [self.committed_ms, self.sessions_ms, shells]
             .into_iter()
             .flatten()
             .max()
+    }
+
+    /// When something last happened in it besides opening sessions never
+    /// prompted: its checkout or what [`Self::recent_ms`] tells.
+    pub fn earlier_ms(&self) -> Option<i64> {
+        self.recent_ms().max(self.created_ms)
     }
 }
 
@@ -386,6 +394,8 @@ pub struct AgentRow {
     /// It holds an unsent draft.
     pub draft: bool,
     pub queued: u32,
+    /// It was never sent a prompt; see [`SessionSummary::unprompted`].
+    pub unprompted: bool,
     /// The setup of its new worktree, while that holds its prompts.
     pub setup: Option<Setup>,
     /// What the background command keeping its idle process up runs.
@@ -467,6 +477,7 @@ impl AgentRow {
                 .as_deref()
                 .is_some_and(|d| !d.trim().is_empty()),
             queued: s.queued,
+            unprompted: s.unprompted,
             setup: None,
             background: s.background.clone(),
             project: None,
@@ -608,6 +619,7 @@ impl SidebarModel {
                     commits: w.commits,
                     pr: w.pr.clone(),
                     committed_ms: w.committed_ms,
+                    created_ms: w.created_ms,
                     sessions_ms: reuse.and_then(|archive| {
                         archive.0.latest.get(&w.project)?.get(&w.path).copied()
                     }),
@@ -659,7 +671,7 @@ impl SidebarModel {
             let mut worktree = (s.worktree.as_ref())
                 .filter(|w| w.project == project.id)
                 .and_then(|w| project.worktrees.iter_mut().find(|t| t.path == w.path));
-            if let Some(w) = worktree.as_mut() {
+            if let Some(w) = worktree.as_mut().filter(|_| !s.unprompted) {
                 let at = s.last_activity_ms.max(s.created_ms);
                 w.sessions_ms = w.sessions_ms.max(Some(at));
             }
@@ -1170,6 +1182,7 @@ pub(crate) mod tests {
             uncommitted: None,
             commits: 0,
             committed_ms: None,
+            created_ms: None,
             pr: None,
         })
     }
@@ -1201,6 +1214,7 @@ pub(crate) mod tests {
             last_turn_failed: false,
             draft_preview: None,
             queued: 0,
+            unprompted: false,
             background: None,
             subagents: Vec::new(),
             open_request: None,

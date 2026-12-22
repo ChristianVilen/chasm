@@ -99,6 +99,8 @@ pub struct SessionFacts {
     pub last_turn_failed: bool,
     pub draft_preview: Option<String>,
     pub queued: u32,
+    /// It was never sent a prompt ([`Control::unprompted`]).
+    pub unprompted: bool,
     /// What its first background command still running runs, while its
     /// run is up and no turn runs.
     pub background: Option<String>,
@@ -189,6 +191,7 @@ impl SessionFacts {
                 .is_some_and(|end| matches!(end.outcome, TurnOutcome::Error { .. })),
             draft_preview: None,
             queued: 0,
+            unprompted: false,
             background: background(live),
             subagents: SubagentSummary::all(live),
             title: live.title.clone(),
@@ -338,6 +341,13 @@ impl SessionFacts {
                 .or_else(|| d.attachments.first().map(|a| preview(&a.label())))
         });
         self.queued = control.queued.len() as u32;
+        self.unprompted = control.unprompted;
+        // No evidence tells of a prompt until the first run shows some.
+        if matches!(live.run, RunState::NotStarted {}) {
+            let queued = control.queued.iter().map(|q| q.queued_ms);
+            let sent = control.sent.as_ref().map(|s| s.queued_ms);
+            self.last_activity_ms = queued.chain(sent).fold(self.last_activity_ms, i64::max);
+        }
         if self.status == (SessionStatus::Idle {})
             && let Some(since_ms) = starting_turn(live, control)
         {
@@ -406,6 +416,7 @@ impl SessionFacts {
             && self.last_turn_failed == other.last_turn_failed
             && self.draft_preview == other.draft_preview
             && self.queued == other.queued
+            && self.unprompted == other.unprompted
             && self.background == other.background
             && self.subagents == other.subagents
             && self.title == other.title
@@ -2355,6 +2366,39 @@ mod tests {
         };
         let held = facts(&idle, &held);
         assert_eq!((held.status, held.queued), (SessionStatus::Idle {}, 1));
+    }
+
+    #[test]
+    fn a_prompt_waiting_for_the_first_run_is_activity() {
+        let live = LiveState::default();
+        let last = |control: &Control| {
+            SessionFacts::from_live(&session(), &live, 100)
+                .with_control(&session(), &live, control)
+                .last_activity_ms
+        };
+        assert_eq!(last(&Control::default()), 100);
+        let queued = Control {
+            queued: vec![chasm_protocol::QueuedPrompt {
+                action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
+                text: "go".into(),
+                attachments: Vec::new(),
+                mode: chasm_protocol::SendMode::Queue,
+                queued_ms: 400,
+            }],
+            ..Control::default()
+        };
+        assert_eq!(last(&queued), 400);
+        // Sent, its run still showing nothing.
+        let sent = Control {
+            sent: Some(crate::command::Sent {
+                run: RunSeq(1),
+                wait_turn: String::new(),
+                queued_ms: 400,
+                title: None,
+            }),
+            ..Control::default()
+        };
+        assert_eq!(last(&sent), 400);
     }
 
     #[test]

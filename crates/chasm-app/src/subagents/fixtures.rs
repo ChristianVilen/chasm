@@ -549,6 +549,7 @@ impl Scene {
             last_turn_failed: false,
             draft_preview: None,
             queued: 0,
+            unprompted: false,
             background: None,
             subagents: (self.live.live_subagents())
                 .map(|t| SubagentSummary::of(t, &self.live))

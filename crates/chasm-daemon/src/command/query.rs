@@ -44,10 +44,22 @@ pub struct Control {
     pub current_run: Option<chasm_model::RunSeq>,
     /// What chasm calls the session besides its agent ([`Titles`]).
     pub titles: Titles,
+    /// It was never sent a prompt and continues no other conversation
+    /// ([`UNPROMPTED`]).
+    pub unprompted: bool,
     /// The setup of the new worktree it was made in, once that stopped
     /// short and holds its prompts.
     pub setup_stopped: Option<SetupStopped>,
 }
+
+/// The sessions never sent a prompt that continue no other conversation. A
+/// run starts only for a prompt, and pruning may leave no prompt of a
+/// session that ran, so one with a run was sent some.
+const UNPROMPTED: &str = "SELECT s.session_id FROM sessions s \
+     WHERE s.current_run IS NULL AND s.resume_from IS NULL \
+       AND NOT EXISTS (SELECT 1 FROM prompts p WHERE p.session_id = s.session_id) \
+       AND NOT EXISTS (SELECT 1 FROM session_forks f WHERE f.session_id = s.session_id) \
+       AND NOT EXISTS (SELECT 1 FROM session_handovers h WHERE h.session_id = s.session_id)";
 
 /// How many of a session's latest findings its live snapshot carries.
 pub const LIVE_FINDINGS: u32 = 20;
@@ -303,6 +315,9 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         resuming: resuming(db, session)?,
         current_run: current_run(db, session)?,
         titles: titles(db, session)?,
+        unprompted: db
+            .prepare_cached(&format!("{UNPROMPTED} AND s.session_id = ?1"))?
+            .exists([session])?,
         setup_stopped: setup_stopped(db, session)?,
     })
 }
@@ -374,6 +389,10 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
             }
             Ok(())
         };
+    each(UNPROMPTED, &mut |c, _| {
+        c.unprompted = true;
+        Ok(())
+    })?;
     each(
         "SELECT session_id, rev, text, attachments FROM drafts",
         &mut |c, r| {

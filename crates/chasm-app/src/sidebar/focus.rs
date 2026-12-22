@@ -27,6 +27,12 @@
 //! agent last changed state ([`agent_activity_ms`]) or as its tab or shell
 //! is new, so output streaming in moves nothing.
 //!
+//! An agent never sent a prompt ([`AgentRow::unprompted`]) goes among its
+//! card's lines as new as it is, but gives its card no activity: opening
+//! or closing one leaves the cards where they are, and its first prompt
+//! moves its card. A card of such agents alone goes where what else
+//! happened in its worktree puts it ([`WorktreeGroup::earlier_ms`]).
+//!
 //! A snoozed agent leaves its card for the channel's Snoozed group, and an
 //! archived one leaves the list, kept apart to be restored. A
 //! project's quiet worktrees, with no tab and no line, come after the
@@ -94,14 +100,52 @@ pub enum Sorting<'a> {
     /// As the user arranged them.
     #[default]
     Manual,
-    /// The most recently active first. While held, each line is as active
-    /// as [`Held`] says it was, and a line it doesn't name is the least,
-    /// so what is listed keeps its order and what comes goes last.
+    /// The most recently active first. While held, each line and card is
+    /// as active as [`Held`] says it was, and one it doesn't name is the
+    /// least, so what is listed keeps its order and what comes goes last.
     Activity(Option<&'a Held>),
 }
 
-/// Each line's activity when a hold of the order began.
-pub type Held = HashMap<LineId, i64>;
+/// What the order went by when a hold of it began.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Held {
+    /// Each line's activity.
+    lines: HashMap<LineId, i64>,
+    /// The lines that gave their cards none, as an agent's never prompted.
+    idle: HashSet<LineId>,
+    /// The activity of each card with lines, were they all such lines.
+    cards: HashMap<WorktreeRef, i64>,
+}
+
+/// What sorting by activity goes by: the activity now, or as held.
+#[derive(Clone, Copy)]
+struct Activity<'a>(Option<&'a Held>);
+
+impl Activity<'_> {
+    fn line(self, line: &Line) -> i64 {
+        match self.0 {
+            Some(held) => held.lines.get(&line.id()).copied().unwrap_or(i64::MIN),
+            None => line.activity_ms(),
+        }
+    }
+
+    /// The latest of the card's lines that give it activity, else that of
+    /// its worktree. A card with no line has none.
+    fn card(self, card: &Card) -> i64 {
+        let counts = |l: &&Line| match self.0 {
+            Some(held) => held.lines.contains_key(&l.id()) && !held.idle.contains(&l.id()),
+            None => l.moves_card(),
+        };
+        (card.all_lines().filter(counts))
+            .map(|l| self.line(l))
+            .max()
+            .or_else(|| match self.0 {
+                Some(held) => held.cards.get(&card.worktree).copied(),
+                None => card.earlier_ms(),
+            })
+            .unwrap_or(i64::MIN)
+    }
+}
 
 /// What a line shows, which outlives a build of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -125,20 +169,21 @@ pub fn agent_activity_ms(agent: &AgentRow) -> i64 {
 
 /// Puts `lines` in order of `activity`, the most recent first, a tab's
 /// lines together as active as the most active of them.
-fn sort_lines(lines: &mut [Line], activity: &impl Fn(&Line) -> i64) {
+fn sort_lines(lines: &mut [Line], activity: Activity) {
     let mut tabs: HashMap<WindowId, i64> = HashMap::new();
     for l in lines.iter() {
         if let Some(w) = l.window() {
             let at = tabs.entry(w).or_insert(i64::MIN);
-            *at = (*at).max(activity(l));
+            *at = (*at).max(activity.line(l));
         }
     }
-    lines.sort_by_cached_key(|l| Reverse(l.window().map_or_else(|| activity(l), |w| tabs[&w])));
+    lines
+        .sort_by_cached_key(|l| Reverse(l.window().map_or_else(|| activity.line(l), |w| tabs[&w])));
 }
 
-/// Puts `cards` in order of their latest line, the most recent first.
-fn sort_cards(cards: &mut [Card], activity: &impl Fn(&Line) -> i64) {
-    cards.sort_by_cached_key(|c| Reverse(c.all_lines().map(activity).max().unwrap_or(i64::MIN)));
+/// Puts `cards` in order of their activity, the most recent first.
+fn sort_cards(cards: &mut [Card], activity: Activity) {
+    cards.sort_by_cached_key(|c| Reverse(activity.card(c)));
 }
 
 /// A place line navigation stops at: a line, or a snoozed session's row.
@@ -342,6 +387,14 @@ impl<'a> Card<'a> {
         !self.tabs && self.lines.is_empty() && !self.strays
     }
 
+    /// Its activity while none of its lines gives it any: what else
+    /// happened in its worktree, or when its newest line was made if that
+    /// isn't known. `None` without lines.
+    fn earlier_ms(&self) -> Option<i64> {
+        let newest = self.all_lines().map(Line::activity_ms).max()?;
+        Some(self.group.earlier_ms().unwrap_or(newest))
+    }
+
     /// The workers led by the agent of its line `k`.
     pub fn workers_at(&self, k: usize) -> Option<&Workers<'a>> {
         self.workers.iter().find(|w| w.at == k)
@@ -495,6 +548,15 @@ impl<'a> Line<'a> {
             LineKind::Agent(a) => a.row.map_or(i64::MIN, agent_activity_ms),
             LineKind::Window(w) => i64::try_from(w.id.0.timestamp_ms()).unwrap_or(i64::MAX),
             LineKind::Shell(s) => s.created_ms,
+        }
+    }
+
+    /// Whether its activity is its card's too: not that of an agent never
+    /// sent a prompt, nor of one the `Index` hasn't named.
+    fn moves_card(&self) -> bool {
+        match &self.kind {
+            LineKind::Agent(a) => a.row.is_some_and(|r| !r.unprompted),
+            LineKind::Window(_) | LineKind::Shell(_) => true,
         }
     }
 
@@ -802,17 +864,16 @@ impl<'a> FocusModel<'a> {
             }
         }
         let arranged = shown.worktrees.or(shown.folds.map(|f| &f.worktrees));
-        let by_activity = matches!(shown.sorting, Sorting::Activity(_));
-        let activity = |l: &Line| match shown.sorting {
-            Sorting::Activity(Some(held)) => held.get(&l.id()).copied().unwrap_or(i64::MIN),
-            _ => l.activity_ms(),
+        let by_activity = match shown.sorting {
+            Sorting::Manual => None,
+            Sorting::Activity(held) => Some(Activity(held)),
         };
         let mut projects: Vec<FocusProject> = model
             .projects
             .iter()
             .map(|group| {
                 let mut worktrees: Vec<&WorktreeGroup> = group.worktrees.iter().collect();
-                let order = (arranged.filter(|_| !by_activity))
+                let order = (arranged.filter(|_| by_activity.is_none()))
                     .and_then(|a| a.get(&group.id))
                     .map(Vec::as_slice);
                 super::folds::arrange(&mut worktrees, |w| (&w.path, w.main), order);
@@ -832,8 +893,8 @@ impl<'a> FocusModel<'a> {
                                 .remove(&Bucket::Worktree(worktree.clone()))
                                 .unwrap_or_default(),
                         );
-                        if by_activity {
-                            sort_lines(&mut lines, &activity);
+                        if let Some(activity) = by_activity {
+                            sort_lines(&mut lines, activity);
                         }
                         Card {
                             tabs: layout.is_some_and(|l| !l.windows.is_empty()),
@@ -850,12 +911,12 @@ impl<'a> FocusModel<'a> {
                 quiet.sort_by_key(|c| Reverse(c.group.recent_ms()));
                 // Before grouping too, which keeps the workers in their
                 // cards' order.
-                if by_activity {
-                    sort_cards(&mut cards, &activity);
+                if let Some(activity) = by_activity {
+                    sort_cards(&mut cards, activity);
                 }
                 let mut cards = group_workers(cards, shown.folds);
-                if by_activity {
-                    sort_cards(&mut cards, &activity);
+                if let Some(activity) = by_activity {
+                    sort_cards(&mut cards, activity);
                 }
                 let quiet_open = shown
                     .folds
@@ -977,14 +1038,19 @@ impl<'a> FocusModel<'a> {
         focus
     }
 
-    /// Each line's activity, folded and quiet ones' included, to hold
-    /// the order at.
+    /// What the order goes by, of folded and quiet lines too, to hold it
+    /// at.
     pub fn held(&self) -> Held {
-        (self.projects.iter())
-            .flat_map(FocusProject::lines)
-            .chain(&self.other)
-            .map(|l| (l.id(), l.activity_ms()))
-            .collect()
+        let lines = || (self.projects.iter().flat_map(FocusProject::lines)).chain(&self.other);
+        Held {
+            lines: lines().map(|l| (l.id(), l.activity_ms())).collect(),
+            idle: (lines().filter(|l| !l.moves_card()))
+                .map(Line::id)
+                .collect(),
+            cards: (self.projects.iter().flat_map(|p| &p.cards))
+                .filter_map(|c| Some((c.worktree.clone(), c.earlier_ms()?)))
+                .collect(),
+        }
     }
 
     /// The lines shown, in order: not those of folded projects.
@@ -1255,6 +1321,7 @@ mod tests {
             uncommitted: None,
             commits: 0,
             committed_ms: None,
+            created_ms: None,
             pr: None,
         })
     }
@@ -1285,6 +1352,7 @@ mod tests {
             last_turn_failed: false,
             draft_preview: None,
             queued: 0,
+            unprompted: false,
             background: None,
             subagents: Vec::new(),
             open_request: None,
@@ -1967,6 +2035,7 @@ mod tests {
                 uncommitted: None,
                 commits: 0,
                 committed_ms: None,
+                created_ms: None,
                 pr: None,
             }),
         ]
@@ -2325,6 +2394,7 @@ mod tests {
                 uncommitted: None,
                 commits: 0,
                 committed_ms: None,
+                created_ms: None,
                 pr: None,
             }),
             session(1, "/a", SessionStatus::Idle {}),
@@ -3143,5 +3213,134 @@ mod tests {
         assert_eq!(paths(&f.projects[0])[..2], ["/c", "/b"]);
         // The quiet main worktree stays after those with lines.
         assert_eq!(paths(&f.projects[0])[2], "/a");
+    }
+
+    /// [`active`], never sent a prompt, made at `at`.
+    fn unprompted(n: u16, cwd: &str, at: i64) -> Row {
+        Row::Session(SessionSummary {
+            unprompted: true,
+            created_ms: at,
+            last_activity_ms: at,
+            ..summary(n, cwd, SessionStatus::New {})
+        })
+    }
+
+    /// Worktree /`name`, its HEAD committed at `committed` and checked
+    /// out at `created`.
+    fn dated(name: &str, committed: Option<i64>, created: Option<i64>) -> Row {
+        let Row::Worktree(w) = worktree(&format!("/{name}"), Some(name), false) else {
+            unreachable!()
+        };
+        Row::Worktree(WorktreeRow {
+            committed_ms: committed,
+            created_ms: created,
+            ..w
+        })
+    }
+
+    #[test]
+    fn a_session_moves_its_card_only_once_prompted() {
+        let mut rows = project();
+        rows.extend([
+            worktree("/c", Some("fix"), false),
+            active(1, "/a", 1_000, false),
+            active(2, "/b", 3_000, false),
+            active(3, "/c", 2_000, false),
+        ]);
+        let mut tabs = vec![
+            ("/a", vec![window(1, &[agent(1)])]),
+            ("/b", vec![window(2, &[agent(2)])]),
+            ("/c", vec![window(3, &[agent(3)])]),
+        ];
+        let shown = |rows: &[Row], tabs: &[(&str, Vec<Window>)], held: Option<&Held>| {
+            let (m, v) = (model(rows), view(tabs.to_vec()));
+            let f = FocusModel::build(&m, Some(&v), by_activity(held));
+            let numbered: Vec<_> = (1..=SHORTCUTS).map_while(|n| f.numbered(n)).collect();
+            let stops: Vec<_> = f.stops().map(|s| s.selection()).collect();
+            assert_eq!(numbered, stops);
+            (paths(&f.projects[0]), stops, f.held())
+        };
+        let order = |agents: &[u16]| -> Vec<Selection> {
+            agents.iter().map(|n| Selection::Agent(sid(*n))).collect()
+        };
+        let before = shown(&rows, &tabs, None);
+        assert_eq!(before.0, ["/b", "/c", "/a"]);
+
+        // Its tab may show before the Index names it.
+        tabs[2].1.push(window(4, &[agent(4)]));
+        assert_eq!(shown(&rows, &tabs, None).0, before.0);
+        // Opened, it is the first line of a card that stays.
+        rows.push(unprompted(4, "/c", 9_000));
+        let opened = shown(&rows, &tabs, None);
+        assert_eq!(opened.0, before.0);
+        assert_eq!(opened.1, order(&[2, 4, 3, 1]));
+
+        // Its prompt, still queued, moves the card; not while held.
+        rows.pop();
+        rows.push(Row::Session(SessionSummary {
+            queued: 1,
+            created_ms: 9_000,
+            last_activity_ms: 9_500,
+            ..summary(4, "/c", SessionStatus::New {})
+        }));
+        assert_eq!(shown(&rows, &tabs, Some(&opened.2)).1, opened.1);
+        let prompted = shown(&rows, &tabs, None);
+        assert_eq!(prompted.0, ["/c", "/b", "/a"]);
+        assert_eq!(prompted.1, order(&[4, 3, 2, 1]));
+
+        // Opened while held, it goes last in a card that stays.
+        rows.pop();
+        rows.push(unprompted(4, "/c", 9_000));
+        let held = shown(&rows, &tabs, Some(&before.2));
+        assert_eq!((held.0, held.1), (before.0.clone(), order(&[2, 3, 4, 1])));
+
+        // Closed, or archived, it leaves the cards alone too.
+        rows.pop();
+        tabs[2].1.pop();
+        let closed = shown(&rows, &tabs, None);
+        assert_eq!((closed.0, closed.1), (before.0, before.1));
+    }
+
+    #[test]
+    fn a_card_of_unprompted_sessions_alone_goes_by_its_worktrees_past() {
+        let mut rows = vec![project().remove(0)];
+        rows.extend([
+            dated("x", None, None),
+            active(1, "/x", 5_000, false),
+            dated("y", None, None),
+            active(2, "/y", 3_000, false),
+            // Committed to between the two, and long ago.
+            dated("mid", Some(4_000), Some(100)),
+            unprompted(3, "/mid", 9_000),
+            dated("old", Some(1_000), Some(100)),
+            unprompted(4, "/old", 9_100),
+            // Just checked out from an old commit.
+            dated("new", Some(1_000), Some(8_000)),
+            unprompted(5, "/new", 9_200),
+            // Nothing is known of its past.
+            dated("bare", None, None),
+            unprompted(6, "/bare", 9_300),
+        ]);
+        let m = model(&rows);
+        let f = FocusModel::build(&m, None, by_activity(None));
+        let order = ["/bare", "/new", "/x", "/mid", "/y", "/old"];
+        assert_eq!(paths(&f.projects[0]), order);
+        let held = f.held();
+        let f = FocusModel::build(&m, None, by_activity(Some(&held)));
+        assert_eq!(paths(&f.projects[0]), order);
+        // A session archived since says when it was last worked in, unless
+        // it was never prompted either.
+        for (n, unprompted, first) in [(7, true, "/bare"), (8, false, "/old")] {
+            rows.push(Row::Session(SessionSummary {
+                disposition: Some(Disposition::Archived { since_ms: 9_900 }),
+                unprompted,
+                created_ms: 9_800,
+                last_activity_ms: 9_800,
+                ..summary(n, "/old", SessionStatus::New {})
+            }));
+            let m = model(&rows);
+            let f = FocusModel::build(&m, None, by_activity(None));
+            assert_eq!(paths(&f.projects[0])[0], first);
+        }
     }
 }

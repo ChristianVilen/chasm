@@ -713,6 +713,7 @@ mod tests {
                 uncommitted: None,
                 commits: 0,
                 committed_ms: None,
+                created_ms: None,
                 pr: None,
             }),
         ]

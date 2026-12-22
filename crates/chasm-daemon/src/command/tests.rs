@@ -146,6 +146,65 @@ fn every_sessions_control_read_at_once_is_its_own() {
     assert_eq!(busy.resume_blocked.as_deref(), Some("blocked"));
 }
 
+/// A session is unprompted until it holds a prompt or a run, or when it
+/// continues another conversation, whatever name or draft it has; read
+/// alone or in bulk.
+#[test]
+fn a_session_is_unprompted_until_it_has_a_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+    let cases = [
+        (
+            "UPDATE sessions SET renamed = NULL WHERE session_id = ?1",
+            true,
+        ),
+        (
+            "UPDATE sessions SET renamed = 'named' WHERE session_id = ?1",
+            true,
+        ),
+        (
+            "INSERT INTO drafts (session_id, rev, text) VALUES (?1, 1, 'half')",
+            true,
+        ),
+        (
+            "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
+             VALUES ('a', ?1, 'p', 'queue', 'queued', 1)",
+            false,
+        ),
+        // Its launched run may show nothing yet, or have been pruned.
+        (
+            "UPDATE sessions SET current_run = '1' WHERE session_id = ?1",
+            false,
+        ),
+        (
+            "UPDATE sessions SET resume_from = 'native' WHERE session_id = ?1",
+            false,
+        ),
+        (
+            "INSERT INTO session_forks (session_id, source_session, resume_at, items) \
+             VALUES (?1, 's', 'at', '[]')",
+            false,
+        ),
+        (
+            "INSERT INTO session_handovers (session_id, action_id, source_session, \
+             source_harness, items) VALUES (?1, 'a', 's', 'pi', '[]')",
+            false,
+        ),
+    ];
+    for (sql, unprompted) in cases {
+        let id = SessionId(ulid::Ulid::generate());
+        insert_session(&db, id, "default", "/", Harness::Claude, false, 1).unwrap();
+        let id = id.to_string();
+        db.execute(sql, [&id]).unwrap();
+        assert_eq!(control(&db, &id).unwrap().unprompted, unprompted, "{sql}");
+        assert_eq!(
+            index_controls(&db).unwrap()[&id].unprompted,
+            unprompted,
+            "{sql}"
+        );
+    }
+}
+
 /// A side chat is called "Side chat", not "Untitled" or what it was
 /// first asked.
 #[test]

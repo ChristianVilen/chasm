@@ -597,6 +597,7 @@ mod tests {
             stop: None,
             draft_preview: None,
             queued: 0,
+            unprompted: false,
             background: None,
             subagents: Vec::new(),
             open_request: None,

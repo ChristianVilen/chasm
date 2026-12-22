@@ -294,6 +294,7 @@ mod tests {
             commits,
             pr: None,
             committed_ms: None,
+            created_ms: None,
             sessions_ms: None,
             agents: Vec::new(),
             shells: Vec::new(),

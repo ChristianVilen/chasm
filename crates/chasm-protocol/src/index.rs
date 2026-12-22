@@ -172,7 +172,13 @@ pub struct SessionSummary {
     /// All projected open requests, for confirming a project close.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_request_ids: Vec<RequestId>,
+    /// It was never sent a prompt, queued ones included, and continues no
+    /// other conversation, as a resume, fork or handover does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unprompted: bool,
     pub created_ms: i64,
+    /// When it was last active: never before it was created, nor before a
+    /// prompt that waits for its first run.
     pub last_activity_ms: i64,
 }
 
@@ -582,6 +588,10 @@ pub struct WorktreeRow {
     /// couldn't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub committed_ms: Option<i64>,
+    /// When it was checked out, in Unix milliseconds; absent for a folder
+    /// project's, or when the file system can't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<i64>,
     /// The branch's pull request on GitHub; absent when it has none, or
     /// chasmd can't tell (no GitHub remote, no `gh`, not signed in).
     #[serde(default, skip_serializing_if = "Option::is_none")]

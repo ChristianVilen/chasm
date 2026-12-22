@@ -12,7 +12,7 @@ Chasm organizes your workspace as a two-level hierarchy:
 - **Projects** sit at the top level. A project is usually a git repository (or a plain folder if you are working outside git).
 - **Worktrees** sit inside each git project: the main checkout plus any linked worktrees you create.
 
-Each worktree holds its own tabs, agents, and terminals, and displays its branch name, live agent status, and pull request status when a GitHub PR is open for that branch. You can drag projects and worktrees into any order you prefer, or switch the sidebar to sort worktrees by recent activity so branches that need your attention float to the top.
+Each worktree holds its own tabs, agents, and terminals, and displays its branch name, live agent status, and pull request status when a GitHub PR is open for that branch. You can drag projects and worktrees into any order you prefer, or switch the sidebar to sort worktrees by recent activity so branches that need your attention float to the top. Opening a new session leaves its worktree where it is; sending the first prompt moves it up.
 
 ![Focused project in the sidebar showing worktrees, branches, PR status, and active sessions](../../assets/screenshots/sidebar-worktrees-narrow.png)
 

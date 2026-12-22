@@ -1012,6 +1012,7 @@ mod tests {
             last_turn_failed: false,
             draft_preview: None,
             queued: 0,
+            unprompted: false,
             background: None,
             subagents: Vec::new(),
             open_request: None,
