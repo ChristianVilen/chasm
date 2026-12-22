@@ -603,8 +603,12 @@ enum Answer {
     Messages(Option<index::Messages>),
 }
 
-/// The index's filter for a browse's.
-fn browse_filter(filter: chasm_protocol::HistoryFilter) -> index::Filter {
+/// The index's filter for a browse's, `archived` the sessions an archived
+/// filter keeps.
+fn browse_filter(
+    filter: chasm_protocol::HistoryFilter,
+    archived: Option<Vec<(Harness, String)>>,
+) -> index::Filter {
     index::Filter {
         harness: filter.harness,
         since_ms: filter.since_ms,
@@ -618,6 +622,7 @@ fn browse_filter(filter: chasm_protocol::HistoryFilter) -> index::Filter {
         }),
         hidden: filter.hidden,
         profile: filter.profile,
+        only: archived,
     }
 }
 
@@ -655,6 +660,14 @@ impl SearchOwners {
     fn get(&self, harness: Harness, native: &str) -> Option<(SessionId, bool)> {
         let &(h, id, open) = self.0.get(native)?;
         (h == harness).then_some((id, open))
+    }
+
+    /// The harness sessions whose chasm session is archived.
+    fn archived(&self) -> Vec<(Harness, String)> {
+        (self.0.iter())
+            .filter(|(_, (.., open))| !open)
+            .map(|(native, (harness, ..))| (*harness, native.clone()))
+            .collect()
     }
 }
 
@@ -885,6 +898,28 @@ impl SearchWorker {
         } else {
             None
         };
+        // Which are archived is chasm's to say, not the index's: without its
+        // database the filter fails rather than list sessions that aren't.
+        let archived = match &req {
+            FetchReq::BrowseHistory { filter, .. } if filter.archived => {
+                if self.chasm.is_none() {
+                    self.chasm = open_chasm(&self.db);
+                    self.titles_ready = false;
+                }
+                let read = (self.chasm.as_ref())
+                    .ok_or_else(|| "chasmd cannot open its database".to_owned())
+                    .and_then(|db| SearchOwners::read(db).map_err(|e| e.to_string()));
+                match read {
+                    Ok(owners) => Some(owners.archived()),
+                    Err(e) => {
+                        return Err(FetchError::Internal {
+                            message: format!("cannot tell which sessions are archived: {e}"),
+                        });
+                    }
+                }
+            }
+            _ => None,
+        };
         let answered = match req {
             FetchReq::SearchHistory {
                 query,
@@ -918,7 +953,7 @@ impl SearchWorker {
             } => searcher
                 .browse_with_titles(
                     &query,
-                    &browse_filter(filter),
+                    &browse_filter(filter, archived),
                     after.map(|a| index::Position {
                         last_ms: a.last_ms,
                         id: a.id,
@@ -1231,6 +1266,99 @@ mod tests {
             profile: None,
         });
         assert!(matches!(result, Ok(FetchBody::SearchHistory { hits, .. }) if hits.len()==1));
+    }
+
+    #[test]
+    fn the_archived_filter_pages_the_whole_index_and_keeps_to_the_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(INDEX_FILE);
+        let db = tmp.path().join("chasm.sqlite");
+        let conn = crate::db::open(&db).unwrap();
+        let mut index = Index::open(&path, vec![Box::new(Claude::at(tmp.path().into()))]).unwrap();
+        // Every third is archived, of directories and projects long gone;
+        // a chasm session runs every other.
+        for n in 0..30 {
+            let native = format!("a{n:02}");
+            append(
+                &tmp.path().join(format!("projects/-p/{native}.jsonl")),
+                &claude_line(&native, "alpha"),
+            );
+            let id = format!("01JEB6R2A1B2C3D4E5F6G7H8{n:02}");
+            conn.execute(
+                "INSERT INTO sessions (session_id,profile_id,cwd,created_at,harness)
+                VALUES (?1,'default','/gone',0,'claude')",
+                [&id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO provider_sessions (provider_session_id,session_id) VALUES (?1,?2)",
+                [&native, &id],
+            )
+            .unwrap();
+            if n % 3 == 0 {
+                conn.execute(
+                    "INSERT INTO dispositions (session_id,generation,kind,since_ms,action_id)
+                    VALUES (?1,1,'archived',1,?1)",
+                    [&id],
+                )
+                .unwrap();
+            }
+        }
+        append(
+            &tmp.path().join("projects/-p/outside.jsonl"),
+            &claude_line("outside", "alpha"),
+        );
+        index
+            .sync(SyncOptions {
+                readers: 1,
+                stop: &AtomicBool::new(false),
+                progress: &mut |_, _| {},
+            })
+            .unwrap();
+        // One archived session is of no profile known.
+        index
+            .attribute(|s| (s.native_id != "a27").then(|| "default".to_owned()))
+            .unwrap();
+        let mut worker = SearchWorker {
+            titles: HashMap::new(),
+            titles_ready: false,
+            index: path.clone(),
+            db,
+            flags: Arc::default(),
+            adapters: Vec::new(),
+            searcher: Some(Searcher::open(&path).unwrap()),
+            chasm: None,
+            settings: Arc::default(),
+        };
+        let mut list = |query: &str, profile: Option<&str>| {
+            let (mut found, mut after) = (Vec::new(), None);
+            loop {
+                let answer = worker.answer(FetchReq::BrowseHistory {
+                    query: query.into(),
+                    filter: chasm_protocol::HistoryFilter {
+                        archived: true,
+                        profile: profile.map(str::to_owned),
+                        ..Default::default()
+                    },
+                    after,
+                    limit: 4,
+                });
+                let Ok(FetchBody::BrowseHistory { hits, next, .. }) = answer else {
+                    panic!("{answer:?}");
+                };
+                assert!(hits.iter().all(|h| h.archived.is_some()), "{hits:?}");
+                found.extend(hits.into_iter().map(|h| h.native_id));
+                after = next;
+                if after.is_none() {
+                    found.sort();
+                    return found;
+                }
+            }
+        };
+        let every: Vec<_> = (0..30).step_by(3).map(|n| format!("a{n:02}")).collect();
+        assert_eq!(list("", None), every);
+        assert_eq!(list("alpha", None), every);
+        assert_eq!(list("", Some(chasm_config::IMPLICIT_PROFILE)), every[..9]);
     }
 
     /// A side chat's agent sessions are never kept, which would list them

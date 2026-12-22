@@ -169,10 +169,16 @@ impl Shell {
                 Some(menu::elsewhere_menu(&focus.waiting_elsewhere, now))
             }
             MenuTarget::Archived => {
-                let now = sidebar::now_ms();
                 let archive = &self.model.archived;
-                (!archive.is_empty())
-                    .then(|| menu::archived_menu(&archive.restore_order(), ctx, now))
+                if archive.is_empty() {
+                    return None;
+                }
+                // Every profile's: a session can have run in another's.
+                let names = sidebar::archived::Names::of(&self.all.projects);
+                let rows = menu.search.rows(archive, &names);
+                let filtered = !menu.search.query().trim().is_empty();
+                let now = sidebar::now_ms();
+                Some(sidebar::archived::menu(&rows, filtered, ctx, now))
             }
             MenuTarget::SideChats(parent) => {
                 let rows = self.closed_side_chats(*parent, cx);
@@ -265,17 +271,29 @@ impl Shell {
     ) -> AnyElement {
         let pick = cx.entity().downgrade();
         let dismiss = pick.clone();
+        let search = pick.clone();
         menu::overlay(
             menu.key,
             &menu.target,
             items,
             menu.at,
+            (menu.search.query(), move |query, cx| {
+                let _ = search.update(cx, |this, cx| {
+                    if let Some(open) = &mut this.menu {
+                        open.search.ask(query);
+                        // Its rows change with what is typed.
+                        open.picks = None;
+                        cx.notify();
+                    }
+                });
+            }),
             move |pick_, window, cx| {
                 let _ = pick.update(cx, |this, cx| {
                     let (target, at) = this.menu.take().map(|m| (m.target, m.at)).unzip();
                     match pick_ {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
                         menu::Pick::ActAll(sessions, op) => this.focus_act_all(sessions, op, cx),
+                        menu::Pick::BrowseArchived => this.open_archived_history(window, cx),
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
                         menu::Pick::Sort(sort) => this.set_sidebar_sort(sort, cx),
                         menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),
@@ -568,6 +586,7 @@ mod tests {
                     opened: sidebar::local_now(),
                     key: 0,
                     picks: None,
+                    search: Default::default(),
                 };
                 shell
                     .menu_items(&menu, cx)
@@ -615,6 +634,84 @@ mod tests {
                 detail(shell, here, "Archive").as_deref(),
                 Some("turn running")
             );
+        });
+    }
+
+    /// The menu opened as the palette and its key open it, over 40
+    /// archived sessions, "task 1" archived last.
+    fn archived_menu(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+        use crate::shell::sidebar_view::tests::index_events;
+        use crate::sidebar::model::tests::session;
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let mut rows = vec![project("p", "acme", "/p")];
+        rows.extend((1..=40).map(|n| {
+            let mut row = session(n, "/p", Some("p"), chasm_protocol::SessionStatus::Idle {});
+            if let Row::Session(s) = &mut row {
+                s.title = Some(format!("task {n}"));
+                s.disposition = Some(chasm_protocol::Disposition::Archived {
+                    since_ms: 1000 - i64::from(n),
+                });
+            }
+            row
+        }));
+        cx.update(|_, cx| chasm_ui::menu::init(cx));
+        let workspace = crate::shell::tests::workspace_events(cx, 0, Vec::new());
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&chasm_protocol::Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, rows), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        shell.update_in(cx, |shell, window, cx| {
+            shell.run(Cmd::RestoreSession, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-panel").is_some());
+        (shell, cx)
+    }
+
+    #[gpui::test]
+    fn typing_restores_an_archived_session_the_menu_did_not_show(cx: &mut TestAppContext) {
+        let (shell, cx) = archived_menu(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let id = shell.read_with(cx, |s, _| {
+            let archived = &s.model.archived;
+            archived.iter().find(|a| a.title == "task 37").unwrap().id
+        });
+        cx.simulate_keystrokes("3 7 enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-panel").is_none());
+        hub.read_with(cx, |hub, _| {
+            let restored =
+                |a: &Action| matches!(a, Action::Restore { session, .. } if *session == id);
+            assert!(
+                hub.acted().iter().any(|(_, a)| restored(a)),
+                "{:?}",
+                hub.acted()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_archived_menu_s_last_row_opens_history_on_the_archived(cx: &mut TestAppContext) {
+        let (shell, cx) = archived_menu(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        // Nothing matches: Enter alone does nothing.
+        cx.simulate_keystrokes("z z z enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.menu.is_some() && s.history.is_none()));
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.menu.is_none() && s.history.is_some()));
+        hub.read_with(cx, |hub, _| {
+            let last = (hub.asked().iter().rev()).find_map(|(_, r)| match r {
+                chasm_protocol::FetchReq::BrowseHistory { query, filter, .. } => {
+                    Some((query.clone(), filter.archived))
+                }
+                _ => None,
+            });
+            assert_eq!(last, Some((String::new(), true)));
         });
     }
 
@@ -1078,6 +1175,7 @@ mod tests {
                     opened: sidebar::local_now(),
                     key,
                     picks: None,
+                    search: Default::default(),
                 });
                 cx.notify();
             });
@@ -1137,6 +1235,7 @@ mod tests {
                 opened: sidebar::local_now(),
                 key: 0,
                 picks: None,
+                search: Default::default(),
             };
 
             let folder = shell.menu_items(&menu("folder"), cx).unwrap();

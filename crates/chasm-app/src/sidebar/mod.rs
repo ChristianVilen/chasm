@@ -2,6 +2,7 @@
 //! per agent and per tab of terminals, in the order of its tab strip;
 //! folded projects in one line, and snoozed sessions apart.
 
+pub mod archived;
 pub mod clock;
 pub mod close;
 pub mod focus;
@@ -1562,12 +1563,6 @@ fn archived_button(rows: &model::Archived, on_event: &OnEvent) -> Stateful<Div> 
                 .group_hover("archived", |s| s.text_color(style::text())),
         )
         .child("Archived")
-        .child(
-            div()
-                .ty(style::ty::MICRO.mono())
-                .text_color(style::faint())
-                .child(SharedString::from(rows.len().to_string())),
-        )
         .children(stop.map(|(label, color)| time_label(label.to_owned(), color)))
 }
 

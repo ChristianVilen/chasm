@@ -897,6 +897,14 @@ impl Shell {
         self.show_history(None, window, cx);
     }
 
+    /// Shows History listing the archived sessions, whatever it listed.
+    pub(super) fn open_archived_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_history(None, window, cx);
+        if let Some(open) = &self.history {
+            open.view.update(cx, |view, cx| view.show_archived(cx));
+        }
+    }
+
     fn show_history(
         &mut self,
         results: Option<search::SearchResults>,

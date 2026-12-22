@@ -25,6 +25,9 @@ pub struct MenuItem<A> {
     pub action: Option<A>,
     /// Faint text at the row's end, such as a time.
     pub detail: Option<SharedString>,
+    /// Muted text after the label, such as where it belongs: a long label
+    /// is cut short to leave it room.
+    pub aside: Option<SharedString>,
     /// Draws the label as a section heading; it has no action.
     pub heading: bool,
     /// An icon before the label: an asset path and its size in pixels.
@@ -54,6 +57,7 @@ impl<A> MenuItem<A> {
             enabled: true,
             action: Some(action),
             detail: None,
+            aside: None,
             heading: false,
             icon: None,
             icon_color: None,
@@ -73,6 +77,7 @@ impl<A> MenuItem<A> {
             enabled: false,
             action: None,
             detail: None,
+            aside: None,
             heading: true,
             icon: None,
             icon_color: None,
@@ -92,6 +97,7 @@ impl<A> MenuItem<A> {
             enabled: false,
             action: None,
             detail: None,
+            aside: None,
             heading: false,
             icon: None,
             icon_color: None,
@@ -115,6 +121,11 @@ impl<A> MenuItem<A> {
 
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn aside(mut self, aside: impl Into<SharedString>) -> Self {
+        self.aside = Some(aside.into());
         self
     }
 
@@ -184,6 +195,12 @@ struct MenuState {
     opened: Instant,
     /// What a filterable menu's keys have typed.
     query: String,
+    /// The text a searching menu asked for changed: the first row found is
+    /// selected once its rows are here.
+    select_found: bool,
+    /// The tallest a searching menu's rows have been, in design px, which
+    /// it stays as they narrow so its field keeps its place.
+    tallest: f32,
 }
 
 impl MenuState {
@@ -297,6 +314,31 @@ fn best_match<A>(items: &[MenuItem<A>], query: &str) -> Option<usize> {
         .filter_map(|(ix, item)| Some((chasm_core::fuzzy::score(query, &item.label)?, ix)))
         .max_by_key(|&(score, ix)| (score, std::cmp::Reverse(ix)))
         .map(|(_, ix)| ix)
+}
+
+/// The rows of a searching menu that its text found: those before its last
+/// separator, which the rows it always shows follow.
+fn found<A>(items: &[MenuItem<A>]) -> &[MenuItem<A>] {
+    let end = (items.iter()).rposition(|item| item.action.is_none() && !item.heading);
+    &items[..end.unwrap_or(items.len())]
+}
+
+/// `query` after a key: with its text, or less its last character for
+/// Backspace; `None` when the key types nothing.
+fn typed(query: &str, keystroke: &gpui::Keystroke) -> Option<String> {
+    let held =
+        keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt;
+    let mut query = query.to_owned();
+    match keystroke.key_char.as_deref() {
+        _ if keystroke.key == "backspace" => {
+            query.pop()?;
+        }
+        Some(text) if !held && !text.is_empty() && !text.chars().any(char::is_control) => {
+            query.push_str(text);
+        }
+        _ => return None,
+    }
+    Some(query)
 }
 
 /// The leading column's cell for `item`: its check or icon, or nothing.
@@ -451,6 +493,12 @@ impl<E: StatefulInteractiveElement> MenuTrigger for E {}
 type Pick<A> = Rc<dyn Fn(A, &mut Window, &mut App)>;
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 type Select<A> = Rc<dyn Fn(&A, &mut App)>;
+type Search = Rc<dyn Fn(String, &mut App)>;
+
+/// How wide a searching menu is, in design px, whatever rows it has.
+pub const SEARCH_WIDTH: f32 = 440.;
+/// The widest an aside grows, leaving its label the most of the row.
+const ASIDE_MAX: f32 = 140.;
 
 #[derive(IntoElement)]
 pub struct MenuPanel<A: Clone + 'static> {
@@ -466,9 +514,28 @@ pub struct MenuPanel<A: Clone + 'static> {
     owner: Option<u64>,
     /// Typing narrows the rows to the labels that contain it.
     filter: Option<SharedString>,
+    /// The text its caller found the rows for, and what tells it of more.
+    search: Option<(String, Search)>,
 }
 
 impl<A: Clone + 'static> MenuPanel<A> {
+    /// Like [`Self::filterable`], but the caller finds the rows, so a menu
+    /// over many holds only those it shows: `items` are the ones for
+    /// `query`, best first, and `on_query` is told each change of the text.
+    /// Rows after the last separator are always there, below those that
+    /// scroll; typing selects the first enabled row before it. The menu keeps its width, and its
+    /// height as the rows narrow.
+    pub fn searching(
+        mut self,
+        placeholder: impl Into<SharedString>,
+        query: impl Into<String>,
+        on_query: impl Fn(String, &mut App) + 'static,
+    ) -> Self {
+        self.filter = Some(placeholder.into());
+        self.search = Some((query.into(), Rc::new(on_query)));
+        self
+    }
+
     /// A filter field tops the menu, showing `placeholder` until text is
     /// typed. Typed text narrows the rows to those whose label it matches
     /// as a fuzzy subsequence; the best match is selected, and Backspace
@@ -550,6 +617,7 @@ pub fn menu_panel<A: Clone + 'static>(
         described: None,
         owner: None,
         filter: None,
+        search: None,
     }
 }
 
@@ -698,28 +766,58 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 closed: false,
                 opened: Instant::now(),
                 query: String::new(),
+                select_found: false,
+                tallest: 0.,
             }
         };
         let state = window.use_keyed_state("menu-panel", cx, initialize);
         if state.read(cx).closed {
             state.update(cx, |state, cx| *state = initialize(window, cx));
         }
-        let query = if self.filter.is_some() {
-            state.read(cx).query.clone()
-        } else {
-            String::new()
+        let searching = self.search.is_some();
+        let query = match &self.search {
+            Some((query, _)) => query.clone(),
+            None if self.filter.is_some() => state.read(cx).query.clone(),
+            None => String::new(),
         };
         let visible: Vec<bool> = (self.items.iter())
-            .map(|item| query.is_empty() || (item.action.is_some() && matches(item, &query)))
+            .map(|item| {
+                searching || query.is_empty() || (item.action.is_some() && matches(item, &query))
+            })
             .collect();
         let enabled: Vec<bool> = (enabled.iter().zip(&visible))
             .map(|(enabled, visible)| *enabled && *visible)
             .collect();
+        // A searching menu's rows past these stay below the scroll area.
+        let scrolled = match searching {
+            true => found(&self.items).len(),
+            false => self.items.len(),
+        };
+        let nothing_found = match searching {
+            true => !found(&self.items).iter().any(|item| item.action.is_some()),
+            false => self.filter.is_some() && !visible.contains(&true),
+        };
+        let mut min_height = None;
+        if searching {
+            let first = (found(&self.items).iter().zip(&enabled)).position(|(_, on)| *on);
+            let rows: f32 = (self.items.iter())
+                .map(|item| row_height(item, described.is_some()))
+                .sum();
+            min_height = state.update(cx, |state, _| {
+                if std::mem::take(&mut state.select_found) {
+                    state.select(first);
+                    state.scroll.set_offset(Point::default());
+                }
+                state.tallest = state.tallest.max(rows + ROW_HEIGHT + 2. * INSET);
+                Some(state.tallest.min(height))
+            });
+        }
         let selected = state.update(cx, |state, _| {
             // Count rows under the current query, including disabled matches.
             if std::mem::take(&mut state.reveal_selected)
                 && let Some(ix) = state.selected
                 && visible.get(ix) == Some(&true)
+                && ix < scrolled
             {
                 let drawn = visible[..ix].iter().filter(|shown| **shown).count();
                 state.scroll.scroll_to_item(drawn);
@@ -775,7 +873,14 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             // A filtered menu keeps its width as the rows narrow.
             .min_w(r(if self.filter.is_some() { 300. } else { 220. }))
             .max_w(r(360.))
+            .when(searching, |panel| {
+                let margins = WINDOW_MARGIN * 2.;
+                let room = f32::from(window.viewport_size().width - margins) / zoom;
+                let width = r(SEARCH_WIDTH.min(room));
+                panel.min_w(width).max_w(width)
+            })
             .max_h(r(height))
+            .when_some(min_height, |panel, height| panel.min_h(r(height)))
             // The rows scroll inside the frame: GPUI counts every child of
             // a scroll area as content, the frame's absolute menu mark too,
             // and adds the padding again, which would leave a menu whose
@@ -820,27 +925,26 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 let state = state.clone();
                 let items = self.items.clone();
                 let filterable = self.filter.is_some();
+                let search = self.search.clone();
                 move |event, _, cx| {
                     cx.stop_propagation();
                     if !filterable {
                         return;
                     }
-                    let keystroke = &event.keystroke;
-                    let held = keystroke.modifiers.control
-                        || keystroke.modifiers.platform
-                        || keystroke.modifiers.alt;
-                    state.update(cx, |state, cx| {
-                        let before = state.query.len();
-                        match keystroke.key_char.as_deref() {
-                            _ if keystroke.key == "backspace" => {
-                                state.query.pop();
-                            }
-                            Some(text) if !held && !text.chars().any(char::is_control) => {
-                                state.query.push_str(text);
-                            }
-                            _ => {}
+                    if let Some((query, on_query)) = &search {
+                        if let Some(query) = typed(query, &event.keystroke) {
+                            state.update(cx, |state, cx| {
+                                state.select(None);
+                                state.select_found = true;
+                                cx.notify();
+                            });
+                            on_query(query, cx);
                         }
-                        if state.query.len() != before {
+                        return;
+                    }
+                    state.update(cx, |state, cx| {
+                        if let Some(query) = typed(&state.query, &event.keystroke) {
+                            state.query = query;
                             state.select(best_match(&items, &state.query));
                             cx.notify();
                         }
@@ -853,9 +957,10 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .flex_col()
             .min_h_0()
             .p(r(INSET - 1.))
+            .when(searching, |rows| rows.flex_grow(1.).pb_0())
             .overflow_y_scroll()
             .track_scroll(&state.read(cx).scroll);
-        if self.filter.is_some() && !visible.contains(&true) {
+        if nothing_found {
             rows = rows.child(
                 div()
                     .flex_none()
@@ -868,11 +973,12 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .child("No match"),
             );
         }
+        let mut foot = Vec::new();
         for (ix, item) in self.items.iter().enumerate() {
             if !visible[ix] {
                 continue;
             }
-            rows = rows.child(match &item.action {
+            let row = match &item.action {
                 None if item.heading && described.is_some() => {
                     div()
                         .id(("menu-heading", ix))
@@ -1014,7 +1120,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         // up to the widest a menu is, and cuts it short
                         // past that. A label with a subtitle is cut short
                         // itself.
-                        let fixed = item.detail.is_some() && item.subtitle.is_none();
+                        let fixed = item.detail.is_some()
+                            && (item.subtitle.is_none() || item.aside.is_some());
                         row.h(r(row_height(item, false)))
                             .gap(r(9.))
                             .children(
@@ -1030,7 +1137,30 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     })
                                     .flex()
                                     .flex_col()
-                                    .child(div().truncate().child(item.label.clone()))
+                                    .child(match &item.aside {
+                                        None => div().truncate().child(item.label.clone()),
+                                        Some(aside) => div()
+                                            .flex()
+                                            .gap(r(8.))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(item.label.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .max_w(r(ASIDE_MAX))
+                                                    .truncate()
+                                                    .text_color(if enabled {
+                                                        color::muted()
+                                                    } else {
+                                                        color::faint()
+                                                    })
+                                                    .child(aside.clone()),
+                                            ),
+                                    })
                                     .children(item.subtitle.clone().map(|subtitle| {
                                         div()
                                             .truncate()
@@ -1057,7 +1187,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             .into_any_element()
                     }
                 }
-            });
+            };
+            match ix < scrolled {
+                true => rows = rows.child(row),
+                false => foot.push(row),
+            }
         }
         if let Some(placeholder) = &self.filter {
             panel = panel.child(
@@ -1093,11 +1227,24 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     }),
             );
         }
-        panel = panel.child(rows).child(
-            crate::scroll_edges::scroll_edges("menu-edges", &state.read(cx).scroll)
-                .vertical()
-                .rounded(radius::R8),
-        );
+        let edges =
+            crate::scroll_edges::scroll_edges("menu-edges", &state.read(cx).scroll).vertical();
+        panel = match foot.is_empty() {
+            true => panel.child(rows).child(edges.rounded(radius::R8)),
+            // The edges shade the rows that scroll, not those below them.
+            false => panel
+                .child(
+                    (div().relative().flex().flex_col().flex_grow(1.).min_h_0())
+                        .child(rows)
+                        .child(edges),
+                )
+                .child(
+                    (div().flex_none().flex().flex_col())
+                        .px(r(INSET - 1.))
+                        .pb(r(INSET - 1.))
+                        .children(foot),
+                ),
+        };
         let fade =
             state.read(cx).opened.elapsed().as_secs_f32() / motion::MENU_FADE_IN.as_secs_f32();
         if fade < 1. && !cx.reduce_motion() {
@@ -1496,6 +1643,88 @@ mod tests {
         assert_eq!(last.bottom(), panel.bottom() - gpui::px(INSET));
         wheel(cx, -200. * ROW_HEIGHT);
         assert_eq!(cx.debug_bounds("menu-item-1"), Some(first));
+    }
+
+    /// A menu that finds its rows itself among 100, three at most, with one
+    /// always there; what was typed last, and what was picked.
+    struct Searched(String, Option<usize>);
+
+    impl gpui::Render for Searched {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+            let mut items: Vec<_> = (1..=100)
+                .map(|ix| (ix, format!("item {ix}")))
+                .filter(|(_, label)| label.contains(&self.0))
+                .take(3)
+                .map(|(ix, label)| MenuItem::action(label, ix).aside("project"))
+                .collect();
+            if let Some(first) = items.first_mut() {
+                first.enabled = !self.0.contains('9');
+            }
+            items.push(MenuItem::separator());
+            items.push(MenuItem::action("All", 0));
+            let view = cx.entity();
+            let asked = view.clone();
+            gpui::div().child(
+                super::menu_panel(
+                    &items,
+                    move |ix, _, cx| view.update(cx, |view, _| view.1 = Some(ix)),
+                    |_, _| {},
+                )
+                .searching("Filter", self.0.clone(), move |query, cx| {
+                    asked.update(cx, |view, cx| {
+                        view.0 = query;
+                        cx.notify();
+                    })
+                }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_searching_menu_picks_from_the_rows_its_caller_found(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (view, cx) = cx.add_window_view(|_, _| Searched(String::new(), None));
+        cx.run_until_parked();
+        let open = cx.debug_bounds("menu-panel").unwrap();
+        // Its field stays put as the rows narrow.
+        cx.simulate_keystrokes("7 7");
+        assert!(cx.debug_bounds("menu-item-3").is_none());
+        assert_eq!(cx.debug_bounds("menu-panel").unwrap(), open);
+        // The first found is selected, past those shown before.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(view.read_with(cx, |v, _| v.1), Some(77));
+        // A disabled row is passed over: of 9, 19 and 29, the second.
+        cx.simulate_keystrokes("backspace backspace 9 enter");
+        assert_eq!(view.read_with(cx, |v, _| v.1), Some(19));
+    }
+
+    #[gpui::test]
+    fn a_searching_menu_s_last_row_shows_however_short_the_window(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (view, cx) = cx.add_window_view(|_, _| Searched(String::new(), None));
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(140.)));
+        cx.run_until_parked();
+        // Three rows found, a separator, then the last.
+        let last = cx.debug_bounds("menu-item-4").unwrap();
+        assert!(cx.debug_bounds("menu-item-2").unwrap().bottom() > last.top());
+        assert_visible(cx, "menu-item-4");
+        cx.simulate_keystrokes("up enter");
+        assert_eq!(view.read_with(cx, |v, _| v.1), Some(0));
+    }
+
+    #[gpui::test]
+    fn a_searching_menu_with_nothing_found_keeps_its_last_row(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (view, cx) = cx.add_window_view(|_, _| Searched(String::new(), None));
+        cx.simulate_keystrokes("x enter");
+        assert_eq!(view.read_with(cx, |v, _| v.1), None);
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(view.read_with(cx, |v, _| v.1), Some(0));
     }
 
     #[gpui::test]

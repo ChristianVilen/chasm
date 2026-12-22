@@ -9,8 +9,8 @@
 
 use chasm_model::{Harness, RunSeq, SessionId};
 use chasm_protocol::{
-    AttentionRank, Disposition, HarnessRow, ProjectId, ProjectKind, RunStop, SessionStatus,
-    SnoozeUntil, StopState, WorktreeRef,
+    AttentionRank, HarnessRow, ProjectId, ProjectKind, RunStop, SessionStatus, SnoozeUntil,
+    StopState, WorktreeRef,
 };
 use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
@@ -33,6 +33,8 @@ pub enum Pick {
     Show(SessionId),
     /// Hands the session over to an agent of that harness.
     HandOver(SessionId, Harness),
+    /// Opens History showing the archived sessions.
+    BrowseArchived,
     /// Edits the session's name in its pane's header.
     Rename(SessionId),
     /// Copies the session's link, `chasm://session/<id>`, to paste into a
@@ -325,13 +327,21 @@ pub fn stop_tag(stop: &RunStop) -> (&'static str, Rgba) {
     }
 }
 
-fn item(label: impl Into<SharedString>, detail: Option<String>, pick: Pick) -> MenuItem<Pick> {
+pub(super) fn item(
+    label: impl Into<SharedString>,
+    detail: Option<String>,
+    pick: Pick,
+) -> MenuItem<Pick> {
     MenuItem::action(label, pick).when_some(detail, MenuItem::detail)
 }
 
 /// An item that can't be picked now: still an action, as one without
 /// draws a separator.
-fn disabled(label: impl Into<SharedString>, detail: Option<String>, op: Pick) -> MenuItem<Pick> {
+pub(super) fn disabled(
+    label: impl Into<SharedString>,
+    detail: Option<String>,
+    op: Pick,
+) -> MenuItem<Pick> {
     MenuItem::action(label, op)
         .enabled(false)
         .when_some(detail, MenuItem::detail)
@@ -650,31 +660,6 @@ fn label(rows: &[&AgentRow], row: &AgentRow) -> String {
             crate::harness::short_name(row.harness)
         )
     }
-}
-
-/// The archived sessions, to restore one, the latest archived first.
-pub fn archived_menu(
-    rows: &[&AgentRow],
-    cx: impl Fn(SessionId) -> MenuCtx,
-    now_ms: i64,
-) -> Vec<MenuItem<Pick>> {
-    let mut items = vec![heading("Restore an archived session")];
-    items.extend(rows.iter().map(|row| {
-        let pick = Pick::Act(row.id, FocusOp::Restore);
-        let label = label(rows, row);
-        let why = cx(row.id)
-            .unavailable()
-            .or_else(|| row.stop.as_ref().map(|s| stop_tag(s).0));
-        let since = match row.disposition {
-            Some(Disposition::Archived { since_ms }) => Some(super::ago(since_ms, now_ms)),
-            _ => None,
-        };
-        match why {
-            None => item(label, since, pick),
-            Some(why) => disabled(label, Some(why.into()), pick),
-        }
-    }));
-    items
 }
 
 /// The agents waiting on the user, to open one: `rows` the most pressing
@@ -1474,18 +1459,21 @@ pub fn snoozed_until<Tz: TimeZone>(until: &SnoozeUntil, now: &DateTime<Tz>) -> S
 }
 
 /// `target`'s menu over everything at `at`, in window coordinates, the
-/// `key`th opened.
+/// `key`th opened. The archived sessions' menu shows what `query` found and
+/// tells `on_query` of each change to it.
 pub fn overlay(
     key: usize,
     target: &MenuTarget,
     items: Vec<MenuItem<Pick>>,
     at: Point<Pixels>,
+    (query, on_query): (&str, impl Fn(String, &mut App) + 'static),
     on_pick: impl Fn(Pick, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let panel = menu_panel(&items, on_pick, on_dismiss).owner(target);
     let panel = match target {
         MenuTarget::Base(_) => panel.filterable("Filter branches"),
+        MenuTarget::Archived => panel.searching("Filter archived sessions", query, on_query),
         _ => panel,
     };
     anchored_menu(panel)
@@ -1517,8 +1505,8 @@ pub fn toast(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use chasm_model::RunSeq;
     use chasm_protocol::AttentionReason;
+    use chasm_protocol::Disposition;
     use chrono::{FixedOffset, TimeZone};
 
     use super::*;
@@ -1669,7 +1657,7 @@ pub(crate) mod tests {
         assert_eq!(labels(file), [original, vec!["Open diff".into()]].concat());
     }
 
-    fn ctx() -> MenuCtx {
+    pub(crate) fn ctx() -> MenuCtx {
         MenuCtx {
             can_act: true,
             pending: false,
@@ -1702,7 +1690,7 @@ pub(crate) mod tests {
     }
 
     /// Each pickable item's label and detail; disabled ones with `-`.
-    fn shown(items: &[MenuItem<Pick>]) -> Vec<String> {
+    pub(crate) fn shown(items: &[MenuItem<Pick>]) -> Vec<String> {
         items
             .iter()
             .filter(|i| i.action.is_some())
@@ -2712,58 +2700,6 @@ pub(crate) mod tests {
                 pid: 7,
                 start_us: 9
             })
-        );
-    }
-
-    #[test]
-    fn restore_waits_for_the_stop() {
-        let archived = |title: &str, stop| AgentRow {
-            title: title.into(),
-            titled: true,
-            disposition: Some(Disposition::Archived { since_ms: 0 }),
-            stop,
-            ..row(crate::sidebar::model::ended_status())
-        };
-        let stop = |state| {
-            Some(RunStop {
-                run: RunSeq(1),
-                since_ms: 0,
-                state,
-            })
-        };
-        let rows = [
-            archived("a", None),
-            archived("b", stop(StopState::Stopping {})),
-            archived(
-                "c",
-                stop(StopState::Failed {
-                    detail: "still running".into(),
-                }),
-            ),
-        ];
-        let refs: Vec<_> = rows.iter().collect();
-        let items = archived_menu(&refs, |_| ctx(), 5 * 60_000);
-        assert_eq!(
-            shown(&items),
-            ["a (5m)", "-b (stopping…)", "-c (stop failed)"]
-        );
-        assert_eq!(
-            items[1].action,
-            Some(Pick::Act(rows[0].id, FocusOp::Restore))
-        );
-        // Sessions named alike are told apart by where they run and their
-        // harness, never by their IDs.
-        let twin = |n: u8, harness| AgentRow {
-            id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T00{n}").parse().unwrap(),
-            cwd: format!("/src/acme-{n}"),
-            harness,
-            ..archived("a", None)
-        };
-        let (a, b) = (twin(2, Harness::Claude), twin(3, Harness::Codex));
-        let items = archived_menu(&[&a, &b], |_| ctx(), 5 * 60_000);
-        assert_eq!(
-            shown(&items),
-            ["a · Claude · acme-2 (5m)", "a · Codex · acme-3 (5m)"]
         );
     }
 

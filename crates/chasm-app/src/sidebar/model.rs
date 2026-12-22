@@ -123,16 +123,28 @@ impl Archived {
         self.0.rows[self.0.stop?].stop.as_ref()
     }
 
-    /// Only the open restore menu needs the rows in archive order.
-    pub fn restore_order(&self) -> Vec<&AgentRow> {
+    /// The `limit` sessions archived last, the latest first.
+    pub fn recent(&self, limit: usize) -> Vec<&AgentRow> {
         let mut rows: Vec<_> = self.iter().collect();
-        rows.sort_unstable_by_key(|a| {
-            let Some(Disposition::Archived { since_ms }) = a.disposition else {
-                unreachable!("only archived sessions are restorable")
-            };
-            (std::cmp::Reverse(since_ms), a.id)
-        });
+        if rows.len() > limit {
+            rows.select_nth_unstable_by_key(limit, |a| a.archive_order());
+            rows.truncate(limit);
+        }
+        rows.sort_unstable_by_key(|a| a.archive_order());
         rows
+    }
+
+    /// Whether both share their rows, so nothing found in one changed in
+    /// the other.
+    pub fn same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Whether both hold the same sessions, however their rows changed.
+    pub fn same_sessions(&self, other: &Self) -> bool {
+        self.same(other)
+            || self.len() == other.len()
+                && self.0.by_id.keys().all(|id| other.0.by_id.contains_key(id))
     }
 
     pub(super) fn get(&self, id: SessionId) -> Option<&AgentRow> {
@@ -500,6 +512,19 @@ impl AgentRow {
 
     pub fn snoozed(&self) -> bool {
         matches!(self.disposition, Some(Disposition::Snoozed { .. }))
+    }
+
+    /// When it was archived, in Unix milliseconds, if it is.
+    pub fn archived_ms(&self) -> Option<i64> {
+        match self.disposition {
+            Some(Disposition::Archived { since_ms }) => Some(since_ms),
+            _ => None,
+        }
+    }
+
+    /// Orders archived sessions, the latest archived first.
+    pub fn archive_order(&self) -> (std::cmp::Reverse<Option<i64>>, SessionId) {
+        (std::cmp::Reverse(self.archived_ms()), self.id)
     }
 
     pub fn archived(&self) -> bool {

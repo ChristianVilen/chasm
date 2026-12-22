@@ -69,6 +69,25 @@ impl Kind {
     }
 }
 
+/// What Chasm has done with sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    Any,
+    Archived,
+}
+
+impl Status {
+    pub const ALL: [Status; 2] = [Status::Any, Status::Archived];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Any => "Any status",
+            Status::Archived => "Archived",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filters {
     pub harness: Option<Harness>,
@@ -77,6 +96,7 @@ pub struct Filters {
     pub when: When,
     pub place: Place,
     pub kind: Kind,
+    pub status: Status,
 }
 
 impl Filters {
@@ -88,6 +108,7 @@ impl Filters {
             self.when != When::Any,
             self.place != Place::Any,
             self.kind != Kind::Any,
+            self.status != Status::Any,
         ]
         .into_iter()
         .filter(|&on| on)
@@ -113,6 +134,7 @@ impl Filters {
             until_ms: None,
             scope: self.scope(model),
             hidden: self.tools,
+            archived: self.status == Status::Archived,
         }
     }
 

@@ -99,6 +99,12 @@ Each result shows the session title, harness, project and branch (or directory p
 
 <p class="media-caption">Search past sessions across harnesses with matching snippets as you type.</p>
 
+### Restoring archived sessions
+
+Click **Archived** at the bottom of the sidebar, or run **Restore an archived session…** from the command palette, to list the 20 sessions you archived last, each with its project and how long ago you archived it. Choose one with the mouse, or with the arrow keys and `Enter`, to restore it.
+
+Type to find a session by title or project among everything you've archived in the active profile. The menu shows the 20 best matches. To see the rest, choose **Browse all in History…** at the bottom, which opens History with its **Archived** filter on.
+
 ### History browser
 
 For browsing and filtering, open **History** from the sidebar or press `⌘Y` (macOS) / `Ctrl+Shift+Y` (Linux and Windows).
@@ -109,6 +115,7 @@ The History view pairs a filterable session list with a side-by-side conversatio
 - **Time range** (Today, Last 7 days, Last 30 days, or Any time)
 - **Project** (a specific project, or sessions outside your listed projects)
 - **Worktree state** (on a branch, or has a pull request)
+- **Status** (archived sessions only, including those whose worktree or project is gone)
 
 Right-click any session, or use the actions in the preview, to **Continue**, **Fork** into a fresh branch of the conversation (see [Agents](/agents/)), **Open worktree**, copy its session link, ID, or CLI resume command, **Reveal** its transcript file, or **Delete** it (moving the transcript files to the Trash after confirmation; `⌘⌫` on macOS or `Ctrl+Shift+Backspace` on Linux and Windows).
 

@@ -2349,7 +2349,7 @@ mod tests {
         )]);
         let f = FocusModel::build(&m, Some(&v), Presentation::default());
         assert_eq!(ls(&card(&f, "/a").lines), [L::A(1)]);
-        let archived: Vec<_> = f.archived.restore_order().iter().map(|a| a.id).collect();
+        let archived: Vec<_> = f.archived.recent(usize::MAX).iter().map(|a| a.id).collect();
         assert_eq!(archived, [sid(3), sid(2)]);
         assert!(f.snoozed.is_empty());
 

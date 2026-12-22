@@ -261,13 +261,18 @@ impl Shell {
             return;
         }
         let size = window.viewport_size();
+        let half = match target {
+            MenuTarget::Archived => chasm_ui::menu::SEARCH_WIDTH / 2.,
+            _ => 130.,
+        };
         self.menus_opened += 1;
         self.menu = Some(OpenMenu {
             target,
-            at: Point::new(size.width / 2. - px(130.), size.height * 0.13),
+            at: Point::new(size.width / 2. - px(half), size.height * 0.13),
             opened: crate::sidebar::local_now(),
             key: self.menus_opened,
             picks: None,
+            search: Default::default(),
         });
         cx.notify();
     }

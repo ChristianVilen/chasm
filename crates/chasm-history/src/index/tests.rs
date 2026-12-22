@@ -829,6 +829,31 @@ fn a_browse_finds_every_matching_session_with_its_newest_match() {
 }
 
 #[test]
+fn a_browse_of_only_some_sessions_pages_through_them_all() {
+    let mut f = Fixture::new();
+    for i in 0..9 {
+        claude_session(&f, &format!("s{i}"), "/code/a", i, "prompt", "ok");
+    }
+    f.sync();
+    let only = |ids: &[&str], harness| Filter {
+        only: Some(ids.iter().map(|id| (harness, (*id).to_owned())).collect()),
+        ..Filter::default()
+    };
+    let old = only(&["s0", "s1", "s4", "gone"], Harness::Claude);
+    let pages = [vec!["s4", "s1"], vec!["s0"]];
+    assert_eq!(browse_all(&f, "", &old, 2), pages);
+    assert_eq!(browse_all(&f, "prompt", &old, 2), pages);
+    // Another harness's session of the same ID is another session.
+    let other = only(&["s0"], Harness::Pi);
+    assert!(browse_all(&f, "", &other, 2).concat().is_empty());
+    assert!(
+        browse_all(&f, "", &only(&[], Harness::Claude), 2)
+            .concat()
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_browse_filters_by_harness_time_and_place() {
     let mut f = Fixture::new();
     claude_session(&f, "main", "/code/acme", 1, "one", "ok");

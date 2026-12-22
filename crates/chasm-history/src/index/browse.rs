@@ -32,6 +32,8 @@ pub struct Filter {
     /// Only this profile's sessions; `None` lists every session, those of
     /// no known profile among them.
     pub profile: Option<String>,
+    /// Only these sessions, by harness and native ID; `None` lists any.
+    pub only: Option<Vec<(Harness, String)>>,
 }
 
 /// Which directories' sessions are listed, by the directories that hold
@@ -146,6 +148,10 @@ impl Searcher {
             .as_ref()
             .map(|scope| self.admitted(scope))
             .transpose()?;
+        let only = filter.only.as_ref().map(|only| {
+            let ids: Vec<_> = only.iter().map(|(h, id)| (h.as_str(), id)).collect();
+            serde_json::to_string(&ids).expect("strings encode")
+        });
         // Only the filters set, so SQLite seeks to the cursor in
         // `sessions_recent` rather than reading every session before it.
         let harness = filter.harness.map(Harness::as_str);
@@ -183,6 +189,13 @@ impl Searcher {
         if let Some(cwds) = &cwds {
             conds.push("s.cwd IN (SELECT value FROM json_each(:cwds))");
             params.push((":cwds", cwds));
+        }
+        if let Some(only) = &only {
+            conds.push(
+                "(s.harness, s.native_id) IN \
+                 (SELECT value ->> 0, value ->> 1 FROM json_each(:only))",
+            );
+            params.push((":only", only));
         }
         if let (Some(ms), Some(id)) = (&after_ms, &after_id) {
             conds.push("(s.last_ms, s.id) < (:after_ms, :after_id)");

@@ -318,6 +318,8 @@ struct OpenMenu {
     key: usize,
     /// What its items do, as first shown.
     picks: Option<Vec<Option<menu::Pick>>>,
+    /// What is typed in the archived sessions' menu, and what it found.
+    search: sidebar::archived::Search,
 }
 
 pub struct Shell {
@@ -2232,6 +2234,7 @@ impl Shell {
                     opened: sidebar::local_now(),
                     key: self.menus_opened,
                     picks: None,
+                    search: Default::default(),
                 });
                 cx.notify();
             }
@@ -3432,6 +3435,7 @@ impl Shell {
                         opened: sidebar::local_now(),
                         key: this.menus_opened,
                         picks: None,
+                        search: Default::default(),
                     });
                     cx.notify();
                 }

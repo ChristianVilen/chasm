@@ -54,7 +54,7 @@ use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Fetched, SyncHub};
-use filter::{Filters, Group, Kind, Place, When};
+use filter::{Filters, Group, Kind, Place, Status, When};
 
 /// Sessions asked for per page.
 const PAGE: u32 = 50;
@@ -124,6 +124,7 @@ enum Menu {
     When,
     Place,
     Kind,
+    Status,
     Recover,
     Resume,
 }
@@ -136,6 +137,7 @@ enum Pick {
     When(When),
     Place(Place),
     Kind(Kind),
+    Status(Status),
     Recover(ProjectId),
     Resume(String),
 }
@@ -482,6 +484,22 @@ impl HistoryBrowser {
         cx.notify();
     }
 
+    /// Lists the archived sessions of the profile shown, and nothing else:
+    /// what was typed and the other filters go.
+    pub fn show_archived(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.row_menu = None;
+        self.confirm_pending = false;
+        self.everywhere = false;
+        self.filters = Filters {
+            status: Status::Archived,
+            ..Filters::default()
+        };
+        self.query.update(cx, |q, cx| q.set_text("", cx));
+        self.ask(cx);
+        cx.notify();
+    }
+
     /// Drops the project filter if its project is of a profile not listed,
     /// as one moved; `true` if it did.
     fn drop_unlisted_place(&mut self) -> bool {
@@ -521,8 +539,11 @@ impl HistoryBrowser {
         let now = crate::sidebar::local_now();
         let rescoped =
             self.filters.request(&self.model, now).scope != self.filters.request(&model, now).scope;
+        // Archiving or restoring a session changes which are listed.
+        let rearchived = self.filters.status == Status::Archived
+            && !self.model.archived.same_sessions(&model.archived);
         self.model = model;
-        if self.drop_unlisted_place() || rescoped {
+        if self.drop_unlisted_place() || rescoped || rearchived {
             self.ask(cx);
         } else if self.group == Group::Project {
             self.arrange();
@@ -950,6 +971,7 @@ impl HistoryBrowser {
             Pick::When(w) => self.filters.when = w,
             Pick::Place(p) => self.filters.place = p,
             Pick::Kind(k) => self.filters.kind = k,
+            Pick::Status(s) => self.filters.status = s,
             Pick::Recover(project) => {
                 self.act(
                     |h| Some(HistoryEvent::Recover(project, Box::new(h.clone()))),
@@ -1391,6 +1413,9 @@ impl HistoryBrowser {
             Menu::Kind => Kind::ALL
                 .map(|k| item(k.label().into(), self.filters.kind == k, Pick::Kind(k)))
                 .into(),
+            Menu::Status => Status::ALL
+                .map(|s| item(s.label().into(), self.filters.status == s, Pick::Status(s)))
+                .into(),
         };
         let this = cx.entity().downgrade();
         let dismiss = this.clone();
@@ -1561,6 +1586,7 @@ impl HistoryBrowser {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(style::r(6.))
                     .child(self.chip(
@@ -1581,6 +1607,12 @@ impl HistoryBrowser {
                         cx,
                     ))
                     .child(self.chip(Menu::Kind, f.kind.label().into(), f.kind != Kind::Any, cx))
+                    .child(self.chip(
+                        Menu::Status,
+                        f.status.label().into(),
+                        f.status != Status::Any,
+                        cx,
+                    ))
                     .children(self.profile.is_some().then(|| {
                         let this = cx.entity().downgrade();
                         crate::switcher::all_profiles_toggle(
@@ -1612,23 +1644,29 @@ impl HistoryBrowser {
                                 .child("Clear"),
                         )
                     })
-                    .child(div().flex_1())
                     .child(
                         div()
                             .flex_none()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::faint())
-                            .child("Group by"),
-                    )
-                    .child(
-                        div()
+                            .ml_auto()
                             .flex()
-                            .p(px(2.))
-                            .rounded(style::radius::R6)
-                            .border_1()
-                            .border_color(style::border())
-                            .child(group(Group::Day, "Day"))
-                            .child(group(Group::Project, "Project")),
+                            .items_center()
+                            .gap(style::r(6.))
+                            .child(
+                                div()
+                                    .ty(style::ty::CAPTION)
+                                    .text_color(style::faint())
+                                    .child("Group by"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .p(px(2.))
+                                    .rounded(style::radius::R6)
+                                    .border_1()
+                                    .border_color(style::border())
+                                    .child(group(Group::Day, "Day"))
+                                    .child(group(Group::Project, "Project")),
+                            ),
                     ),
             )
     }
@@ -2456,6 +2494,55 @@ mod tests {
             assert_eq!(view.hits.len(), 1);
             assert_eq!(view.hits[0].native_id, "s5");
         });
+    }
+
+    #[gpui::test]
+    fn the_archived_filter_is_set_and_cleared_and_follows_the_archive(cx: &mut TestAppContext) {
+        use crate::sidebar::model::tests::session;
+        use chasm_protocol::{Disposition, Row, SessionStatus};
+
+        let (view, sent, cx) = mount_in(cx, Some("home"));
+        let asked = |sent: &Sent| match last(sent).1 {
+            FetchReq::BrowseHistory { query, filter, .. } => (query, filter),
+            other => panic!("{other:?}"),
+        };
+        assert!(!asked(&sent).1.archived);
+        // From its chip.
+        view.update(cx, |view, cx| view.pick(Pick::Status(Status::Archived), cx));
+        assert!(asked(&sent).1.archived);
+        view.update(cx, |view, cx| view.pick(Pick::Status(Status::Any), cx));
+        assert!(!asked(&sent).1.archived);
+
+        // From the archived sessions' menu, over whatever else was asked.
+        view.update(cx, |view, cx| {
+            view.query.update(cx, |q, cx| q.set_text("typed", cx));
+            view.filters.harness = Some(Harness::Pi);
+            view.everywhere = true;
+            view.show_archived(cx);
+        });
+        let archived = HistoryFilter {
+            archived: true,
+            profile: Some("home".into()),
+            ..HistoryFilter::default()
+        };
+        assert_eq!(asked(&sent), (String::new(), archived.clone()));
+        view.read_with(cx, |view, _| assert_eq!(view.filters.count(), 1));
+
+        // One more archived is listed by itself; one renamed asks nothing.
+        let model = |title: &str| {
+            let mut row = session(1, "/a", None, SessionStatus::Idle {});
+            if let Row::Session(s) = &mut row {
+                s.title = Some(title.into());
+                s.disposition = Some(Disposition::Archived { since_ms: 1 });
+            }
+            Rc::new(SidebarModel::build(&[row]))
+        };
+        let before = sent.borrow().len();
+        view.update(cx, |view, cx| view.set_model(model("one"), cx));
+        assert_eq!(sent.borrow().len(), before + 1);
+        assert_eq!(asked(&sent).1, archived);
+        view.update(cx, |view, cx| view.set_model(model("two"), cx));
+        assert_eq!(sent.borrow().len(), before + 1);
     }
 
     #[gpui::test]

@@ -1387,6 +1387,10 @@ pub struct HistoryFilter {
     /// are listed too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Only the sessions an archived chasm session ran and no unarchived
+    /// one does: those listed with [`HistoryHit::archived`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
     /// Only this profile's sessions; `None` lists every configured
     /// profile's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
