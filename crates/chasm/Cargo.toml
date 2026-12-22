@@ -15,6 +15,7 @@ update-test = ["chasm-update/update-test"]
 anyhow.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
+clap_complete = { version = "4", features = ["unstable-dynamic"] }
 chasm-build = { path = "../chasm-build" }
 chasm-catalog = { path = "../chasm-catalog" }
 chasm-client = { path = "../chasm-client" }

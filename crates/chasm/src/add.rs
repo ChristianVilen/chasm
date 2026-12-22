@@ -17,11 +17,12 @@ use crate::{act, layout};
 pub struct Args {
     /// The branch: an existing local one, `origin/<branch>` for a remote's,
     /// fetched first, or the name of a new one
+    #[arg(add = crate::complete::branches())]
     branch: String,
     /// The revision a new branch starts from, such as a branch or
     /// origin/main; by default the project's base_branch, else the current
     /// branch
-    #[arg(long)]
+    #[arg(long, add = crate::complete::branches())]
     base: Option<String>,
     /// The agent's first prompt; without one it waits for yours
     #[arg(short, long)]

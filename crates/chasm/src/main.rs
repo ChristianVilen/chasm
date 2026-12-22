@@ -10,6 +10,7 @@ mod agent;
 mod browser;
 mod chasmd;
 mod closed_stdout;
+mod complete;
 mod config;
 mod ctl;
 mod daemon;
@@ -144,6 +145,8 @@ fn docs(page: Option<&str>, search: Option<&str>) -> ExitCode {
 }
 
 fn main() -> Result<ExitCode> {
+    // What the shell's own completion asks for; it exits then.
+    clap_complete::CompleteEnv::with_factory(<Cli as clap::CommandFactory>::command).complete();
     // The crash reporter resolves channel paths outside the probe deadline
     // and prints private details even for panics caught by a probe.
     if std::env::args_os().nth(1).is_some_and(|s| s == "doctor") {
