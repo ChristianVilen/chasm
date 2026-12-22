@@ -74,8 +74,8 @@ pub(crate) fn lasting(
 /// Whether `text` is one emoji, which can be several characters joined.
 fn is_emoji(text: &str) -> bool {
     text.graphemes(true).count() == 1 && text.chars().any(|c| {
-        matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{2300}'..='\u{23ff}' | '\u{2600}'..='\u{27bf}'
-                | '\u{2b00}'..='\u{2bff}' | '\u{20e3}' | '\u{fe0f}')
+        matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{2300}'..='\u{23ff}' | '\u{25fd}' | '\u{25fe}'
+                | '\u{2600}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{20e3}' | '\u{fe0f}')
     })
 }
 
@@ -192,6 +192,13 @@ mod tests {
         }
         for text in ["", "a", "1", "ä", "🏠🏠", "🏠 ", "home"] {
             assert!(!is_emoji(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_emoji_unicode_has_is_taken() {
+        for emoji in emojis::iter() {
+            assert!(is_emoji(emoji.as_str()), "{emoji} {}", emoji.name());
         }
     }
 

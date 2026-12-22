@@ -49,6 +49,12 @@ pub struct MenuItem<A> {
     pub spinner: Option<(chasm_config::SpinnerStyle, &'static str, f32)>,
     /// A solid 8 px colour swatch dot before the label.
     pub swatch: Option<Hsla>,
+    /// Lowercase words, spaces between, that a filter finds the row by,
+    /// each from its start, in place of its label.
+    pub words: Option<SharedString>,
+    /// Leaves the row out until a filter finds it, by [`UNLISTED_MIN`]
+    /// characters or more.
+    pub unlisted: bool,
 }
 
 /// A bitmap in a row's leading column.
@@ -78,6 +84,8 @@ impl<A> MenuItem<A> {
             picture: None,
             spinner: None,
             swatch: None,
+            words: None,
+            unlisted: false,
         }
     }
 
@@ -99,6 +107,8 @@ impl<A> MenuItem<A> {
             picture: None,
             spinner: None,
             swatch: None,
+            words: None,
+            unlisted: false,
         }
     }
 
@@ -120,6 +130,8 @@ impl<A> MenuItem<A> {
             picture: None,
             spinner: None,
             swatch: None,
+            words: None,
+            unlisted: false,
         }
     }
 
@@ -175,6 +187,16 @@ impl<A> MenuItem<A> {
 
     pub fn swatch(mut self, color: impl Into<Hsla>) -> Self {
         self.swatch = Some(color.into());
+        self
+    }
+
+    pub fn words(mut self, words: impl Into<SharedString>) -> Self {
+        self.words = Some(words.into());
+        self
+    }
+
+    pub fn unlisted(mut self, unlisted: bool) -> Self {
+        self.unlisted = unlisted;
         self
     }
 
@@ -324,9 +346,49 @@ fn lead<A>(item: &MenuItem<A>, checks: bool) -> Lead<'_> {
     }
 }
 
-/// Whether `query` matches `item`'s label, as a fuzzy subsequence.
-fn matches<A>(item: &MenuItem<A>, query: &str) -> bool {
-    chasm_core::fuzzy::score(query, &item.label).is_some()
+/// How many characters a filter needs to find unlisted rows: one alone
+/// would draw a large part of a long list.
+const UNLISTED_MIN: usize = 2;
+
+/// How well `query` matches `item`, if it does: by the item's words, or
+/// its label as a fuzzy subsequence.
+fn rank<A>(item: &MenuItem<A>, query: &str) -> Option<i32> {
+    if item.unlisted && query.trim().chars().count() < UNLISTED_MIN {
+        return None;
+    }
+    match &item.words {
+        Some(words) => rank_words(words, query),
+        None => chasm_core::fuzzy::score(query, &item.label),
+    }
+}
+
+/// Every word of `query`, punctuation aside, has to start one of `words`;
+/// whole words rank higher.
+fn rank_words(words: &str, query: &str) -> Option<i32> {
+    let query = query.to_lowercase();
+    let mut typed = (query.split(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    if typed.peek().is_none() && !query.trim().is_empty() {
+        return None;
+    }
+    typed
+        .map(|typed| {
+            (words.split_whitespace())
+                .filter(|word| word.starts_with(typed))
+                .map(|word| if word == typed { 2 } else { 1 })
+                .max()
+        })
+        .sum()
+}
+
+/// Whether a menu filtered by `query` draws `item`.
+fn shown<A>(item: &MenuItem<A>, query: &str) -> bool {
+    if query.is_empty() {
+        !item.unlisted
+    } else {
+        item.action.is_some() && rank(item, query).is_some()
+    }
 }
 
 /// The enabled row `query` matches best, the first of equals: rows keep
@@ -334,7 +396,7 @@ fn matches<A>(item: &MenuItem<A>, query: &str) -> bool {
 fn best_match<A>(items: &[MenuItem<A>], query: &str) -> Option<usize> {
     (items.iter().enumerate())
         .filter(|(_, item)| item.enabled && item.action.is_some())
-        .filter_map(|(ix, item)| Some((chasm_core::fuzzy::score(query, &item.label)?, ix)))
+        .filter_map(|(ix, item)| Some((rank(item, query)?, ix)))
         .max_by_key(|&(score, ix)| (score, std::cmp::Reverse(ix)))
         .map(|(_, ix)| ix)
 }
@@ -785,11 +847,19 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .items
             .iter()
             .take(checked.unwrap_or(0))
+            .filter(|item| !item.unlisted)
             .map(|item| row_height(item, described.is_some()))
             .sum();
         // The rows' heights are the design's, scaled with the window's rem.
         let room = f32::from(window.viewport_size().height - WINDOW_MARGIN * 2.) / zoom;
-        let (height, visible_top, scroll_offset) = popup_geometry(checked_top, room);
+        // The filter field takes a row's height from the rows below it.
+        let filter = if self.filter.is_some() {
+            ROW_HEIGHT
+        } else {
+            0.
+        };
+        let (rows_height, visible_top, scroll_offset) = popup_geometry(checked_top, room - filter);
+        let height = rows_height + filter;
         let initialize = |window: &mut Window, cx: &mut gpui::Context<MenuState>| {
             let previous = window.focused(cx);
             let focus = cx.focus_handle();
@@ -820,9 +890,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             None => String::new(),
         };
         let visible: Vec<bool> = (self.items.iter())
-            .map(|item| {
-                searching || query.is_empty() || (item.action.is_some() && matches(item, &query))
-            })
+            .map(|item| searching || shown(item, &query))
             .collect();
         let enabled: Vec<bool> = (enabled.iter().zip(&visible))
             .map(|(enabled, visible)| *enabled && *visible)
@@ -1326,14 +1394,15 @@ impl gpui::Render for Tip {
 mod tests {
     use super::{
         HEADING_HEIGHT, INSET, Lead, MenuItem, NAME_MAX, ROW_HEIGHT, SEPARATOR_HEIGHT,
-        TALL_ROW_HEIGHT, best_match, label_column, lead, lead_width, matches, next_enabled,
-        popup_geometry, row_height,
+        TALL_ROW_HEIGHT, best_match, label_column, lead, lead_width, next_enabled, popup_geometry,
+        rank, row_height, shown,
     };
 
     #[test]
     fn a_query_matches_a_label_as_a_subsequence_in_any_case() {
         let item = |label: &str| MenuItem::action(label.to_owned(), ());
         let claude = item("Claude Code");
+        let matches = |item, query| rank(item, query).is_some();
         assert!(matches(&claude, "CODE") && matches(&claude, "lau") && matches(&claude, ""));
         assert!(matches(&claude, "claudecode") && matches(&claude, "clc"));
         assert!(!matches(&claude, "pi"));
@@ -1343,6 +1412,30 @@ mod tests {
         assert_eq!(best_match(&items, "op45"), Some(2));
         assert_eq!(best_match(&items, ""), Some(0));
         assert_eq!(best_match(&items, "zz"), None);
+    }
+
+    #[test]
+    fn a_row_with_words_is_found_by_how_they_start() {
+        let flag = MenuItem::action("🇫🇮  flag: Finland", ()).words("flag finland");
+        for query in ["fin", "Flag FIN", "flag: fin", " fin "] {
+            assert!(shown(&flag, query), "{query}");
+        }
+        for query in ["land", "flag swe", "fgl", "--"] {
+            assert!(!shown(&flag, query), "{query}");
+        }
+        // A whole word is a better match than the start of one.
+        let car = MenuItem::action("car", ()).words("car");
+        let items = [MenuItem::action("card", ()).words("card"), car];
+        assert_eq!(best_match(&items, "car"), Some(1));
+        assert_eq!(best_match(&items, "ca"), Some(0));
+    }
+
+    #[test]
+    fn an_unlisted_row_shows_once_a_filter_finds_it() {
+        let crab = MenuItem::action("crab", ()).words("crab").unlisted(true);
+        assert!(!shown(&crab, "") && !shown(&crab, "c") && !shown(&crab, "c "));
+        assert!(shown(&crab, "cr") && !shown(&crab, "do"));
+        assert_eq!(best_match(&[crab], ""), None);
     }
 
     #[test]
@@ -1590,6 +1683,45 @@ mod tests {
         assert_visible(cx, "menu-item-2");
         cx.simulate_keystrokes("enter");
         assert_eq!(view.read_with(cx, |view, _| view.0), Some(2));
+    }
+
+    /// A filterable menu, once open, of 31 rows with the last checked and
+    /// the ten before it unlisted.
+    struct Checked(bool);
+
+    impl gpui::Render for Checked {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+            let mut items = Long(31).items();
+            for item in &mut items[21..31] {
+                item.unlisted = true;
+            }
+            items[31].checked = true;
+            gpui::div().children(
+                self.0.then(|| {
+                    super::menu_panel(&items, |_, _, _| {}, |_, _| {}).filterable("Filter")
+                }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_filterable_menu_opens_with_its_checked_row_in_view(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+        cx.update(super::init);
+        let (view, cx) = cx.add_window_view(|_, _| Checked(false));
+        cx.simulate_resize(size(px(400.), px(200.)));
+        view.update(cx, |view, cx| {
+            view.0 = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-item-30").is_none());
+        assert_visible(cx, "menu-item-31");
     }
 
     #[gpui::test]

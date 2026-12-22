@@ -1015,19 +1015,22 @@ pub fn icon_menu(
     items
 }
 
-/// The emoji `project` can have as its icon, the one it has checked.
+/// The emoji `project` can have as its icon, the one it has checked. All
+/// but a common few are left out until searched for.
 pub fn emoji_menu(project: &ProjectGroup, can_act: bool) -> Vec<MenuItem<Pick>> {
-    let listed = super::emoji::EMOJI.iter().map(|(emoji, name)| {
+    let choices = super::emoji::CHOICES.iter().map(|choice| {
         let icon = ProjectIcon::Emoji {
-            emoji: (*emoji).into(),
+            emoji: choice.emoji.into(),
         };
         let checked = project.icon.as_ref() == Some(&icon);
         let pick = Pick::SetIcon(project.id.clone(), Some(icon));
-        item(format!("{emoji}  {name}"), None, pick)
+        item(choice.label.clone(), None, pick)
+            .words(choice.words.clone())
+            .unlisted(!choice.common && !checked)
             .checked(checked)
             .enabled(can_act)
     });
-    listed.collect()
+    choices.collect()
 }
 
 /// The branches `branch` can take as its base, `base` checked, to pick
@@ -2905,6 +2908,7 @@ pub(crate) mod tests {
             })
         };
         assert_eq!(checked(emoji("🏠")), ["Emoji…"]);
+        assert_eq!(checked(emoji("🇫🇮")), ["Emoji…"]);
         assert_eq!(checked(file("/src/app/icon.png")), ["icon.png"]);
         assert_eq!(checked(file("/elsewhere/a.png")), ["Choose image…"]);
     }

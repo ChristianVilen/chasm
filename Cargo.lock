@@ -1002,6 +1002,7 @@ dependencies = [
  "chasm-ui",
  "chasm-update",
  "chrono",
+ "emojis",
  "futures-lite",
  "gpui",
  "gpui_platform",
@@ -1150,6 +1151,7 @@ dependencies = [
  "chasm-url-router",
  "chasm-worktree",
  "chrono",
+ "emojis",
  "libc",
  "memchr",
  "notify",
@@ -2133,6 +2135,15 @@ dependencies = [
  "toml 1.2.1+spec-1.1.0",
  "vswhom",
  "winreg",
+]
+
+[[package]]
+name = "emojis"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "589871e639330783bc20ad89d32ac1b049e02c273d96c907ca27478c8bc674a2"
+dependencies = [
+ "phf 0.13.1",
 ]
 
 [[package]]

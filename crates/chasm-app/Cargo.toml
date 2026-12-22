@@ -38,6 +38,7 @@ chasm-terminal-view = { path = "../chasm-terminal-view" }
 chasm-ui = { path = "../chasm-ui" }
 chasm-update = { path = "../chasm-update" }
 markup = { package = "chasm-markup", path = "../chasm-markup" }
+emojis.workspace = true
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit"] }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico"] }
