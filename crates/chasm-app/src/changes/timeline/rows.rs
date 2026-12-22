@@ -65,6 +65,26 @@ pub(in crate::changes) enum Chosen {
     Elsewhere,
 }
 
+impl Chosen {
+    /// Its name for dev control, counting commits as their rows do.
+    pub(in crate::changes) fn id(self) -> String {
+        match self {
+            Chosen::All => "all".to_owned(),
+            Chosen::Last => "last".to_owned(),
+            Chosen::Span(0, 0) => "uncommitted".to_owned(),
+            Chosen::Span(new, old) if new == old => format!("commit-{}", new - 1),
+            Chosen::Span(0, old) => format!("uncommitted-to-{}", old - 1),
+            Chosen::Span(new, old) => format!("commits-{}-to-{}", new - 1, old - 1),
+            Chosen::Turn(turn) => format!("turn-{turn}"),
+            Chosen::Other(Row::Todo(at)) => format!("todo-{at}"),
+            Chosen::Other(Row::New(at)) => format!("new-{at}"),
+            Chosen::Other(Row::Earlier(at)) => format!("earlier-{at}"),
+            Chosen::Other(_) => "stopped".to_owned(),
+            Chosen::Elsewhere => "elsewhere".to_owned(),
+        }
+    }
+}
+
 /// A history as the timeline shows it.
 #[derive(Clone, Copy)]
 pub(in crate::changes) struct Shown<'a> {

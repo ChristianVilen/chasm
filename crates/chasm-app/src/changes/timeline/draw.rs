@@ -808,52 +808,55 @@ impl ChangesView {
             true => format!("Hide the commits on {name}"),
             false => format!("Show the latest on {name}"),
         };
-        row.cursor_pointer()
-            .hover(|d| d.bg(style::mix(style::hover(), 0.6, style::bg())))
-            .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.timeline.keyed = false;
-                this.toggle_base(cx)
-            }))
-            .child(
-                subject(base.name.clone())
-                    .flex_none()
-                    .max_w(relative(0.4))
-                    .ty_beside(style::ty::LABEL.mono(), style::ty::UI, cx)
-                    .text_color(style::text()),
-            )
-            .child(match self.base_busy() {
-                Some(busy) => busy,
-                None => div()
-                    .min_w_0()
-                    .flex()
-                    .overflow_hidden()
-                    .child(div().flex_none().child(match &conflicts {
-                        Some(_) => format!("{has},"),
-                        None => has,
-                    }))
-                    .children(conflicts.map(|files| {
-                        subject(format!("conflicts in {files}"))
-                            .ml(style::space::S4)
-                            .text_color(style::wait())
-                    }))
-                    .into_any_element(),
-            })
-            .child(
-                icon(
-                    if open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    style::icon::I10,
-                )
+        row.children(crate::dev_control::maybe_target(|| {
+            format!("changes-base-has-{new}")
+        }))
+        .cursor_pointer()
+        .hover(|d| d.bg(style::mix(style::hover(), 0.6, style::bg())))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.timeline.keyed = false;
+            this.toggle_base(cx)
+        }))
+        .child(
+            subject(base.name.clone())
                 .flex_none()
-                .text_color(style::faint()),
+                .max_w(relative(0.4))
+                .ty_beside(style::ty::LABEL.mono(), style::ty::UI, cx)
+                .text_color(style::text()),
+        )
+        .child(match self.base_busy() {
+            Some(busy) => busy,
+            None => div()
+                .min_w_0()
+                .flex()
+                .overflow_hidden()
+                .child(div().flex_none().child(match &conflicts {
+                    Some(_) => format!("{has},"),
+                    None => has,
+                }))
+                .children(conflicts.map(|files| {
+                    subject(format!("conflicts in {files}"))
+                        .ml(style::space::S4)
+                        .text_color(style::wait())
+                }))
+                .into_any_element(),
+        })
+        .child(
+            icon(
+                if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                style::icon::I10,
             )
-            .child(div().flex_1())
-            .children(self.base_actions(cx))
-            .into_any_element()
+            .flex_none()
+            .text_color(style::faint()),
+        )
+        .child(div().flex_1())
+        .children(self.base_actions(cx))
+        .into_any_element()
     }
 
     /// The arrow that opens the list, and what the diff shows.

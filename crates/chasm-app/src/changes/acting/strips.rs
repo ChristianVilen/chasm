@@ -70,6 +70,15 @@ fn strip(
         })
 }
 
+/// The dev-control target of a control, whose name tells one that can't be
+/// used now.
+pub(super) fn control_target(id: &str, enabled: bool) -> Option<crate::dev_control::Target> {
+    crate::dev_control::maybe_target(|| match enabled {
+        true => id.to_owned(),
+        false => format!("{id}-blocked"),
+    })
+}
+
 /// What a strip's button looks like.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
@@ -103,7 +112,7 @@ fn strip_button(
         .when_some(tip, |d, tip| {
             d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         })
-        .children(crate::dev_control::maybe_target(|| id))
+        .children(control_target(id, enabled))
 }
 
 impl ChangesView {
@@ -459,7 +468,7 @@ impl ChangesView {
             .child(glyph.when(enabled, |i| {
                 i.group_hover(own, |s| s.text_color(style::text()))
             }))
-            .children(crate::dev_control::maybe_target(|| id));
+            .children(control_target(&id, enabled));
         Hover::revealed(button, group).into_any_element()
     }
 
@@ -516,6 +525,9 @@ impl ChangesView {
                     .group(group.clone())
                     .child(Hover::probe(group))
                     .relative()
+                    .children(crate::dev_control::maybe_target(|| {
+                        format!("changes-hunk-{index}-{k}")
+                    }))
                     .w_full()
                     .h(style::height::H22)
                     .px(style::space::S12)

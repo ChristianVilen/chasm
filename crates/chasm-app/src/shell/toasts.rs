@@ -261,7 +261,9 @@ impl Shell {
             let live = t.leaving.is_none();
             let action = (t.action.as_ref()).map(|(label, _)| {
                 toast::action(("toast-action", id), None, label.clone(), live).when(live, |b| {
-                    b.debug_selector(|| "toast-action".to_owned())
+                    b.relative()
+                        .children(crate::dev_control::maybe_target(|| "toast-action"))
+                        .debug_selector(|| "toast-action".to_owned())
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.take_toast_action(id, cx)
                         }))

@@ -105,7 +105,7 @@ fn small_button(
             d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         })
         .child(label)
-        .children(crate::dev_control::maybe_target(|| id))
+        .children(strips::control_target(id, enabled))
 }
 
 /// A pill of the header.
@@ -126,7 +126,6 @@ fn pill(id: &'static str) -> Stateful<Div> {
         .ty(style::ty::CAPTION)
         .text_color(style::text2())
         .whitespace_nowrap()
-        .children(crate::dev_control::maybe_target(|| id))
 }
 
 /// A pull request in words: "Pull request #214: checks pass, 1 approval".
@@ -182,6 +181,7 @@ impl ChangesView {
         let checks = pr.checks.filter(|_| live);
         Some(
             pill("changes-pr")
+                .children(strips::control_target("changes-pr", true))
                 .cursor_pointer()
                 .hover(|d| d.bg(style::hover()).border_color(style::edge()))
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
@@ -270,6 +270,7 @@ impl ChangesView {
         };
         Some(
             pill("changes-push")
+                .children(strips::control_target("changes-push", enabled))
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .map(|d| match enabled {
                     true => d

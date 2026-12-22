@@ -76,7 +76,11 @@ impl ChangesView {
             .gap(style::space::S2)
             .border_b_1()
             .border_color(style::border())
-            .child(self.branch_label(cx))
+            .child(
+                self.branch_label(cx)
+                    .relative()
+                    .children(self.shown_targets()),
+            )
             .when(changes, |d| {
                 d.children(self.pr_pill()).children(self.push_pill(cx))
             })
@@ -86,6 +90,28 @@ impl ChangesView {
             .child(maximise)
             .child(close)
             .into_any_element()
+    }
+
+    /// Under dev control, targets that name what the diff shows and how
+    /// many files it lists, once those are read.
+    fn shown_targets(&self) -> Vec<crate::dev_control::Target> {
+        crate::dev_control::when_enabled(|| {
+            let (Some(shown), None, Listing::Ready(changes)) =
+                (self.drawn(), &self.next, &self.listing)
+            else {
+                return Vec::new();
+            };
+            let what = shown.chosen().id();
+            let files = changes.files.len();
+            [
+                format!("changes-shows-{what}"),
+                format!("changes-files-{files}"),
+            ]
+            .into_iter()
+            .filter_map(|id| crate::dev_control::maybe_target(|| id))
+            .collect()
+        })
+        .unwrap_or_default()
     }
 
     /// The branch the panel shows, or where HEAD is on none.
