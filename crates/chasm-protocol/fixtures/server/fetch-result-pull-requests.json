@@ -5,6 +5,7 @@
       "Ok": {
         "PullRequests": {
           "repo": "acme/chasm",
+          "remote": "origin",
           "pulls": [
             {
               "number": 42,
@@ -12,7 +13,10 @@
               "title": "Fix the sidebar",
               "author": "ann",
               "checks": "Failing",
-              "review_requested": true
+              "review_requested": true,
+              "branch": "fix/sidebar",
+              "local": "fix/sidebar",
+              "updated_ms": 1764850000000
             },
             {
               "number": 41,

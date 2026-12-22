@@ -346,6 +346,10 @@ pub enum FetchBody {
         branches: Vec<String>,
     },
     CheckoutBranches {
+        /// The project has a GitHub remote, so [`FetchReq::PullRequests`]
+        /// has something to read.
+        #[serde(default, skip_serializing_if = "is_false")]
+        github: bool,
         /// Those not fetched yet first, then the latest commit's first. A
         /// remote's branch is left out where a local one has its name.
         branches: Vec<CheckoutBranch>,
@@ -357,6 +361,9 @@ pub enum FetchBody {
     PullRequests {
         /// `owner/name`.
         repo: String,
+        /// The remote that repository is; its own branches are
+        /// `<remote>/<branch>`.
+        remote: String,
         pulls: Vec<OpenPullRequest>,
     },
     Repos {
@@ -638,6 +645,12 @@ pub struct OpenPullRequest {
     /// repository itself.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fork: String,
+    /// The local branch that is its head. A branch that shares only its
+    /// name isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_ms: Option<i64>,
 }
 
 impl OpenPullRequest {

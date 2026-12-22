@@ -326,8 +326,14 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
     match app.fetch(FetchReq::PullRequests {
         project: fx.project.clone(),
     }) {
-        Ok(FetchBody::PullRequests { repo, pulls }) => {
+        Ok(FetchBody::PullRequests {
+            repo,
+            remote,
+            pulls,
+        }) => {
             assert_eq!(repo, "acme/widget");
+            assert_eq!(remote, "origin");
+            assert!(pulls.iter().all(|p| p.local.is_none()));
             assert_eq!(pulls[0].local_branch(), "pr-2-fix");
             assert_eq!(pulls[2].local_branch(), "feature");
             assert_eq!(pulls[0].url, "https://github.com/acme/widget/pull/2");

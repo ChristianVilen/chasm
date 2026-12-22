@@ -604,7 +604,7 @@ impl ChatView {
             new.pulls = Remote {
                 req: None,
                 answer: Some(match &fetched.body {
-                    Ok(FetchBody::PullRequests { repo, pulls }) => {
+                    Ok(FetchBody::PullRequests { repo, pulls, .. }) => {
                         Ok((repo.clone(), pulls.clone()))
                     }
                     Ok(other) => Err(format!("unexpected answer {other:?}")),
@@ -2116,6 +2116,7 @@ mod tests {
         };
         let answer = |chat: &mut ChatView, req, branches, cx: &mut Context<ChatView>| {
             let body = Ok(FetchBody::CheckoutBranches {
+                github: false,
                 branches,
                 unreachable: vec![],
             });

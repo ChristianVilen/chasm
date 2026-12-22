@@ -60,6 +60,19 @@ pub fn repo(
     }
 }
 
+/// The project's refs, with the remote and GitHub repository its pull
+/// requests are read from.
+pub fn base(
+    tools: &Tools,
+    hosts: &Hosts,
+    project: &Project,
+) -> Result<(Refs, String, Repo), String> {
+    let refs = Refs::read(tools, hosts, &project.root, REFS_TIMEOUT)?;
+    let (remote, repo) = (refs.base()).ok_or("the project has no GitHub remote")?;
+    let (remote, repo) = (remote.to_owned(), repo.clone());
+    Ok((refs, remote, repo))
+}
+
 /// Resolves checking out `pull` in `project` without changing anything.
 pub fn plan(
     tools: &Tools,

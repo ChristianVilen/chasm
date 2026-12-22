@@ -4,6 +4,7 @@
     "body": {
       "Ok": {
         "CheckoutBranches": {
+          "github": true,
           "branches": [
             {
               "name": "origin/search",

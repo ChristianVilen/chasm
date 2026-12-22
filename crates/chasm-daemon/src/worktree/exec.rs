@@ -237,6 +237,11 @@ pub(super) fn steps(
                 if warning.is_some() {
                     progress.update(shared, |row| row.warning = warning);
                 }
+                // The Index lists the worktree while hooks run, so a shell
+                // can open in it.
+                if *step == chasm_worktree::Step::Worktree && !op.request.agent {
+                    refresh(shared, &plan.main_root);
+                }
                 if *step == chasm_worktree::Step::Worktree && op.request.agent && session.is_none()
                 {
                     match attach(shared, op, plan, progress) {

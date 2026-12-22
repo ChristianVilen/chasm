@@ -826,6 +826,38 @@ fn stop_ends_the_running_hook() {
 }
 
 #[test]
+fn a_shell_opens_in_a_new_worktree_while_its_hooks_run() {
+    use chasm_protocol::layout::{LayoutAction, LayoutTarget, PlaceResource, Placement};
+    let fx = Fixture::new(60_000);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = chasm_client::new_action_id();
+    app.client.act_with_id(id, fx.create("gate-shell", false));
+    let worktree = fx.worktree("gate-shell");
+    app.wait("the worktree, its hook waiting", |app| {
+        indexed(app, index, &worktree.path)
+            && op_row(app, index, id).is_some_and(|row| row.log.iter().any(|l| l == "waiting"))
+    });
+    done(&app.act(Action::Layout(LayoutAction::Place {
+        target: LayoutTarget {
+            worktree,
+            base_rev: None,
+        },
+        resource: PlaceResource::Shell { cwd: None },
+        at: Placement::NewTab {
+            name: None,
+            activate: true,
+        },
+    })));
+    assert_eq!(
+        op_row(&app, index, id).unwrap().state,
+        WorktreeOpState::Running {}
+    );
+    fs::write(fx.dir.join("release"), "").unwrap();
+    created(&app.ack(id));
+}
+
+#[test]
 fn a_repeated_action_id_joins_the_running_operation() {
     let fx = Fixture::new(30_000);
     let action = fx.create("gate-a", true);

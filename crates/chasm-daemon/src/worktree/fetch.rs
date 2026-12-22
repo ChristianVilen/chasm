@@ -115,6 +115,7 @@ pub(crate) fn fetch(
             let found = chasm_worktree::list::checkouts(&tools, &project, *ask_remotes)
                 .map_err(internal)?;
             Ok(FetchBody::CheckoutBranches {
+                github: chasm_worktree::pr::base(&tools, shared.settings.hosts(), &project).is_ok(),
                 branches: (found.branches.into_iter())
                     .map(|b| chasm_protocol::CheckoutBranch {
                         name: b.name,
@@ -127,13 +128,15 @@ pub(crate) fn fetch(
             })
         }
         FetchReq::PullRequests { .. } => {
-            let repo = chasm_worktree::pr::repo(&tools, shared.settings.hosts(), &project, None)
-                .map_err(internal)?;
+            let (refs, remote, repo) =
+                chasm_worktree::pr::base(&tools, shared.settings.hosts(), &project)
+                    .map_err(internal)?;
             let gh = crate::publish::pr::gh_bin();
             let pulls = chasm_catalog::pulls::list_open(&tools, &gh, &repo, GH_TIMEOUT)
                 .map_err(|e| internal(e.to_string()))?;
             Ok(FetchBody::PullRequests {
                 repo: repo.to_string(),
+                remote,
                 pulls: pulls
                     .into_iter()
                     .map(|p| OpenPullRequest {
@@ -144,6 +147,10 @@ pub(crate) fn fetch(
                         draft: p.draft,
                         checks: p.checks.map(crate::publish::pr::checks),
                         review_requested: p.review_requested,
+                        local: (refs.pull_branch(&repo, &p.fork, &p.branch)).map(str::to_owned),
+                        updated_ms: chrono::DateTime::parse_from_rfc3339(&p.updated)
+                            .ok()
+                            .map(|t| t.timestamp_millis()),
                         branch: p.branch,
                         fork: p.fork,
                     })

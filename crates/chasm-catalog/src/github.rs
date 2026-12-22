@@ -466,6 +466,36 @@ impl Refs {
         found
     }
 
+    /// The local branch that is the head of a pull request to `base` from
+    /// its own branch `name`, or from that of `fork`, an owner's login. Not
+    /// one that only shares its name: that is of something else if it
+    /// tracks something else, or if the pull request is a fork's.
+    pub fn pull_branch(&self, base: &Repo, fork: &str, name: &str) -> Option<&str> {
+        if name.is_empty() {
+            return None;
+        }
+        if fork.is_empty() {
+            let tracking = self.tracking(base, name);
+            let own = self.branches.get_key_value(name).map(|(b, _)| b.as_str());
+            return tracking
+                .iter()
+                .find(|b| **b == name)
+                .or(tracking.first())
+                .copied()
+                .or_else(|| own.filter(|b| !self.has_upstream(b)));
+        }
+        let mut found: Vec<&str> = (self.branches.iter())
+            .filter(|(_, refs)| {
+                (self.remotes.get(&refs.upstream_remote)).is_some_and(|r| {
+                    r != base && r.host == base.host && r.owner.eq_ignore_ascii_case(fork)
+                }) && refs.upstream == format!("refs/remotes/{}/{name}", refs.upstream_remote)
+            })
+            .map(|(b, _)| b.as_str())
+            .collect();
+        found.sort_unstable();
+        found.first().copied()
+    }
+
     /// Whether local branch `name` exists.
     pub fn has_branch(&self, name: &str) -> bool {
         self.branches.contains_key(name)
@@ -1694,6 +1724,52 @@ local\t/srv/git/widget.git (fetch)
         assert!(refs.branch_conflicts("feat"));
         assert!(refs.branch_conflicts("feat/a/b"));
         assert!(!refs.branch_conflicts("feat-a"));
+    }
+
+    #[test]
+    fn a_pull_requests_branch_is_the_one_tracking_its_head() {
+        let tracks = |local: &str, remote: &str, name: &str| {
+            let of = format!("refs/remotes/{remote}/{name}");
+            refs_line([
+                &format!("refs/heads/{local}"),
+                "a1",
+                remote,
+                &of,
+                remote,
+                &of,
+                "",
+            ])
+        };
+        let refs = [
+            tracks("topic", "origin", "topic"),
+            tracks("mine", "origin", "renamed"),
+            tracks("other", "fork-bob", "elsewhere"),
+            tracks("pr-7-patch", "fork-bob", "patch"),
+            tracks("fix-b", "origin", "main"),
+            refs_line(["refs/heads/plain", "p1", "", "", "", "", ""]),
+        ]
+        .join("\n");
+        let refs = Refs::parse(
+            &Hosts::default(),
+            "origin\tgit@github.com:acme/widget (fetch)\n\
+             fork-bob\tgit@github.com:bob/widget (fetch)\n",
+            &refs,
+        );
+        let base = repo("acme/widget");
+        let of = |fork: &str, name: &str| refs.pull_branch(&base, fork, name);
+        assert_eq!(of("", "topic"), Some("topic"));
+        assert_eq!(of("", "renamed"), Some("mine"));
+        // Tracking nothing, the name is all there is to go by.
+        assert_eq!(of("", "plain"), Some("plain"));
+        assert_eq!(of("", "other"), None);
+        // A branch made from main isn't a pull request from main.
+        assert_eq!(of("", "main"), None);
+        assert_eq!(of("Bob", "patch"), Some("pr-7-patch"));
+        for name in ["topic", "plain"] {
+            assert_eq!(of("bob", name), None, "{name}");
+        }
+        assert_eq!(of("ann", "patch"), None);
+        assert_eq!(of("", ""), None);
     }
 
     #[test]
