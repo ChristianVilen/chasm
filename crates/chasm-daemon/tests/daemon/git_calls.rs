@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chasm_client::ctl::{Request as Ctl, Response};
-use chasm_protocol::{FetchBody, FetchReq, Topic};
+use chasm_protocol::{Action, FetchBody, FetchReq, Topic};
 use support::app::App;
 use support::live::{Live, link_script};
 use support::wait_until;
@@ -83,7 +83,10 @@ impl Fixture {
         fs::write(bin.join("git.log-path"), format!("{}\n", log.display())).unwrap();
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let path: &'static str = Box::leak(path.into_boxed_str());
-        let live = Live::with_vars(&["### respond\n"; 8], &[("PATH", path)]);
+        let live = Live::with_vars(
+            &["### respond\n"; 8],
+            &[("PATH", path), ("CHASM_TEST_PR_UNIT_MS", "50")],
+        );
         for root in &roots {
             match live.ctl(Ctl::ProjectAdd {
                 path: root.clone(),
@@ -124,13 +127,13 @@ impl Fixture {
         }
     }
 
-    fn new_session(&self, cwd: &Path) {
+    fn new_session(&self, cwd: &Path) -> chasm_model::SessionId {
         match self.live.ctl(Ctl::SessionNew {
             cwd: cwd.into(),
             harness: chasm_model::Harness::Claude,
             ask_approvals: false,
         }) {
-            Response::SessionStarted { .. } => {}
+            Response::SessionStarted { session_id, .. } => session_id.parse().unwrap(),
             other => panic!("{other:?}\n{}", self.live.log()),
         }
     }
@@ -167,6 +170,71 @@ fn cleanup_candidates_list_worktrees_once_per_project() {
     for root in &fx.roots {
         let listing = format!("-C {} worktree list", root.display());
         assert_eq!(scan.matches(&listing).count(), 1, "{listing} in {scan}");
+    }
+}
+
+/// A project whose folder was deleted has nothing to clean up: listing
+/// every project leaves it out, asking for it says why, and its failures
+/// are logged once however often it is tried.
+#[test]
+fn a_project_whose_folder_is_gone_is_said_once() {
+    let fx = Fixture::new();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("initial index", |app| {
+        app.store.get(index).is_some_and(|t| t.is_current())
+    });
+    let gone = &fx.roots[1];
+    let project = match fx.live.ctl(Ctl::ProjectAdd {
+        path: gone.clone(),
+        name: None,
+    }) {
+        Response::ProjectAdded { project_id, .. } => chasm_protocol::ProjectId(project_id),
+        other => panic!("{other:?}"),
+    };
+    fs::remove_dir_all(gone).unwrap();
+
+    let mut candidates = |project| match app.fetch(FetchReq::CleanupCandidates { project }) {
+        Ok(FetchBody::CleanupCandidates { rows, failed }) => (rows, failed),
+        other => panic!("{other:?}"),
+    };
+    let (rows, failed) = candidates(None);
+    assert_eq!(rows.len(), 1);
+    assert!(failed.is_empty(), "{failed:?}");
+    let (rows, failed) = candidates(Some(project.clone()));
+    assert!(rows.is_empty());
+    let [(of, why)] = &failed[..] else {
+        panic!("{failed:?}")
+    };
+    assert_eq!(*of, project);
+    assert!(
+        why.contains("is missing") && !why.contains("os error"),
+        "{why}"
+    );
+
+    // Finding whose session it is lists every project.
+    let session = fx.new_session(&fx.linked);
+    let tried = |command: &str| {
+        let call = format!("-C {} {command}", gone.display());
+        fs::read_to_string(&fx.log).unwrap().matches(&call).count()
+    };
+    let before = tried("worktree list");
+    for _ in 0..3 {
+        app.act(Action::SetHarness {
+            session,
+            harness: chasm_model::Harness::Claude,
+        });
+    }
+    assert!(tried("worktree list") >= before + 3);
+    // Its refs are read again by themselves.
+    let before = tried("remote -v");
+    wait_until("the missing project's refs to be tried again", || {
+        tried("remote -v") >= before + 2
+    });
+    let log = fx.live.log();
+    for what in ["list the worktrees", "read the refs"] {
+        let line = format!("cannot {what} of {}", gone.display());
+        assert_eq!(log.matches(&line).count(), 1, "{line}: {log}");
     }
 }
 

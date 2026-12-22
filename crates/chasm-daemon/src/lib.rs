@@ -44,6 +44,7 @@ pub mod db;
 mod direnv;
 pub(crate) mod discard;
 pub mod disposition;
+mod failures;
 pub mod fold;
 pub(crate) mod folder;
 pub(crate) mod fork;
@@ -195,7 +196,7 @@ pub struct Daemon {
 ///      single `LineFeed`)
 ///    - `resuming` (brief set membership checks; `resume::Permit` holds the
 ///      entry, not the mutex)
-///    - `sizes`
+///    - `sizes`, `unlisted`
 ///    - `continue_pace` (`Pace::state` mutex is a leaf lock, released before
 ///      DB/actor work; however, `Pace::begin` waits on `in_flight` while
 ///      another pass runs DB/actor I/O, so `auto_continue::pass` must never be
@@ -260,6 +261,8 @@ pub struct Shared {
     pub(crate) patches: patch_cache::PatchCache,
     /// Checkout sizes measured lately, by checkout.
     pub(crate) sizes: Mutex<cleanup::Sizes>,
+    /// The projects whose worktrees git can't list, and why, as logged.
+    pub(crate) unlisted: Mutex<failures::Failures>,
     /// What apps show, and the merge-removal checker's wake-up.
     pub(crate) merge_removals: merge_removal::State,
     /// The worktrees clients wait on for their files to change.
@@ -450,6 +453,7 @@ impl Daemon {
             retries: Arc::default(),
             patches: Default::default(),
             sizes: Mutex::default(),
+            unlisted: Mutex::default(),
             merge_removals: merge_removal::State::default(),
             watches: Arc::default(),
             merges: Default::default(),

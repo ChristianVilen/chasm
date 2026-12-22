@@ -691,7 +691,7 @@ pub(crate) fn is_default_claude_dir(dir: &Path, home: Option<&Path>) -> bool {
 }
 
 /// `path` with the home directory written `~`.
-fn tilde(path: &Path) -> String {
+pub(crate) fn tilde(path: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),

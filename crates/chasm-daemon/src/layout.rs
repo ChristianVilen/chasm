@@ -428,7 +428,10 @@ fn listed(shared: &Shared, strict: bool, profile: Option<&str>) -> Result<Vec<Li
             root: root.into(),
         };
         let worktrees = match chasm_catalog::list_worktrees(&tools, &catalog) {
-            Ok(worktrees) => worktrees,
+            Ok(worktrees) => {
+                shared.unlisted.lock().unwrap().clear(&project);
+                worktrees
+            }
             Err(e) => {
                 let message = format!(
                     "cannot list the worktrees of {}: {e}",
@@ -441,7 +444,9 @@ fn listed(shared: &Shared, strict: bool, profile: Option<&str>) -> Result<Vec<Li
                 if strict && !gone {
                     return Err(message);
                 }
-                eprintln!("chasmd: {message}");
+                if shared.unlisted.lock().unwrap().is_news(&project, &message) {
+                    eprintln!("chasmd: {message}");
+                }
                 continue;
             }
         };

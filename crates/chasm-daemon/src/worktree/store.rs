@@ -142,6 +142,32 @@ pub(crate) fn catalog_of(
     id: &ProjectId,
     deadline: Option<std::time::Instant>,
 ) -> Result<Option<Catalog>, String> {
+    load_catalog(shared, id, deadline).map_err(|e| match e {
+        LoadError::Catalog(e) => e.to_string(),
+        LoadError::Other(message) => message,
+    })
+}
+
+/// Why a project's catalog can't be loaded.
+pub(crate) enum LoadError {
+    /// Reading its repository failed.
+    Catalog(chasm_catalog::CatalogError),
+    /// Anything else, as a sentence.
+    Other(String),
+}
+
+impl From<String> for LoadError {
+    fn from(message: String) -> Self {
+        LoadError::Other(message)
+    }
+}
+
+/// [`catalog_of`], with what failed told apart.
+pub(crate) fn load_catalog(
+    shared: &Shared,
+    id: &ProjectId,
+    deadline: Option<std::time::Instant>,
+) -> Result<Option<Catalog>, LoadError> {
     let row: Option<(String, Option<String>, String, String)> = shared
         .with_db(|db| {
             db.query_row(
@@ -156,15 +182,15 @@ pub(crate) fn catalog_of(
         return Ok(None);
     };
     let Some(git_dir) = git_dir else {
-        return Err(crate::folder::no_git(&name, crate::folder::kind_of(&kind)));
+        return Err(crate::folder::no_git(&name, crate::folder::kind_of(&kind)).into());
     };
     let tools = tools(shared)?;
     let catalog =
-        Catalog::load_by(&tools, Path::new(&root), deadline).map_err(|e| e.to_string())?;
+        Catalog::load_by(&tools, Path::new(&root), deadline).map_err(LoadError::Catalog)?;
     if catalog.project.git_dir != Path::new(&git_dir) {
-        return Err(format!(
+        return Err(LoadError::Other(format!(
             "{root} is no longer in the project's repository {git_dir}"
-        ));
+        )));
     }
     Ok(Some(catalog))
 }

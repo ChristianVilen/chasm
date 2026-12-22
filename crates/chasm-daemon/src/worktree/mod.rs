@@ -123,7 +123,8 @@ pub(crate) use reconcile::sweep_trash;
 use reconcile::{expire, hook_token, running_removals, taken_by};
 use store::*;
 pub(crate) use store::{
-    catalog_of, holds, op_holds, pending, project_of, removing, rows, running_in,
+    LoadError, catalog_of, holds, load_catalog, op_holds, pending, project_of, removing, rows,
+    running_in,
 };
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);

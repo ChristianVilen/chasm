@@ -7,13 +7,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use chasm_catalog::CatalogError;
 use chasm_model::ActionId;
 use chasm_protocol::{
     CleanupCandidate, CleanupReason, FetchBody, FetchError, Hold, LinkedFolder, MergeEvidence,
     ProjectId, WorktreeAgent, WorktreeAgentState, WorktreeRef, WorktreeSize, WorktreeTerminal,
 };
 use chasm_run::run_dir;
+use rusqlite::OptionalExtension as _;
 
+use crate::worktree::LoadError;
 use crate::{Shared, now_ms};
 
 /// Activity this recent is a soft hold.
@@ -261,8 +264,10 @@ fn reasons(
 
 /// Answers `CleanupCandidates`: the worktrees of `project`, else of every
 /// project of the active profile, but main and locked ones; the lock of a checkout that never
-/// finished, which removal takes off, doesn't count. A project that can't be read is
-/// listed as failed; the others still answer.
+/// finished, which removal takes off, doesn't count. A project that can't
+/// be read is listed as failed, in words for the user; the others still
+/// answer. Asked for every project, one whose folder isn't there has
+/// nothing to clean up and isn't a failure.
 pub(crate) fn candidates(shared: &Shared, project: Option<&ProjectId>) -> FetchBody {
     let ids: Vec<ProjectId> = match project {
         Some(id) => vec![id.clone()],
@@ -281,7 +286,8 @@ pub(crate) fn candidates(shared: &Shared, project: Option<&ProjectId>) -> FetchB
     for id in ids {
         match project_candidates(shared, &id) {
             Ok(found) => rows.extend(found),
-            Err(e) => failed.push((id, e)),
+            Err(Unread::NoFolder(_)) if project.is_none() => {}
+            Err(e) => failed.push((id, e.to_string())),
         }
     }
     FetchBody::CleanupCandidates { rows, failed }
@@ -299,8 +305,77 @@ fn shown_projects(db: &rusqlite::Connection, active: &str) -> rusqlite::Result<V
     .collect()
 }
 
-fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCandidate>, String> {
-    let catalog = crate::worktree::catalog_of(shared, id, None)?.ok_or("the project is gone")?;
+/// Why a project's worktrees can't be listed; displayed, for the user.
+#[derive(Debug, PartialEq, Eq)]
+enum Unread {
+    /// Its folder isn't there: deleted, moved, or on a disk that isn't
+    /// mounted.
+    NoFolder(PathBuf),
+    Other(String),
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unread::NoFolder(root) => write!(
+                f,
+                "the project's folder {} is missing; it was moved or deleted, or its disk isn't connected",
+                crate::profile::tilde(root)
+            ),
+            Unread::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+impl Unread {
+    /// Why reading the project at `root` failed with `error`.
+    fn new(root: &Path, error: LoadError) -> Self {
+        let missing = |path: &Path| {
+            std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        };
+        if missing(root) {
+            return Unread::NoFolder(root.to_owned());
+        }
+        let folder = crate::profile::tilde(root);
+        Unread::Other(match error {
+            LoadError::Other(why) => why,
+            LoadError::Catalog(e) => match e {
+                CatalogError::NotARepository { .. } => {
+                    format!("the project's folder {folder} isn't a git repository any more")
+                }
+                CatalogError::Io { source, .. }
+                    if source.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    format!("chasm isn't allowed to read the project's folder {folder}")
+                }
+                CatalogError::TimedOut { .. } => format!("git took too long to read {folder}"),
+                CatalogError::Git { stderr, .. } if !stderr.is_empty() => {
+                    format!("git can't read {folder}: {stderr}")
+                }
+                e => format!("{folder} can't be read: {e}"),
+            },
+        })
+    }
+}
+
+fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCandidate>, Unread> {
+    let root = shared
+        .with_db(|db| {
+            db.query_row(
+                "SELECT root FROM projects WHERE project_id = ?1",
+                [&id.0],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+        })
+        .map_err(|e| Unread::Other(e.to_string()))?
+        .ok_or_else(|| Unread::Other("chasm doesn't have this project any more".into()))?;
+    read_candidates(shared, id).map_err(|e| Unread::new(Path::new(&root), e))
+}
+
+fn read_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCandidate>, LoadError> {
+    let catalog = crate::worktree::load_catalog(shared, id, None)?
+        .ok_or_else(|| "chasm doesn't have this project any more".to_owned())?;
     let project = catalog.project;
     let tools = crate::worktree::tools(shared)?;
     let config = shared.settings.config();
@@ -562,6 +637,47 @@ mod tests {
         };
         assert_eq!(ids("work"), ["p-acme", "p-new"]);
         assert_eq!(ids("personal"), ["p-new", "p-notes", "p-zed"]);
+    }
+
+    #[test]
+    fn a_project_that_cant_be_read_says_why_in_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let why = |root: &Path, e| Unread::new(root, LoadError::Catalog(e)).to_string();
+        let not_found = || CatalogError::Io {
+            context: "resolve x".into(),
+            source: std::io::ErrorKind::NotFound.into(),
+        };
+        let gone = dir.path().join("gone");
+        assert_eq!(
+            Unread::new(&gone, LoadError::Catalog(not_found())),
+            Unread::NoFolder(gone.clone())
+        );
+        let root = dir.path().display();
+        assert_eq!(
+            why(
+                dir.path(),
+                CatalogError::NotARepository {
+                    path: dir.path().into(),
+                    stderr: "fatal: not a git repository".into(),
+                }
+            ),
+            format!("the project's folder {root} isn't a git repository any more")
+        );
+        assert_eq!(
+            why(
+                dir.path(),
+                CatalogError::Io {
+                    context: "resolve x".into(),
+                    source: std::io::ErrorKind::PermissionDenied.into(),
+                }
+            ),
+            format!("chasm isn't allowed to read the project's folder {root}")
+        );
+        // Something else that isn't found leaves the folder there.
+        assert!(matches!(
+            Unread::new(dir.path(), LoadError::Catalog(not_found())),
+            Unread::Other(_)
+        ));
     }
 
     #[test]

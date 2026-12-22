@@ -387,6 +387,8 @@ struct Worker {
     inbox: Sender<InboxMsg>,
     schedule: Schedule<Key>,
     projects: HashMap<ProjectId, Project>,
+    /// The projects whose refs can't be read, and why, as logged.
+    unread: crate::failures::Failures,
     /// The last failure logged, so a repeated one isn't.
     logged: Option<String>,
     /// Hosts that don't answer the card's fields.
@@ -487,6 +489,7 @@ pub fn spawn(
             inbox,
             schedule: Schedule::default(),
             projects: HashMap::new(),
+            unread: Default::default(),
             logged: None,
             summary_hosts: Default::default(),
         };
@@ -636,14 +639,15 @@ impl Worker {
                 // is read again later, timed from when this read gave up.
                 project.failures = project.failures.saturating_add(1);
                 project.probed = Instant::now();
-                eprintln!(
-                    "chasmd: cannot read the refs of {}: {e}",
-                    project.root.display()
-                );
+                let why = format!("cannot read the refs of {}: {e}", project.root.display());
+                if self.unread.is_news(&id.0, &why) {
+                    eprintln!("chasmd: {why}");
+                }
                 return;
             }
         };
         project.failures = 0;
+        self.unread.clear(&id.0);
         project.on_github = refs.on_github();
         let repo = refs.base().map(|(_, repo)| repo.clone());
         if project.inbox_repo != repo {

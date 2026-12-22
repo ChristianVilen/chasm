@@ -212,9 +212,11 @@ impl Group {
     }
 }
 
-enum List {
-    Loading(FetchId),
-    Failed(String),
+/// Where the worktrees of the sheet's scope are.
+#[derive(Debug, PartialEq, Eq)]
+enum List<'a> {
+    Loading,
+    Failed(&'a str),
     Shown,
 }
 
@@ -234,10 +236,12 @@ pub struct Cleanup {
     /// only those.
     picked: Option<Vec<WorktreeRef>>,
     scope_open: bool,
-    list: List,
+    /// What was asked of chasmd: a project's worktrees, or with None every
+    /// project's. A scope asks for no more than it shows, so another
+    /// project that is slow or can't be read doesn't hold it up. Each
+    /// answer is the projects it couldn't list, with why.
+    lists: HashMap<Option<ProjectId>, Load<Vec<(ProjectId, String)>>>,
     rows: Vec<Row>,
-    /// Projects whose worktrees couldn't be listed, with why.
-    failed: Vec<(String, String)>,
     open: HashSet<Group>,
     run: Option<Run>,
     error: Option<String>,
@@ -269,14 +273,6 @@ impl Cleanup {
         cx.observe(index.cell(), |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let me = cx.weak_entity();
-        let list = List::Loading(hub.update(cx, |hub, _| {
-            hub.fetch_to(
-                FetchReq::CleanupCandidates { project: None },
-                me,
-                Self::fetched,
-            )
-        }));
         let mut sheet = Self {
             hub,
             index,
@@ -284,15 +280,15 @@ impl Cleanup {
             scope: None,
             picked: None,
             scope_open: false,
-            list,
+            lists: HashMap::new(),
             rows: Vec::new(),
-            failed: Vec::new(),
             open: HashSet::new(),
             run: None,
             error: None,
             focus,
         };
         sheet.set_scope(scope);
+        sheet.ask(cx);
         sheet
     }
 
@@ -300,6 +296,7 @@ impl Cleanup {
     pub fn show(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
         if self.run.is_none() {
             self.set_scope(scope);
+            self.ask(cx);
             self.pump(cx);
         }
         window.focus(&self.focus, cx);
@@ -318,6 +315,114 @@ impl Cleanup {
             }
             self.pick();
         }
+    }
+
+    /// The projects the scope shows worktrees of; None is all of them.
+    fn projects(&self) -> Vec<Option<ProjectId>> {
+        let Some(picked) = &self.picked else {
+            return vec![self.scope.clone()];
+        };
+        let mut projects = Vec::new();
+        for w in picked {
+            let project = Some(w.project.clone());
+            if !projects.contains(&project) {
+                projects.push(project);
+            }
+        }
+        projects
+    }
+
+    /// Whether `project`'s worktrees were listed, by themselves or with
+    /// every project's. That list leaves out a project whose folder is
+    /// missing, so one without a row in it is asked for by itself.
+    fn listed(&self, project: &Option<ProjectId>) -> bool {
+        let ready = |p| self.lists.get(p).is_some_and(|l| l.ready().is_some());
+        ready(project)
+            || (ready(&None)
+                && self
+                    .rows
+                    .iter()
+                    .any(|r| Some(&r.c.worktree.project) == project.as_ref()))
+    }
+
+    /// Asks chasmd for the worktrees of the scope not listed yet.
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        for project in self.projects() {
+            self.ask_for(project, cx);
+        }
+    }
+
+    fn ask_for(&mut self, project: Option<ProjectId>, cx: &mut Context<Self>) {
+        if self.listed(&project) || matches!(self.lists.get(&project), Some(Load::Pending(_))) {
+            return;
+        }
+        let me = cx.weak_entity();
+        let what = FetchReq::CleanupCandidates {
+            project: project.clone(),
+        };
+        let req = (self.hub).update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched));
+        self.lists.insert(project, Load::Pending(req));
+    }
+
+    fn list(&self) -> List<'_> {
+        let mut list = List::Shown;
+        for project in self.projects() {
+            if self.listed(&project) {
+                continue;
+            }
+            match self.lists.get(&project) {
+                Some(Load::Failed(why)) => return List::Failed(why),
+                _ => list = List::Loading,
+            }
+        }
+        list
+    }
+
+    /// Takes in the worktrees listed. One listed before keeps its row,
+    /// with its checks and selection.
+    fn add(&mut self, rows: &[CleanupCandidate]) {
+        let known: HashSet<ProjectId> = (self.rows.iter())
+            .map(|r| r.c.worktree.project.clone())
+            .collect();
+        for c in rows.iter().filter(|c| !known.contains(&c.worktree.project)) {
+            let mut row = Row::new(c.clone(), self.name(&c.worktree.project));
+            if let Some(picked) = &self.picked {
+                row.selected = picked.contains(&c.worktree) && !row.held();
+            }
+            self.rows.push(row);
+        }
+        self.rows.sort_by(|a, b| {
+            let key = |r: &Row| (r.project.to_lowercase(), r.c.worktree.project.0.clone());
+            key(a).cmp(&key(b))
+        });
+    }
+
+    fn name(&self, project: &ProjectId) -> String {
+        let name = self.names.get(project).cloned();
+        name.unwrap_or_else(|| "Project".into())
+    }
+
+    /// What to say of each project of the scope that couldn't be listed;
+    /// for worktrees picked, which of them that leaves out.
+    fn failures(&self) -> Vec<String> {
+        (self.projects().iter())
+            .filter_map(|project| self.lists.get(project)?.ready())
+            .flatten()
+            .map(|(p, why)| {
+                let name = self.name(p);
+                let Some(picked) = &self.picked else {
+                    return format!("{name}: {why}.");
+                };
+                let worktrees: Vec<&str> = (picked.iter())
+                    .filter(|w| w.project == *p)
+                    .map(|w| basename(&w.path))
+                    .collect();
+                format!(
+                    "{} in {name} can't be removed: {why}.",
+                    worktrees.join(", ")
+                )
+            })
+            .collect()
     }
 
     /// Selects the worktrees picked that nothing found holds.
@@ -356,23 +461,19 @@ impl Cleanup {
     }
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
-        if let List::Loading(req) = self.list
-            && fetched.req == req
-        {
-            match &fetched.body {
+        let asked = (self.lists.iter())
+            .find(|(_, l)| l.is(fetched.req))
+            .map(|(project, _)| project.clone());
+        if let Some(project) = asked {
+            let load = match &fetched.body {
                 Ok(FetchBody::CleanupCandidates { rows, failed }) => {
-                    let name = |p: &ProjectId| self.names.get(p).cloned().unwrap_or_default();
-                    self.rows = rows
-                        .iter()
-                        .map(|c| Row::new(c.clone(), name(&c.worktree.project)))
-                        .collect();
-                    self.failed = failed.iter().map(|(p, e)| (name(p), e.clone())).collect();
-                    self.list = List::Shown;
-                    self.pick();
+                    self.add(rows);
+                    Load::Ready(failed.clone())
                 }
-                Ok(_) => self.list = List::Failed("chasmd answered something else.".into()),
-                Err(e) => self.list = List::Failed(fetch_error(e)),
-            }
+                Ok(_) => Load::Failed("chasmd answered something else.".into()),
+                Err(e) => Load::Failed(fetch_error(e)),
+            };
+            self.lists.insert(project, load);
             self.pump(cx);
             cx.notify();
             return;
@@ -425,7 +526,7 @@ impl Cleanup {
     /// Starts the next checks: full inspections of what can be removed,
     /// the selected first, then sizes; no more than chasmd's pool runs.
     fn pump(&mut self, cx: &mut Context<Self>) {
-        if self.run.is_some() || !matches!(self.list, List::Shown) {
+        if self.run.is_some() || self.list() != List::Shown {
             return;
         }
         let pending = |r: &Row| {
@@ -890,12 +991,15 @@ impl Cleanup {
         };
         let mut projects: Vec<(&ProjectId, &String)> = self.names.iter().collect();
         projects.sort_by(|a, b| a.1.cmp(b.1));
-        let mut items = vec![(None, "All projects".to_owned(), count(None))];
+        // Until every project is listed, how many there are isn't known.
+        let all = self.listed(&None).then(|| count(None));
+        let mut items = vec![(None, "All projects".to_owned(), all)];
         for (id, name) in projects {
             if self.rows.iter().any(|r| r.c.worktree.project == *id) {
-                items.push((Some(id.clone()), name.clone(), count(Some(id))));
+                items.push((Some(id.clone()), name.clone(), Some(count(Some(id)))));
             }
         }
+        let listing = matches!(self.lists.get(&None), Some(Load::Pending(_)));
         // Deferred, so it draws over the rows and headings after it, and
         // occluding, so none of them takes its pointer.
         gpui::deferred(
@@ -930,18 +1034,26 @@ impl Cleanup {
                         .cursor_pointer()
                         .tinted()
                         .child(SharedString::from(name))
-                        .child(
+                        .children(count.map(|count| {
                             div()
                                 .text_color(style::faint())
-                                .child(SharedString::from(count.to_string())),
-                        )
+                                .child(SharedString::from(count.to_string()))
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.scope = id.clone();
                             this.scope_open = false;
+                            this.ask(cx);
                             this.pump(cx);
                             cx.notify();
                         }))
-                })),
+                }))
+                .when(listing, |d| {
+                    d.child(
+                        div()
+                            .px(style::r(10.))
+                            .child(checking("Listing other projects…", cx)),
+                    )
+                }),
         )
         .with_priority(1)
         .into_any_element()
@@ -1536,6 +1648,10 @@ impl Cleanup {
                     .when(self.run.is_none(), |d| {
                         d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                             this.scope_open = !this.scope_open;
+                            if this.scope_open {
+                                // The menu offers every project's.
+                                this.ask_for(None, cx);
+                            }
                             cx.notify();
                         }))
                     })
@@ -1571,8 +1687,8 @@ impl Cleanup {
     /// or when it failed.
     fn list_body(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut body: Vec<gpui::AnyElement> = Vec::new();
-        match &self.list {
-            List::Loading(_) => body.push(
+        match self.list() {
+            List::Loading => body.push(
                 div()
                     .px(style::r(18.))
                     .child(checking("Listing worktrees…", cx))
@@ -1594,7 +1710,8 @@ impl Cleanup {
                 for (i, r) in self.shown() {
                     groups.entry(r.group()).or_default().push(i);
                 }
-                if groups.is_empty() {
+                let failures = self.failures();
+                if groups.is_empty() && failures.is_empty() {
                     body.push(
                         div()
                             .px(style::r(18.))
@@ -1628,14 +1745,14 @@ impl Cleanup {
                         body.push(self.row(i, cx));
                     }
                 }
-                for (project, why) in &self.failed {
+                for failure in failures {
                     body.push(
                         div()
                             .px(style::r(18.))
                             .py(style::r(6.))
                             .ty(style::ty::CAPTION)
                             .text_color(style::fail())
-                            .child(SharedString::from(format!("{project}: {why}")))
+                            .child(SharedString::from(failure))
                             .into_any_element(),
                     );
                 }
@@ -1834,7 +1951,7 @@ mod tests {
         });
         let (sheet, cx) = cx.add_window_view(|window, cx| {
             let mut sheet = Cleanup::new(scope, HashMap::new(), window, cx);
-            sheet.list = List::Shown;
+            sheet.lists = HashMap::from([(None, Load::Ready(Vec::new()))]);
             sheet.rows = rows;
             sheet
         });
@@ -2034,5 +2151,156 @@ mod tests {
         ack(all[3].0, done(), cx);
         assert_eq!(finished.borrow().len(), 1);
         assert_eq!(sent(cx).len(), 4);
+    }
+
+    /// The sheet for `scope`, asking chasmd for its worktrees.
+    fn open(scope: Scope, cx: &mut TestAppContext) -> (Entity<Cleanup>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        cx.add_window_view(|window, cx| {
+            let names = [("a", "acme"), ("b", "buoy"), ("gone", "gasm")]
+                .map(|(id, name)| (ProjectId(id.into()), name.to_owned()));
+            Cleanup::new(scope, names.into(), window, cx)
+        })
+    }
+
+    /// The projects whose worktrees were asked for, None for all.
+    fn asked(cx: &mut VisualTestContext) -> Vec<(FetchId, Option<String>)> {
+        cx.update(|_, cx| {
+            (SyncHub::global(cx).read(cx).asked().iter())
+                .filter_map(|(id, req)| match req {
+                    FetchReq::CleanupCandidates { project } => {
+                        Some((*id, project.as_ref().map(|p| p.0.clone())))
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// Answers the last list asked for of `project`.
+    fn answer(
+        sheet: &Entity<Cleanup>,
+        project: Option<&str>,
+        worktrees: &[(&str, &str)],
+        failed: &[(&str, &str)],
+        cx: &mut VisualTestContext,
+    ) {
+        let (req, _) = (asked(cx).into_iter())
+            .rfind(|(_, p)| p.as_deref() == project)
+            .expect("asked");
+        let rows = (worktrees.iter())
+            .map(|(project, path)| row(project, path, false).c)
+            .collect();
+        let failed = (failed.iter())
+            .map(|(p, why)| (ProjectId((*p).into()), (*why).to_owned()))
+            .collect();
+        let body = Ok(FetchBody::CleanupCandidates { rows, failed });
+        sheet.update(cx, |sheet, cx| sheet.fetched(&Fetched { req, body }, cx));
+    }
+
+    fn paths(sheet: &Entity<Cleanup>, cx: &mut VisualTestContext) -> Vec<String> {
+        sheet.read_with(cx, |sheet, _| {
+            assert_eq!(sheet.list(), List::Shown);
+            (sheet.shown())
+                .map(|(_, r)| r.c.worktree.path.clone())
+                .collect()
+        })
+    }
+
+    fn failures(sheet: &Entity<Cleanup>, cx: &mut VisualTestContext) -> Vec<String> {
+        sheet.read_with(cx, |sheet, _| sheet.failures())
+    }
+
+    #[gpui::test]
+    fn all_projects_say_which_couldnt_be_listed(cx: &mut TestAppContext) {
+        let (sheet, cx) = open(Scope::All, cx);
+        let projects: Vec<_> = asked(cx).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(projects, [None]);
+        let failed = [("b", "git took too long to read /b")];
+        answer(&sheet, None, &[("a", "/w/a1")], &failed, cx);
+        assert_eq!(paths(&sheet, cx), ["/w/a1"]);
+        assert_eq!(
+            failures(&sheet, cx),
+            ["buoy: git took too long to read /b."]
+        );
+
+        // For one project, another's failure isn't said.
+        sheet.update_in(cx, |sheet, window, cx| {
+            sheet.show(Scope::Project(ProjectId("a".into())), window, cx)
+        });
+        assert_eq!(paths(&sheet, cx), ["/w/a1"]);
+        assert!(failures(&sheet, cx).is_empty());
+        assert_eq!(asked(cx).len(), 1, "listed already");
+    }
+
+    #[gpui::test]
+    fn a_project_waits_for_no_other_until_the_menu_offers_them(cx: &mut TestAppContext) {
+        let a = || Scope::Project(ProjectId("a".into()));
+        let (sheet, cx) = open(a(), cx);
+        let projects = |cx: &mut VisualTestContext| -> Vec<_> {
+            asked(cx).into_iter().map(|(_, p)| p).collect()
+        };
+        assert_eq!(projects(cx), [Some("a".to_owned())]);
+        answer(&sheet, Some("a"), &[("a", "/w/a1")], &[], cx);
+        assert_eq!(paths(&sheet, cx), ["/w/a1"]);
+        sheet.update(cx, |sheet, _| sheet.rows[0].selected = true);
+
+        sheet.update(cx, |sheet, cx| sheet.ask_for(None, cx));
+        assert_eq!(projects(cx)[1..], [None]);
+        // Listing the others leaves this one's rows in sight.
+        assert_eq!(paths(&sheet, cx), ["/w/a1"]);
+        let all = [("b", "/w/b1"), ("a", "/w/a1")];
+        answer(&sheet, None, &all, &[("gone", "why")], cx);
+        assert_eq!(paths(&sheet, cx), ["/w/a1"]);
+        assert!(failures(&sheet, cx).is_empty());
+        sheet.update_in(cx, |sheet, window, cx| sheet.show(Scope::All, window, cx));
+        assert_eq!(paths(&sheet, cx), ["/w/a1", "/w/b1"]);
+        assert_eq!(failures(&sheet, cx), ["gasm: why."]);
+        // The row listed first was kept, as the user left it.
+        assert!(sheet.read_with(cx, |sheet, _| sheet.rows[0].selected));
+    }
+
+    #[gpui::test]
+    fn a_picked_worktrees_own_project_failing_is_said(cx: &mut TestAppContext) {
+        let picked = vec![
+            worktree("a", "/w/a1"),
+            worktree("gone", "/w/topic"),
+            worktree("a", "/w/a2"),
+            worktree("gone", "/w/fix"),
+        ];
+        let (sheet, cx) = open(Scope::Picked(picked), cx);
+        let projects: Vec<_> = asked(cx).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(projects, [Some("a".to_owned()), Some("gone".to_owned())]);
+        let of_a = [("a", "/w/a1"), ("a", "/w/a2"), ("a", "/w/a3")];
+        answer(&sheet, Some("a"), &of_a, &[], cx);
+        // Removing now would leave out what isn't listed yet.
+        sheet.read_with(cx, |sheet, _| assert_eq!(sheet.list(), List::Loading));
+        let why = "the project's folder /gasm is missing";
+        answer(&sheet, Some("gone"), &[], &[("gone", why)], cx);
+        assert_eq!(paths(&sheet, cx), ["/w/a1", "/w/a2"]);
+        assert_eq!(
+            failures(&sheet, cx),
+            ["topic, fix in gasm can't be removed: the project's folder /gasm is missing."]
+        );
+        let selected = sheet.read_with(cx, |sheet, _| sheet.selected().count());
+        assert_eq!(selected, 2, "the others still go");
+    }
+
+    #[gpui::test]
+    fn a_project_the_whole_list_left_out_is_asked_for_itself(cx: &mut TestAppContext) {
+        let (sheet, cx) = open(Scope::All, cx);
+        answer(&sheet, None, &[("a", "/w/a1")], &[], cx);
+        assert!(failures(&sheet, cx).is_empty());
+        sheet.update_in(cx, |sheet, window, cx| {
+            sheet.show(Scope::Picked(vec![worktree("gone", "/w/fix")]), window, cx)
+        });
+        answer(&sheet, Some("gone"), &[], &[("gone", "why")], cx);
+        assert_eq!(failures(&sheet, cx), ["fix in gasm can't be removed: why."]);
+        // Every project's list says no more than it did.
+        sheet.update_in(cx, |sheet, window, cx| sheet.show(Scope::All, window, cx));
+        assert!(failures(&sheet, cx).is_empty());
     }
 }
