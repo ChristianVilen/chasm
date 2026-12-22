@@ -528,7 +528,7 @@ impl ChatView {
                         .into_iter()
                         .flatten()
                         .collect(),
-                    None => vec![std::rc::Rc::new(markup::github::parse(&text))],
+                    None => vec![std::rc::Rc::new(markup::github::parse_reply(&text))],
                 },
             };
             let mut found = Vec::new();

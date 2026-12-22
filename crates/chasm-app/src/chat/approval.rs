@@ -270,7 +270,7 @@ impl RenderOnce for Review {
             .gap(style::space::S10);
         if let Some((source, style)) = self.plan {
             let key = ("plan-document", super::model::rehash(0, &source));
-            let doc = window.use_keyed_state(key, cx, |_, _| markup::github::parse(&source));
+            let doc = window.use_keyed_state(key, cx, |_, _| markup::github::parse_reply(&source));
             body = body.child(chasm_markup_view::render(
                 doc.read(cx),
                 &style,

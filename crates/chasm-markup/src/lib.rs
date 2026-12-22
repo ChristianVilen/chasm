@@ -4,6 +4,7 @@
 //! tree without knowing the syntax it came from. The tree holds structure and
 //! semantics only, no colors, sizes or fonts.
 
+pub mod fences;
 pub mod file_links;
 pub mod github;
 pub mod highlight;

@@ -3,7 +3,7 @@
 //! Follows GitHub's comment rendering: single newlines inside a paragraph are
 //! line breaks, HTML comments are hidden, and other HTML is kept literally.
 //! [`parse_file`] renders a file in a repository, such as README.md, where a
-//! single newline is a space.
+//! single newline is a space. [`parse_reply`] reads what an agent wrote.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,12 +12,36 @@ use std::ops::Range;
 use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
 use comrak::{Arena, Options, parse_document};
 
+use crate::fences::lengthen;
 use crate::{
     AlertKind, Alignment, Block, Document, List, ListItem, Span, SpanStyle, Table, push_span,
 };
 
 pub fn parse(markdown: &str) -> Document {
     Walk::new(markdown, "\n").document()
+}
+
+/// [`parse`] for a complete reply an agent wrote, where a code block with a
+/// language inside a `markdown` block doesn't end it (see
+/// [`fences`](crate::fences)).
+pub fn parse_reply(markdown: &str) -> Document {
+    parse_reply_part(markdown, false).document
+}
+
+/// [`parse_reply`] for a reply that, while `streaming`, may go on.
+pub fn parse_reply_part(markdown: &str, streaming: bool) -> ReplyPart {
+    let (fenced, provisional) = lengthen(markdown, streaming, &options(false));
+    // Positions hold in the source as written: only fences differ.
+    ReplyPart {
+        document: Walk::new(markdown, "\n").document_of(&fenced),
+        provisional,
+    }
+}
+
+pub struct ReplyPart {
+    pub document: Document,
+    /// Whether the same text may read otherwise once the reply is complete.
+    pub provisional: bool,
 }
 
 /// [`parse`] for a prompt a person typed or pasted, which is often not
@@ -201,8 +225,14 @@ impl<'s> Walk<'s> {
     }
 
     fn document(&self) -> Document {
+        self.document_of(self.source)
+    }
+
+    /// The document `text` is, which is the source but for the length of
+    /// some fences.
+    fn document_of(&self, text: &str) -> Document {
         let arena = Arena::new();
-        let root = parse_document(&arena, self.source, &options(self.prompt));
+        let root = parse_document(&arena, text, &options(self.prompt));
         let blocks = if self.prompt {
             self.prompt_blocks(root)
         } else {

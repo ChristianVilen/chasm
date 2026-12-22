@@ -16,6 +16,7 @@ use std::rc::Rc;
 use chasm_markup_view::Part;
 use chasm_model::ItemId;
 use chasm_protocol::ItemRev;
+use markup::fences::{Fence, OpenBlock, columns, nested};
 use markup::{Block, Document};
 
 /// Items kept before the least recently used are dropped, unless the
@@ -64,6 +65,9 @@ struct Entry {
 
 struct Chunk {
     hash: u64,
+    /// Its blocks may differ once the text after it is known, or that there
+    /// is none.
+    provisional: bool,
     blocks: Vec<Block>,
 }
 
@@ -235,7 +239,7 @@ impl MarkdownCache {
         let old = self.items.remove(id);
         let mut shown = old.as_ref().and_then(|e| e.shown);
         self.pins.mark(&mut shown);
-        let ranges = chunks(text);
+        let ranges = chunks(text, streaming);
         let settled_len = if streaming {
             ranges.len().saturating_sub(1)
         } else {
@@ -253,20 +257,27 @@ impl MarkdownCache {
         // The settled chunks are the old ones, so their document is too.
         let mut same_settled = old_settled.as_ref().is_some_and(|(n, _)| *n == settled_len);
         for (i, range) in ranges.into_iter().enumerate() {
+            // Only the last chunk of a streaming text may go on.
+            let growing = streaming && i == settled_len;
             let source = &text[range];
             let h = hash(source);
-            let blocks = match old_chunks.next() {
-                Some(chunk) if chunk.hash == h => chunk.blocks,
+            let chunk = match old_chunks.next() {
+                Some(chunk) if chunk.hash == h && (growing || !chunk.provisional) => chunk,
                 _ => {
                     same_settled &= i >= settled_len;
                     #[cfg(test)]
                     {
                         self.parses += 1;
                     }
-                    markup::github::parse(source).blocks
+                    let part = markup::github::parse_reply_part(source, growing);
+                    Chunk {
+                        hash: h,
+                        provisional: part.provisional,
+                        blocks: part.document.blocks,
+                    }
                 }
             };
-            chunks.push(Chunk { hash: h, blocks });
+            chunks.push(chunk);
         }
         let (settled, tail) = if streaming {
             let settled = match old_settled {
@@ -433,53 +444,90 @@ fn hash(text: &str) -> u64 {
     h.finish()
 }
 
-/// Cuts markdown into top-level chunks that parse alone as they do in the
+/// Cuts a reply into top-level chunks that parse alone as they do in the
 /// whole text: at a blank line outside a code fence that is followed by a
 /// line starting a new block. A cut never goes inside a list, an indented
 /// block or a fence. Text that may hold a link reference definition, or an
-/// HTML block that may hold blank lines, is one chunk.
-pub fn chunks(text: &str) -> Vec<Range<usize>> {
+/// HTML block that may hold blank lines, is one chunk. So is all from a
+/// list with a markdown block in it, or with a code block that a less
+/// indented line may end, as where those end depends on the list.
+/// `streaming` text may go on.
+pub fn chunks(text: &str, streaming: bool) -> Vec<Range<usize>> {
     let whole = || std::iter::once(0..text.len()).collect();
     let mut cuts = vec![0];
-    let mut fence: Option<(u8, usize)> = None;
+    // The open block, and how far its fence is indented if maybe in a list.
+    let mut fence: Option<(OpenBlock, usize)> = None;
     let mut blank_before = false;
     // The last non-blank line was in a list or indented, or continued one.
     let mut in_list = false;
+    let mut cutting = true;
     let mut at = 0;
     for line in text.split_inclusive('\n') {
         let start = at;
         at += line.len();
-        let content = line.trim_end_matches(['\n', '\r']);
-        let indent = columns(content);
-        let trimmed = content.trim_start();
-        if let Some((ch, len)) = fence {
-            if indent < 4 && closes_fence(trimmed, ch, len) {
-                fence = None;
+        let (indent, trimmed) = indented(line);
+        if let Some((block, list_indent)) = &mut fence {
+            if trimmed.is_empty() || indent >= *list_indent {
+                if block.closes(indent, trimmed) {
+                    fence = None;
+                }
+                blank_before = false;
+                continue;
             }
-            blank_before = false;
-            continue;
+            // This may end the list, and the block with it.
+            fence = None;
+            cutting = false;
         }
         if trimmed.is_empty() {
             blank_before = true;
             continue;
         }
-        if whole_text_line(content, indent) {
+        if whole_text_line(line, indent) {
             return whole();
         }
         let list_line = indent >= 4 || is_list_marker(trimmed);
-        if blank_before && start > 0 && indent == 0 && !(in_list && list_line) {
+        if cutting && blank_before && start > 0 && indent == 0 && !(in_list && list_line) {
             cuts.push(start);
         }
         // A line right after a list's may be a lazy continuation of it.
         in_list = list_line || (in_list && (indent > 0 || !blank_before));
         blank_before = false;
+        let item = past_list_markers(trimmed);
+        if in_list
+            && (indent > 0 || item.len() < trimmed.len())
+            && Fence::opened_by(item).is_some_and(|f| f.is_markdown())
+        {
+            cutting = false;
+        }
         if indent < 4 {
-            fence = opens_fence(trimmed);
+            fence = Fence::opened_by(trimmed).map(|fence| {
+                let after = text[at..].split_inclusive('\n').map(indented);
+                let nests = nested(fence, after).applies(streaming);
+                (
+                    OpenBlock::new(fence, nests),
+                    if in_list { indent } else { 0 },
+                )
+            });
         }
     }
     let mut ranges: Vec<Range<usize>> = cuts.windows(2).map(|w| w[0]..w[1]).collect();
     ranges.push(*cuts.last().unwrap()..text.len());
     ranges
+}
+
+/// The columns `line` is indented by, and its text after that.
+fn indented(line: &str) -> (usize, &str) {
+    let line = line.trim_end_matches(['\n', '\r']);
+    (columns(line, 0), line.trim_start())
+}
+
+/// `line` after any list markers it starts with.
+fn past_list_markers(mut line: &str) -> &str {
+    while is_list_marker(line) {
+        let marker = line.find([' ', '\t']).unwrap_or(line.len());
+        line = line[marker..].trim_start();
+    }
+    line
 }
 
 /// A line outside a fence that makes the whole text one chunk.
@@ -498,35 +546,6 @@ fn whole_text_line(line: &str, indent: usize) -> bool {
     ["<!", "<pre", "<script", "<style", "<textare", "<?"]
         .iter()
         .any(|p| lower.starts_with(p))
-}
-
-/// The columns of a line's leading whitespace, tabs to the next stop of 4.
-fn columns(line: &str) -> usize {
-    let mut cols = 0;
-    for b in line.bytes() {
-        match b {
-            b' ' => cols += 1,
-            b'\t' => cols += 4 - cols % 4,
-            _ => break,
-        }
-    }
-    cols
-}
-
-fn opens_fence(line: &str) -> Option<(u8, usize)> {
-    let ch = *line.as_bytes().first()?;
-    if ch != b'`' && ch != b'~' {
-        return None;
-    }
-    let len = line.bytes().take_while(|&b| b == ch).count();
-    // A backtick fence's info string has no backticks.
-    let code_span = ch == b'`' && line[len..].contains('`');
-    (len >= 3 && !code_span).then_some((ch, len))
-}
-
-fn closes_fence(line: &str, ch: u8, len: usize) -> bool {
-    let run = line.bytes().take_while(|&b| b == ch).count();
-    run >= len && line[run..].trim().is_empty()
 }
 
 fn is_list_marker(line: &str) -> bool {
@@ -571,7 +590,7 @@ mod tests {
     }
 
     fn parts(text: &str) -> Vec<&str> {
-        chunks(text).into_iter().map(|r| &text[r]).collect()
+        chunks(text, false).into_iter().map(|r| &text[r]).collect()
     }
 
     #[test]
@@ -617,7 +636,7 @@ mod tests {
         ))
         .unwrap();
         let mut cache = MarkdownCache::default();
-        assert!(chunks(&text).len() > 10);
+        assert!(chunks(&text, false).len() > 10);
         let parsed = cache.get(&ItemId::user("k"), &text, false);
         assert_eq!(*parsed.settled, markup::github::parse(&text));
     }
@@ -734,5 +753,74 @@ mod tests {
         assert_eq!(cache.parses, 4);
         assert!(done.tail.is_none());
         assert_eq!(*done.settled, markup::github::parse(&text));
+    }
+
+    /// Every text of up to `len` of `lines`.
+    fn texts(lines: &[&str], len: usize) -> Vec<String> {
+        let mut out = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..len {
+            let to = out.len();
+            for ix in from..to {
+                for line in lines {
+                    out.push(format!("{}{line}\n", out[ix]));
+                }
+            }
+            from = to;
+        }
+        out
+    }
+
+    fn whole(parsed: &Parsed) -> Vec<Block> {
+        let tail = parsed.tail.iter().flat_map(|doc| &doc.blocks);
+        parsed.settled.blocks.iter().chain(tail).cloned().collect()
+    }
+
+    #[test]
+    fn chunks_of_drafts_parse_like_the_whole_text() {
+        let top = ["```md", "```sh", "```", "", "a"];
+        let list = ["- a", "  ```md", "  ```sh", "  ```", "", "```", "b"];
+        for text in texts(&top, 6).iter().chain(&texts(&list, 5)) {
+            for streaming in [false, true] {
+                let mut cache = MarkdownCache::default();
+                let parsed = cache.get(&ItemId::user("d"), text, streaming);
+                let part = markup::github::parse_reply_part(text, streaming);
+                assert_eq!(whole(&parsed), part.document.blocks, "{streaming} {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_streamed_draft_stays_whole() {
+        let text = "Intro\n\n```markdown\nHi\n\n```sh\na\n```\n\nmore\n\n~~~md\nx\n~~~\n```\n\n\
+                    Then\n\n```md\n```rs\nb\n```\n```\n\n- c\n\n  ```md\n  ```sh\n  d\n  ```\n  ```\n\nEnd";
+        let id = ItemId::user("d");
+        let mut cache = MarkdownCache::default();
+        let done = cache.get(&id, text, false);
+        let mut cache = MarkdownCache::default();
+        let mut settled = 0;
+        for (end, _) in text.char_indices() {
+            let parsed = cache.get(&id, &text[..end], true);
+            let part = markup::github::parse_reply_part(&text[..end], true);
+            assert_eq!(whole(&parsed), part.document.blocks, "{:?}", &text[..end]);
+            // What is settled is as it will be, and stays.
+            let blocks = &parsed.settled.blocks;
+            assert!(blocks.len() >= settled, "{:?}", &text[..end]);
+            assert_eq!(blocks[..], done.settled.blocks[..blocks.len()]);
+            settled = blocks.len();
+        }
+        assert_eq!(settled, 4);
+        assert_eq!(cache.get(&id, text, false).settled, done.settled);
+    }
+
+    #[test]
+    fn a_draft_left_open_is_read_again_when_the_reply_ends() {
+        let text = "```markdown\n```sh\na\n```\n\nText";
+        let id = ItemId::user("o");
+        let mut cache = MarkdownCache::default();
+        assert_eq!(whole(&cache.get(&id, text, true)).len(), 1);
+        let done = cache.get(&id, text, false);
+        assert_eq!(*done.settled, markup::github::parse(text));
+        assert_eq!(done.settled.blocks.len(), 2);
     }
 }

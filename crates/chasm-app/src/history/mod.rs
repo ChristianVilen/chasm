@@ -226,7 +226,8 @@ fn copied(
             None => m.text.clone(),
         },
         (None, None) => {
-            let doc = (docs.entry(m.id)).or_insert_with(|| Rc::new(markup::github::parse(&m.text)));
+            let doc =
+                (docs.entry(m.id)).or_insert_with(|| Rc::new(markup::github::parse_reply(&m.text)));
             chasm_markup_view::doc_texts(doc).join("\n")
         }
     }
@@ -2121,7 +2122,7 @@ impl HistoryBrowser {
             let doc = preview
                 .docs
                 .entry(m.id)
-                .or_insert_with(|| Rc::new(markup::github::parse(&m.text)))
+                .or_insert_with(|| Rc::new(markup::github::parse_reply(&m.text)))
                 .clone();
             chasm_markup_view::render(
                 &doc,
