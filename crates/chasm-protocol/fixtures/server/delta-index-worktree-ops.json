@@ -22,6 +22,7 @@
               "Done in 3.1s"
             ],
             "log_truncated": true,
+            "warning": "may be out of date: couldn't fetch origin/topic",
             "state": {
               "Running": {}
             },

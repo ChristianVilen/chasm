@@ -410,6 +410,7 @@ impl Op {
             can_continue,
             log: Vec::new(),
             log_truncated: false,
+            warning: None,
             started_ms: self.started_ms,
         }
     }
@@ -524,12 +525,17 @@ fn held_changed(shared: &Shared, session: Option<SessionId>) {
 
 /// Handles a worktree action from `conn`: answers it now when it is
 /// decided or rejected, or starts a run, or joins it to the same run
-/// already going. Returns without waiting for the run, for GitHub or for
-/// a branch's name: a pull request is looked up, and a create without a
-/// name planned, on a thread of its own.
+/// already going. Returns without waiting for the run, for GitHub, for a
+/// git remote or for a branch's name: a create that may ask one of them
+/// is planned on a thread of its own.
 pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
     let conn = &Reply::Conn(conn.clone());
-    if matches!(action, Action::CreateWorktree { pr: Some(_), .. }) || named_on_plan(action) {
+    let asks_remote = match action {
+        // `<remote>/<branch>` perhaps.
+        Action::CreateWorktree { pr, name, .. } => pr.is_some() || name.contains('/'),
+        _ => false,
+    };
+    if asks_remote || named_on_plan(action) {
         let (thread_shared, thread_conn, thread_action) =
             (shared.clone(), conn.clone(), action.clone());
         let spawned = thread::Builder::new()

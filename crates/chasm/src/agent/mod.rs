@@ -186,7 +186,7 @@ enum Command {
         /// Create a worktree on this branch for it, running the project's
         /// .chasm.yaml hooks: a new branch, unless a local one has the
         /// name. `origin/<branch>` makes a local branch tracking the
-        /// remote's, as last fetched
+        /// remote's, fetched first
         #[arg(long, conflicts_with = "worktree", group = "create")]
         branch: Option<String>,
         /// Create a worktree for this GitHub pull request instead (a

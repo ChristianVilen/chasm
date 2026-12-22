@@ -75,8 +75,6 @@ Once your project is open:
 2. In the composer footer, choose your agent harness, model, mode, or reasoning effort if you want to change the defaults. Before sending your first message, `⇧Tab` cycles through available agents; once a session has started, `⇧Tab` cycles its mode.
 3. Type your prompt and press `Enter`.
 
-To start a chat in a separate [worktree](/worktrees/#from-the-terminal), run `chasm add fix-login` from your git repository.
-
 A few composer tips right away:
 - Type `@` to mention files from the current worktree.
 - Type `/` at the start of a message for slash commands and skills.

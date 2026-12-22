@@ -15,8 +15,8 @@ use crate::{act, layout};
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// The branch: an existing local one, `origin/<branch>` for a remote's
-    /// as last fetched, or the name of a new one
+    /// The branch: an existing local one, `origin/<branch>` for a remote's,
+    /// fetched first, or the name of a new one
     branch: String,
     /// The revision a new branch starts from, such as a branch or
     /// origin/main; by default the project's base_branch, else the current
@@ -78,7 +78,7 @@ pub fn run(paths: &ChannelPaths, args: Args) -> Result<()> {
     };
     crate::daemon::ensure_started(paths)?;
     let project = act::project_id(paths, &start)?;
-    note_new_branch(&start, &name);
+    let mut told = Told::of(&start, &name);
 
     let switch = !args.background && crate::agent::me().is_none();
     let mut chasmd = Chasmd::connect(paths)?;
@@ -109,10 +109,11 @@ pub fn run(paths: &ChannelPaths, args: Args) -> Result<()> {
             eprintln!("chasm: created, but not shown in the app: {e:#}");
         }
     };
-    let mut told = 0;
+    let mut steps = 0;
     let mut shown = false;
     let result = chasmd.act_worktree(id, action, |op| {
-        tell_steps(op, &mut told);
+        tell_steps(op, &mut steps);
+        told.warn(op);
         // Its chat shows the rest of the setup.
         if switch && !shown && op.session.is_some() {
             shown = true;
@@ -127,6 +128,7 @@ pub fn run(paths: &ChannelPaths, args: Args) -> Result<()> {
             if switch && !shown {
                 show(&path);
             }
+            told.created();
             if let Some(chosen) = chosen {
                 eprintln!("agent: {}", chosen.describe());
             }
@@ -180,11 +182,49 @@ pub fn retry_help(op: &WorktreeOpRow) -> String {
     help
 }
 
-/// Prints what else the new branch `name` of the repository at `root` may
-/// have been meant as.
-pub fn note_new_branch(root: &Path, name: &str) {
-    let tools = chasm_catalog::Tools::inherit();
-    if let Ok(Some(note)) = chasm_worktree::create::new_branch_note(&tools, root, name) {
-        eprintln!("note: {note}");
+/// What a create tells the user on stderr of its branch.
+pub struct Told {
+    root: PathBuf,
+    name: String,
+    note: Option<String>,
+    warned: bool,
+}
+
+impl Told {
+    /// Before the create of `name` in the repository at `root`.
+    pub fn of(root: &Path, name: &str) -> Self {
+        let tools = chasm_catalog::Tools::inherit();
+        Self {
+            root: root.to_owned(),
+            name: name.to_owned(),
+            note: chasm_worktree::create::new_branch_note(&tools, root, name)
+                .ok()
+                .flatten(),
+            warned: false,
+        }
+    }
+
+    /// Prints `op`'s warning, once.
+    pub fn warn(&mut self, op: &WorktreeOpRow) {
+        if let Some(warning) = &op.warning
+            && !self.warned
+        {
+            self.warned = true;
+            eprintln!("warning: {warning}");
+        }
+    }
+
+    /// Once created, prints what else the new branch may have been meant
+    /// as. Not where the name was a remote's branch after all.
+    pub fn created(&self) {
+        if let Some(note) = &self.note
+            && chasm_worktree::create::is_branch(
+                &chasm_catalog::Tools::inherit(),
+                &self.root,
+                &self.name,
+            )
+        {
+            eprintln!("note: {note}");
+        }
     }
 }

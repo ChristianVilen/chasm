@@ -1425,7 +1425,8 @@ pub enum WorktreeStage {
     /// The request couldn't be planned: a bad or taken branch name, a
     /// path in use, a configuration that doesn't parse.
     Plan,
-    /// Fetching a pull request's branches, or adding its remote, failed.
+    /// Fetching a pull request's or a remote's branch, or adding a pull
+    /// request's remote, failed.
     Fetch,
     /// Creating the branch or worktree failed.
     Create,

@@ -89,7 +89,9 @@ impl Policy {
                 }
             }
             // Posted as they come, not in bursts.
-            AttentionEdge::Notice { .. } | AttentionEdge::WorktreeRemoved { .. } => {}
+            AttentionEdge::Notice { .. }
+            | AttentionEdge::WorktreeRemoved { .. }
+            | AttentionEdge::WorktreeWarning { .. } => {}
         }
     }
 

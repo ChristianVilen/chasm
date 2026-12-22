@@ -298,9 +298,8 @@ pub(super) fn new_worktree(
         .ok()
         .filter(|w| w.project == project && cwd.starts_with(&w.path))
         .map(|_| cwd.to_string_lossy().into_owned());
-    if let Some(root) = ctx.agents.roots.get(&project) {
-        crate::add::note_new_branch(std::path::Path::new(root), &name);
-    }
+    let root = ctx.agents.roots.get(&project).cloned().unwrap_or_default();
+    let mut told = crate::add::Told::of(std::path::Path::new(&root), &name);
     let action = Action::CreateWorktree {
         start,
         project,
@@ -315,7 +314,7 @@ pub(super) fn new_worktree(
         model,
         effort,
     };
-    let session = match ctx.chasmd.act_with_id(id, action)? {
+    let session = match (ctx.chasmd).act_worktree(id, action, |op| told.warn(op))? {
         ActResult::Done {
             created:
                 Some(Created::Worktree {
@@ -345,6 +344,7 @@ pub(super) fn new_worktree(
             bail!("{message}")
         }
     };
+    told.created();
     ctx.refresh()?;
     let agent = ctx.agent(session)?;
     // With --json the digest, or the sent result, is the only output.

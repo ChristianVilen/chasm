@@ -23,8 +23,22 @@ Each worktree holds its own tabs, agents, and terminals, and displays its branch
 Open a new worktree from a project's menu or the command palette. You can:
 
 - **Start a new branch** from your repository's default base branch (or another branch you pick).
-- **Check out an existing branch** by typing its local name or `origin/<branch>` in the branch field. Leave the base blank.
+- **Check out an existing branch** by entering its local name and choosing **Use that branch**, or enter a [remote branch](#checking-out-a-remote-branch) such as `origin/search`.
 - **Skip naming the branch:** if you create a worktree along with an initial agent prompt and leave the branch name blank, Chasm generates a short branch name from your prompt automatically.
+
+### Checking out a remote branch
+
+1. Press `⌘N` on macOS or `Ctrl+Alt+N` on Linux, or choose **New worktree** from the command palette.
+2. In the field that says **named on send**, type `origin/search`. Leave the **from** field untouched.
+3. Write your first prompt and press `Enter`.
+
+Chasm opens a worktree on a local `search` branch that tracks `origin/search`. The default merge target is the project's main branch. If you already have a local `search` branch, enter `search` and choose **Use that branch**.
+
+Chasm fetches the branch first, so you get its latest commits. If the fetch fails, such as when you're offline, Chasm uses the copy you fetched before and warns that it may be out of date.
+
+You can replace `origin` with any remote. If `origin` has no such branch, Chasm stops. With other remotes, it creates a local branch with the full name, such as `team/search`.
+
+Branch checkout works on any git host. [Pull request checkout](#checking-out-pull-requests) requires GitHub.
 
 ### From the terminal
 
@@ -35,26 +49,13 @@ chasm add fix-login
 chasm add update-docs -p "Document the login flow"
 ```
 
-Choose a preset with `-a <preset>` or a harness with `--harness codex`. Use `--no-agent` to open a shell instead.
+Choose a preset with `-a <preset>` or a harness with `--harness codex`. To check out a remote branch and open a shell without an agent, run `chasm add origin/search --no-agent`.
 
 The app switches to the worktree unless you pass `--background` or an agent runs the command. Only the worktree path goes to stdout.
 
 With a plain name like `fix-login`, Chasm checks out the local branch if it exists. Otherwise it creates a branch and prints a note if a remote has a branch with the same name.
 
-### Checking out a remote branch
-
-To work on a colleague's branch, fetch it first. Chasm doesn't fetch for you.
-
-```sh
-git fetch origin
-chasm add origin/search
-```
-
-This creates a local `search` branch that tracks `origin/search`. If you already have a local `search` branch, use `chasm add search`. Omit `--base` when checking out a remote branch. The default merge target is the project's main branch.
-
-You can use any remote in place of `origin`. If you haven't fetched the branch, Chasm stops for a configured `origin`. With other remotes, it creates a new local branch with the full name (such as `team/search`) and prints a note.
-
-The same syntax works in the app's branch field and with `chasm agent new --branch`. Branch checkout works on any git host. [Pull request checkout](#checking-out-pull-requests) requires GitHub.
+For a remote branch, run `chasm add origin/search` without `--base`. The same syntax works with `chasm agent new --branch`.
 
 ### Worktree setup
 

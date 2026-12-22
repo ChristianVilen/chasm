@@ -762,6 +762,9 @@ pub struct WorktreeOpRow {
     /// Older lines were dropped from `log`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub log_truncated: bool,
+    /// What the user should know of a step that went on regardless.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     /// When its current or last run started.
     pub started_ms: i64,
 }

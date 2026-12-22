@@ -478,6 +478,7 @@ mod tests {
                     can_continue: true,
                     log: Vec::new(),
                     log_truncated: false,
+                    warning: None,
                     started_ms: 0,
                 })),
             });

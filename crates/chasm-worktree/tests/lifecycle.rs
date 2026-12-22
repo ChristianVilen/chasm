@@ -161,8 +161,10 @@ impl Sandbox {
             on_spawn: &mut |_| {},
         };
         for i in from..plan.steps.len() {
-            if let Err(e) = plan.run(i, &mut ctx) {
-                return (lines, Err((i, e)));
+            match plan.run(i, &mut ctx) {
+                Ok(None) => {}
+                Ok(Some(warning)) => (ctx.on_line)(&format!("chasm warns: {warning}")),
+                Err(e) => return (lines, Err((i, e))),
             }
         }
         (lines, Ok(()))
@@ -2480,7 +2482,7 @@ fn a_remotes_branch_is_refused_where_it_would_be_another() {
     let err = plan_named(&sb, "origin/topic", Some("main")).unwrap_err();
     assert!(err.contains("takes no base"), "{err}");
     let err = plan_named(&sb, "origin/typo", None).unwrap_err();
-    assert!(err.contains("git fetch origin"), "{err}");
+    assert!(err.contains("origin has no branch typo"), "{err}");
     sb.git(&sb.root, &["remote", "set-head", "origin", "main"]);
     let err = plan_named(&sb, "origin/HEAD", None).unwrap_err();
     assert!(err.contains("isn't a branch"), "{err}");
@@ -2504,7 +2506,7 @@ fn a_remotes_name_can_also_prefix_local_branches() {
     let plan = plan_named(&sb, "team/mine", None).unwrap();
     assert_eq!(plan.branch, "team/mine");
     let note = create::new_branch_note(&sb.tools, &sb.root, "team/mine").unwrap();
-    assert!(note.unwrap().contains("git fetch team"));
+    assert!(note.unwrap().contains("team has no branch mine"));
     assert!(matches!(plan.source, create::Source::NewBranch { .. }));
     let plan = plan_named(&sb, "group/core/topic", None).unwrap();
     assert_eq!(plan.branch, "topic");
@@ -2516,4 +2518,70 @@ fn a_remotes_name_can_also_prefix_local_branches() {
     sb.git(&sb.root, &["branch", "team/topic", "main"]);
     let plan = plan_named(&sb, "team/topic", None).unwrap();
     assert_eq!(plan.source, create::Source::Existing);
+}
+
+/// Commits to `branch` of the remote `name` behind the repository's back;
+/// the new tip.
+fn push_elsewhere(sb: &Sandbox, name: &str, branch: &str) -> String {
+    let clone = sb.base().join(format!("{name}-clone"));
+    let remote = sb.base().join(format!("{name}.git"));
+    let args = ["clone", "-q", "-b", branch];
+    let paths = [remote.to_str().unwrap(), clone.to_str().unwrap()];
+    sb.git(&sb.base(), &[&args[..], &paths[..]].concat());
+    sb.git(&clone, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    sb.git(&clone, &["push", "-q"]);
+    sb.git(&clone, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_remotes_branch_is_fetched_before_it_is_checked_out() {
+    let sb = Sandbox::new("");
+    fetched_branch(&sb, "origin", "topic");
+    let tip = push_elsewhere(&sb, "origin", "topic");
+    assert_ne!(sb.git(&sb.root, &["rev-parse", "origin/topic"]), tip);
+    let plan = plan_named(&sb, "origin/topic", None).unwrap();
+    let (lines, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), tip);
+    assert!(!lines.iter().any(|l| l.starts_with("chasm warns: ")));
+
+    // One never fetched is found on the remote. The end of a longer name
+    // isn't it.
+    let origin = sb.base().join("origin.git");
+    sb.git(&origin, &["branch", "nested/late", &tip]);
+    let err = plan_named(&sb, "origin/late", None).unwrap_err();
+    assert!(err.contains("has no branch late"), "{err}");
+    let plan = plan_named(&sb, "origin/nested/late", None).unwrap();
+    sb.create(&plan, 0).1.unwrap();
+    assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), tip);
+}
+
+#[test]
+fn an_unreachable_remotes_branch_is_the_copy_fetched_before() {
+    let sb = Sandbox::new("");
+    fetched_branch(&sb, "origin", "topic");
+    let gone = sb.base().join("gone.git");
+    sb.git(
+        &sb.root,
+        &["remote", "set-url", "origin", gone.to_str().unwrap()],
+    );
+    let plan = plan_named(&sb, "origin/topic", None).unwrap();
+    let (lines, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert!(
+        lines.iter().any(|l| l.starts_with("chasm warns: ")),
+        "{lines:?}"
+    );
+    assert_eq!(
+        sb.git(&plan.path, &["rev-parse", "HEAD"]),
+        sb.git(&sb.root, &["rev-parse", "origin/topic"])
+    );
+
+    // With no copy there is nothing to check out, and git says why.
+    let err = plan_named(&sb, "origin/other", None).unwrap_err();
+    assert!(err.contains("gone.git"), "{err}");
+    // Under another remote's name, it is a new branch as ever.
+    sb.git(&sb.root, &["remote", "rename", "origin", "team"]);
+    let plan = plan_named(&sb, "team/other", None).unwrap();
+    assert!(matches!(plan.source, create::Source::NewBranch { .. }));
 }

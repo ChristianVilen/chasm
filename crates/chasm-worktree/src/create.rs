@@ -2,9 +2,10 @@
 //! the config before anything changes, then its steps run one at a time,
 //! so a caller can record each and run a failed one again.
 //!
-//! The steps are: for a pull request, fetching it; the git worktree (on a
-//! new branch from a base, on an existing branch, on a pull request's
-//! head, or restored from a snapshot), the config's files, each
+//! The steps are: for a pull request or a remote's branch, fetching it;
+//! the git worktree (on a new branch from a base, on an existing branch,
+//! on a pull request's head, or restored from a snapshot), the config's
+//! files, each
 //! `post_create` hook, then, for a worktree created without a branch name,
 //! naming its branch. A failed step leaves what the earlier ones made.
 //! Running the worktree step again finds the worktree it made.
@@ -21,6 +22,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use chasm_catalog::{Project, Tools};
 use serde::{Deserialize, Serialize};
@@ -34,8 +36,8 @@ use crate::panes::PaneLayout;
 #[derive(Clone, Debug)]
 pub struct CreateRequest<'a> {
     /// The branch: checked out if it exists, else created from `base`.
-    /// `<remote>/<branch>`, as fetched from a remote, makes the local
-    /// `<branch>` tracking it.
+    /// `<remote>/<branch>` makes the local `<branch>` tracking the
+    /// remote's.
     /// `None` makes a new branch named `generated`, else a temporary one,
     /// named later.
     pub branch: Option<&'a str>,
@@ -60,12 +62,9 @@ pub enum Source {
     NewBranch { base: String, commit: String },
     /// The existing local branch.
     Existing,
-    /// A new branch at `commit`, tracking `head_ref` of `remote`.
-    RemoteBranch {
-        remote: String,
-        head_ref: String,
-        commit: String,
-    },
+    /// A new branch tracking `head_ref` of `remote`, at the commit it has
+    /// once fetched.
+    RemoteBranch { remote: String, head_ref: String },
     /// An existing local branch at a recorded path. No setup steps.
     Recreate,
     /// A new branch at a snapshot's HEAD, with its index and working files
@@ -104,6 +103,10 @@ pub enum Step {
     Fetch {
         number: u64,
     },
+    /// A remote's branch, `<remote>/<branch>`, fetched.
+    FetchBranch {
+        name: String,
+    },
     Worktree,
     /// A snapshot's working files and index, written into the new
     /// worktree; run again on a retry, so a restore cut short completes.
@@ -123,6 +126,7 @@ impl Step {
     pub fn label(&self) -> String {
         match self {
             Step::Fetch { number } => format!("Fetch #{number}"),
+            Step::FetchBranch { name } => format!("Fetch {name}"),
             Step::Worktree => "Create worktree".into(),
             Step::Restore => "Restore files".into(),
             Step::Files => "Copy and link files".into(),
@@ -278,12 +282,7 @@ pub fn plan_with_config(
     };
     let named = branch;
     let branch = fetched.as_ref().map_or(branch, |f| f.head_ref.as_str());
-    let source = if let Some(RemoteBranch {
-        remote,
-        head_ref,
-        commit,
-    }) = &fetched
-    {
+    let source = if let Some(RemoteBranch { remote, head_ref }) = &fetched {
         if request.base.is_some() {
             return Err(format!(
                 "{named} is checked out as it is on {remote}, so it takes no base"
@@ -303,7 +302,6 @@ pub fn plan_with_config(
         Source::RemoteBranch {
             remote: remote.clone(),
             head_ref: head_ref.clone(),
-            commit: commit.clone(),
         }
     } else if local {
         if let Some(w) = worktrees.iter().find(|w| w.branch_name() == Some(branch)) {
@@ -342,50 +340,83 @@ pub fn plan_with_config(
     if temporary {
         plan.steps.push(Step::Name);
     }
+    if fetched.is_some() {
+        let name = named.to_owned();
+        plan.steps.insert(0, Step::FetchBranch { name });
+    }
     Ok(plan)
 }
 
-/// A remote's branch, as last fetched.
+/// How long asking a remote for a branch may take.
+const REMOTE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A remote's branch.
 struct RemoteBranch {
     remote: String,
     head_ref: String,
-    commit: String,
 }
 
-/// The fetched branch `name` names as `<remote>/<branch>`. `None` if it
-/// starts with no remote's name, or that remote has no such branch: a
-/// remote may be called what the user also prefixes branches with. Only
-/// `origin/` is never taken for such a prefix, and fails.
+/// The branch `name` names as `<remote>/<branch>`: one fetched before,
+/// else one the remote says it has. `None` if it starts with no remote's
+/// name, or that remote has no such branch or doesn't answer: a remote may
+/// be called what the user also prefixes branches with. Only `origin/` is
+/// never taken for such a prefix, and fails.
 fn remote_branch(tools: &Tools, root: &Path, name: &str) -> Result<Option<RemoteBranch>, String> {
-    let remotes = git::text(tools, root, ["remote"])?;
-    let mut unfetched = None;
-    for remote in remotes.lines() {
+    for remote in git::text(tools, root, ["remote"])?.lines() {
         let Some(head_ref) = name.strip_prefix(remote).and_then(|n| n.strip_prefix('/')) else {
             continue;
         };
         // `<remote>/HEAD` points at a branch rather than being one.
-        let commit = match head_ref {
-            "HEAD" => None,
-            _ => git::commit(tools, root, &format!("refs/remotes/{name}"))?,
+        let found = if head_ref == "HEAD" {
+            Err("origin/HEAD isn't a branch; name the one it points to".to_owned())
+        } else if tracked(tools, root, remote, head_ref)? {
+            Ok(true)
+        } else {
+            has_branch(tools, root, remote, head_ref)
         };
-        if let Some(commit) = commit {
-            return Ok(Some(RemoteBranch {
-                remote: remote.to_owned(),
-                head_ref: head_ref.to_owned(),
-                commit,
-            }));
-        }
-        if remote == "origin" {
-            unfetched = Some(head_ref);
+        match found {
+            Ok(true) => {
+                return Ok(Some(RemoteBranch {
+                    remote: remote.to_owned(),
+                    head_ref: head_ref.to_owned(),
+                }));
+            }
+            Ok(false) if remote == "origin" => {
+                return Err(format!("origin has no branch {head_ref}"));
+            }
+            Err(e) if remote == "origin" => return Err(e),
+            Ok(false) | Err(_) => {}
         }
     }
-    match unfetched {
-        Some("HEAD") => Err("origin/HEAD isn't a branch; name the one it points to".into()),
-        Some(head_ref) => Err(format!(
-            "no branch {head_ref} was fetched from origin; run `git fetch origin` and try again"
-        )),
-        None => Ok(None),
-    }
+    Ok(None)
+}
+
+/// Whether `branch` of `remote` was fetched before.
+fn tracked(tools: &Tools, root: &Path, remote: &str, branch: &str) -> Result<bool, String> {
+    Ok(git::commit(tools, root, &format!("refs/remotes/{remote}/{branch}"))?.is_some())
+}
+
+/// Asks `remote` whether it has `branch`.
+fn has_branch(tools: &Tools, root: &Path, remote: &str, branch: &str) -> Result<bool, String> {
+    let mut cmd = git::command(tools, root);
+    // A remote asking for credentials fails rather than waits.
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null());
+    let full = format!("refs/heads/{branch}");
+    let listed = git::run_with_by(
+        cmd,
+        ["ls-remote", remote, full.as_str()],
+        Some(Instant::now() + REMOTE_TIMEOUT),
+    )?;
+    // A pattern matches the end of a ref's name too.
+    Ok(String::from_utf8_lossy(&listed)
+        .lines()
+        .any(|l| l.split_once('\t').is_some_and(|(_, name)| name == full)))
+}
+
+/// Whether the repository at `root` has the local branch `name`.
+pub fn is_branch(tools: &Tools, root: &Path, name: &str) -> bool {
+    git::branch_exists(tools, root, name).unwrap_or(false)
 }
 
 /// What `branch` may have been meant as where it names a new branch: a
@@ -411,8 +442,7 @@ pub fn new_branch_note(tools: &Tools, root: &Path, branch: &str) -> Result<Optio
             && let Some(rest) = branch.strip_prefix(&format!("{remote}/"))
         {
             return Ok(Some(format!(
-                "{branch} is a new branch: no {rest} was fetched from {remote}; \
-                 if you meant that one, run `git fetch {remote}` first"
+                "{branch} is a new branch: {remote} has no branch {rest}, or didn't answer"
             )));
         }
     }
@@ -664,10 +694,12 @@ impl CreatePlan {
         }
     }
 
-    /// Runs step `index`.
-    pub fn run(&self, index: usize, ctx: &mut StepCtx<'_>) -> Result<(), StepError> {
+    /// Runs step `index`. One that went on although something was amiss
+    /// returns what the user should know of it.
+    pub fn run(&self, index: usize, ctx: &mut StepCtx<'_>) -> Result<Option<String>, StepError> {
         match &self.steps[index] {
             Step::Fetch { .. } => self.fetch(ctx),
+            Step::FetchBranch { .. } => return self.fetch_branch(ctx),
             Step::Worktree => self.worktree(ctx).map_err(StepError::failed),
             Step::Restore => self.restore(ctx).map_err(StepError::failed),
             Step::Files => self.files(ctx).map_err(StepError::failed),
@@ -690,6 +722,7 @@ impl CreatePlan {
                 "naming the branch takes a name; use rename_branch",
             )),
         }
+        .map(|()| None)
     }
 
     /// The last step of a worktree made on a temporary branch: renames
@@ -821,11 +854,8 @@ impl CreatePlan {
                     ],
                 )?;
             }
-            Source::RemoteBranch {
-                remote,
-                head_ref,
-                commit,
-            } => {
+            Source::RemoteBranch { remote, head_ref } => {
+                let commit = format!("refs/remotes/{remote}/{head_ref}");
                 (ctx.on_line)(&format!(
                     "git worktree add -b {} from {remote}/{head_ref}",
                     self.branch
@@ -970,9 +1000,7 @@ impl CreatePlan {
         }
         match &self.source {
             Source::NewBranch { base, .. } => self.record_base(tools, base),
-            Source::RemoteBranch {
-                remote, head_ref, ..
-            } => {
+            Source::RemoteBranch { remote, head_ref } => {
                 let b = &self.branch;
                 for (key, value) in [
                     (format!("branch.{b}.remote"), remote.clone()),
@@ -1058,7 +1086,7 @@ impl CreatePlan {
                 Some(_) => return Err(mismatch()),
             }
         }
-        let mut fetches = vec![(remote, vec![head_ref])];
+        let mut fetches = vec![(remote, vec![head_ref.as_str()])];
         if base_remote == remote {
             if base_ref != head_ref {
                 fetches[0].1.push(base_ref);
@@ -1067,21 +1095,48 @@ impl CreatePlan {
             fetches.push((base_remote, vec![base_ref]));
         }
         for (remote, branches) in fetches {
-            let refspecs = branches
-                .iter()
-                .map(|b| format!("+refs/heads/{b}:refs/remotes/{remote}/{b}"));
-            let names: Vec<&str> = branches.iter().map(|b| b.as_str()).collect();
-            let label = format!("git fetch {remote} {}", names.join(" "));
-            (ctx.on_line)(&label);
-            let mut cmd = git::command(tools, root);
-            // A remote asking for credentials fails rather than waits.
-            cmd.env("GIT_TERMINAL_PROMPT", "0")
-                .args(["fetch", "--no-tags", remote])
-                .args(refspecs)
-                .stdin(std::process::Stdio::null());
-            crate::hooks::watch(cmd, &label, ctx)?;
+            self.fetch_from(remote, &branches, ctx)?;
         }
         Ok(())
+    }
+
+    /// Fetches the remote's branch the worktree is for. The copy fetched
+    /// before stands in, with a warning, where that fails: offline, say.
+    fn fetch_branch(&self, ctx: &mut StepCtx<'_>) -> Result<Option<String>, StepError> {
+        let Source::RemoteBranch { remote, head_ref } = &self.source else {
+            return Err(StepError::failed("only a remote's branch is fetched"));
+        };
+        let Err(e) = self.fetch_from(remote, &[head_ref], ctx) else {
+            return Ok(None);
+        };
+        let have = tracked(ctx.tools, &self.main_root, remote, head_ref);
+        if e.kind == hooks::FailKind::Stopped || !have.map_err(StepError::failed)? {
+            return Err(e);
+        }
+        Ok(Some(format!(
+            "may be out of date: couldn't fetch {remote}/{head_ref}"
+        )))
+    }
+
+    /// Fetches `branches` of `remote` into their remote-tracking refs.
+    fn fetch_from(
+        &self,
+        remote: &str,
+        branches: &[&str],
+        ctx: &mut StepCtx<'_>,
+    ) -> Result<(), StepError> {
+        let refspecs = branches
+            .iter()
+            .map(|b| format!("+refs/heads/{b}:refs/remotes/{remote}/{b}"));
+        let label = format!("git fetch {remote} {}", branches.join(" "));
+        (ctx.on_line)(&label);
+        let mut cmd = git::command(ctx.tools, &self.main_root);
+        // A remote asking for credentials fails rather than waits.
+        cmd.env("GIT_TERMINAL_PROMPT", "0")
+            .args(["fetch", "--no-tags", remote])
+            .args(refspecs)
+            .stdin(std::process::Stdio::null());
+        crate::hooks::watch(cmd, &label, ctx)
     }
 
     /// What workmux records as the branch's base, for diffs and merges.

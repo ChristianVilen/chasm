@@ -64,6 +64,9 @@ pub enum AttentionEdge {
         branch: String,
         pr: u64,
     },
+    /// Something the user should know of a worktree operation that went on
+    /// regardless, once each.
+    WorktreeWarning { text: String },
 }
 
 /// A fetch's result.
@@ -240,6 +243,36 @@ impl SyncState {
         self.archive_revision
     }
 
+    /// Raises an edge for each worktree operation `event` brings a warning
+    /// its row didn't have.
+    fn warn_of_worktrees(&mut self, event: &Event) {
+        let Event::Topic {
+            handle,
+            msg: ServerMsg::Delta { ops, .. },
+        } = event
+        else {
+            return;
+        };
+        for op in ops {
+            let Op::Upsert(row) = op else { continue };
+            let Row::WorktreeOp(new) = &**row else {
+                continue;
+            };
+            let Some(text) = &new.warning else { continue };
+            let known = match self.view(*handle) {
+                Some((View::Index(rows), _)) => matches!(
+                    rows.get(&Key::WorktreeOp { id: new.id }),
+                    Some(Row::WorktreeOp(old)) if old.warning.is_some()
+                ),
+                _ => false,
+            };
+            if !known {
+                self.edges
+                    .push(AttentionEdge::WorktreeWarning { text: text.clone() });
+            }
+        }
+    }
+
     fn touches_archive(&self, event: &Event) -> bool {
         let Event::Topic { handle, msg } = event else {
             return false;
@@ -398,6 +431,7 @@ impl SyncState {
             },
             _ => None,
         };
+        self.warn_of_worktrees(&event);
         let snapshot = is_snapshot(&event);
         let touches_archive = self.touches_archive(&event);
         match self.store.apply(event) {
@@ -881,6 +915,48 @@ pub(crate) mod tests {
         state.apply(raised("c"));
         state.apply(Event::State(ConnState::Disconnected));
         assert!(state.take_changes().edges.is_empty());
+    }
+
+    #[test]
+    fn a_worktrees_warning_is_raised_once() {
+        use chasm_protocol::{WorktreeOpKind, WorktreeOpRow, WorktreeOpState};
+        let op: ActionId = "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap();
+        let update = |seq: u64, step: u32, warning: Option<&str>| Event::Topic {
+            handle: TopicHandle(1),
+            msg: ServerMsg::Delta {
+                sub: SubId(1),
+                seq,
+                ops: vec![Op::Upsert(Box::new(Row::WorktreeOp(Box::new(
+                    WorktreeOpRow {
+                        id: op,
+                        kind: WorktreeOpKind::Create,
+                        project: chasm_protocol::ProjectId("p".into()),
+                        path: "/w".into(),
+                        branch: None,
+                        steps: vec!["Fetch origin/topic".into(), "Create worktree".into()],
+                        step,
+                        state: WorktreeOpState::Running {},
+                        attempt: op,
+                        session: None,
+                        can_continue: false,
+                        log: vec![],
+                        log_truncated: false,
+                        warning: warning.map(str::to_owned),
+                        started_ms: 0,
+                    },
+                ))))],
+            },
+        };
+        let mut state = connected();
+        state.apply(update(1, 0, None));
+        state.apply(update(2, 0, Some("old copy")));
+        state.apply(update(3, 1, Some("old copy")));
+        assert_eq!(
+            state.take_changes().edges,
+            [AttentionEdge::WorktreeWarning {
+                text: "old copy".into()
+            }]
+        );
     }
 
     #[test]

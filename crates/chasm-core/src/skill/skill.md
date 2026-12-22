@@ -95,9 +95,9 @@ chasm agent new --harness codex "Review the diff on this branch. Report only."
 ```
 
 `--branch` creates a worktree on a new or existing local branch, runs the
-project's setup hooks and starts the agent there. To track a remote branch,
-run `git fetch origin` first, then use `chasm agent new --branch origin/<branch>`
-with your prompt. Substitute the remote's name for `origin` as needed.
+project's setup hooks and starts the agent there. To work on a remote's
+branch, use `--branch origin/<branch>`, or another remote's name: it is
+fetched and checked out as a local branch tracking it.
 
 `--worktree` starts the agent in an existing worktree; with neither flag it
 starts in yours. Without `--harness` or `--agent` it runs your harness, with

@@ -1295,6 +1295,7 @@ pub(crate) mod tests {
                 can_continue: false,
                 log: Vec::new(),
                 log_truncated: false,
+                warning: None,
                 started_ms: 0,
             }))
         };

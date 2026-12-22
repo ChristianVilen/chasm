@@ -212,22 +212,30 @@ pub(super) fn steps(
                     }),
                     chasm_worktree::Step::Name => {
                         name_branch(shared, op, plan, tools, namer.take(), stop, progress)
+                            .map(|()| None)
                     }
                     _ => plan.run(index, &mut ctx),
                 };
-                if let Err(e) = ran {
-                    let stage = match step {
-                        chasm_worktree::Step::Fetch { .. } => WorktreeStage::Fetch,
-                        chasm_worktree::Step::Worktree
-                        | chasm_worktree::Step::Restore
-                        | chasm_worktree::Step::Name => WorktreeStage::Create,
-                        chasm_worktree::Step::Files => WorktreeStage::Files,
-                        chasm_worktree::Step::Hook { .. } => WorktreeStage::Hook,
-                    };
-                    return Outcome::Failed {
-                        step: index,
-                        failure: step_failure(stage, e),
-                    };
+                let warning = match ran {
+                    Ok(warning) => warning,
+                    Err(e) => {
+                        let stage = match step {
+                            chasm_worktree::Step::Fetch { .. }
+                            | chasm_worktree::Step::FetchBranch { .. } => WorktreeStage::Fetch,
+                            chasm_worktree::Step::Worktree
+                            | chasm_worktree::Step::Restore
+                            | chasm_worktree::Step::Name => WorktreeStage::Create,
+                            chasm_worktree::Step::Files => WorktreeStage::Files,
+                            chasm_worktree::Step::Hook { .. } => WorktreeStage::Hook,
+                        };
+                        return Outcome::Failed {
+                            step: index,
+                            failure: step_failure(stage, e),
+                        };
+                    }
+                };
+                if warning.is_some() {
+                    progress.update(shared, |row| row.warning = warning);
                 }
                 if *step == chasm_worktree::Step::Worktree && op.request.agent && session.is_none()
                 {

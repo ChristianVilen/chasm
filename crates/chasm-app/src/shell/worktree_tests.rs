@@ -507,6 +507,7 @@ fn launch_progress_consumes_the_draft_once_even_offscreen(cx: &mut TestAppContex
         can_continue: false,
         log: vec![],
         log_truncated: false,
+        warning: None,
         started_ms: 0,
     }));
     let hub = cx.update(|_, cx| SyncHub::global(cx));

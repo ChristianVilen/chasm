@@ -698,6 +698,11 @@ impl Shell {
         .detach();
         cx.subscribe(&hub, |this: &mut Self, _, edges: &AttentionEdges, cx| {
             for edge in &edges.0 {
+                if let AttentionEdge::WorktreeWarning { text } = edge {
+                    let mut chars = text.chars();
+                    let first = chars.next().into_iter().flat_map(char::to_uppercase);
+                    this.toast(first.chain(chars).collect::<String>(), None, cx);
+                }
                 if let AttentionEdge::WorktreeRemoved {
                     worktree,
                     branch,

@@ -182,3 +182,36 @@ fn a_path_points_to_chasm_open() {
         assert!(stderr(&out).contains("chasm open"), "{}", text(&out));
     }
 }
+
+#[test]
+fn a_remote_out_of_reach_warns_and_uses_the_copy_fetched_before() {
+    let chasm = Chasm::start("add-offline", 2);
+    with_origin(&chasm);
+    let tip = git(&chasm.repo, &["rev-parse", "origin/topic"]);
+    git(
+        &chasm.repo,
+        &["update-ref", "refs/remotes/origin/second", &tip],
+    );
+    git(
+        &chasm.repo,
+        &["remote", "set-url", "origin", "/nowhere.git"],
+    );
+    let out = chasm.run(&["add", "origin/topic"]);
+    assert_eq!(git(&path(&out), &["rev-parse", "HEAD"]), tip);
+    let err = stderr(&out);
+    assert!(err.contains("Fetch origin/topic\n"), "{err}");
+    assert_eq!(
+        err.matches("warning: may be out of date: couldn't fetch origin/topic\n")
+            .count(),
+        1,
+        "{err}"
+    );
+
+    let out = chasm.run(&["agent", "new", "--branch", "origin/second", "done it"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        stderr(&out).contains("may be out of date"),
+        "{}",
+        text(&out)
+    );
+}
