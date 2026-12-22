@@ -1873,6 +1873,10 @@ fn a_branch_opens_at_once_and_its_panes_start_as_its_setup_allows() {
     wait_for_pid("the hook to start", &fx.dir.join("hook.pid"));
     let running = TerminalLifecycle::Running {};
     app.wait("the shell", |app| of(app, false).lifecycle == running);
+    // The shell can start before the hook's stage reaches the index.
+    app.wait("the hook in the index", |app| {
+        op_row(app, index, id).is_some_and(|op| op.stage == Some(SetupStage::Hook {}))
+    });
     assert_eq!(of(&app, true).lifecycle, TerminalLifecycle::Waiting {});
     let op = op_row(&app, index, id).unwrap();
     assert!(!op.placed);
