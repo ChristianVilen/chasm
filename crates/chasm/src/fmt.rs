@@ -88,7 +88,9 @@ pub fn rejection(reason: &Rejection) -> String {
             format!("the worktree changed meanwhile: {}", changes.join(", "))
         }
         Rejection::Git(refused) => refused.to_string(),
-        Rejection::RebaseStopped { onto, conflicts, .. } => format!(
+        Rejection::RebaseStopped {
+            onto, conflicts, ..
+        } => format!(
             "the rebase onto {onto} stopped on conflicts in {}; resolve them and run \
              `git rebase --continue`, or `git rebase --abort`",
             conflicts.join(", ")

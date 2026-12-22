@@ -34,6 +34,9 @@ pub(super) fn review(
     if !i.untracked.is_empty() {
         parts.push(format!("{} untracked", i.untracked.len()));
     }
+    if !i.set_aside.is_empty() {
+        parts.push(format!("{} set aside by a rebase", i.set_aside.len()));
+    }
     if commits > 0 {
         parts.push(plural(
             commits as usize,
@@ -80,6 +83,7 @@ pub(super) fn review(
     for (paths, key, what) in [
         (&i.changed, "M", "uncommitted"),
         (&i.untracked, "?", "untracked"),
+        (&i.set_aside, "~", "set aside by a rebase"),
     ] {
         for path in paths.iter().take(PATHS_SHOWN) {
             let _ = writeln!(text, "  {key} {path}  ({what})");
@@ -87,6 +91,12 @@ pub(super) fn review(
         if paths.len() > PATHS_SHOWN {
             let _ = writeln!(text, "  {key} and {} more", paths.len() - PATHS_SHOWN);
         }
+    }
+    if !i.set_aside.is_empty() {
+        text.push_str(
+            "  what a rebase set aside isn't in the snapshot: it stays in the repository \
+             with nothing pointing to it; put it back first, in the app's Changes panel\n",
+        );
     }
     if let Some(ignored) = &impact.ignored {
         let _ = writeln!(
@@ -224,6 +234,20 @@ mod tests {
             found.text
         );
         assert_eq!(found.text.matches("stops:").count(), 1);
+    }
+
+    #[test]
+    fn changes_still_set_aside_need_force() {
+        let i = inspection(serde_json::json!({"set_aside": ["src/a.rs"]}));
+        let found = review(&Agents::of(&[]), &i, false);
+        assert!(found.confirm);
+        for said in [
+            "only here: 1 set aside by a rebase",
+            "~ src/a.rs",
+            "isn't in the snapshot",
+        ] {
+            assert!(found.text.contains(said), "{}", found.text);
+        }
     }
 
     #[test]

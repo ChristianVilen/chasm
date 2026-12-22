@@ -621,7 +621,10 @@ fn a_stopped_rebase_shows_where_it_is_and_its_files_as_they_stand() {
     let h = repo.history(&wt);
     assert_eq!(h.branch.as_deref(), Some("feature"));
     assert_eq!(subjects(&h.commits), ["one"]);
-    assert_eq!(h.base.as_ref().unwrap().new_total, 0);
+    // Those it goes onto are still what the base has new.
+    let base = h.base.as_ref().unwrap();
+    assert_eq!((subjects(&base.new), base.new_total), (vec!["theirs"], 1));
+    assert!(!subjects(&h.earlier).contains(&"theirs"));
     let rebase = h.rebase.unwrap();
     assert_eq!(rebase.onto.as_deref(), Some(onto.as_str()));
     assert_eq!(rebase.before.as_deref(), Some(tip.as_str()));
@@ -633,9 +636,9 @@ fn a_stopped_rebase_shows_where_it_is_and_its_files_as_they_stand() {
     assert_eq!((rebase.done, rebase.left, rebase.applied), (1, 2, false));
     assert_eq!(subjects(&rebase.todo), ["four", "three"]);
     let conflicts: Vec<_> = (rebase.conflicts.iter())
-        .map(|c| (c.path.as_str(), c.markers))
+        .map(|c| (c.path.as_str(), c.markers, c.resolved))
         .collect();
-    assert_eq!(conflicts, [("shared", true)]);
+    assert_eq!(conflicts, [("shared", true, false)]);
     let shown = repo.changes(&wt, ChangeScope::Stopped {});
     assert_eq!(paths(&shown), ["extra", "shared"]);
     let lines = repo.lines(&wt, ChangeScope::Stopped {}, "shared");
@@ -649,7 +652,7 @@ fn a_stopped_rebase_shows_where_it_is_and_its_files_as_they_stand() {
     });
     let rebase = repo.history(&wt).rebase.unwrap();
     assert_eq!(rebase.conflicts_total, 1);
-    assert!(!rebase.conflicts[0].markers);
+    assert!(!rebase.conflicts[0].markers && rebase.conflicts[0].resolved);
     git(&wt, &["add", "shared"]);
     let rebase = repo.history(&wt).rebase.unwrap();
     assert!(rebase.conflicts.is_empty() && rebase.commit.is_some());

@@ -45,6 +45,7 @@ pub(super) fn patched_a(view: &Entity<ChangesView>, lines: &[&str], cx: &mut Vis
     };
     let patch = FilePatch::Hunks {
         hunks: vec![hunk],
+        within: Vec::new(),
         truncated: false,
     };
     let body = Ok(FetchBody::ChangedFile { patch });

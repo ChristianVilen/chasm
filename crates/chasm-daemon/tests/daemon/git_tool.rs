@@ -11,7 +11,7 @@ use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_model::{ActionId, Harness};
 use chasm_protocol::{
     ActResult, Action, BusyReason, Created, Discard, FetchBody, FetchReq, GitAct, GitDone,
-    GitRefused, GitState, ProjectId, PushRefused, Rejection, Returned, SeenFile, SeenRebase,
+    GitRefused, GitState, Hold, ProjectId, PushRefused, Rejection, Returned, SeenFile, SeenRebase,
     SeenRemote, SendMode, WorktreeAgentState, WorktreeRef,
 };
 
@@ -1041,6 +1041,96 @@ fn a_stopped_rebase_cut_short_goes_on_or_aborts_once() {
         assert_eq!(rev(&fx.top, "topic"), before, "{point}");
         assert_eq!(fx.status(), " M b.txt\n?? new.txt\n", "{point}");
     }
+}
+
+/// Putting changes back on request ends whole wherever it is cut short: not
+/// begun and refused for its conflict, or in the files with its markers.
+#[test]
+fn putting_changes_back_cut_short_never_loses_them() {
+    for (point, put) in [
+        ("git-putting-back", false),
+        ("git-back-kept", true),
+        ("put-After-back", true),
+        ("git-back-put", true),
+    ] {
+        let mut fx = Fixture::new();
+        let mut app = fx.app();
+        let rebase = conflicting(&fx, &mut app);
+        drop(app);
+        fx.dying_at(point);
+        let action = fx.act(GitAct::PutBack {
+            rebase,
+            conflicts: true,
+        });
+        let id = fx.crash(fx.app(), &action, |_| {});
+        assert_eq!(fx.running(), 0, "{point}");
+        let mut app = fx.app();
+        let files = vec!["a.txt".to_owned()];
+        let again = app.act_as(id, action.clone());
+        if put {
+            let conflicts = files.clone();
+            let back = GitDone::PutBack {
+                files: 2,
+                conflicts,
+            };
+            assert_eq!(done(again), back, "{point}");
+        } else {
+            assert_eq!(refused(again), GitRefused::Conflicts { files }, "{point}");
+            assert_eq!(fx.status(), "", "{point}");
+            assert_eq!(fx.state(&mut app).set_aside[0].rebase, rebase, "{point}");
+            done(app.act(action));
+        }
+        let text = read(&fx.top, "a.txt").unwrap();
+        assert!(text.contains("<<<<<<<") && text.contains("uno"), "{text}");
+        assert_eq!(read(&fx.top, "new.txt").as_deref(), Some("new\n"));
+        assert_eq!(fx.state(&mut app).set_aside, [], "{point}");
+    }
+    // Without a conflict it is finished from wherever it was.
+    for point in ["git-putting-back", "git-back-kept", "put-After-back"] {
+        let mut fx = Fixture::new();
+        let mut app = fx.app();
+        let (rebase, _) = stop(&fx, &mut app);
+        drop(app);
+        write(&fx.top, "a.txt", LINES.replace('1', "both"));
+        git(&fx.top, &["add", "a.txt"]);
+        git(&fx.top, &["-c", "core.editor=true", "rebase", "--continue"]);
+        fx.dying_at(point);
+        let action = fx.act(GitAct::PutBack {
+            rebase,
+            conflicts: false,
+        });
+        let id = fx.crash(fx.app(), &action, |_| {});
+        assert_eq!(fx.status(), " M b.txt\n?? new.txt\n", "{point}");
+        let again = done(fx.app().act_as(id, action));
+        assert!(
+            matches!(&again, GitDone::PutBack { files: 2, conflicts } if conflicts.is_empty()),
+            "{point}: {again:?}"
+        );
+    }
+}
+
+#[test]
+fn an_inspection_names_changes_still_set_aside() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    let inspect = |app: &mut App| {
+        let worktree = fx.worktree();
+        match app.fetch(FetchReq::InspectWorktree { worktree }) {
+            Ok(FetchBody::InspectWorktree { inspection }) => inspection,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(inspect(&mut app).set_aside, Vec::<String>::new());
+    let rebase = conflicting(&fx, &mut app);
+    let found = inspect(&mut app);
+    assert_eq!(found.set_aside, ["a.txt", "new.txt"]);
+    assert!(found.holds.contains(&Hold::SetAside { files: 2 }));
+    assert!(found.impact(false).needs_confirmation());
+    done(app.act(fx.act(GitAct::PutBack {
+        rebase,
+        conflicts: true,
+    })));
+    assert_eq!(inspect(&mut app).set_aside, Vec::<String>::new());
 }
 
 #[test]

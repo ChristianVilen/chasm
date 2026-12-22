@@ -109,6 +109,8 @@ pub(crate) fn fetch(
     let branch = (checkout.branch_name().map(str::to_owned))
         .or_else(|| rebase.as_ref().and_then(|r| r.branch.clone()));
     let head = born(checkout.head.as_deref());
+    // What the base has that a rebase brings in, until it ends.
+    let before = rebase.as_ref().and_then(|r| r.before.clone());
     let target = target(&tools, &catalog, at, branch.as_deref(), deadline);
     let base = base(
         &tools,
@@ -140,7 +142,12 @@ pub(crate) fn fetch(
             });
         };
         let fork = history::fork(&tools, dir, tip, head, by)?;
-        let up_to_date = fork.as_deref() == Some(tip);
+        let begun = before.as_deref().unwrap_or(head);
+        let begun_at = match &before {
+            Some(before) => history::fork(&tools, dir, tip, before, by)?,
+            None => fork.clone(),
+        };
+        let up_to_date = begun_at.as_deref() == Some(tip);
         std::thread::scope(|scope| {
             let own = scope.spawn(|| match fork.as_deref() == Some(head) {
                 true => Ok(history::Range::default()),
@@ -148,9 +155,9 @@ pub(crate) fn fetch(
             });
             let new = scope.spawn(|| match up_to_date {
                 true => Ok(history::Range::default()),
-                false => history::range(&tools, dir, tip, Some(head), MAX_BASE_COMMITS, by),
+                false => history::range(&tools, dir, tip, Some(begun), MAX_BASE_COMMITS, by),
             });
-            let earlier = fork
+            let earlier = begun_at
                 .as_deref()
                 .map(|f| history::range(&tools, dir, f, None, MAX_EARLIER_COMMITS, by))
                 .transpose();
@@ -373,6 +380,8 @@ fn stopped(
     let none = HashSet::new();
     let stopped = rebase.commit.as_slice();
     let mut commit_ = history::named(tools, dir, stopped, deadline)?;
+    let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+    let unresolved = chasm_worktree::rebase::unresolved_of(tools, dir, &paths)?;
     Ok(StoppedRebase {
         onto: rebase.onto,
         before: rebase.before,
@@ -386,6 +395,7 @@ fn stopped(
         conflicts: conflicts
             .into_iter()
             .map(|c| ConflictedFile {
+                resolved: !unresolved.contains(&c.path),
                 path: c.path,
                 markers: c.markers,
             })

@@ -84,6 +84,9 @@ pub struct FileList {
 pub enum Patch {
     Hunks {
         hunks: Vec<Hunk>,
+        /// Per hunk, the line git names as what it is in, such as a
+        /// function's; empty for none.
+        within: Vec<String>,
         /// Lines past [`PATCH_LINES`] were cut off.
         truncated: bool,
     },
@@ -556,6 +559,7 @@ fn sections(path: &str, old_path: Option<&str>) -> Vec<String> {
 fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
     let text = String::from_utf8_lossy(bytes);
     let mut hunks: Vec<Hunk> = Vec::new();
+    let mut within = Vec::new();
     let mut kept = 0;
     // The old and the new lines the open hunk has still to hold.
     let mut left = (0u32, 0u32);
@@ -569,10 +573,12 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
             if !wanted {
                 continue;
             }
-            if let Some((old_start, old_lines, new_start, new_lines)) = hunk_header(line) {
+            if let Some((ranges, place)) = hunk_header(line) {
+                let (old_start, old_lines, new_start, new_lines) = ranges;
                 if kept >= PATCH_LINES {
                     return Patch::Hunks {
                         hunks,
+                        within,
                         truncated: true,
                     };
                 }
@@ -581,6 +587,7 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
                     new_start,
                     lines: Vec::new(),
                 });
+                within.push(place.to_owned());
                 left = (old_lines, new_lines);
             } else if hunks.is_empty()
                 && (line.starts_with("Binary files ") || line == "GIT binary patch")
@@ -602,6 +609,7 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
         if kept >= PATCH_LINES {
             return Patch::Hunks {
                 hunks,
+                within,
                 truncated: true,
             };
         }
@@ -615,6 +623,7 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
     }
     Patch::Hunks {
         hunks,
+        within,
         truncated: false,
     }
 }
@@ -631,11 +640,16 @@ fn patch_line(line: &str) -> String {
     format!("{marker}{}…", &text[..end])
 }
 
+/// Where a hunk starts and how many lines it has in the old file, then in
+/// the new.
+type Ranges = (u32, u32, u32, u32);
+
 /// The old start and count and the new start and count of
-/// `@@ -a[,b] +c[,d] @@`; a count left out is 1.
-fn hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
+/// `@@ -a[,b] +c[,d] @@`, where a count left out is 1, and the line after
+/// it.
+fn hunk_header(line: &str) -> Option<(Ranges, &str)> {
     let rest = line.strip_prefix("@@ -")?;
-    let (ranges, _) = rest.split_once(" @@")?;
+    let (ranges, place) = rest.split_once(" @@")?;
     let (old, new) = ranges.split_once(" +")?;
     let range = |range: &str| -> Option<(u32, u32)> {
         match range.split_once(',') {
@@ -645,7 +659,7 @@ fn hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
     };
     let (old_start, old_lines) = range(old)?;
     let (new_start, new_lines) = range(new)?;
-    Some((old_start, old_lines, new_start, new_lines))
+    Some(((old_start, old_lines, new_start, new_lines), place.trim()))
 }
 
 #[cfg(test)]
@@ -715,6 +729,7 @@ mod tests {
                         lines: vec!["-gone".into()],
                     },
                 ],
+                within: vec!["fn main".into(), String::new()],
                 truncated: false,
             }
         );
@@ -792,7 +807,10 @@ diff --git a/config/bin b/config/bin\nBinary files /dev/null and b/config/bin di
         ] {
             let prefix = "x".repeat(LINE_CHARS - room);
             let out = format!("@@ -1 +1 @@\n {prefix}{tail}\n");
-            let Patch::Hunks { hunks, truncated } = parse_patch(out.as_bytes(), &[]) else {
+            let Patch::Hunks {
+                hunks, truncated, ..
+            } = parse_patch(out.as_bytes(), &[])
+            else {
                 panic!("hunks expected");
             };
             assert!(!truncated);
@@ -817,7 +835,10 @@ diff --git a/config/bin b/config/bin\nBinary files /dev/null and b/config/bin di
         for _ in 0..PATCH_LINES + 5 {
             out.push_str("+x\n");
         }
-        let Patch::Hunks { hunks, truncated } = parse_patch(out.as_bytes(), &[]) else {
+        let Patch::Hunks {
+            hunks, truncated, ..
+        } = parse_patch(out.as_bytes(), &[])
+        else {
             panic!("hunks expected");
         };
         assert!(truncated);

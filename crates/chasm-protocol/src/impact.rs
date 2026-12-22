@@ -71,17 +71,19 @@ pub struct RemovalImpact {
     /// Tracked paths with changes.
     pub changed: usize,
     pub untracked: usize,
+    /// Files with changes a rebase set aside, which the snapshot lacks.
+    pub set_aside: usize,
     /// Commits only this worktree keeps that the removal loses.
     pub commits_lost: u64,
     pub ignored: Option<NotableIgnored>,
 }
 
 impl RemovalImpact {
-    /// Whether work exists only in the worktree and a snapshot is the only
-    /// thing keeping it. Ignored files don't count: see
+    /// Whether work exists only in the worktree, so that at most a snapshot
+    /// is left to find it by. Ignored files don't count: see
     /// [`ignored`](Self::ignored).
     pub fn risky(&self) -> bool {
-        self.changed > 0 || self.untracked > 0 || self.commits_lost > 0
+        self.changed > 0 || self.untracked > 0 || self.set_aside > 0 || self.commits_lost > 0
     }
 
     /// Whether a non-interactive removal needs the user's say-so: work only
@@ -135,6 +137,7 @@ impl WorktreeInspection {
                 .collect(),
             changed: self.changed.len(),
             untracked: self.untracked.len(),
+            set_aside: self.set_aside.len(),
             commits_lost: self.commits_lost(delete_branch),
             ignored: notable_ignored(&self.ignored),
         }
@@ -224,6 +227,14 @@ mod tests {
         let builds = inspection(json!({"ignored": ["target/", "a/node_modules/"]}));
         assert_eq!(builds.impact(false).ignored, None);
         assert!(!builds.impact(false).needs_confirmation());
+    }
+
+    #[test]
+    fn changes_still_set_aside_are_at_risk() {
+        let i = inspection(json!({"set_aside": ["a.rs", "b.rs"]}));
+        let impact = i.impact(false);
+        assert!(impact.risky() && impact.needs_confirmation());
+        assert_eq!(impact.set_aside, 2);
     }
 
     #[test]

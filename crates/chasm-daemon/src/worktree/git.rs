@@ -676,6 +676,7 @@ impl Work<'_> {
             message: Some(message),
         };
         let back = row.reference("back");
+        let before = row.rebase().expect("a rebase's").before.clone();
         // Its last try was cut short: that one is finished.
         if let Some(kept_back) =
             changeset::load(&self.tools, &self.top, &back).map_err(|e| kept(e.message))?
@@ -683,13 +684,26 @@ impl Work<'_> {
             changeset::put_rest(&self.tools, &self.top, &kept_back, Side::After)
                 .map_err(|e| kept(e.to_string()))?;
             row.rebase_mut().aside = Aside::Back {};
-            return Ok((count(kept_back.changes.len()), Vec::new()));
+            // The try didn't say which files it wrote with markers.
+            let conflicts = (|| {
+                let aside = self.load(row, "aside").ok()?;
+                let head = changeset::scan(&self.tools, &self.top).ok()?.head?;
+                let again =
+                    rebasing::put_back(&self.tools, &self.top, &aside, &before, &head, true);
+                match again.ok()? {
+                    rebasing::Back::Ready { conflicts, .. } => Some(conflicts),
+                    rebasing::Back::Conflicts(_) => None,
+                }
+            })();
+            return Ok((
+                count(kept_back.changes.len()),
+                conflicts.unwrap_or_default(),
+            ));
         }
         let aside = self.load(row, "aside").map_err(kept)?;
         let scan = changeset::scan(&self.tools, &self.top).map_err(|e| kept(e.message))?;
         let head = scan.head.clone().unwrap_or_default();
-        let before = &row.rebase().expect("a rebase's").before;
-        let ready = rebasing::put_back(&self.tools, &self.top, &aside, before, &head, markers)
+        let ready = rebasing::put_back(&self.tools, &self.top, &aside, &before, &head, markers)
             .map_err(|e| kept(e.message))?;
         let (changes, conflicts) = match ready {
             rebasing::Back::Ready { changes, conflicts } => (changes, conflicts),
@@ -739,6 +753,7 @@ impl Work<'_> {
             )));
         }
         self.at(&mut row, Step::PutBack)?;
+        crate::kill_point("git-putting-back");
         self.put_back_done(row, markers)
     }
 
@@ -1248,6 +1263,48 @@ fn finish_left(shared: &Shared, top: Option<&Path>) -> usize {
     n
 }
 
+/// The changes the rebases of `rows` set aside in the worktree at `top` and
+/// never put back.
+fn still_aside(tools: &Tools, top: &Path, rows: &[Row]) -> Result<Vec<SetAside>, String> {
+    let mut out = Vec::new();
+    for row in rows {
+        let Some(rebase) = row.rebase().filter(|r| r.aside == Aside::Kept {}) else {
+            continue;
+        };
+        let kept = changeset::load(tools, top, &row.reference("aside")).map_err(|e| e.message)?;
+        out.push(SetAside {
+            rebase: row.id,
+            branch: rebase.branch.clone().unwrap_or_default(),
+            files: (kept.into_iter())
+                .flat_map(|k| k.changes)
+                .map(|c| c.path)
+                .collect(),
+        });
+    }
+    Ok(out)
+}
+
+/// The files of the worktree at `path` with changes a rebase set aside and
+/// never put back.
+pub(crate) fn files_set_aside(
+    shared: &Shared,
+    tools: &Tools,
+    path: &Path,
+) -> Result<Vec<String>, String> {
+    // A checkout that is gone is still known by where it was.
+    let top = chasm_core::os::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let rows = shared
+        .with_db(|db| select(db, "top = ?1", [top.to_string_lossy()]))
+        .map_err(|e| e.to_string())?;
+    let mut files: Vec<String> = still_aside(tools, &top, &rows)?
+        .into_iter()
+        .flat_map(|aside| aside.files)
+        .collect();
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
 /// Answers `GitState`.
 pub(crate) fn state(shared: &Shared, worktree: &WorktreeRef) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
@@ -1272,22 +1329,7 @@ pub(crate) fn state(shared: &Shared, worktree: &WorktreeRef) -> Result<FetchBody
             })
         })
         .map(|r| r.id);
-    let mut set_aside = Vec::new();
-    for row in &rows {
-        let Some(rebase) = row.rebase().filter(|r| r.aside == Aside::Kept {}) else {
-            continue;
-        };
-        let kept = changeset::load(&tools, &top, &row.reference("aside"))
-            .map_err(|e| internal(e.message))?;
-        set_aside.push(SetAside {
-            rebase: row.id,
-            branch: rebase.branch.clone().unwrap_or_default(),
-            files: (kept.into_iter())
-                .flat_map(|k| k.changes)
-                .map(|c| c.path)
-                .collect(),
-        });
-    }
+    let set_aside = still_aside(&tools, &top, &rows).map_err(internal)?;
     let first_remote = match (&scan.branch, &scan.head) {
         (Some(branch), Some(head)) => {
             let base = landing::base(&tools, &catalog.project, &found);

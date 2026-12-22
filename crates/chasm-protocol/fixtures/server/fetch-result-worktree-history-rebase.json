@@ -52,7 +52,8 @@
                   "markers": true
                 },
                 {
-                  "path": "src/row.rs"
+                  "path": "src/row.rs",
+                  "resolved": true
                 }
               ],
               "conflicts_total": 2

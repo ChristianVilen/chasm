@@ -1220,6 +1220,9 @@ fn loss(i: &WorktreeInspection, delete_branch: bool, merging: Option<&str>) -> g
     if !i.untracked.is_empty() {
         parts.push(format!("{} untracked", i.untracked.len()));
     }
+    if !i.set_aside.is_empty() {
+        parts.push(format!("{} set aside by a rebase", i.set_aside.len()));
+    }
     if commits > 0 {
         parts.push(plural(
             commits as usize,
@@ -1231,6 +1234,7 @@ fn loss(i: &WorktreeInspection, delete_branch: bool, merging: Option<&str>) -> g
     for (paths, key, color, what) in [
         (&i.changed, "M", style::wait(), "uncommitted"),
         (&i.untracked, "?", style::run(), "untracked"),
+        (&i.set_aside, "~", style::wait(), "not in the snapshot"),
     ] {
         for path in paths.iter().take(PATHS_SHOWN) {
             rows.push(line(key, color, path.clone(), what.into()));

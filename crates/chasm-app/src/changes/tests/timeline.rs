@@ -324,6 +324,7 @@ fn a_stopped_rebase_shows_first_with_its_conflicts(cx: &mut TestAppContext) {
         left: 1,
         todo: vec![commit(102, None)],
         conflicts: vec![ConflictedFile {
+            resolved: false,
             path: "b.txt".into(),
             markers: true,
         }],

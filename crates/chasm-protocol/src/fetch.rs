@@ -548,6 +548,11 @@ pub struct TurnSummary {
 pub enum FilePatch {
     Hunks {
         hunks: Vec<Hunk>,
+        /// Per hunk, the line it is in as git names it, such as a
+        /// function's first; empty for one in none, and no lines at all
+        /// where no hunk has one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        within: Vec<String>,
         /// Lines past what a patch keeps were cut off.
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
@@ -787,6 +792,11 @@ pub struct WorktreeInspection {
     /// moved out or added as submodules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nested: Vec<String>,
+    /// Paths of uncommitted changes a rebase set aside and never put back.
+    /// The snapshot lacks them: they stay in the repository, where only
+    /// this worktree leads to them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<String>,
     /// Commits on HEAD that no remote-tracking branch, tag or other local
     /// branch has, newest first; at most a few, of `unpushed_count`. With
     /// a branch, only deleting it loses them.
@@ -838,6 +848,10 @@ pub enum Hold {
     },
     Conflicts {
         count: u32,
+    },
+    /// Files with changes a rebase set aside and never put back.
+    SetAside {
+        files: u32,
     },
     /// Commits only it has, with no merge evidence.
     Unpushed {
@@ -926,6 +940,9 @@ impl Hold {
                 parts.join(", ")
             }
             Hold::Conflicts { count } => n(*count as u64, "merge conflict", "merge conflicts"),
+            Hold::SetAside { files } => {
+                n(*files as u64, "file", "files") + " set aside by a rebase"
+            }
             Hold::Unpushed { count } => n(*count, "unpushed commit", "unpushed commits"),
             Hold::NoCommit {} => "no commit yet".into(),
             Hold::Locked { reason } if reason.is_empty() => "locked".into(),
@@ -1227,6 +1244,10 @@ pub struct ConflictedFile {
     /// file one side deleted.
     #[serde(default, skip_serializing_if = "is_false")]
     pub markers: bool,
+    /// It needs nothing more for the rebase to go on: its markers are gone,
+    /// or it was added.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resolved: bool,
 }
 
 /// Where top-level symlinks of a checkout resolve outside it, measured

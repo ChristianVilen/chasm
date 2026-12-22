@@ -18,6 +18,9 @@
             "ignored": [
               "node_modules/"
             ],
+            "set_aside": [
+              "src/index.rs"
+            ],
             "unpushed": [
               {
                 "oid": "2303b1b0c4d5e6f708192a3b4c5d6e7f80912a3b",
@@ -83,7 +86,14 @@
               }
             ],
             "processes_incomplete": true,
-            "token": "eyJoZWFkIjoiMjMwM2IxYjAifQ"
+            "token": "eyJoZWFkIjoiMjMwM2IxYjAifQ",
+            "holds": [
+              {
+                "SetAside": {
+                  "files": 1
+                }
+              }
+            ]
           }
         }
       }

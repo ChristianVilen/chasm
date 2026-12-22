@@ -118,6 +118,7 @@ pub(crate) use board::settle as settle_merges;
 use exec::*;
 pub(crate) use fetch::fetch;
 pub(crate) use fetch::removed_snapshots;
+pub(crate) use git::files_set_aside;
 use land::CheckoutRole;
 pub(crate) use land::{land, set_base};
 use naming::*;

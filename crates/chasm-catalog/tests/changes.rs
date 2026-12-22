@@ -62,7 +62,9 @@ fn names(files: &[ChangedFile]) -> Vec<(char, &str)> {
 
 fn hunks(patch: Patch) -> Vec<Hunk> {
     match patch {
-        Patch::Hunks { hunks, truncated } => {
+        Patch::Hunks {
+            hunks, truncated, ..
+        } => {
             assert!(!truncated);
             hunks
         }

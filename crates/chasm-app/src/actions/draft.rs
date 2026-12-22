@@ -706,7 +706,9 @@ pub fn describe(reason: &Rejection) -> String {
             format!("the worktree changed: {}", changes.join("; "))
         }
         Rejection::Git(refused) => refused.to_string(),
-        Rejection::RebaseStopped { onto, conflicts, .. } => format!(
+        Rejection::RebaseStopped {
+            onto, conflicts, ..
+        } => format!(
             "the rebase onto {onto} stopped at a conflict in {}",
             conflicts.join(", ")
         ),

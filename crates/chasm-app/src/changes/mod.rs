@@ -1781,7 +1781,9 @@ fn short_oid(oid: &str) -> &str {
 /// `patch` of the file at `path`, ready to draw.
 fn prepare(path: &str, patch: &FilePatch) -> Patch {
     match patch {
-        FilePatch::Hunks { hunks, truncated } => {
+        FilePatch::Hunks {
+            hunks, truncated, ..
+        } => {
             let mut prepared = Prepared::capped(path, &diff::patch_hunks(hunks), usize::MAX);
             if *truncated {
                 // The cut-off lines aren't counted, only said to be.

@@ -74,6 +74,7 @@ fn patched(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
     };
     let patch = FilePatch::Hunks {
         hunks: vec![hunk],
+        within: Vec::new(),
         truncated: false,
     };
     answer(
@@ -387,6 +388,7 @@ fn patched_nth(
     };
     let patch = FilePatch::Hunks {
         hunks: vec![hunk],
+        within: Vec::new(),
         truncated: false,
     };
     let body = Ok(FetchBody::ChangedFile { patch });
@@ -1347,6 +1349,7 @@ fn the_row_at_the_top_stays_as_a_patch_is_read_again(cx: &mut TestAppContext) {
                 "a.txt",
                 &FilePatch::Hunks {
                     hunks: vec![hunk],
+                    within: Vec::new(),
                     truncated: false,
                 },
             )
@@ -1741,6 +1744,7 @@ fn a_changed_file_switches_between_its_lines_and_its_diff(cx: &mut TestAppContex
     };
     let patch = FilePatch::Hunks {
         hunks: vec![hunk],
+        within: Vec::new(),
         truncated: false,
     };
     let body = Ok(FetchBody::ChangedFile { patch });

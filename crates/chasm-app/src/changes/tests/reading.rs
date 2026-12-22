@@ -22,6 +22,7 @@ fn patched_at(
     };
     let patch = FilePatch::Hunks {
         hunks: vec![hunk],
+        within: Vec::new(),
         truncated: false,
     };
     let body = Ok(FetchBody::ChangedFile { patch });
@@ -187,6 +188,7 @@ fn patches_read_between_frames_leave_the_line_in_place(cx: &mut TestAppContext) 
             };
             let patch = FilePatch::Hunks {
                 hunks: vec![hunk],
+                within: Vec::new(),
                 truncated: false,
             };
             let body = Ok(FetchBody::ChangedFile { patch });

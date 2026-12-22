@@ -175,6 +175,16 @@ pub fn unresolved(tools: &Tools, top: &Path, scan: &Scan) -> Result<Vec<String>,
         .filter(|f| f.kind == Kind::Unmerged)
         .map(|f| f.path.as_str())
         .collect();
+    unresolved_of(tools, top, &conflicted)
+}
+
+/// Those of the files `conflicted`, which git has unmerged, that are still
+/// in conflict, as [`unresolved`] tells them.
+pub fn unresolved_of(
+    tools: &Tools,
+    top: &Path,
+    conflicted: &[&str],
+) -> Result<Vec<String>, git::Error> {
     if conflicted.is_empty() {
         return Ok(Vec::new());
     }
@@ -191,7 +201,7 @@ pub fn unresolved(tools: &Tools, top: &Path, scan: &Scan) -> Result<Vec<String>,
         }
     }
     let mut out = Vec::new();
-    for path in conflicted {
+    for &path in conflicted {
         let both = b"23"
             .iter()
             .all(|side| sides.contains(&(path.to_owned(), *side)));

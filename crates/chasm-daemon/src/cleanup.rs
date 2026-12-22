@@ -34,6 +34,8 @@ pub(crate) struct Facts<'a> {
     pub changed: usize,
     pub untracked: usize,
     pub conflicted: usize,
+    /// Files with changes a rebase set aside and never put back.
+    pub set_aside: usize,
     /// Ignored paths a snapshot doesn't keep, as git lists them.
     pub ignored: &'a [String],
     pub unpushed_count: u64,
@@ -74,6 +76,11 @@ pub(crate) fn holds(facts: &Facts, disposable: &[String], now_ms: i64) -> Vec<Ho
         holds.push(Hold::Changes {
             changed: facts.changed as u32,
             untracked: facts.untracked as u32,
+        });
+    }
+    if facts.set_aside > 0 {
+        holds.push(Hold::SetAside {
+            files: facts.set_aside as u32,
         });
     }
     if facts.unpushed_count > 0 && !facts.merge.is_some_and(MergeEvidence::published) {
@@ -486,6 +493,7 @@ fn light(
         changed: found.changed.len() + found.local_submodules.len(),
         untracked: found.untracked.len(),
         conflicted: found.conflicted.len(),
+        set_aside: crate::worktree::files_set_aside(shared, tools, path)?.len(),
         ignored: &found.ignored,
         unpushed_count: found.unpushed_count,
         merge: row.merge.as_ref(),
@@ -599,6 +607,7 @@ mod tests {
             changed: 0,
             untracked: 0,
             conflicted: 0,
+            set_aside: 0,
             ignored: &[],
             unpushed_count: 0,
             merge: None,
@@ -699,6 +708,18 @@ mod tests {
                 paths: vec![".env".to_owned()]
             }]
         );
+    }
+
+    #[test]
+    fn changes_still_set_aside_hold() {
+        let f = Facts {
+            set_aside: 2,
+            ..facts()
+        };
+        let found = holds(&f, &[], 0);
+        assert_eq!(found, [Hold::SetAside { files: 2 }]);
+        assert!(found[0].is_hard());
+        assert_eq!(found[0].label(), "2 files set aside by a rebase");
     }
 
     #[test]

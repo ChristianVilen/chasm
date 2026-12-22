@@ -675,12 +675,15 @@ pub(crate) fn inspection(
         )
     });
     let last_activity_ms = crate::cleanup::activity(shared, &found.path, committed);
+    let set_aside =
+        crate::worktree::files_set_aside(shared, &crate::worktree::tools(shared)?, &found.path)?;
     let facts = crate::cleanup::Facts {
         head: found.head.is_some(),
         locked: found.locked.as_deref().filter(|_| !found.unlocks()),
         changed: found.changed.len(),
         untracked: found.untracked.len(),
         conflicted: found.conflicted.len(),
+        set_aside: set_aside.len(),
         ignored: &found.ignored,
         unpushed_count: found.unpushed_count,
         merge: merge.as_ref(),
@@ -709,6 +712,7 @@ pub(crate) fn inspection(
         conflicted: found.conflicted,
         submodules: found.submodules,
         nested: found.nested,
+        set_aside,
         unpushed: found
             .unpushed
             .into_iter()

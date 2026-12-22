@@ -311,7 +311,11 @@ pub(crate) fn warm_neighbours(
 /// The wire form of `patch`.
 fn file_patch(patch: Patch) -> FilePatch {
     match patch {
-        Patch::Hunks { hunks, truncated } => FilePatch::Hunks {
+        Patch::Hunks {
+            hunks,
+            within,
+            truncated,
+        } => FilePatch::Hunks {
             hunks: (hunks.into_iter())
                 .map(|h| Hunk {
                     old_start: h.old_start,
@@ -319,6 +323,10 @@ fn file_patch(patch: Patch) -> FilePatch {
                     lines: h.lines,
                 })
                 .collect(),
+            within: match within.iter().all(String::is_empty) {
+                true => Vec::new(),
+                false => within,
+            },
             truncated,
         },
         Patch::Binary => FilePatch::Binary {},

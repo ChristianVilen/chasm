@@ -176,7 +176,10 @@ impl Shell {
             }
             ActResult::Done { .. } => {}
             ActResult::Rejected {
-                reason: Rejection::RebaseStopped { onto, conflicts, .. },
+                reason:
+                    Rejection::RebaseStopped {
+                        onto, conflicts, ..
+                    },
             } => {
                 self.notice = Some(Notice::RebaseStopped {
                     text: stopped(&rebasing.label, onto, conflicts),
