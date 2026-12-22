@@ -1,6 +1,7 @@
 //! The changed files over the diff: a flat list beside the chat, each file's
 //! name before its folder, and a tree when the panel is maximised.
 
+use super::conflict::Version;
 use super::*;
 use crate::style::Pressable;
 
@@ -198,11 +199,15 @@ impl ChangesView {
                         .child(
                             div()
                                 .id("changes-show-tests")
+                                .relative()
                                 .text_color(style::accent())
                                 .cursor_pointer()
                                 .hover(|d| d.underline())
                                 .on_click(cx.listener(|this, _, _, cx| this.set_tests(false, cx)))
-                                .child("Show"),
+                                .child("Show")
+                                .children(crate::dev_control::maybe_target(
+                                    || "changes-show-tests",
+                                )),
                         ),
                 )
             })
@@ -406,10 +411,29 @@ impl ChangesView {
 /// The files a stopped rebase has in conflict.
 impl ChangesView {
     pub(super) fn conflicted(&self, path: &str) -> bool {
-        self.scope == (ChangeScope::Stopped {})
-            && (self.timeline.history())
-                .and_then(|h| h.rebase.as_ref())
-                .is_some_and(|r| r.conflicts.iter().any(|c| c.path == path))
+        self.conflict(path).is_some()
+    }
+
+    fn conflict(&self, path: &str) -> Option<&chasm_protocol::ConflictedFile> {
+        let history =
+            (self.timeline.history()).filter(|_| self.scope == (ChangeScope::Stopped {}))?;
+        let conflicts = &history.rebase.as_ref()?.conflicts;
+        conflicts.iter().find(|c| c.path == path)
+    }
+
+    /// What names each version of the lines in conflict in the file at
+    /// `path`, if it has the markers.
+    pub(super) fn conflict_labels(&self, path: &str) -> Option<ConflictLabels> {
+        self.conflict(path).filter(|c| c.markers)?;
+        let history = self.timeline.history()?;
+        let commit = history.rebase.as_ref()?.commit.as_ref();
+        Some(ConflictLabels {
+            head: match &history.base {
+                Some(base) => format!("On {}", base.name),
+                None => "On HEAD".to_owned(),
+            },
+            commit: commit.map(|c| c.subject.clone()).unwrap_or_default(),
+        })
     }
 
     /// The letter for what was done to `file`, and its colour.
@@ -417,6 +441,23 @@ impl ChangesView {
         match self.conflicted(&file.path) {
             true => ("!".to_owned(), style::fail()),
             false => (file.status.to_string(), status_color(file.status)),
+        }
+    }
+}
+
+/// What the versions of the lines in conflict are named.
+pub(super) struct ConflictLabels {
+    head: String,
+    /// The subject of the commit being applied.
+    commit: String,
+}
+
+impl ConflictLabels {
+    pub(super) fn of(&self, version: Version) -> (String, String) {
+        match version {
+            Version::Head => (self.head.clone(), String::new()),
+            Version::Before => ("Before both".to_owned(), String::new()),
+            Version::Commit => ("This commit".to_owned(), self.commit.clone()),
         }
     }
 }

@@ -265,7 +265,8 @@ impl ChangesView {
             .relative()
             .flex_none()
             .w_full()
-            .h(height)
+            // The line under the list is not its own height's.
+            .h(height + px(1.))
             .border_b_1()
             .border_color(style::border())
             .debug_selector(|| "changes-history".into())

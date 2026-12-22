@@ -225,6 +225,13 @@ impl ChangesView {
             let of = rows::own_total(shown.history);
             return format!("Commit {} of {of}", shown.number(at));
         }
+        let stopped = (shown.as_ref())
+            .filter(|s| s.chosen() == Chosen::Other(Row::Stopped))
+            .and_then(|s| s.rebase());
+        if let Some(rebase) = stopped {
+            let at = rebase.done + 1;
+            return format!("Commit {at} of {}", at + rebase.left);
+        }
         match shown.as_ref().map(|s| (s.chosen(), &s.history.base)) {
             Some((Chosen::Other(Row::New(_) | Row::Earlier(_)), Some(base))) => {
                 format!("On {}", base.name)

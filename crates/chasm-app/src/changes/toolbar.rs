@@ -192,6 +192,7 @@ impl ChangesView {
         let open = self.tree_open;
         let summary = div()
             .id("changes-summary")
+            .relative()
             .flex_1()
             .min_w_0()
             .h(style::height::H26)
@@ -229,7 +230,8 @@ impl ChangesView {
             .child(says)
             .when(self.wide() || !self.narrow(), |d| {
                 d.child(counts((added, deleted)))
-            });
+            })
+            .children(crate::dev_control::maybe_target(|| "changes-summary"));
         Some(summary.into_any_element())
     }
 
@@ -239,6 +241,7 @@ impl ChangesView {
         let seg = |id: &'static str, glyph, on: bool, tip: &'static str| {
             div()
                 .id(id)
+                .relative()
                 .w(style::r(24.))
                 .h(style::height::H20)
                 .flex()
@@ -253,6 +256,7 @@ impl ChangesView {
                 } else {
                     style::muted()
                 }))
+                .children(crate::dev_control::maybe_target(|| id))
         };
         let segmented = div()
             .flex()

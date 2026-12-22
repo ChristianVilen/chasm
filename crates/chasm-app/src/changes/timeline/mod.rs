@@ -84,7 +84,8 @@ pub(super) struct Timeline {
     last: bool,
     /// Where the range chosen was begun.
     from: Option<End>,
-    /// HEAD when what is uncommitted was last seen, while that is chosen.
+    /// HEAD when what is uncommitted was last seen since the scope was
+    /// chosen.
     work_on: Option<String>,
     /// The uncommitted changes went, and the history that tells where to
     /// is being read.
@@ -299,6 +300,10 @@ impl ChangesView {
                 (Some(first), _) => return self.rename_scope(ChangeScope::Since { first }, cx),
                 (None, _) => Some(everything),
             },
+            // The timeline lists no last turn beside a stopped rebase.
+            ChangeScope::Turn { .. } if self.timeline.last && now.rebase.is_some() => {
+                Some(ChangeScope::Stopped {})
+            }
             ChangeScope::Turn { .. } => {
                 // The last turn is the one that changed something last.
                 let shown = self.shown();
@@ -609,6 +614,8 @@ impl ChangesView {
         self.timeline.last = false;
         self.timeline.from = None;
         self.timeline.emptied = None;
+        let history = self.timeline.history().filter(|h| dirty(h));
+        self.timeline.work_on = history.and_then(|h| h.head.clone());
         self.release_above();
         let kept = (self.kept.iter())
             .any(|k| Some(&k.worktree) == self.worktree.as_ref() && k.scope == scope);
@@ -702,7 +709,10 @@ impl ChangesView {
     /// the change is what is looked at.
     pub(super) fn hold_above(&mut self) {
         let top = self.list.logical_scroll_top();
-        if self.wide() || (top.item_ix == 0 && top.offset_in_item <= px(0.)) {
+        // Nothing is being read before the files are listed.
+        let reading = matches!(self.listing, Listing::Ready(_))
+            && (top.item_ix > 0 || top.offset_in_item > px(0.));
+        if self.wide() || !reading {
             return self.release_above();
         }
         self.tree_held.get_or_insert(self.tree_shown.len());

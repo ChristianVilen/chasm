@@ -364,12 +364,6 @@ fn patched_with(view: &Entity<ChangesView>, lines: &[&str], cx: &mut VisualTestC
     patched_nth(view, lines, false, cx)
 }
 
-/// Answers the last patch asked for: the first, if the scope changed
-/// since, was for a list that has gone.
-fn patched_latest(view: &Entity<ChangesView>, lines: &[&str], cx: &mut VisualTestContext) {
-    patched_nth(view, lines, true, cx)
-}
-
 fn patched_nth(
     view: &Entity<ChangesView>,
     lines: &[&str],

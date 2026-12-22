@@ -218,8 +218,6 @@ fn what_was_uncommitted_is_followed_to_its_commit(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
     listed_files(&view, &["a.txt"], cx);
     patched_a(&view, &["+one", "+two"], cx);
-    reread(&view, history(2, 1), cx);
-    listed_files(&view, &["a.txt"], cx);
 
     // The files are read first here: they wait for the history.
     view.update(cx, |view, cx| view.moved_on(cx));
@@ -244,8 +242,6 @@ fn what_was_uncommitted_is_followed_to_its_commit(cx: &mut TestAppContext) {
     reread(&view, history(3, 1), cx);
     listed_files(&view, &["a.txt"], cx);
     view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
-    listed_files(&view, &["a.txt"], cx);
-    reread(&view, history(3, 1), cx);
     listed_files(&view, &["a.txt"], cx);
     reread(&view, history(3, 0), cx);
     assert_eq!(picked(&view, cx), ChangeScope::Branch {});
@@ -333,7 +329,7 @@ fn a_stopped_rebase_shows_first_with_its_conflicts(cx: &mut TestAppContext) {
         }],
         conflicts_total: 1,
     });
-    told(&view, stopped, cx);
+    told(&view, stopped.clone(), cx);
     assert_eq!(picked(&view, cx), ChangeScope::Stopped {});
     listed_files(&view, &["a.txt", "b.txt"], cx);
     view.read_with(cx, |view, _| {
@@ -356,6 +352,12 @@ fn a_stopped_rebase_shows_first_with_its_conflicts(cx: &mut TestAppContext) {
     // It goes on, and everything shows.
     reread(&view, history(3, 0), cx);
     assert_eq!(picked(&view, cx), ChangeScope::Branch {});
+
+    // One that stops while the last turn shows takes its place too.
+    view.update(cx, |view, cx| view.choose(Row::Last, false, cx));
+    assert!(matches!(picked(&view, cx), ChangeScope::Turn { .. }));
+    reread(&view, stopped, cx);
+    assert_eq!(picked(&view, cx), ChangeScope::Stopped {});
 }
 
 #[gpui::test]
@@ -440,6 +442,17 @@ fn a_longer_list_of_files_leaves_the_diff_where_it_is(cx: &mut TestAppContext) {
     listed_files(&view, &["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"], cx);
     cx.run_until_parked();
     assert!(tree_height(cx) > auto);
+    // Another commit's files take theirs, however far down the last were.
+    view.update(cx, |view, cx| {
+        view.jump(ListOffset {
+            item_ix: 20,
+            offset_in_item: px(0.),
+        });
+        view.choose(Row::Commit(0), false, cx);
+    });
+    listed_files(&view, &["a.txt", "b.txt"], cx);
+    cx.run_until_parked();
+    assert_eq!(tree_height(cx), auto);
 }
 
 /// A saved comment goes with its lines, and one on a commit stays on that

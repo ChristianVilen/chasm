@@ -29,6 +29,7 @@
 mod comment_cards;
 mod commenting;
 pub mod comments;
+mod conflict;
 mod diff_view;
 mod drafts;
 mod file_list;
@@ -918,6 +919,9 @@ impl ChangesView {
             // Not connected, or the worktree is gone for now: asks again
             // in a while rather than at once.
             _ => {
+                // What was read meanwhile may have failed too, so the next
+                // answer has it read again.
+                self.moved = None;
                 let asked = self.worktree.clone();
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(WATCH_RETRY).await;
@@ -1950,6 +1954,7 @@ fn control(
     };
     div()
         .id(id)
+        .relative()
         .flex_none()
         .size(style::height::H26)
         .flex()
@@ -1961,6 +1966,7 @@ fn control(
         .when(enabled, |d| d.cursor_pointer().tinted())
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .child(crate::icons::icon(glyph, style::icon::I14).text_color(color))
+        .children(crate::dev_control::maybe_target(|| id))
 }
 
 /// A comment's card under its lines.

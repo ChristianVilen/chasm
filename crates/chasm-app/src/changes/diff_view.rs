@@ -1,5 +1,6 @@
 //! The diff itself: the list of files, their headers and code rows.
 
+use super::conflict::{self, Part, Version};
 use super::*;
 
 impl ChangesView {
@@ -546,6 +547,8 @@ impl ChangesView {
         let scroll_x = self.scroll_x;
         let wrap = self.wrap_on;
         let ch = self.ch;
+        // Side by side has the markers and a version in the same column.
+        let labels = (file.filter(|_| column.is_none())).and_then(|_| self.conflict_labels(path));
         let marks = match file {
             Some(_) => self.marks.get(path).cloned().unwrap_or_default(),
             None => Vec::new(),
@@ -601,8 +604,40 @@ impl ChangesView {
             None => covered(true),
         };
         let marked = covered(false);
-        let sign = line.map_or(diff::Sign::Same, |l| l.sign);
+        let part = labels.as_ref().and_then(|_| conflict::part(prepared, row));
+        let sign = match (part, line) {
+            (None, Some(line)) => line.sign,
+            // Of what is in conflict, neither version is new.
+            _ => diff::Sign::Same,
+        };
         let (bg, bar, tint) = diff::tint(sign);
+        let version = |version| {
+            let color = match version {
+                Version::Head => style::merged(),
+                Version::Before => style::muted(),
+                Version::Commit => style::accent(),
+            };
+            (style::alpha(color, 0.1), color)
+        };
+        let (bg, bar) = match (part, labels) {
+            (Some(Part::Label(of)), Some(labels)) => {
+                let (bg, bar) = version(of);
+                let (name, more) = labels.of(of);
+                return conflict_label(name, more)
+                    .bg(bg)
+                    .border_color(bar)
+                    .into_any_element();
+            }
+            (Some(Part::End), _) => {
+                return div()
+                    .w_full()
+                    .h(px(1.))
+                    .bg(style::border())
+                    .into_any_element();
+            }
+            (Some(Part::Line(of)), _) => version(of),
+            _ => (bg, bar),
+        };
         // What the branch did at a line of the whole file.
         let mark =
             (line.and_then(|l| l.new)).and_then(|new| Some((new, touched?.get(&new).copied()?)));
@@ -758,4 +793,34 @@ impl ChangesView {
             })
             .into_any_element()
     }
+}
+
+/// The line over a version of the lines in conflict.
+fn conflict_label(name: String, more: String) -> gpui::Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(style::space::S8)
+        .border_l_2()
+        .pl(style::space::S10)
+        .pr(style::space::S12)
+        .py(style::space::S2)
+        .ty(style::ty::CAPTION)
+        .text_color(style::text2())
+        .whitespace_nowrap()
+        .child(
+            div()
+                .flex_none()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(style::strong())
+                .child(name),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(more),
+        )
 }
