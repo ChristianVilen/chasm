@@ -168,7 +168,7 @@ def channel_busy(name, owner):
                 continue
             if field not in (proc / "environ").read_bytes().split(b"\0"):
                 continue
-            # The launcher's EXIT trap waits for this cleanup to finish.
+            # The launcher that runs this cleanup waits for it to finish.
             if pid == os.getppid() == owner["pid"] and proc_stat(pid)[2] == owner["start"]:
                 continue
             return True
@@ -221,7 +221,7 @@ class Cleanup:
             print(f"would remove {state} and {RUNTIME / name}")
             return
         require(not list(processes(state, name)), "processes remain, keeping fixture")
-        # A separate launcher may still be returning from run_app.
+        # A launcher of its own may still be ending after the app has.
         end = time.monotonic() + 1
         while channel_busy(name, owner):
             require(time.monotonic() < end, "channel still in use, keeping fixture")
@@ -327,7 +327,7 @@ def verify(state, name, *, missing=False, root=None):
 
 def prepare(state, persistent, pid):
     # fd 9 is held through staging and setup, including by the seeder if
-    # the shell is killed. Python closes it when spawning the daemon.
+    # the launcher is killed. Python closes it when spawning the daemon.
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
     require(os.path.samestat(os.fstat(9), state.stat()), "fixture changed")
     private(state)

@@ -76,6 +76,11 @@ command = ["scripts/check-demo-types"]
 name = "demo-code"
 command = ["scripts/test-demo-code"]
 
+# `just ui` and demo-app's commands, without a worker or a demo.
+[[check]]
+name = "ui-test"
+command = ["python3", "scripts/ui_test.py"]
+
 [[check]]
 name = "local-check-route"
 command = ["scripts/test-route-check"]
@@ -152,6 +157,7 @@ checks = [
   "demo-agents",
   "demo-types",
   "demo-code",
+  "ui-test",
   "test-procs",
   "prepare-check",
   "local-check-route",

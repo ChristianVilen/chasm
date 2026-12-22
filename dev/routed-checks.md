@@ -190,7 +190,9 @@ Install client and worker builds from the same rroute revision, including
 named routes and their replay policy. Follow rroute's machine setup
 instructions for the mirror root, SSH, mbx and its Cargo shim, slots, cache,
 and optional idle timer. Worker setup needs Rustup and a C toolchain.
-Install Bash, Python 3.11 or newer, jq, clang and llvm-ar on the worker.
+Install Bash, Python 3.11 or newer, jq, clang, llvm-ar and
+[Bun](https://bun.sh) 1.5 or newer on the worker, and link `bun` from
+`~/.local/bin`, which routed commands have on PATH.
 Install fd and fzf to exercise the file-picker tests.
 
 Run these commands from the client checkout after configuring the worker.

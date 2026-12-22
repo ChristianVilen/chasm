@@ -1,5 +1,5 @@
-// `shot` against an app that is killed while it draws, with its script. Run
-// as `shot.ts DEMO-APP ARGUMENTS` by scripts/ui_test.py.
+// demo-app's `shot`, killed while the app draws. scripts/ui_test.py runs it
+// with demo-app's arguments, as `shot.ts shot --state DIR FILE`.
 import { writeFileSync } from "node:fs";
 import { app, shot } from "../drive";
 import { parse } from "../options";

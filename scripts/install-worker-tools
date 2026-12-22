@@ -15,7 +15,7 @@ if [[ ${1-} == --bin-dir ]]; then
   exit 0
 fi
 
-for tool in bash clang llvm-ar python3 jq rustup flock; do
+for tool in bash clang llvm-ar python3 jq rustup flock bun; do
   command -v "$tool" >/dev/null || {
     echo "install-worker-tools: missing $tool" >&2
     exit 1

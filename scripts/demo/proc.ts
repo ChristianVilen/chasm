@@ -17,8 +17,6 @@ export interface Options {
   /** A descriptor, or "null" to drop it. */
   stdout?: number | "null";
   stderr?: number | "null";
-  /** More descriptors, by the number the child has them as. */
-  fds?: Record<number, number>;
   /** A pipe of its own that `data` is written to, as descriptor `fd`. */
   feed?: { fd: number; data: Uint8Array };
   /** Doesn't pass on the fixture's lock (see `holdLock`). */
@@ -88,10 +86,7 @@ function spawn(argv: string[], options: Options, stdout: number | "pipe" | "null
   const vars = options.env ?? env;
   const found = find(argv[0]!, vars.PATH ?? "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
   if ("status" in found) {
-    if (options.stderr !== "null") {
-      const message = `demo-app: ${argv[0]}: ${found.why}\n`;
-      if (options.stderr === undefined) write(2, message);
-    }
+    if (options.stderr === undefined) write(2, `demo-app: ${argv[0]}: ${found.why}\n`);
     return found.status;
   }
   let command = [found.file, ...argv.slice(1)];
@@ -106,7 +101,7 @@ function spawn(argv: string[], options: Options, stdout: number | "pipe" | "null
     stdout === undefined ? "inherit" : stdout === "null" ? "ignore" : stdout,
     options.stderr === undefined ? "inherit" : options.stderr === "null" ? "ignore" : options.stderr,
   ];
-  const fds: Record<number, number> = { ...options.fds };
+  const fds: Record<number, number> = {};
   if (locked && !options.unlocked) fds[LOCK] = LOCK;
   const fed = options.feed && { ends: pipe(), ...options.feed };
   if (fed) fds[fed.fd] = fed.ends[0];

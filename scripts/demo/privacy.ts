@@ -128,7 +128,7 @@ function attempt<T>(io: () => T): T | undefined {
   }
 }
 
-/** Parses JSON that may hold NaN and Infinity, as Python writes and reads it.
+/** Parses JSON that may hold NaN and Infinity, which some programs write.
  * They become arrays, which are as true and as far from being text. */
 function parse(line: string): unknown {
   try {

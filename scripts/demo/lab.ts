@@ -59,14 +59,14 @@ export function prepareLab(fixture: string): Lab {
     `head -n 1 ${at("name")}`,
   ]);
   // Stands for the model that checks watches: every check's first record
-  // matches. `$fixture/issues` is a lookup program to propose watches with,
-  // by its full path; it always lists the same one record, so a watch shows
-  // a match only with the FirstQualifying trigger. To show other checks,
-  // write `$fake/watch-feed` (the lookup's output) and `$fake/watch-judge`
-  // (the model's reply, one item per record by index; with the default
-  // reply a feed of other than one record fails its checks), or create
-  // `$fake/watch-signed-out` to have the lookup ask for a sign-in; drive
-  // checks with `chasm ctl watches --now-ms`.
+  // matches. The fixture's `issues` is a lookup program to propose watches
+  // with, by its full path; it always lists the same one record, so a watch
+  // shows a match only with the FirstQualifying trigger. To show other
+  // checks, write the fixture's `fake/watch-feed` (the lookup's output) and
+  // `fake/watch-judge` (the model's reply, one item per record by index;
+  // with the default reply a feed of other than one record fails its
+  // checks), or create `fake/watch-signed-out` to have the lookup ask for a
+  // sign-in; drive checks with `chasm ctl watches --now-ms`.
   env.CHASM_WATCH_BIN = `${fixture}/watch-judge`;
   const verdict = {
     outcome: "ok",

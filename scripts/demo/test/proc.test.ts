@@ -18,7 +18,7 @@ test("a capture drops the newlines at its end", async () => {
 });
 
 test("children start with no signal ignored", async () => {
-  expect((await capture(IGNORED)).out).toBe("");
+  expect(await capture(IGNORED)).toEqual({ status: 0, out: "" });
 });
 
 test("a deadline kills the child", async () => {

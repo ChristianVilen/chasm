@@ -27,7 +27,7 @@ export function pairs(text: string): [string, string][] {
   });
 }
 
-/** The values of the NAME=VALUE lines named `name`, as sed takes them out. */
+/** The values of the NAME=VALUE lines named `name`, a line each. */
 export function values(text: string, name: string): string {
   return text.split("\n").filter((line) => line.startsWith(`${name}=`)).map((line) => line.slice(name.length + 1))
     .join("\n").replace(/\n+$/, "");

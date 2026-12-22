@@ -1,4 +1,7 @@
-# The From PR tab's questions name their repository as o= and n=.
+# The body of the lab's fake gh, which lab.ts writes after a line that sets
+# `fixture`. It answers chasmd's questions about acme's pull requests: those
+# of its branches, and the open ones for a new worktree's From PR tab. The
+# tab's questions name their repository as o= and n=.
 owner='' name='' query=''
 for arg; do
   case "$arg" in

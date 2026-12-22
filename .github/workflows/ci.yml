@@ -164,6 +164,9 @@ jobs:
       - name: Install the file picker's tools (macOS)
         if: runner.os == 'macOS'
         run: brew install fd fzf
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
       - name: Check shell scripts
         run: just shellcheck
       - name: Run public script fixtures
@@ -171,3 +174,4 @@ jobs:
           scripts/test-chasm-file-picker
           scripts/test-install-sh
           python3 -I scripts/test-linux-install
+          scripts/test-demo-code
