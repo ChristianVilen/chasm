@@ -4,9 +4,9 @@ import { accessSync, closeSync, constants, openSync, statSync, write as writeAsy
 import { constants as os } from "node:os";
 import { promisify } from "node:util";
 import { env, type Env } from "./env";
-import { dup2, execve, pipe, setSignal } from "./libc";
+import { execve, moveDescriptor, pipe, setSignal } from "./libc";
 import { exit, write } from "./output";
-import { foreground, ignored } from "./signals";
+import { foreground, ignored, untrap } from "./signals";
 
 export interface Options {
   /** Instead of this process's environment. */
@@ -37,18 +37,14 @@ let locked = false;
  * fixture's. Children and an exec'd process keep it too, so the lock
  * outlives a script that is killed. */
 export function holdLock(dir: string): void {
-  const fd = openSync(dir, "r");
-  if (fd !== LOCK) {
-    dup2(fd, LOCK);
-    closeSync(fd);
-  }
+  moveDescriptor(openSync(dir, "r"), LOCK);
   locked = true;
 }
 
 /** Takes over the lock that the process exec'd into this one held. */
 export function inheritLock(): boolean {
   try {
-    locked = statSync(`/proc/self/fd/${LOCK}`) !== undefined;
+    locked = statSync(`/proc/self/fd/${LOCK}`).isDirectory();
   } catch {
     locked = false;
   }
@@ -257,12 +253,13 @@ export function passedOn({ status, signal }: Ended): number {
 }
 
 /** Replaces this process by `argv`, which keeps its pid and the lock. */
-export function exec(argv: string[]): never {
+export async function exec(argv: string[]): Promise<never> {
   const found = find(argv[0]!, env.PATH ?? "");
   if ("status" in found) {
     write(2, `demo-app: ${argv[0]}: ${found.why}\n`);
     exit(found.status);
   }
+  await untrap();
   // What Bun ignores, a program expects at its default action.
   for (const signal of ["SIGPIPE", "SIGXFSZ"] as const) setSignal(signal, "default");
   for (const signal of ignored) setSignal(signal, "ignore");

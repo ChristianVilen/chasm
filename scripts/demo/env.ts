@@ -14,10 +14,17 @@ const main = join(import.meta.dir, "main.ts");
  * as Bun resolves symlinks in its own path. */
 export const root = process.argv[1] === main ? process.argv[2]! : dirname(dirname(import.meta.dir));
 
+/** How the script was started, before Bun: main.ts's second argument, as
+ * scripts/demo-app writes it. */
+const started = process.argv[1] === main ? process.argv[3]! : "";
+/** The soft limit on open files: a number or "unlimited". */
+export const fileLimit = started.split(",")[0]!;
+export const ignoresPipe = started.endsWith(",nopipe");
+
 /** What runs the code here again, on `args`. Bun reads no .env or
  * bunfig.toml of the directory it runs in. */
 export function self(...args: string[]): string[] {
-  return [process.execPath, "--no-env-file", "--config=/dev/null", main, root, ...args];
+  return [process.execPath, "--no-env-file", "--config=/dev/null", main, root, started, ...args];
 }
 
 export const demoApp = `${root}/scripts/demo-app`;
@@ -72,7 +79,13 @@ function sameFile(a: string, b: string): boolean {
 /** Sets the variables a shell would set for itself and its children. */
 export function shellVars(): void {
   const { PWD } = env;
-  if (!PWD || !isAbsolute(PWD) || !sameFile(PWD, ".")) env.PWD = process.cwd();
+  if (!PWD || !isAbsolute(PWD) || !sameFile(PWD, ".")) {
+    try {
+      env.PWD = process.cwd();
+    } catch {
+      // The directory is gone, which leaves PWD as it was.
+    }
+  }
   env.SHLVL = String((Number.parseInt(env.SHLVL ?? "", 10) || 0) + 1);
 }
 

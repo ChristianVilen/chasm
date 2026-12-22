@@ -2,19 +2,30 @@
 // once the foreground child has ended, without a trap an interrupt ends the
 // script only if the child died of it too, and the exit handler runs once
 // however the script ends.
+import { ignoresPipe } from "./env";
 import { ignoresSignal, setSignal } from "./libc";
 import { BrokenPipe, Exit, say } from "./output";
 
 type Trapped = "SIGINT" | "SIGTERM";
-type Ending = Trapped | "SIGHUP";
+type Ending = Trapped | "SIGHUP" | "SIGALRM" | "SIGXCPU" | "SIGUSR1" | "SIGUSR2";
 type Handler = () => void | Promise<void>;
 
-const ENDING: Ending[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+const ENDING: Ending[] = ["SIGINT", "SIGTERM", "SIGHUP", "SIGALRM", "SIGXCPU", "SIGUSR1", "SIGUSR2"];
 
 /** Signals ignored since before the script started, as a background job of
  * a shell ignores interrupts: they can't be trapped, and children ignore
  * them too. */
-export const ignored: NodeJS.Signals[] = [...ENDING, "SIGQUIT" as const].filter(ignoresSignal);
+export const ignored: NodeJS.Signals[] = [
+  ...[...ENDING, "SIGQUIT" as const].filter(ignoresSignal), ...(ignoresPipe ? ["SIGPIPE" as const] : []),
+];
+// A shell ignores it itself, but not for its children, one of which it ends.
+setSignal("SIGQUIT", "ignore");
+
+/** Lets SIGQUIT end the script at once, without its exit handler, as it does
+ * a child that the script would otherwise wait for. */
+export function endOnQuit(): void {
+  if (!ignored.includes("SIGQUIT")) setSignal("SIGQUIT", "default");
+}
 
 const traps = new Map<Trapped, number>();
 const pending = new Set<Trapped>();
@@ -32,22 +43,22 @@ const listeners = Object.fromEntries(ENDING.map((signal) => [signal, () => arriv
 >;
 
 function arrived(signal: Ending): void {
-  if (signal !== "SIGHUP" && traps.has(signal)) {
-    pending.add(signal);
+  if (traps.has(signal as Trapped)) {
+    pending.add(signal as Trapped);
     wake();
   } else if (signal === "SIGINT" && children > 0) interrupted = true;
   else void endBy(signal);
 }
 
-/** Listens only for what differs from the default action, which also takes
- * effect while the script is busy. */
+/** Listens for what differs from the default action, which also takes effect
+ * while the script is busy. It never stops listening: a signal that has
+ * arrived but wasn't seen yet would be lost. */
 function listen(): void {
   for (const signal of ENDING) {
-    if (ignored.includes(signal)) continue;
-    const wanted =
-      signal === "SIGINT" || exitHandler !== undefined || (signal === "SIGTERM" && traps.has(signal));
-    process.off(signal, listeners[signal]);
-    if (wanted) process.on(signal, listeners[signal]);
+    if (ignored.includes(signal) || process.listeners(signal).includes(listeners[signal])) continue;
+    if (signal === "SIGINT" || exitHandler !== undefined || (signal === "SIGTERM" && traps.has(signal))) {
+      process.on(signal, listeners[signal]);
+    }
   }
 }
 listen();
@@ -91,7 +102,11 @@ async function runExitHandler(): Promise<number | undefined> {
 function statusOf(error: unknown): number {
   if (error instanceof Exit) return error.status;
   if (error instanceof BrokenPipe) return 141;
-  say(error instanceof Error ? error.message : String(error));
+  try {
+    say(error instanceof Error ? error.message : String(error));
+  } catch {
+    // No one is left to tell.
+  }
   return 1;
 }
 
@@ -109,25 +124,49 @@ async function endBy(signal: NodeJS.Signals): Promise<never> {
   return never();
 }
 
+/** Stays here for good if a signal has begun to end the script since
+ * `ending` was `before`: only its exit handler goes on then. */
+async function settled(before: number): Promise<void> {
+  if (before !== ending) await never();
+}
+
+/** Takes the signals that have arrived already. */
+async function settle(before: number): Promise<void> {
+  await Bun.sleep(0);
+  await settled(before);
+  runTraps();
+}
+
+/** Gives the signals that end the script their default action, for its end or
+ * a program that is to replace it, once those that have arrived are taken. */
+export async function untrap(): Promise<void> {
+  const before = ending;
+  for (const signal of ENDING) if (!ignored.includes(signal)) setSignal(signal, "default");
+  endOnQuit();
+  await settle(before);
+}
+
 /** Waits for a foreground child. `child` resolves to its result and to the
  * signal that ended it, if one did. */
 export async function foreground<R>(
   child: () => Promise<{ result: R; signal: NodeJS.Signals | null }>,
 ): Promise<R> {
-  // Takes a signal that has arrived already before starting another child.
-  await Bun.sleep(0);
-  runTraps();
   const before = ending;
-  children++;
+  await settle(before);
+  // An interrupt from before the child started is seen only after, and isn't
+  // the child's to take.
+  let counted = 0;
+  const count = setTimeout(() => (children += counted = 1), 0);
   let ended;
   try {
     ended = await child();
     // The child's end can be seen before the signal both of them got.
     await Bun.sleep(ended.signal ? 20 : 0);
   } finally {
-    children--;
+    clearTimeout(count);
+    children -= counted;
   }
-  if (before !== ending) await never();
+  await settled(before);
   const died = interrupted && ended.signal === "SIGINT";
   interrupted = false;
   runTraps();
@@ -137,10 +176,12 @@ export async function foreground<R>(
 
 /** Waits without a child, so a trapped signal ends the wait. */
 export async function pause(ms: number): Promise<void> {
+  const before = ending;
   const woken = new Promise<void>((resolve) => (wake = resolve));
   runTraps();
   const timer = Bun.sleep(ms);
   await Promise.race([woken, timer]);
+  await settled(before);
   runTraps();
 }
 
@@ -154,5 +195,10 @@ export async function script(main: () => Promise<void>): Promise<never> {
     status = statusOf(error);
   }
   status = (await runExitHandler()) ?? status;
+  try {
+    await untrap();
+  } catch (error) {
+    status = statusOf(error);
+  }
   process.exit(status);
 }

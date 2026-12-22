@@ -1,11 +1,11 @@
 // Taking demos and other leftover channels down: `down`, `reap`, and what a
 // demo does when it ends. Only processes proven to be a channel's are
 // signaled. On Linux demo_linux.py does all of it.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { env, linux, root, runtimeRoot, uid } from "./env";
-import { dataRoot, isDirectory, isFile, linuxFixture } from "./fixture";
-import { die, print, say } from "./output";
-import { capture, run, sleep } from "./proc";
+import { contents, dataRoot, isDirectory, isFile, linuxFixture } from "./fixture";
+import { die, leniently, print, say } from "./output";
+import { capture, run } from "./proc";
 import { dirname, leaf, pairs, values } from "./text";
 
 /** In a demo channel's data directory: the worktree it was started from
@@ -66,13 +66,12 @@ function reapable(channel: string): boolean {
 
 /** The fixture that demo channel `channel`'s pointer names, or "". */
 function pointerFixture(channel: string): string {
-  const pointer = `${dataRoot()}/${channel}/${OWNER_FILE}`;
-  return isFile(pointer) ? values(readFileSync(pointer, "utf8"), "fixture") : "";
+  return values(contents(`${dataRoot()}/${channel}/${OWNER_FILE}`), "fixture");
 }
 
 function stagedFor(exe: string): string | undefined {
   const mark = `${dirname(exe)}/${STAGE_MARK}`;
-  return isFile(mark) ? readFileSync(mark, "utf8").replace(/\n+$/, "") : undefined;
+  return isFile(mark) ? contents(mark).replace(/\n+$/, "") : undefined;
 }
 
 /** The target directory of `exe` that mbx manages (a checkout's `target`
@@ -85,8 +84,8 @@ function mbxTarget(exe: string): string | undefined {
  * one's and mbx hasn't removed the record. */
 function mbxHome(exe: string): string | undefined {
   const target = mbxTarget(exe);
-  if (!target || !isFile(`${target}.json`)) return undefined;
-  const named = readFileSync(`${target}.json`, "utf8").split("\n").flatMap((line) => {
+  if (!target) return undefined;
+  const named = contents(`${target}.json`).split("\n").flatMap((line) => {
     const match = line.match(/.*"workspace_root"\s*:\s*"([^"]*)"/);
     return match ? [match[1]!] : [];
   });
@@ -225,7 +224,7 @@ async function waitGone(channel: string, pids: Pid[]): Promise<boolean> {
       if ((await owns(channel, pid)) && !(await exeOf(pid))?.startsWith("(")) left = true;
     }
     if (!left) return true;
-    await sleep(0.1);
+    await run(["sleep", "0.1"]);
   }
   return false;
 }
@@ -292,8 +291,8 @@ export async function teardown(fixture: string, dryRun: boolean): Promise<boolea
   }
   const channel = env.CHASM_CHANNEL ?? "";
   // Setup failed before choosing the channel: nothing runs on it.
-  if (!channel.startsWith("demo-")) return remove(fixture, dryRun);
-  return downChannel(channel, fixture, dryRun);
+  if (!channel.startsWith("demo-")) return leniently(() => remove(fixture, dryRun));
+  return leniently(() => downChannel(channel, fixture, dryRun));
 }
 
 /** Why `channel` is left over, if it is: the worktree or soak directory it
@@ -308,7 +307,7 @@ async function leftover(channel: string, leaving: string, survey: Survey): Promi
   }
   const pointer = `${dataRoot()}/${channel}/${OWNER_FILE}`;
   if (isFile(pointer)) {
-    const owner = new Map(pairs(readFileSync(pointer, "utf8")));
+    const owner = new Map(pairs(contents(pointer)));
     const checkout = owner.get("root");
     const fixture = owner.get("fixture");
     if (checkout && departed(checkout, leaving)) return `its worktree ${checkout} is gone`;
@@ -415,10 +414,7 @@ export async function reap({ dryRun, leaving }: Cleanup, keep = ""): Promise<voi
     print(`reaping ${channel}: ${reason}`);
     let fixture = channel.startsWith("test-") ? "" : pointerFixture(channel);
     // Only a fixture that is this channel's.
-    if (!isFile(`${fixture}/demo.env`) ||
-        !readFileSync(`${fixture}/demo.env`, "utf8").split("\n").includes(`channel=${channel}`)) {
-      fixture = "";
-    }
-    await downChannel(channel, fixture, dryRun, survey);
+    if (!contents(`${fixture}/demo.env`).split("\n").includes(`channel=${channel}`)) fixture = "";
+    await leniently(() => downChannel(channel, fixture, dryRun, survey));
   }
 }

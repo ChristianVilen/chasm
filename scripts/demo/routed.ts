@@ -3,13 +3,13 @@
 // checkout; the fixture is /tmp/chasm-routed-<id>/fixture on the worker,
 // beside the launcher's log and uploaded files (see demo_linux.py).
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { demoApp, demoVars, env, linux, root } from "./env";
 import { shotDirectory } from "./drive";
-import { fullPath, isDirectory, isFile, logical, pngSize } from "./fixture";
+import { fullPath, isDirectory, isEmpty, isFile, logical, pngSize } from "./fixture";
 import { usage, type Options } from "./options";
 import { die, exit, print, say, write } from "./output";
-import { captureBytes, must, output, pipeline, run, type Options as RunOptions } from "./proc";
+import { capture, captureBytes, must, output, pipeline, run, type Options as RunOptions } from "./proc";
 import { basename, dirname, pairs, quote } from "./text";
 
 const HANDLE = "routed.env";
@@ -23,7 +23,8 @@ interface Worker {
 
 /** In this checkout's git directory once it has routed a demo, for reap. */
 async function routedMark(): Promise<string> {
-  return `${await output(["git", "-C", root, "rev-parse", "--absolute-git-dir"])}/chasm-demo-routed`;
+  // Without one it names a file that isn't there and can't be made.
+  return `${(await capture(["git", "-C", root, "rev-parse", "--absolute-git-dir"])).out}/chasm-demo-routed`;
 }
 
 /** The command that runs `argv` on the worker, in this checkout's mirror
@@ -111,7 +112,7 @@ async function dispatch(options: Options, worker: Worker): Promise<void> {
 /** A new handle in `state` for a demo on the worker, or undefined if no
  * worker answers and RROUTE lets the demo run here then. */
 async function newHandle(state: string): Promise<Worker | undefined> {
-  if (existsSync(state) && !(isDirectory(state) && readdirSync(state).length === 0)) {
+  if (existsSync(state) && !(isDirectory(state) && isEmpty(state))) {
     die(`--state ${state}: a routed demo needs a new or empty directory`);
   }
   const status = await run([routeCheck, "gate-status"]);

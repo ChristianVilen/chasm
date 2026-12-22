@@ -1,7 +1,7 @@
 // The scan of a fixture and its screenshots for the user's own strings. It
 // prints how many were found, never which, keeps them in memory, and fails
 // whenever a step of it does.
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { linux, uid } from "./env";
 import { home, isDirectory, physical } from "./fixture";
@@ -53,15 +53,30 @@ const STORES: { root: string; depth: number; pick: (record: Json) => unknown }[]
   },
 ];
 
-/** The .jsonl files `depth` directories below `dir`. */
+const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code ?? "";
+
+/** The .jsonl files of a harness's store at `dir`, `depth` directories
+ * below it. */
+function stored(dir: string, depth: number): string[] {
+  try {
+    statSync(dir);
+  } catch (error) {
+    // A harness never used. One whose store can't be reached fails the scan,
+    // without its path, which names the user.
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(codeOf(error))) return [];
+    die(`scan: can't reach the agents' sessions (${codeOf(error)})`);
+  }
+  return sessions(dir, depth);
+}
+
 function sessions(dir: string, depth: number): string[] {
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch (error) {
-    // A harness never used, or a file among the directories.
-    if (["ENOENT", "ENOTDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
-    throw error;
+    // A file among the directories, or one that can't be read.
+    if (["ENOENT", "ENOTDIR", "ELOOP", "EACCES"].includes(codeOf(error))) return [];
+    die(`scan: can't list the agents' sessions (${codeOf(error)})`);
   }
   if (depth > 0) return names.flatMap((name) => sessions(join(dir, name), depth - 1));
   return names.filter((name) => name.endsWith(".jsonl")).map((name) => join(dir, name));
@@ -69,23 +84,76 @@ function sessions(dir: string, depth: number): string[] {
 
 const SPACE = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
 
+/** The first `count` lines of `file`, reading no more of it than they need,
+ * or those before an error reading it. */
+function* lines(file: string, count: number): Generator<string> {
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  const chunk = Buffer.alloc(1 << 20);
+  let fd: number | undefined;
+  try {
+    fd = attempt(() => openSync(file, "r"));
+    let text = "";
+    for (let size: number | undefined = 1; fd !== undefined && size; ) {
+      const from = fd;
+      size = attempt(() => readSync(from, chunk));
+      if (size === undefined) return;
+      // Where a line may end that didn't before: a \r last in the text may
+      // be half of a \r\n.
+      let at = Math.max(text.length - 1, 0);
+      text += size ? decoder.decode(chunk.subarray(0, size), { stream: true }) : decoder.decode();
+      for (;;) {
+        const end = /\r\n|\r(?!$)|\n/g;
+        end.lastIndex = at;
+        const match = end.exec(text);
+        if (!match) break;
+        yield text.slice(0, match.index);
+        if (--count === 0) return;
+        text = text.slice(end.lastIndex);
+        at = 0;
+      }
+    }
+    if (text) yield text.replace(/\r$/, "");
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** What `io` returns, or undefined if the system refuses it. */
+function attempt<T>(io: () => T): T | undefined {
+  try {
+    return io();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).syscall) return undefined;
+    throw error;
+  }
+}
+
+/** Parses JSON that may hold NaN and Infinity, as Python writes and reads it.
+ * They become arrays, which are as true and as far from being text. */
+function parse(line: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return JSON.parse(line.replace(/"(?:[^"\\]|\\.)*"|-?Infinity|NaN/g, (token) => (token[0] === '"' ? token : "[1]")));
+  }
+}
+
+/** Whether a record's `value` says something: not if it is empty. */
+function says(value: unknown): boolean {
+  return typeof value === "object" && value !== null ? Object.keys(value).length > 0 : Boolean(value);
+}
+
 /** The first prompt or title in session `file`, as far as the scan looks
  * for it. */
 function opening(file: string, pick: (record: Json) => unknown): string | undefined {
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(readFileSync(file));
-  } catch {
-    return undefined;
-  }
-  for (const line of text.split(/\r\n|\r|\n/, 41)) {
+  for (const line of lines(file, 41)) {
     let found: unknown;
     try {
-      found = pick(object(JSON.parse(line)));
+      found = pick(object(parse(line)));
     } catch {
       continue;
     }
-    if (!found) continue;
+    if (!says(found)) continue;
     const words = (typeof found === "string" ? found : JSON.stringify(found)).split(SPACE).filter(Boolean).join(" ");
     const chars = [...words];
     if (chars.length < 16 || /^[<[{/]/.test(words)) return undefined;
@@ -109,7 +177,10 @@ async function needles(): Promise<string[]> {
   const machine = await output(["hostname", "-s"]);
   const found = new Set<string>();
   for (const { root, depth, pick } of STORES) {
-    const files = sessions(join(home(), root), depth).map((file) => ({ file, time: statSync(file).mtimeMs }));
+    const files = stored(join(home(), root), depth).map((file) => ({
+      file,
+      time: attempt(() => statSync(file).mtimeMs) ?? die("scan: a session is out of reach"),
+    }));
     for (const { file } of files.sort((a, b) => b.time - a.time).slice(0, 300)) {
       const text = opening(file, pick);
       if (text === undefined) continue;
@@ -118,7 +189,7 @@ async function needles(): Promise<string[]> {
       found.add(text);
     }
   }
-  return [...[home(), account, name, machine].filter((text) => [...text].length >= 4), ...found];
+  return [...[home(), account, name, machine].filter((text) => Buffer.byteLength(text) >= 4), ...found];
 }
 
 /** The text in the PNGs `names` of `dir`, or in all below it if none are

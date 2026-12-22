@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { capture, captureBytes, pipeline, run, runFor } from "../proc";
 
 /** Prints the signals a program starts with ignored. */
-const IGNORED = ["perl", "-e", `print join " ", grep { ($SIG{$_} // "") eq "IGNORE" } qw(HUP INT PIPE TERM XFSZ)`];
+const IGNORED = ["perl", "-e", `print join " ", grep { ($SIG{$_} // "") eq "IGNORE" } qw(HUP INT PIPE QUIT TERM USR1 XFSZ)`];
 
 test("a child gets a shell's statuses", async () => {
   expect(await run(["bash", "-c", "exit 3"])).toBe(3);
@@ -49,4 +49,15 @@ test("exec keeps the pid, the lock and the environment, and resets signals", asy
   );
   const out = await new Response(child.stdout).text();
   expect(out).toBe(`${child.pid} given\nlocked\n`);
+});
+
+test("the lock is held whatever descriptors are open", async () => {
+  for (const open of ["{3..6}", "{3..8}", "{3..9}"]) {
+    const script = `for fd in ${open}; do eval "exec $fd</dev/null"; done; exec "$@"`;
+    const child = Bun.spawn([
+      "bash", "-c", script, "bash", process.execPath, join(import.meta.dir, "exec.ts"), import.meta.dir,
+      "bash", "-c", "[[ -d /dev/fd/9 || -d /proc/self/fd/9 ]] && echo locked",
+    ], { stdout: "pipe", stderr: "inherit" });
+    expect([open, await new Response(child.stdout).text()]).toEqual([open, "locked\n"]);
+  }
 });

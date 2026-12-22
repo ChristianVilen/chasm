@@ -1,8 +1,8 @@
 // The commands that drive a running demo's app and agents.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { CAUSES, chdir, env, linux } from "./env";
 import {
-  agentsCommand, chasm, control, controlOutput, ctl, fullPath, isDirectory, isFile, isolated, logical, open, pngSize,
+  agentsCommand, chasm, contents, control, controlOutput, ctl, fullPath, isDirectory, isFile, isolated, logical, open, pngSize,
   recorded, recordHasLine, type Demo,
 } from "./fixture";
 import { usage, type Driving, type Options } from "./options";
@@ -230,7 +230,7 @@ async function triggerInbox(demo: Demo): Promise<void> {
   writeFileSync(`${demo.dir}/fake/inbox-new`, "");
   const home = `${demo.dir}/home`;
   const config = `${home}/.config/chasm/config.yaml`;
-  if (!isFile(config) || !/^github:/m.test(readFileSync(config, "utf8"))) {
+  if (!/^github:/m.test(contents(config))) {
     appendFileSync(config, "github:\n  show_new: everything\n");
   }
   const scratch = `${home}/code/scratch`;

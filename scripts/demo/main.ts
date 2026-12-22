@@ -1,11 +1,12 @@
 // Runs chasm-app against fixture projects with fake agents; see usage.txt.
-// scripts/demo-app starts it as `main.ts CHECKOUT ARG...`.
+// scripts/demo-app starts it as `main.ts CHECKOUT STARTED ARG...` (see env.ts).
 import { rmSync, writeFileSync } from "node:fs";
 import { reap, teardown } from "./cleanup";
 import { browser, cli, drive, page, takesArguments, trigger } from "./drive";
-import { env, linux, root, shellVars } from "./env";
+import { env, fileLimit, linux, root, shellVars } from "./env";
 import { isDirectory, isolation, load, logical, physical, recordHasLine, takeDataRoot } from "./fixture";
 import { inner } from "./inner";
+import { limitFiles } from "./libc";
 import { isDriving, parse, usage, type Options } from "./options";
 import { die, exit } from "./output";
 import { must, output } from "./proc";
@@ -17,7 +18,8 @@ import { script } from "./signals";
 import { up } from "./startup";
 
 async function main(): Promise<void> {
-  const given = process.argv.slice(3);
+  const given = process.argv.slice(4);
+  limitFiles(fileLimit);
   shellVars();
   // A demo's binaries run from here, wherever Cargo is configured to build,
   // and an inherited channel is never the demo's.
@@ -25,6 +27,9 @@ async function main(): Promise<void> {
     env.CARGO_TARGET_DIR = `${root}/target`;
     delete env.CHASM_CHANNEL;
     delete env.CHASM_SESSION;
+  } else {
+    // Only for Bun (see startup.ts).
+    delete env.BUN_RUNTIME_TRANSPILER_CACHE_PATH;
   }
   // Only --control lets the app be driven.
   delete env.CHASM_DEV_CONTROL;
@@ -67,7 +72,7 @@ async function run(options: Options): Promise<void> {
       return showScene(options);
     case "scan-shots":
       if (state || args.length !== 1 || !args[0]) die("scan-shots needs SHOTS_DIR");
-      return scan("", args[0]);
+      return scan("", args[0], [], options.story);
     case "scan":
       if (!state || args.length > 1 || args[0] === "") usage();
       await load(state, options);

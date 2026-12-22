@@ -8,7 +8,7 @@ import { seedSubagents } from "./agy-store";
 import { CAUSES, env, linux, root } from "./env";
 import { home } from "./fixture";
 import { writeHistory } from "./history";
-import { die } from "./output";
+import { die, exit } from "./output";
 import { capture, must, sleep } from "./proc";
 import { basename, quote, values } from "./text";
 
@@ -391,15 +391,18 @@ async function startAgents(fixture: string, fake: string, fakeAgy: string): Prom
     must([`${fixture}/bin/chasm`, "ctl", ...args], { unlocked: true, stdout: quiet ? "null" : undefined });
 
   /** Starts an agent in `worktree` and waits for its fake, the `nth` of that
-   * harness started. */
+   * harness started. With `strict`, chasm's failure ends the script with its
+   * status. */
   async function start(
-    worktree: string, nth: number, harness: "claude" | "agy" = "claude", ...options: string[]
+    worktree: string, nth: number, harness: "claude" | "agy" = "claude",
+    { options = [], strict = false }: { options?: string[]; strict?: boolean } = {},
   ): Promise<string> {
     const dir = `${fixture}/${worktree}`;
-    const { out } = await capture(
+    const { status, out } = await capture(
       [`${fixture}/bin/chasm`, "ctl", "session", "new", "--cwd", dir, "--harness", harness, ...options],
       { unlocked: true },
     );
+    if (strict && status !== 0) exit(status);
     const session = values(out, "session");
     if (!session) die(`no session started in ${dir}`);
     for (let i = 0; i < 100; i++) {
@@ -427,8 +430,8 @@ async function startAgents(fixture: string, fake: string, fakeAgy: string): Prom
   }
   await ctl(["act", "send", await start("atlas", 0, "agy"), PROMPTS.atlas]);
   await ctl(["act", "send", await start("atlas-forms", 1, "agy"), PROMPTS.forms]);
-  await ctl(["act", "send", await start("atlas-ask", 2, "agy", "--ask-approvals"), PROMPTS.ask]);
-  await start("atlas-auth", 3, "agy");
+  await ctl(["act", "send", await start("atlas-ask", 2, "agy", { options: ["--ask-approvals"] }), PROMPTS.ask]);
+  await start("atlas-auth", 3, "agy", { strict: true });
   writeFileSync(`${fixture}/demo.env.tmp`, `${record.join("\n")}\n`);
   renameSync(`${fixture}/demo.env.tmp`, `${fixture}/demo.env`);
 }

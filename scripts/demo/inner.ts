@@ -8,8 +8,8 @@ import { agentsCommand, home, isFile, load, recorded } from "./fixture";
 import { prepareLab } from "./lab";
 import type { Options } from "./options";
 import { die, print } from "./output";
-import { inheritLock, must, output, releaseLock } from "./proc";
-import { onExit, pause, SHELL_STATUSES, trap } from "./signals";
+import { capture, inheritLock, must, releaseLock } from "./proc";
+import { endOnQuit, onExit, pause, SHELL_STATUSES, trap } from "./signals";
 import { quote } from "./text";
 
 export async function inner(options: Options): Promise<void> {
@@ -102,7 +102,7 @@ async function agents(fixture: string, options: Options): Promise<void> {
   const record = await load(fixture, options);
   const { story } = options;
   print(`demo channel ${env.CHASM_CHANNEL}, fixture in ${fixture}, story ${story} at ${recorded(record, "moment")}`);
-  print(`moments: ${await output(agentsCommand("moments", story))}`);
+  print(`moments: ${(await capture(agentsCommand("moments", story))).out}`);
   print(`play on to a moment: scripts/demo-app trigger --state ${quote(fixture)} MOMENT`);
 }
 
@@ -135,6 +135,9 @@ async function runApp(fixture: string, { headless, control, hold }: Options): Pr
     await must([`${fixture}/bin/chasm-app`], { env: control ? { ...env, CHASM_DEV_CONTROL: "1" } : env });
   } else if (hold) {
     print("ready; Ctrl-C stops it");
+    // The script that waits for this one then takes the demo down. On Linux
+    // none does: this one replaced it.
+    if (!linux) endOnQuit();
     for (;;) await pause(3_600_000);
   }
 }

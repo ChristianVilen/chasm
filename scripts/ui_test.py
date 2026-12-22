@@ -210,6 +210,172 @@ exec /usr/bin/grep "$@"
             if path.is_file():
                 self.assertNotIn(b"-synthetic.*", path.read_bytes().lower())
 
+    def demo_checkout(self):
+        """A stand-in checkout with demo-app's code, whose guard, which
+        `front --visible` runs first, says what a child is started with."""
+        scripts = self.out / "checkout/scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(ui.DEMO, scripts)
+        shutil.copytree(ui.SCRIPTS / "demo", scripts / "demo", ignore=shutil.ignore_patterns("node_modules"))
+        guard = scripts / "agent-visible-guard"
+        guard.write_text("""#!/bin/bash
+ulimit -Sn
+env | grep -c ^BUN_
+perl -e 'print(($SIG{PIPE} // "") eq "IGNORE" ? "ignored" : "default", "\\n")'
+""")
+        guard.chmod(0o700)
+        return scripts / "demo-app"
+
+    def test_demo_starts_children_as_it_was_started(self):
+        demo = self.demo_checkout()
+
+        def check(*expected, shell="", **changes):
+            result = subprocess.run(["bash", "-c", f'{shell}\nexec "$0" front --visible', demo],
+                                    env=dict(os.environ, **changes), capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.stdout.split(), list(expected), result.stderr)
+            self.assertEqual(result.returncode, 2)
+
+        check("300", "0", "default", shell="ulimit -Sn 300")
+        check("300", "0", "ignored", shell="ulimit -Sn 300; trap '' PIPE")
+        for name, value in (("BUN_OPTIONS", "--print=1"), ("BUN_INSPECT", "1"), ("BUN_JSC_bogus", "1")):
+            check("300", "0", "default", shell="ulimit -Sn 300", **{name: value})
+
+    def test_demo_help_from_odd_places(self):
+        demo = self.demo_checkout()
+        usage = (demo.parent / "demo/usage.txt").read_text()
+        link = self.out / "link"
+        link.symlink_to(demo)
+        folder = self.out / "folder"
+        folder.symlink_to(demo.parent)
+        gone = self.out / "gone"
+        for start in (link, folder / "demo-app", demo):
+            gone.mkdir()
+            result = subprocess.run(["bash", "-c", 'cd "$1"; rmdir "$1"; exec "$0" --help', start, gone],
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual((result.returncode, result.stdout), (0, usage), result.stderr)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "Linux has demo_linux.py for it")
+    def test_demo_reap_passes_odd_leftovers(self):
+        demo = self.demo_checkout()
+        data = self.out / "data"
+        env = dict(os.environ, HOME=str(self.out), DEMO_DATA_ROOT=str(data))
+        env.pop("RROUTE", None)
+        env.pop("RROUTE_SIDE", None)
+        for name, owner in (
+            ("unreadable", None),
+            ("below-a-file", "root=/etc/passwd/x\nfixture=/etc/passwd/y\n"),
+            ("too-long", f"root={self.out}\nfixture=/tmp/{'a' * 300}\n"),
+            ("last", "root=/no/such/checkout\n"),
+        ):
+            pointer = data / f"demo-test-{name}/demo-owner"
+            pointer.parent.mkdir(parents=True)
+            pointer.write_text(owner or "")
+            if owner is None:
+                pointer.chmod(0)
+
+        # The checkout has no git directory, which reap does without.
+        def reap(*args, **options):
+            return subprocess.run([demo, "reap", *args], env=env, capture_output=True, text=True, timeout=30, **options)
+
+        result = reap("--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        mine = [line for line in result.stdout.splitlines() if "demo-test-" in line and line.startswith("reaping")]
+        self.assertEqual([line.split(":")[0].removeprefix("reaping demo-test-") for line in mine],
+                         ["below-a-file", "last", "too-long"])
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "Linux has demo_linux.py for it")
+    def test_demo_teardown_outlives_its_terminal(self):
+        self.out.mkdir()
+        channel = f"demo-test-{os.getpid()}"
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+            folder = Path(tmp) / channel
+            folder.mkdir()
+            daemon = folder / "chasmd"
+            shutil.copy(bun()[0], daemon)
+            data = self.out / channel
+            fixture = self.out / "fixture"
+            env = dict(os.environ, DEMO_DATA_ROOT=str(self.out), CHASM_CHANNEL=channel)
+            for closed in ("stdout", "both"):
+                data.mkdir()
+                fixture.mkdir()
+                with (subprocess.Popen([daemon, "-e", "setInterval(() => {}, 1000)", f"/chasm/{channel}/"]) as process,
+                      open("/dev/null") as unwritable):
+                    try:
+                        result = subprocess.run([*bun(), DEMO_TESTS / "teardown.ts", fixture], env=env, timeout=30,
+                                                stdout=unwritable, stderr=unwritable if closed == "both" else None)
+                        self.assertEqual(result.returncode, 0)
+                        self.assertEqual(process.wait(5), -signal.SIGTERM)
+                    finally:
+                        process.kill()
+                self.assertFalse(data.exists() or fixture.exists())
+
+    def demo_needles(self, home, *lines):
+        """How many strings the scan looks for in `home`, whose only session
+        holds `lines`, or None if it fails."""
+        session = home / ".claude/projects/example/session.jsonl"
+        if lines:
+            session.parent.mkdir(parents=True, exist_ok=True)
+            session.write_text("\n".join(lines))
+        result = subprocess.run([*bun(), DEMO_TESTS / "needles.ts"], env=dict(os.environ, HOME=str(home)),
+                                capture_output=True, text=True, timeout=20)
+        self.assertNotIn("Synthetic", result.stdout + result.stderr)
+        self.assertNotIn(str(home), result.stdout + result.stderr)
+        return int(result.stdout) if result.returncode == 0 else None
+
+    def test_scan_collects_every_title(self):
+        self.out.mkdir()
+        title = json.dumps(dict(type="summary", summary="Synthetic session title"))
+        least = self.demo_needles(self.out)
+        for lines in (
+            [title],
+            [title.replace("}", ', "a": NaN, "b": [Infinity, -Infinity], "c": "NaN"}')],
+            ['{"type": "summary", "summary": {}}', '{"type": "summary", "summary": []}', title],
+            ["{}\r", "", "NaNNaN", '{"type": "summary", "summary": -NaN}', title + "\r"],
+            ["{}"] * 40 + [title],
+            [json.dumps("x" * 3_000_000), title],
+        ):
+            self.assertEqual(self.demo_needles(self.out, *lines), least + 1, lines[0][:80])
+        self.assertEqual(self.demo_needles(self.out, *["{}"] * 41, title), least)
+        # A tail past what a string can hold isn't read.
+        session = self.out / ".claude/projects/example/session.jsonl"
+        self.demo_needles(self.out, *[title] * 50)
+        os.truncate(session, 5 << 30)
+        self.assertEqual(self.demo_needles(self.out), least + 1)
+        session.chmod(0)
+        self.assertEqual(self.demo_needles(self.out), least)
+        (self.out / ".claude").chmod(0)
+        try:
+            self.assertIsNone(self.demo_needles(self.out))
+        finally:
+            (self.out / ".claude").chmod(0o700)
+
+    def test_scan_counts_bytes(self):
+        self.out.mkdir()
+        tools = self.out / "bin"
+        tools.mkdir()
+        counts = []
+        for name in ("ab", "\u65e5\u672c"):
+            for tool in ("id", "getent"):
+                (tools / tool).write_text(f"#!/bin/sh\necho '{name}'\n")
+                (tools / tool).chmod(0o700)
+            with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"):
+                counts.append(self.demo_needles(self.out))
+        self.assertGreater(counts[1], counts[0])
+
+    def test_scan_shots_takes_a_story(self):
+        # Stands in for Swift, reading a name only the stories have.
+        self.out.mkdir()
+        swift = self.out / "xcrun"
+        swift.write_text(f"#!/bin/sh\nif [ $1 = --find ]; then echo '{swift}'; else echo 'question card'; fi\n")
+        swift.chmod(0o700)
+        env = dict(os.environ, HOME=str(self.out), PATH=f"{self.out}:{os.environ['PATH']}")
+        for story, ok in ((["--scenario", "agents", "--story", "one"], True), ([], False)):
+            # The machine's own names aren't in the text.
+            result = subprocess.run([ui.DEMO, "scan-shots", *story, self.out], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
+            self.assertEqual("scan: clean" in result.stdout, ok)
+            self.assertEqual(result.returncode == 0, ok)
+
     def test_duplicate_shot(self):
         case = ui.UI(self.out, [])
         case.shots["history.png"] = "first"

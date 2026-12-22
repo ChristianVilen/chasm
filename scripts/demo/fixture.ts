@@ -1,6 +1,6 @@
 // A demo's fixture: its record (demo.env), its isolated environment and
 // the commands that reach what runs on its channel.
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { resolve } from "node:path";
 import { CAUSES, demoVars, env, linux, root, runtimeRoot } from "./env";
 import type { Options } from "./options";
@@ -11,19 +11,46 @@ import { basename, dirname, pairs } from "./text";
 /** What demo.env records of a finished fixture. */
 export type Record = Map<string, string>;
 
+/** What is at `path`, or undefined if that can't be told. */
+function info(path: string): Stats | undefined {
+  try {
+    return statSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
 export function isFile(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+  return info(path)?.isFile() ?? false;
 }
 
 export function isDirectory(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  return info(path)?.isDirectory() ?? false;
+}
+
+/** Whether directory `path` shows no entries, as one that can't be read. */
+export function isEmpty(path: string): boolean {
+  try {
+    return readdirSync(path).length === 0;
+  } catch {
+    return true;
+  }
+}
+
+/** The text of file `path`, "" if it can't be read. */
+export function contents(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
 }
 
 /** Directory `dir` as `cd` names it, with the symlinks in its path, or
  * undefined, having said so, if it can't be entered. */
 function entered(dir: string): string | undefined {
   try {
-    if (isDirectory(dir)) return resolve(env.PWD ?? process.cwd(), dir);
+    if (isDirectory(dir)) return resolve(env.PWD ?? "/", dir);
     say(`cd: ${dir}: ${existsSync(dir) ? "Not a directory" : "No such file or directory"}`);
   } catch (error) {
     say(`cd: ${dir}: ${(error as Error).message}`);
@@ -163,7 +190,7 @@ export async function ctl(demo: Demo, args: string[], options: RunOptions = {}):
 
 function controlCommand(request: string): string[] {
   const socket = `${runtimeRoot}/${env.CHASM_CHANNEL}/dev-control.sock`;
-  if (!statSync(socket, { throwIfNoEntry: false })?.isSocket()) {
+  if (!info(socket)?.isSocket()) {
     die(`no app listens on ${socket}; start it with --control`);
   }
   return ["/usr/bin/python3", "-I", `${root}/scripts/demo_control.py`, socket, request];

@@ -5,4 +5,4 @@ import { exec, holdLock } from "../proc";
 const [dir, ...command] = process.argv.slice(2);
 holdLock(dir!);
 env.GIVEN = "given";
-exec(command);
+await exec(command);

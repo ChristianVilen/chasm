@@ -3,19 +3,18 @@
 // that environment.
 import { randomBytes } from "node:crypto";
 import {
-  accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync,
+  accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, rmSync, statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "./build";
 import { CHASM_BINS, OWNER_FILE, reap, STAGE_MARK, teardown } from "./cleanup";
 import { chdir, demoApp, env, linux, root, self, uid } from "./env";
-import { dataRoot, home, isDirectory, isFile, isolation, linuxFixtureCommand, load, physical } from "./fixture";
+import { dataRoot, home, isDirectory, isEmpty, isFile, isolation, linuxFixtureCommand, load, physical } from "./fixture";
 import type { Options } from "./options";
 import { die, exit, say, write } from "./output";
 import { capture, exec, holdLock, must, output, passedOn, releaseLock, run, start } from "./proc";
-import { onExit, pause, SHELL_STATUSES, trap } from "./signals";
+import { endOnQuit, onExit, pause, SHELL_STATUSES, trap } from "./signals";
 import { basename, dirname, values } from "./text";
 
 /** The channel of fixture `dir`: named after its directory, with the path's
@@ -106,6 +105,20 @@ function routedLog(state: string): string {
   return `${base}/up.log`;
 }
 
+/** Creates a log in the first temporary directory that takes it. */
+function temporaryLog(): { log: string; fd: number } {
+  for (const dir of [env.TMPDIR, env.TEMP, env.TMP, "/tmp", "/var/tmp", "/usr/tmp", "."]) {
+    if (!dir) continue;
+    const log = join(dir, `chasm-demo-up-${randomBytes(6).toString("hex")}`);
+    try {
+      return { log, fd: openSync(log, "wx", 0o600) };
+    } catch {
+      // The next may do.
+    }
+  }
+  return die("no usable temporary directory for the log");
+}
+
 /** Starts the rest of this up in a session of its own so it outlives the
  * caller (and on the worker, frees the rroute command slot), then prints
  * its output once the app is ready (with --headless, once it is set up)
@@ -114,10 +127,10 @@ async function detach({ detach, control, given, state }: Options): Promise<never
   const kept = detach ? routedLog(state) : undefined;
   const mine = ["--detach", "--remote", "--local", "--foreground", "--no-build"];
   const args = [...given.filter((arg) => !mine.includes(arg)), "--local", "--foreground", "--no-build"];
-  const log = kept ?? join(tmpdir(), `chasm-demo-up-${randomBytes(6).toString("hex")}`);
-  const fd = kept ? openSync(log, "w") : openSync(log, "wx", 0o600);
+  const { log, fd } = kept ? { log: kept, fd: openSync(kept, "w") } : temporaryLog();
   if (!kept) onExit(() => rmSync(log, { force: true }));
   trap({ SIGINT: 130 });
+  endOnQuit();
   const job = start([demoApp, ...args], fd, { session: true });
   closeSync(fd);
   let status = 0;
@@ -218,7 +231,7 @@ export async function up(options: Options): Promise<void> {
   } else if (isFile(ready)) {
     await load(fixture, options);
     options.scenario = values(readFileSync(ready, "utf8"), "scenario") || "lab";
-  } else if (readdirSync(fixture).length === 0) {
+  } else if (isEmpty(fixture)) {
     await claim(fixture, options);
   } else {
     die(`${fixture} is neither empty nor a finished demo fixture`);
@@ -228,7 +241,9 @@ export async function up(options: Options): Promise<void> {
   mkdirSync(`${fixture}/tmp`, { recursive: true });
   if (linux) hostFonts(fixture);
   const inner = [
-    "env", "-i", ...isolation(fixture), ...self("__inner", "--state", fixture, "--scenario", options.scenario),
+    // Bun would cache its translation of the code in the fixture's home.
+    "env", "-i", ...isolation(fixture), "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
+    ...self("__inner", "--state", fixture, "--scenario", options.scenario),
     ...(headless ? ["--headless"] : []),
     ...(control ? ["--control"] : []),
     ...(options.paused ? ["--paused"] : []),
@@ -236,6 +251,6 @@ export async function up(options: Options): Promise<void> {
     ...(options.clock ? ["--clock", options.clock] : []),
     ...(options.story ? ["--story", options.story] : []),
   ];
-  if (linux) exec(inner);
+  if (linux) await exec(inner);
   exit(await run(inner));
 }
