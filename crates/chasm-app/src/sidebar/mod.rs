@@ -247,6 +247,17 @@ pub enum SidebarEvent {
     CancelRename,
 }
 
+impl SidebarEvent {
+    /// Whether it is of a button in a row that takes the row away, so
+    /// another comes under the pointer.
+    pub fn takes_row(&self) -> bool {
+        matches!(
+            self,
+            Self::Act(_, FocusOp::Archive | FocusOp::Wake) | Self::CloseShell(_)
+        )
+    }
+}
+
 /// How a click chooses a session's line with others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChooseBy {
@@ -313,6 +324,8 @@ pub struct Props<'a> {
     pub worktree: Option<&'a WorktreeRef>,
     /// Shells can be created and closed.
     pub can_act: bool,
+    /// The buttons of listed sessions show.
+    pub lists_current: bool,
     pub mark: &'a dyn Fn(TerminalId) -> Mark,
     /// What besides its row decides what a session's buttons offer.
     pub menu_ctx: &'a dyn Fn(SessionId) -> menu::MenuCtx,

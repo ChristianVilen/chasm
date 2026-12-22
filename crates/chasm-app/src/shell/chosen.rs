@@ -15,6 +15,8 @@ use crate::sidebar::{ChooseBy, focus::Stop};
 pub struct Chosen<T> {
     ids: Vec<T>,
     anchor: Option<T>,
+    /// Let go of once what was asked of them is answered.
+    going: bool,
 }
 
 impl<T> Default for Chosen<T> {
@@ -22,6 +24,7 @@ impl<T> Default for Chosen<T> {
         Self {
             ids: Vec::new(),
             anchor: None,
+            going: false,
         }
     }
 }
@@ -30,7 +33,13 @@ impl<T: Clone + PartialEq> Chosen<T> {
     /// Lets go of every one. Returns whether any was chosen.
     pub fn clear(&mut self) -> bool {
         self.anchor = None;
+        self.going = false;
         !std::mem::take(&mut self.ids).is_empty()
+    }
+
+    /// Keeps them only until what was asked of them is answered.
+    pub fn let_go_later(&mut self) {
+        self.going = true;
     }
 
     pub fn ids(&self) -> &[T] {
@@ -40,6 +49,7 @@ impl<T: Clone + PartialEq> Chosen<T> {
     /// Adds `id` or drops it. Starting a choice, the row shown (`shown`)
     /// is chosen first, as it is already highlighted.
     pub fn toggle(&mut self, id: T, shown: Option<T>) {
+        self.going = false;
         if self.ids.is_empty()
             && let Some(shown) = shown
         {
@@ -58,6 +68,7 @@ impl<T: Clone + PartialEq> Chosen<T> {
     /// place of what was chosen: the start is the last row toggled, else
     /// the row shown. Without a start in `order`, adds `id` alone.
     pub fn extend(&mut self, id: T, shown: Option<T>, order: &[T]) {
+        self.going = false;
         let anchor = (self.anchor.clone())
             .or_else(|| shown.clone())
             .unwrap_or_else(|| id.clone());
@@ -81,6 +92,15 @@ impl<T: Clone + PartialEq> Chosen<T> {
 }
 
 impl Shell {
+    /// Lets go of the sessions chosen once nothing asked of them is on its
+    /// way.
+    pub(super) fn let_go_answered(&mut self) {
+        let actions = &self.actions_shown.sidebar;
+        if self.chosen.going && !self.chosen.ids.iter().any(|id| actions.is_pending(*id)) {
+            self.chosen.clear();
+        }
+    }
+
     /// The sessions whose lines the sidebar shows, top to bottom.
     fn listed_sessions(&self, cx: &App) -> Vec<SessionId> {
         let focus = self.focus_model(cx);

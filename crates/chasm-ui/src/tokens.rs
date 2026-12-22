@@ -901,6 +901,9 @@ pub mod motion {
     /// How long a load runs before its loading line shows: a load that
     /// ends sooner never flashes one.
     pub const LOADING_DELAY: Duration = Duration::from_millis(150);
+    /// How long something asked of chasmd runs before what it is asked of
+    /// says so: most answers come sooner, and change it once, not twice.
+    pub const SLOW_ANSWER: Duration = Duration::from_millis(400);
     /// A follow-up draft flashing as it comes back into the composer
     /// (`restored 1.6s ease-out`).
     pub const RESTORED: Duration = Duration::from_millis(1600);

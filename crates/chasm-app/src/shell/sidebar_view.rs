@@ -7,6 +7,7 @@
 //! [`SidebarInputs`] whenever the shell is notified, and the shell draws
 //! it uncached in a frame whose render changed those inputs.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use std::time::Duration;
 use chasm_client::{View, WorkspaceView};
 use chasm_config::SidebarSort;
 use chasm_editor::Editor;
-use chasm_model::{SessionId, TerminalId};
+use chasm_model::{ActionId, SessionId, TerminalId};
 use chasm_protocol::{ProjectId, WorktreeRef};
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, IntoElement, ListAlignment, ListState, Render,
@@ -25,7 +26,7 @@ use super::Shell;
 use crate::actions::Actions;
 use crate::actions::focus::UndoOffer;
 use crate::icons::{Spinners, forget_spin_scope, spin_scope};
-use crate::sidebar::focus::{FocusModel, Held, Presentation, Sorting};
+use crate::sidebar::focus::{FocusModel, Gone, Held, Presentation, Sorting};
 use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::MenuCtx;
 use crate::sidebar::peek::{self, HoverPeek};
@@ -53,6 +54,9 @@ pub(super) struct SidebarInputs {
     pub chosen_worktrees: Vec<WorktreeRef>,
     pub worktree: Option<WorktreeRef>,
     pub can_act: bool,
+    /// What acts on a listed session shows: chasmd takes actions and what
+    /// the sidebar lists is current, whatever chat still loads.
+    pub lists_current: bool,
     /// The shells' marks other than none.
     pub marks: Vec<(TerminalId, Mark)>,
     pub actions: SidebarActions,
@@ -125,16 +129,27 @@ pub(super) struct SidebarActions {
     pending: Vec<SessionId>,
     /// Sorted.
     sending: Vec<SessionId>,
+    /// The sessions being archived, sorted, each with its group.
+    archiving: Vec<(SessionId, Option<ActionId>)>,
     pub undo: Option<UndoOffer>,
 }
 
 impl SidebarActions {
+    pub fn archiving(&self) -> &[(SessionId, Option<ActionId>)] {
+        &self.archiving
+    }
+
+    pub fn is_pending(&self, session: SessionId) -> bool {
+        self.pending.binary_search(&session).is_ok()
+    }
+
     /// What besides its row decides what `session`'s menu offers.
     pub fn menu_ctx(&self, session: SessionId, can_act: bool) -> MenuCtx {
         MenuCtx {
             can_act,
-            pending: self.pending.binary_search(&session).is_ok(),
+            pending: self.is_pending(session),
             sending: self.sending.binary_search(&session).is_ok(),
+            archiving: (self.archiving.binary_search_by_key(&session, |(s, _)| *s)).is_ok(),
         }
     }
 }
@@ -157,10 +172,13 @@ impl ActionsShown {
         let mut sending: Vec<_> = actions.sending().collect();
         pending.sort_unstable();
         sending.sort_unstable();
+        let mut archiving: Vec<_> = focus.archiving().collect();
+        archiving.sort_unstable();
         Self {
             sidebar: SidebarActions {
                 pending,
                 sending,
+                archiving,
                 undo: focus.undo_offer().cloned(),
             },
             notice: focus.notice().map(str::to_owned),
@@ -188,6 +206,7 @@ struct Sources {
     strays: crate::resources::StrayShape,
     order: SidebarOrder,
     snoozed_showing: Option<SessionId>,
+    gone: Gone,
 }
 
 self_cell::self_cell!(
@@ -251,6 +270,9 @@ pub(super) struct SidebarView {
     reveal: Option<Revealing>,
     /// The attention line under the search field showed when last drawn.
     attention_line: bool,
+    /// The last press of the pointer was on a button that takes its row
+    /// away.
+    took_row: Rc<Cell<bool>>,
     _observe: [Subscription; 4],
 }
 
@@ -325,6 +347,7 @@ impl SidebarView {
             wake: None,
             reveal: None,
             attention_line: false,
+            took_row: Rc::default(),
             _observe: observe,
         }
     }
@@ -496,6 +519,7 @@ impl SidebarView {
             strays: key.3.clone(),
             order: key.4.clone(),
             snoozed_showing: key.5,
+            gone: shell.gone.clone(),
         };
         let listing = Listing::new(sources, |s| {
             let shown = Presentation {
@@ -507,6 +531,7 @@ impl SidebarView {
                 order: s.view.as_ref().map_or(&[], |v| &v.sidebar_projects),
                 worktrees: None,
                 sorting: s.order.sorting(),
+                gone: Some(&s.gone),
             };
             FocusModel::build(&s.model, s.view.as_ref(), shown)
         });
@@ -606,6 +631,7 @@ impl Shell {
                 SidebarSort::Manual => Sorting::Manual,
                 SidebarSort::Activity => Sorting::Activity(self.sort_held.as_deref()),
             },
+            gone: Some(&self.gone),
         };
         FocusModel::build(&self.model, view, shown)
     }
@@ -754,6 +780,7 @@ impl Shell {
             chosen_worktrees: self.chosen_worktrees.ids().to_vec(),
             worktree: self.shown_worktree().cloned(),
             can_act: self.hub.read(cx).state().can_act(),
+            lists_current: (self.hub.read(cx)).current(&[&self.index, &self.workspace]),
             marks,
             actions: self.actions_shown.sidebar.clone(),
             peek,
@@ -851,6 +878,8 @@ impl Render for SidebarView {
                 });
             }
             self.relist(key, shell, cx);
+            // The row under the pointer may be another now.
+            chasm_ui::fade::Hover::settle(window);
         }
         let Some(listed) = &self.listed else {
             return div().into_any_element();
@@ -946,7 +975,11 @@ impl Render for SidebarView {
             },
         };
         let this = self.shell.clone();
+        let took_row = self.took_row.clone();
         let on_event: sidebar::OnEvent = Rc::new(move |event, window, cx| {
+            if event.takes_row() {
+                took_row.set(true);
+            }
             let _ = this.update(cx, |this, cx| match event {
                 sidebar::SidebarEvent::OpenProject => this.open_project(window, cx),
                 sidebar::SidebarEvent::SelectProject(project) => this.project_clicked(project, cx),
@@ -1063,6 +1096,18 @@ impl Render for SidebarView {
             inputs.order.sort,
             cx,
         )
+        // The rest of a double click on a button that takes its row away
+        // would land on whatever moved under the pointer.
+        .capture_any_mouse_down({
+            let took_row = self.took_row.clone();
+            move |event, _, cx| {
+                if event.click_count < 2 {
+                    took_row.set(false);
+                } else if took_row.get() {
+                    cx.stop_propagation();
+                }
+            }
+        })
         .child(chasm_ui::scroll_edges::scroll_edges(
             "shell-sidebar-view-edges",
             &self.list,
@@ -1152,6 +1197,7 @@ impl Rows {
             chosen_worktrees: &inputs.chosen_worktrees,
             worktree: inputs.worktree.as_ref(),
             can_act: inputs.can_act,
+            lists_current: inputs.lists_current,
             mark: &mark,
             menu_ctx: &menu_ctx,
             peek: &self.hooks,
@@ -1187,7 +1233,6 @@ impl Rows {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::cell::Cell;
     use std::path::Path;
 
     use chasm_core::channel::{Channel, ChannelPaths};

@@ -480,6 +480,12 @@ impl SyncHub {
         self.state.view(lease.handle)
     }
 
+    /// [`SyncState::current`] of the held topics `leases`.
+    pub fn current(&self, leases: &[&Lease]) -> bool {
+        let handles: Vec<_> = leases.iter().map(|l| l.handle).collect();
+        self.state.current(&handles)
+    }
+
     /// How many snapshots a held topic's view took; see
     /// [`SyncState::snapshots`].
     pub fn snapshots(&self, lease: &Lease) -> u64 {

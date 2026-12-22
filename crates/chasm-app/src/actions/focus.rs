@@ -154,6 +154,14 @@ impl FocusActions {
         self.pending.keys().copied()
     }
 
+    /// The sessions an archive is on its way for, or waits for the draft
+    /// of, each with the group it is part of.
+    pub fn archiving(&self) -> impl Iterator<Item = (SessionId, Option<ActionId>)> + '_ {
+        (self.pending.iter())
+            .filter(|(_, p)| p.op == FocusOp::Archive)
+            .map(|(s, p)| (*s, p.batch))
+    }
+
     pub fn undo_offer(&self) -> Option<&UndoOffer> {
         self.undo.as_ref()
     }

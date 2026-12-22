@@ -578,7 +578,8 @@ impl Actions {
     }
 
     /// Snoozes, wakes, archives or restores the session, `title` naming it
-    /// in a notice. A snooze or archive saves its draft first.
+    /// in a notice. A snooze or archive saves its draft first. It waits
+    /// until the app can act, as while a chat loads.
     pub fn focus_act(
         &mut self,
         session: SessionId,
@@ -586,7 +587,7 @@ impl Actions {
         op: FocusOp,
         cx: &mut Context<Self>,
     ) {
-        if self.can_act(cx) && self.focus.start(session, title, op) {
+        if self.connected(cx) && self.focus.start(session, title, op) {
             self.poll(cx);
         }
         cx.notify();
@@ -600,7 +601,7 @@ impl Actions {
         op: FocusOp,
         cx: &mut Context<Self>,
     ) {
-        if self.can_act(cx) {
+        if self.connected(cx) {
             self.focus.group(sessions, op);
             self.poll(cx);
             cx.notify();

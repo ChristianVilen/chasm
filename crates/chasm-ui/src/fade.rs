@@ -17,7 +17,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -34,6 +34,9 @@ thread_local! {
     static ENTERED: RefCell<HashMap<SharedString, Instant>> = RefCell::new(HashMap::new());
     /// Whether motion is reduced, as the theme last set it.
     static REDUCED: Cell<bool> = const { Cell::new(false) };
+    /// The frame being drawn moves its groups under the pointer, rather
+    /// than the pointer to them.
+    static SETTLED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Sets whether motion is reduced. The theme keeps it as GPUI's own flag.
@@ -164,21 +167,35 @@ pub fn fade_in(since: Instant, window: &mut Window) -> f32 {
     shown
 }
 
-/// Whether a loading line first drawn at `since` shows at `now`: not before
-/// [`motion::LOADING_DELAY`], so a load that ends sooner never flashes it.
-/// With reduced motion it shows at once.
-pub(crate) fn loading_due(since: Instant, now: Instant, reduced: bool) -> bool {
-    reduced || now.saturating_duration_since(since) >= motion::LOADING_DELAY
-}
-
 /// `line`, a loading line, drawn only once it has been on screen for
 /// [`motion::LOADING_DELAY`]; until then it takes no room and asks for the
 /// frames up to that moment. It restarts whenever a frame doesn't draw it,
-/// so give each wait the same `id` only while it is the one waiting.
+/// so give each wait the same `id` only while it is the one waiting. With
+/// reduced motion it shows at once.
 pub fn after_loading_delay(id: impl Into<ElementId>, line: impl IntoElement) -> impl IntoElement {
     LoadingLine {
         id: id.into(),
         line: Some(line.into_any_element()),
+        before: None,
+        delay: motion::LOADING_DELAY,
+        always: REDUCED.get(),
+    }
+}
+
+/// `before`, and `slow` in its place once it has been asked for longer than
+/// [`motion::SLOW_ANSWER`]: for what waits for an answer that mostly comes
+/// sooner. As [`after_loading_delay`], but with reduced motion too it waits.
+pub fn once_slow(
+    id: impl Into<ElementId>,
+    before: impl IntoElement,
+    slow: impl IntoElement,
+) -> impl IntoElement {
+    LoadingLine {
+        id: id.into(),
+        line: Some(slow.into_any_element()),
+        before: Some(before.into_any_element()),
+        delay: motion::SLOW_ANSWER,
+        always: false,
     }
 }
 
@@ -186,6 +203,11 @@ pub fn after_loading_delay(id: impl Into<ElementId>, line: impl IntoElement) -> 
 struct LoadingLine {
     id: ElementId,
     line: Option<gpui::AnyElement>,
+    /// Drawn until the line is.
+    before: Option<gpui::AnyElement>,
+    delay: Duration,
+    /// The line is drawn from the first frame.
+    always: bool,
 }
 
 /// When a [`LoadingLine`] was first drawn.
@@ -226,7 +248,7 @@ impl Element for LoadingLine {
                     let state = state.unwrap_or(Waiting(now));
                     (state.0, state)
                 });
-                let due = loading_due(since, now, REDUCED.get());
+                let due = self.always || now.saturating_duration_since(since) >= self.delay;
                 if !due {
                     window.request_animation_frame();
                 }
@@ -234,9 +256,13 @@ impl Element for LoadingLine {
             }
             None => true,
         };
+        if !due {
+            // The one drawn, whichever it is, is `line` from here on.
+            self.line = self.before.take();
+        }
         match self.line.as_mut() {
-            Some(line) if due => (line.request_layout(window, cx), true),
-            _ => (window.request_layout(Style::default(), [], cx), false),
+            Some(line) => (line.request_layout(window, cx), true),
+            None => (window.request_layout(Style::default(), [], cx), false),
         }
     }
 
@@ -274,6 +300,15 @@ impl Element for LoadingLine {
 pub struct Hover;
 
 impl Hover {
+    /// Tells that the frame being drawn moves its rows, so a group that
+    /// comes under a resting pointer in it shows what hover reveals whole
+    /// and at once: the pointer was there already. Call it as the rows
+    /// change, before they are built.
+    pub fn settle(window: &Window) {
+        SETTLED.set(true);
+        window.on_next_frame(|_, _| SETTLED.set(false));
+    }
+
     /// Notes whether the pointer is on its parent, which is `group`: place
     /// it among the group's children. It covers the parent, and catches
     /// nothing.
@@ -292,7 +327,10 @@ impl Hover {
                         entered.remove(&group);
                         return;
                     }
-                    let since = *entered.entry(group.clone()).or_insert(now);
+                    let since = *entered.entry(group.clone()).or_insert_with(|| {
+                        let whole = now.checked_sub(motion::FADE).filter(|_| SETTLED.get());
+                        whole.unwrap_or(now)
+                    });
                     if now.saturating_duration_since(since) < motion::FADE {
                         window.request_animation_frame();
                     }
@@ -326,9 +364,12 @@ impl Hover {
 
     fn shown(group: &SharedString) -> f32 {
         ENTERED.with_borrow(|entered| {
-            entered
-                .get(group)
-                .map_or(0., |since| eased(*since, Instant::now()))
+            match entered.get(group) {
+                Some(since) => eased(*since, Instant::now()),
+                // Only the group under the pointer is visible at all.
+                None if SETTLED.get() => 1.,
+                None => 0.,
+            }
         })
     }
 
@@ -409,6 +450,59 @@ pub fn crossfade(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows of a list the test reorders; the one at the top is under the
+    /// pointer, which never moves.
+    struct Rows {
+        top: usize,
+        settle: bool,
+    }
+
+    impl gpui::Render for Rows {
+        fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            use gpui::{ParentElement as _, div};
+            if self.settle {
+                Hover::settle(window);
+            }
+            let name = Self::name(self.top);
+            div()
+                .size_full()
+                .group(name.clone())
+                .child(Hover::probe(name))
+        }
+    }
+
+    impl Rows {
+        fn name(n: usize) -> SharedString {
+            format!("settle-row-{n}").into()
+        }
+    }
+
+    /// A row that comes under a resting pointer as the rows change shows
+    /// what hover reveals whole in its first frame; one that comes there
+    /// otherwise fades it in.
+    #[gpui::test]
+    fn a_row_moved_under_the_pointer_shows_whole_at_once(cx: &mut gpui::TestAppContext) {
+        set_reduced(false);
+        let (rows, cx) = cx.add_window_view(|_, _| Rows {
+            top: 0,
+            settle: false,
+        });
+        let at = gpui::point(gpui::px(5.), gpui::px(5.));
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        let mut entered = |top, settle| {
+            rows.update(cx, |rows, cx| {
+                (rows.top, rows.settle) = (top, settle);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            SETTLED.set(false);
+            let since = ENTERED.with_borrow(|e| e.get(&Rows::name(top)).copied());
+            since.expect("the pointer is on it").elapsed()
+        };
+        assert!(entered(1, true) >= motion::FADE);
+        assert!(entered(2, false) < motion::FADE);
+    }
 
     #[test]
     fn a_glyph_swap_runs_over_the_glyph_duration_and_is_instant_when_reduced() {

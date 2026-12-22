@@ -52,7 +52,7 @@
 //! project in view, every project is listed as usual.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chasm_client::WorkspaceView;
 use chasm_model::{SessionId, TerminalId, WindowId};
@@ -76,6 +76,14 @@ pub const SHORTCUTS: usize = 9;
 /// The quiet worktrees a project shows until asked for all of them.
 pub const QUIET_SHOWN: usize = 3;
 
+/// The sessions being archived and the terminals being closed whose lines
+/// are gone, though a topic may still tell of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gone {
+    pub sessions: BTreeSet<SessionId>,
+    pub terminals: BTreeSet<TerminalId>,
+}
+
 /// How the sidebar is presented besides its topics.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Presentation<'a> {
@@ -96,6 +104,7 @@ pub struct Presentation<'a> {
     /// the one `folds` holds.
     pub worktrees: Option<&'a BTreeMap<ProjectId, Vec<String>>>,
     pub sorting: Sorting<'a>,
+    pub gone: Option<&'a Gone>,
 }
 
 /// How a project's cards and the cards' lines are ordered.
@@ -698,13 +707,14 @@ fn former_card<'m, 'a>(
         })
 }
 
-struct Join<'a> {
+struct Join<'a, 'g> {
     agents: HashMap<SessionId, &'a AgentRow>,
     shells: HashMap<TerminalId, &'a ShellRow>,
     model: &'a SidebarModel,
+    gone: &'g Gone,
 }
 
-impl<'a> Join<'a> {
+impl<'a> Join<'a, '_> {
     /// A tab's lines: one per agent pane, else one for its terminals.
     /// Snoozed and archived agents have none, so a tab of them has none.
     fn window(&self, window: &Window, out: &mut Vec<Line<'a>>) {
@@ -729,11 +739,13 @@ impl<'a> Join<'a> {
                 Binding::Terminal { terminal } => Some(*terminal),
                 Binding::Agent { .. } => None,
             })
+            .filter(|id| !self.gone.terminals.contains(id))
             .collect();
         if !agents.is_empty() {
             let awake = agents
                 .into_iter()
                 .filter(|id| self.model.archived.get(*id).is_none())
+                .filter(|id| !self.gone.sessions.contains(id))
                 .filter(|id| !self.agents.get(id).is_some_and(|a| a.disposition.is_some()));
             out.extend(awake.map(|id| {
                 line(LineKind::Agent(AgentLine {
@@ -803,7 +815,10 @@ impl<'a> FocusModel<'a> {
         view: Option<&'a WorkspaceView>,
         shown: Presentation,
     ) -> Self {
+        let none = Gone::default();
+        let gone = shown.gone.unwrap_or(&none);
         let join = Join {
+            gone,
             agents: model.agents().map(|a| (a.id, a)).collect(),
             shells: model.shells().map(|s| (s.id, s)).collect(),
             model,
@@ -874,6 +889,7 @@ impl<'a> FocusModel<'a> {
             .values()
             .copied()
             .filter(|a| !bound_agents.contains_key(&a.id) && a.disposition.is_none())
+            .filter(|a| !gone.sessions.contains(&a.id))
             .collect();
         detached.sort_by_key(|a| (a.created_ms, a.id));
         for a in detached {
@@ -1066,7 +1082,11 @@ impl<'a> FocusModel<'a> {
             archived: model.archived.clone(),
             focused: focused.is_some(),
             waiting_elsewhere,
-            attention: summary(model.agents().collect::<Vec<_>>()),
+            attention: summary(
+                (model.agents())
+                    .filter(|a| !gone.sessions.contains(&a.id))
+                    .collect::<Vec<_>>(),
+            ),
         };
         // Numbers go to the lines on screen.
         for (n, line) in focus.lines_mut().enumerate().take(SHORTCUTS) {

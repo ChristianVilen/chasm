@@ -178,6 +178,14 @@ impl SyncState {
         self.conn == ConnState::Ready && self.daemon_ready
     }
 
+    /// Whether chasmd takes actions and the views `handles` are current,
+    /// whatever the others: a chat that loads makes [`Self::can_act`] false
+    /// until it has.
+    pub fn current(&self, handles: &[TopicHandle]) -> bool {
+        self.connected()
+            && (handles.iter()).all(|h| self.store.get(*h).is_some_and(|t| t.is_current()))
+    }
+
     /// Which connection chasmd last welcomed: it changes with every
     /// welcome, so a reconnect shows even where the status looks the same.
     pub fn connection(&self) -> u64 {

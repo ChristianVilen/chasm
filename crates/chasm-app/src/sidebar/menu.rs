@@ -249,6 +249,8 @@ pub struct MenuCtx {
     pub pending: bool,
     /// The composer's prompt is on its way.
     pub sending: bool,
+    /// What is on its way is an archive.
+    pub archiving: bool,
 }
 
 impl MenuCtx {
@@ -2036,6 +2038,7 @@ pub(crate) mod tests {
             can_act: true,
             pending: false,
             sending: false,
+            archiving: false,
         }
     }
 

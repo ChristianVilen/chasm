@@ -3,7 +3,7 @@
 //! removed worktree.
 
 use super::*;
-use chasm_ui::fade::Hover;
+use chasm_ui::fade::{Hover, once_slow};
 
 pub(super) fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
     let selector = id.clone();
@@ -216,7 +216,7 @@ pub(super) fn agent_line(
     let covered = |d: Div| covered(d, a, &group_name, cx);
     let time = row.and_then(|r| clock::slot(r, cx.now_ms)).map(|slot| {
         let label = time_slot(SharedString::from(format!("time-{}", a.id)), slot);
-        covered(div().flex_none().child(label))
+        covered(or_archiving(div().flex_none().child(label), a, cx))
     });
     let draft = row.is_some_and(|r| r.draft).then(|| {
         marker(
@@ -350,16 +350,35 @@ pub(super) fn session_actions(
     fades: bool,
     cx: &Ctx,
 ) -> Option<Div> {
-    let row = a.row.filter(|_| cx.props.can_act)?;
+    let row = a.row.filter(|_| cx.props.lists_current)?;
     let id = a.id;
     let on_archive = cx.on_event.clone();
-    let archive = menu::can_archive(row, (cx.props.menu_ctx)(id)).then(|| {
-        row_button(
-            SharedString::from(format!("archive-{id}")),
-            Icon::Check,
-            "Archive",
-        )
-        .on_click(move |_: &ClickEvent, window, cx| {
+    // One on its way keeps its button, which does nothing more: the row
+    // changes once, as it goes. One asked for as a chat loads waits.
+    let ctx = menu::MenuCtx {
+        can_act: true,
+        pending: false,
+        ..(cx.props.menu_ctx)(id)
+    };
+    let archive = menu::can_archive(row, ctx).then(|| {
+        let button = SharedString::from(format!("archive-{id}"));
+        let button = match ctx.archiving {
+            // No tooltip that comes up only to go with the row.
+            true => bare_button(button, Icon::Check).child(once_slow(
+                SharedString::from(format!("archive-slow-{id}")),
+                div(),
+                (div().absolute().inset_0().flex().items_center())
+                    .justify_center()
+                    .bg(style::sel())
+                    .child(status_icon(
+                        Icon::StatusRunning,
+                        style::icon::I12,
+                        style::muted(),
+                    )),
+            )),
+            false => row_button(button, Icon::Check, "Archive"),
+        };
+        button.on_click(move |_: &ClickEvent, window, cx| {
             cx.stop_propagation();
             on_archive(SidebarEvent::Act(id, FocusOp::Archive), window, cx)
         })
@@ -372,10 +391,22 @@ pub(super) fn session_actions(
     ))
 }
 
+/// `end`, what a session's row says at its end, and "archiving" in its
+/// place while an archive of it is slow to be answered.
+pub(super) fn or_archiving(end: Div, a: &AgentLine, cx: &Ctx) -> Div {
+    if !(cx.props.menu_ctx)(a.id).archiving {
+        return end;
+    }
+    let id = SharedString::from(format!("archiving-{}", a.id));
+    let label = time_label("archiving".into(), style::faint())
+        .debug_selector(|| format!("archiving-{}", a.id));
+    div().flex_none().child(once_slow(id, end, label))
+}
+
 /// `d`, which the session's hover strip covers: it hides while the strip
 /// shows, so nothing shows through the strip's fade.
 pub(super) fn covered(d: Div, a: &AgentLine, group: &SharedString, cx: &Ctx) -> Div {
-    d.when(cx.props.can_act && a.row.is_some(), |d| {
+    d.when(cx.props.lists_current && a.row.is_some(), |d| {
         d.group_hover(group.clone(), |s| s.invisible())
     })
 }
@@ -910,12 +941,20 @@ fn row_strip(group: &SharedString, selected: bool, right: gpui::Rems, fades: boo
 
 /// A button of a hover strip: `glyph`, muted until hovered, and `tip`.
 pub(super) fn row_button(id: SharedString, glyph: Icon, tip: &'static str) -> Stateful<Div> {
+    bare_button(id, glyph).tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
+}
+
+/// [`row_button`] without a tooltip.
+fn bare_button(id: SharedString, glyph: Icon) -> Stateful<Div> {
     let group = SharedString::from(format!("{id}-button"));
     let selector = id.clone();
     div()
         .id(id)
         .debug_selector(move || selector.to_string())
         .group(group.clone())
+        // The press is the button's, not the row's under it.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .relative()
         .flex_none()
         .w(style::r(20.))
         .h(style::r(18.))
@@ -928,7 +967,6 @@ pub(super) fn row_button(id: SharedString, glyph: Icon, tip: &'static str) -> St
         .cursor_pointer()
         .hover(|s| s.bg(style::sel()).border_color(style::edge()))
         .active(|s| s.bg(style::press()).border_color(style::edge()))
-        .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
         .child(
             icon(glyph, style::icon::I12)
                 .text_color(style::muted())

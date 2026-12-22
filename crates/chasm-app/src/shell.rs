@@ -7,6 +7,8 @@
 //! shows in the main area by itself until something else is selected.
 
 mod archive;
+#[cfg(test)]
+mod archive_row_tests;
 mod banners;
 mod browser;
 mod changes_split;
@@ -28,6 +30,7 @@ pub(crate) use relaunch::typed_in;
 mod former;
 mod github;
 mod keys;
+mod leaving;
 mod marks;
 #[cfg(test)]
 mod menu_bar_tests;
@@ -480,6 +483,9 @@ pub struct Shell {
     closed_side_chats: side_chat::ClosedSideChats,
     /// `CloseTerminal`s waiting for their result.
     closing: HashMap<ActionId, TerminalId>,
+    leaving: leaving::Leaving,
+    /// The lines [`leaving`] tells are gone.
+    gone: sidebar::focus::Gone,
     /// A repository being registered, to open a shell or an agent in
     /// once it is.
     opening: Option<(ActionId, Opens)>,
@@ -828,6 +834,8 @@ impl Shell {
             let shown = ActionsShown::of(actions.read(cx));
             if shown != this.actions_shown {
                 this.actions_shown = shown;
+                this.update_leaving(cx);
+                this.let_go_answered();
                 cx.notify();
             }
             // A close waiting on a draft goes once it is saved.
@@ -1014,6 +1022,8 @@ impl Shell {
             browser_divider: Default::default(),
             browser_max: None,
             closing: HashMap::new(),
+            leaving: Default::default(),
+            gone: Default::default(),
             opening: None,
             setting_up: None,
             notice: None,
@@ -1163,6 +1173,7 @@ impl Shell {
     }
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {
+        self.update_leaving(cx);
         let hub = self.hub.read(cx);
         let Some((View::Index(rows), current)) = hub.view(&self.index) else {
             self.sidebar_rev += 1;
@@ -1460,6 +1471,7 @@ impl Shell {
     }
 
     fn workspace_changed(&mut self, cx: &mut Context<Self>) {
+        self.update_leaving(cx);
         if let Some(open) = &self.diagnostics {
             let config = self.app_config(cx);
             open.view
@@ -2619,13 +2631,20 @@ impl Shell {
     }
 
     /// Does `op` to each session as one batch, which one undo undoes, and
-    /// lets go of the lines chosen.
+    /// lets go of the lines chosen: once chasmd answered, for an `op` that
+    /// takes them away, so they don't change before they go.
     fn focus_act_all(&mut self, sessions: Vec<SessionId>, op: FocusOp, cx: &mut Context<Self>) {
         let sessions = (sessions.into_iter())
             .map(|id| (id, sidebar::model::agent_name(self.model.agent(id))))
             .collect();
-        self.chosen.clear();
+        let goes = matches!(op, FocusOp::Archive | FocusOp::Snooze(_));
         Actions::global(cx).update(cx, |a, cx| a.focus_group(sessions, op, cx));
+        let actions = Actions::global(cx).read(cx).focus();
+        let waits = goes && self.chosen.ids().iter().any(|id| actions.is_pending(*id));
+        match waits {
+            true => self.chosen.let_go_later(),
+            false => _ = self.chosen.clear(),
+        }
     }
 
     /// Starts a fork in a new tab and shows it once chasmd made it.
@@ -3449,6 +3468,7 @@ impl Shell {
         let Some(terminal) = self.closing.remove(&id) else {
             return;
         };
+        self.update_leaving(cx);
         if let ActResult::Rejected { reason } = &result {
             let name = self.model.shell(terminal).map_or("shell", |s| s.name());
             self.notice = Some(Notice::Failed(format!(

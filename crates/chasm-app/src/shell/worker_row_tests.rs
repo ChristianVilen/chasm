@@ -122,6 +122,27 @@ fn a_hovered_worker_offers_its_menu_and_archive(cx: &mut TestAppContext) {
     assert!(archived, "{:?}", acted(cx));
 }
 
+/// Nothing in the row moves between the click and its going, whether
+/// chasmd first drops its tab or archives it.
+#[gpui::test]
+fn an_archived_worker_keeps_its_row_until_it_goes(cx: &mut TestAppContext) {
+    let (_, cx) = shown(cx, SessionStatus::Idle {}, |_| {}, vec![]);
+    hover_row(cx);
+    let parts = ["agent", "menu", "archive", "worker-branch"];
+    let before = parts.map(|p| part(cx, p));
+    let archive = before[2].expect("no Archive button").center();
+    cx.simulate_click(archive, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(parts.map(|p| part(cx, p)), before);
+    let mut gone = session(2, "/w", Some("p"), SessionStatus::Idle {});
+    if let Row::Session(s) = &mut gone {
+        s.parent = Some(id(1));
+        s.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 1 });
+    }
+    super::tests::index_delta(cx, 1, vec![chasm_protocol::Op::Upsert(Box::new(gone))]);
+    assert_eq!(part(cx, "agent"), None);
+}
+
 #[gpui::test]
 fn a_working_worker_offers_only_its_menu(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, SessionStatus::Working {}, |_| {}, vec![]);
