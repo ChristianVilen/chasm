@@ -232,7 +232,7 @@ pub(super) struct Minimap {
     jump: Option<ItemId>,
     /// The turn, counting from 1, a jump goes to once the prompts are
     /// counted ([`ChatView::go_to_turn`]).
-    pub turn: Option<u32>,
+    pub turn: Option<super::message_link::TurnAt>,
     /// The count of prompts the preview and the list were shown with.
     count: usize,
     /// The tick under the pointer, of a chat short enough for previews.

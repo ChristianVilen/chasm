@@ -12,7 +12,7 @@ fn half_written<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
     let (view, cx) = tree_panel(&["a.txt"], cx);
-    patched_with(&view, lines, cx);
+    show(&view, UNCOMMITTED, lines, cx);
     write(&view, row, "half a thought", cx);
     (view, cx)
 }
@@ -30,7 +30,7 @@ fn show(
 }
 
 /// Answers the patch of a.txt asked for in the scope shown.
-fn patched_a(view: &Entity<ChangesView>, lines: &[&str], cx: &mut VisualTestContext) {
+pub(super) fn patched_a(view: &Entity<ChangesView>, lines: &[&str], cx: &mut VisualTestContext) {
     cx.run_until_parked();
     let req = view.read_with(cx, |view, _| {
         let want = view.patch_want(0);

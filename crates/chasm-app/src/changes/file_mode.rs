@@ -796,7 +796,7 @@ impl ChangesView {
                     self.set_tests(false, cx);
                 }
                 self.going = Some((path, Goal::Line(line)));
-                if self.scope != (ChangeScope::Branch {}) {
+                if *self.scope_picked() != (ChangeScope::Branch {}) {
                     self.set_scope(ChangeScope::Branch {}, cx);
                 } else {
                     self.relist();

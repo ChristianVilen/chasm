@@ -21,6 +21,16 @@ pub struct ChangesPrefs {
     pub ignore_whitespace: bool,
     /// Test files aren't shown.
     pub hide_tests: bool,
+    /// Commits are listed under the turns that made them.
+    pub by_turn: bool,
+    /// The commits show beside the chat, or a row in their place; none
+    /// until chosen.
+    pub open_beside: Option<bool>,
+    /// The same with the panel over the chat.
+    pub open_wide: Option<bool>,
+    /// The share of the panel's height the commits take at most, in
+    /// thousandths; none for the usual.
+    pub timeline_share: Option<u16>,
 }
 
 impl Global for ChangesPrefs {}
@@ -43,6 +53,12 @@ impl ChangesPrefs {
             wrap: flag("wrap"),
             ignore_whitespace: flag("ignore_whitespace").unwrap_or(false),
             hide_tests: flag("hide_tests").unwrap_or(false),
+            by_turn: flag("by_turn").unwrap_or(false),
+            open_beside: flag("commits_beside"),
+            open_wide: flag("commits_wide"),
+            timeline_share: (kept.get("commits_share").and_then(Value::as_u64))
+                .and_then(|s| u16::try_from(s).ok())
+                .filter(|s| *s <= 1000),
         }
     }
 
@@ -62,14 +78,25 @@ impl ChangesPrefs {
             ("split", self.split),
             ("ignore_whitespace", self.ignore_whitespace),
             ("hide_tests", self.hide_tests),
+            ("by_turn", self.by_turn),
         ];
         for (key, on) in flags {
             if on {
                 kept.insert(key.into(), true.into());
             }
         }
-        if let Some(wrap) = self.wrap {
-            kept.insert("wrap".into(), wrap.into());
+        let chosen = [
+            ("wrap", self.wrap),
+            ("commits_beside", self.open_beside),
+            ("commits_wide", self.open_wide),
+        ];
+        for (key, on) in chosen {
+            if let Some(on) = on {
+                kept.insert(key.into(), on.into());
+            }
+        }
+        if let Some(share) = self.timeline_share {
+            kept.insert("commits_share".into(), share.into());
         }
         if kept.is_empty() {
             root.remove(KEY);
@@ -92,6 +119,10 @@ mod tests {
             wrap: Some(false),
             ignore_whitespace: true,
             hide_tests: true,
+            by_turn: true,
+            open_beside: Some(true),
+            open_wide: Some(false),
+            timeline_share: Some(420),
         };
         let blob = prefs.patch(Some(r#"{"sidebar_hidden":true}"#)).unwrap();
         assert_eq!(ChangesPrefs::parse(Some(&blob)), prefs);

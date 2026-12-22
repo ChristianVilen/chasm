@@ -147,6 +147,10 @@ pub enum Pick {
     /// Puts a diff on the clipboard.
     CopyDiff(String),
     OpenDiff,
+    /// Puts a commit's message on the clipboard.
+    CopyMessage(String),
+    /// Refers to changes in git in the chat's composer.
+    Refer(chasm_model::GitReference),
     /// Puts the pixels of the image file at the path on the clipboard.
     CopyImage(std::path::PathBuf),
     /// Acts on the menu's terminal.
@@ -236,6 +240,8 @@ pub enum MenuTarget {
         image: std::path::PathBuf,
         file: Option<crate::file_actions::FileTarget>,
     },
+    /// A row of the changes panel's timeline.
+    Commit(crate::changes::CommitMenu),
     /// The sidebar's order, at its sort button.
     Sort,
 }
@@ -1370,6 +1376,45 @@ pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> 
     // The lookup finishes after the menu opens. Keep earlier items in order.
     if file.turn.is_some() {
         items.push(item("Open diff", None, Pick::OpenDiff));
+    }
+    items
+}
+
+/// The menu of a row of the changes panel's timeline, `github` being the
+/// web page of its repository.
+pub fn commit_menu(of: &crate::changes::CommitMenu, github: Option<&str>) -> Vec<MenuItem<Pick>> {
+    let click = chasm_editor::by_platform!("⌘ click", "Ctrl click");
+    let mut items = vec![item(
+        "Refer to in chat",
+        Some(click.to_owned()),
+        Pick::Refer(of.reference.clone()),
+    )];
+    let Some(commit) = &of.commit else {
+        return items;
+    };
+    items.extend([
+        separator(),
+        item(
+            "Copy hash",
+            Some("Y".to_owned()),
+            Pick::Copy(commit.hash.clone()),
+        ),
+        item(
+            "Copy message",
+            None,
+            Pick::CopyMessage(commit.message.clone()),
+        ),
+    ]);
+    if let Some(github) = github {
+        let page = Pick::OpenUrl(format!(
+            "{}/commit/{}",
+            github.trim_end_matches('/'),
+            commit.hash
+        ));
+        items.push(match commit.pushed {
+            true => item("Open on GitHub", None, page),
+            false => disabled("Open on GitHub", Some("not pushed".to_owned()), page),
+        });
     }
     items
 }

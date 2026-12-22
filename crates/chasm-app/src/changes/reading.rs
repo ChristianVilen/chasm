@@ -79,7 +79,7 @@ impl ChangesView {
             if view.size.height > px(0.) && end >= view.size.height {
                 break;
             }
-            let Some(path) = self.files().get(item.file()).map(|f| f.path.clone()) else {
+            let Some(path) = self.path_of(item) else {
                 break;
             };
             let top = end;
@@ -137,8 +137,7 @@ impl ChangesView {
             .filter(|(spot, _)| spot.bottom > spot.top)
             .filter_map(|(spot, ix)| {
                 let item = *self.items.get((*ix)?)?;
-                let path = self.files().get(item.file())?.path.clone();
-                Some((path, item.of(0), spot.bottom - spot.top))
+                Some((self.path_of(item)?, item.of(0), spot.bottom - spot.top))
             })
             .collect();
         // The header held at the top covers what is under it.
@@ -161,6 +160,13 @@ impl ChangesView {
                 return self.put(first, reading.offset, down);
             }
             return self.put(ix, px(0.), Some(top));
+        }
+        // The card alone was in view.
+        if let (Item::About, Some(ix)) = (reading.spots[0].item, now[0])
+            && !reading.spots.iter().any(|s| s.line)
+        {
+            let down = reading.settling.then(|| reading.spots[0].top);
+            return self.put(ix, reading.offset, down);
         }
         let before = reread.as_ref().map_or(0, |r| r.rows.len());
         let first = seen.map(|(_, s)| s).next().unwrap_or(&reading.spots[0]);
@@ -189,6 +195,9 @@ impl ChangesView {
         spot: &Spot,
         follow: &impl Fn(&str, usize) -> Option<usize>,
     ) -> Option<usize> {
+        if spot.item.file() == usize::MAX {
+            return self.items.iter().position(|i| *i == spot.item);
+        }
         let index = self.files().iter().position(|f| f.path == spot.path)?;
         if spot.rows != [None, None] {
             return (spot.rows.iter().flatten())
@@ -239,6 +248,15 @@ impl ChangesView {
         (order[at..].iter())
             .chain(order[..at].iter().rev())
             .find_map(|p| find(p))
+    }
+
+    /// The path of the file `item` is of, or an empty one for what is of
+    /// none; `None` for a file not listed.
+    fn path_of(&self, item: Item) -> Option<String> {
+        match item {
+            Item::About | Item::Nothing | Item::Next => Some(String::new()),
+            _ => Some(self.files().get(item.file())?.path.clone()),
+        }
     }
 
     /// Where the header of the file at `index` is, if it is shown.

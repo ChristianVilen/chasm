@@ -91,7 +91,7 @@ impl ChangesView {
         }
         let n = pending.len();
         let away = (pending.iter())
-            .filter(|c| self.away(&c.path, &c.anchor).is_some())
+            .filter(|c| self.comment_away(c).is_some())
             .count();
         let toggle = (n > 0).then(|| self.toggle(n, away, cx));
         let outcome = self.outcome.as_ref().map(|(text, ok)| {
@@ -182,7 +182,7 @@ impl ChangesView {
     /// The row of a pending comment in the open list: where it goes, what
     /// it says and a way to remove it.
     fn comment_entry(&self, comment: &Comment, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (id, path, anchor) = (comment.id, comment.path.clone(), comment.anchor.clone());
+        let id = comment.id;
         let title = comment.place();
         listed(format!("changes-listed-{id}").into())
             .child(
@@ -190,14 +190,10 @@ impl ChangesView {
                     .id(("changes-go", id as usize))
                     .child(goes_to(&comment.path, &comment.anchor.range))
                     .tooltip_beside(move |_, cx| crate::tooltip::text(title.clone(), cx))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.go(path.clone(), anchor.clone(), cx)
-                        }),
-                    ),
+                    .on_click(cx.listener(move |this, _, _, cx| this.go_to_comment(id, cx))),
             )
             .child(summary(comment.text.replace('\n', " ")).text_color(style::text()))
-            .children(self.away(&comment.path, &comment.anchor).map(away_tag))
+            .children(self.comment_away(comment).map(away_tag))
             .child(
                 div()
                     .id(("changes-unlist", id as usize))

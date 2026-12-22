@@ -9,6 +9,7 @@ use crate::sync::{Fetched, SyncHub};
 mod drafts;
 mod file_list;
 mod reading;
+mod timeline;
 
 fn worktree() -> WorktreeRef {
     WorktreeRef {
@@ -22,6 +23,7 @@ fn recipient(working: bool) -> Recipient {
         id: format!("{:026}", 1).parse().unwrap(),
         title: "agent".into(),
         working,
+        harness: None,
     }
 }
 
@@ -551,13 +553,13 @@ fn a_worktree_comes_back_as_it_was_while_read_again(cx: &mut TestAppContext) {
         assert_eq!(view.items, items);
         assert_eq!(view.list.logical_scroll_top(), at);
     });
-    // The other worktree was kept too, as its default landed.
+    // The other worktree was kept too.
     view.update(cx, |view, cx| {
         view.set_target(Some(other_worktree()), Some(recipient(false)), cx);
     });
     view.read_with(cx, |view, _| {
         assert_eq!(view.files().len(), 1);
-        assert_eq!(view.scope, ChangeScope::Uncommitted {});
+        assert_eq!(view.scope, ChangeScope::Branch {});
     });
 }
 
@@ -698,14 +700,17 @@ fn the_changes_under_a_viewed_file_can_go(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_scope_comes_back_as_it_was(cx: &mut TestAppContext) {
     let (view, cx) = long_scroll(&["a.txt", "b.txt"], cx);
-    view.update(cx, |view, cx| view.set_scope(ChangeScope::Branch {}, cx));
-    view.read_with(cx, |view, _| {
-        assert!(matches!(view.listing, Listing::Loading));
-    });
-    listed_files(&view, &["z.txt"], cx);
     view.update(cx, |view, cx| {
         view.set_scope(ChangeScope::Uncommitted {}, cx)
     });
+    // What was up stays until the other's files are read.
+    view.read_with(cx, |view, _| assert_eq!(view.files().len(), 2));
+    listed_files(&view, &["z.txt"], cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.scope, ChangeScope::Uncommitted {});
+        assert_eq!(view.files().len(), 1);
+    });
+    view.update(cx, |view, cx| view.set_scope(ChangeScope::Branch {}, cx));
     view.read_with(cx, |view, _| {
         let paths: Vec<_> = view.files().iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["a.txt", "b.txt"]);
@@ -1173,7 +1178,7 @@ fn a_comment_sends_by_itself_and_the_saved_ones_stay(cx: &mut TestAppContext) {
     assert_eq!(sent[0].1, recipient(true).id);
     assert_eq!(
         sent[0].2,
-        "Review comments on the uncommitted changes:\n\na.txt:2\n> +new\nnow\n"
+        "Review comments on the branch's changes:\n\na.txt:2\n> +new\nnow\n"
     );
     assert_eq!(saved(&view, cx), ["saved"]);
     view.update_in(cx, |view, window, _| {
@@ -1402,10 +1407,6 @@ fn an_unfinished_comment_waits_in_its_worktree(cx: &mut TestAppContext) {
         assert!(view.drafting.is_none());
         assert_eq!(view.editor.read(cx).text(), "");
     });
-    let req = listing(&view, cx).unwrap();
-    let empty = Changes::default();
-    answer(&view, req, Ok(FetchBody::Changes { changes: empty }), cx);
-    // Nothing uncommitted there: it falls back to the branch's changes.
     let req = listing(&view, cx).unwrap();
     let empty = Changes::default();
     answer(&view, req, Ok(FetchBody::Changes { changes: empty }), cx);
@@ -1649,7 +1650,6 @@ fn a_cited_file_shows_whole_at_its_line(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.open_file("b.txt".into(), Some(20), cx));
     cx.run_until_parked();
     view.read_with(cx, |view, _| {
-        assert_eq!(view.scope, ChangeScope::Uncommitted {});
         let viewing = view.whole().expect("the whole file");
         let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
             panic!("not read");
@@ -1723,6 +1723,10 @@ fn a_changed_file_switches_between_its_lines_and_its_diff(cx: &mut TestAppContex
     let dir = tempfile::tempdir().unwrap();
     numbered(&dir.path().join("a.txt"), 400);
     let (view, cx) = file_panel(dir.path(), &["a.txt", "z.txt"], cx);
+    view.update(cx, |view, cx| {
+        view.set_scope(ChangeScope::Uncommitted {}, cx)
+    });
+    listed_files(&view, &["a.txt", "z.txt"], cx);
     view.update(cx, |view, cx| view.open_file("a.txt".into(), Some(150), cx));
     branch_changed(&view, &["a.txt", "z.txt"], cx);
     // The branch's patch says which lines to mark.
@@ -1767,7 +1771,7 @@ fn a_changed_file_switches_between_its_lines_and_its_diff(cx: &mut TestAppContex
     );
     listed_files(&view, &["a.txt", "z.txt"], cx);
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    patched_latest(&view, &lines, cx);
+    drafts::patched_a(&view, &lines, cx);
     view.read_with(cx, |view, _| {
         let viewing = view.viewing.as_ref().expect("viewing");
         assert_eq!(viewing.tab, Tab::Diff);

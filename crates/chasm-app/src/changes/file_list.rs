@@ -4,6 +4,10 @@
 use super::*;
 use crate::style::Pressable;
 
+/// The most of the panel's height the list takes over the diff until its
+/// line is dragged.
+const AUTO_SHARE: f32 = 0.19;
+
 impl ChangesView {
     /// Builds the file tree from the files shown, and selects the first
     /// if the selected one isn't.
@@ -13,7 +17,8 @@ impl ChangesView {
             .map(|(i, f)| (i, f.path.as_str()))
             .collect();
         let paths: Vec<&str> = shown.iter().map(|(_, p)| *p).collect();
-        let mut rows = tree::rows(&paths);
+        // What is in conflict is what there is to see to.
+        let mut rows = tree::rows_first(&paths, &|i| self.conflicted(paths[i]));
         for row in &mut rows {
             if let TreeRow::File { index, .. } = row {
                 *index = shown[*index].0;
@@ -35,7 +40,7 @@ impl ChangesView {
     /// collapsed directory, and beside the chat every file in one flat
     /// list, in the same order.
     pub(super) fn show_rows(&mut self) {
-        self.tree_shown = match self.maximised {
+        self.tree_shown = match self.laid_wide {
             true => tree::visible(&self.rows, &self.collapsed),
             false => (self.rows.iter().enumerate())
                 .filter(|(_, row)| matches!(row, TreeRow::File { .. }))
@@ -86,8 +91,15 @@ impl ChangesView {
         if !self.one_scroll() {
             return self.selected;
         }
-        (self.went_to)
-            .or_else(|| (self.items.get(self.list.logical_scroll_top().item_ix)).map(|i| i.file()))
+        let top = self.list.logical_scroll_top().item_ix.min(self.items.len());
+        let (above, below) = self.items.split_at(top);
+        // The card is over the first file, and the next commit under the
+        // last.
+        (self.went_to).or_else(|| {
+            (below.iter().chain(above.iter().rev()))
+                .map(|item| item.file())
+                .find(|file| *file != usize::MAX)
+        })
     }
 
     /// Shows the file at `index` of the list: alone, from its top, or in
@@ -118,29 +130,30 @@ impl ChangesView {
     }
 
     pub(super) fn file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
-        let changes = match &self.listing {
-            Listing::Loading => return loading("changes-loading", "Reading the changes…"),
-            Listing::Failed(why) => return message(why),
-            Listing::Ready(changes) => changes,
-        };
-        if let Some(why) = &changes.unavailable {
-            return message(&format!("This turn's changes can't be shown: {why}."));
-        }
-        if changes.files.is_empty() {
-            return message("No changes.");
-        }
-        if !self.tree_open {
+        let shows = matches!(&self.listing, Listing::Ready(c) if c.unavailable.is_none());
+        if !shows || self.files().is_empty() || !self.tree_open {
             return div().into_any_element();
         }
         let count = self.tree_shown.len();
+        let wide = self.laid_wide;
         let share = self.tree_share(cx);
-        let content = tree_split::content_height(count, self.hide_tests);
+        let content = tree_split::content_height(self.tree_held.unwrap_or(count), self.hide_tests);
+        let panel = self.panel_size.get().height;
         div()
             .debug_selector(|| "changes-tree".into())
             .flex()
             .flex_col()
             .map(|d| match share {
-                None => d.max_h(relative(0.32)),
+                _ if wide => d.flex_1().min_h_0(),
+                // Its height is told at the first frame.
+                None => d
+                    .flex_none()
+                    .h(style::r(content + 1.))
+                    .max_h(match panel > px(0.) {
+                        true => (panel * AUTO_SHARE).into(),
+                        false => gpui::Length::from(style::r(tree_split::least_height() * 2.)),
+                    })
+                    .min_h(style::r((content + 1.).min(tree_split::least_height()))),
                 // Never taller than its rows, nor kept taller by its
                 // least; the line keeps the share between the two.
                 Some(share) => d
@@ -150,7 +163,7 @@ impl ChangesView {
                     .min_h(style::r(content.min(tree_split::least_height()))),
             })
             .py(style::space::S4)
-            .border_b_1()
+            .when(!wide, |d| d.border_b_1())
             .border_color(style::border())
             .child(
                 uniform_list(
@@ -161,10 +174,8 @@ impl ChangesView {
                     }),
                 )
                 .track_scroll(&self.tree_scroll)
-                .map(|list| match share {
-                    None => list.h(style::r(tree_split::ROW * count.min(12) as f32)),
-                    Some(_) => list.flex_1().min_h_0(),
-                }),
+                .flex_1()
+                .min_h_0(),
             )
             .child(chasm_ui::scroll_edges::scroll_edges(
                 "changes-file-list-edges",
@@ -269,9 +280,9 @@ impl ChangesView {
                 let on = self.viewing.is_none() && self.current() == Some(index);
                 let commented = self.comments_on(&file.path).count();
                 let whitespace_only = self.ignore_whitespace && file.whitespace_only;
-                let color = status_color(file.status);
-                let letter = file.status.to_string();
-                let flat = !self.maximised;
+                let conflict = self.conflicted(&file.path);
+                let (letter, color) = self.status_mark(file);
+                let flat = !self.laid_wide;
                 let depth = if flat { 0 } else { *depth };
                 let folder = folder(&file.path).filter(|_| flat);
                 let name = match &file.old_path {
@@ -283,7 +294,8 @@ impl ChangesView {
                     None => basename(&file.path).to_owned(),
                 };
                 let group: SharedString = format!("changes-row-{}-{i}", cx.entity_id()).into();
-                base.debug_selector(|| format!("changes-row-{}", file.path))
+                base.relative()
+                    .debug_selector(|| format!("changes-row-{}", file.path))
                     .pl(indent(depth))
                     .group(group.clone())
                     .child(Hover::probe(group.clone()))
@@ -348,7 +360,21 @@ impl ChangesView {
                                 .child("whitespace only"),
                         )
                     })
-                    .when(!whitespace_only, |d| d.children(file.lines.map(counts)))
+                    .when(conflict, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::fail())
+                                .child("conflict"),
+                        )
+                    })
+                    .when(!whitespace_only && !conflict, |d| {
+                        d.children(file.lines.map(counts))
+                    })
+                    .when(on && self.keys_in_files(), |d| {
+                        d.child(timeline::key_ring())
+                    })
                     .children(crate::dev_control::maybe_target(|| {
                         format!("diff-file-{index}")
                     }))
@@ -367,9 +393,30 @@ impl ChangesView {
                         })
                         .flatten(),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pointed(Some(Area::Files));
+                        this.select(index, cx)
+                    }))
                     .into_any_element()
             }
+        }
+    }
+}
+
+/// The files a stopped rebase has in conflict.
+impl ChangesView {
+    pub(super) fn conflicted(&self, path: &str) -> bool {
+        self.scope == (ChangeScope::Stopped {})
+            && (self.timeline.history())
+                .and_then(|h| h.rebase.as_ref())
+                .is_some_and(|r| r.conflicts.iter().any(|c| c.path == path))
+    }
+
+    /// The letter for what was done to `file`, and its colour.
+    pub(super) fn status_mark(&self, file: &ChangedFile) -> (String, gpui::Rgba) {
+        match self.conflicted(&file.path) {
+            true => ("!".to_owned(), style::fail()),
+            false => (file.status.to_string(), status_color(file.status)),
         }
     }
 }

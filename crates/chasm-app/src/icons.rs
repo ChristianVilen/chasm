@@ -55,6 +55,7 @@ icons! {
     Codex => "codex.svg",
     Compact => "compact.svg",
     Copy => "copy.svg",
+    Diamond => "diamond.svg",
     Doc => "doc.svg",
     Dot => "dot.svg",
     File => "file.svg",

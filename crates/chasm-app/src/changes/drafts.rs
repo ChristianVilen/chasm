@@ -70,19 +70,26 @@ impl Drafting {
 
 /// The scope shows the files as they are now, whose lines have the same
 /// numbers in every such scope.
-fn is_live(scope: &ChangeScope) -> bool {
-    matches!(scope, ChangeScope::Uncommitted {} | ChangeScope::Branch {})
+pub(super) fn is_live(scope: &ChangeScope) -> bool {
+    matches!(
+        scope,
+        ChangeScope::Uncommitted {}
+            | ChangeScope::Branch {}
+            | ChangeScope::Since { .. }
+            | ChangeScope::Stopped {}
+    )
 }
 
 impl ChangesView {
     /// The changes moved: reads them again, or once the comment being
     /// written is added or dropped.
     pub(super) fn moved_on(&mut self, cx: &mut Context<Self>) {
+        self.read_history(cx);
         if self.drafting.is_some() {
             self.held = true;
             self.draft_behind = true;
-        } else {
-            self.refresh(cx);
+        } else if !(settled(self.scope_picked()) && matches!(self.listing, Listing::Ready(_))) {
+            self.refresh_files(cx);
         }
     }
 
@@ -180,7 +187,7 @@ impl ChangesView {
             _ => true,
         });
         match home {
-            Some(home) if !here && home != self.scope => {
+            Some(home) if !here && home != *self.scope_picked() => {
                 self.show_changes(cx);
                 if self.hide_tests && review::is_test(&drafting.path) {
                     self.set_tests(false, cx);
@@ -209,6 +216,7 @@ impl ChangesView {
                     .zip(now(pick.to))
                     .map(|(from, to)| Pick { from, to, ..pick });
         }
+        self.follow_saved(path, old, rows);
         let home = (self.drafting.as_ref()).is_some_and(|d| d.path == path && self.at_home(d));
         let (true, Some(Patch::Ready { prepared: new, .. })) = (home, self.patches.get(path))
         else {
@@ -221,6 +229,41 @@ impl ChangesView {
         if let Some(drafting) = &mut self.drafting {
             drafting.follow(old, rows, new);
             self.draft_behind = false;
+        }
+    }
+
+    /// The saved comments on the file at `path` go with their lines, as
+    /// [`Self::follow_lines`] says. Only a scope with the lines of the one
+    /// they were last found in moves them.
+    fn follow_saved(&mut self, path: &str, old: Option<&Patch>, rows: Option<&[Option<usize>]>) {
+        let Some(Patch::Ready { prepared: new, .. }) = self.patches.get(path) else {
+            return;
+        };
+        let old = match old {
+            Some(Patch::Ready { prepared, .. }) => Some(&**prepared),
+            _ => None,
+        };
+        let mut followed = Vec::new();
+        for comment in self.comments_on(path) {
+            let ours = (comment.home.as_ref())
+                .is_none_or(|home| *home == self.scope || is_live(home) && is_live(&self.scope));
+            if !ours || settled(&self.scope) && !comment.lost {
+                continue;
+            }
+            let placed = |rows| self.comment_at(comment, rows).filter(|p| !p.stale);
+            let was = old.and_then(|old| Some((old, placed(old)?)));
+            if was.is_none() && placed(new).is_some() {
+                continue;
+            }
+            let mut comment = comment.clone();
+            comment.follow(was, rows, new, &self.scope);
+            followed.push(comment);
+        }
+        let list = (self.worktree.as_ref()).and_then(|w| self.comments.get_mut(w));
+        for comment in list.into_iter().flatten() {
+            if let Some(at) = followed.iter().position(|c| c.id == comment.id) {
+                *comment = followed.swap_remove(at);
+            }
         }
     }
 

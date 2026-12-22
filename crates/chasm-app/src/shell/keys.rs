@@ -1089,6 +1089,21 @@ impl Shell {
                 ChangesEvent::SetUpGit(project) => this.set_up_git(project, cx),
                 ChangesEvent::FileMenu(asked) => this.open_file_menu(asked, cx),
                 ChangesEvent::Edit => this.edit_in_view(cx),
+                ChangesEvent::Copy(text) | ChangesEvent::NoCommit(text) => {
+                    this.copy(text.clone(), cx)
+                }
+                ChangesEvent::CommitMenu(of, at) => this.sidebar_event(
+                    SidebarEvent::OpenMenu(
+                        crate::sidebar::menu::MenuTarget::Commit((**of).clone()),
+                        *at,
+                    ),
+                    cx,
+                ),
+                ChangesEvent::ShowTurn {
+                    session,
+                    prompt,
+                    title,
+                } => this.show_prompt(*session, *prompt, title, cx),
             });
             Changes {
                 view,
@@ -1184,6 +1199,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(view) = self.open_changes(worktree, window, cx) {
+            view.update(cx, |view, cx| view.show_scope(scope, cx));
+        }
+    }
+
+    /// Opens the changes panel on `worktree` and gives it the keys.
+    pub(super) fn open_changes(
+        &mut self,
+        worktree: WorktreeRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Entity<ChangesView>> {
         self.close_page(cx);
         // The panel follows the selection. A worktree already in view, as
         // a pane header's is, stays as it is shown, loose or placed.
@@ -1194,11 +1221,9 @@ impl Shell {
             self.toggle_changes(window, cx);
         }
         self.aim_changes(cx);
-        let Some(view) = self.shown_changes().cloned() else {
-            return;
-        };
-        view.update(cx, |view, cx| view.show_scope(scope, cx));
+        let view = self.shown_changes().cloned()?;
         window.focus(&view.focus_handle(cx), cx);
+        Some(view)
     }
 
     /// Puts what is maximised over the tabs, the changes panel or a
@@ -1334,9 +1359,18 @@ impl Shell {
                     row.status,
                     SessionStatus::Working {} | SessionStatus::Blocked {}
                 ),
+                harness: Some(row.harness),
             })
         });
-        view.update(cx, |view, cx| view.set_target(worktree, recipient, cx))
+        let titles = (self.model.agents())
+            .filter(|a| a.worktree.is_some() && a.worktree == worktree)
+            .map(|a| (a.id, a.title.clone()))
+            .collect();
+        let chat = self.selected_chat().map(|chat| chat.downgrade());
+        view.update(cx, |view, cx| {
+            view.set_agents(titles, chat, cx);
+            view.set_target(worktree, recipient, cx)
+        })
     }
 
     /// Stops showing a page, so what's selected takes

@@ -27,7 +27,7 @@ use crate::SessionId;
 const TITLE_MAX: usize = 200;
 
 /// A commit, by its hash and subject.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommitReference {
     pub hash: String,
@@ -35,7 +35,7 @@ pub struct CommitReference {
 }
 
 /// What a reference names.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum GitReference {
     Commit(CommitReference),
     Commits(CommitRange),
@@ -44,7 +44,7 @@ pub enum GitReference {
 }
 
 /// A contiguous run of commits, both ends included.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommitRange {
     pub count: u32,
@@ -55,7 +55,7 @@ pub struct CommitRange {
     pub uncommitted: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "scope", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ChangesReference {
     /// Every change since HEAD.
@@ -66,7 +66,7 @@ pub enum ChangesReference {
 }
 
 /// A turn of an agent's session, by the prompt that started it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurnReference {
     pub session: SessionId,

@@ -1165,7 +1165,7 @@ fn header_stats_open_their_scope_in_the_changes_panel(cx: &mut TestAppContext) {
             .read_with(cx, |s, _| s.shown_changes().cloned())
             .expect("the changes panel is open");
         panel.read_with(cx, |p, _| {
-            let (worktree, scope) = p.shown();
+            let (worktree, scope) = p.showing();
             (worktree.cloned(), scope.clone())
         })
     };

@@ -437,6 +437,7 @@ pub use file_mention::{MentionMenu, OpenMentioned};
 pub use git_mention::{NoComposer, ReferInChat, Referred, ShowGitReference};
 pub use kept::KeptAnswers;
 pub use launch::{WorktreeChosen, WorktreeStarted};
+pub(crate) use message_link::TurnAt;
 pub use message_link::{MessageLinkCopied, QuoteCopied};
 pub use session_mention::ShowMentionedSession;
 pub use side_chat::SideChatRequested;
@@ -478,7 +479,7 @@ pub struct ModelChanged;
 impl EventEmitter<ModelChanged> for ChatView {}
 
 /// The turn [`ChatView::go_to_turn`] asked for isn't in the session; the
-/// transcript stays where it was.
+/// transcript stays where it was. 0 for one asked for by its prompt.
 pub struct TurnMissing(pub u32);
 
 impl EventEmitter<TurnMissing> for ChatView {}

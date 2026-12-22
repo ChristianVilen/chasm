@@ -461,9 +461,9 @@ pub struct Shell {
     /// A session's subagent to open once that session's chat is the
     /// selected one; showing anything else drops it.
     pending_subagent: Option<crate::subagents::OpenSubagent>,
-    /// A mentioned session's turn, counting from 1, its chat scrolls to
+    /// A mentioned session's turn its chat scrolls to
     /// once it is the selected one.
-    pending_turn: Option<(SessionId, u32)>,
+    pending_turn: Option<(SessionId, chat::TurnAt)>,
     /// A session menu's command waiting for that session's chat to be the
     /// selected one; showing anything else drops it.
     pending_cmd: Option<menu_commands::PendingCmd>,
@@ -1953,7 +1953,9 @@ impl Shell {
         {
             self.pending_subagent = None;
         }
-        if (self.pending_turn).is_some_and(|(session, _)| selection != Selection::Agent(session)) {
+        if (self.pending_turn.as_ref())
+            .is_some_and(|(session, _)| selection != Selection::Agent(*session))
+        {
             self.pending_turn = None;
         }
         if (self.pending_cmd.as_ref()).is_some_and(|p| selection != Selection::Agent(p.session())) {
@@ -2873,14 +2875,39 @@ impl Shell {
 
     /// Shows the session `mention` names, scrolled to the turn it names.
     fn show_mentioned(&mut self, mention: chasm_model::SessionMention, cx: &mut Context<Self>) {
-        self.pending_turn = mention.turn.map(|turn| (mention.session, turn));
+        self.pending_turn = mention.turn.map(|turn| (mention.session, turn.into()));
         self.show(Selection::Agent(mention.session), cx);
         self.open_pending_turn(cx);
         cx.notify();
     }
 
+    /// Shows the turn the prompt `prompt` of `session` started, in its chat.
+    fn show_prompt(
+        &mut self,
+        session: SessionId,
+        prompt: chasm_model::ActionId,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.all.agent(session).is_none_or(|agent| agent.archived()) {
+            let mention = chasm_model::SessionMention {
+                session,
+                turn: None,
+            };
+            if let Err(why) = self.show_session_link(mention, cx) {
+                self.hint(why, cx);
+            }
+            return;
+        }
+        self.uncover_panes(cx);
+        self.pending_turn = Some((session, chat::TurnAt::Prompt(prompt, title.to_owned())));
+        self.show(Selection::Agent(session), cx);
+        self.open_pending_turn(cx);
+        cx.notify();
+    }
+
     fn open_pending_turn(&mut self, cx: &mut Context<Self>) {
-        let Some((session, turn)) = self.pending_turn else {
+        let Some((session, turn)) = self.pending_turn.clone() else {
             return;
         };
         if self.panes_covered() || self.selected() != Some(Selection::Agent(session)) {
@@ -3860,7 +3887,8 @@ impl Shell {
     }
 
     /// Shows what a prompt's reference names: a turn in its session, other
-    /// changes in the changes panel. A commit's hash is copied.
+    /// changes in the changes panel. The hash of a commit that isn't in the
+    /// branch, or its base's list, is copied.
     fn show_git_reference(
         &mut self,
         show: &ShowGitReference,
@@ -3879,8 +3907,24 @@ impl Shell {
                 }
                 return;
             }
-            GitReference::Commit(c) => return self.copy(c.hash.clone(), cx),
-            GitReference::Commits(c) => return self.copy(c.newest.hash.clone(), cx),
+            GitReference::Commit(c) => {
+                let scope = chasm_protocol::ChangeScope::Commits {
+                    first: c.hash.clone(),
+                    last: c.hash.clone(),
+                };
+                return self.show_commits(scope, c.hash.clone(), window, cx);
+            }
+            GitReference::Commits(c) => {
+                let first = c.oldest.hash.clone();
+                let scope = match c.uncommitted {
+                    true => chasm_protocol::ChangeScope::Since { first },
+                    false => chasm_protocol::ChangeScope::Commits {
+                        first,
+                        last: c.newest.hash.clone(),
+                    },
+                };
+                return self.show_commits(scope, c.newest.hash.clone(), window, cx);
+            }
             GitReference::Changes(ChangesReference::Uncommitted {}) => {
                 chasm_protocol::ChangeScope::Uncommitted {}
             }
@@ -3890,6 +3934,30 @@ impl Shell {
         };
         if let Some(worktree) = self.selected_worktree() {
             self.open_changes_at(worktree, scope, window, cx);
+        }
+    }
+
+    /// Shows commits in the changes panel, or copies `hash` if they aren't
+    /// in the worktree's branch.
+    fn show_commits(
+        &mut self,
+        scope: chasm_protocol::ChangeScope,
+        hash: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(worktree) = self.selected_worktree() else {
+            return self.copy(hash, cx);
+        };
+        let gone = self.shown_changes().is_some_and(|view| {
+            let view = view.read(cx);
+            view.knows_commits(&worktree) && !view.lists(&scope)
+        });
+        if gone {
+            return self.copy(hash, cx);
+        }
+        if let Some(view) = self.open_changes(worktree, window, cx) {
+            view.update(cx, |view, cx| view.show_commits(scope, hash, cx));
         }
     }
 

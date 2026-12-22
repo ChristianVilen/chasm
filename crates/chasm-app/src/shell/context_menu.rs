@@ -234,6 +234,13 @@ impl Shell {
                 Some(menu::terminal_menu(link.as_deref(), *selection, in_pane))
             }
             MenuTarget::File(file) => Some(menu::file_menu(file)),
+            MenuTarget::Commit(of) => {
+                let project = of.commit.as_ref().map(|c| &c.worktree.project);
+                let github = (self.model.projects.iter())
+                    .find(|p| Some(&p.id) == project)
+                    .and_then(|p| Some(p.github.as_ref()?.url.as_str()));
+                Some(menu::commit_menu(of, github))
+            }
             MenuTarget::Image { image, file } => Some(menu::image_menu(image, file.as_ref())),
             MenuTarget::Worktrees(worktrees) => {
                 let rows: Vec<(&WorktreeRef, menu::WorktreeKind)> = (worktrees.iter())
@@ -490,6 +497,14 @@ impl Shell {
                         menu::Pick::Processes(scope) => this.open_processes(scope, window, cx),
                         menu::Pick::OpenUrl(url) => crate::dev_control::open_url(&url, cx),
                         menu::Pick::Copy(text) => this.copy(text, cx),
+                        menu::Pick::CopyMessage(text) => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            this.hint("Copied the message", cx);
+                        }
+                        menu::Pick::Refer(reference) => window.dispatch_action(
+                            Box::new(crate::chat::ReferInChat(vec![reference])),
+                            cx,
+                        ),
                         menu::Pick::OpenDiff => {
                             if let Some(MenuTarget::File(file)) = target
                                 && let Some((session, prompt)) = file.turn

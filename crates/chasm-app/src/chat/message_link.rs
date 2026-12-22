@@ -9,7 +9,7 @@
 //! counts them, those on pages not loaded yet included. Until those are
 //! listed, a row has no number and its menu doesn't open.
 
-use chasm_model::{ItemBody, ScopeId, SessionMention};
+use chasm_model::{ActionId, ItemBody, ScopeId, SessionMention};
 use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, MouseButton, MouseDownEvent, Pixels, Point,
@@ -217,17 +217,44 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Scrolls to `turn`, counting from 1, once the transcript has loaded
-    /// and its prompts are counted.
-    pub(crate) fn go_to_turn(&mut self, turn: u32, cx: &mut Context<Self>) {
-        self.minimap.turn = Some(turn);
+    /// Scrolls to `turn`, once the transcript has loaded and its prompts
+    /// are counted.
+    pub(crate) fn go_to_turn(&mut self, turn: impl Into<TurnAt>, cx: &mut Context<Self>) {
+        self.minimap.turn = Some(turn.into());
         self.invalidate(cx);
+    }
+
+    /// Which turn the prompt `action`, titled `title`, started, counting
+    /// from 1; none while the prompts aren't all counted or if it can't be
+    /// told. Of a prompt on a page not loaded only the text is known.
+    pub(crate) fn number_of(&self, action: ActionId, title: &str, cx: &App) -> Option<u32> {
+        let view = self.view(self.hub.read(cx), &ScopeId::Main {})?;
+        if !self.minimap.counted(view.older) {
+            return None;
+        }
+        let earlier = &self.minimap.earlier;
+        let loaded = self.minimap.prompts.iter().position(|&row| {
+            let RowKey::Item(_, id) = &self.rows[row].key else {
+                return false;
+            };
+            view.get(id).is_some_and(|t| {
+                matches!(&t.item.body, ItemBody::UserMessage { action: Some(a), .. } if *a == action)
+            })
+        });
+        let k = loaded.map(|k| earlier.len() + k).or_else(|| {
+            let mut alike = (earlier.iter().enumerate()).filter(|(_, p)| {
+                chasm_model::prompt_title_with(&p.text, &p.attachments).as_deref() == Some(title)
+            });
+            let (k, _) = alike.next()?;
+            alike.next().is_none().then_some(k)
+        })?;
+        Some(k as u32 + 1)
     }
 
     /// Goes on with [`Self::go_to_turn`]: to the turn once the prompts are
     /// counted; nowhere, saying so, if the chat has no such turn.
     pub(super) fn resume_turn(&mut self, cx: &mut Context<Self>) {
-        let Some(turn) = self.minimap.turn else {
+        let Some(turn) = self.minimap.turn.clone() else {
             return;
         };
         let older = match self.view(self.hub.read(cx), &ScopeId::Main {}) {
@@ -238,6 +265,10 @@ impl ChatView {
             return;
         }
         self.minimap.turn = None;
+        let turn = match &turn {
+            TurnAt::Number(turn) => *turn,
+            TurnAt::Prompt(action, title) => self.number_of(*action, title, cx).unwrap_or(0),
+        };
         let k = (turn as usize).saturating_sub(1);
         if turn > 0 && k < self.minimap.len() {
             self.go_to_prompt(k, cx);
@@ -250,6 +281,21 @@ impl ChatView {
     /// to be counted, or for the page that holds it.
     pub(crate) fn turn_pending(&self) -> bool {
         self.minimap.turn.is_some() || self.jumping()
+    }
+}
+
+/// A turn of a chat to go to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TurnAt {
+    /// Counting from 1.
+    Number(u32),
+    /// The one this prompt, of this title, started.
+    Prompt(ActionId, String),
+}
+
+impl From<u32> for TurnAt {
+    fn from(turn: u32) -> Self {
+        Self::Number(turn)
     }
 }
 

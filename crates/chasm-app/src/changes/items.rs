@@ -22,6 +22,12 @@ pub(super) enum Item {
     Card(usize, u64),
     /// The comment being written, under its last line.
     Draft(usize),
+    /// The card on the commit, range or turn shown, over its files.
+    About,
+    /// Under the card, why there are no files.
+    Nothing,
+    /// The step to the next commit, under the last file.
+    Next,
 }
 
 impl Item {
@@ -36,9 +42,11 @@ impl Item {
             Item::Pair(_, k) => Item::Pair(index, k),
             Item::Card(_, id) => Item::Card(index, id),
             Item::Draft(_) => Item::Draft(index),
+            Item::About | Item::Nothing | Item::Next => self,
         }
     }
 
+    /// Its file's index in the listing; past any for what is of no file.
     pub(super) fn file(self) -> usize {
         match self {
             Item::Header(f)
@@ -49,6 +57,7 @@ impl Item {
             | Item::Pair(f, _)
             | Item::Card(f, _)
             | Item::Draft(f) => f,
+            Item::About | Item::Nothing | Item::Next => usize::MAX,
         }
     }
 }
@@ -75,10 +84,18 @@ impl ChangesView {
     /// Brings the list's items up to date with the files shown and their
     /// patches, keeping the row at the top where it is.
     pub(super) fn relist(&mut self) {
+        self.carded = self.about_card();
+        // A file's diff alone has none of what is around the files.
+        let whole = self.viewing.is_none();
+        let shown = self.shown_files();
         let mut items = Vec::new();
+        if whole && self.carded.is_some() {
+            items.push(Item::About);
+            items.extend(shown.is_empty().then_some(Item::Nothing));
+        }
         let mut marks = HashMap::new();
         let mut pairs = HashMap::new();
-        for index in self.shown_files() {
+        for index in shown {
             let listed = self.file_items(index);
             items.extend(listed.items);
             let path = &self.files()[index].path;
@@ -88,6 +105,9 @@ impl ChangesView {
             if let Some(p) = listed.pairs {
                 pairs.insert(path.clone(), p);
             }
+        }
+        if whole && self.one_scroll() && self.next_named().is_some() {
+            items.push(Item::Next);
         }
         self.marks = marks;
         self.replace(0..self.items.len(), items, |all| *all = pairs);
@@ -115,7 +135,7 @@ impl ChangesView {
     pub(super) fn relist_file(&mut self, index: usize) -> Option<Range<usize>> {
         let start = self.items.iter().position(|i| *i == Item::Header(index))?;
         let end = (self.items[start + 1..].iter())
-            .position(|i| matches!(i, Item::Header(_)))
+            .position(|i| matches!(i, Item::Header(_) | Item::Next))
             .map_or(self.items.len(), |n| start + 1 + n);
         let listed = self.file_items(index);
         let path = self.files()[index].path.clone();
@@ -165,10 +185,9 @@ impl ChangesView {
             return none(items);
         };
         let (under, marks) = under(
-            self.comments_on(path),
+            (self.comments_on(path)).filter_map(|c| Some((c, self.comment_at(c, prepared)?))),
             (self.drafting.as_ref()).and_then(|d| Some((d, self.draft_at(d, path, prepared)?))),
             self.drafting.as_ref().and_then(|d| d.edit),
-            prepared,
         );
         let cards = |items: &mut Vec<Item>, rows: [Option<usize>; 2]| {
             let on = (under.iter()).filter(|(at, _)| rows[0] == Some(*at) || rows[1] == Some(*at));
@@ -294,18 +313,15 @@ impl ChangesView {
 /// file's diff, by the row they go under; and where they are.
 #[allow(clippy::type_complexity)]
 fn under<'a>(
-    comments: impl Iterator<Item = &'a Comment>,
+    comments: impl Iterator<Item = (&'a Comment, Placed)>,
     draft: Option<(&Drafting, Placed)>,
     editing: Option<u64>,
-    prepared: &Prepared,
 ) -> (Vec<(usize, Option<u64>)>, Vec<(Placed, Option<Side>, bool)>) {
     let mut under = Vec::new();
     let mut marks = Vec::new();
-    for c in comments.filter(|c| Some(c.id) != editing) {
-        if let Some(placed) = review::place(prepared, &c.anchor).filter(|p| !p.stale) {
-            under.push((placed.b, Some(c.id)));
-            marks.push((placed, c.anchor.side, false));
-        }
+    for (c, placed) in comments.filter(|(c, p)| Some(c.id) != editing && !p.stale) {
+        under.push((placed.b, Some(c.id)));
+        marks.push((placed, c.anchor.side, false));
     }
     if let Some((drafting, placed)) = draft {
         under.push((placed.b, None));

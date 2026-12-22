@@ -1,6 +1,7 @@
 //! Writing, editing and sending the review's comments, and what a reply
 //! to them changes.
 
+use super::drafts::is_live;
 use super::*;
 
 impl ChangesView {
@@ -8,6 +9,48 @@ impl ChangesView {
     /// they aren't: their file isn't shown or its diff hasn't them, or
     /// their text changed. A diff not read yet is taken to have them.
     pub(super) fn away(&self, path: &str, anchor: &Anchor) -> Option<&'static str> {
+        self.away_with(path, |prepared| review::place(prepared, anchor))
+    }
+
+    /// Why a saved comment isn't drawn under its lines, if they were
+    /// looked for.
+    pub(super) fn comment_away(&self, comment: &Comment) -> Option<&'static str> {
+        if comment.lost && self.shares_lines(comment.home.as_ref()) {
+            return Some("outdated");
+        }
+        self.away_with(&comment.path, |prepared| self.comment_at(comment, prepared))
+    }
+
+    /// The scope shown has the lines of `home` under the same numbers: it
+    /// is that one, or both show the files as they are now.
+    fn shares_lines(&self, home: Option<&ChangeScope>) -> bool {
+        home.is_none_or(|home| *home == self.scope || is_live(home) && is_live(&self.scope))
+    }
+
+    /// Where a saved comment is in the rows read of its file; stale if other
+    /// lines are there. Turns have them by their numbers, as far as those
+    /// lines are the same; a commit's lines are only its own.
+    pub(super) fn comment_at(&self, comment: &Comment, prepared: &Prepared) -> Option<Placed> {
+        let turn = |scope: &ChangeScope| matches!(scope, ChangeScope::Turn { .. });
+        let by_number = (comment.home.as_ref()).is_some_and(|home| {
+            !settled(home) && !settled(&self.scope) && (turn(home) || turn(&self.scope))
+        });
+        if comment.lost || !(by_number || self.shares_lines(comment.home.as_ref())) {
+            return None;
+        }
+        let placed = review::place(prepared, &comment.anchor);
+        if placed.is_some_and(|p| !p.stale) || comment.home.as_ref() == Some(&self.scope) {
+            return placed;
+        }
+        review::place_new(prepared, &comment.anchor).or(placed)
+    }
+
+    /// Why what `place` finds in the file at `path` isn't drawn.
+    fn away_with(
+        &self,
+        path: &str,
+        place: impl FnOnce(&Prepared) -> Option<Placed>,
+    ) -> Option<&'static str> {
         let shown = (self.files().iter()).any(|f| {
             f.path == path
                 && !(self.hide_tests && review::is_test(path))
@@ -17,7 +60,7 @@ impl ChangesView {
             return Some("not in this view");
         }
         match self.patches.get(path) {
-            Some(Patch::Ready { prepared, .. }) => match review::place(prepared, anchor) {
+            Some(Patch::Ready { prepared, .. }) => match place(prepared) {
                 None => Some("not in this view"),
                 Some(placed) if placed.stale => Some("outdated"),
                 Some(_) => None,
@@ -185,16 +228,22 @@ impl ChangesView {
             .update(cx, |e, cx| e.set_text(&comment.text, cx));
         let here = match self.patches.get(&comment.path) {
             Some(Patch::Ready { prepared, .. }) => {
-                review::place(prepared, &comment.anchor).is_some_and(|p| !p.stale)
+                (self.comment_at(&comment, prepared).filter(|p| !p.stale))
+                    .and_then(|p| review::anchor(prepared, p.a, p.b, comment.anchor.side))
             }
-            _ => false,
+            _ => None,
         };
+        let (home, lost) = match here {
+            Some(_) => (Some(self.scope.clone()), false),
+            None => (comment.home, comment.lost),
+        };
+        let anchor = here.unwrap_or(comment.anchor);
         self.redraft(Drafting {
-            home: here.then(|| self.scope.clone()),
-            lost: false,
+            home,
+            lost,
             path: comment.path,
-            press: comment.anchor.first,
-            anchor: comment.anchor,
+            press: anchor.first,
+            anchor,
             edit: Some(id),
             scope: comment.scope,
         });
@@ -213,6 +262,8 @@ impl ChangesView {
             path: drafting.path.clone(),
             anchor: drafting.anchor.clone(),
             text,
+            home: drafting.home.clone(),
+            lost: drafting.lost,
         })
     }
 

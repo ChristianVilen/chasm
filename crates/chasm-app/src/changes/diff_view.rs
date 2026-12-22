@@ -13,7 +13,8 @@ impl ChangesView {
 
     pub(super) fn apply_paging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pages = std::mem::take(&mut self.pending_pages);
-        if pages == 0 {
+        let more = style::r(std::mem::take(&mut self.pending_scroll)).to_pixels(window.rem_size());
+        if pages == 0 && more == px(0.) {
             return;
         }
         let selection = match self.rendered() {
@@ -31,7 +32,7 @@ impl ChangesView {
             height -= style::height::H30.to_pixels(window.rem_size());
             self.went_to = None;
         }
-        let distance = height.max(px(0.)) * 0.9 * pages as f32;
+        let distance = height.max(px(0.)) * 0.9 * pages as f32 + more;
         // A rendered file's blocks are measured as they are drawn.
         if self.rendered().is_some() || (distance >= px(0.) && distance <= viewport.height) {
             return list.scroll_by(distance);
@@ -95,7 +96,7 @@ impl ChangesView {
         self.cover = style::height::H30.to_pixels(window.rem_size());
         let width = match self.shown_list().viewport_bounds().size.width {
             width if width > px(0.) => width,
-            _ => self.panel_width.get(),
+            _ => self.panel_size.get().width,
         };
         if width != self.width {
             // The list learns its new width as it is drawn: the next
@@ -117,7 +118,20 @@ impl ChangesView {
                 viewing.list.remeasure();
             }
         }
+        self.settle_wide();
         self.land(window);
+    }
+
+    /// Lists the files as a tree beside the diff, or flat over it, as the
+    /// panel now has them.
+    pub(super) fn settle_wide(&mut self) {
+        let wide = self.wide();
+        if wide != self.laid_wide {
+            self.laid_wide = wide;
+            self.show_rows();
+            // The rows are others: the file marked stays in sight.
+            self.reveal_row(self.current());
+        }
     }
 
     /// The diff: one list of every file shown, the file whose rows are at
@@ -127,11 +141,11 @@ impl ChangesView {
         let ch = self.ch;
         let wrap_on = self.wrap_on;
         if self.items.is_empty() {
-            let tests_only = self.hide_tests && !self.files().is_empty() && self.rows.is_empty();
-            if tests_only {
-                return message("Every changed file here is a test file.");
-            }
-            return div().flex_1().into_any_element();
+            return div()
+                .flex_1()
+                .min_h_0()
+                .child(self.nothing(cx))
+                .into_any_element();
         }
         let widest = (self.shown_files().into_iter())
             .filter_map(|f| match self.patches.get(&self.files()[f].path) {
@@ -148,6 +162,7 @@ impl ChangesView {
         let sticky = (self.one_scroll())
             .then(|| self.items.get(self.list.logical_scroll_top().item_ix))
             .flatten()
+            .filter(|item| item.file() != usize::MAX)
             .map(|item| self.file_header(item.file(), true, cx));
         div()
             .id("changes-diff")
@@ -190,10 +205,84 @@ impl ChangesView {
             .into_any_element()
     }
 
+    /// What there is in place of files: that they are being read, or why
+    /// there are none.
+    fn nothing(&self, cx: &mut Context<Self>) -> AnyElement {
+        let changes = match &self.listing {
+            Listing::Loading => return loading("changes-loading", "Reading the changes…"),
+            Listing::Failed(why) => return message(why),
+            Listing::Ready(changes) => changes,
+        };
+        if let Some(why) = &changes.unavailable {
+            let whose = match self.scope {
+                ChangeScope::Turn { .. } => "This turn's",
+                _ => "These",
+            };
+            return message(&format!("{whose} changes can't be shown: {why}."));
+        }
+        if !changes.files.is_empty() {
+            return div()
+                .flex()
+                .flex_wrap()
+                .gap_x(style::space::S8)
+                .px(style::space::S14)
+                .py(style::space::S12)
+                .ty(style::ty::LABEL)
+                .text_color(style::muted())
+                .child("Every changed file here is a test file.")
+                .child(
+                    div()
+                        .id("changes-show-tests-only")
+                        .relative()
+                        .text_color(style::accent())
+                        .cursor_pointer()
+                        .hover(|d| d.underline())
+                        .on_click(cx.listener(|this, _, _, cx| this.set_tests(false, cx)))
+                        .child("Show them")
+                        .children(crate::dev_control::maybe_target(
+                            || "changes-show-tests-only",
+                        )),
+                )
+                .into_any_element();
+        }
+        let branch = self.scope == (ChangeScope::Branch {});
+        if !branch || self.shown().is_some_and(|s| s.history.base.is_none()) {
+            return message("No files changed.");
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(style::space::S4)
+            .px(style::space::S20)
+            .text_center()
+            .child(
+                div()
+                    .ty(style::ty::UI)
+                    .text_color(style::text())
+                    .child("Nothing on this branch yet"),
+            )
+            .child(
+                div()
+                    .ty(style::ty::LABEL)
+                    .text_color(style::muted())
+                    .child("Changes show here as soon as an agent or you make one."),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(&item) = self.items.get(ix) else {
             return div().into_any_element();
         };
+        match item {
+            Item::About => return self.about(cx),
+            Item::Nothing => return self.nothing(cx),
+            Item::Next => return self.next_row(cx),
+            _ => {}
+        }
         let file = item.file();
         let Some(path) = self.files().get(file).map(|f| f.path.clone()) else {
             return div().into_any_element();
@@ -268,6 +357,7 @@ impl ChangesView {
                 }
                 self.code_row(Some(file), &path, row, None, cx)
             }
+            Item::About | Item::Nothing | Item::Next => div().into_any_element(),
             Item::Card(_, id) => self.card(id, cx),
             Item::Draft(_) => self.draft_card(cx),
             Item::Whitespace(_) => div()
@@ -358,6 +448,7 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let file = &self.files()[index];
+        let (letter, status) = self.status_mark(file);
         let folded = self.folded.contains(&file.path);
         let place = if sticky { "sticky" } else { "item" };
         let group: SharedString = format!("changes-file-{}-{place}-{index}", cx.entity_id()).into();
@@ -401,9 +492,9 @@ impl ChangesView {
             .child(
                 div()
                     .flex_none()
-                    .text_color(status_color(file.status))
+                    .text_color(status)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(file.status.to_string()),
+                    .child(letter),
             )
             .child(
                 div()

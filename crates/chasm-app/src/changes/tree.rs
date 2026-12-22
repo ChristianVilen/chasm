@@ -20,6 +20,12 @@ pub enum TreeRow {
 /// then its directories by name. A directory holding only one directory
 /// is one row, `a/b`.
 pub fn rows(paths: &[&str]) -> Vec<TreeRow> {
+    rows_first(paths, &|_| false)
+}
+
+/// As [`rows`], with the files `first` says it of, by their index, and the
+/// directories that have some before the others beside them.
+pub fn rows_first(paths: &[&str], first: &dyn Fn(usize) -> bool) -> Vec<TreeRow> {
     let mut root = Node::default();
     for (index, path) in paths.iter().enumerate() {
         let mut parts: Vec<&str> = path.split('/').collect();
@@ -31,7 +37,7 @@ pub fn rows(paths: &[&str]) -> Vec<TreeRow> {
         node.files.push((file, index));
     }
     let mut out = Vec::new();
-    root.walk("", 0, &mut out);
+    root.walk("", 0, first, &mut out);
     out
 }
 
@@ -88,33 +94,46 @@ struct Node<'a> {
 }
 
 impl Node<'_> {
-    fn walk(&self, parent: &str, depth: usize, out: &mut Vec<TreeRow>) {
+    fn has(&self, first: &dyn Fn(usize) -> bool) -> bool {
+        self.files.iter().any(|(_, index)| first(*index))
+            || self.dirs.values().any(|d| d.has(first))
+    }
+
+    fn walk(
+        &self,
+        parent: &str,
+        depth: usize,
+        first: &dyn Fn(usize) -> bool,
+        out: &mut Vec<TreeRow>,
+    ) {
         let mut files = self.files.clone();
         files.sort();
-        out.extend(
-            files
-                .iter()
-                .map(|&(_, index)| TreeRow::File { index, depth }),
-        );
-        for (name, mut dir) in &self.dirs {
-            let mut name = (*name).to_owned();
-            while dir.files.is_empty()
-                && dir.dirs.len() == 1
-                && let Some((inner, only)) = dir.dirs.iter().next()
-            {
-                name = format!("{name}/{inner}");
-                dir = only;
+        for before in [true, false] {
+            out.extend(
+                (files.iter())
+                    .filter(|(_, index)| first(*index) == before)
+                    .map(|&(_, index)| TreeRow::File { index, depth }),
+            );
+            for (name, dir) in self.dirs.iter().filter(|(_, dir)| dir.has(first) == before) {
+                let (mut name, mut dir) = ((*name).to_owned(), dir);
+                while dir.files.is_empty()
+                    && dir.dirs.len() == 1
+                    && let Some((inner, only)) = dir.dirs.iter().next()
+                {
+                    name = format!("{name}/{inner}");
+                    dir = only;
+                }
+                let path = match parent {
+                    "" => name.clone(),
+                    parent => format!("{parent}/{name}"),
+                };
+                out.push(TreeRow::Dir {
+                    name,
+                    path: path.clone(),
+                    depth,
+                });
+                dir.walk(&path, depth + 1, first, out);
             }
-            let path = match parent {
-                "" => name.clone(),
-                parent => format!("{parent}/{name}"),
-            };
-            out.push(TreeRow::Dir {
-                name,
-                path: path.clone(),
-                depth,
-            });
-            dir.walk(&path, depth + 1, out);
         }
     }
 }

@@ -2,12 +2,12 @@
 //! as a tree when maximised, their diff, and comments on its lines sent to
 //! an agent as one prompt.
 //!
-//! It shows one of three scopes ([`ChangeScope`]): the branch's changes
-//! since its base (uncommitted ones included, as the sidebar's dimmed
-//! stat counts them), the uncommitted ones, or one turn of the agent it
-//! sends to, stepped through with ‹ and ›. chasmd lists the files; the
-//! diff shows one of them, or all of them in one scroll under their
-//! headers, the one at the top held above the rows. Rows are drawn as the
+//! What it shows ([`ChangeScope`]) is chosen in the branch's [`timeline`]:
+//! everything since its base (uncommitted changes included, as the
+//! sidebar's dimmed stat counts them), the uncommitted ones, commits, or
+//! an agent's turn. chasmd lists the files; the diff shows one of them, or
+//! all of them in one scroll under their headers, the one at the top held
+//! above the rows, after a card on the commit or turn. Rows are drawn as the
 //! chat draws an edit ([`crate::chat::diff`]), in a list that lays out
 //! and styles only the rows in view. A file's patch is read when its rows
 //! first come into view, a few files at a time, and read again when they
@@ -16,7 +16,7 @@
 //! The panel shows the changes or one file ([`file_mode`]). A file a chat
 //! cites or links to opens here whole and read-only at its line
 //! ([`ChangesView::open_file`], [`ChangesView::view_local`]), wherever it
-//! is, under a bar of its own in place of the scopes and the tree. A file
+//! is, under a bar of its own in place of the timeline and the tree. A file
 //! the branch changed can be switched to its diff there. Back and forward
 //! step through the files opened and the changes. `find` searches the
 //! file or the diff shown ([`find`]).
@@ -41,6 +41,7 @@ mod prefs;
 mod reading;
 mod rendered;
 pub mod review;
+mod timeline;
 mod toolbar;
 mod tray;
 pub mod tree;
@@ -48,6 +49,7 @@ mod tree_split;
 
 pub use self::kept::KeptComments;
 pub use self::prefs::ChangesPrefs;
+pub use self::timeline::CommitMenu;
 pub use self::tree_split::TreeShare;
 
 use crate::style::Pressable;
@@ -75,6 +77,7 @@ pub use self::find::{Find, FindNext, FindPrevious};
 use self::items::Item;
 use self::reading::{Reading, Reread};
 use self::review::{Anchor, Placed, Side};
+use self::timeline::{Area, Card};
 use self::tree::TreeRow;
 use chasm_ui::inline_text::InlineText;
 use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
@@ -110,8 +113,12 @@ const GUTTER: f32 = 8.;
 /// Narrower than this, long lines wrap unless told not to.
 const WRAP_UNDER: f32 = 600.;
 
-/// Narrower than this, the panel drops its title and the totals.
+/// Narrower than this, the panel drops the totals.
 const NARROW: f32 = 400.;
+
+/// The width of the commits and the files beside the diff, in design
+/// pixels.
+const NAV: f32 = 384.;
 
 /// How long the panel waits to ask again for the files to change after
 /// asking failed.
@@ -125,7 +132,6 @@ actions!(
         /// Sends the comment being written by itself.
         SendComment,
         CancelComment,
-        ToggleScope,
         PageUp,
         PageDown,
         /// Opens the find bar to take a line's number.
@@ -138,7 +144,6 @@ pub fn init(cx: &mut App) {
     let panel = Some("Changes && !Editor");
     cx.bind_keys([
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
-        KeyBinding::new("tab", ToggleScope, panel),
         KeyBinding::new("pageup", PageUp, panel),
         KeyBinding::new("pagedown", PageDown, panel),
         KeyBinding::new("ctrl-g", GoToLine, panel),
@@ -150,6 +155,7 @@ pub fn init(cx: &mut App) {
         ),
         KeyBinding::new("escape", CancelComment, Some(comment.as_str())),
     ]);
+    cx.bind_keys(timeline::bindings());
     find::init(cx);
 }
 
@@ -166,6 +172,18 @@ pub enum ChangesEvent {
     FileMenu(crate::file_actions::FileMenuRequested),
     /// Open the file in view in the editor.
     Edit,
+    /// Put this on the clipboard, and say so.
+    Copy(String),
+    /// Open the menu of a row of the timeline, where it was asked for.
+    CommitMenu(Box<CommitMenu>, gpui::Point<Pixels>),
+    /// The commit of this hash, asked to be shown, isn't in the branch.
+    NoCommit(String),
+    /// Go to the prompt that started a turn, in its chat.
+    ShowTurn {
+        session: SessionId,
+        prompt: ActionId,
+        title: String,
+    },
 }
 
 /// The agent comments go to, whose turns the panel offers.
@@ -175,6 +193,7 @@ pub struct Recipient {
     pub title: String,
     /// Its agent is in a turn.
     pub working: bool,
+    pub harness: Option<chasm_model::Harness>,
 }
 
 /// A file in view: its path, the line to open it at, and the worktree
@@ -207,8 +226,6 @@ enum Patch {
 struct Kept {
     worktree: WorktreeRef,
     scope: ChangeScope,
-    /// The scope is where the worktree's default scope landed.
-    default: bool,
     /// The agent whose turns `changes` lists.
     turns_of: Option<SessionId>,
     changes: Changes,
@@ -221,7 +238,7 @@ struct Kept {
 }
 
 /// Scopes [`Kept`] at most, the last shown kept.
-const KEPT: usize = 4;
+const KEPT: usize = 8;
 
 /// A patch asked for and not answered yet.
 struct Asked {
@@ -335,12 +352,28 @@ pub struct ChangesView {
     quote_target: Option<SessionId>,
     quote: crate::chat::quote::QuoteUi,
     scope: ChangeScope,
-    /// The scope is the default for the worktree, not one picked: it
-    /// falls back to the branch's changes when nothing is uncommitted.
+    /// The scope picked to show after it, once its files are read. What
+    /// was up stays up meanwhile.
+    next: Option<ChangeScope>,
+    /// The scope is the worktree's first, not one picked.
     scope_default: bool,
-    /// The scope shown is where the worktree's default scope landed: the
-    /// uncommitted changes, or the branch's when there were none.
-    scope_landed: bool,
+    /// The branch's commits, and what is chosen of them.
+    timeline: timeline::Timeline,
+    /// What the card over the diff says.
+    carded: Option<Card>,
+    /// The commits are listed under the turns that made them.
+    by_turn: bool,
+    /// The commits show, or are closed to a row: beside the chat, and over
+    /// it. None until chosen.
+    open_beside: Option<bool>,
+    open_wide: Option<bool>,
+    /// The share of the panel's height the commits take at most, in
+    /// thousandths; none for the usual.
+    timeline_share: Option<u16>,
+    /// The titles of the worktree's agents.
+    agents: HashMap<SessionId, String>,
+    /// The chat of the selected agent.
+    chat: Option<gpui::WeakEntity<crate::chat::ChatView>>,
     /// The scopes shown before, the latest last.
     kept: Vec<Kept>,
     listing: Listing,
@@ -384,6 +417,9 @@ pub struct ChangesView {
     tree_open: bool,
     /// Where the file tree is scrolled to.
     tree_scroll: gpui::UniformListScrollHandle,
+    /// The files' list over the diff keeps the height of this many rows, so
+    /// what is read under it stays where it is.
+    tree_held: Option<usize>,
     /// The line between the file tree and the diff.
     tree_split: tree_split::TreeSplit,
     /// Where the comments and the comment being written are in each
@@ -417,13 +453,17 @@ pub struct ChangesView {
     /// The diff's width at the last frame, or the panel's while nothing
     /// shows a list to measure, such as with no changes.
     width: Pixels,
-    /// The panel's width at the last frame.
-    panel_width: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// The panel's size at the last frame.
+    panel_size: std::rc::Rc<std::cell::Cell<gpui::Size<Pixels>>>,
+    /// The commits and files are beside the diff, as laid out last.
+    laid_wide: bool,
     /// The diff's items, as `list` has them.
     items: Vec<Item>,
     list: ListState,
     /// Applied during layout so Page Up can measure rows above the viewport.
     pending_pages: i32,
+    /// How far the keys scroll the diff at the next frame, in design pixels.
+    pending_scroll: f32,
     /// Over the diff's code, a line's at the line's key.
     selection: Entity<TextSelection>,
     /// How far down the item at the top of the diff is to be, once the
@@ -558,9 +598,17 @@ impl ChangesView {
             recipient: None,
             quote_target: None,
             quote: Default::default(),
-            scope: ChangeScope::Uncommitted {},
+            scope: ChangeScope::Branch {},
+            next: None,
             scope_default: true,
-            scope_landed: true,
+            timeline: Default::default(),
+            carded: None,
+            by_turn: prefs.by_turn,
+            open_beside: prefs.open_beside,
+            open_wide: prefs.open_wide,
+            timeline_share: prefs.timeline_share,
+            agents: HashMap::new(),
+            chat: None,
             kept: Vec::new(),
             listing: Listing::Loading,
             listing_req: None,
@@ -581,6 +629,7 @@ impl ChangesView {
             graveyard: Default::default(),
             tree_open: true,
             tree_scroll: gpui::UniformListScrollHandle::new(),
+            tree_held: None,
             tree_split: tree_split::TreeSplit::default(),
             marks: HashMap::new(),
             pairs: HashMap::new(),
@@ -596,11 +645,13 @@ impl ChangesView {
             split: prefs.split,
             wrap: prefs.wrap,
             width: px(0.),
-            panel_width: Default::default(),
+            panel_size: Default::default(),
+            laid_wide: false,
             items: Vec::new(),
             selection: code_selection(&list, cx),
             list,
             pending_pages: 0,
+            pending_scroll: 0.,
             settling: None,
             heights: Vec::new(),
             cover: px(0.),
@@ -711,10 +762,25 @@ impl ChangesView {
             .into_any_element()
     }
 
+    /// The titles of the worktree's agents, and the selected agent's chat,
+    /// which name a turn.
+    pub fn set_agents(
+        &mut self,
+        titles: HashMap<SessionId, String>,
+        chat: Option<gpui::WeakEntity<crate::chat::ChatView>>,
+        cx: &mut Context<Self>,
+    ) {
+        if titles != self.agents || chat != self.chat {
+            (self.agents, self.chat) = (titles, chat);
+            cx.notify();
+        }
+    }
+
     /// Shows `worktree`'s changes, commenting to `recipient`, and asks
     /// for them if they aren't what it shows; true if it asked. A new
     /// worktree starts on its branch's changes; a turn of an agent no
-    /// longer the recipient goes back to them too.
+    /// longer the recipient goes back to them too, unless the timeline
+    /// lists it.
     pub fn set_target(
         &mut self,
         worktree: Option<WorktreeRef>,
@@ -725,9 +791,10 @@ impl ChangesView {
             return false;
         }
         let moved = worktree != self.worktree;
-        let turn_gone = match &self.scope {
-            ChangeScope::Turn { session, .. } => {
+        let turn_gone = match self.scope_picked() {
+            scope @ ChangeScope::Turn { session, .. } => {
                 recipient.as_ref().is_none_or(|r| r.id != *session)
+                    && (self.timeline.follows_last() || !self.lists(scope))
             }
             _ => false,
         };
@@ -742,14 +809,23 @@ impl ChangesView {
             self.reset_places(cx);
         }
         if moved || turn_gone {
+            self.drop_next();
             self.put_away();
         }
+        let of = |worktree: &Option<WorktreeRef>, to: &Option<Recipient>| {
+            Some((worktree.clone()?, to.as_ref().map(|r| r.id)))
+        };
+        let was = of(&self.worktree, &self.recipient);
         let left = std::mem::replace(&mut self.worktree, worktree);
         self.recipient = recipient;
+        if moved || other_agent {
+            self.swap_history(was, of(&self.worktree, &self.recipient));
+        }
         if other_agent {
             self.turns.clear();
         }
         if moved {
+            self.reset_timeline();
             self.collapsed.clear();
             self.outcome = None;
             self.moved = None;
@@ -759,10 +835,10 @@ impl ChangesView {
             self.going = None;
         }
         if moved || turn_gone {
-            self.scope = ChangeScope::Uncommitted {};
+            self.scope = self.first_scope();
             self.scope_default = true;
-            self.scope_landed = true;
             self.restore();
+            self.recard();
         }
         cx.notify();
         if moved || turn_gone || other_agent {
@@ -894,7 +970,6 @@ impl ChangesView {
         self.kept.push(Kept {
             worktree,
             scope,
-            default: self.scope_landed,
             turns_of: self.recipient.as_ref().map(|r| r.id),
             changes,
             patches,
@@ -908,36 +983,26 @@ impl ChangesView {
     }
 
     /// Shows what was kept of the worktree's scope, as it was, until it
-    /// is read again: a worktree shown at its default scope comes back
-    /// to where that landed. True if something was kept.
+    /// is read again. True if something was kept.
     fn restore(&mut self) -> bool {
         let Some(worktree) = &self.worktree else {
             return false;
         };
-        let at = (self.kept.iter())
-            .rposition(|k| &k.worktree == worktree && self.scope_default && k.default)
-            .or_else(|| {
-                (self.kept.iter()).rposition(|k| &k.worktree == worktree && k.scope == self.scope)
-            });
+        let at = (self.kept.iter()).rposition(|k| &k.worktree == worktree && k.scope == self.scope);
         let Some(at) = at else {
             return false;
         };
         let kept = self.kept.remove(at);
-        if kept.scope != self.scope {
-            // The default landed on the branch's changes: the uncommitted
-            // ones were none.
-            self.scope = kept.scope;
-            self.scope_default = false;
-        }
         if self.turns.is_empty() && kept.turns_of == self.recipient.as_ref().map(|r| r.id) {
             self.turns = kept.changes.turns.clone();
         }
         // Read again before they show as current.
         self.generation += 1;
         self.patches = kept.patches;
+        let fixed = settled(&self.scope);
         for patch in self.patches.values_mut() {
             if let Patch::Ready { stale, .. } = patch {
-                *stale = true;
+                *stale |= !fixed;
             }
         }
         self.compares = kept.compares;
@@ -960,15 +1025,21 @@ impl ChangesView {
     fn listing_want(&self) -> Option<FetchReq> {
         Some(FetchReq::Changes {
             worktree: self.worktree.clone()?,
-            scope: self.scope.clone(),
+            scope: self.scope_picked().clone(),
             turns_of: self.recipient.as_ref().map(|r| r.id),
             ignore_whitespace: self.ignore_whitespace,
         })
     }
 
+    /// Asks for the branch's commits and the scope's files again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.read_history(cx);
+        self.refresh_files(cx);
+    }
+
     /// Asks for the scope's files again, once the list asked for before
     /// is answered.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh_files(&mut self, cx: &mut Context<Self>) {
         self.held = false;
         let Some(what) = self.listing_want() else {
             self.failed("No worktree is selected.".into());
@@ -1011,59 +1082,21 @@ impl ChangesView {
 
     /// The worktree shown and the scope of its changes.
     #[cfg(test)]
-    pub(crate) fn shown(&self) -> (Option<&WorktreeRef>, &ChangeScope) {
-        (self.worktree.as_ref(), &self.scope)
-    }
-
-    /// Switches between the uncommitted changes and the branch's.
-    fn toggle_scope(&mut self, cx: &mut Context<Self>) {
-        if self.viewing.is_some() {
-            return;
-        }
-        self.set_scope(self.next_scope(), cx);
-    }
-
-    fn next_scope(&self) -> ChangeScope {
-        match self.scope {
-            ChangeScope::Uncommitted {} => ChangeScope::Branch {},
-            _ => ChangeScope::Uncommitted {},
-        }
+    pub(crate) fn showing(&self) -> (Option<&WorktreeRef>, &ChangeScope) {
+        (self.worktree.as_ref(), self.scope_picked())
     }
 
     /// Shows `scope`. A file shown stays over it.
     fn set_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
         self.scope_default = false;
-        if scope == self.scope {
-            return self.refresh(cx);
+        match scope == *self.scope_picked() {
+            true => self.refresh(cx),
+            false => self.switch_scope(scope, cx),
         }
-        self.put_away();
-        self.scope = scope;
-        self.scope_landed = false;
-        self.restore();
-        self.refresh(cx);
-    }
-
-    /// The turn the scope shows, by its index in `turns`.
-    fn turn_index(&self) -> Option<usize> {
-        let ChangeScope::Turn { prompt, .. } = &self.scope else {
-            return None;
-        };
-        self.turns.iter().position(|t| t.prompt == *prompt)
-    }
-
-    fn show_turn(&mut self, index: usize, cx: &mut Context<Self>) {
-        let (Some(turn), Some(recipient)) = (self.turns.get(index), &self.recipient) else {
-            return;
-        };
-        let scope = ChangeScope::Turn {
-            session: recipient.id,
-            prompt: turn.prompt,
-        };
-        self.set_scope(scope, cx);
     }
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
-        if self.git_fetched(fetched, cx) {
+        if self.git_fetched(fetched, cx) || self.history_fetched(fetched, cx) {
             return;
         }
         if self
@@ -1074,15 +1107,19 @@ impl ChangesView {
             let (_, asked) = self.listing_req.take().expect("checked");
             let dirty = std::mem::take(&mut self.listing_dirty);
             if Some(&asked) != self.listing_want().as_ref() {
-                return self.refresh(cx);
+                return self.refresh_files(cx);
+            }
+            if let Some(scope) = self.next.clone() {
+                self.enter_scope(scope, cx);
             }
             match &fetched.body {
+                Ok(FetchBody::Changes { changes }) if self.await_history(changes) => {}
                 Ok(FetchBody::Changes { changes }) => self.listed(changes.clone(), cx),
                 Ok(other) => self.failed(format!("chasmd answered {other:?}")),
                 Err(e) => self.failed(fetch_error(e)),
             }
             if dirty {
-                self.refresh(cx);
+                self.refresh_files(cx);
             }
             cx.notify();
         } else if let Some(at) = self.asked.iter().position(|a| a.id == fetched.req) {
@@ -1105,19 +1142,6 @@ impl ChangesView {
 
     fn listed(&mut self, changes: Changes, cx: &mut Context<Self>) {
         self.turns = changes.turns.clone();
-        if std::mem::take(&mut self.scope_default)
-            && self.scope == (ChangeScope::Uncommitted {})
-            && changes.files.is_empty()
-            && changes.omitted == 0
-            && changes.unavailable.is_none()
-        {
-            // Nothing of the uncommitted changes shown, if kept, is kept
-            // again: they are gone.
-            self.clear();
-            self.set_scope(ChangeScope::Branch {}, cx);
-            self.scope_landed = true;
-            return;
-        }
         if changes.turn_gone {
             // A rewind discarded the turn shown: the latest left, else the
             // branch's changes.
@@ -1128,6 +1152,7 @@ impl ChangesView {
             });
             return self.set_scope(scope, cx);
         }
+        self.hold_above();
         // The file shown stays shown while it is still listed, and the one
         // clicked stays marked.
         let path_of = |index: Option<usize>| Some(self.files().get(index?)?.path.clone());
@@ -1151,10 +1176,11 @@ impl ChangesView {
         // The files may have changed since their patches were read: they
         // show as read until read again.
         self.generation += 1;
+        let fixed = settled(&self.scope);
         let listed: HashSet<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
         self.patches.retain(|path, patch| {
             if let Patch::Ready { stale, .. } = patch {
-                *stale = true;
+                *stale |= !fixed;
             }
             matches!(patch, Patch::Ready { .. }) && listed.contains(path.as_str())
         });
@@ -1243,6 +1269,10 @@ impl ChangesView {
             wrap: self.wrap,
             ignore_whitespace: self.ignore_whitespace,
             hide_tests: self.hide_tests,
+            by_turn: self.by_turn,
+            open_beside: self.open_beside,
+            open_wide: self.open_wide,
+            timeline_share: self.timeline_share,
         }
     }
 
@@ -1261,6 +1291,10 @@ impl ChangesView {
         }
         self.split = prefs.split;
         self.wrap = prefs.wrap;
+        self.by_turn = prefs.by_turn;
+        self.open_beside = prefs.open_beside;
+        self.open_wide = prefs.open_wide;
+        self.timeline_share = prefs.timeline_share;
         self.set_all_files(prefs.all_files, cx);
         self.set_whitespace(prefs.ignore_whitespace, cx);
         self.set_tests(prefs.hide_tests, cx);
@@ -1281,7 +1315,7 @@ impl ChangesView {
                 .unwrap_or(self.width > px(0.) && self.width < px(WRAP_UNDER))
     }
 
-    /// The panel is too narrow for its title and the totals.
+    /// The panel is too narrow for the totals.
     fn narrow(&self) -> bool {
         self.width > px(0.) && self.width < px(NARROW)
     }
@@ -1290,9 +1324,9 @@ impl ChangesView {
     pub fn set_maximised(&mut self, max: bool, cx: &mut Context<Self>) {
         if max != self.maximised {
             self.maximised = max;
-            self.show_rows();
-            // The rows are others: the file marked stays in sight.
-            self.reveal_row(self.current());
+            self.release_above();
+            self.timeline.reveal();
+            self.settle_wide();
         }
         cx.notify();
     }
@@ -1458,7 +1492,7 @@ impl ChangesView {
             } => Patch::Ready {
                 prepared,
                 widest,
-                stale: asked.generation != self.generation,
+                stale: asked.generation != self.generation && !settled(&self.scope),
             },
             note => note,
         };
@@ -1491,6 +1525,25 @@ impl ChangesView {
         self.go_to(path, Goal::Comment(anchor), cx);
     }
 
+    /// Brings the saved comment `id` into view: here if this scope has its
+    /// lines, in the commits it is on, or on the branch's changes.
+    fn go_to_comment(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(comment) = self.pending().iter().find(|c| c.id == id).cloned() else {
+            return;
+        };
+        let here = self.comment_away(&comment).is_none();
+        let home = comment.home.filter(|home| !here && settled(home));
+        if let Some(home) = home.filter(|home| home != self.scope_picked()) {
+            self.show_changes(cx);
+            if self.hide_tests && review::is_test(&comment.path) {
+                self.set_tests(false, cx);
+            }
+            self.going = Some((comment.path, Goal::Comment(comment.anchor)));
+            return self.set_scope(home, cx);
+        }
+        self.go(comment.path, comment.anchor, cx);
+    }
+
     /// Goes to `goal` in the file at `path`: a line on the branch's
     /// changes, a comment in this scope if it has the file.
     fn go_to(&mut self, path: String, goal: Goal, cx: &mut Context<Self>) {
@@ -1504,7 +1557,7 @@ impl ChangesView {
         }
         let branch = matches!(goal, Goal::Line(_)) || !self.files().iter().any(|f| f.path == path);
         self.going = Some((path, goal));
-        if branch && self.scope != (ChangeScope::Branch {}) {
+        if branch && *self.scope_picked() != (ChangeScope::Branch {}) {
             return self.set_scope(ChangeScope::Branch {}, cx);
         }
         self.arrive(cx);
@@ -1517,7 +1570,9 @@ impl ChangesView {
         };
         match goal {
             Goal::TurnFile => None,
-            Goal::Comment(anchor) => review::place(prepared, anchor),
+            Goal::Comment(anchor) => (review::place(prepared, anchor).filter(|p| !p.stale))
+                .or_else(|| review::place_new(prepared, anchor))
+                .or_else(|| review::place(prepared, anchor)),
             Goal::Line(line) => {
                 let row = match line {
                     Some(line) => review::nearest_row(prepared, *line)?,
@@ -1538,6 +1593,10 @@ impl ChangesView {
         let Some((path, goal)) = &self.going else {
             return;
         };
+        // It is for the scope to come.
+        if self.next.is_some() {
+            return;
+        }
         let Some(index) = self.files().iter().position(|f| f.path == *path) else {
             // A list being read again may have it.
             if matches!(self.listing, Listing::Ready(_)) && self.listing_req.is_none() {
@@ -1665,7 +1724,11 @@ impl ChangesView {
 
     /// The scope as a comment's prompt names it.
     fn scope_label(&self) -> String {
-        match &self.scope {
+        self.label_of(&self.scope)
+    }
+
+    fn label_of(&self, scope: &ChangeScope) -> String {
+        match scope {
             ChangeScope::Branch {} => "the branch's changes".into(),
             ChangeScope::Uncommitted {} => "the uncommitted changes".into(),
             ChangeScope::Commits { first, last } if first == last => {
@@ -1682,12 +1745,17 @@ impl ChangesView {
                 format!("the changes since commit {}", short_oid(first))
             }
             ChangeScope::Stopped {} => "the files of the stopped rebase".into(),
-            ChangeScope::Turn { .. } => match self.turn_index().map(|i| &self.turns[i]) {
+            ChangeScope::Turn { session, prompt } => match self.turn_made(*session, *prompt) {
                 Some(turn) => format!("the changes of the turn “{}”", turn.title),
                 None => "the changes of one turn".into(),
             },
         }
     }
+}
+
+/// The changes of `scope` never change: those of commits.
+fn settled(scope: &ChangeScope) -> bool {
+    matches!(scope, ChangeScope::Commits { .. })
 }
 
 /// The files of `was` listed under another path in `now`, by the old one.
@@ -2055,13 +2123,15 @@ impl Render for ChangesView {
         for image in dropped {
             cx.drop_image(image, Some(window));
         }
-        let panel_width = self.panel_width.clone();
-        div()
+        let panel_size = self.panel_size.clone();
+        self.with_keys(div(), cx)
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
+            .on_drag_move(cx.listener(Self::drag_history_line))
+            // The first child is as large as the panel.
             .on_children_prepainted(move |children, window, _| {
-                let width = (children.iter()).fold(px(0.), |w, b| w.max(b.size.width));
-                if panel_width.replace(width) != width {
+                let size = children.first().map(|b| b.size).unwrap_or_default();
+                if panel_size.replace(size) != size {
                     window.refresh();
                 }
             })
@@ -2069,10 +2139,10 @@ impl Render for ChangesView {
                 // Esc closes the find bar first.
                 match this.find.is_some() {
                     true => this.close_find(window, cx),
+                    false if this.step_back(cx) => {}
                     false => cx.emit(ChangesEvent::Close),
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleScope, _, cx| this.toggle_scope(cx)))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| {
                 this.pending_pages -= 1;
                 cx.notify();
@@ -2081,10 +2151,12 @@ impl Render for ChangesView {
                 this.pending_pages += 1;
                 cx.notify();
             }))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(style::bg())
+            .child(div().absolute().inset_0())
             .on_action(
                 cx.listener(|this, _: &GoToLine, window, cx| this.open_find(Some(":"), window, cx)),
             )
@@ -2118,13 +2190,49 @@ impl Render for ChangesView {
                         let diff = self.diff_view(cx);
                         let tree = self.file_tree(cx);
                         let diff = self.searched(diff, window, cx);
-                        d.child(self.header(cx))
-                            .children(self.controls(cx))
-                            .child(self.tree_and_diff(tree, diff, cx))
-                            .children(self.tray(window, cx))
+                        let history = self.history_area(window, cx);
+                        let d = d.child(self.header(cx)).children(self.rebase_strip());
+                        match self.wide() {
+                            true => d.child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .w(style::r(NAV))
+                                            .h_full()
+                                            .flex()
+                                            .flex_col()
+                                            .border_r_1()
+                                            .border_color(style::border())
+                                            .children(history)
+                                            .children(self.files_bar(cx))
+                                            .child(tree),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .flex()
+                                            .flex_col()
+                                            .children(self.diff_bar(cx))
+                                            .child(diff)
+                                            .children(self.tray(window, cx)),
+                                    ),
+                            ),
+                            false => d
+                                .children(history)
+                                .children(self.files_bar(cx))
+                                .child(self.tree_and_diff(tree, diff, cx))
+                                .children(self.tray(window, cx)),
+                        }
                     }
                 }
             })
+            .children(self.keys_sheet(cx))
     }
 }
 

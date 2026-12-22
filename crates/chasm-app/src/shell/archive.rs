@@ -99,10 +99,11 @@ impl Shell {
 
     /// Says the turn a link or a mention asked for isn't in its session.
     pub(super) fn turn_missing(&mut self, turn: u32, cx: &mut Context<Self>) {
-        self.hint(
-            format!("Turn {turn} wasn\u{2019}t found in this session."),
-            cx,
-        );
+        let which = match turn {
+            0 => "That turn".to_owned(),
+            turn => format!("Turn {turn}"),
+        };
+        self.hint(format!("{which} wasn\u{2019}t found in this session."), cx);
     }
 
     /// The main area's page of the archived session shown.

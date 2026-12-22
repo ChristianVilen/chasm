@@ -1,7 +1,10 @@
 //! Review comments on lines of a worktree's changes, and the one prompt
 //! they are sent to the agent as.
 
-use super::review::Anchor;
+use chasm_protocol::ChangeScope;
+
+use super::Prepared;
+use super::review::{self, Anchor, Placed};
 
 /// A comment on lines of a file's changes.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -14,6 +17,14 @@ pub struct Comment {
     pub path: String,
     pub anchor: Anchor,
     pub text: String,
+    /// The scope its lines are of, which tells a line of a commit from the
+    /// one of that number in the files now; none if it isn't known.
+    #[serde(default)]
+    pub home: Option<ChangeScope>,
+    /// Its lines changed or went: whatever has their numbers now isn't
+    /// them.
+    #[serde(default)]
+    pub lost: bool,
 }
 
 impl Comment {
@@ -21,6 +32,37 @@ impl Comment {
     /// `src/a.rs:7 (removed)`.
     pub fn place(&self) -> String {
         format!("{}:{}", self.path, self.anchor.range)
+    }
+
+    /// Follows its lines to where they are in `new`, read in `scope`: from
+    /// where they were `placed` in the rows before, which went to `rows`,
+    /// or without those by their text, if it is there once.
+    pub(super) fn follow(
+        &mut self,
+        placed: Option<(&Prepared, Placed)>,
+        rows: Option<&[Option<usize>]>,
+        new: &Prepared,
+        scope: &ChangeScope,
+    ) {
+        let side = self.anchor.side;
+        let found = match (placed, rows) {
+            (Some((old, at)), Some(rows)) => {
+                let now = |row: usize| rows.get(row).copied().flatten();
+                let was = review::anchor(old, at.a, at.b, side);
+                let found = (now(at.a).zip(now(at.b)))
+                    .and_then(|(a, b)| review::anchor(new, a, b, side))
+                    .filter(|now| was.is_some_and(|was| was.lines == now.lines));
+                self.lost = found.is_none();
+                found
+            }
+            _ => review::find(new, &self.anchor)
+                .and_then(|(a, b)| review::anchor(new, a, b, side))
+                .filter(|now| now.lines == self.anchor.lines),
+        };
+        if let Some(anchor) = found {
+            (self.anchor, self.lost) = (anchor, false);
+            self.home = Some(scope.clone());
+        }
     }
 }
 
@@ -69,6 +111,8 @@ mod tests {
                 excerpt: excerpt.iter().map(|l| l.to_string()).collect(),
             },
             text: text.into(),
+            home: None,
+            lost: false,
         }
     }
 

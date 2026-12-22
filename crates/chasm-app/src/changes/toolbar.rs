@@ -1,247 +1,167 @@
-//! The panel's header: the scope and turn bars and the controls that
-//! change what the diff shows.
+//! The panel's header, and the bars over the files and the diff with what
+//! changes how those show.
 
 use super::*;
+use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
 use crate::style::Pressable;
 
 impl ChangesView {
     pub(super) fn header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tab = |id: &'static str, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .px(style::space::S8)
-                .h(style::height::H22)
-                .flex()
-                .items_center()
-                .rounded(style::radius::R4)
-                .ty(style::ty::LABEL)
-                .text_color(if on { style::strong() } else { style::muted() })
-                .when(on, |d| d.bg(style::panel2()))
-                .when(!on, |d| d.hover(|d| d.bg(style::hover())).cursor_pointer())
-                .child(label)
-        };
-        let scope = &self.scope;
-        let next_scope = self.next_scope();
-        let scope_tip = |label, target| {
+        let keyed = |id: &'static str, glyph, tip: &'static str, cmd: Cmd| {
             let focus = self.focus.clone();
             let editor_focus = self.editor_focus.clone();
-            let matches_target = next_scope == target;
-            move |window: &mut Window, cx: &mut App| {
-                let tab_works = matches_target
-                    && focus.contains_focused(window, cx)
-                    && !editor_focus.is_focused(window);
-                crate::tooltip::keyed(label, tab_works.then_some("⇥"), cx)
-            }
-        };
-        let turns = !self.turns.is_empty();
-        let tabs = div()
-            .flex()
-            .gap(style::space::S2)
-            .child(
-                tab("changes-branch", "Branch", *scope == ChangeScope::Branch {})
-                    .tooltip_beside(scope_tip(
-                        "Everything since the base, uncommitted included",
-                        ChangeScope::Branch {},
-                    ))
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.set_scope(ChangeScope::Branch {}, cx)),
-                    ),
-            )
-            .child(
-                tab(
-                    "changes-uncommitted",
-                    "Uncommitted",
-                    *scope == ChangeScope::Uncommitted {},
-                )
-                .tooltip_beside(scope_tip(
-                    "Edits not committed yet",
-                    ChangeScope::Uncommitted {},
-                ))
-                .on_click(
-                    cx.listener(|this, _, _, cx| this.set_scope(ChangeScope::Uncommitted {}, cx)),
-                ),
-            )
-            .child(
-                tab(
-                    "changes-turn",
-                    "Turn",
-                    matches!(scope, ChangeScope::Turn { .. }),
-                )
-                .when(!turns, |d| d.opacity(0.5))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.turn_index().is_none() {
-                        this.show_turn(0, cx);
-                    }
-                })),
-            );
-        let icon_button = |id: &'static str, glyph, tip: SharedString, cmd: Option<Cmd>| {
-            let focus = self.focus.clone();
-            let editor_focus = self.editor_focus.clone();
-            div()
-                .id(id)
-                .flex_none()
-                .size(style::height::H26)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(style::radius::R6)
+            // Esc closes the panel once there is nothing to step back from.
+            let esc = cmd == Cmd::ToggleChanges && !self.steps_back();
+            timeline::bar_button(id, glyph, style::icon::I14)
                 .cursor_pointer()
                 .tinted()
                 .tooltip_beside(move |window, cx| {
-                    let key = cmd
-                        .and_then(|cmd| crate::keymap::shortcut(cmd, cx))
-                        .or_else(|| {
-                            (cmd == Some(Cmd::ToggleChanges)
-                                && focus.contains_focused(window, cx)
-                                && !editor_focus.is_focused(window))
-                            .then(|| "esc".to_owned())
-                        });
-                    crate::tooltip::keyed(tip.clone(), key, cx)
+                    let key = crate::keymap::shortcut(cmd, cx).or_else(|| {
+                        (esc && focus.contains_focused(window, cx)
+                            && !editor_focus.is_focused(window))
+                        .then(|| "esc".to_owned())
+                    });
+                    crate::tooltip::keyed(tip, key, cx)
                 })
-                .child(crate::icons::icon(glyph, style::icon::I13).text_color(style::muted()))
         };
         let max = self.maximised;
-        let maximise = icon_button(
-            "changes-maximise",
-            if max {
-                crate::icons::Icon::Restore
-            } else {
-                crate::icons::Icon::Maximise
-            },
-            if max {
-                "Back beside the chat"
-            } else {
-                "Maximise over the chat"
-            }
-            .into(),
-            Some(Cmd::MaximiseChanges),
-        )
-        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChangesEvent::Maximise(!max))));
-        let reload = icon_button(
-            "changes-reload",
-            crate::icons::Icon::Refresh,
-            "Refresh".into(),
-            None,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-        let close = icon_button(
-            "changes-close",
-            crate::icons::Icon::X,
-            "Close".into(),
-            Some(Cmd::ToggleChanges),
-        )
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Close)));
+        let (glyph, tip) = match max {
+            true => (Icon::Restore, "Back beside the chat"),
+            false => (Icon::Maximise, "Maximise over the chat"),
+        };
+        let maximise = keyed("changes-maximise", glyph, tip, Cmd::MaximiseChanges)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChangesEvent::Maximise(!max))));
+        let close = keyed("changes-close", Icon::X, "Close", Cmd::ToggleChanges)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Close)));
+        let changes = self.folder.is_none();
+        let turns = changes && self.timeline_open() && self.shown().is_some_and(|s| s.has_turns());
+        let by_turn = self.by_turn;
+        let group = turns.then(|| {
+            let tip = match by_turn {
+                true => "Show commits without their turns",
+                false => "Group commits by the agent turn that made them",
+            };
+            div()
+                .id("changes-by-turn")
+                .relative()
+                .flex_none()
+                .h(style::height::H24)
+                .px(style::space::S8)
+                .mr(style::space::S4)
+                .flex()
+                .items_center()
+                .rounded(style::radius::R6)
+                .ty(style::ty::CAPTION)
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .map(|d| match by_turn {
+                    true => d.bg(style::sel()).text_color(style::text()),
+                    false => d.text_color(style::muted()).tinted_to(style::text()),
+                })
+                .tooltip_beside(move |_, cx| crate::tooltip::keyed(tip, Some("T"), cx))
+                .child("By turn")
+                .children(crate::dev_control::maybe_target(|| "changes-by-turn"))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_by_turn(cx)))
+        });
         div()
+            .flex_none()
+            .h(style::r(43.))
+            .pl(style::space::S12)
+            .pr(style::space::S8)
             .flex()
-            .flex_col()
-            .gap(style::space::S6)
-            .px(style::space::S12)
-            .py(style::space::S8)
+            .items_center()
+            .gap(style::space::S2)
             .border_b_1()
             .border_color(style::border())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S8)
-                    .when(!self.narrow(), |d| {
-                        d.child(
-                            div()
-                                .min_w_0()
-                                // Gives way before the tabs.
-                                .flex_shrink(100.)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .ty(style::ty::UI)
-                                .text_color(style::strong())
-                                .child("Changes"),
-                        )
-                    })
-                    // A folder has no scopes to choose or changes to read.
-                    // The tabs are cut before the buttons at the end are
-                    // pushed out of the panel.
-                    .when(self.folder.is_none(), |d| {
-                        d.child(tabs.min_w_0().overflow_hidden())
-                    })
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(style::space::S2)
-                            .child(maximise)
-                            .when(self.folder.is_none(), |d| d.child(reload))
-                            .child(close),
-                    ),
-            )
-            .children(self.turn_bar(cx))
+            .child(self.branch_label(cx))
+            .child(div().flex_1())
+            .children(group)
+            .when(changes, |d| d.child(self.header_more(cx)))
+            .child(maximise)
+            .child(close)
             .into_any_element()
     }
 
-    /// The turn shown and the steps to the ones before and after it.
-    pub(super) fn turn_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let at = self.turn_index()?;
-        let n = self.turns.len();
-        let step = |id: &'static str, label: &'static str, to: Option<usize>| {
-            div()
-                .id(id)
-                .px(style::space::S6)
-                .ty(style::ty::UI)
-                .text_color(if to.is_some() {
-                    style::text()
-                } else {
-                    style::faint()
-                })
-                .when(to.is_some(), |d| {
-                    d.cursor_pointer().hover(|d| d.text_color(style::strong()))
-                })
-                .child(label)
+    /// The branch the panel shows, or where HEAD is on none.
+    fn branch_label(&self, cx: &App) -> gpui::Div {
+        let label = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .ty(style::ty::UI)
+            .text_color(style::strong())
+            .whitespace_nowrap();
+        let history = self.timeline.history().filter(|_| self.folder.is_none());
+        let Some(history) = history else {
+            return label.child("Changes");
         };
-        let older = (at + 1 < n).then_some(at + 1);
-        let newer = at.checked_sub(1);
-        let turn = &self.turns[at];
-        Some(
+        let name = |text: String| {
             div()
-                .flex()
-                .items_center()
-                .gap(style::space::S4)
-                .ty(style::ty::LABEL)
-                .text_color(style::muted())
-                .child(step("changes-older", "‹", older).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if let Some(i) = older {
-                            this.show_turn(i, cx)
-                        }
-                    },
-                )))
-                .child(format!("Turn {} of {n}", n - at))
-                .child(step("changes-newer", "›", newer).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if let Some(i) = newer {
-                            this.show_turn(i, cx)
-                        }
-                    },
-                )))
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .ty_beside(style::ty::LABEL.mono(), style::ty::UI, cx)
+                .child(SharedString::from(text))
+        };
+        let label = label.child(
+            icon(Icon::Branch, style::icon::I13)
+                .flex_none()
+                .text_color(style::faint()),
+        );
+        match (&history.branch, &history.head) {
+            (Some(branch), _) => label.child(name(branch.clone())),
+            (None, Some(head)) => label
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(style::text2())
-                        .child(format!("“{}”", turn.title)),
+                        .flex_none()
+                        .text_color(style::wait())
+                        .child("Detached"),
                 )
+                .child(name(format!("at {}", short_oid(head))).text_color(style::muted())),
+            (None, None) => label.child("No commits yet"),
+        }
+    }
+
+    /// The bar over the files: their counts, which fold the list, and
+    /// beside the chat the controls too.
+    pub(super) fn files_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let summary = self.files_summary(cx)?;
+        let buttons = (!self.wide()).then(|| self.diff_controls(cx));
+        Some(bar().child(summary).children(buttons).into_any_element())
+    }
+
+    /// The bar over the diff with the files beside it: what the diff shows,
+    /// or while the commits are closed what opens them, and the controls.
+    pub(super) fn diff_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.files().is_empty() {
+            return None;
+        }
+        let what = match self.timeline_open() {
+            true => div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .ty(style::ty::UI)
+                .text_color(style::text())
+                .child(self.scope_place())
+                .into_any_element(),
+            false => self.opener(cx).ml(-style::space::S6).into_any_element(),
+        };
+        Some(
+            bar()
+                .child(what)
+                .children(self.steppers(cx))
+                .child(self.diff_controls(cx).pl(style::space::S6))
                 .into_any_element(),
         )
     }
 
-    /// What the diff shows, then how: the files and their counts, which
-    /// fold the tree, then one file or all of them.
-    pub(super) fn controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The files and their counts, which fold the list.
+    fn files_summary(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Listing::Ready(changes) = &self.listing else {
             return None;
         };
@@ -254,7 +174,7 @@ impl ChangesView {
         let (added, deleted) = (shown.iter())
             .filter_map(|f| f.lines)
             .fold((0, 0), |(a, d), (x, y)| (a + x, d + y));
-        let mut summary = match shown.len() < changes.files.len() {
+        let mut says = match shown.len() < changes.files.len() {
             true => format!(
                 "{} of {}",
                 shown.len(),
@@ -263,13 +183,14 @@ impl ChangesView {
             false => plural(changes.files.len(), "file", "files"),
         };
         if changes.omitted > 0 {
-            summary.push_str(&format!(", {} more", changes.omitted));
+            says.push_str(&format!(", {} more", changes.omitted));
         }
-        if changes.live {
-            summary.push_str(" · up to now");
+        // Of what else is live, it goes without saying.
+        if changes.live && matches!(self.scope, ChangeScope::Turn { .. }) {
+            says.push_str(" · up to now");
         }
         let open = self.tree_open;
-        let sum = div()
+        let summary = div()
             .id("changes-summary")
             .flex_1()
             .min_w_0()
@@ -287,32 +208,33 @@ impl ChangesView {
             .cursor_pointer()
             .tinted_to(style::text())
             .tooltip_beside(move |_, cx| {
-                crate::tooltip::text(
-                    if open {
-                        "Hide the file list"
-                    } else {
-                        "Show the file list"
-                    },
-                    cx,
-                )
+                let tip = match open {
+                    true => "Hide the file list",
+                    false => "Show the file list",
+                };
+                crate::tooltip::keyed(tip, Some("F"), cx)
             })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.tree_open = !this.tree_open;
-                cx.notify();
-            }))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_files(cx)))
             .child(
-                crate::icons::icon(
+                icon(
                     if open {
-                        crate::icons::Icon::ChevronDown
+                        Icon::ChevronDown
                     } else {
-                        crate::icons::Icon::ChevronRight
+                        Icon::ChevronRight
                     },
                     style::icon::I11,
                 )
                 .text_color(style::faint()),
             )
-            .child(summary)
-            .when(!self.narrow(), |d| d.child(counts((added, deleted))));
+            .child(says)
+            .when(self.wide() || !self.narrow(), |d| {
+                d.child(counts((added, deleted)))
+            });
+        Some(summary.into_any_element())
+    }
+
+    /// How the diff shows its files.
+    fn diff_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
         let all = self.all_files;
         let seg = |id: &'static str, glyph, on: bool, tip: &'static str| {
             div()
@@ -326,13 +248,11 @@ impl ChangesView {
                 .when(on, |d| d.bg(style::sel()))
                 .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(style::hover())))
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
-                .child(
-                    crate::icons::icon(glyph, style::icon::I13).text_color(if on {
-                        style::text()
-                    } else {
-                        style::muted()
-                    }),
-                )
+                .child(icon(glyph, style::icon::I13).text_color(if on {
+                    style::text()
+                } else {
+                    style::muted()
+                }))
         };
         let segmented = div()
             .flex()
@@ -345,18 +265,13 @@ impl ChangesView {
             .border_1()
             .border_color(style::border())
             .child(
-                seg(
-                    "changes-one",
-                    crate::icons::Icon::File,
-                    !all,
-                    "One file at a time",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.set_all_files(false, cx))),
+                seg("changes-one", Icon::File, !all, "One file at a time")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_all_files(false, cx))),
             )
             .child(
                 seg(
                     "changes-all",
-                    crate::icons::Icon::FilesAll,
+                    Icon::FilesAll,
                     all,
                     "All files in one scroll",
                 )
@@ -371,7 +286,7 @@ impl ChangesView {
         };
         let split = control(
             "changes-split",
-            crate::icons::Icon::SideBySide,
+            Icon::SideBySide,
             self.split_on,
             fits,
             split_tip,
@@ -389,7 +304,7 @@ impl ChangesView {
         };
         let wrap = control(
             "changes-wrap",
-            crate::icons::Icon::Wrap,
+            Icon::Wrap,
             wrap_on,
             !self.split_on,
             wrap_tip,
@@ -402,7 +317,7 @@ impl ChangesView {
         let ignore = self.ignore_whitespace;
         let whitespace = control(
             "changes-whitespace",
-            crate::icons::Icon::Pilcrow,
+            Icon::Pilcrow,
             ignore,
             true,
             if ignore {
@@ -419,7 +334,7 @@ impl ChangesView {
                 true => format!("Show {} hidden", plural(tests, "test file", "test files")),
                 false => format!("Hide {}", plural(tests, "test file", "test files")),
             };
-            control("changes-tests", crate::icons::Icon::Flask, hide, true, tip)
+            control("changes-tests", Icon::Flask, hide, true, tip)
                 .when(hide, |d| {
                     d.w_auto().px(style::space::S6).gap(style::space::S2).child(
                         div()
@@ -430,24 +345,29 @@ impl ChangesView {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.set_tests(!hide, cx)))
         });
-        Some(
-            div()
-                .flex_none()
-                .h(style::r(34.))
-                .flex()
-                .items_center()
-                .gap(style::space::S2)
-                .pl(style::space::S14)
-                .pr(style::space::S8)
-                .border_b_1()
-                .border_color(style::border())
-                .child(sum)
-                .child(segmented)
-                .child(split)
-                .child(wrap)
-                .child(whitespace)
-                .children(flask)
-                .into_any_element(),
-        )
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S2)
+            .child(segmented)
+            .child(split)
+            .child(wrap)
+            .child(whitespace)
+            .children(flask)
     }
+}
+
+/// A bar over the files or the diff.
+fn bar() -> gpui::Div {
+    div()
+        .flex_none()
+        .h(style::r(34.))
+        .flex()
+        .items_center()
+        .gap(style::space::S2)
+        .pl(style::space::S14)
+        .pr(style::space::S8)
+        .border_b_1()
+        .border_color(style::border())
 }
