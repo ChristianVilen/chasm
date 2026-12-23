@@ -64,7 +64,7 @@ export async function drive(command: Driving, options: Options): Promise<void> {
       return ask(`keys ${args.join(" ")}`);
     case "wait-id":
     case "click-id":
-      if (!/^[a-zA-Z0-9_:-]+$/.test(args[0]!)) die("expected a target ID");
+      if (!/^[a-zA-Z0-9_:.-]+$/.test(args[0]!)) die("expected a target ID");
       return control(`${command} ${args[0]}`, { quiet: command === "click-id" });
     case "scroll":
       if (!args.every((arg) => NUMBER.test(arg.replace(/^-/, "")))) usage();
