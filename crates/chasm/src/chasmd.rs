@@ -19,7 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to wait for a fetch's answer: some read a whole worktree.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long to wait for a worktree operation's result: each hook may take
-/// minutes, and chasmd stops one after ten.
+/// minutes, up to the config's `worktree.hook_timeout`.
 const WORKTREE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// How often a connection that failed checks whether a chasmd is starting.
 const LOCK_POLL: Duration = Duration::from_millis(250);

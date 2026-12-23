@@ -24,14 +24,15 @@ use chasm_protocol::{
 use chasm_worktree::changeset::{self, Change, Dirty, HunkRef, Kept, Kind, PutError, Scan, Side};
 use chasm_worktree::{history, land as landing, merge, publish, rebase as rebasing};
 
-use super::land::{
-    Hold, REBASE_TIMEOUT, agent_at_work_or_starting, busy_with, check_failed, located,
-};
+use super::land::{Hold, agent_at_work_or_starting, busy_with, check_failed, located};
 use super::*;
 
 /// How long, in ms, what can be put back is kept. Changes a rebase set
 /// aside that never went back are kept for good.
 const KEEP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// How long a push may run.
+const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 
 type Done = Result<Created, Rejection>;
 
@@ -1202,7 +1203,7 @@ fn push(
         at: to.commit.as_deref(),
         replace,
     };
-    let pushed = publish::push(&tools, dir, &request, Instant::now() + REBASE_TIMEOUT);
+    let pushed = publish::push(&tools, dir, &request, Instant::now() + PUSH_TIMEOUT);
     crate::kill_point("git-pushed");
     refresh(shared, &catalog.project.root);
     let refused = |why| Rejection::Git(GitRefused::Push(why));

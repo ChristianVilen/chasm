@@ -207,8 +207,9 @@ pub struct Terminal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worktree {
     pub defaults: worktree::Defaults,
-    /// `worktree.hook_timeout`: how long one hook of a worktree's creation
-    /// or removal may run before it is stopped. Default `10m`.
+    /// `worktree.hook_timeout`: how long one hook of a worktree's
+    /// creation, merge or removal may run before it is stopped, and the
+    /// `git fetch` of its creation. Default `10m`.
     pub hook_timeout: Duration,
     /// `worktree.cleanup.idle_after`: how long a worktree goes without
     /// activity before cleanup lists it as idle. Default `14d`.

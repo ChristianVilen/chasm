@@ -315,9 +315,6 @@ pub(crate) fn set_base(
     Ok(None)
 }
 
-/// How long a rebase or a merge may run, its hooks with it.
-pub(super) const REBASE_TIMEOUT: Duration = Duration::from_secs(600);
-
 /// A rejection as `WorktreeFailed` in its check.
 pub(super) fn check_failed(message: String, exit_code: Option<i32>) -> ActResult {
     rejected(Rejection::WorktreeFailed(failure(
@@ -492,7 +489,7 @@ pub(super) fn rebase(
     let mut tail = Tail::default();
     let mut ctx = StepCtx {
         tools: &tools,
-        timeout: REBASE_TIMEOUT,
+        timeout: shared.settings.config().worktree.hook_timeout,
         stop: &stop,
         on_line: &mut |line| tail.push(line),
         on_progress: &mut |_| {},
@@ -617,7 +614,7 @@ pub(super) fn merge(
     let row = board::Running::new(shared, hold.action);
     let mut ctx = StepCtx {
         tools: &tools,
-        timeout: REBASE_TIMEOUT,
+        timeout: shared.settings.config().worktree.hook_timeout,
         stop,
         on_line: &mut |line| {
             tail.push(line);

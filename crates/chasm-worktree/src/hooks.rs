@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 /// What a running step may take from its caller.
 pub struct StepCtx<'a> {
     pub tools: &'a Tools,
-    /// How long one hook may run; its process group is stopped then.
+    /// How long one hook, or the `git fetch` of a worktree's creation, may
+    /// run; its process group is stopped then. Other git isn't held to it.
     pub timeout: Duration,
     /// Set to stop the running hook.
     pub stop: &'a AtomicBool,

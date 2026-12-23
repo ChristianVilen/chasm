@@ -3660,6 +3660,67 @@ fn a_merge_is_canceled_with_its_hook_when_its_command_goes_away() {
     assert!(told(&fx, agent).is_empty());
 }
 
+/// A `pre_merge` hook is stopped with its children once it has run for
+/// `worktree.hook_timeout`, and main stays.
+#[test]
+fn a_pre_merge_hook_is_stopped_at_the_hook_timeout() {
+    let fx = Fixture::with_hooks(2_000, ENDLESS_MERGE, "", &[]);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("one", false)));
+    let wt = fx.path("one");
+    fs::write(wt.join("one"), "x\n").unwrap();
+    git(&wt, &["add", "one"]);
+    git(&wt, &["commit", "-q", "-m", "one"]);
+    let main = git(&fx.root, &["rev-parse", "main"]);
+
+    let failed = failure(app.act(merge_into_base(fx.worktree("one"))));
+    assert_eq!(failed.stage, WorktreeStage::Timeout, "{failed:?}");
+    let hook = wait_for_pid("the hook", &fx.dir.join("merge.pid"));
+    let child = wait_for_pid("the hook's child", &fx.dir.join("child.pid"));
+    wait_until("the hook and its child to stop", || {
+        !alive(hook) && !alive(child)
+    });
+    assert_eq!(git(&fx.root, &["rev-parse", "main"]), main);
+    assert_untouched(&fx, "one");
+}
+
+/// `worktree.hook_timeout` limits chasm's hooks, not the git of a merge: a
+/// rebase that takes longer goes through.
+#[test]
+fn a_merges_rebase_may_outlast_the_hook_timeout() {
+    let fx = Fixture::with_hooks(100, "", "", &[]);
+    git(&fx.root, &["config", "user.name", "t"]);
+    git(&fx.root, &["config", "user.email", "t@t"]);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("one", false)));
+    let wt = fx.path("one");
+    fs::write(wt.join("one"), "x\n").unwrap();
+    git(&wt, &["add", "one"]);
+    git(&wt, &["commit", "-q", "-m", "one"]);
+    git(
+        &fx.root,
+        &["commit", "-q", "--allow-empty", "-m", "main moved"],
+    );
+    let ran = fx.dir.join("pre-rebase.ran");
+    link_script(
+        &fx.root.join(".git/hooks/pre-rebase"),
+        &format!("#!/bin/sh\nsleep 1\necho > '{}'\n", ran.display()),
+    );
+
+    let result = app.act(merge_into_base(fx.worktree("one")));
+    assert!(
+        matches!(
+            result,
+            ActResult::Done {
+                created: Some(Created::Merged { rebased: true, .. }),
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    assert!(ran.exists(), "the slow rebase ran");
+}
+
 /// The app's merges go on without the app, which may restart itself.
 #[test]
 fn a_merge_the_app_asked_for_outlives_its_connection() {
