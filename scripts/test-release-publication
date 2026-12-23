@@ -1,0 +1,681 @@
+#!/usr/bin/env python3
+"""Tests scripts/release-version, scripts/release-publication and what the
+release workflows promise, against a stand-in `gh` that keeps the state of a
+made-up repository in a file."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = "raine/chasm"
+SHA = "a" * 40
+OTHER = "b" * 40
+VERSION = "0.2.0"
+TAG = f"v{VERSION}"
+BOT = "github-actions[bot]"
+
+FAKE_GH = r'''
+import hashlib, json, os, sys
+from urllib.parse import parse_qs, urlsplit
+where = os.environ["FAKE_GH"]
+state = json.load(open(f"{where}/state.json"))
+args = sys.argv[1:]
+with open(f"{where}/log", "a") as log:
+    print(json.dumps(args[:5]), file=log)
+
+def save():
+    with open(f"{where}/state.json", "w") as f:
+        json.dump(state, f)
+
+def done(value=None):
+    save()
+    if value is not None:
+        print(json.dumps([value] if "--slurp" in args else value))
+    sys.exit(0)
+
+def fail(status, words="no"):
+    save()
+    sys.exit(print(f"gh: {words} (HTTP {status})", file=sys.stderr) or 1)
+
+def public(run):
+    return {key: value for key, value in run.items() if key not in ("then", "jobs", "artifacts", "listed")}
+
+if args[:2] == ["release", "create"]:
+    tag = args[2]
+    assert "--draft" in args and "--verify-tag" in args, args
+    files = args[3:args.index("--repo")]
+    state["last_id"] += 1
+    release = {"id": state["last_id"], "tag_name": tag, "draft": True, "assets": [],
+               "author": {"login": "github-actions[bot]"}, "html_url": f"https://x/{state['last_id']}",
+               "notes": open(args[args.index("--notes-file") + 1]).read()}
+    state["releases"].append(release)
+    limit = state.pop("stop_upload_after", None)
+    for name in files[:limit]:
+        data = open(name, "rb").read()
+        release["assets"].append({"name": os.path.basename(name), "size": len(data), "state": "uploaded",
+                                  "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+    if limit is not None:
+        fail(502, "upload stopped")
+    if state.pop("corrupt_upload", None):
+        release["assets"][0]["digest"] = "sha256:" + "0" * 64
+    done()
+
+assert args[0] == "api", args
+method = args[args.index("--method") + 1] if "--method" in args else "GET"
+path = next(a for a in args[1:] if a.startswith("repos/"))
+url = urlsplit(path)
+query = {key: values[0] for key, values in parse_qs(url.query).items()}
+parts = url.path.removeprefix("repos/raine/chasm/").split("/")
+if state.get("flaky"):
+    state["flaky"] -= 1
+    fail(502, "bad gateway")
+if parts[0] == "commits":
+    tag = "/".join(parts[1:]).removeprefix("refs/tags/")
+    done({"sha": state["tags"][tag]}) if tag in state["tags"] else fail(422, "No commit found")
+if parts[:2] == ["actions", "workflows"]:
+    runs = [public(r) | r.get("listed", {}) for r in state["runs"]]
+    runs = [r for r in runs if r["path"].endswith("/" + parts[2])]
+    if not runs:
+        fail(404)
+    if not state.get("ignore_filters"):
+        runs = [r for r in runs if r["head_sha"] == query["head_sha"] and r["event"] == query["event"]]
+    done({"workflow_runs": runs})
+if parts[:2] == ["actions", "runs"]:
+    run = next(r for r in state["runs"] if str(r["id"]) == parts[2])
+    if parts[3:] == ["jobs"]:
+        done({"jobs": run["jobs"]})
+    if parts[3:] == ["artifacts"]:
+        done({"artifacts": run["artifacts"]})
+    now = public(run)
+    if run["then"]:
+        run.update(run["then"].pop(0))
+    done(now)
+if parts[:2] == ["actions", "artifacts"]:
+    save()
+    sys.stdout.buffer.write(open(f"{where}/artifact-{parts[2]}", "rb").read())
+    sys.exit(0)
+if parts == ["releases"]:
+    done(state["releases"])
+published = [r for r in state["releases"] if not r["draft"]]
+if parts == ["releases", "latest"]:
+    done(next(r for r in published if r["id"] == state["latest"])) if state["latest"] else fail(404)
+if parts[:2] == ["releases", "tags"]:
+    found = [r for r in published if r["tag_name"] == parts[2]]
+    done(found[0]) if found else fail(404)
+release = next(r for r in state["releases"] if str(r["id"]) == parts[1])
+if method == "DELETE":
+    assert release["draft"], "deleted a published release"
+    state["releases"].remove(release)
+    done()
+if method == "PATCH":
+    assert release["draft"], "changed a published release"
+    if state.pop("fail_patch", None):
+        fail(502, "bad gateway")
+    assert "draft=false" in args
+    release["draft"] = False
+    if "make_latest=true" in args:
+        state["latest"] = release["id"]
+    else:
+        assert "make_latest=false" in args
+    if state.pop("lose_patch_answer", None):
+        fail(502, "bad gateway")
+    done(release)
+done(release)
+'''
+
+FILES = {
+    "macos": ["macos-aarch64", "macos-aarch64-dsym"],
+    "linux": ["linux-x86_64"],
+    "windows": ["windows-x86_64"],
+}
+
+
+def job(name, status="completed", conclusion="success"):
+    return {"name": name, "status": status, "conclusion": conclusion if status == "completed" else None}
+
+
+class Release(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.fake = self.dir / "fake"
+        self.fake.mkdir()
+        binary = self.dir / "bin"
+        binary.mkdir()
+        (binary / "gh").write_text(f"#!{sys.executable} -IS\n{FAKE_GH}")
+        (binary / "gh").chmod(0o755)
+        self.env = {
+            "PATH": f"{binary}:{os.environ['PATH']}",
+            "FAKE_GH": str(self.fake),
+            "GITHUB_REPOSITORY": REPO,
+            "GITHUB_REF": f"refs/tags/{TAG}",
+            "GITHUB_SHA": SHA,
+            "GITHUB_RUN_ID": "900",
+            "RELEASE_POLL_SECONDS": "0.01",
+            "RELEASE_POLL_LIMIT": "20",
+        }
+        self.runs = 0
+        self.last_artifact = 5000
+        self.save({"tags": {TAG: SHA}, "runs": [], "releases": [], "latest": None, "last_id": 70})
+
+    def state(self):
+        return json.loads((self.fake / "state.json").read_text())
+
+    def save(self, state):
+        (self.fake / "state.json").write_text(json.dumps(state))
+
+    def change(self, **values):
+        self.save(self.state() | values)
+
+    def change_run(self, run_id, **values):
+        state = self.state()
+        next(run for run in state["runs"] if run["id"] == run_id).update(values)
+        self.save(state)
+
+    # A platform's run and its artifacts
+
+    def artifact(self, run_id, name, files, *, created="2026-12-23T10:00:00Z", sha=SHA, artifact_id=None):
+        # Later uploads can have lower IDs, as on GitHub.
+        self.last_artifact -= 1
+        artifact_id = artifact_id or self.last_artifact
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as z:
+            for file, data in files.items():
+                z.writestr(file, data)
+        (self.fake / f"artifact-{artifact_id}").write_bytes(packed.getvalue())
+        return {"id": artifact_id, "name": name, "created_at": created, "expired": False,
+                "digest": "sha256:" + hashlib.sha256(packed.getvalue()).hexdigest(),
+                "workflow_run": {"id": run_id, "head_sha": sha}}
+
+    def archives(self, platform, content="built"):
+        files = {}
+        for suffix in FILES[platform]:
+            name = f"chasm-{VERSION}-{suffix}.tar.gz"
+            data = f"{name} {content}".encode()
+            files[name] = data
+            files[f"{name}.sha256"] = f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
+        return files
+
+    def add_run(self, platform, *, status="completed", conclusion="success", content="built", jobs=None,
+                then=(), tag=TAG, sha=SHA, event="push", created="2026-12-23T10:00:00Z", **more):
+        self.runs += 1
+        run_id = 100 + self.runs
+        artifacts = [self.artifact(run_id, f"release-{platform}", self.archives(platform, content),
+                                   created=created, sha=sha)]
+        if platform == "linux":
+            artifacts.append(self.artifact(run_id, "release-tool", {"chasm-release": b"#!/bin/sh\n"}, sha=sha))
+        state = self.state()
+        state["runs"].append({
+            "id": run_id, "run_number": self.runs, "run_attempt": 1, "event": event,
+            "path": f".github/workflows/release-{platform}.yml", "head_branch": tag, "head_sha": sha,
+            "status": status, "conclusion": conclusion if status == "completed" else None,
+            "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
+            "html_url": f"https://x/runs/{run_id}", "jobs": jobs or [], "artifacts": artifacts,
+            "then": list(then)} | more)
+        self.save(state)
+        return run_id
+
+    def add_all(self, **more):
+        return {platform: self.add_run(platform, **more) for platform in FILES}
+
+    def building(self, platform, **more):
+        return self.add_run(platform, status="in_progress", jobs=[job("build", "in_progress")], **more)
+
+    def starting(self, platform, starter="in_progress", **more):
+        """Built, with the job that starts release.yml still there."""
+        return self.add_run(platform, status="in_progress",
+                            jobs=[job("build"), job("start-publication", starter)], **more)
+
+    # release.yml's steps
+
+    def step(self, *args, ok=True, cwd=None):
+        out = self.dir / "output"
+        out.unlink(missing_ok=True)
+        done = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts/release-publication"), *map(str, args)],
+            env=self.env | {"GITHUB_OUTPUT": str(out)}, cwd=cwd or self.dir, capture_output=True, text=True)
+        self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.said = done.stdout
+        return dict(line.split("=", 1) for line in out.read_text().splitlines()) if out.exists() else {}
+
+    def gate(self, ok=True):
+        return self.step("gate", ok=ok).get("state")
+
+    def build(self):
+        """fetch to aliases, with files in place of the signed manifest."""
+        self.runs += 1
+        work = self.dir / f"work{self.runs}"
+        work.mkdir()
+        (work / "CHANGELOG.md").write_text(self.changelog())
+        self.step("fetch", "platforms", "--version", VERSION, cwd=work)
+        self.step("collect", "platforms", "dist", "--version", VERSION, cwd=work)
+        self.assertTrue(os.access(work / "platforms/tool/chasm-release", os.X_OK))
+        (work / "dist/manifest.json").write_text("{}")
+        (work / "dist/manifest.json.sig").write_text("signed")
+        self.step("aliases", "dist", "--version", VERSION, cwd=work)
+        return work / "dist"
+
+    def changelog(self):
+        return f"# Changelog\n\n## Unreleased\n\n## {TAG} (2026-12-23)\n\n- New: this.\n\n## v0.1.8 (2026-12-20)\n\n- Old.\n"
+
+    def workflow(self, ok=True):
+        """One run of release.yml at a vX.Y.Z tag; its gate's state."""
+        state = self.gate()
+        if state == "ready":
+            self.step("publish", self.build(), "--version", VERSION, ok=ok)
+        return state
+
+    def published(self):
+        return [release for release in self.state()["releases"] if not release["draft"]]
+
+    def check_one_release(self, content="built"):
+        releases = self.state()["releases"]
+        self.assertEqual([(r["tag_name"], r["draft"]) for r in releases], [(TAG, False)])
+        self.assertEqual(len(releases[0]["assets"]), 17)
+        self.assertEqual(self.state()["latest"], releases[0]["id"])
+        for platform in FILES:
+            for name, data in self.archives(platform, content).items():
+                digests = {a["name"]: a["digest"] for a in releases[0]["assets"]}
+                self.assertEqual(digests[name], "sha256:" + hashlib.sha256(data).hexdigest())
+
+    # Which platform finishes last, and what the others are doing
+
+    def test_each_platform_last(self):
+        for last in FILES:
+            with self.subTest(last=last):
+                self.setUp()
+                ids = {platform: self.building(platform) for platform in FILES}
+                for platform in [p for p in FILES if p != last] + [last]:
+                    self.assertEqual(self.published(), [])
+                    # It starts release.yml as its last job, then ends.
+                    self.change_run(ids[platform], jobs=[job("build"), job("start-publication", "in_progress")],
+                                    then=[{}, {"status": "completed", "conclusion": "success"}])
+                    self.assertEqual(self.workflow(), "ready" if platform == last else "waiting")
+                    self.change_run(ids[platform], status="completed", conclusion="success", then=[])
+                self.check_one_release()
+                self.assertIn("- New: this.", self.published()[0]["notes"])
+                self.assertNotIn("Old.", self.published()[0]["notes"])
+
+    def test_two_at_once(self):
+        self.add_run("macos")
+        end = [{}, {}, {"status": "completed", "conclusion": "success"}]
+        self.starting("linux", then=end)
+        self.starting("windows", then=end)
+        # Both see everything succeed. The release jobs then run in turn.
+        self.assertEqual([self.gate(), self.gate()], ["ready", "ready"])
+        first, second = self.build(), self.build()
+        self.step("publish", first, "--version", VERSION)
+        before = self.state()["releases"]
+        self.assertEqual(self.gate(), "published")
+        self.step("publish", second, "--version", VERSION)
+        self.assertIn("already published", self.said)
+        self.assertEqual(self.state()["releases"], before)
+        self.check_one_release()
+
+    def test_other_platform_yet_to_start_publication(self):
+        self.env["RELEASE_POLL_LIMIT"] = "0.2"
+        self.add_run("macos")
+        self.add_run("linux")
+        self.starting("windows", "queued")
+        self.assertEqual(self.gate(), "waiting")
+
+    def test_run_that_never_ends(self):
+        self.env["RELEASE_POLL_LIMIT"] = "0.2"
+        self.add_run("macos")
+        self.add_run("linux")
+        self.starting("windows")
+        self.gate(ok=False)
+        self.assertIn("doesn't finish", self.said)
+
+    def test_failed_or_cancelled_then_retried(self):
+        for conclusion in ("failure", "cancelled", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                self.setUp()
+                self.add_run("linux")
+                mac = self.add_run("macos", conclusion=conclusion)
+                self.building("windows")
+                self.assertEqual(self.gate(), "waiting")
+                self.assertIn(f"gh run rerun {mac} --failed", self.said)
+                self.change_run(mac, run_attempt=2, status="in_progress", conclusion=None,
+                                jobs=[job("build", "queued")])
+                self.assertEqual(self.gate(), "waiting")
+                self.change_run(mac, status="completed", conclusion="success")
+                self.assertEqual(self.gate(), "waiting")
+                windows = self.runs + 100
+                self.change_run(windows, status="completed", conclusion="success")
+                self.assertEqual(self.workflow(), "ready")
+                self.check_one_release()
+
+    def test_success_that_a_later_attempt_undid(self):
+        ids = self.add_all()
+        self.change_run(ids["linux"], run_attempt=2, conclusion="failure")
+        self.assertEqual(self.gate(), "waiting")
+
+    def test_rerun_while_fetching(self):
+        ids = self.add_all()
+        self.change_run(ids["macos"], then=[{"run_attempt": 2, "status": "queued", "conclusion": None}])
+        self.step("fetch", "platforms", "--version", VERSION, ok=False)
+        self.assertIn("rerun meanwhile", self.said)
+
+    # Runs that aren't this release's
+
+    def test_run_for_another_commit_or_tag_or_event(self):
+        for wrong in ({"sha": OTHER}, {"tag": "v0.2.0-rc.1"}, {"event": "workflow_dispatch"}):
+            for ignore in (False, True):
+                with self.subTest(wrong=wrong, ignore=ignore):
+                    self.setUp()
+                    self.change(ignore_filters=ignore)
+                    self.add_run("macos")
+                    self.add_run("linux")
+                    self.add_run("windows", **wrong)
+                    self.gate(ok=False)
+                    self.assertIn("release-windows.yml has no run for", self.said)
+
+    def test_run_that_turns_out_another(self):
+        for wrong in ({"head_sha": OTHER}, {"head_branch": "main"}, {"event": "workflow_dispatch"},
+                      {"path": ".github/workflows/ci.yml"}, {"repository": {"full_name": "x/chasm"}},
+                      {"head_repository": None}):
+            with self.subTest(wrong=wrong):
+                self.setUp()
+                self.add_run("macos")
+                self.add_run("linux")
+                # The list shows the right run; the run read by itself doesn't.
+                right = {"head_sha": SHA, "head_branch": TAG, "event": "push",
+                         "path": ".github/workflows/release-windows.yml"}
+                run = self.add_run("windows", listed=right)
+                self.change_run(run, **wrong)
+                self.gate(ok=False)
+                self.assertRegex(self.said, rf"run {run} has ")
+
+    def test_newest_run_of_a_tag_pushed_again_counts(self):
+        self.add_all()
+        self.building("linux")
+        self.assertEqual(self.gate(), "waiting")
+
+    def test_moved_or_deleted_tag(self):
+        self.add_all()
+        dist = self.build()
+        for tags in ({TAG: OTHER}, {}):
+            self.change(tags=tags)
+            self.gate(ok=False)
+            self.step("publish", dist, "--version", VERSION, ok=False)
+        self.assertEqual(self.state()["releases"], [])
+
+    # Artifacts
+
+    def test_newest_artifact_counts(self):
+        ids = self.add_all()
+        state = self.state()
+        run = next(run for run in state["runs"] if run["id"] == ids["linux"])
+        # A full rerun uploaded again, and got a lower ID.
+        run["artifacts"].append(self.artifact(ids["linux"], "release-linux", self.archives("linux", "again"),
+                                              created="2026-12-23T11:00:00Z"))
+        self.assertLess(run["artifacts"][-1]["id"], run["artifacts"][0]["id"])
+        self.save(state)
+        name = f"chasm-{VERSION}-linux-x86_64.tar.gz"
+        self.assertIn(b"again", (self.build() / name).read_bytes())
+
+    def test_bad_artifacts(self):
+        good = self.archives("windows")
+        name = f"chasm-{VERSION}-windows-x86_64.tar.gz"
+        cases = {
+            "holds": lambda a: self.artifact(a["workflow_run"]["id"], a["name"], good | {"extra": b""}),
+            "has expired": lambda a: a | {"expired": True},
+            "doesn't match its digest": lambda a: a | {"digest": "sha256:" + "0" * 64},
+            "has no SHA-256 digest": lambda a: a | {"digest": None},
+            "isn't from run": lambda a: a | {"workflow_run": {"id": 1, "head_sha": SHA}},
+            "isn't from run ": lambda a: a | {"workflow_run": a["workflow_run"] | {"head_sha": OTHER}},
+            "has no artifact": lambda a: a | {"name": "other"},
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words=words):
+                self.setUp()
+                self.add_all()
+                state = self.state()
+                state["runs"][2]["artifacts"] = [spoil(state["runs"][2]["artifacts"][0])]
+                self.save(state)
+                self.step("fetch", "platforms", "--version", VERSION, ok=False)
+                self.assertIn(words.strip(), self.said)
+        # A checksum that isn't the archive's.
+        self.setUp()
+        self.add_all()
+        state = self.state()
+        spoiled = good | {f"{name}.sha256": f"{'0' * 64}  {name}\n".encode()}
+        state["runs"][2]["artifacts"] = [self.artifact(state["runs"][2]["id"], "release-windows", spoiled)]
+        self.save(state)
+        (self.dir / "CHANGELOG.md").write_text(self.changelog())
+        self.step("fetch", "platforms", "--version", VERSION)
+        self.step("collect", "platforms", "dist", "--version", VERSION, ok=False)
+        self.assertIn("doesn't match its checksum", self.said)
+
+    # Publications that ran before
+
+    def test_rerun_after_publication(self):
+        ids = self.add_all()
+        self.workflow()
+        before = self.state()["releases"]
+        self.change_run(ids["macos"], run_attempt=2, status="in_progress", conclusion=None,
+                        jobs=[job("build", "in_progress")])
+        self.assertEqual(self.gate(), "published")
+        state = self.state()
+        state["runs"][0]["artifacts"] = [self.artifact(ids["macos"], "release-macos", self.archives("macos", "again"))]
+        self.save(state)
+        self.change_run(ids["macos"], status="completed", conclusion="success")
+        self.assertEqual(self.workflow(), "published")
+        self.step("publish", self.build(), "--version", VERSION)
+        self.assertEqual(self.state()["releases"], before)
+        self.check_one_release()
+
+    def test_stopped_while_uploading(self):
+        self.add_all()
+        self.change(stop_upload_after=5)
+        self.workflow(ok=False)
+        self.assertEqual(self.published(), [])
+        self.assertEqual(len(self.state()["releases"]), 1)
+        self.assertEqual(self.workflow(), "ready")
+        self.check_one_release()
+
+    def test_stopped_before_publishing_the_draft(self):
+        ids = self.add_all()
+        self.change(fail_patch=True)
+        self.workflow(ok=False)
+        self.assertEqual(self.published(), [])
+        # The macOS run was repeated since: its new files, none of the old.
+        state = self.state()
+        state["runs"][0]["artifacts"] = [self.artifact(ids["macos"], "release-macos", self.archives("macos", "again"))]
+        self.save(state)
+        self.assertEqual(self.workflow(), "ready")
+        self.assertEqual(len(self.state()["releases"]), 1)
+        assets = {a["name"]: a["digest"] for a in self.published()[0]["assets"]}
+        for name, data in self.archives("macos", "again").items():
+            self.assertEqual(assets[name], "sha256:" + hashlib.sha256(data).hexdigest())
+
+    def test_published_but_the_answer_got_lost(self):
+        self.add_all()
+        self.change(lose_patch_answer=True)
+        self.workflow(ok=False)
+        self.assertEqual(self.workflow(), "published")
+        self.check_one_release()
+
+    def test_corrupt_upload_stays_a_draft(self):
+        self.add_all()
+        self.change(corrupt_upload=True)
+        self.workflow(ok=False)
+        self.assertIn("differ", self.said)
+        self.assertEqual(self.published(), [])
+        self.workflow()
+        self.check_one_release()
+
+    def test_someone_elses_draft(self):
+        self.add_all()
+        draft = {"id": 7, "tag_name": TAG, "draft": True, "assets": [], "author": {"login": "raine"},
+                 "html_url": "https://x/7"}
+        self.change(releases=[draft])
+        self.workflow(ok=False)
+        self.assertIn("by raine", self.said)
+        self.assertEqual(self.state()["releases"], [draft])
+
+    def test_incomplete_published_release(self):
+        self.add_all()
+        release = {"id": 7, "tag_name": TAG, "draft": False, "assets": [], "author": {"login": BOT},
+                   "html_url": "https://x/7"}
+        self.change(releases=[release], latest=7)
+        self.gate(ok=False)
+        self.assertIn("never changed", self.said)
+        self.assertEqual(self.state()["releases"], [release])
+
+    # What is latest, and runs that don't publish
+
+    def test_older_release_does_not_take_latest(self):
+        for latest, taken in (("v0.10.0", False), ("v0.1.9", True)):
+            with self.subTest(latest=latest):
+                self.setUp()
+                self.add_all()
+                other = {"id": 7, "tag_name": latest, "draft": False, "assets": [], "author": {"login": BOT},
+                         "html_url": "https://x/7"}
+                self.change(releases=[other], latest=7)
+                self.workflow()
+                self.assertEqual(self.state()["latest"] != 7, taken)
+                self.assertEqual(len(self.published()), 2)
+
+    def test_prerelease(self):
+        tag = f"{TAG}-rc.1"
+        self.env["GITHUB_REF"] = f"refs/tags/{tag}"
+        self.change(tags={tag: SHA})
+        self.add_all(tag=tag)
+        self.assertEqual(self.gate(), "ready")
+        self.step("publish", self.build(), "--version", VERSION, ok=False)
+        self.assertEqual(self.state()["releases"], [])
+
+    def test_dry_run(self):
+        self.env["GITHUB_REF"] = "refs/heads/main"
+        self.assertEqual(self.gate(), "ready")
+        self.assertFalse((self.fake / "log").exists())
+        # The platforms are jobs of this run, which is still going.
+        state = self.state()
+        artifacts = [self.artifact(900, f"release-{p}", self.archives(p)) for p in FILES]
+        artifacts.append(self.artifact(900, "release-tool", {"chasm-release": b""}))
+        state["runs"] = [{"id": 900, "artifacts": artifacts, "then": []}]
+        self.save(state)
+        self.changelog = lambda: "# Changelog\n\n## Unreleased\n\n- New: this.\n"
+        dist = self.build()
+        self.assertRegex((dist / "CHANGELOG.md").read_text(),
+                         rf"\A# Changelog\n\n## Unreleased\n\n## {TAG} \(\d{{4}}-\d\d-\d\d\)\n\n- New: this\.\n\Z")
+        self.step("publish", dist, "--version", VERSION, ok=False)
+        self.assertEqual(self.state()["releases"], [])
+
+    def test_passing_trouble(self):
+        self.add_all()
+        self.change(flaky=2)
+        self.assertEqual(self.gate(), "ready")
+        self.change(flaky=50)
+        self.gate(ok=False)
+        self.assertIn("cannot read", self.said)
+
+
+class Version(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.commit(f"## {TAG} (2026-12-23)", "Some(\"key\")")
+
+    def commit(self, heading, key):
+        verify = self.dir / "crates/chasm-update/src/verify.rs"
+        verify.parent.mkdir(parents=True, exist_ok=True)
+        verify.write_text(f"pub const RELEASE_PUBLIC_KEY: Option<&str> = {key};\n")
+        (self.dir / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{VERSION}"\n\n[x]\nversion = "9.9.9"\n')
+        (self.dir / "CHANGELOG.md").write_text(f"# Changelog\n\n## Unreleased\n\n{heading}\n")
+        env = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
+               "GIT_COMMITTER_DATE": "1700000000 +0000"}
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        for args in (["init", "-q"], ["add", "."], ["commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(git + args, cwd=self.dir, env=env, check=True)
+        # A Windows checkout can have these line endings.
+        cargo = self.dir / "Cargo.toml"
+        cargo.write_bytes(cargo.read_bytes().replace(b"\n", b"\r\n"))
+
+    def version(self, ref):
+        out = self.dir / ".git/output"
+        out.unlink(missing_ok=True)
+        done = subprocess.run(
+            [ROOT / "scripts/release-version"], cwd=self.dir, capture_output=True, text=True,
+            env={"PATH": os.environ["PATH"], "GITHUB_REF": ref, "GITHUB_OUTPUT": str(out)})
+        return done.stdout if done.returncode else dict(x.split("=") for x in out.read_text().splitlines())
+
+    def test_values(self):
+        for ref, publish in ((f"refs/tags/{TAG}", "true"), (f"refs/tags/{TAG}-rc.1", "false"),
+                             ("refs/heads/main", "false")):
+            self.assertEqual(self.version(ref), {"version": VERSION, "build_seq": "1700000000", "publish": publish})
+
+    def test_refusals(self):
+        for tag in ("v0.2.1", "v0.2.0.1", "x0.2.0", "v0.2.1-rc.1"):
+            self.assertIn("doesn't match", self.version(f"refs/tags/{tag}"))
+        self.commit("", "Some(\"key\")")
+        self.assertIn("heading", self.version(f"refs/tags/{TAG}"))
+        self.assertEqual(self.version(f"refs/tags/{TAG}-rc.1")["publish"], "false")
+        self.commit(f"## {TAG} (2026-12-23)", "None")
+        self.assertIn("release key", self.version(f"refs/tags/{TAG}"))
+
+
+class Workflows(unittest.TestCase):
+    """What the workflow files must keep to."""
+
+    def jobs(self, name):
+        text = (ROOT / ".github/workflows" / name).read_text()
+        text = re.sub(r"(?m)^\s*#.*\n", "", text)
+        parts = re.split(r"(?m)^  ([\w-]+):\n", text.split("\njobs:\n")[1])
+        return dict(zip(parts[1::2], parts[2::2]))
+
+    def test_jobs(self):
+        platforms = [f"release-{platform}.yml" for platform in FILES]
+        for name in [*platforms, "release.yml"]:
+            for job_name, body in self.jobs(name).items():
+                with self.subTest(workflow=name, job=job_name):
+                    secret = "secrets." in body or "environment:" in body
+                    if re.search(r"\bcargo (build|install)\b|release-windows\.py|release-linux build", body):
+                        self.assertFalse(secret, "a job that compiles has secrets")
+                        self.assertNotIn(": write", body)
+                    if "actions: write" in body and "uses: ./" not in body:
+                        self.assertEqual(job_name, "start-publication")
+                        self.assertFalse(secret)
+                        self.assertNotIn("actions/checkout", body)
+                    self.assertEqual("contents: write" in body, (name, job_name) == ("release.yml", "release"))
+        for name in platforms:
+            self.assertIn("if: github.event_name == 'push'", self.jobs(name)["start-publication"])
+
+
+def main():
+    """All tests, several at a time: they mostly wait for processes."""
+    def flat(suite):
+        for test in suite:
+            yield from flat(test) if isinstance(test, unittest.TestSuite) else [test]
+
+    def run(test):
+        result = unittest.TestResult()
+        test.run(result)
+        return result
+
+    tests = list(flat(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 2)) as pool:
+        results = list(pool.map(run, tests))
+    bad = [problem for result in results for problem in result.failures + result.errors]
+    for test, trace in bad:
+        print(f"FAIL {test}\n{trace}")
+    print(f"{sum(result.testsRun for result in results)} tests, {len(bad)} failures")
+    sys.exit(bool(bad))
+
+
+if __name__ == "__main__":
+    unittest.main() if sys.argv[1:] else main()

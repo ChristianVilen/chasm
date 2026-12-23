@@ -1,0 +1,65 @@
+# Builds the Windows release; see dev/releasing.md.
+#
+# A v* tag starts one run of each platform's workflow, so one can be retried
+# while the others still run. A run that succeeds starts release.yml at the
+# tag, which publishes once every platform's run has succeeded. For a dry
+# run release.yml calls this workflow instead. Started by hand it builds
+# this platform alone and starts nothing.
+name: Release Windows
+
+on:
+  push:
+    tags: ['v*']
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check the version and changelog
+        id: version
+        shell: bash
+        run: scripts/release-version
+      - run: rustup toolchain install
+      - run: cargo install cargo-about --locked --features cli --version 0.9.3
+      - run: python scripts/release-windows.py
+        env:
+          CHASM_BUILD_ID: ${{ steps.version.outputs.version }}
+          CHASM_BUILD_SEQ: ${{ steps.version.outputs.build_seq }}
+      - name: Test installation and removal on Windows PowerShell
+        shell: powershell
+        env:
+          CHASM_BUILD_ID: ${{ steps.version.outputs.version }}
+        run: ./scripts/test-windows-install.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: |
+            target/windows-release/*.tar.gz
+            target/windows-release/*.tar.gz.sha256
+          if-no-files-found: error
+
+  # No checkout and no secrets: this job can start workflows. release.yml
+  # knows it by its name.
+  start-publication:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start release.yml at the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/dispatches" \
+            -f ref="$GITHUB_REF"

@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+"""Gathers the platform runs of a release and publishes it once.
+
+Usage: scripts/release-publication gate
+       scripts/release-publication fetch DIR --version X.Y.Z
+       scripts/release-publication collect DIR DIST --version X.Y.Z
+       scripts/release-publication aliases DIST --version X.Y.Z
+       scripts/release-publication publish DIST --version X.Y.Z
+
+For .github/workflows/release.yml; see dev/releasing.md. Talks to GitHub
+through `gh` and reads GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA and
+GITHUB_RUN_ID.
+
+gate     Writes `state` to GITHUB_OUTPUT:
+           ready      every platform's run for this tag and commit succeeded
+           waiting    a platform is still building, failed or was cancelled;
+                      its run starts publication again once it succeeds
+           published  the tag's release is out and complete
+         Fails when it can't tell or a run isn't what it should be. On a
+         branch, a dry run, the platforms are jobs of this run: ready.
+fetch    Checks the runs again and downloads each platform's artifact into
+         DIR/PLATFORM, and chasm-release into DIR/tool. On a branch the
+         artifacts are this run's own.
+collect  Checks that every platform brought exactly its files and that the
+         checksums match, and puts them in DIST with CHANGELOG.md.
+aliases  Adds the version-less copies of the platform archives to DIST.
+publish  Uploads DIST to a draft release, checks what arrived and publishes
+         it. Replaces a draft an earlier run left. Does nothing when the
+         release is published, whose assets it never changes.
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+# The job that starts release.yml at the end of a platform's run.
+STARTER = "start-publication"
+BOT = "github-actions[bot]"
+
+# Each platform's workflow file, and the archives its artifact
+# `release-PLATFORM` holds, each with a .sha256 beside it.
+PLATFORMS = {
+    "macos": ("release-macos.yml", ["macos-aarch64", "macos-aarch64-dsym"]),
+    "linux": ("release-linux.yml", ["linux-x86_64"]),
+    "windows": ("release-windows.yml", ["windows-x86_64"]),
+}
+ALIASED = ["macos-aarch64", "linux-x86_64", "windows-x86_64"]
+# chasm-release for the publishing job, which compiles nothing.
+TOOL = ("linux", "release-tool", "chasm-release")
+
+# How often and how long to look again at a run that has built but whose
+# last job is still finishing.
+POLL_SECONDS = float(os.environ.get("RELEASE_POLL_SECONDS", "10"))
+POLL_LIMIT = float(os.environ.get("RELEASE_POLL_LIMIT", "300"))
+
+
+class Refusal(Exception):
+    """A reason not to publish that waiting doesn't fix."""
+
+
+def env(name):
+    value = os.environ.get(name)
+    if not value:
+        raise Refusal(f"{name} is not set")
+    return value
+
+
+def repo():
+    return "repos/" + env("GITHUB_REPOSITORY")
+
+
+def release_tag():
+    """The tag this run is for, None on a branch."""
+    ref = env("GITHUB_REF")
+    prefix = "refs/tags/"
+    return ref[len(prefix):] if ref.startswith(prefix) else None
+
+
+def stable(tag):
+    return re.fullmatch(r"v\d+\.\d+\.\d+", tag) is not None
+
+
+def version_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+# GitHub
+
+
+def gh(*args, stdout=subprocess.PIPE):
+    """Runs gh once, for calls that change something."""
+    done = subprocess.run(["gh", *args], stdout=stdout, stderr=subprocess.PIPE)
+    if done.returncode:
+        raise Refusal(f"gh {' '.join(args[:4])} failed: {done.stderr.decode().strip()}")
+    return done.stdout
+
+
+def read(path, *, missing_ok=False, pages=False):
+    """GETs JSON, trying again unless GitHub refused the request itself."""
+    args = ["gh", "api", path, *(["--paginate", "--slurp"] if pages else [])]
+    for attempt in range(4):
+        if attempt:
+            time.sleep(POLL_SECONDS * attempt)
+        done = subprocess.run(args, capture_output=True, text=True)
+        if done.returncode == 0:
+            return json.loads(done.stdout)
+        if "(HTTP 404)" in done.stderr and missing_ok:
+            return None
+        if re.search(r"\(HTTP 4(?!29|08)\d\d\)", done.stderr):
+            break
+    raise Refusal(f"cannot read {path}: {done.stderr.strip()}")
+
+
+def check_tag(tag):
+    commit = read(f"{repo()}/commits/refs/tags/{tag}")["sha"]
+    if commit != env("GITHUB_SHA"):
+        raise Refusal(f"{tag} now points at {commit}, not at this run's {env('GITHUB_SHA')}")
+
+
+# The platform runs
+
+
+def check_run(run, workflow, tag):
+    """Refuses a run that isn't this tag's push of this commit."""
+    want = {
+        "repository": env("GITHUB_REPOSITORY"),
+        "head repository": env("GITHUB_REPOSITORY"),
+        "workflow": f".github/workflows/{workflow}",
+        "event": "push",
+        "ref": tag,
+        "commit": env("GITHUB_SHA"),
+    }
+    have = {
+        "repository": (run.get("repository") or {}).get("full_name"),
+        "head repository": (run.get("head_repository") or {}).get("full_name"),
+        "workflow": (run.get("path") or "").split("@")[0],
+        "event": run.get("event"),
+        "ref": run.get("head_branch"),
+        "commit": run.get("head_sha"),
+    }
+    for key, value in want.items():
+        if have[key] != value:
+            raise Refusal(f"run {run.get('id')} has {key} {have[key]}, not {value}")
+
+
+def find_run(platform, tag):
+    """The newest run of the platform's workflow for this tag and commit."""
+    workflow, _ = PLATFORMS[platform]
+    sha = env("GITHUB_SHA")
+    listed = read(
+        f"{repo()}/actions/workflows/{workflow}/runs?event=push&head_sha={sha}&per_page=100",
+        missing_ok=True,
+    ) or {"workflow_runs": []}
+    runs = [
+        run for run in listed["workflow_runs"]
+        if run["event"] == "push" and run["head_branch"] == tag and run["head_sha"] == sha
+    ]
+    if not runs:
+        raise Refusal(f"{workflow} has no run for {tag} at {sha}")
+    # Read by itself: the list can lag behind a rerun.
+    run = read(f"{repo()}/actions/runs/{max(runs, key=lambda run: run['run_number'])['id']}")
+    check_run(run, workflow, tag)
+    return run
+
+
+def look(platform, tag):
+    """(state, run, words). A run is ready, waiting, or, when it has built
+    and only STARTER is left, starting before that job begins and finishing
+    after."""
+    run = find_run(platform, tag)
+    if run["status"] == "completed":
+        if run["conclusion"] == "success":
+            return "ready", run, "succeeded"
+        return "waiting", run, f"{run['conclusion']}; retry it with `gh run rerun {run['id']} --failed`"
+    jobs = [
+        job
+        for page in read(f"{repo()}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100", pages=True)
+        for job in page["jobs"]
+    ]
+    starter = [job for job in jobs if job["name"] == STARTER]
+    others = [job for job in jobs if job["name"] != STARTER]
+    built = others and all(
+        job["status"] == "completed" and job["conclusion"] == "success" for job in others
+    )
+    # Before its last job exists, a finished build may have more to do.
+    if built and starter:
+        status = starter[0]["status"]
+        state = "finishing" if status in ("in_progress", "completed") else "starting"
+        return state, run, f"built, {STARTER} {status}"
+    return "waiting", run, run["status"]
+
+
+def platform_state(tag):
+    """(state, {platform: run}), after giving the runs that built a moment
+    to finish: the run that started this one is among them."""
+    deadline = time.monotonic() + POLL_LIMIT
+    while True:
+        seen = {platform: look(platform, tag) for platform in PLATFORMS}
+        states = {state for state, _, _ in seen.values()}
+        if "waiting" in states or states == {"ready"}:
+            break
+        if time.monotonic() >= deadline:
+            # A run whose STARTER hasn't begun will start publication
+            # itself. After any other nobody would.
+            if "starting" in states:
+                break
+            report(seen)
+            raise Refusal("a platform's run built but doesn't finish; rerun this job once it has")
+        time.sleep(POLL_SECONDS)
+    report(seen)
+    state = "ready" if states == {"ready"} else "waiting"
+    return state, {platform: run for platform, (_, run, _) in seen.items()}
+
+
+def report(seen):
+    lines = [
+        f"- {platform}: {words} (attempt {run['run_attempt']}, {run['html_url']})"
+        for platform, (_, run, words) in seen.items()
+    ]
+    say("\n".join(lines))
+
+
+def say(text):
+    print(text, flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(text + "\n")
+
+
+def output(name, value):
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a") as f:
+            f.write(f"{name}={value}\n")
+    print(f"{name}={value}", flush=True)
+
+
+def gate():
+    tag = release_tag()
+    if tag is None:
+        return output("state", "ready")
+    if stable(tag):
+        release = read(f"{repo()}/releases/tags/{tag}", missing_ok=True)
+        if release and not release["draft"]:
+            check_published(release, tag[1:])
+            say(f"{tag} is already published: {release['html_url']}. Nothing is replaced.")
+            return output("state", "published")
+    check_tag(tag)
+    state, _ = platform_state(tag)
+    if state == "waiting":
+        say(f"{tag} isn't published yet. The platform that succeeds last starts this again.")
+    output("state", state)
+
+
+# Artifacts
+
+
+def download(run_id, name, files, out):
+    """Unpacks the run's newest artifact of that name, which must hold
+    exactly `files`, into `out`."""
+    sha = env("GITHUB_SHA")
+    found = [
+        artifact
+        for page in read(f"{repo()}/actions/runs/{run_id}/artifacts?per_page=100", pages=True)
+        for artifact in page["artifacts"]
+        if artifact["name"] == name
+    ]
+    if not found:
+        raise Refusal(f"run {run_id} has no artifact {name}")
+    # An attempt that uploads again leaves the earlier artifact in place,
+    # and IDs don't grow with time.
+    artifact = max(found, key=lambda a: (a["created_at"], a["id"]))
+    origin = artifact.get("workflow_run") or {}
+    if str(origin.get("id")) != str(run_id) or origin.get("head_sha") != sha:
+        raise Refusal(f"artifact {name} ({artifact['id']}) isn't from run {run_id} at {sha}")
+    if artifact["expired"]:
+        raise Refusal(f"artifact {name} of run {run_id} has expired")
+    digest = artifact.get("digest") or ""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise Refusal(f"artifact {name} of run {run_id} has no SHA-256 digest")
+    out.mkdir(parents=True)
+    with tempfile.TemporaryFile() as archive:
+        gh("api", f"{repo()}/actions/artifacts/{artifact['id']}/zip", stdout=archive)
+        archive.seek(0)
+        if "sha256:" + hashlib.file_digest(archive, "sha256").hexdigest() != digest:
+            raise Refusal(f"artifact {name} of run {run_id} doesn't match its digest {digest}")
+        with zipfile.ZipFile(archive) as packed:
+            names = sorted(packed.namelist())
+            if names != sorted(files):
+                raise Refusal(f"artifact {name} of run {run_id} holds {names}, not {sorted(files)}")
+            for file in names:
+                with packed.open(file) as src, open(out / file, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+    print(f"{name}: artifact {artifact['id']} of run {run_id}, {digest}", flush=True)
+
+
+def platform_files(platform, version):
+    archives = [f"chasm-{version}-{suffix}.tar.gz" for suffix in PLATFORMS[platform][1]]
+    return archives + [f"{name}.sha256" for name in archives]
+
+
+def fetch(out, version):
+    tag = release_tag()
+    if tag is None:
+        ids = dict.fromkeys(PLATFORMS, env("GITHUB_RUN_ID"))
+    else:
+        check_tag(tag)
+        state, runs = platform_state(tag)
+        if state != "ready":
+            raise Refusal("not every platform's run has succeeded")
+        ids = {platform: run["id"] for platform, run in runs.items()}
+    for platform, run_id in ids.items():
+        download(run_id, f"release-{platform}", platform_files(platform, version), out / platform)
+    platform, name, file = TOOL
+    download(ids[platform], name, [file], out / "tool")
+    (out / "tool" / file).chmod(0o755)
+    if tag is not None:
+        for platform, run in runs.items():
+            now = read(f"{repo()}/actions/runs/{run['id']}")
+            if (now["run_attempt"], now["status"]) != (run["run_attempt"], "completed"):
+                raise Refusal(f"the {platform} run {run['id']} was rerun meanwhile")
+
+
+# Assets
+
+
+def sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def listing(directory):
+    return sorted(str(path.relative_to(directory)) for path in directory.rglob("*"))
+
+
+def check_listing(directory, expected):
+    actual = listing(directory)
+    if actual != sorted(expected):
+        missing = sorted(set(expected) - set(actual))
+        extra = sorted(set(actual) - set(expected))
+        raise Refusal(f"unexpected files in {directory}: missing {missing}, extra {extra}")
+
+
+def alias_names(suffix):
+    name = f"chasm-{suffix}.tar.gz"
+    return [name, f"{name}.sha256"]
+
+
+def asset_names(version):
+    """Every asset of a published release."""
+    names = ["CHANGELOG.md", "manifest.json", "manifest.json.sig"]
+    for platform in PLATFORMS:
+        names += platform_files(platform, version)
+    for suffix in ALIASED:
+        names += alias_names(suffix)
+    return sorted(names)
+
+
+def dated_changelog(text, version):
+    """The changelog with a dated heading for the version. Only a run that
+    doesn't publish can lack one: scripts/release-version checks."""
+    if re.search(rf"^## v{re.escape(version)} \(", text, re.M):
+        return text
+    tag = release_tag()
+    if tag and stable(tag):
+        raise Refusal(f"CHANGELOG.md has no v{version} heading")
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    lines = text.split("\n")
+    if lines[2:3] == ["## Unreleased"]:
+        lines[3:3] = ["", f"## v{version} ({today})"]
+    return "\n".join(lines)
+
+
+def collect(source, dist, version):
+    dist.mkdir()
+    for platform in PLATFORMS:
+        files = platform_files(platform, version)
+        check_listing(source / platform, files)
+        for name in files:
+            if name.endswith(".sha256"):
+                archive = name.removesuffix(".sha256")
+                words = (source / platform / name).read_text().split()
+                if len(words) != 2 or words[1].lstrip("*") != archive:
+                    raise Refusal(f"{name} doesn't name {archive}")
+                if words[0] != sha256(source / platform / archive):
+                    raise Refusal(f"{archive} doesn't match its checksum")
+            shutil.copyfile(source / platform / name, dist / name)
+    changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+    (dist / "CHANGELOG.md").write_text(dated_changelog(changelog, version), encoding="utf-8")
+    print("\n".join(listing(dist)))
+
+
+def aliases(dist, version):
+    for suffix in ALIASED:
+        archive, checksum = alias_names(suffix)
+        shutil.copyfile(dist / f"chasm-{version}-{suffix}.tar.gz", dist / archive)
+        (dist / checksum).write_text(f"{sha256(dist / archive)}  {archive}\n")
+    check_listing(dist, asset_names(version))
+
+
+# The release
+
+
+def check_published(release, version):
+    names = sorted(a["name"] for a in release["assets"] if a["state"] == "uploaded")
+    if names != asset_names(version):
+        raise Refusal(
+            f"{release['html_url']} is published with other assets than a release has. "
+            "A published release is never changed; release the next version instead"
+        )
+
+
+def releases_of(tag):
+    """The tag's releases, drafts included, which only the list has."""
+    pages = read(f"{repo()}/releases?per_page=100", pages=True)
+    return [release for page in pages for release in page if release["tag_name"] == tag]
+
+
+def is_published(tag, version):
+    for release in releases_of(tag):
+        if not release["draft"]:
+            check_published(release, version)
+            say(f"{tag} is already published: {release['html_url']}. Nothing is replaced.")
+            return True
+    return False
+
+
+def drop_drafts(tag):
+    """Deletes the drafts that interrupted publications left; their IDs."""
+    dropped = []
+    for release in releases_of(tag):
+        author = (release.get("author") or {}).get("login")
+        if author != BOT:
+            raise Refusal(f"{release['html_url']} is a draft for {tag} by {author}; delete it or publish by hand")
+        path = f"{repo()}/releases/{release['id']}"
+        if not read(path)["draft"]:
+            raise Refusal(f"{release['html_url']} was published meanwhile")
+        gh("api", "--method", "DELETE", path)
+        print(f"deleted the draft {release['id']} an earlier run left", flush=True)
+        dropped.append(release["id"])
+    return dropped
+
+
+def the_draft(tag, dropped):
+    """The draft this run made. The list can lag behind."""
+    for attempt in range(6):
+        if attempt:
+            time.sleep(POLL_SECONDS)
+        found = [release for release in releases_of(tag) if release["id"] not in dropped]
+        if len(found) > 1 or any(not release["draft"] for release in found):
+            raise Refusal(f"{tag} has another release besides this run's draft")
+        if found:
+            return read(f"{repo()}/releases/{found[0]['id']}")
+    raise Refusal(f"the draft made for {tag} isn't listed")
+
+
+def check_uploads(draft, dist):
+    """What GitHub stored is what this run signed."""
+    want = {name: (os.path.getsize(dist / name), "sha256:" + sha256(dist / name)) for name in listing(dist)}
+    have = {a["name"]: (a["size"], a["digest"]) for a in draft["assets"] if a["state"] == "uploaded"}
+    if want != have:
+        wrong = sorted(name for name in want.keys() | have.keys() if want.get(name) != have.get(name))
+        raise Refusal(f"the draft's assets differ from this run's: {wrong}")
+
+
+def notes(changelog, tag):
+    lines = []
+    inside = False
+    for line in changelog.split("\n"):
+        if inside and line.startswith("## "):
+            break
+        if inside:
+            lines.append(line)
+        elif line.startswith(f"## {tag} ("):
+            inside = True
+    if not inside:
+        raise Refusal(f"CHANGELOG.md has no {tag} heading")
+    return "\n".join(lines)
+
+
+def is_latest(version):
+    """An older release published after a newer one doesn't take latest."""
+    latest = read(f"{repo()}/releases/latest", missing_ok=True)
+    if latest is None:
+        return True
+    if not stable(latest["tag_name"]):
+        raise Refusal(f"the latest release {latest['tag_name']} isn't a vX.Y.Z one")
+    return version_key(version) >= version_key(latest["tag_name"][1:])
+
+
+def publish(dist, version):
+    tag = release_tag()
+    if tag != f"v{version}":
+        raise Refusal(f"{env('GITHUB_REF')} doesn't publish {version}")
+    check_listing(dist, asset_names(version))
+    if is_published(tag, version):
+        return
+    check_tag(tag)
+    dropped = drop_drafts(tag)
+    with tempfile.TemporaryDirectory() as tmp:
+        notes_file = Path(tmp) / "notes.md"
+        notes_file.write_text(notes((dist / "CHANGELOG.md").read_text(encoding="utf-8"), tag), encoding="utf-8")
+        gh("release", "create", tag, *(str(dist / name) for name in listing(dist)),
+           "--repo", env("GITHUB_REPOSITORY"), "--verify-tag", "--draft",
+           "--title", tag, "--notes-file", str(notes_file))
+    # Published by its ID, so what was checked is what goes out.
+    draft = the_draft(tag, dropped)
+    check_uploads(draft, dist)
+    check_tag(tag)
+    latest = "true" if is_latest(version) else "false"
+    gh("api", "--method", "PATCH", f"{repo()}/releases/{draft['id']}",
+       "-F", "draft=false", "-f", f"make_latest={latest}")
+    release = read(f"{repo()}/releases/tags/{tag}")
+    check_published(release, version)
+    say(f"published {release['html_url']}, latest: {latest}")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, usage=argparse.SUPPRESS)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("gate")
+    for name, dirs in {"fetch": ["dir"], "collect": ["dir", "dist"], "aliases": ["dist"], "publish": ["dist"]}.items():
+        command = commands.add_parser(name)
+        for directory in dirs:
+            command.add_argument(directory, type=Path)
+        command.add_argument("--version", required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "gate":
+            gate()
+        elif args.command == "fetch":
+            fetch(args.dir, args.version)
+        elif args.command == "collect":
+            collect(args.dir, args.dist, args.version)
+        elif args.command == "aliases":
+            aliases(args.dist, args.version)
+        else:
+            publish(args.dist, args.version)
+    except Refusal as refusal:
+        print(f"::error::{refusal}", flush=True)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,222 @@
+# Builds the macOS release; see dev/releasing.md.
+#
+# A v* tag starts one run of each platform's workflow, so one can be retried
+# while the others still run. A run that succeeds starts release.yml at the
+# tag, which publishes once every platform's run has succeeded. For a dry
+# run release.yml calls this workflow instead. Started by hand it builds
+# this platform alone and starts nothing.
+#
+# Jobs that compile code never see a secret. The secrets live in the
+# `release` environment, whose jobs run only prebuilt artifacts, system
+# tools and chasm-release.
+name: Release macOS
+
+on:
+  push:
+    tags: ['v*']
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    environment: release
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build_seq: ${{ steps.version.outputs.build_seq }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check the version and changelog
+        id: version
+        run: scripts/release-version
+      # Those release.yml needs too, so a missing one shows before the
+      # builds. Only a publishing run uses CHASM_MANIFEST_KEY and
+      # RELEASE_TOKEN.
+      - name: Check the release environment's secrets
+        env:
+          PUBLISH: ${{ steps.version.outputs.publish }}
+          APPLE_DEVELOPER_ID_CERT_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_BASE64 }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          CHASM_MANIFEST_KEY: ${{ secrets.CHASM_MANIFEST_KEY }}
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          missing=0
+          names=(APPLE_DEVELOPER_ID_CERT_BASE64 APPLE_DEVELOPER_ID_CERT_PASSWORD
+            ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8)
+          [[ "$PUBLISH" != true ]] || names+=(CHASM_MANIFEST_KEY RELEASE_TOKEN)
+          for name in "${names[@]}"; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::$name is not set in the release environment"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+  build:
+    needs: preflight
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      # One name per attempt: an artifact of an earlier attempt stays, and
+      # a download by name can pick either.
+      ARTIFACT: macos-unsigned-${{ github.run_attempt }}
+    outputs:
+      artifact: ${{ steps.artifact.outputs.name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+      # GPUI compiles its shaders with Xcode's Metal compiler, a separate
+      # download since Xcode 26.
+      - name: Check the Metal toolchain
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      # scripts/third-party-licenses generates THIRD_PARTY_LICENSES with it,
+      # and a release fails without it.
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version 0.9.3
+      # Without the update-test feature: scripts/verify-macos-release checks
+      # the binaries for it. Signed ad hoc here, for real in sign.
+      - name: Build Chasm.app
+        env:
+          CHASM_RELEASE: '1'
+          CHASM_BUILD_ID: ${{ needs.preflight.outputs.version }}
+          CHASM_BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
+          CHASM_SIGNING_IDENTITY: '-'
+        run: scripts/package --no-symbols --out "$RUNNER_TEMP/unsigned"
+      - name: Pack the bundle and its debug symbols
+        run: |
+          mkdir dist
+          COPYFILE_DISABLE=1 /usr/bin/tar -czf dist/unsigned.tar.gz -C "$RUNNER_TEMP/unsigned" Chasm.app
+          dsyms=()
+          while IFS= read -r name; do
+            [[ ! -d "target/release/$name.dSYM" ]] || dsyms+=("$name.dSYM")
+          done < <(scripts/bundle-files --names)
+          # target/release/NAME.dSYM links to deps/; -h packs what it
+          # points at.
+          dsym="dist/chasm-$VERSION-macos-aarch64-dsym.tar.gz"
+          COPYFILE_DISABLE=1 /usr/bin/tar -czhf "$dsym" -C target/release "${dsyms[@]}"
+          for name in "${dsyms[@]}"; do
+            if ! /usr/bin/tar -tzf "$dsym" | grep -q "^$name/Contents/Resources/DWARF/."; then
+              echo "::error::$dsym has no debug symbols for $name"
+              exit 1
+            fi
+          done
+      # For sign, which compiles nothing. A tool, so not a release build.
+      - name: Build chasm-release
+        run: |
+          cargo build --release --locked -p chasm-release
+          cp target/release/chasm-release dist/
+          ls -l dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: dist/
+          if-no-files-found: error
+      - name: Name the artifact for sign
+        id: artifact
+        run: echo "name=$ARTIFACT" >>"$GITHUB_OUTPUT"
+
+  # Signs and checks in one job, so a release waits for two macOS runners.
+  # It can't join build, which compiles.
+  sign:
+    needs: [preflight, build]
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: unsigned
+      # --xattrs: bsdtar restores extended attributes only for root by
+      # default, and chasm-file-picker's signature is one.
+      - name: Unpack
+        run: |
+          mkdir "$RUNNER_TEMP/app"
+          /usr/bin/tar --xattrs -xzf unsigned/unsigned.tar.gz -C "$RUNNER_TEMP/app"
+      - name: Sign
+        env:
+          APPLE_DEVELOPER_ID_CERT_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_BASE64 }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+        run: scripts/sign-macos-release "$RUNNER_TEMP/app/Chasm.app"
+      - name: Notarize and staple
+        timeout-minutes: 75
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: scripts/notarize-macos-release "$RUNNER_TEMP/app/Chasm.app"
+      # bsdtar keeps chasm-file-picker's signature, which lives in extended
+      # attributes, as PAX records; see dev/releasing.md.
+      - name: Pack
+        run: |
+          mkdir dist
+          archive="chasm-$VERSION-macos-aarch64.tar.gz"
+          COPYFILE_DISABLE=1 /usr/bin/tar -czf "dist/$archive" -C "$RUNNER_TEMP/app" Chasm.app
+          mv "unsigned/chasm-$VERSION-macos-aarch64-dsym.tar.gz" dist/
+          cd dist
+          for file in *.tar.gz; do shasum -a 256 "$file" >"$file.sha256"; done
+          ls -l
+      # What a download and the updater get: only Chasm.app's directories
+      # and regular files, signed, notarized and stapled.
+      - name: Check the archive
+        run: |
+          archive="dist/chasm-$VERSION-macos-aarch64.tar.gz"
+          python3 -I -c '
+          import sys, tarfile
+          for m in tarfile.open(sys.argv[1]):
+              if not (m.isdir() or m.isreg()) or not (m.name == "Chasm.app" or m.name.startswith("Chasm.app/")):
+                  sys.exit(f"unexpected archive entry: {m.name}")
+          ' "$archive"
+          mkdir check
+          /usr/bin/tar --xattrs -xzf "$archive" -C check
+          diff -r "$RUNNER_TEMP/app/Chasm.app" check/Chasm.app
+          scripts/verify-macos-release --notarized check/Chasm.app
+      # What the updater checks before it installs the archive, with its
+      # own extractor and checks: the stable bundle of this version and
+      # build, signed to the release requirement, every binary printing
+      # the version.
+      - name: Verify the archive as the updater does
+        run: |
+          chmod +x unsigned/chasm-release
+          unsigned/chasm-release verify-archive "dist/chasm-$VERSION-macos-aarch64.tar.gz" \
+            --version "$VERSION" --build-seq "$BUILD_SEQ"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: dist/
+          if-no-files-found: error
+
+  # No checkout and no secrets: this job can start workflows. release.yml
+  # knows it by its name.
+  start-publication:
+    needs: sign
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start release.yml at the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/dispatches" \
+            -f ref="$GITHUB_REF"

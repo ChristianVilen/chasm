@@ -76,6 +76,11 @@ command = ["scripts/test-route-check"]
 name = "merge-gate"
 command = ["scripts/test-merge-gate"]
 
+# The release workflows' scripts against a stand-in gh.
+[[check]]
+name = "release-publication"
+command = ["python3", "-I", "scripts/test-release-publication"]
+
 # Tests only the packages this checkout changes; see scripts/test-changed.
 [[check]]
 name = "test"
@@ -129,6 +134,7 @@ checks = [
   "prepare-check",
   "local-check-route",
   "merge-gate",
+  "release-publication",
   "cargo-machete",
 ]
 

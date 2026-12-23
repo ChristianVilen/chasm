@@ -1,428 +1,131 @@
-# Builds, signs and publishes a release; see dev/releasing.md.
+# Publishes a release; see dev/releasing.md.
 #
-# A vX.Y.Z tag publishes the GitHub release vX.Y.Z, marked latest. A tag
-# with a `-` (v0.3.0-rc.1) and a manual run (workflow_dispatch) build, sign,
-# notarize and write the manifest without publishing: the assets stay
-# workflow artifacts.
+# At a tag, where the platform workflows (release-macos.yml,
+# release-linux.yml and release-windows.yml) start it as each succeeds: it
+# publishes once all three runs have succeeded for the tag's commit, and
+# otherwise ends without doing anything. A vX.Y.Z tag publishes the GitHub
+# release, marked latest. A tag with a `-` (v0.3.0-rc.1) only gets its
+# assets and manifest, as workflow artifacts. Starting it again is safe.
 #
-# Jobs that compile code never see a secret. The secrets live in the
-# `release` environment, whose jobs run only prebuilt artifacts, system
-# tools and chasm-release.
+# On a branch it is a dry run: it builds every platform itself and publishes
+# nothing.
+#
+# The secrets live in the `release` environment, whose jobs run only
+# prebuilt artifacts, system tools and chasm-release.
 name: Release
+run-name: ${{ github.ref_type == 'tag' && 'Publish' || 'Dry run of' }} ${{ github.ref_name }}
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  preflight:
+  # A dry run's platforms. `actions: write` is what start-publication asks
+  # for: GitHub refuses the call without it, though that job never runs
+  # here. Every other job limits itself to `contents: read`.
+  macos:
+    if: github.ref_type != 'tag'
+    uses: ./.github/workflows/release-macos.yml
+    permissions:
+      contents: read
+      actions: write
+    # A called workflow's `environment: release` has empty secrets without it.
+    secrets: inherit
+  linux:
+    if: github.ref_type != 'tag'
+    uses: ./.github/workflows/release-linux.yml
+    permissions:
+      contents: read
+      actions: write
+  windows:
+    if: github.ref_type != 'tag'
+    uses: ./.github/workflows/release-windows.yml
+    permissions:
+      contents: read
+      actions: write
+
+  # Whether every platform's run has succeeded, without the environment.
+  gate:
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      build_seq: ${{ steps.version.outputs.build_seq }}
-      publish: ${{ steps.version.outputs.publish }}
+      state: ${{ steps.gate.outputs.state }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      # The workspace version is the release's; the commit time orders
-      # builds, one value for every job.
       - name: Check the version and changelog
         id: version
-        run: |
-          version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::no X.Y.Z workspace version in Cargo.toml: $version"
-            exit 1
-          fi
-          publish=false
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            base="${GITHUB_REF_NAME#v}"
-            base="${base%%-*}"
-            if [[ "$GITHUB_REF_NAME" != v* || "$base" != "$version" ]]; then
-              echo "::error::tag $GITHUB_REF_NAME doesn't match the workspace version $version"
-              exit 1
-            fi
-            [[ "$GITHUB_REF_NAME" == *-* ]] || publish=true
-          fi
-          if ! grep -Eq "^## v${version//./\\.} \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$" CHANGELOG.md; then
-            if [[ "$publish" == true ]]; then
-              echo "::error::CHANGELOG.md has no \`## v$version (YYYY-MM-DD)\` heading; \`just release $version\` adds it"
-              exit 1
-            fi
-            echo "::notice::CHANGELOG.md has no v$version heading; this run dates Unreleased in its copy"
-          fi
-          {
-            echo "version=$version"
-            echo "build_seq=$(git log -1 --format=%ct)"
-            echo "publish=$publish"
-          } >>"$GITHUB_OUTPUT"
-          echo "version $version, publish $publish"
-      # Only a publishing run signs with the release key, so only it needs
-      # CHASM_MANIFEST_KEY and a release key compiled into chasm.
-      - name: Check the release environment's secrets and the release key
-        env:
-          PUBLISH: ${{ steps.version.outputs.publish }}
-          APPLE_DEVELOPER_ID_CERT_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_BASE64 }}
-          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          CHASM_MANIFEST_KEY: ${{ secrets.CHASM_MANIFEST_KEY }}
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-        run: |
-          missing=0
-          names=(APPLE_DEVELOPER_ID_CERT_BASE64 APPLE_DEVELOPER_ID_CERT_PASSWORD
-            ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8)
-          [[ "$PUBLISH" != true ]] || names+=(CHASM_MANIFEST_KEY RELEASE_TOKEN)
-          for name in "${names[@]}"; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error::$name is not set in the release environment"
-              missing=1
-            fi
-          done
-          if [[ "$PUBLISH" == true ]] &&
-            grep -q 'pub const RELEASE_PUBLIC_KEY: Option<&str> = None;' crates/chasm-update/src/verify.rs; then
-            echo "::error::chasm has no release key compiled in (RELEASE_PUBLIC_KEY), so no build could install this release"
-            missing=1
-          fi
-          exit "$missing"
-
-  macos-build:
-    needs: preflight
-    runs-on: macos-15
-    timeout-minutes: 90
-    env:
-      CHASM_RELEASE: '1'
-      CHASM_BUILD_ID: ${{ needs.preflight.outputs.version }}
-      CHASM_BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - name: Install Rust
-        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-      # GPUI compiles its shaders with Xcode's Metal compiler, a separate
-      # download since Xcode 26.
-      - name: Check the Metal toolchain
-        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      # scripts/third-party-licenses generates THIRD_PARTY_LICENSES with it,
-      # and a release fails without it.
-      - name: Install cargo-about
-        run: cargo install cargo-about --locked --features cli --version 0.9.3
-      # Without the update-test feature: scripts/verify-macos-release checks
-      # the binaries for it. Signed ad hoc here, for real in macos-sign.
-      - name: Build Chasm.app
-        run: CHASM_SIGNING_IDENTITY=- scripts/package --no-symbols --out "$RUNNER_TEMP/unsigned"
-      - name: Pack the bundle and its debug symbols
-        run: |
-          mkdir dist
-          COPYFILE_DISABLE=1 /usr/bin/tar -czf dist/unsigned.tar.gz -C "$RUNNER_TEMP/unsigned" Chasm.app
-          dsyms=()
-          while IFS= read -r name; do
-            [[ ! -d "target/release/$name.dSYM" ]] || dsyms+=("$name.dSYM")
-          done < <(scripts/bundle-files --names)
-          # target/release/NAME.dSYM links to deps/; -h packs what it
-          # points at.
-          dsym="dist/chasm-$CHASM_BUILD_ID-macos-aarch64-dsym.tar.gz"
-          COPYFILE_DISABLE=1 /usr/bin/tar -czhf "$dsym" -C target/release "${dsyms[@]}"
-          for name in "${dsyms[@]}"; do
-            if ! /usr/bin/tar -tzf "$dsym" | grep -q "^$name/Contents/Resources/DWARF/."; then
-              echo "::error::$dsym has no debug symbols for $name"
-              exit 1
-            fi
-          done
-          ls -l dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: macos-unsigned
-          path: dist/
-          if-no-files-found: error
-
-  macos-sign:
-    needs: [preflight, macos-build]
-    runs-on: macos-15
-    timeout-minutes: 90
-    environment: release
-    env:
-      VERSION: ${{ needs.preflight.outputs.version }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: macos-unsigned
-          path: unsigned
-      # --xattrs: bsdtar restores extended attributes only for root by
-      # default, and chasm-file-picker's signature is one.
-      - name: Unpack
-        run: |
-          mkdir "$RUNNER_TEMP/app"
-          /usr/bin/tar --xattrs -xzf unsigned/unsigned.tar.gz -C "$RUNNER_TEMP/app"
-      - name: Sign
-        env:
-          APPLE_DEVELOPER_ID_CERT_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_BASE64 }}
-          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
-        run: scripts/sign-macos-release "$RUNNER_TEMP/app/Chasm.app"
-      - name: Notarize and staple
-        timeout-minutes: 75
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        run: scripts/notarize-macos-release "$RUNNER_TEMP/app/Chasm.app"
-      # bsdtar keeps chasm-file-picker's signature, which lives in extended
-      # attributes, as PAX records; see dev/releasing.md.
-      - name: Pack
-        run: |
-          mkdir dist
-          archive="chasm-$VERSION-macos-aarch64.tar.gz"
-          COPYFILE_DISABLE=1 /usr/bin/tar -czf "dist/$archive" -C "$RUNNER_TEMP/app" Chasm.app
-          mv "unsigned/chasm-$VERSION-macos-aarch64-dsym.tar.gz" dist/
-          cd dist
-          for file in *.tar.gz; do shasum -a 256 "$file" >"$file.sha256"; done
-          ls -l
-      # What a download and the updater get: only Chasm.app's directories
-      # and regular files, signed, notarized and stapled.
-      - name: Check the archive
-        run: |
-          archive="dist/chasm-$VERSION-macos-aarch64.tar.gz"
-          python3 -I -c '
-          import sys, tarfile
-          for m in tarfile.open(sys.argv[1]):
-              if not (m.isdir() or m.isreg()) or not (m.name == "Chasm.app" or m.name.startswith("Chasm.app/")):
-                  sys.exit(f"unexpected archive entry: {m.name}")
-          ' "$archive"
-          mkdir check
-          /usr/bin/tar --xattrs -xzf "$archive" -C check
-          diff -r "$RUNNER_TEMP/app/Chasm.app" check/Chasm.app
-          scripts/verify-macos-release --notarized check/Chasm.app
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release-macos
-          path: dist/
-          if-no-files-found: error
-
-  # Compiles chasm-release, so it runs apart from the release environment.
-  macos-verify:
-    needs: [preflight, macos-sign]
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      VERSION: ${{ needs.preflight.outputs.version }}
-      BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - name: Install Rust
-        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-      - uses: actions/download-artifact@v8
-        with:
-          name: release-macos
-          path: dist
-      # What the updater checks before it installs the archive, with its
-      # own extractor and checks: the stable bundle of this version and
-      # build, signed to the release requirement, every binary printing
-      # the version.
-      - name: Verify the archive as the updater does
-        run: |
-          cargo build --release --locked -p chasm-release
-          target/release/chasm-release verify-archive "dist/chasm-$VERSION-macos-aarch64.tar.gz" \
-            --version "$VERSION" --build-seq "$BUILD_SEQ"
-
-  linux:
-    needs: preflight
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    env:
-      VERSION: ${{ needs.preflight.outputs.version }}
-      BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - name: Install Rust
-        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-      # scripts/third-party-licenses generates THIRD_PARTY_LICENSES with it,
-      # and a release fails without it.
-      - name: Install cargo-about
-        run: cargo install cargo-about --locked --features cli --version 0.9.3
-      # Only chasm's own build is a release build: chasm-release, built on
-      # the host below, is a tool and has no release version.
-      - name: Build in the pinned Ubuntu 22.04 container
-        env:
-          CHASM_RELEASE: '1'
-        run: |
-          podman --version
-          scripts/release-linux build "$VERSION" "$BUILD_SEQ"
-      # What chasm-app links, so it can run --version here.
-      - name: Install the app's libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libfontconfig1 libfreetype6 \
-            libwayland-client0 libwayland-cursor0 libx11-xcb1 libxkbcommon-x11-0 libvulkan1 libegl1
-      # A release build is plain X.Y.Z and never has the update-test
-      # feature, whose code alone reads CHASM_UPDATE_PUBKEY.
-      - name: Check the binaries
-        run: |
-          archive="target/linux-release/chasm-$VERSION-linux-x86_64.tar.gz"
-          mkdir "$RUNNER_TEMP/tree"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/tree"
-          tree="$RUNNER_TEMP/tree/chasm-linux"
-          (cd "$tree" && sha256sum -c --quiet SHA256SUMS)
-          for name in chasm chasmd chasm-shim chasm-app; do
-            if grep -aq CHASM_UPDATE_PUBKEY "$tree/$name"; then
-              echo "::error::$name was built with the update-test feature"
-              exit 1
-            fi
-            printed="$(env -i PATH=/usr/bin:/bin HOME="$HOME" CHASM_CHANNEL=release-check \
-              "$tree/$name" --version </dev/null)"
-            if [[ "$printed" != "$name $VERSION" ]]; then
-              echo "::error::$name --version printed \"$printed\", not \"$name $VERSION\""
-              exit 1
-            fi
-          done
-      # What the updater checks before it installs the archive, with its
-      # own extractor and checks.
-      - name: Verify the archive as the updater does
-        run: |
-          cargo build --release --locked -p chasm-release
-          target/release/chasm-release verify-archive \
-            "target/linux-release/chasm-$VERSION-linux-x86_64.tar.gz" \
-            --version "$VERSION" --build-seq "$BUILD_SEQ"
-      - name: Download the previous release
-        id: previous
+        run: scripts/release-version
+      - name: Look at the platform runs
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          # The latest release's tag, nothing when there is none yet; any
-          # other failure fails the step.
-          latest_tag() {
-            local out
-            if out="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1)"; then
-              printf '%s\n' "$out"
-            elif [[ "$out" != *"(HTTP 404)"* ]]; then
-              echo "::error::cannot look up the latest release: $out" >&2
-              return 1
-            fi
-          }
-          previous="$(latest_tag)"
-          older="$(printf '%s\n%s\n' "${previous#v}" "$VERSION" | sort -V | head -1)"
-          if [[ -z "$previous" || "${previous#v}" == "$VERSION" || "$older" != "${previous#v}" ]]; then
-            echo "no earlier release to upgrade from (latest: ${previous:-none})"
-            exit 0
-          fi
-          mkdir "$RUNNER_TEMP/previous"
-          gh release download "$previous" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/previous" \
-            --pattern 'chasm-*-linux-x86_64.tar.gz' --pattern 'chasm-*-linux-x86_64.tar.gz.sha256'
-          echo "archive=$RUNNER_TEMP/previous/chasm-${previous#v}-linux-x86_64.tar.gz" >>"$GITHUB_OUTPUT"
-      - name: Check the upgrade from the previous release
-        if: steps.previous.outputs.archive != ''
-        env:
-          OLD: ${{ steps.previous.outputs.archive }}
-        run: scripts/release-linux check "$OLD" "target/linux-release/chasm-$VERSION-linux-x86_64.tar.gz"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release-linux
-          path: |
-            target/linux-release/chasm-${{ needs.preflight.outputs.version }}-linux-x86_64.tar.gz
-            target/linux-release/chasm-${{ needs.preflight.outputs.version }}-linux-x86_64.tar.gz.sha256
-          if-no-files-found: error
-
-  windows:
-    needs: preflight
-    runs-on: windows-2025
-    timeout-minutes: 90
-    env:
-      CHASM_BUILD_ID: ${{ needs.preflight.outputs.version }}
-      CHASM_BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - run: cargo install cargo-about --locked --features cli --version 0.9.3
-      - run: python scripts/release-windows.py
-      - name: Test installation and removal on Windows PowerShell
-        shell: powershell
-        run: ./scripts/test-windows-install.ps1
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release-windows
-          path: |
-            target/windows-release/*.tar.gz
-            target/windows-release/*.tar.gz.sha256
-          if-no-files-found: error
+        run: scripts/release-publication gate
 
   release:
-    needs: [preflight, macos-verify, linux, windows]
+    needs: [gate, macos, linux, windows]
+    if: >-
+      !cancelled() && (needs.gate.outputs.state == 'ready' ||
+      (needs.macos.result == 'success' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
     permissions:
       contents: write
+      actions: read
     # One release job at a time in the repository, whatever the tag, so
     # each reads which release is latest after the one before it published.
+    # The others queue: by default a third would cancel the second.
     concurrency:
       group: release-publish
-      cancel-in-progress: false
-    env:
-      VERSION: ${{ needs.preflight.outputs.version }}
-      BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
-      PUBLISH: ${{ needs.preflight.outputs.publish }}
+      queue: max
+    outputs:
+      state: ${{ steps.gate.outputs.state }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Install Rust
-        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-      - name: Build chasm-release
-        run: cargo build --release --locked -p chasm-release
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: release-*
-          path: dist
-          merge-multiple: true
+      - name: Check the version and changelog
+        id: version
+        run: scripts/release-version
+      # Again, now that no other release job runs: one may have published
+      # this tag meanwhile, and a rerun of this job looks afresh.
+      - name: Look at the platform runs
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-publication gate
+      - name: Download the platforms' artifacts
+        if: steps.gate.outputs.state == 'ready'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-publication fetch platforms --version "$VERSION"
       - name: Collect the assets
-        run: |
-          cp CHANGELOG.md dist/
-          if ! grep -q "^## v$VERSION (" dist/CHANGELOG.md; then
-            # Not published (preflight checked): date Unreleased in the copy.
-            awk -v heading="## v$VERSION ($(date -u +%Y-%m-%d))" '
-              NR == 3 && $0 == "## Unreleased" { print; print ""; print heading; next }
-              { print }' CHANGELOG.md >dist/CHANGELOG.md
-          fi
-          expected="$(printf '%s\n' CHANGELOG.md \
-            "chasm-$VERSION-windows-x86_64.tar.gz" "chasm-$VERSION-windows-x86_64.tar.gz.sha256" \
-            "chasm-$VERSION-linux-x86_64.tar.gz" "chasm-$VERSION-linux-x86_64.tar.gz.sha256" \
-            "chasm-$VERSION-macos-aarch64-dsym.tar.gz" "chasm-$VERSION-macos-aarch64-dsym.tar.gz.sha256" \
-            "chasm-$VERSION-macos-aarch64.tar.gz" "chasm-$VERSION-macos-aarch64.tar.gz.sha256" | LC_ALL=C sort)"
-          actual="$(cd dist && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort)"
-          if [[ "$actual" != "$expected" ]]; then
-            echo "::error::unexpected release assets"
-            diff <(echo "$expected") <(echo "$actual") || true
-            exit 1
-          fi
-          (cd dist && sha256sum -c ./*.sha256)
+        if: steps.gate.outputs.state == 'ready'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/release-publication collect platforms dist --version "$VERSION"
       # A publishing run signs with the release key chasm verifies, which
       # chasm-release enforces. Any other run never sees that key: it signs
       # with a key made for the run alone, whose public half the log
       # prints, so its assets verify only where that key is given
       # (CHASM_UPDATE_PUBKEY).
       - name: Write and sign the manifest
+        if: steps.gate.outputs.state == 'ready'
         env:
-          CHASM_MANIFEST_KEY: ${{ needs.preflight.outputs.publish == 'true' && secrets.CHASM_MANIFEST_KEY || '' }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_SEQ: ${{ steps.version.outputs.build_seq }}
+          PUBLISH: ${{ steps.version.outputs.publish }}
+          CHASM_MANIFEST_KEY: ${{ steps.version.outputs.publish == 'true' && secrets.CHASM_MANIFEST_KEY || '' }}
         run: |
           args=()
           if [[ "$PUBLISH" == true ]]; then
@@ -431,29 +134,24 @@ jobs:
             (umask 077 && printf '%s\n' "$CHASM_MANIFEST_KEY" >"$key")
           else
             echo "this run's manifest key:"
-            target/release/chasm-release keygen "$RUNNER_TEMP/run-key"
+            platforms/tool/chasm-release keygen "$RUNNER_TEMP/run-key"
             key="$RUNNER_TEMP/run-key/chasm-release.key"
             trap 'rm -rf "$RUNNER_TEMP/run-key"' EXIT
             args+=(--test-key)
           fi
-          target/release/chasm-release manifest dist --version "$VERSION" --build-seq "$BUILD_SEQ" \
+          platforms/tool/chasm-release manifest dist --version "$VERSION" --build-seq "$BUILD_SEQ" \
             --key "$key" ${args[@]+"${args[@]}"}
           cat dist/manifest.json
       # Version-less copies of the platform archives, for install
       # instructions that use releases/latest/download/NAME. The manifest
       # and the updater use only the versioned names.
       - name: Add the version-less archive names
-        working-directory: dist
-        run: |
-          for platform in macos-aarch64 linux-x86_64 windows-x86_64; do
-            versioned="chasm-$VERSION-$platform.tar.gz"
-            alias="chasm-$platform.tar.gz"
-            cp "$versioned" "$alias"
-            hash="$(awk '{ print $1 }' "$versioned.sha256")"
-            printf '%s  %s\n' "$hash" "$alias" >"$alias.sha256"
-            sha256sum -c "$alias.sha256"
-          done
+        if: steps.gate.outputs.state == 'ready'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/release-publication aliases dist --version "$VERSION"
       - uses: actions/upload-artifact@v7
+        if: steps.gate.outputs.state == 'ready'
         with:
           name: release-assets
           path: dist/
@@ -461,43 +159,25 @@ jobs:
       # A draft until every asset is up, so releases/latest never points at
       # a release without its manifest.
       - name: Publish the GitHub release
-        if: needs.preflight.outputs.publish == 'true'
+        if: steps.gate.outputs.state == 'ready' && steps.version.outputs.publish == 'true'
         env:
+          VERSION: ${{ steps.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="v$VERSION"
-          awk -v heading="## $tag (" '
-            index($0, heading) == 1 { found = 1; next }
-            found && /^## / { exit }
-            found { print }' dist/CHANGELOG.md >"$RUNNER_TEMP/notes.md"
-          # The latest release's tag, nothing when there is none yet; any
-          # other failure fails the step.
-          latest_tag() {
-            local out
-            if out="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1)"; then
-              printf '%s\n' "$out"
-            elif [[ "$out" != *"(HTTP 404)"* ]]; then
-              echo "::error::cannot look up the latest release: $out" >&2
-              return 1
-            fi
-          }
-          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
-          # An older release published after a newer one doesn't take
-          # latest from it.
-          latest="$(latest_tag)"
-          newest="$(printf '%s\n%s\n' "${latest#v}" "$VERSION" | sort -V | tail -1)"
-          make_latest=true
-          [[ -z "$latest" || "$newest" == "$VERSION" ]] || make_latest=false
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$make_latest"
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY"
+        run: scripts/release-publication publish dist --version "$VERSION"
 
+  # Also when the release was out already, in case an earlier run stopped
+  # before this job.
   update-tap:
-    needs: [preflight, release]
-    if: needs.preflight.outputs.publish == 'true'
+    needs: [gate, release]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && !contains(github.ref_name, '-') &&
+      (needs.gate.outputs.state == 'published' ||
+      (needs.release.result == 'success' && needs.release.outputs.state != 'waiting'))
     runs-on: ubuntu-latest
     environment: release
-    concurrency: update-homebrew-tap
+    concurrency:
+      group: update-homebrew-tap
+      queue: max
     steps:
       - uses: actions/checkout@v5
         with:

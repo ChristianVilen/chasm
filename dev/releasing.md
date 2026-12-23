@@ -1,9 +1,9 @@
 # Releasing and self-update
 
 Chasm updates itself from GitHub releases on `raine/chasm`
-(`crates/chasm-update`). Releases are built, signed and published by
-`.github/workflows/release.yml` when a `vX.Y.Z` tag is pushed; nothing is
-built locally. This page covers the one-time setup, cutting a release, what
+(`crates/chasm-update`). When a `vX.Y.Z` tag is pushed, one GitHub workflow
+per platform builds it and `.github/workflows/release.yml` signs the
+manifest and publishes; nothing is built locally. This page covers the one-time setup, cutting a release, what
 the workflow does, what a release contains, and how to test the updater
 against a local feed.
 
@@ -66,9 +66,12 @@ Then add the secrets to the environment (`gh secret set NAME --env release
 | `CHASM_MANIFEST_KEY` | The contents of `chasm-release.key` |
 | `RELEASE_TOKEN` | GitHub token with Contents read and write access to `raine/homebrew-chasm` |
 
-The Apple values are the ones aven's release uses. The workflow's first job
-fails, naming the secret, when any of them is missing. Only publishing runs
-need `CHASM_MANIFEST_KEY` and `RELEASE_TOKEN`.
+The Apple values are the ones aven's release uses. The first job of
+`release-macos.yml` fails, naming the secret, when any of them is missing,
+those `release.yml` uses included. Only a `vX.Y.Z` tag needs
+`CHASM_MANIFEST_KEY` and `RELEASE_TOKEN`.
+
+`release.yml` runs at the tag it publishes, so the `v*` rule covers it too.
 
 ## Versions
 
@@ -139,12 +142,32 @@ git worktree remove ../chasm__worktrees/release-vX.Y.Z
 On a `main` checkout nothing else is merging into, `just release` prints
 `git push --atomic origin main vX.Y.Z` instead.
 
-Follow the run with `gh run watch`. If only `update-tap` fails, the release
-is already public. Fix the tap or token and rerun just the failed job with
-`gh run rerun RUN --failed`. For failures before publication, if the
-cause was transient (notarization timing out, say), rerun the failed jobs
-with `gh run rerun RUN --failed`. Otherwise fix it on `main` and release
-the next patch version.
+The tag starts three runs, `release-macos.yml`, `release-linux.yml` and
+`release-windows.yml`. When one fails for a transient reason (no runner,
+notarization timing out), retry it at once, whatever the others are doing:
+
+```sh
+gh run list --commit "$(git rev-parse 'vX.Y.Z^{commit}')"
+gh run rerun RUN --failed
+```
+
+Nothing else is needed: publication starts by itself once all three have
+succeeded. Fix any other failure on `main` and release the next patch
+version.
+
+Each platform that succeeds starts a run of `release.yml`. While another
+platform isn't done, that run ends green without publishing, and its summary
+says what it waits for. If the run that publishes fails, rerun its failed
+jobs the same way, or start it again:
+
+```sh
+gh workflow run release.yml --ref vX.Y.Z
+```
+
+Both are safe at any time. A publication that stopped halfway starts over
+from its draft, and a published release is left alone. If only `update-tap`
+fails, the release is already public: fix the tap or token and rerun that
+job.
 
 ### Checks before tagging
 
@@ -175,60 +198,125 @@ anything else. Windows workspace has no local equivalent; wait for it.
 
 ### Dry runs and test tags
 
-`gh workflow run release.yml --ref main` runs the whole workflow, including
-signing and notarization, without publishing. It builds the workspace
-version and dates `## Unreleased` in its copy of the changelog. A tag with a
-`-` (`v0.3.0-rc.1`, whose `0.3.0` must be the workspace version) does the
-same. Download the assets of such a run with `gh run download RUN -n
-release-assets`. These runs never use `CHASM_MANIFEST_KEY`: they sign the
-manifest with `--test-key` and a key `chasm-release keygen` makes for the
-run, whose public key the "Write and sign the manifest" step prints. Give
-it as `CHASM_UPDATE_PUBKEY` to an `update-test` build to install the assets.
+```sh
+gh workflow run release.yml --ref main
+```
 
-## What the workflow does
+builds, signs and notarizes every platform and writes the manifest without
+publishing. It builds the workspace version and dates `## Unreleased` in its
+copy of the changelog. All of it is one run, so all of it is the same commit
+even when `main` moves, but a platform can only be retried once the others
+are done. `gh workflow run release-linux.yml --ref main` tries one platform
+alone.
 
-1. **preflight** (`release` environment) checks the secrets, that the tag
-   is `v` plus the workspace version, and for a publishing run that the
-   changelog has the dated `## vX.Y.Z (YYYY-MM-DD)` heading and that Chasm
-   has a release key compiled in. It fixes `CHASM_BUILD_SEQ` for the other
-   jobs.
-2. **macos-build** (macos-15, arm64) runs `scripts/package --no-symbols`
-   as a release build, signed ad hoc, and packs the bundle and the binaries'
-   dSYMs. It has no secrets.
-3. **macos-sign** (`release` environment) compiles nothing. It signs with
+A tag with a `-` (`v0.3.0-rc.1`, whose `0.3.0` must be the workspace version)
+goes through the separate platform runs as a release does, and stops before
+publishing.
+
+Download the assets with `gh run download RUN -n release-assets`, where RUN
+is the run of `release.yml`. These runs never use `CHASM_MANIFEST_KEY`: they
+sign the manifest with `--test-key` and a key `chasm-release keygen` makes
+for the run, whose public key the "Write and sign the manifest" step prints.
+Give it as `CHASM_UPDATE_PUBKEY` to an `update-test` build to install the
+assets.
+
+## What the workflows do
+
+`scripts/release-version` runs first on every platform. It checks that the
+tag is `v` plus the workspace version, and for a `vX.Y.Z` tag that the
+changelog has the dated `## vX.Y.Z (YYYY-MM-DD)` heading and that Chasm has a
+release key compiled in. The version and `CHASM_BUILD_SEQ` come from the
+commit alone, so every platform gets the same.
+
+**`release-macos.yml`**
+
+1. **preflight** (`release` environment) checks the secrets.
+2. **build** (macos-15, arm64) runs `scripts/package --no-symbols` as a
+   release build, signed ad hoc, and packs the bundle, the binaries' dSYMs
+   and `chasm-release`. It has no secrets.
+3. **sign** (`release` environment) compiles nothing. It signs with
    `scripts/sign-macos-release`, notarizes and staples with
    `scripts/notarize-macos-release`, and packs `Chasm.app` with bsdtar. Then
    it checks that the archive holds only `Chasm.app`'s directories and
-   regular files and that the extracted copy passes
-   `scripts/verify-macos-release --notarized`.
-4. **macos-verify** (macos-15) runs `chasm-release verify-archive` on the
-   final macOS archive: the updater's extractor and the checks it makes
-   before installing (Info.plist, the release code signing requirement,
-   each binary's `--version`). It has no secrets.
-5. **linux** (ubuntu-22.04) runs `scripts/release-linux build` in the
-   pinned Ubuntu 22.04 container. It checks that each binary prints
-   `NAME X.Y.Z` for `--version` and lacks the `update-test` feature, and
-   runs `chasm-release verify-archive` on the archive (extraction,
-   `SHA256SUMS`, `--version`). When an earlier release exists,
-   `scripts/release-linux check` upgrades its Linux archive to the new one
-   with live sessions. It has no secrets.
-6. **windows** (windows-2025) runs `python scripts/release-windows.py`.
-   It checks all four executable versions with the updater's extractor,
-   then tests installation and removal under Windows PowerShell. The
-   archive is covered by the signed manifest. The executables have no
-   Authenticode signature.
-7. **release** (`release` environment) checks the exact set of assets and
-   their checksums, and writes and signs `manifest.json` with `chasm-release`
-   and `CHASM_MANIFEST_KEY`. Then it adds the version-less copies of the
-   platform archives and their checksums. It creates the GitHub release `vX.Y.Z` as a
-   draft, with the changelog section as its notes, and publishes it once
-   every asset is uploaded, marked latest unless a newer release exists. A
-   draft keeps `releases/latest` from pointing at a release without its
-   manifest. Only one release job runs at a time in the repository, and it
-   fails when it can't tell which release is latest.
-8. **update-tap** runs after publication and pushes the latest stable
+   regular files, that the extracted copy passes
+   `scripts/verify-macos-release --notarized`, and that the archive passes
+   `chasm-release verify-archive`: the updater's extractor and the checks it
+   makes before installing (Info.plist, the release code signing
+   requirement, each binary's `--version`).
+
+**`release-linux.yml`** (ubuntu-22.04, no secrets) runs `scripts/release-linux
+build` in the pinned Ubuntu 22.04 container. It checks that each binary
+prints `NAME X.Y.Z` for `--version` and lacks the `update-test` feature, and
+runs `chasm-release verify-archive` on the archive (extraction,
+`SHA256SUMS`, `--version`). When an earlier release exists,
+`scripts/release-linux check` upgrades its Linux archive to the new one with
+live sessions. It also hands `release.yml` its build of `chasm-release`.
+
+**`release-windows.yml`** (windows-2025, no secrets) runs `python
+scripts/release-windows.py`. It checks all four executable versions with the
+updater's extractor, then tests installation and removal under Windows
+PowerShell. The archive is covered by the signed manifest. The executables
+have no Authenticode signature.
+
+Each ends with **start-publication**, which starts `release.yml` at the tag.
+It may start workflows, so it has no secrets and checks nothing out.
+
+**`release.yml`**
+
+1. **gate** decides with `scripts/release-publication gate` whether every
+   platform's run has succeeded. It has no secrets.
+2. **release** (`release` environment) compiles nothing. It asks the gate
+   again, downloads the platforms' artifacts, checks the exact set of files
+   and their checksums, and writes and signs `manifest.json` with
+   `chasm-release` and `CHASM_MANIFEST_KEY`. Then it adds the version-less
+   copies of the platform archives and their checksums. It creates the
+   GitHub release `vX.Y.Z` as a draft, with the changelog section as its
+   notes, compares what GitHub stored with what it signed, and publishes it,
+   marked latest unless a newer release exists. A draft keeps
+   `releases/latest` from pointing at a release without its manifest. Only
+   one release job runs at a time in the repository; others queue.
+3. **update-tap** runs after publication and pushes the latest stable
    macOS archive's version and SHA-256 digest to `raine/homebrew-chasm`.
    Dry runs and prerelease tags skip this job.
+
+### How publication is gated
+
+GitHub reruns nothing in a run that is still going, which is why each
+platform has a run of its own.
+
+`release.yml` runs at the tag because `workflow_dispatch` uses the workflow
+file and scripts of the ref it is given. The tagged commit therefore decides
+how it is published. `workflow_run` would do the waiting itself, but always
+runs the default branch's workflow, which may have moved on. `GITHUB_TOKEN`
+may start a workflow only through `workflow_dispatch` and
+`repository_dispatch`.
+
+Every platform starts `release.yml` unconditionally. If each looked first
+whether the others were done, two finishing together could each see the other
+unfinished. The run that starts it is itself still ending, so the gate gives
+runs that only have `start-publication` left up to five minutes.
+
+For each platform the gate takes the newest run and requires this
+repository, the platform's workflow file, a push of this tag, this exact
+commit, and success in the latest attempt. The tag must still point at the
+commit. Artifacts are the newest of their name in that run, must match the
+digest GitHub recorded and hold exactly the expected files. The script
+downloads them itself because `actions/download-artifact` takes the highest
+ID for the newest, and IDs don't follow upload time.
+
+What happens otherwise:
+
+| Situation | Result |
+| --- | --- |
+| A platform is building, failed or was cancelled | Green run, nothing published. The platform's success starts it again |
+| Two platforms finish together | Both runs may pass the gate. Their release jobs run one after the other, and the second finds the release published |
+| A platform is rerun after publication | Nothing changes: its artifacts are ignored |
+| A publication stopped with a draft left | The next one deletes the draft, if GitHub Actions made it, and starts over. It refuses a person's draft |
+| The published release lacks assets or has others | Fails. A published release is never changed |
+| The tag moved or a platform has no run for this tag and commit | Fails |
+
+`just check` runs `scripts/test-release-publication`, which tests all this
+against a stand-in `gh`.
 
 ### macOS signing
 

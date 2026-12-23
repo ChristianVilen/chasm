@@ -28,7 +28,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "scripts/lib/third-party-licenses"
-# .github/workflows/release.yml installs this version.
+# The release-*.yml workflows install this version.
 CARGO_ABOUT = "0.9.3"
 INSTALL = f"cargo install cargo-about --locked --features cli --version {CARGO_ABOUT}"
 

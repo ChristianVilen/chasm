@@ -1,0 +1,149 @@
+# Builds the Linux release; see dev/releasing.md.
+#
+# A v* tag starts one run of each platform's workflow, so one can be retried
+# while the others still run. A run that succeeds starts release.yml at the
+# tag, which publishes once every platform's run has succeeded. For a dry
+# run release.yml calls this workflow instead. Started by hand it builds
+# this platform alone and starts nothing.
+name: Release Linux
+
+on:
+  push:
+    tags: ['v*']
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check the version and changelog
+        id: version
+        run: scripts/release-version
+      - name: Install Rust
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+      # scripts/third-party-licenses generates THIRD_PARTY_LICENSES with it,
+      # and a release fails without it.
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version 0.9.3
+      # Only chasm's own build is a release build: chasm-release, built on
+      # the host below, is a tool and has no release version.
+      - name: Build in the pinned Ubuntu 22.04 container
+        env:
+          CHASM_RELEASE: '1'
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_SEQ: ${{ steps.version.outputs.build_seq }}
+        run: |
+          podman --version
+          scripts/release-linux build "$VERSION" "$BUILD_SEQ"
+      # What chasm-app links, so it can run --version here.
+      - name: Install the app's libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1 libfreetype6 \
+            libwayland-client0 libwayland-cursor0 libx11-xcb1 libxkbcommon-x11-0 libvulkan1 libegl1
+      # A release build is plain X.Y.Z and never has the update-test
+      # feature, whose code alone reads CHASM_UPDATE_PUBKEY.
+      - name: Check the binaries
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          archive="target/linux-release/chasm-$VERSION-linux-x86_64.tar.gz"
+          mkdir "$RUNNER_TEMP/tree"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/tree"
+          tree="$RUNNER_TEMP/tree/chasm-linux"
+          (cd "$tree" && sha256sum -c --quiet SHA256SUMS)
+          for name in chasm chasmd chasm-shim chasm-app; do
+            if grep -aq CHASM_UPDATE_PUBKEY "$tree/$name"; then
+              echo "::error::$name was built with the update-test feature"
+              exit 1
+            fi
+            printed="$(env -i PATH=/usr/bin:/bin HOME="$HOME" CHASM_CHANNEL=release-check \
+              "$tree/$name" --version </dev/null)"
+            if [[ "$printed" != "$name $VERSION" ]]; then
+              echo "::error::$name --version printed \"$printed\", not \"$name $VERSION\""
+              exit 1
+            fi
+          done
+      # What the updater checks before it installs the archive, with its
+      # own extractor and checks.
+      - name: Verify the archive as the updater does
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_SEQ: ${{ steps.version.outputs.build_seq }}
+        run: |
+          cargo build --release --locked -p chasm-release
+          target/release/chasm-release verify-archive \
+            "target/linux-release/chasm-$VERSION-linux-x86_64.tar.gz" \
+            --version "$VERSION" --build-seq "$BUILD_SEQ"
+      - name: Download the previous release
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # The latest release's tag, nothing when there is none yet; any
+          # other failure fails the step.
+          latest_tag() {
+            local out
+            if out="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1)"; then
+              printf '%s\n' "$out"
+            elif [[ "$out" != *"(HTTP 404)"* ]]; then
+              echo "::error::cannot look up the latest release: $out" >&2
+              return 1
+            fi
+          }
+          previous="$(latest_tag)"
+          older="$(printf '%s\n%s\n' "${previous#v}" "$VERSION" | sort -V | head -1)"
+          if [[ -z "$previous" || "${previous#v}" == "$VERSION" || "$older" != "${previous#v}" ]]; then
+            echo "no earlier release to upgrade from (latest: ${previous:-none})"
+            exit 0
+          fi
+          mkdir "$RUNNER_TEMP/previous"
+          gh release download "$previous" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/previous" \
+            --pattern 'chasm-*-linux-x86_64.tar.gz' --pattern 'chasm-*-linux-x86_64.tar.gz.sha256'
+          echo "archive=$RUNNER_TEMP/previous/chasm-${previous#v}-linux-x86_64.tar.gz" >>"$GITHUB_OUTPUT"
+      - name: Check the upgrade from the previous release
+        if: steps.previous.outputs.archive != ''
+        env:
+          OLD: ${{ steps.previous.outputs.archive }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/release-linux check "$OLD" "target/linux-release/chasm-$VERSION-linux-x86_64.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: |
+            target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz
+            target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+      # release.yml writes the manifest with it, so that its jobs compile
+      # nothing.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-tool
+          path: target/release/chasm-release
+          if-no-files-found: error
+
+  # No checkout and no secrets: this job can start workflows. release.yml
+  # knows it by its name.
+  start-publication:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start release.yml at the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/dispatches" \
+            -f ref="$GITHUB_REF"
