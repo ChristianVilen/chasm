@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+"""Follows CI for a release candidate's commit, runs the local equivalents of
+its jobs when they are called for, and gives one verdict.
+
+    scripts/release-checks start SHA [--checkout DIR] [--retry-local]
+    scripts/release-checks status SHA [--checkout DIR] [--json]
+    scripts/release-checks stop SHA [--checkout DIR]
+
+`start` needs a clean checkout of SHA (the current directory's, or DIR). It
+starts a follower in the background and shows what changes until there is a
+verdict. The follower and the checks survive a closed terminal; run `start`
+again to watch them, or after a restart of the Mac to go on. A finished local
+result is kept. One that is worth nothing (interrupted, or its checkout
+changed) is run again, and a failed one only with --retry-local.
+`stop` ends the follower and the local checks. Nothing here changes anything
+on GitHub.
+
+Exit status: 0 pass, 1 fail, 75 wait, 2 usage or can't tell. `start` exits
+with 75 when nothing will change without someone rerunning a job.
+
+When a local check starts
+    On the Linux worker: with CI. On this Mac: once the hosted macOS job has
+    waited POOR_CAPACITY_S for a runner, or was cancelled for want of one.
+
+When a local pass counts
+    Only for a hosted job that never ran because it waited LIMIT_S for a
+    runner, whether it still waits or GitHub gave up on it. A job on a runner
+    decides by its own result, and a hosted failure stands until a rerun of
+    that job passes.
+
+`status --json` prints:
+
+    {"sha": "...", "verdict": "pass | wait | fail",
+     "runs": [{"id": 1, "attempt": 2, "url": "..."}],
+     "jobs": [{"name": "Desktop app",
+               "hosted": {"state": "...", "queued_s": 0, "url": "..."},
+               "local": {"state": "none | running | passed | failed",
+                         "log": "..."},
+               "accepted_by": "hosted | local | null",
+               "reason": "..."}]}
+
+lib/ci_runs.py describes the hosted states. A job GitHub doesn't list yet is
+`queued` with a null URL. When it can't tell (GitHub doesn't answer, or CI's
+jobs aren't the ones in CHECKS), `status` prints no JSON, says why on stderr
+and exits with 2.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import ci_runs
+from ci_runs import GhError
+
+WORKFLOW = "ci.yml"
+
+# How long a hosted job must have waited for a runner before a local pass can
+# stand in for it. GitHub cancels a job that got none after the same time.
+LIMIT_S = 15 * 60
+
+# GitHub gives a macOS job a runner within a minute or, when it has none to
+# spare, after about 5 or 10 minutes or never. Two minutes tells the two
+# apart.
+POOR_CAPACITY_S = 2 * 60
+
+WORKER, MAC = "worker", "mac"
+MAC_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "RROUTE": "0"}
+NEXTEST = ["scripts/nextest", "--target-dir", "target/test", "--all-targets",
+           "--locked", "--no-fail-fast"]
+
+
+def on_worker(recipe):
+    return {"where": WORKER, "env": {"RROUTE": "1"}, "commands": [["just", recipe]]}
+
+
+# CI's jobs and their local equivalents, None for a job without one. Each
+# place runs one check at a time, in this order. `lint_by` names the checks
+# whose clippy-darwin does the job's lint step, which must have passed too.
+CHECKS = {
+    "Full checks": on_worker("check-all"),
+    "Desktop app (Linux)": on_worker("check-app"),
+    "Public shell fixtures (macos-latest)": {
+        "where": MAC, "env": MAC_ENV,
+        "commands": [["just", "shellcheck"],
+                     ["scripts/test-chasm-file-picker"],
+                     ["scripts/test-install-sh"],
+                     ["python3", "-I", "scripts/test-linux-install"]],
+        # Without these the file picker's test skips itself and passes.
+        "tools": ["fd", "fzf"]},
+    "Desktop app": {
+        "where": MAC, "env": MAC_ENV,
+        "commands": [["scripts/with-gpui-packages", *NEXTEST], NEXTEST],
+        "lint_by": ["Full checks", "Desktop app (Linux)"]},
+    "Public shell fixtures (ubuntu-latest)": None,
+    "Windows workspace": None,
+}
+
+# Statuses that mean the command didn't get to check anything: the worker
+# lacks its tools (78), rroute couldn't reach it (125), or the command
+# couldn't be started (126, 127).
+NOT_RUN = {78, 125, 126, 127}
+
+EXIT = {"pass": 0, "fail": 1, "wait": 75}
+# RELEASE_CHECKS_POLL_S is for the tests.
+POLL_S = float(os.environ.get("RELEASE_CHECKS_POLL_S") or 30)
+WATCH_S = min(5, POLL_S)
+# How many polls in a row may fail, or find no CI run, before giving up.
+PATIENCE = 40
+
+
+class CheckError(Exception):
+    """What keeps this script from giving a verdict."""
+
+
+def git(checkout, *args):
+    # Without optional locks, watching the checkout can't disturb Git
+    # commands the checks run in it.
+    done = subprocess.run(["git", "--no-optional-locks", *args], cwd=checkout,
+                          text=True, capture_output=True)
+    if done.returncode:
+        raise CheckError(f"git {args[0]}: {done.stderr.strip()}")
+    return done.stdout.rstrip("\n")
+
+
+# Hosted jobs
+
+def workflow_jobs(text):
+    """The names of the jobs in ci.yml, whose layout it relies on. Anything
+    it doesn't understand is an error."""
+    _, found, body = text.partition("\njobs:\n")
+    blocks = re.split(r"(?m)^  ([\w-]+):[ ]*$", body)[1:]
+    if not found or not blocks:
+        raise CheckError(f"can't find the jobs in {WORKFLOW}")
+    names = []
+    for job, block in zip(blocks[::2], blocks[1::2]):
+        name = re.search(r"(?m)^    name: (.+)$", block)
+        name = name[1].strip().strip("'\"") if name else job
+        if re.search(r"(?m)^      matrix:", block):
+            axes = re.findall(r"(?m)^        ([\w-]+): *(.*)$", matrix_lines(block))
+            if len(axes) != 1 or not re.fullmatch(r"\[.+\]", axes[0][1]):
+                raise CheckError(f"can't read the matrix of {WORKFLOW}'s {job}")
+            axis, values = axes[0]
+            expanded = [re.sub(r"\$\{\{ *matrix\." + axis + r" *\}\}", v.strip(), name)
+                        for v in values[1:-1].split(",")]
+        else:
+            expanded = [name]
+        if any("${{" in n for n in expanded) or len(set(expanded)) != len(expanded):
+            raise CheckError(f"can't tell the name of {WORKFLOW}'s {job}")
+        names += expanded
+    return names
+
+
+def matrix_lines(block):
+    after = block.split("\n      matrix:\n", 1)[-1]
+    return re.match(r"(?: {8}.*\n|\s*\n)*", after)[0]
+
+
+def check_table(checkout, sha):
+    """Fails unless CHECKS has exactly the jobs of the commit's ci.yml."""
+    text = git(checkout, "show", f"{sha}:.github/workflows/{WORKFLOW}")
+    jobs = set(workflow_jobs(text))
+    if jobs != set(CHECKS):
+        raise CheckError(
+            f"{WORKFLOW} at {sha[:9]} and CHECKS in scripts/release-checks name "
+            f"different jobs: {', '.join(sorted(jobs ^ set(CHECKS)))}")
+
+
+# Which of a job's states on several runs of the same commit decides. A
+# failure counts whatever the other runs say, and so does one whose rerun
+# hasn't passed yet.
+RANK = ["failed", "unresolved", "passed", "running", "queued", "never_ran", "cancelled"]
+
+
+def hosted_jobs(runs):
+    """CI's jobs by name, None for one GitHub doesn't list yet."""
+    hosted = dict.fromkeys(CHECKS)
+
+    def rank(job):
+        unresolved = job["state"] not in ("passed", "failed") and job["failed_attempts"]
+        return RANK.index("unresolved" if unresolved else job["state"])
+
+    for run in runs:
+        for job in run["jobs"]:
+            name = job["name"]
+            if name not in CHECKS:
+                raise CheckError(f"CI ran a job CHECKS doesn't know: {name!r} ({run['url']})")
+            if hosted[name] is None or rank(job) < rank(hosted[name]):
+                hosted[name] = job
+    missing = [name for name, job in hosted.items() if job is None]
+    if missing and runs and all(run["completed"] for run in runs):
+        raise CheckError(f"CI finished without the job {missing[0]!r} ({runs[0]['url']})")
+    return hosted
+
+
+# Local results
+#
+# They are in the repository's common Git directory, so every worktree sees
+# them: release-checks/SHA/JOB.json is a check's result, written when it
+# starts and again when it ends, and JOB.lock is held while it runs. A lock
+# goes with its process, so a result without an end whose lock is free was
+# interrupted. mac.lock and worker.lock let one check run at each place,
+# whichever commit it is for.
+
+class Store:
+    def __init__(self, checkout, sha):
+        common = git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        self.root = Path(common) / "release-checks"
+        self.dir = self.root / sha
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+    def path(self, name, suffix):
+        return self.dir / (re.sub(r"\W+", "-", name.lower()).strip("-") + suffix)
+
+    def load(self, name):
+        try:
+            return json.loads(self.path(name, ".json").read_text())
+        except FileNotFoundError:
+            return None
+        except ValueError as error:
+            raise CheckError(f"{self.path(name, '.json')}: {error}") from error
+
+    def save(self, name, record):
+        path = self.path(name, ".json")
+        part = path.with_suffix(".part")
+        part.write_text(json.dumps(record, indent=2) + "\n")
+        part.replace(path)
+
+    def local(self, name, idle=False):
+        """The state of a job's local check: `state`, `log` and a `note`
+        on why a result is worth nothing. `idle` says that the caller holds
+        the check's lock."""
+        record = self.load(name)
+        if record and "exit" not in record and not idle:
+            if locked(self.path(name, ".lock")):
+                return {"state": "running", "log": record["log"], "note": None}
+            # It may have ended between the two looks.
+            record = self.load(name)
+        if not record:
+            return {"state": "none", "log": None, "note": None}
+        note = None
+        if "exit" not in record:
+            note = "the local run was interrupted"
+        elif record["spoiled"]:
+            note = f"the local result doesn't count: {record['spoiled']}"
+        elif record["check"] != CHECKS[name]:
+            note = "the local result is from other commands"
+        elif record["exit"] in NOT_RUN:
+            note = f"the local check couldn't run (exit status {record['exit']})"
+        state = "none" if note else "failed" if record["exit"] else "passed"
+        return {"state": state, "log": record["log"], "note": note}
+
+
+def take(path, wait_s=0.0):
+    """Locks `path` for this process. Returns None if another holds it."""
+    # Not truncated, as it holds the PID of the process that has it.
+    file = open(path, "a+")
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                file.close()
+                return None
+            time.sleep(0.05)
+    file.truncate(0)
+    file.write(str(os.getpid()))
+    file.flush()
+    return file
+
+
+def locked(path):
+    try:
+        file = open(path)
+    except FileNotFoundError:
+        return False
+    with file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+# The verdict
+
+def minutes(seconds):
+    return f"{int(seconds // 60)} min {int(seconds % 60)} s"
+
+
+def judge(name, hosted, local, lint):
+    """(`hosted`, `local`, None or "fail", and the reason) for one job.
+    `lint` names the job's lint checks that haven't passed locally."""
+    if hosted is None:
+        return None, "GitHub doesn't list the job yet"
+    state, waited = hosted["state"], minutes(hosted["queued_s"])
+    extra = f"; {local['note']}" if local["note"] else ""
+    if state == "passed":
+        again = hosted["failed_attempts"]
+        text = f"passed on GitHub in attempt {hosted['attempt']}"
+        if again:
+            text += f" after failing in attempt {', '.join(map(str, again))}"
+        if local["state"] in ("passed", "failed"):
+            text += f"; the local run {local['state']} and wasn't needed"
+        return "hosted", text
+    if state == "failed":
+        also = ", whatever the local pass says" if local["state"] == "passed" else ""
+        return "fail", f"ran and failed on GitHub{also}"
+    if hosted["failed_attempts"]:
+        text = f"failed on GitHub in attempt {hosted['failed_attempts'][-1]}"
+        if state in ("queued", "running"):
+            return None, f"{text}; its rerun decides, no local pass can"
+        return "fail", f"{text} and its rerun didn't finish"
+    if state == "running":
+        also = ("; the local pass doesn't count for a job that runs"
+                if local["state"] == "passed" else extra)
+        return None, f"running on GitHub after {waited} in the queue{also}"
+    if state == "cancelled":
+        return None, "cancelled on GitHub while it ran; rerun it there"
+
+    # It hasn't run.
+    given_up = state == "never_ran"
+    text = f"no runner in {waited}"
+    if hosted["queued_s"] < LIMIT_S or hosted["conclusion"] == "skipped":
+        if given_up:
+            return None, (f"{hosted['conclusion']} on GitHub before it got a runner, "
+                          "but not for want of one; rerun it there")
+        also = "; the local pass counts after 15 min" if local["state"] == "passed" else extra
+        return None, f"queued on GitHub for {waited}{also}"
+    if CHECKS[name] is None:
+        rerun = "rerun it on GitHub" if given_up else "wait for it"
+        return None, f"{text} and no local equivalent; {rerun}"
+    if local["state"] == "passed":
+        if lint:
+            return None, (f"{text}; passed locally, but its lint step needs a local "
+                          f"pass of {' and '.join(lint)}")
+        return "local", f"{text}; the same commands passed locally on this commit"
+    if local["state"] == "failed":
+        text += "; the local run failed (start --retry-local repeats it)"
+        return ("fail" if given_up else None), text
+    if local["state"] == "running":
+        return None, f"{text}; running locally"
+    return None, f"{text}; needs a local pass{extra}"
+
+
+def make_report(sha, runs, hosted, local):
+    jobs, failed = [], False
+    for name, check in CHECKS.items():
+        lint = [n for n in (check or {}).get("lint_by", ())
+                if local[n]["state"] != "passed"]
+        decided, reason = judge(name, hosted[name], local[name], lint)
+        failed |= decided == "fail"
+        job = hosted[name] or {"state": "queued", "queued_s": 0, "url": None}
+        jobs.append({
+            "name": name,
+            "hosted": {key: job[key] for key in ("state", "queued_s", "url")},
+            "local": {key: local[name][key] for key in ("state", "log")},
+            "accepted_by": None if decided == "fail" else decided,
+            "reason": reason,
+        })
+    verdict = ("fail" if failed else
+               "pass" if all(job["accepted_by"] for job in jobs) else "wait")
+    return {"sha": sha, "verdict": verdict,
+            "runs": [{key: run[key] for key in ("id", "attempt", "url")} for run in runs],
+            "jobs": jobs}
+
+
+def called_for(hosted, local):
+    """The jobs whose local check should start now, in order."""
+    def may_count(job):
+        return job and not job["failed_attempts"]
+
+    def lacks_runner(job):
+        if not may_count(job) or job["conclusion"] == "skipped":
+            return False
+        limit = {"queued": POOR_CAPACITY_S, "never_ran": LIMIT_S}.get(job["state"])
+        return limit is not None and job["queued_s"] >= limit
+
+    wanted = {name for name, check in CHECKS.items()
+              if check and check["where"] == MAC and lacks_runner(hosted[name])}
+    lint = {n for name in wanted for n in CHECKS[name].get("lint_by", ())}
+    for name, check in CHECKS.items():
+        if check and check["where"] == WORKER:
+            job = hosted[name]
+            if name in lint or lacks_runner(job) or (
+                    may_count(job) and job["state"] in ("queued", "running")):
+                wanted.add(name)
+    # Any record keeps a check from starting again; `start` removes those
+    # worth nothing.
+    return [name for name in CHECKS if name in wanted
+            and local[name]["state"] == "none" and not local[name]["note"]]
+
+
+class Snapshot:
+    """What GitHub and the local results say now."""
+
+    def __init__(self, checkout, sha, store):
+        ids = ci_runs.runs_of_commit(WORKFLOW, sha, checkout)
+        self.runs = [ci_runs.read_run(run, checkout) for run in ids]
+        self.hosted = hosted_jobs(self.runs)
+        self.local = {name: store.local(name) for name in CHECKS}
+        self.report = make_report(sha, self.runs, self.hosted, self.local)
+        self.verdict = self.report["verdict"]
+        self.startable = []
+        self.problem = None
+        if self.verdict == "wait":
+            self.startable = called_for(self.hosted, self.local)
+        if self.startable:
+            self.problem = spoiled(checkout, sha)
+            if self.problem:
+                self.startable = []
+
+    def unsettled(self):
+        """Whether something may still change by itself."""
+        return (not self.runs or not all(run["completed"] for run in self.runs)
+                or bool(self.startable)
+                or any(job["state"] == "running" for job in self.local.values()))
+
+
+def snapshots(checkout, sha, store):
+    """A Snapshot per poll. Gives up when GitHub stays unreadable or has no
+    run for the commit."""
+    failures = empty = 0
+    while True:
+        try:
+            snapshot = Snapshot(checkout, sha, store)
+        except GhError as error:
+            failures += 1
+            say(f"can't read GitHub ({failures} of {PATIENCE}): {error}")
+            if failures >= PATIENCE:
+                raise
+        else:
+            failures = 0
+            empty = 0 if snapshot.runs else empty + 1
+            yield snapshot
+            if empty >= PATIENCE:
+                raise CheckError(f"GitHub has no {WORKFLOW} run for {sha}; is it pushed?")
+        time.sleep(POLL_S)
+
+
+# The follower and the checks it starts
+
+def spawn(checkout, sha, log, *command):
+    """Runs this script detached, so it outlives the terminal."""
+    with open(log, "a") as output:
+        return subprocess.Popen(
+            [sys.executable, "-I", os.path.abspath(__file__), *command, sha,
+             "--checkout", str(checkout)],
+            cwd=checkout, stdin=subprocess.DEVNULL, stdout=output,
+            stderr=output, start_new_session=True)
+
+
+def follow(checkout, sha, store):
+    """Starts local checks as they are called for until nothing is left to
+    follow. One runs per commit."""
+    lock = take(store.path("follower", ".lock"), 2)
+    if lock is None:
+        return
+    for now in snapshots(checkout, sha, store):
+        for where in (WORKER, MAC):
+            name = next((n for n in now.startable if CHECKS[n]["where"] == where), None)
+            if not name or locked(store.root / f"{where}.lock"):
+                continue
+            say(f"starting {name} ({where})")
+            spawn(checkout, sha, store.dir / "follower.log", "_run", "--job", name)
+        if not now.unsettled():
+            say(f"nothing left to follow: {now.verdict}")
+            return
+
+
+def spoiled(checkout, sha):
+    """Why a result from this checkout wouldn't be the commit's, or None."""
+    head = git(checkout, "rev-parse", "HEAD")
+    if head != sha:
+        return f"the checkout moved to {head[:9]}"
+    changes = git(checkout, "status", "--porcelain", "--untracked-files=all")
+    if changes:
+        return f"the checkout has uncommitted changes ({changes.splitlines()[0].strip()})"
+    return None
+
+
+def head_moves(checkout):
+    """Grows when HEAD moves, even away and back."""
+    log = git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
+    return os.path.getsize(log) if os.path.exists(log) else 0
+
+
+def check_env(check):
+    """The caller's environment without its Chasm session, Git and nextest
+    settings, which CI lacks."""
+    dropped = re.compile(r"(CHASM|GIT|NEXTEST)_(?!TEST_SLOT)")
+    env = {k: v for k, v in os.environ.items() if not dropped.match(k)}
+    return env | check["env"]
+
+
+def run_check(checkout, sha, store, name):
+    """Runs one job's local check and records the result."""
+    check = CHECKS[name]
+    place = take(store.root / f"{check['where']}.lock", 2)
+    own = place and take(store.path(name, ".lock"), 2)
+    if not own or store.load(name):
+        return
+    moves = head_moves(checkout)
+    problem = spoiled(checkout, sha)
+    if problem:
+        return
+    log = store.path(name, time.strftime("-%Y%m%d-%H%M%S.log"))
+    record = {"check": check, "checkout": str(checkout), "log": str(log),
+              "started": time.time()}
+    store.save(name, record)
+    child = None
+
+    def terminated(*_):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        # Without an end in the record, the run counts as interrupted.
+        end_group(child)
+        os._exit(1)
+
+    def look():
+        # An error must not leave the command running unwatched.
+        try:
+            return spoiled(checkout, sha)
+        except CheckError as error:
+            return f"can't tell whether the checkout changed: {error}"
+
+    signal.signal(signal.SIGTERM, terminated)
+    status = 0
+    with open(log, "a") as output:
+        missing = [tool for tool in check.get("tools", ()) if not shutil.which(tool)]
+        if missing:
+            print("not installed:", *missing, file=output)
+            status = 127
+        for command in check["commands"] if not missing else ():
+            print("$", *command, file=output, flush=True)
+            try:
+                child = subprocess.Popen(
+                    command, cwd=checkout, env=check_env(check), stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=output, start_new_session=True)
+            except OSError as error:
+                print(error, file=output)
+                status = 127
+                break
+            while not problem:
+                try:
+                    status = child.wait(WATCH_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    problem = look()
+            if problem:
+                end_group(child)
+                status = child.wait()
+            if status or problem:
+                break
+    problem = problem or look()
+    if not problem and head_moves(checkout) != moves:
+        problem = "the checkout moved and came back"
+    record |= {"exit": status, "spoiled": problem, "ended": time.time()}
+    store.save(name, record)
+    say(f"{name}: exit status {status} after "
+        f"{minutes(record['ended'] - record['started'])}"
+        + (f", worth nothing: {problem}" if problem else ""))
+
+
+def end_group(child):
+    """Stops a check and what it started, giving it time to clean up."""
+    if child is None or child.poll() is not None:
+        return
+    for sig, wait_s in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(child.pid, sig)
+            child.wait(wait_s)
+            return
+        except ProcessLookupError:
+            return
+        except subprocess.TimeoutExpired:
+            pass
+
+
+# Commands
+
+def say(text):
+    print(time.strftime("%H:%M:%S"), text, flush=True)
+
+
+def show(job):
+    mark = {"hosted": "ok", "local": "ok (local)"}.get(job["accepted_by"], "--")
+    return f"{mark:<11}{job['name']}: {job['reason']}"
+
+
+def start(checkout, sha, store, retry_local):
+    problem = spoiled(checkout, sha)
+    if problem:
+        raise CheckError(f"{checkout}: {problem}; start needs a clean checkout of {sha[:9]}")
+    for name in CHECKS:
+        # Holding the lock keeps this from removing a run that just began.
+        lock = take(store.path(name, ".lock"))
+        if lock:
+            with lock:
+                local = store.local(name, idle=True)
+                if local["note"] or (retry_local and local["state"] == "failed"):
+                    store.path(name, ".json").unlink()
+    follower = spawn(checkout, sha, store.dir / "follower.log", "_follow")
+    while not locked(store.path("follower", ".lock")) and follower.poll() is None:
+        time.sleep(0.05)
+    say(f"following CI for {sha}; Ctrl-C stops only the watching")
+    shown = {}
+    alone = 0
+    for now in snapshots(checkout, sha, store):
+        for job in now.report["jobs"]:
+            # Without the numbers, a wait doesn't print a line per poll.
+            key = re.sub(r"\d+ min \d+ s", "", show(job)) + job["local"]["state"]
+            if shown.get(job["name"]) != key:
+                shown[job["name"]] = key
+                say(show(job))
+        if now.problem and shown.get("") != now.problem:
+            shown[""] = now.problem
+            say(f"no local check can start: {now.problem}")
+        if now.verdict != "wait" or not now.unsettled():
+            say(f"verdict: {now.verdict}")
+            return EXIT[now.verdict]
+        # The follower may see the end before this does.
+        alone = 0 if locked(store.path("follower", ".lock")) else alone + 1
+        if alone >= 3:
+            say(f"the follower stopped (see {store.dir / 'follower.log'}); "
+                "run start again to go on")
+            return EXIT["wait"]
+
+
+def status(checkout, sha, store, as_json):
+    report = Snapshot(checkout, sha, store).report
+    if as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        for job in report["jobs"]:
+            print(show(job))
+            if job["local"]["log"]:
+                print(f"{'':<11}local: {job['local']['state']}, {job['local']['log']}")
+        for run in report["runs"]:
+            print(f"{run['url']} attempt {run['attempt']}")
+        print(f"verdict: {report['verdict']}")
+    return EXIT[report["verdict"]]
+
+
+def stop(store):
+    # The follower first, or it would start the next check.
+    for name in ("follower", *CHECKS):
+        path = store.path(name, ".lock")
+        for _ in range(200):
+            if not locked(path):
+                break
+            pid = path.read_text()
+            if pid:
+                try:
+                    os.kill(int(pid), signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            time.sleep(0.1)
+        else:
+            raise CheckError(f"{name} (PID {path.read_text()}) doesn't stop")
+        if name == "follower":
+            # A check it has just started may not hold its lock yet.
+            time.sleep(1)
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        usage="scripts/release-checks start|status|stop SHA [options]",
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["start", "status", "stop", "_follow", "_run"],
+                        metavar="start|status|stop")
+    parser.add_argument("sha")
+    parser.add_argument("--checkout", default=".", metavar="DIR")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--retry-local", action="store_true")
+    parser.add_argument("--job", choices=CHECKS, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    try:
+        checkout = git(args.checkout, "rev-parse", "--show-toplevel")
+        sha = git(checkout, "rev-parse", "--verify", f"{args.sha}^{{commit}}")
+        store = Store(checkout, sha)
+        if args.command == "stop":
+            return stop(store)
+        check_table(checkout, sha)
+        if args.command == "start":
+            return start(checkout, sha, store, args.retry_local)
+        if args.command == "status":
+            return status(checkout, sha, store, args.json)
+        if args.command == "_follow":
+            return follow(checkout, sha, store)
+        return run_check(checkout, sha, store, args.job)
+    except (CheckError, GhError) as error:
+        print(f"release-checks: {error}", file=sys.stderr, flush=True)
+        return 2
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

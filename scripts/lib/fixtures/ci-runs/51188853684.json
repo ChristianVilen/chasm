@@ -1,0 +1,693 @@
+{
+  "run": {
+    "id": 51188853684,
+    "run_attempt": 2,
+    "event": "push",
+    "status": "completed",
+    "head_sha": "b9a45c97970ac826275b215e70bcb8960841084d",
+    "head_branch": "release-v0.1.8",
+    "html_url": "https://github.com/raine/chasm/actions/runs/51188853684"
+  },
+  "attempts": {
+    "1": [
+      {
+        "id": 158102606980,
+        "name": "Desktop app (Linux)",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T22:40:42Z",
+        "started_at": "2026-12-22T22:41:05Z",
+        "completed_at": "2026-12-22T22:45:14Z",
+        "runner_id": 1000017718,
+        "runner_name": "GitHub Actions 1000017718",
+        "labels": [
+          "ubuntu-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158102606980",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install GPUI build libraries",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the browser pane's runtime",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the toolchain from rust-toolchain.toml",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install prebuilt tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Lint",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Test",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 158102607368,
+        "name": "Desktop app",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "created_at": "2026-12-22T22:40:42Z",
+        "started_at": "2026-12-22T22:40:42Z",
+        "completed_at": "2026-12-22T22:55:44Z",
+        "runner_id": 0,
+        "runner_name": "",
+        "labels": [
+          "macos-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158102607368",
+        "steps": []
+      },
+      {
+        "id": 158102607472,
+        "name": "Public shell fixtures (macos-latest)",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "created_at": "2026-12-22T22:40:42Z",
+        "started_at": "2026-12-22T22:40:42Z",
+        "completed_at": "2026-12-22T22:55:44Z",
+        "runner_id": 0,
+        "runner_name": "",
+        "labels": [
+          "macos-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158102607472",
+        "steps": []
+      },
+      {
+        "id": 158102607477,
+        "name": "Windows workspace",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T22:40:42Z",
+        "started_at": "2026-12-22T22:40:45Z",
+        "completed_at": "2026-12-22T22:43:22Z",
+        "runner_id": 1000017722,
+        "runner_name": "GitHub Actions 1000017722",
+        "labels": [
+          "windows-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158102607477",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the toolchain from rust-toolchain.toml",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run cargo check --workspace --all-targets --target x86_64-pc-windows-msvc",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 158102607512,
+        "name": "Full checks",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T22:40:42Z",
+        "started_at": "2026-12-22T22:40:50Z",
+        "completed_at": "2026-12-22T22:49:11Z",
+        "runner_id": 1000017723,
+        "runner_name": "GitHub Actions 1000017723",
+        "labels": [
+          "ubuntu-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158102607512",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the toolchain from rust-toolchain.toml",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install prebuilt tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install source-only tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check dependency advisories and licenses",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run full checks",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Show the failed checks' logs",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run actions/upload-artifact@v7",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 158102607567,
+        "name": "Public shell fixtures (ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T22:40:42Z",
+        "started_at": "2026-12-22T22:40:53Z",
+        "completed_at": "2026-12-22T22:41:18Z",
+        "runner_id": 1000017719,
+        "runner_name": "GitHub Actions 1000017719",
+        "labels": [
+          "ubuntu-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158102607567",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install shellcheck and just",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the file picker's tools (Linux)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the file picker's tools (macOS)",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check shell scripts",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run public script fixtures",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ],
+    "2": [
+      {
+        "id": 158115624204,
+        "name": "Desktop app",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T23:00:58Z",
+        "started_at": "2026-12-22T23:01:01Z",
+        "completed_at": "2026-12-22T23:23:34Z",
+        "runner_id": 1000017738,
+        "runner_name": "GitHub Actions 1000017738",
+        "labels": [
+          "macos-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158115624204",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the toolchain from rust-toolchain.toml",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install prebuilt tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Lint",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Test the app",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Test the default members",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 158115625041,
+        "name": "Public shell fixtures (macos-latest)",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "created_at": "2026-12-22T23:00:58Z",
+        "started_at": "2026-12-22T23:00:58Z",
+        "completed_at": "2026-12-22T23:16:00Z",
+        "runner_id": 0,
+        "runner_name": "",
+        "labels": [
+          "macos-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158115625041",
+        "steps": []
+      },
+      {
+        "id": 158115626818,
+        "name": "Full checks",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T23:00:58Z",
+        "started_at": "2026-12-22T22:40:50Z",
+        "completed_at": "2026-12-22T22:49:11Z",
+        "runner_id": 1000017723,
+        "runner_name": "GitHub Actions 1000017723",
+        "labels": [
+          "ubuntu-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158115626818",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the toolchain from rust-toolchain.toml",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install prebuilt tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install source-only tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check dependency advisories and licenses",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run full checks",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Show the failed checks' logs",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run actions/upload-artifact@v7",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 158115627963,
+        "name": "Public shell fixtures (ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T23:00:58Z",
+        "started_at": "2026-12-22T22:40:53Z",
+        "completed_at": "2026-12-22T22:41:18Z",
+        "runner_id": 1000017719,
+        "runner_name": "GitHub Actions 1000017719",
+        "labels": [
+          "ubuntu-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158115627963",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install shellcheck and just",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the file picker's tools (Linux)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the file picker's tools (macOS)",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check shell scripts",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run public script fixtures",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 158115696095,
+        "name": "Desktop app (Linux)",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T23:01:05Z",
+        "started_at": "2026-12-22T22:41:05Z",
+        "completed_at": "2026-12-22T22:45:14Z",
+        "runner_id": 1000017718,
+        "runner_name": "GitHub Actions 1000017718",
+        "labels": [
+          "ubuntu-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158115696095",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install GPUI build libraries",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the browser pane's runtime",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the toolchain from rust-toolchain.toml",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install prebuilt tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Lint",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Test",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 158115705849,
+        "name": "Windows workspace",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-22T23:01:06Z",
+        "started_at": "2026-12-22T22:40:45Z",
+        "completed_at": "2026-12-22T22:43:22Z",
+        "runner_id": 1000017722,
+        "runner_name": "GitHub Actions 1000017722",
+        "labels": [
+          "windows-latest"
+        ],
+        "html_url": "https://github.com/raine/chasm/actions/runs/51188853684/job/158115705849",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install the toolchain from rust-toolchain.toml",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run cargo check --workspace --all-targets --target x86_64-pc-windows-msvc",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v5",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ]
+  }
+}

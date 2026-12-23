@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""Tests scripts/release-checks and scripts/lib/ci_runs.py against a stand-in
+`gh`, stand-in check commands and throwaway repositories. The fixtures are
+the jobs of two real runs from the v0.1.8 release."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+SCRIPTS = Path(__file__).resolve().parent
+SCRIPT = SCRIPTS / "release-checks"
+FIXTURES = SCRIPTS / "lib/fixtures/ci-runs"
+loader = SourceFileLoader("release_checks", str(SCRIPT))
+rc = module_from_spec(spec_from_loader("release_checks", loader))
+loader.exec_module(rc)
+ci_runs = rc.ci_runs
+
+FULL, LINUX = "Full checks", "Desktop app (Linux)"
+SHELL, APP = "Public shell fixtures (macos-latest)", "Desktop app"
+UBUNTU, WINDOWS = "Public shell fixtures (ubuntu-latest)", "Windows workspace"
+CI_YML = (SCRIPTS.parent / ".github/workflows/ci.yml").read_text()
+
+
+def fixture(run_id):
+    return json.loads((FIXTURES / f"{run_id}.json").read_text())
+
+
+def stamp(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def raw(name, state="passed", queued=5, runner=None):
+    """A job as GitHub gives it, which has waited `queued` seconds."""
+    now = time.time()
+    ran = state in ("passed", "failed", "running", "cancelled")
+    end = None if state in ("queued", "running") else stamp(now)
+    return {
+        "name": name,
+        "status": {"queued": "queued", "running": "in_progress"}.get(state, "completed"),
+        "conclusion": {"passed": "success", "failed": "failure", "cancelled": "cancelled",
+                       "never_ran": "cancelled"}.get(state),
+        "created_at": stamp(now - queued), "started_at": stamp(now if ran else now - queued),
+        "completed_at": end, "runner_id": (runner or hash(name)) if ran else 0,
+        "runner_name": "GitHub Actions 1" if ran else "",
+        "html_url": f"https://example.com/{len(name)}", "steps": [],
+    }
+
+
+def attempt(**states):
+    """CI's jobs, all passed except those given as KEY=(state, queued)."""
+    keys = {"full": FULL, "linux": LINUX, "shell": SHELL, "app": APP,
+            "ubuntu": UBUNTU, "windows": WINDOWS}
+    return [raw(name, *states.get(key, ("passed", 5))) for key, name in keys.items()]
+
+
+def run_of(*attempts, completed=False, run_id=1):
+    return {"id": run_id, "attempt": len(attempts), "url": f"https://example.com/run/{run_id}",
+            "completed": completed, "jobs": ci_runs.read_jobs(attempts)}
+
+
+def report(runs, **local):
+    names = {"full": FULL, "linux": LINUX, "shell": SHELL, "app": APP}
+    locals_ = {n: {"state": "none", "log": None, "note": None} for n in rc.CHECKS}
+    for key, state in local.items():
+        locals_[names[key]]["state"] = state
+    hosted = rc.hosted_jobs(runs)
+    result = rc.make_report("sha", runs, hosted, locals_)
+    result["by_name"] = {job["name"]: job for job in result["jobs"]}
+    result["start"] = rc.called_for(hosted, locals_)
+    return result
+
+
+class Reader(unittest.TestCase):
+    def jobs(self, run_id, upto):
+        attempts = fixture(run_id)["attempts"]
+        jobs = ci_runs.read_jobs([attempts[str(n)] for n in range(1, upto + 1)])
+        return {job["name"]: job for job in jobs}
+
+    def test_ci_run(self):
+        first, second = self.jobs(51188853684, 1), self.jobs(51188853684, 2)
+        self.assertEqual((first[APP]["state"], first[APP]["queued_s"]), ("never_ran", 902))
+        self.assertEqual((second[APP]["state"], second[APP]["queued_s"]), ("passed", 3))
+        self.assertEqual((second[SHELL]["state"], second[SHELL]["queued_s"]), ("never_ran", 902))
+        # Copied into attempt 2 with a creation time after its start.
+        self.assertEqual((second[FULL]["attempt"], second[FULL]["queued_s"]), (1, 8))
+
+    def test_release_run(self):
+        first, second = self.jobs(51197030022, 1), self.jobs(51197030022, 2)
+        self.assertEqual(first["macos-build"]["state"], "never_ran")
+        self.assertEqual((first["release"]["state"], first["release"]["conclusion"]),
+                         ("never_ran", "skipped"))
+        self.assertEqual((second["macos-sign"]["state"], second["macos-sign"]["queued_s"]),
+                         ("passed", 606))
+
+    def test_states(self):
+        for state in ("queued", "running", "passed", "failed", "cancelled", "never_ran"):
+            self.assertEqual(ci_runs.job_state(raw("x", state)), state)
+        hidden = raw("x", "cancelled") | {"steps": [{"conclusion": "failure"}]}
+        self.assertEqual(ci_runs.job_state(hidden), "failed")
+        self.assertEqual(ci_runs.job_state(raw("x") | {"conclusion": "timed_out"}), "failed")
+        with self.assertRaises(ci_runs.GhError):
+            ci_runs.job_state(raw("x") | {"status": "new"})
+
+    def test_failures_last_until_a_pass(self):
+        fail, wait = [raw("x", "failed", runner=1)], [raw("x", "queued")]
+        ok = [raw("x", runner=2)]
+        read = lambda *attempts: ci_runs.read_jobs(attempts)[0]["failed_attempts"]
+        self.assertEqual(read(fail, wait), [1])
+        # A rerun whose jobs aren't all listed yet doesn't forget them.
+        self.assertEqual(read(fail, [raw("y")], wait), [1])
+        self.assertEqual(read(fail, ok, wait), [])
+
+
+class Table(unittest.TestCase):
+    def test_has_the_jobs_of_ci(self):
+        self.assertEqual(set(rc.workflow_jobs(CI_YML)), set(rc.CHECKS))
+
+    def test_unreadable_workflows(self):
+        name = "name: Public shell fixtures (${{ matrix.os }})"
+        for text in ("", "jobs:\n", CI_YML.replace(name, "name: ${{ inputs.x }}"),
+                     CI_YML.replace("os: [ubuntu-latest, macos-latest]", "os: ${{ x }}"),
+                     CI_YML.replace(name, "name: Same")):
+            with self.assertRaises(rc.CheckError):
+                rc.workflow_jobs(text)
+
+
+class Verdict(unittest.TestCase):
+    def check(self, result, verdict, name=None, by=None, reason=""):
+        self.assertEqual(result["verdict"], verdict)
+        if name:
+            self.assertEqual(result["by_name"][name]["accepted_by"], by)
+            self.assertIn(reason, result["by_name"][name]["reason"])
+
+    def test_all_hosted(self):
+        result = report([run_of(attempt(), completed=True)])
+        self.check(result, "pass", APP, "hosted")
+        self.assertEqual(result["start"], [])
+
+    def test_never_ran(self):
+        runs = [run_of(attempt(shell=("never_ran", 902)), completed=True)]
+        self.assertEqual(report(runs)["start"], [SHELL])
+        self.check(report(runs), "wait", SHELL, None, "needs a local pass")
+        self.check(report(runs, shell="running"), "wait", SHELL, None, "running locally")
+        self.check(report(runs, shell="passed"), "pass", SHELL, "local")
+        self.check(report(runs, shell="failed"), "fail", SHELL, None, "local run failed")
+
+    def test_the_real_run(self):
+        attempts = fixture(51188853684)["attempts"]
+        first = [run_of(attempts["1"], completed=True)]
+        self.assertEqual(report(first)["start"], [FULL, LINUX, SHELL, APP])
+        both = [run_of(attempts["1"], attempts["2"], completed=True)]
+        self.check(report(both), "wait")
+        self.check(report(both, shell="passed"), "pass", SHELL, "local")
+
+    def test_queue_limits(self):
+        # Started early, accepted only past the limit.
+        for queued, starts, verdict in ((60, [], "wait"), (150, [SHELL], "wait"),
+                                        (880, [SHELL], "wait"), (910, [SHELL], "pass")):
+            runs = [run_of(attempt(shell=("queued", queued)))]
+            with self.subTest(queued=queued):
+                self.assertEqual(report(runs)["start"], starts)
+                self.check(report(runs, shell="passed"), verdict)
+                self.check(report(runs, shell="failed"), "wait")
+
+    def test_linux_starts_with_ci(self):
+        runs = [run_of(attempt(full=("queued", 1), linux=("running", 1), app=("queued", 1)))]
+        self.assertEqual(report(runs)["start"], [FULL, LINUX])
+        self.assertEqual(report(runs, full="running")["start"], [LINUX])
+
+    def test_queued_then_started(self):
+        runs = [run_of(attempt(shell=("running", 1000)))]
+        self.check(report(runs, shell="passed"), "wait", SHELL, None, "doesn't count")
+        self.assertEqual(report(runs)["start"], [])
+        done = [run_of(attempt(shell=("passed", 1000)))]
+        self.check(report(done, shell="passed"), "pass", SHELL, "hosted", "wasn't needed")
+        self.check(report(done, shell="failed"), "pass", SHELL, "hosted")
+
+    def test_hosted_failure_decides(self):
+        runs = [run_of(attempt(shell=("failed", 1000)))]
+        for local in ("none", "running", "passed"):
+            self.check(report(runs, shell=local), "fail", SHELL, None, "failed on GitHub")
+        self.assertEqual(report(runs)["start"], [])
+
+    def test_hosted_failure_outlives_its_rerun(self):
+        failed = attempt(shell=("failed", 5))
+        for state, verdict in (("queued", "wait"), ("running", "wait"), ("never_ran", "fail"),
+                               ("cancelled", "fail"), ("failed", "fail"), ("passed", "pass")):
+            again = attempt(shell=(state, 1000))
+            again[2]["runner_id"] = 7 if again[2]["runner_name"] else 0
+            result = report([run_of(failed, again)], shell="passed")
+            with self.subTest(state=state):
+                self.check(result, verdict)
+                self.assertEqual(result["start"], [])
+
+    def test_second_attempt_waits_anew(self):
+        first = attempt(shell=("never_ran", 902))
+        runs = [run_of(first, attempt(shell=("queued", 30)))]
+        self.check(report(runs, shell="passed"), "wait")
+
+    def test_cancelled_by_someone(self):
+        early = [run_of(attempt(shell=("never_ran", 869)), completed=True)]
+        self.check(report(early, shell="passed"), "wait", SHELL, None, "not for want")
+        self.assertEqual(report(early)["start"], [])
+        ran = [run_of(attempt(shell=("cancelled", 1000)), completed=True)]
+        self.check(report(ran, shell="passed"), "wait", SHELL, None, "rerun it")
+
+    def test_no_local_equivalent(self):
+        runs = [run_of(attempt(windows=("never_ran", 902)), completed=True)]
+        self.check(report(runs), "wait", WINDOWS, None, "no local equivalent")
+        self.assertEqual(report(runs)["start"], [])
+
+    def test_the_app_needs_its_lint(self):
+        runs = [run_of(attempt(app=("never_ran", 902)), completed=True)]
+        self.assertEqual(report(runs)["start"], [FULL, LINUX, APP])
+        self.check(report(runs, app="passed", full="passed"), "wait", APP, None, "lint")
+        self.check(report(runs, app="passed", full="passed", linux="passed"),
+                   "pass", APP, "local")
+
+    def test_several_runs_of_a_commit(self):
+        good = run_of(attempt(), completed=True)
+        bad = run_of(attempt(app=("failed", 5)), completed=True, run_id=2)
+        self.check(report([good, bad]), "fail")
+        self.check(report([bad, good]), "fail")
+        rerun = run_of(attempt(app=("failed", 5)), attempt(app=("queued", 5)), run_id=3)
+        self.check(report([good, rerun]), "wait")
+        self.check(report([rerun, bad]), "fail")
+        cancelled = run_of(attempt(app=("never_ran", 60)), completed=True, run_id=4)
+        self.check(report([cancelled, good]), "pass")
+
+    def test_unlisted_and_unknown_jobs(self):
+        self.check(report([]), "wait")
+        some = attempt()[:-1]
+        self.check(report([run_of(some)]), "wait", WINDOWS, None, "doesn't list")
+        with self.assertRaises(rc.CheckError):
+            report([run_of(some, completed=True)])
+        with self.assertRaises(rc.CheckError):
+            report([run_of([*attempt(), raw("New job")])])
+
+
+STAND_IN_GH = '''#!/usr/bin/env python3
+import json, os, re, sys
+from pathlib import Path
+state = Path(os.environ["GH_STATE"])
+if sys.argv[1:4] != ["api", "--method", "GET"] or len(sys.argv) != 5:
+    sys.exit(f"stand-in gh: unexpected {sys.argv[1:]}")
+if (state / "down").exists():
+    sys.exit("HTTP 502")
+run = json.loads((state / "run.json").read_text())
+path = sys.argv[4]
+if "/workflows/ci.yml/runs?" in path:
+    print(json.dumps({"total_count": 1, "workflow_runs": [run["run"]]}))
+elif found := re.search(r"/attempts/([0-9]+)/jobs", path):
+    jobs = run["attempts"][int(found[1]) - 1]
+    print(json.dumps({"total_count": len(jobs), "jobs": jobs}))
+else:
+    print(json.dumps(run["run"]))
+'''
+
+# Every check command: logs its name and environment, then waits for a file
+# to appear if it is told to, and fails if it is told to.
+STAND_IN = '''#!/usr/bin/env bash
+name=$(basename "$0")
+echo "$name $* git=${GIT_CONFIG_GLOBAL-} route=${RROUTE-} session=${CHASM_SESSION-}" >>"$GH_STATE/calls"
+if [[ -e $GH_STATE/hold-$name ]]; then
+  until [[ -e $GH_STATE/go ]]; do sleep 0.05; done
+fi
+[[ ! -e $GH_STATE/exit-$name ]] || exit "$(cat "$GH_STATE/exit-$name")"
+'''
+
+
+class EndToEnd(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
+        self.repo, self.state = self.work / "repo", self.work / "state"
+        bin_ = self.work / "bin"
+        for directory in (self.repo / "scripts", self.repo / ".github/workflows",
+                          self.state, bin_):
+            directory.mkdir(parents=True)
+        self.write(bin_ / "gh", STAND_IN_GH)
+        for tool in ("just", "fd", "fzf"):
+            self.write(bin_ / tool, STAND_IN)
+        for script in ("with-gpui-packages", "nextest", "test-chasm-file-picker",
+                       "test-install-sh"):
+            self.write(self.repo / "scripts" / script, STAND_IN)
+        (self.repo / "scripts/test-linux-install").write_text("")
+        (self.repo / ".github/workflows/ci.yml").write_text(CI_YML)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
+            "PATH": f"{bin_}:{os.environ['PATH']}", "GH_STATE": str(self.state),
+            "RELEASE_CHECKS_POLL_S": "0.2", "CHASM_SESSION": "leaked",
+            "GIT_CONFIG_GLOBAL": "/dev/null"}
+        self.git("init", "-q", "-b", "main")
+        self.sha = self.commit()
+        self.addCleanup(self.cli, "stop")
+
+    def write(self, path, text):
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=self.repo, env=self.env, check=True, text=True, capture_output=True).stdout.strip()
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def hosted(self, *attempts, completed=True):
+        run = {"id": 1, "run_attempt": len(attempts), "event": "push", "head_sha": self.sha,
+               "status": "completed" if completed else "in_progress",
+               "html_url": "https://example.com/run/1"}
+        part = self.state / "part"
+        part.write_text(json.dumps({"run": run, "attempts": attempts}))
+        part.replace(self.state / "run.json")
+
+    def command(self, *args):
+        return [sys.executable, "-I", str(SCRIPT), *args[:1], self.sha, *args[1:]]
+
+    def cli(self, *args):
+        return subprocess.run(self.command(*args), cwd=self.repo, env=self.env,
+                              text=True, capture_output=True, timeout=60)
+
+    def status(self):
+        done = self.cli("status", "--json")
+        result = json.loads(done.stdout)
+        self.assertEqual(done.returncode, rc.EXIT[result["verdict"]])
+        return result["verdict"], {job["name"]: job for job in result["jobs"]}
+
+    def until(self, what, holds):
+        deadline = time.monotonic() + 30
+        while not holds():
+            self.assertLess(time.monotonic(), deadline, f"no {what}")
+            time.sleep(0.05)
+
+    def calls(self):
+        path = self.state / "calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def background(self):
+        process = subprocess.Popen(self.command("start"), cwd=self.repo, env=self.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def test_runs_the_documented_commands(self):
+        self.hosted(attempt(app=("never_ran", 902), shell=("never_ran", 902)))
+        done = self.cli("start")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        calls = self.calls()
+        worker = [c for c in calls if "route=1" in c]
+        self.assertEqual([c.split(" git=")[0] for c in worker],
+                         ["just check-all", "just check-app"])
+        rest = [c for c in calls if c not in worker]
+        flags = "--target-dir target/test --all-targets --locked --no-fail-fast"
+        self.assertEqual([c.split(" git=")[0].strip() for c in rest],
+                         ["just shellcheck", "test-chasm-file-picker", "test-install-sh",
+                          f"with-gpui-packages scripts/nextest {flags}", f"nextest {flags}"])
+        for call in rest:
+            self.assertTrue(call.endswith("git=/dev/null route=0 session="), call)
+        # Again: nothing runs twice.
+        self.assertEqual(self.cli("start").returncode, 0)
+        self.assertEqual(self.calls(), calls)
+
+    def test_survives_its_terminal_and_a_second_start(self):
+        (self.state / "hold-just").touch()
+        self.hosted(attempt(shell=("queued", 200)), completed=False)
+        first = self.background()
+        self.until("local check", lambda: self.calls())
+        first.kill()
+        second = self.background()
+        self.assertEqual(self.status()[1][SHELL]["local"]["state"], "running")
+        (self.state / "go").touch()
+        self.until("local pass", lambda: self.status()[1][SHELL]["local"]["state"] == "passed")
+        self.assertEqual(self.status()[0], "wait")
+        self.hosted(attempt(shell=("queued", 1000)), completed=False)
+        self.assertEqual(second.wait(30), 0)
+        self.assertEqual(len([c for c in self.calls() if "shellcheck" in c]), 1)
+        # The hosted job got a runner after all, and fails.
+        self.hosted(attempt(shell=("running", 1000)), completed=False)
+        self.assertEqual(self.status()[0], "wait")
+        self.hosted(attempt(shell=("failed", 1000)))
+        verdict, jobs = self.status()
+        self.assertEqual((verdict, jobs[SHELL]["local"]["state"]), ("fail", "passed"))
+
+    def test_an_interrupted_check_runs_again(self):
+        hold = self.state / "hold-just"
+        hold.touch()
+        self.hosted(attempt(shell=("never_ran", 902)))
+        process = self.background()
+        self.until("local check", lambda: self.calls())
+        self.assertEqual(self.cli("stop").returncode, 0)
+        self.assertEqual(process.wait(30), 75)
+        verdict, jobs = self.status()
+        self.assertEqual((verdict, jobs[SHELL]["local"]["state"]), ("wait", "none"))
+        self.assertIn("interrupted", jobs[SHELL]["reason"])
+        hold.unlink()
+        self.assertEqual(self.cli("start").returncode, 0)
+
+    def test_a_local_failure_stays_until_retried(self):
+        failure = self.state / "exit-test-install-sh"
+        failure.write_text("1")
+        self.hosted(attempt(shell=("never_ran", 902)))
+        self.assertEqual(self.cli("start").returncode, 1)
+        failure.unlink()
+        self.assertEqual(self.cli("start").returncode, 1)
+        self.assertEqual(self.cli("start", "--retry-local").returncode, 0)
+
+    def test_an_unreachable_worker_is_no_failure(self):
+        (self.state / "exit-just").write_text("125")
+        self.hosted(attempt(full=("never_ran", 902)))
+        self.assertEqual(self.cli("start").returncode, 75)
+        self.assertIn("couldn't run", self.status()[1][FULL]["reason"])
+
+    def spoil(self, change):
+        (self.state / "hold-just").touch()
+        self.hosted(attempt(shell=("never_ran", 902)))
+        process = self.background()
+        self.until("local check", lambda: self.calls())
+        change()
+        self.assertEqual(process.wait(30), 75, "the changed checkout ended the run")
+        verdict, jobs = self.status()
+        self.assertEqual((verdict, jobs[SHELL]["local"]["state"]), ("wait", "none"))
+        return jobs[SHELL]["reason"]
+
+    def test_a_dirty_checkout(self):
+        reason = self.spoil(lambda: (self.repo / "new").touch())
+        self.assertIn("uncommitted changes", reason)
+        done = self.cli("start")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("clean checkout", done.stderr)
+
+    def test_a_moved_checkout(self):
+        self.assertIn("the checkout moved", self.spoil(self.commit))
+
+    def test_a_checkout_git_cannot_read(self):
+        (self.state / "hold-just").touch()
+        self.hosted(attempt(shell=("never_ran", 902)))
+        self.background()
+        self.until("local check", lambda: self.calls())
+        head = self.repo / ".git/HEAD"
+        text = head.read_text()
+        head.write_text("broken")
+        time.sleep(2)
+        head.write_text(text)
+        # Its command was stopped, or it would still be held.
+        _, jobs = self.status()
+        self.assertEqual(jobs[SHELL]["local"]["state"], "none")
+        self.assertIn("can't tell", jobs[SHELL]["reason"])
+
+    def test_a_checkout_that_came_back(self):
+        def away_and_back():
+            self.git("reset", "-q", "--soft", self.git("commit-tree", "HEAD^{tree}", "-m", "y"))
+            self.git("reset", "-q", "--soft", self.sha)
+            (self.state / "go").touch()
+        self.assertIn("moved", self.spoil(away_and_back))
+
+    def test_a_renamed_job(self):
+        jobs = attempt()
+        jobs[3]["name"] = "macOS app"
+        self.hosted(jobs)
+        done = self.cli("status", "--json")
+        self.assertEqual((done.returncode, done.stdout), (2, ""))
+        self.assertIn("macOS app", done.stderr)
+        path = self.repo / ".github/workflows/ci.yml"
+        path.write_text(CI_YML.replace("name: Windows workspace", "name: Windows"))
+        self.sha = self.commit()
+        self.hosted(attempt())
+        done = self.cli("start")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("name different jobs: Windows, Windows workspace", done.stderr)
+
+    def test_gh_fails(self):
+        self.hosted(attempt())
+        (self.state / "down").touch()
+        done = self.cli("status", "--json")
+        self.assertEqual((done.returncode, done.stdout), (2, ""))
+        self.assertIn("HTTP 502", done.stderr)
+        # `start` outlasts a short outage.
+        process = self.background()
+        time.sleep(1)
+        self.assertIsNone(process.poll())
+        (self.state / "down").unlink()
+        self.assertEqual(process.wait(30), 0)
+
+
+def cases(suite):
+    for item in suite:
+        yield from cases(item) if isinstance(item, unittest.TestSuite) else [item]
+
+
+class Concurrent(unittest.TestSuite):
+    """Runs the tests, which mostly wait for their own processes, a few at a
+    time."""
+
+    def run(self, result, debug=False):
+        def one(case):
+            own = unittest.TestResult()
+            case.run(own)
+            return own
+        with ThreadPoolExecutor(4) as pool:
+            for own in pool.map(one, cases(self)):
+                result.testsRun += own.testsRun
+                result.failures += own.failures
+                result.errors += own.errors
+                result.skipped += own.skipped
+        return result
+
+
+if __name__ == "__main__":
+    unittest.main(testLoader=type("Loader", (unittest.TestLoader,),
+                                  {"suiteClass": Concurrent})())

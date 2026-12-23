@@ -81,6 +81,11 @@ command = ["scripts/test-merge-gate"]
 name = "release-publication"
 command = ["python3", "-I", "scripts/test-release-publication"]
 
+# scripts/release-checks against a stand-in gh and stand-in checks.
+[[check]]
+name = "release-checks"
+command = ["python3", "-I", "scripts/test-release-checks"]
+
 # Tests only the packages this checkout changes; see scripts/test-changed.
 [[check]]
 name = "test"
@@ -135,6 +140,7 @@ checks = [
   "local-check-route",
   "merge-gate",
   "release-publication",
+  "release-checks",
   "cargo-machete",
 ]
 

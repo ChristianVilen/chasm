@@ -172,29 +172,47 @@ job.
 ### Checks before tagging
 
 CI on the pushed commit gates the tag. Hosted runners can take a while to
-start, macOS ones especially, so when CI starts, also run the Linux jobs'
-equivalents on the Linux worker from the release checkout:
+start, macOS ones especially, so once the commit is pushed, follow it from the
+release checkout, which must be clean and stay on that commit:
 
-| CI job | Local equivalent |
-| --- | --- |
-| Full checks | `RROUTE=1 just check-all` |
-| Desktop app (Linux) | `RROUTE=1 just check-app` |
+```sh
+scripts/release-checks start "$(git rev-parse HEAD)"
+```
 
-When a macOS job can't start (GitHub cancels it for want of a runner, or it
-waits in the queue for more than 15 minutes), run its steps on the Mac
-instead of waiting. The Mac's global Git config can hide files and set an
-identity CI lacks, so leave it out. The Linux worker's `clippy-darwin` checks
-already cover the job's lint step:
+It follows CI, runs the local equivalents of its jobs when they are called
+for, and ends with a verdict: pass, fail, or wait when a job has to be rerun
+on GitHub first. It goes on in the background if the terminal closes. Run it
+again to watch, or to continue after a restart of the Mac. `status SHA` (with
+`--json` for scripts) shows the verdict and the reason for each job, and
+`stop SHA` ends the local checks. It only reads from GitHub.
 
-| CI job | On the Mac |
-| --- | --- |
-| Desktop app | `GIT_CONFIG_GLOBAL=/dev/null RROUTE=0 scripts/with-gpui-packages scripts/nextest --target-dir target/test --all-targets --locked --no-fail-fast`, then the same without `scripts/with-gpui-packages` |
-| Public shell fixtures (macos-latest) | `just shellcheck && scripts/test-chasm-file-picker && scripts/test-install-sh && python3 -I scripts/test-linux-install` |
+`CHECKS` in `scripts/release-checks` lists CI's jobs and the commands that
+stand in for each. A job added to or renamed in `ci.yml` needs the same change
+there; until then there is no verdict.
 
-A passing local run of the same commands on the same commit stands in for a
-hosted job that never ran. It doesn't override a job that ran and failed: rerun
-a failure that looks transient once with `gh run rerun RUN --failed`, and fix
-anything else. Windows workspace has no local equivalent; wait for it.
+- **On the Linux worker**, the equivalents of the Linux jobs start with CI.
+- **On the Mac**, a macOS job's equivalent starts once the job has waited two
+  minutes for a runner. GitHub starts a macOS job within a minute when it has
+  capacity, and otherwise after 5 or 10 minutes or not at all. The Mac's
+  global Git config can hide files and set an identity CI lacks, so these
+  checks run with `GIT_CONFIG_GLOBAL=/dev/null`.
+
+Starting a local check doesn't mean its result counts. A local pass of the
+same commands on the same commit stands in only for a hosted job that never
+ran: GitHub cancelled it for want of a runner, or it has waited in the queue
+for more than 15 minutes. If the job gets a runner after all, its own result
+decides. For the desktop app, the Linux worker's checks must have passed too,
+as their `clippy-darwin` covers the job's lint step.
+
+A local pass doesn't override a job that ran and failed, even one that fails
+later: rerun a failure that looks transient once with `gh run rerun RUN
+--failed`, and fix anything else. If its rerun gets no runner, the failure
+stands. The ubuntu shell fixtures and the Windows workspace have no local
+equivalent; wait for them.
+
+A local result is worth nothing if the checkout moved or had uncommitted
+changes while the check ran, or if the check was interrupted. `start` runs
+such a check again. It repeats a failed one only with `--retry-local`.
 
 ### Dry runs and test tags
 
