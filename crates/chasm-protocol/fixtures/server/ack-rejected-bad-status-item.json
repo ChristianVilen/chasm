@@ -1,0 +1,14 @@
+{
+  "Ack": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7EB01",
+    "result": {
+      "Rejected": {
+        "reason": {
+          "BadStatusItem": {
+            "reason": "cachy isn't running"
+          }
+        }
+      }
+    }
+  }
+}

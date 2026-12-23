@@ -738,7 +738,7 @@ impl SessionPub {
                     });
                 }
             }
-            Topic::Index {} | Topic::Workspace {} | Topic::Jobs {} => {
+            Topic::Index {} | Topic::Workspace {} | Topic::Jobs {} | Topic::StatusBar {} => {
                 unreachable!("global topics")
             }
         }

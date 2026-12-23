@@ -368,6 +368,7 @@ fn check(client: &Client, publisher: &Publisher, ctx: &str) {
             View::Workspace(view) => assert_eq!(view, &publisher.workspace, "{ctx}: workspace"),
             View::Empty => panic!("{ctx}: {handle:?} has no view"),
             View::Jobs(_) => unreachable!("the oracle publishes no jobs"),
+            View::StatusBar(_) => unreachable!("the oracle publishes no status bar items"),
         }
     }
 }

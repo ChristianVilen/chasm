@@ -1066,6 +1066,13 @@ fn handle(
                     sub,
                 });
             }
+            Topic::StatusBar {} => {
+                routes.insert(sub, Route::Gone);
+                conn.subscribe(
+                    sub,
+                    chasm_protocol::TopicSnapshot::StatusBar { rows: Vec::new() },
+                );
+            }
             Topic::Live { session } | Topic::Timeline { session, .. } => {
                 let session = session.to_string();
                 routes.insert(sub, Route::Session(session.clone()));

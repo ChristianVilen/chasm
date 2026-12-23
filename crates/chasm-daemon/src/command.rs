@@ -1458,6 +1458,7 @@ fn decide(
         | Action::SetConfig { .. }
         | Action::AddProjectRoot { .. }
         | Action::RemoveProjectRoot { .. }
+        | Action::StatusItem { .. }
         | Action::RecheckHarnesses {}
         | Action::MoveProjectProfile { .. }
         | Action::AssignPlaceProfile { .. } => {

@@ -10,6 +10,7 @@ use crate::index::{
 use crate::jobs::JobsSnapshot;
 use crate::layout::{WorkspaceSelection, WorktreeLayout};
 use crate::live::LiveSnapshot;
+use crate::status_bar::StatusItemRow;
 
 /// A subscription, chosen by the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -41,6 +42,10 @@ pub enum Topic {
     /// and when the ports chasm's jobs listen on change, read every 3 s
     /// while a connection shows ports. No `Delta` comes.
     Jobs {},
+    /// The user's own status bar items, a [`Row::StatusItem`] for each
+    /// program in the `statusbar` folder. The programs run while some
+    /// connection holds this subscription.
+    StatusBar {},
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,6 +100,10 @@ pub enum TopicSnapshot {
     },
     Jobs {
         snapshot: Box<JobsSnapshot>,
+    },
+    /// [`Row::StatusItem`]s, changed by `Upsert` and `Remove`.
+    StatusBar {
+        rows: Vec<Row>,
     },
 }
 
@@ -337,6 +346,8 @@ pub enum Row {
     WorktreeLayout(WorktreeLayout),
     /// The `Workspace` topic's single selection row.
     WorkspaceSelection(WorkspaceSelection),
+    /// One of the user's own status bar items.
+    StatusItem(Box<StatusItemRow>),
 }
 
 impl Row {
@@ -360,6 +371,9 @@ impl Row {
                 worktree: l.worktree.clone(),
             },
             Row::WorkspaceSelection(_) => Key::WorkspaceSelection {},
+            Row::StatusItem(i) => Key::StatusItem {
+                file: i.file.clone(),
+            },
         }
     }
 }
@@ -378,6 +392,7 @@ pub enum Key {
     Item { id: ItemId },
     WorktreeLayout { worktree: WorktreeRef },
     WorkspaceSelection {},
+    StatusItem { file: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

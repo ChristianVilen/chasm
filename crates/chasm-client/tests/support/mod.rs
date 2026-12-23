@@ -870,6 +870,7 @@ fn snapshot(p: &Publisher, topic: &Topic) -> (TopicSnapshot, TimelinePos) {
             (body, TimelinePos(0))
         }
         Topic::Jobs {} => unreachable!("the oracle publishes no jobs"),
+        Topic::StatusBar {} => unreachable!("the oracle publishes no status bar items"),
     }
 }
 

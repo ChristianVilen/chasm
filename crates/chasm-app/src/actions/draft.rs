@@ -679,6 +679,7 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::BadAttachment { reason }
         | Rejection::BadProjectIcon { reason }
         | Rejection::BadHeartbeat { reason }
+        | Rejection::BadStatusItem { reason }
         | Rejection::BadWatch { reason } => reason.clone(),
         Rejection::HarnessUnavailable { reason, .. } => reason.clone(),
         Rejection::ProjectCloseChanged {} => {

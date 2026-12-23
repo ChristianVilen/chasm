@@ -83,6 +83,7 @@ pub mod reducer;
 mod run;
 mod session_mention;
 mod spool;
+pub mod status_bar;
 mod time;
 mod title;
 mod worktree_mention;

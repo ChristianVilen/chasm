@@ -22,7 +22,7 @@ use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use chasm_protocol::layout::{LayoutRev, WorkspaceSelection, WorktreeLayout, validate_workspace};
 use chasm_protocol::{
     AppConfig, ItemRev, JobsSnapshot, Key, LiveSnapshot, Op, PageCursor, ProjectId, Row, ServerMsg,
-    SubId, TimelinePos, TimelineRow, Topic, TopicSnapshot, WorktreeRef,
+    StatusItemRow, SubId, TimelinePos, TimelineRow, Topic, TopicSnapshot, WorktreeRef,
 };
 
 use crate::core::{ConnState, Event, TopicHandle};
@@ -67,6 +67,8 @@ pub enum View {
     Workspace(WorkspaceView),
     /// Replaced whole by each snapshot.
     Jobs(Box<JobsSnapshot>),
+    /// The user's status bar items by file name, the order they show in.
+    StatusBar(BTreeMap<String, StatusItemRow>),
 }
 
 /// The `Workspace` topic's state. A delta applies whole or not at all, and
@@ -492,6 +494,18 @@ fn snapshot_view(
             Ok(View::Live(Some(live)))
         }
         (Topic::Jobs {}, TopicSnapshot::Jobs { snapshot }) => Ok(View::Jobs(snapshot)),
+        (Topic::StatusBar {}, TopicSnapshot::StatusBar { rows }) => {
+            let mut items = BTreeMap::new();
+            for row in rows {
+                let Row::StatusItem(item) = row else {
+                    return Err(DesyncKind::WrongShape);
+                };
+                if items.insert(item.file.clone(), *item).is_some() {
+                    return Err(DesyncKind::WrongShape);
+                }
+            }
+            Ok(View::StatusBar(items))
+        }
         (
             Topic::Workspace {},
             TopicSnapshot::Workspace {
@@ -595,6 +609,7 @@ enum Undo {
         rev: ItemRev,
     },
     Len(u64),
+    StatusItem(String, Option<Box<StatusItemRow>>),
 }
 
 fn roll_back(view: &mut View, undo: Vec<Undo>) {
@@ -624,6 +639,12 @@ fn roll_back(view: &mut View, undo: Vec<Undo>) {
                 }
             }
             (View::Timeline(view), Undo::Len(len)) => view.len = len,
+            (View::StatusBar(items), Undo::StatusItem(file, old)) => {
+                match old {
+                    Some(item) => items.insert(file, *item),
+                    None => items.remove(&file),
+                };
+            }
             _ => unreachable!("undo records match their view"),
         }
     }
@@ -671,6 +692,18 @@ fn apply_op(
             record(Undo::Live(old));
         }
         (View::Live(live), Op::Remove(Key::Live {})) => record(Undo::Live(live.take())),
+        (View::StatusBar(items), Op::Upsert(row)) => {
+            let Row::StatusItem(item) = *row else {
+                return Err(DesyncKind::WrongShape);
+            };
+            let file = item.file.clone();
+            let old = items.insert(file.clone(), *item);
+            record(Undo::StatusItem(file, old.map(Box::new)));
+        }
+        (View::StatusBar(items), Op::Remove(Key::StatusItem { file })) => {
+            let old = items.remove(&file);
+            record(Undo::StatusItem(file, old.map(Box::new)));
+        }
         (View::Timeline(view), Op::Upsert(row)) => {
             let Row::Item(row) = *row else {
                 return Err(DesyncKind::WrongShape);

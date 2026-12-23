@@ -451,6 +451,16 @@ fn fixtures_cover_every_variant() {
         ("JobRole", variants::<JobRole>()),
         ("MemoryPressure", variants::<MemoryPressure>()),
         ("RunawayKind", variants::<RunawayKind>()),
+        (
+            "StatusItemState",
+            variants::<chasm_protocol::StatusItemState>(),
+        ),
+        ("StatusItemAct", variants::<chasm_protocol::StatusItemAct>()),
+        ("Shape", variants::<model::status_bar::Shape>()),
+        ("Art", variants::<model::status_bar::Art>()),
+        // `Area` and `Start`, the defaults, are never written.
+        ("GraphStyle", &["Line", "Bars"][..]),
+        ("Align", &["Center", "End"][..]),
         ("GoalChange", variants::<model::GoalChange>()),
         ("GoalStatus", variants::<model::GoalStatus>()),
         (

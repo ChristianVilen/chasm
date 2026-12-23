@@ -164,11 +164,12 @@ impl SyncState {
             && self
                 .store
                 .handles()
-                // Jobs, sampled on their own schedule, hold no action up.
+                // Jobs, sampled on their own schedule, and the user's
+                // status bar items hold no action up.
                 .all(|h| {
-                    self.store
-                        .get(h)
-                        .is_some_and(|t| t.is_current() || matches!(t.topic, Topic::Jobs {}))
+                    self.store.get(h).is_some_and(|t| {
+                        t.is_current() || matches!(t.topic, Topic::Jobs {} | Topic::StatusBar {})
+                    })
                 })
     }
 

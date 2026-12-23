@@ -3,6 +3,9 @@
 //! plan the agents' providers report used. [`BarState`] is derived from
 //! the shell's inputs when they change; the bar draws only when it does.
 
+#[allow(dead_code)]
+pub mod pieces;
+
 use chasm_client::ConnState;
 use chasm_config::UsageMeters;
 use chasm_model::{Harness, PlanSpan, PlanWindow};

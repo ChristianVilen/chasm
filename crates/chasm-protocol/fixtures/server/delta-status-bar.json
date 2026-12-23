@@ -1,0 +1,30 @@
+{
+  "Delta": {
+    "sub": 6,
+    "seq": 1,
+    "ops": [
+      {
+        "Upsert": {
+          "StatusItem": {
+            "file": "cachy.py",
+            "path": "/Users/me/.config/chasm/statusbar/cachy.py",
+            "state": {
+              "Failed": {
+                "error": "exited with 1: KeyError: 'cpu'",
+                "stderr": "Traceback (most recent call last):\nKeyError: 'cpu'",
+                "again_ms": 1764850004000
+              }
+            }
+          }
+        }
+      },
+      {
+        "Remove": {
+          "StatusItem": {
+            "file": "disk.sh"
+          }
+        }
+      }
+    ]
+  }
+}

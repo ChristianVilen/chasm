@@ -979,6 +979,15 @@ pub enum Action {
     /// registered. Rejected as `CannotWriteConfig` for a file that can't
     /// take it.
     RemoveProjectRoot { path: String },
+    /// Does `act` to the user's status bar item whose program is `file`.
+    /// Rejected as `NotFound` when the `statusbar` folder has no such
+    /// program, as `BadStatusItem` for a click while it doesn't run or a
+    /// file that can't be moved, and as `CannotWriteConfig` for a config
+    /// file that can't take the switch.
+    StatusItem {
+        file: String,
+        act: crate::StatusItemAct,
+    },
     /// Looks again at whether each harness's agents can start, in every
     /// profile, as after installing or updating one, and publishes the
     /// daemon row with what it finds before the `Ack`.
@@ -1343,6 +1352,10 @@ pub enum Rejection {
     },
     /// A watch can't be added, paused or resumed, for `reason`.
     BadWatch {
+        reason: String,
+    },
+    /// The status bar item can't do that, for `reason`.
+    BadStatusItem {
         reason: String,
     },
     /// The session can't be forked at that reply, for `reason`: its agent

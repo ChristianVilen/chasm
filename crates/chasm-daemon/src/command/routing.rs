@@ -115,6 +115,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::SetConfig { .. }
         | Action::AddProjectRoot { .. }
         | Action::RemoveProjectRoot { .. }
+        | Action::StatusItem { .. }
         | Action::RecheckHarnesses {}
         | Action::Layout(_) => ActionTarget::Global,
     }
@@ -194,6 +195,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
                 crate::config::project_root(shared, id, action).map(|()| None)
             })
         }
+        Action::StatusItem { .. } => Route::Detached(|_, _, _| Err(Rejection::Unsupported {})),
         Action::RecheckHarnesses {} => Route::Detached(|shared, _, _| {
             crate::harness::recheck_logins(shared);
             shared.publish(GlobalMsg::Harnesses);

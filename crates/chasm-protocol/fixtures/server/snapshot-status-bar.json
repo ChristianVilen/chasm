@@ -1,0 +1,255 @@
+{
+  "Snapshot": {
+    "sub": 6,
+    "seq": 0,
+    "body": {
+      "StatusBar": {
+        "rows": [
+          {
+            "StatusItem": {
+              "file": "cachy.py",
+              "path": "/Users/me/.config/chasm/statusbar/cachy.py",
+              "state": {
+                "Running": {
+                  "since_ms": 1764850000000
+                }
+              },
+              "picture": {
+                "bar": [
+                  {
+                    "shape": {
+                      "Dot": {}
+                    },
+                    "color": {
+                      "color": "green"
+                    },
+                    "label": "up"
+                  },
+                  {
+                    "shape": {
+                      "Text": {
+                        "text": "cachy",
+                        "bold": true,
+                        "size": 11.0,
+                        "align": "Center"
+                      }
+                    }
+                  },
+                  {
+                    "shape": {
+                      "Graph": {
+                        "points": [
+                          26.0,
+                          null,
+                          81.5
+                        ],
+                        "max": 100.0,
+                        "width": 44.0
+                      }
+                    },
+                    "color": {
+                      "color": "orange",
+                      "to": "orange/20"
+                    }
+                  },
+                  {
+                    "shape": {
+                      "Text": {
+                        "text": "81%",
+                        "width": 24.0,
+                        "align": "End"
+                      }
+                    }
+                  }
+                ],
+                "card": [
+                  {
+                    "shape": {
+                      "Row": {
+                        "pieces": [
+                          {
+                            "shape": {
+                              "Text": {
+                                "text": "Disk"
+                              }
+                            }
+                          },
+                          {
+                            "shape": {
+                              "Meter": {
+                                "value": 0.5,
+                                "width": 80.0,
+                                "height": 4.0
+                              }
+                            }
+                          }
+                        ],
+                        "gap": 6.0,
+                        "width": 220.0,
+                        "spread": true
+                      }
+                    }
+                  },
+                  {
+                    "shape": {
+                      "Column": {
+                        "pieces": [
+                          {
+                            "shape": {
+                              "Graph": {
+                                "points": [
+                                  1.0,
+                                  2.0
+                                ],
+                                "style": "Line",
+                                "min": -1.0,
+                                "height": 40.0
+                              }
+                            }
+                          },
+                          {
+                            "shape": {
+                              "Graph": {
+                                "points": [
+                                  3.0
+                                ],
+                                "style": "Bars"
+                              }
+                            }
+                          }
+                        ],
+                        "gap": 2.0
+                      }
+                    }
+                  },
+                  {
+                    "shape": {
+                      "Stack": {
+                        "pieces": [
+                          {
+                            "shape": {
+                              "Ring": {
+                                "value": 0.25,
+                                "size": 16.0
+                              }
+                            }
+                          },
+                          {
+                            "shape": {
+                              "Dot": {
+                                "size": 5.0
+                              }
+                            },
+                            "pulse": 2.0
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "shape": {
+                      "Cells": {
+                        "cells": [
+                          "green",
+                          null,
+                          "#ff8800/40"
+                        ],
+                        "rows": 1,
+                        "size": 6.0,
+                        "gap": 1.0,
+                        "round": 1.0
+                      }
+                    }
+                  },
+                  {
+                    "shape": {
+                      "Icon": {
+                        "icon": {
+                          "Named": {
+                            "name": "server"
+                          }
+                        },
+                        "size": 13.0,
+                        "spin": 4.0
+                      }
+                    }
+                  },
+                  {
+                    "shape": {
+                      "Icon": {
+                        "icon": {
+                          "Drawn": {
+                            "svg": "<svg viewBox='0 0 1 1'/>"
+                          }
+                        },
+                        "original": true
+                      }
+                    }
+                  },
+                  {
+                    "shape": {
+                      "Svg": {
+                        "svg": "<svg viewBox='0 0 1 1'/>",
+                        "height": 18.0
+                      }
+                    },
+                    "label": "a leaf"
+                  },
+                  {
+                    "shape": {
+                      "Text": {
+                        "text": "Sleep"
+                      }
+                    },
+                    "id": "sleep"
+                  }
+                ],
+                "values": {
+                  "cpu": 81,
+                  "os": "linux",
+                  "up": true
+                }
+              },
+              "printed_ms": 1764850001500,
+              "warnings": [
+                "bar[4]: no colour called \"lime\""
+              ]
+            }
+          },
+          {
+            "StatusItem": {
+              "file": "disk.sh",
+              "path": "/Users/me/.config/chasm/statusbar/disk.sh",
+              "state": {
+                "Off": {}
+              }
+            }
+          },
+          {
+            "StatusItem": {
+              "file": "rain.sh",
+              "path": "/Users/me/.config/chasm/statusbar/rain.sh",
+              "state": {
+                "Waiting": {
+                  "again_ms": 1764850060000
+                }
+              },
+              "picture": {
+                "bar": [
+                  {
+                    "shape": {
+                      "Text": {
+                        "text": "dry"
+                      }
+                    }
+                  }
+                ]
+              },
+              "printed_ms": 1764850000200
+            }
+          }
+        ]
+      }
+    }
+  }
+}

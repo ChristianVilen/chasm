@@ -1,0 +1,8 @@
+{
+  "Subscribe": {
+    "sub": 6,
+    "topic": {
+      "StatusBar": {}
+    }
+  }
+}
