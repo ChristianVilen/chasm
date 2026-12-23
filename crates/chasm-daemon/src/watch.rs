@@ -636,13 +636,20 @@ impl Ignored {
     /// What is known of `path`, a file under the worktree or in its git
     /// directories (which aren't ignored).
     fn known(&mut self, path: &Path) -> Known {
-        if path.file_name().is_some_and(|n| n == ".gitignore") || path.ends_with("info/exclude") {
+        let ignores = path.file_name().is_some_and(|n| n == ".gitignore");
+        if ignores || path.ends_with("info/exclude") {
             // What git ignores may have changed.
             self.known.clear();
         }
-        let Ok(rel) = path.strip_prefix(&self.top) else {
+        let Ok(mut rel) = path.strip_prefix(&self.top) else {
             return Known::Counts;
         };
+        if ignores {
+            // It counts though it ignores itself, as one of `*` does: the
+            // files beside it are ignored from now on. In a directory git
+            // ignores it changes nothing.
+            rel = rel.parent().unwrap_or(rel);
+        }
         if rel.starts_with(".git") || rel.as_os_str().is_empty() {
             return Known::Counts;
         }
@@ -1335,10 +1342,29 @@ mod tests {
 
         fs::write(top.join(".gitignore"), "target/\n*.log\n").unwrap();
         assert!(take(&[".gitignore", "a.log"]).0);
+        assert_eq!(take(&["a.log"]), (false, 1), "it wasn't asked for before");
         assert_eq!(take(&["a.log"]), (false, 0));
 
         assert_eq!(take(&["a.log", ".git/index"]), (true, 0));
         assert_eq!(take(&["a.log"]), (false, 1));
+    }
+
+    /// An ignore file that ignores itself still hides the files beside it,
+    /// but one in an ignored directory tells of nothing.
+    #[test]
+    fn an_ignore_file_that_ignores_itself_counts() {
+        let (_tmp, top) = repo();
+        let mut take = routes(&top);
+        fs::create_dir_all(top.join("env/lib")).unwrap();
+        assert!(take(&["env/lib/a.py"]).0);
+        fs::write(top.join("env/.gitignore"), "*\n").unwrap();
+        assert!(take(&["env/.gitignore"]).0);
+        assert!(!take(&["env/lib/a.py"]).0);
+        assert!(take(&["env/lib/a.py", "env/.gitignore"]).0);
+        assert!(!take(&["target/env/.gitignore"]).0);
+        fs::write(top.join(".gitignore"), "*\n").unwrap();
+        assert!(take(&[".gitignore"]).0);
+        assert!(!take(&["env/lib/a.py"]).0);
     }
 
     /// Git gives up at a path beyond a symbolic link or in a submodule: it
