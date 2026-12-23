@@ -708,7 +708,7 @@ impl ChannelGuard {
             .saturating_sub(MARGIN);
         Self {
             paths,
-            not_before_us: since.as_micros() as u64,
+            not_before_us: earliest_start_us(since.as_micros() as u64),
         }
     }
 }
