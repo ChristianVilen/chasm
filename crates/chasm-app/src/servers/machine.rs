@@ -331,7 +331,7 @@ impl SetupMachine {
                 }
             },
             SetupPhase::Checking { .. } | SetupPhase::IdentityMismatch { .. } => match res {
-                Ok(id) => vec![SetupEffect::CompleteAndSwitch(id)],
+                Ok(id) => vec![SetupEffect::Complete(id)],
                 Err(msg) => {
                     let destination = match &self.phase {
                         SetupPhase::Checking { target }
@@ -438,7 +438,7 @@ impl SetupMachine {
             ..
         } = &self.phase
         {
-            return vec![SetupEffect::CompleteAndSwitch(id.clone())];
+            return vec![SetupEffect::Complete(id.clone())];
         }
         Vec::new()
     }

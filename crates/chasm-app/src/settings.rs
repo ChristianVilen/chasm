@@ -87,8 +87,6 @@ pub enum SettingsEvent {
     /// Asks for the theme picker, which shows each theme as it is
     /// highlighted.
     SelectTheme(Target),
-    /// Switches focus to the newly added or updated remote server after Done.
-    SwitchHost(ServerId),
     /// Asks for a status bar item's program, at this path, in the editor.
     OpenProgram(String),
     /// The program of a status bar item, this file, is in the Trash now.
@@ -1424,9 +1422,11 @@ impl SettingsPage {
                 d.child(self.status_bar(config, away, cx))
             })
             .children(groups)
-            .when(section.groups().is_empty(), |d| {
-                d.child(self.listed(config, cx))
-            })
+            .when(
+                // Servers aren't kept in the config file.
+                section.groups().is_empty() && section != Section::Servers,
+                |d| d.child(self.listed(config, cx)),
+            )
     }
 
     /// The settings the section lists as they are in force, with the way
@@ -2621,6 +2621,23 @@ impl SettingsPage {
             .unwrap_or_else(|| Arc::new(SshServerRunner::default()))
     }
 
+    /// Closes the server setup modal back onto the server list, with the
+    /// server it set up, if any, marked there.
+    fn server_setup_ended(
+        &mut self,
+        _: &Entity<ServerSetupModal>,
+        event: &SetupModalEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.servers.modal = None;
+        if let SetupModalEvent::Completed(server_id) = event {
+            self.servers.focused = Some(server_id.clone());
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     /// Opens Settings → Servers with the Add server modal open.
     pub fn open_add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Section::Servers, cx);
@@ -2628,23 +2645,7 @@ impl SettingsPage {
         let runner = self.server_runner(cx);
         let registry = HostRegistry::try_global(cx);
         let modal = cx.new(|cx| ServerSetupModal::new(channel, runner, registry, window, cx));
-        let sub = cx.subscribe_in(
-            &modal,
-            window,
-            |this, _, event: &SetupModalEvent, window, cx| {
-                this.servers.modal = None;
-                match event {
-                    SetupModalEvent::Closed => {
-                        window.focus(&this.focus, cx);
-                    }
-                    SetupModalEvent::Completed(server_id) => {
-                        this.servers.focused = Some(server_id.clone());
-                        cx.emit(SettingsEvent::SwitchHost(server_id.clone()));
-                    }
-                }
-                cx.notify();
-            },
-        );
+        let sub = cx.subscribe_in(&modal, window, Self::server_setup_ended);
         self.servers.modal = Some((modal, sub));
         cx.notify();
     }
@@ -2671,21 +2672,7 @@ impl SettingsPage {
         let target = crate::servers::SetupTarget::new(record.destination, record.channel);
         let modal =
             cx.new(|cx| ServerSetupModal::for_preflight(target, runner, Some(reg), window, cx));
-        let sub = cx.subscribe_in(
-            &modal,
-            window,
-            |this, _, event: &SetupModalEvent, window, cx| {
-                this.servers.modal = None;
-                match event {
-                    SetupModalEvent::Closed => window.focus(&this.focus, cx),
-                    SetupModalEvent::Completed(id) => {
-                        this.servers.focused = Some(id.clone());
-                        cx.emit(SettingsEvent::SwitchHost(id.clone()));
-                    }
-                }
-                cx.notify();
-            },
-        );
+        let sub = cx.subscribe_in(&modal, window, Self::server_setup_ended);
         self.servers.modal = Some((modal, sub));
         cx.notify();
     }
@@ -3506,8 +3493,10 @@ fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Statef
     let id: SharedString = id.into();
     let label: SharedString = label.into();
     let named = id.clone();
+    let selector = id.clone();
     div()
         .id(id)
+        .debug_selector(move || selector.to_string())
         .map(stop)
         .relative()
         .children(target(|| named))
@@ -3576,7 +3565,7 @@ mod tests {
             .collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 11);
+        assert_eq!(ids.len(), 12);
         let mut keys: Vec<_> = (Section::ORDINARY.iter())
             .flat_map(|s| s.rows())
             .map(|r| r.key)
@@ -3849,6 +3838,50 @@ mod tests {
     /// wrong, and otherwise only while the pointer or the keyboard is on
     /// it, which moves nothing. Tab reaches the controls, and Space works
     /// them.
+    #[gpui::test]
+    fn finished_server_setup_stays_on_the_server_list(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            chasm_ui::menu::init(cx);
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let hub = cx.update(|cx| SyncHub::global(cx));
+        let (page, cx) =
+            cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
+        publish_config(&hub, "", 1, cx);
+        let events = Rc::new(std::cell::Cell::new(0));
+        let seen = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, _: &SettingsEvent, _| {
+                seen.set(seen.get() + 1)
+            })
+            .detach();
+        });
+        page.update_in(cx, |page, window, cx| page.open_add_server(window, cx));
+        cx.run_until_parked();
+
+        let id = ServerId::parse("srv-build").unwrap();
+        let modal = page.read_with(cx, |page, _| page.servers.modal.as_ref().unwrap().0.clone());
+        modal.update(cx, |_, cx| cx.emit(SetupModalEvent::Completed(id.clone())));
+        cx.run_until_parked();
+
+        page.update_in(cx, |page, window, _| {
+            assert!(page.servers.modal.is_none());
+            assert!(page.section == Section::Servers);
+            assert_eq!(page.servers.focused, Some(id));
+            assert!(page.focus.is_focused(window));
+        });
+        assert_eq!(events.get(), 0, "the page neither closes nor leaves");
+
+        // The list of config file settings is only for sections that have some.
+        assert!(cx.debug_bounds("settings-add-server").is_some());
+        assert!(cx.debug_bounds("settings-edit-section").is_none());
+        page.update(cx, |page, cx| page.show(Section::Profiles, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-edit-section").is_some());
+    }
+
     #[gpui::test]
     fn a_default_settings_key_waits_for_the_pointer_or_the_keyboard(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

@@ -233,7 +233,7 @@ fn guided_install_shows_all_three_steps_and_stays_open_until_done() {
 
     // ONLY Done closes and switches to the server.
     let effects = machine.transition(SetupEvent::Done);
-    assert_eq!(effects, vec![SetupEffect::CompleteAndSwitch(id)]);
+    assert_eq!(effects, vec![SetupEffect::Complete(id)]);
 }
 
 #[test]

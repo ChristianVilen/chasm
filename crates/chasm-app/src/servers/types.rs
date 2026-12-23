@@ -12,7 +12,7 @@ pub enum SetupModalEvent {
     /// Dismissed without completing a fresh install (or cancelled).
     Closed,
     /// User clicked **Done** after installation or update, or connected to a
-    /// compatible server. Caller switches sidebar/focus to this server.
+    /// compatible server. Caller marks this server in its list.
     Completed(ServerId),
 }
 
@@ -523,7 +523,7 @@ pub enum SetupEffect {
     CleanupStaging(InstallReceipt),
     Rollback(InstallReceipt),
     Close,
-    CompleteAndSwitch(ServerId),
+    Complete(ServerId),
 }
 
 /// The status a Settings row shows for a registered host, with what the

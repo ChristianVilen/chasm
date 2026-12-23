@@ -250,7 +250,7 @@ impl ServerSetupModal {
                 }));
             }
             SetupEffect::Close => cx.emit(SetupModalEvent::Closed),
-            SetupEffect::CompleteAndSwitch(id) => cx.emit(SetupModalEvent::Completed(id)),
+            SetupEffect::Complete(id) => cx.emit(SetupModalEvent::Completed(id)),
         }
     }
 

@@ -5764,7 +5764,6 @@ pub(crate) enum WindowEvent {
         host: HostId,
         hit: Box<HistoryHit>,
     },
-    SwitchHost(crate::hosts::ServerId),
     OpenRemoteProject(crate::hosts::ServerId),
     /// Switches to the server and opens a worktree of one of its projects.
     OpenRemoteWorktree(crate::hosts::ServerId, WorktreeRef),
@@ -6053,13 +6052,6 @@ impl Root {
             }
             WindowEvent::OpenSearchHit { host, hit } => {
                 self.open_search_hit(host.clone(), hit.clone(), window, cx)
-            }
-            WindowEvent::SwitchHost(server_id) => {
-                let host = HostId::Remote(server_id.clone());
-                self.collapsed_hosts.remove(&host);
-                self.activate_host(host.clone(), window, cx);
-                self.request_scroll_to_host(host, cx);
-                cx.notify();
             }
             WindowEvent::OpenRemoteProject(server_id) => {
                 let host = HostId::Remote(server_id.clone());
@@ -8514,36 +8506,6 @@ pub(crate) mod tests {
         cx.run_until_parked();
         win.read_with(cx, |root, _| {
             assert_eq!(root.active_host(), &remote_id);
-        })
-        .unwrap();
-
-        // Opening Settings from remote and then explicitly switching via SwitchHost
-        // (e.g. clicking Done after adding a server) clears restore.
-        let sid2 = crate::hosts::ServerId::parse("srv-other").unwrap();
-        let remote2_id = HostId::Remote(sid2.clone());
-        let rec2 = crate::hosts::ServerRecord::new(
-            sid2.clone(),
-            "other",
-            "other.local",
-            "store-other",
-            "stable",
-        );
-        reg.update(cx, |r, cx| {
-            r.attach_remote_offline(rec2, cx).unwrap();
-        });
-        cx.run_until_parked();
-        win.update(cx, |_, window, cx| {
-            remote_shell.update(cx, |s, cx| s.open_settings(window, cx));
-        })
-        .unwrap();
-        cx.run_until_parked();
-        win.update(cx, |root, window, cx| {
-            root.handle_window_event(&super::WindowEvent::SwitchHost(sid2), window, cx);
-            root.handle_window_event(&super::WindowEvent::SettingsClosed, window, cx);
-        })
-        .unwrap();
-        win.read_with(cx, |root, _| {
-            assert_eq!(root.active_host(), &remote2_id);
         })
         .unwrap();
     }

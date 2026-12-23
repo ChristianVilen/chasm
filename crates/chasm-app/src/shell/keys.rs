@@ -1141,10 +1141,6 @@ impl Shell {
                     this.toast(format!("{file} is in the Trash"), None, cx)
                 }
                 SettingsEvent::AskForStatusItem => this.ask_for_status_item(cx),
-                SettingsEvent::SwitchHost(server_id) => {
-                    this.close_page(cx);
-                    cx.emit(super::WindowEvent::SwitchHost(server_id.clone()));
-                }
                 SettingsEvent::Close => {
                     this.close_page(cx);
                     cx.emit(super::WindowEvent::SettingsClosed);
