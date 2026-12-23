@@ -106,14 +106,18 @@ pub fn top_by(
     deadline: Option<Instant>,
 ) -> Result<Option<PathBuf>, git::Error> {
     // Outside a repository git exits 128; any other failure is an error.
-    // A bare one or a `.git` directory says false.
-    let args = ["rev-parse", "--is-inside-work-tree"];
-    match git::text_in_repository_by(tools, dir, args, deadline)? {
-        Some(yes) if yes == "true" => {}
-        _ => return Ok(None),
+    let ask = |args: &[&str]| git::text_in_repository_by(tools, dir, args, deadline);
+    let inside = "--is-inside-work-tree";
+    match ask(&["rev-parse", inside, "--show-toplevel"]) {
+        Ok(Some(out)) => Ok(out.strip_prefix("true\n").map(PathBuf::from)),
+        Ok(None) => Ok(None),
+        // A bare one or a `.git` directory has no top to show, and says
+        // false.
+        Err(e) => match ask(&["rev-parse", inside])? {
+            Some(yes) if yes == "true" => Err(e),
+            _ => Ok(None),
+        },
     }
-    git::text_by(tools, dir, ["rev-parse", "--show-toplevel"], deadline)
-        .map(|t| Some(PathBuf::from(t)))
 }
 
 /// Copies an index with its modification time. git trusts an entry whose
@@ -368,12 +372,20 @@ pub fn snapshot_in(
     now_ms: i64,
     deadline: Option<Instant>,
 ) -> Result<Checkpoint, Unavailable> {
-    let paths = conflicted(tools, top, deadline)?;
+    let scratch = Scratch::new_by(tools, top, deadline)?;
+    // Each looks at every file, so neither waits for the other. Looking
+    // for conflicts also has git note in the index which files with a new
+    // time are unchanged, which spares the next checkpoint reading them.
+    let (trees, conflicted) = std::thread::scope(|s| {
+        let conflicted = s.spawn(|| conflicted(tools, top, deadline));
+        let trees = scratch.trees_by(tools, deadline);
+        (trees, conflicted.join().expect("git's output is read"))
+    });
+    let paths = conflicted?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }
-    let scratch = Scratch::new_by(tools, top, deadline)?;
-    let (index_tree, work_tree) = scratch.trees_by(tools, deadline)?;
+    let (index_tree, work_tree) = trees?;
     let checkpoint = commit(
         tools,
         top,

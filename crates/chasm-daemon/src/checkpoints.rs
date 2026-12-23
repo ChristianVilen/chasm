@@ -13,7 +13,8 @@
 //! none for a prompt that comes meanwhile.
 //!
 //! A session keeps its latest [`KEEP`] checkpoints: older refs are
-//! deleted as new ones are taken, their rows marked `evicted`, and rows
+//! deleted, [`SPARE`] at a time, as new ones are taken, their rows marked
+//! `evicted`, and rows
 //! past the latest [`KEEP`] forgotten from the oldest end. A prompt with
 //! a row keeps the `prompts` row a rewind to it needs past retention
 //! ([`crate::prune`]). Once a rewind can't be undone, the checkpoints of
@@ -39,6 +40,9 @@ use crate::{Shared, now_ms};
 pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 /// Checkpoints kept per session.
 pub(crate) const KEEP: usize = 50;
+/// How many more a session may have before the oldest are deleted, so few
+/// prompts wait for that.
+const SPARE: usize = 10;
 
 /// The ref prefix of `session`'s checkpoints.
 pub(crate) fn prefix(session: &str) -> String {
@@ -153,9 +157,26 @@ pub(crate) fn before_turn(shared: &Shared, session: &str, action: &str, cwd: &Pa
     let outcome = capture(&tools, session, action, cwd, DEADLINE);
     let top = outcome.as_ref().ok().map(|(top, _)| top.clone());
     record(shared, session, action, outcome);
-    if let Some(top) = top {
+    if let Some(top) = top
+        && shared
+            .with_db(|db| over_full(db, session))
+            .unwrap_or_else(|e| {
+                eprintln!("chasmd: session {session}: cannot count its checkpoints: {e}");
+                false
+            })
+    {
         evict(shared, &tools, &top, session);
     }
+}
+
+/// Whether `session` may have checkpoints to delete: [`SPARE`] past
+/// [`KEEP`]. A checkpoint's row is `ready` while its ref is there.
+fn over_full(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT COUNT(*) >= ?2 FROM turn_checkpoints WHERE session_id = ?1 AND status = 'ready'",
+        params![session, (KEEP + SPARE) as i64],
+        |r| r.get(0),
+    )
 }
 
 /// Deletes `session`'s oldest checkpoints in the repository of `top` past
@@ -776,5 +797,28 @@ mod tests {
         assert_eq!(left[..2], ["000", "005"]);
         assert_eq!(left.len(), KEEP + 1);
         assert_eq!(rows("t"), ["000"]);
+    }
+
+    #[test]
+    fn checkpoints_are_deleted_a_few_at_a_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let rows = |from: usize, to: usize, status: &str| {
+            for n in from..to {
+                db.execute(
+                    "INSERT INTO turn_checkpoints \
+                     (session_id, action_id, status, top, created_at) \
+                     VALUES ('s', ?1, ?2, '/top', ?3)",
+                    params![format!("{n:03}"), status, n as i64],
+                )
+                .unwrap();
+            }
+        };
+        rows(100, 200, "evicted");
+        rows(1, KEEP + SPARE, "ready");
+        assert!(!over_full(&db, "s").unwrap());
+        rows(0, 1, "ready");
+        assert!(over_full(&db, "s").unwrap());
+        assert!(!over_full(&db, "t").unwrap());
     }
 }

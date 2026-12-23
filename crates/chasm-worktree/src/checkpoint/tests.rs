@@ -180,6 +180,67 @@ fn outside_a_repository_is_not_git() {
 }
 
 #[test]
+fn a_repository_without_a_worktree_here_is_not_git() {
+    let tmp = repo();
+    git(tmp.path(), &["init", "-q", "--bare", "bare"]);
+    for dir in ["bare", ".git"] {
+        assert_eq!(
+            capture(&tools(), &tmp.path().join(dir), REF, 0),
+            Err(Unavailable::NotGit),
+            "{dir}"
+        );
+    }
+}
+
+#[test]
+fn the_top_is_found_from_below_it() {
+    let tmp = repo();
+    let top = fs::canonicalize(tmp.path()).unwrap();
+    assert_eq!(top_of(&top.join("sub")), Some(top.clone()));
+    assert_eq!(top_of(&top), Some(top));
+}
+
+fn top_of(dir: &Path) -> Option<PathBuf> {
+    top(&tools(), dir).unwrap()
+}
+
+#[test]
+fn a_worktree_with_conflicts_has_no_checkpoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q", "-b", "main"]);
+    let commit = |text: &str| {
+        write(dir, "a.txt", text);
+        write(dir, "é.txt", text);
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", text]);
+    };
+    commit("base\n");
+    git(dir, &["branch", "other"]);
+    commit("main\n");
+    git(dir, &["checkout", "-q", "other"]);
+    commit("other\n");
+    let merge = tools()
+        .command(Path::new("git"))
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "main"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    let mut paths = match capture(&tools(), dir, REF, 0) {
+        Err(Unavailable::Conflicted { paths }) => paths,
+        other => panic!("{other:?}"),
+    };
+    paths.sort();
+    assert_eq!(paths, ["a.txt", "é.txt"]);
+    assert_eq!(load(&tools(), dir, REF), Ok(None));
+    // Resolved, though the merge isn't committed.
+    write(dir, "a.txt", "both\n");
+    git(dir, &["add", "."]);
+    capture(&tools(), dir, REF, 0).unwrap();
+}
+
+#[test]
 fn list_and_delete() {
     let tmp = repo();
     let dir = tmp.path();
