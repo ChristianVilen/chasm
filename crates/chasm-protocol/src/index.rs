@@ -829,10 +829,14 @@ pub struct WorktreeOpRow {
     /// dismissing the create undoes it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub placed: bool,
-    /// The session a create made in the worktree; its prompts wait while
-    /// this row is there.
+    /// The session a create made in the worktree, or the one a move takes
+    /// there; its prompts wait while this row is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+    /// `session` was there before and moves to the worktree
+    /// ([`crate::Action::MoveSession`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves: Option<SessionMove>,
     /// The step it stopped at may be skipped with
     /// [`crate::Action::ContinueWorktreeOp`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -867,6 +871,22 @@ impl WorktreeOpRow {
     }
 }
 
+/// A session's move to an operation's worktree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMove {
+    /// The branch it moves from, or the directory's name without one.
+    pub from: String,
+    /// The path of the worktree it moves from.
+    pub from_path: String,
+    /// It has moved: what is left is the worktree's setup. Until then it is
+    /// where it was, and the move can be cancelled or given up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+    /// The old worktree's uncommitted changes come along.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_changes: bool,
+}
+
 /// What a step of a create does.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SetupStage {
@@ -879,6 +899,8 @@ pub enum SetupStage {
     Hook {},
     /// Copies and links files, or names the branch.
     Setup {},
+    /// Moves a session to a worktree that was there already.
+    Move {},
 }
 
 /// How far a step is, as git counts it.
@@ -902,10 +924,15 @@ pub enum WorktreeOpKind {
     Create,
     Restore,
     Remove,
+    /// Moves a session to a worktree that was there already; a move to a
+    /// new one is a `Create`.
+    Move,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorktreeOpState {
+    /// A move waits for its session's turn to end before its first step.
+    Waiting {},
     Running {},
     /// A stop was asked for; the step hasn't ended yet.
     Stopping {},

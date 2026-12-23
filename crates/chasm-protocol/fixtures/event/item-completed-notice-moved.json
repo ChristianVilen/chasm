@@ -1,0 +1,24 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "moved:01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+      "scope": {
+        "Main": {}
+      },
+      "status": "Complete",
+      "at_ms": 1764850050000,
+      "body": {
+        "Notice": {
+          "notice": {
+            "Moved": {
+              "from": "main",
+              "to": "mobile-access",
+              "path": "/Users/me/code/chasm__worktrees/mobile-access",
+              "changes": 3
+            }
+          }
+        }
+      }
+    }
+  }
+}

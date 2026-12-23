@@ -1350,6 +1350,16 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 },
             );
         }
+        FetchReq::MoveOptions { session } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || crate::worktree::move_options(&job_shared, session),
+            );
+        }
         what @ (FetchReq::RemovedWorktrees { .. }
         | FetchReq::PullRequests { .. }
         | FetchReq::Branches { .. }

@@ -11,7 +11,7 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
 use chasm_core::channel::ChannelPaths;
-use chasm_model::{Harness, envelope};
+use chasm_model::{Harness, Notice, envelope};
 use chasm_protocol::{
     Action, Created, FetchBody, FetchError, FetchReq, HistoryCursor, HistoryFilter, HistoryHit,
     HistoryMessage, HistoryOrder,
@@ -365,7 +365,7 @@ fn messages(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<Vec<
         .into_iter()
         .rev()
         .flatten()
-        .filter(|m| m.tool.is_none() && m.notice.is_none())
+        .filter(|m| m.tool.is_none() && (m.notice.is_none() || moved(m).is_some()))
         .collect())
 }
 
@@ -386,6 +386,18 @@ fn native(ctx: &mut Ctx<'_>, reference: &str) -> Result<(Harness, String)> {
 struct Turn<'a> {
     prompt: Option<&'a HistoryMessage>,
     replies: Vec<&'a HistoryMessage>,
+    /// The session's moves to other worktrees after it.
+    moves: Vec<String>,
+}
+
+/// What `m` says of a move to another worktree, if it is the note of one.
+fn moved(m: &HistoryMessage) -> Option<String> {
+    match m.notice.as_ref()? {
+        Notice::Moved {
+            from, to, changes, ..
+        } => Some(chasm_model::moved_text(from, to, *changes)),
+        _ => None,
+    }
 }
 
 impl Turn<'_> {
@@ -450,16 +462,18 @@ struct Show {
 fn turns(messages: &[HistoryMessage]) -> Vec<Turn<'_>> {
     let mut turns: Vec<Turn<'_>> = Vec::new();
     for m in messages {
-        match (m.user, turns.last_mut()) {
-            (false, Some(turn)) => turn.replies.push(m),
-            (false, None) => turns.push(Turn {
-                prompt: None,
-                replies: vec![m],
-            }),
-            (true, _) => turns.push(Turn {
-                prompt: Some(m),
+        if m.user || turns.is_empty() {
+            turns.push(Turn {
+                prompt: Some(m).filter(|m| m.user),
                 replies: Vec::new(),
-            }),
+                moves: Vec::new(),
+            });
+        }
+        let turn = turns.last_mut().expect("one was just added");
+        match moved(m) {
+            Some(moved) => turn.moves.push(moved),
+            None if !m.user => turn.replies.push(m),
+            None => {}
         }
     }
     turns
@@ -558,6 +572,9 @@ fn turn_json(n: usize, turn: &Turn<'_>) -> serde_json::Value {
     if wrap.earlier.is_some() {
         out["earlier_conversation"] = true.into();
     }
+    if !turn.moves.is_empty() {
+        out["moves"] = json!(turn.moves);
+    }
     out
 }
 
@@ -653,6 +670,9 @@ fn page_text(turns: &[Turn<'_>], start: usize, latest: bool, show: &Show, now: i
                     for reply in &turn.replies {
                         indent(&mut out, &reply.text);
                     }
+                }
+                for moved in &turn.moves {
+                    let _ = writeln!(out, "\n{moved}");
                 }
             }
         }

@@ -1,0 +1,18 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "MoveSession": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "to": {
+          "NewBranch": {
+            "name": "mobile-access",
+            "base": "main"
+          }
+        },
+        "with_changes": true,
+        "go_on": true
+      }
+    }
+  }
+}

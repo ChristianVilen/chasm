@@ -54,12 +54,12 @@ pre_remove:
     esac
 "#;
 
-struct Fixture {
-    live: Live,
+pub(crate) struct Fixture {
+    pub(crate) live: Live,
     /// Holds the repository, its worktrees and the recorder.
-    dir: PathBuf,
-    root: PathBuf,
-    project: ProjectId,
+    pub(crate) dir: PathBuf,
+    pub(crate) root: PathBuf,
+    pub(crate) project: ProjectId,
     _tmp: tempfile::TempDir,
 }
 
@@ -85,7 +85,7 @@ impl Fixture {
     }
 
     /// Agents play `scripts`, one per run started; shells are `/bin/sh`.
-    fn with_scripts(timeout_ms: u64, scripts: &[&str]) -> Self {
+    pub(crate) fn with_scripts(timeout_ms: u64, scripts: &[&str]) -> Self {
         Self::with(timeout_ms, "", scripts)
     }
 
@@ -175,7 +175,7 @@ impl Fixture {
         }
     }
 
-    fn create(&self, name: &str, agent: bool) -> Action {
+    pub(crate) fn create(&self, name: &str, agent: bool) -> Action {
         Action::CreateWorktree {
             start: None,
             project: self.project.clone(),
@@ -194,11 +194,11 @@ impl Fixture {
         }
     }
 
-    fn path(&self, handle: &str) -> PathBuf {
+    pub(crate) fn path(&self, handle: &str) -> PathBuf {
         self.dir.join("repo__worktrees").join(handle)
     }
 
-    fn worktree(&self, handle: &str) -> WorktreeRef {
+    pub(crate) fn worktree(&self, handle: &str) -> WorktreeRef {
         WorktreeRef {
             project: self.project.clone(),
             path: self.path(handle).to_string_lossy().into_owned(),
@@ -206,7 +206,7 @@ impl Fixture {
     }
 
     /// Each hook call: command, cwd, handle, worktree path, project root.
-    fn calls(&self) -> Vec<Vec<String>> {
+    pub(crate) fn calls(&self) -> Vec<Vec<String>> {
         fs::read_to_string(self.dir.join("calls"))
             .unwrap_or_default()
             .lines()
@@ -215,7 +215,7 @@ impl Fixture {
     }
 
     /// The session's current run, if one started.
-    fn run_of(&self, session: SessionId) -> Option<String> {
+    pub(crate) fn run_of(&self, session: SessionId) -> Option<String> {
         self.live
             .env
             .db()
@@ -228,7 +228,7 @@ impl Fixture {
     }
 
     /// The texts of the session's queued prompts, in order.
-    fn queued(&self, session: SessionId) -> Vec<String> {
+    pub(crate) fn queued(&self, session: SessionId) -> Vec<String> {
         let db = self.live.env.db();
         let mut stmt = db
             .prepare(
@@ -274,7 +274,7 @@ impl Drop for Fixture {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -285,7 +285,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-fn failure(result: ActResult) -> WorktreeFailure {
+pub(crate) fn failure(result: ActResult) -> WorktreeFailure {
     match result {
         ActResult::Rejected {
             reason: Rejection::WorktreeFailed(failure),
@@ -294,7 +294,7 @@ fn failure(result: ActResult) -> WorktreeFailure {
     }
 }
 
-fn created(result: &ActResult) -> (String, Option<SessionId>) {
+pub(crate) fn created(result: &ActResult) -> (String, Option<SessionId>) {
     match result {
         ActResult::Done {
             created: Some(Created::Worktree { path, session, .. }),
@@ -304,19 +304,19 @@ fn created(result: &ActResult) -> (String, Option<SessionId>) {
     }
 }
 
-fn done(result: &ActResult) {
+pub(crate) fn done(result: &ActResult) {
     assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
 }
 
 /// The index's rows; none before its snapshot.
-fn index_rows(app: &App, index: TopicHandle) -> Vec<Row> {
+pub(crate) fn index_rows(app: &App, index: TopicHandle) -> Vec<Row> {
     match app.store.get(index).map(|t| &t.view) {
         Some(View::Index(rows)) => rows.values().cloned().collect(),
         _ => Vec::new(),
     }
 }
 
-fn op_row(app: &App, index: TopicHandle, id: ActionId) -> Option<WorktreeOpRow> {
+pub(crate) fn op_row(app: &App, index: TopicHandle, id: ActionId) -> Option<WorktreeOpRow> {
     index_rows(app, index).into_iter().find_map(|r| match r {
         Row::WorktreeOp(o) if o.id == id => Some(*o),
         _ => None,
@@ -948,7 +948,7 @@ fn a_repeated_action_id_joins_the_running_operation() {
 
 /// Waits for a hook to write its pid to `path`. The shell creates the file
 /// before it writes the pid, so the file can exist and still be empty.
-fn wait_for_pid(what: &str, path: &Path) -> i32 {
+pub(crate) fn wait_for_pid(what: &str, path: &Path) -> i32 {
     let mut pid = None;
     wait_until(what, || {
         pid = fs::read_to_string(path)
@@ -960,7 +960,7 @@ fn wait_for_pid(what: &str, path: &Path) -> i32 {
 }
 
 /// Whether `pid` names a live process.
-fn alive(pid: i32) -> bool {
+pub(crate) fn alive(pid: i32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .status()
@@ -1808,7 +1808,7 @@ impl Fixture {
     /// With an `origin` that answers a fetch once told to, and has a
     /// branch `name` this repository never fetched. Its `asked` counts
     /// from here.
-    fn with_origin(extra: &str, name: &str) -> Self {
+    pub(crate) fn with_origin(extra: &str, name: &str) -> Self {
         let fx = Self::with_config(30_000, extra);
         let origin = fx.dir.join("origin.git");
         let pack = fx.dir.join("upload-pack");
@@ -1831,7 +1831,7 @@ impl Fixture {
         git(&self.root, &["update-ref", "-d", &noted]);
     }
 
-    fn touch(&self, name: &str) {
+    pub(crate) fn touch(&self, name: &str) {
         fs::write(self.dir.join(name), "").unwrap();
     }
 
@@ -2143,7 +2143,7 @@ fn changed(result: ActResult) -> (Vec<String>, chasm_protocol::WorktreeInspectio
     }
 }
 
-fn archived(fx: &Fixture, session: SessionId) -> bool {
+pub(crate) fn archived(fx: &Fixture, session: SessionId) -> bool {
     fx.live
         .env
         .db()
@@ -3603,7 +3603,7 @@ fn assert_untouched(fx: &Fixture, name: &str) {
 }
 
 /// What `session`'s agent is to be told ahead of its next prompt.
-fn told(fx: &Fixture, session: SessionId) -> Vec<String> {
+pub(crate) fn told(fx: &Fixture, session: SessionId) -> Vec<String> {
     let db = fx.live.env.db();
     let mut stmt = db
         .prepare("SELECT told FROM stopped_jobs WHERE session_id = ?1 AND told IS NOT NULL")

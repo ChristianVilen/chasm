@@ -342,6 +342,11 @@ struct SessionEntry {
     start_effort: Option<Preset>,
 }
 
+/// `cwd` with symlinks resolved, if it is there.
+fn resolved(cwd: &str) -> PathBuf {
+    chasm_core::os::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd))
+}
+
 impl SessionEntry {
     fn new(
         harness: Harness,
@@ -350,7 +355,7 @@ impl SessionEntry {
         facts: SessionFacts,
         disposition: disposition::Stored,
     ) -> Self {
-        let real_cwd = chasm_core::os::canonicalize(&cwd).unwrap_or_else(|_| PathBuf::from(&cwd));
+        let real_cwd = resolved(&cwd);
         Self {
             harness,
             profile: String::new(),
@@ -995,8 +1000,8 @@ impl Actor {
                         .db
                         .query_row(
                             &format!(
-                                "SELECT harness, ask_approvals, model, run_ask_approvals, {} \
-                                 FROM sessions WHERE session_id = ?1",
+                                "SELECT harness, ask_approvals, model, run_ask_approvals, {}, \
+                                 cwd FROM sessions WHERE session_id = ?1",
                                 pending_choices_sql()
                             ),
                             [session.to_string()],
@@ -1006,6 +1011,7 @@ impl Actor {
                                     approvals(r, 1)?,
                                     chosen(r, 2, 4, 5)?,
                                     run_approvals(r, 1, 3)?,
+                                    r.get::<_, String>("cwd")?,
                                 ))
                             },
                         )
@@ -1015,6 +1021,7 @@ impl Actor {
                         entry.approvals,
                         entry.chosen.clone(),
                         entry.run_approvals,
+                        entry.cwd.clone(),
                     );
                     match row {
                         Ok(Some(choice)) if choice != current => {
@@ -1023,7 +1030,14 @@ impl Actor {
                                 entry.approvals,
                                 entry.chosen,
                                 entry.run_approvals,
+                                entry.cwd,
                             ) = choice;
+                            let moved = entry.cwd != current.4;
+                            if moved {
+                                entry.real_cwd = resolved(&entry.cwd);
+                                let cwd = entry.cwd.clone();
+                                self.catalog(&cwd);
+                            }
                             self.publish_session(session);
                         }
                         Ok(_) => {}

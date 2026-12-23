@@ -126,12 +126,19 @@ fn status(row: &WorktreeOpRow) -> (Icon, Rgba, String, Rgba) {
                 Some(SetupStage::Fetch { remote }) => format!("Fetching from {remote}"),
                 Some(SetupStage::Checkout {}) => "Checking out files".into(),
                 Some(SetupStage::Hook {}) => format!("Running {}", step()),
+                Some(SetupStage::Move {}) => "Moving the session".into(),
                 Some(SetupStage::Setup {}) => step(),
                 None => "Setting up".into(),
             };
             let (glyph, tone) = (Icon::StatusRunning, style::working());
             (glyph, tone, text, style::working_text())
         }
+        WorktreeOpState::Waiting {} => (
+            Icon::StatusRunning,
+            style::soft(),
+            "Moves when this turn ends".into(),
+            style::soft(),
+        ),
         WorktreeOpState::Stopping {} => (
             Icon::StatusRunning,
             style::soft(),
@@ -217,7 +224,9 @@ fn line(row: &WorktreeOpRow) -> AnyElement {
             Some(style::fail())
         }
         WorktreeOpState::Failed { .. } | WorktreeOpState::Interrupted {} => Some(style::wait()),
-        WorktreeOpState::Running {} | WorktreeOpState::Stopping {} => None,
+        WorktreeOpState::Waiting {}
+        | WorktreeOpState::Running {}
+        | WorktreeOpState::Stopping {} => None,
     };
     if let Some(tone) = stopped {
         return bar

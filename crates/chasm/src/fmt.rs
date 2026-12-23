@@ -48,6 +48,7 @@ pub fn rejection(reason: &Rejection) -> String {
         | Rejection::CannotWriteConfig { reason }
         | Rejection::BadProjectRoot { reason }
         | Rejection::CannotChangeProfile { reason } => reason.clone(),
+        Rejection::CannotMove { reason } => format!("can't move it: {reason}"),
         Rejection::CannotHandOver { reason } => format!("can't hand it over: {reason}"),
         Rejection::ProfileRequired { path } => format!("choose a profile for {path} first"),
         Rejection::HarnessUnavailable { harness, reason } => {

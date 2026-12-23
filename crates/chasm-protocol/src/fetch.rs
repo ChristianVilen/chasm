@@ -3,6 +3,39 @@
 use chasm_model::{ActionId, Harness, Hunk, ItemId, SessionId, TerminalId, ToolKind};
 use serde::{Deserialize, Serialize};
 
+/// What moving a session to another worktree means now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveOptions {
+    /// Why it can't move at all, in a few words for a disabled menu item.
+    /// The other fields are empty then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+    /// The branch it is on, or its directory's name without one.
+    pub from: String,
+    /// The path of its worktree.
+    pub from_path: String,
+    /// What a new branch starts from by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// How many files of its worktree have uncommitted changes, ignored
+    /// ones aside, and the paths of the first of them.
+    #[serde(default)]
+    pub changed: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Why those changes can't come along to a new branch, if there are
+    /// any and they can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_blocked: Option<String>,
+    /// The background tasks the move stops, each as its command or
+    /// description.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
+    /// The move would wait for a running turn or an open request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CiCommand {
     Watch {
@@ -152,6 +185,10 @@ pub enum FetchReq {
     /// What removing `worktree` would lose, and the token a
     /// [`RemoveWorktree`](crate::Action::RemoveWorktree) names it by.
     InspectWorktree { worktree: WorktreeRef },
+    /// Whether `session` can move to another worktree, and what moving it
+    /// means, for asking the user where to
+    /// ([`MoveSession`](crate::Action::MoveSession)).
+    MoveOptions { session: SessionId },
     /// The worktrees of `project`, else of every project, that cleanup
     /// lists: every one but a project's main worktree and locked ones,
     /// with why it could go and, for those with a reason, what holds it
@@ -357,6 +394,9 @@ pub enum FetchBody {
     },
     InspectWorktree {
         inspection: Box<WorktreeInspection>,
+    },
+    MoveOptions {
+        options: MoveOptions,
     },
     CleanupCandidates {
         rows: Vec<CleanupCandidate>,
@@ -1880,8 +1920,8 @@ pub struct HistoryMessage {
     /// A tool the assistant called, in place of text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<HistoryTool>,
-    /// A change to the agent's context, a compaction or a reset, in place
-    /// of text.
+    /// A change to the agent's context, a compaction or a reset, or the
+    /// session's move to another worktree, in place of text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<chasm_model::Notice>,
 }

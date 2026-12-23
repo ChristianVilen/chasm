@@ -102,7 +102,10 @@ pub(super) fn end_stopped(
     }
     let mut ended = Vec::new();
     for (id, session, _) in holders {
-        crate::command::stash_queued(tx, &session, now)?;
+        // A session that hasn't moved there keeps what was sent to it.
+        if moving::give_up(tx, id)?.is_none() {
+            crate::command::stash_queued(tx, &session, now)?;
+        }
         tx.execute(
             "DELETE FROM worktree_ops WHERE op_id = ?1",
             [id.to_string()],
@@ -117,6 +120,7 @@ pub(super) fn kind_name(kind: WorktreeOpKind) -> &'static str {
         WorktreeOpKind::Create => "create",
         WorktreeOpKind::Restore => "restore",
         WorktreeOpKind::Remove => "remove",
+        WorktreeOpKind::Move => "move",
     }
 }
 
@@ -125,6 +129,7 @@ pub(super) fn kind_of(name: &str) -> Option<WorktreeOpKind> {
         "create" => WorktreeOpKind::Create,
         "restore" => WorktreeOpKind::Restore,
         "remove" => WorktreeOpKind::Remove,
+        "move" => WorktreeOpKind::Move,
         _ => return None,
     })
 }
@@ -211,8 +216,8 @@ pub(super) fn read_op(
 ) -> rusqlite::Result<Option<Result<Stored, String>>> {
     db.query_row(
         "SELECT kind, project_id, state, plan, request, step, log, log_truncated, failure, \
-         started_at, pending_action, pending_hash, session_id, attempt, placed \
-         FROM worktree_ops WHERE op_id = ?1",
+         started_at, pending_action, pending_hash, session_id, attempt, placed, \
+         moves = 'moved' FROM worktree_ops WHERE op_id = ?1",
         [id.to_string()],
         |r| {
             let kind: String = r.get(0)?;
@@ -225,6 +230,7 @@ pub(super) fn read_op(
             let session: Option<String> = r.get(12)?;
             let attempt: Option<String> = r.get(13)?;
             let placed: bool = r.get(14)?;
+            let moved = r.get::<_, Option<bool>>(15)?.unwrap_or(false);
             let parsed = (|| -> Result<Stored, String> {
                 Ok(Stored {
                     op: Op {
@@ -244,6 +250,7 @@ pub(super) fn read_op(
                             .map(|s| s.parse().map_err(|_| format!("bad session {s}")))
                             .transpose()?,
                         placed,
+                        moved,
                         undo: false,
                     },
                     state: r.get(2).map_err(|e| e.to_string())?,
@@ -305,7 +312,7 @@ pub(super) fn skippable(plan: &Plan, step: usize) -> bool {
                     | chasm_worktree::Step::Name
             )
         ),
-        Plan::Remove(_) => false,
+        Plan::Remove(_) | Plan::Move(_) => false,
     }
 }
 
@@ -430,7 +437,7 @@ pub(super) fn resume(
     op.started_ms = now_ms();
     op.from = match &op.plan {
         // A removal checks the worktree against the token first.
-        Plan::Remove(_) => 0,
+        Plan::Remove(_) | Plan::Move(_) => 0,
         Plan::Create(p) => (stored.step + usize::from(mode == Resume::Continue)).min(p.steps.len()),
     };
     tx.execute(
@@ -570,16 +577,18 @@ pub(super) fn dismiss(
         };
         return store_rejection(shared, action_id, hash, rejected(reason));
     }
+    let mut given_up = None;
     let decided = (|| -> Result<ActResult, ActResult> {
         let mut db = shared.db();
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(internal)?;
         decided(&tx, shared, action_id, hash)?;
+        // A move whose session is still where it was holds it no longer.
         let state: Option<(String, bool, bool)> = tx
             .query_row(
-                "SELECT state, session_id IS NOT NULL, attempt IS ?2 FROM worktree_ops \
-                 WHERE op_id = ?1",
+                "SELECT state, session_id IS NOT NULL AND moves IS NOT 'pending', \
+                 attempt IS ?2 FROM worktree_ops WHERE op_id = ?1",
                 [id.to_string(), attempt.to_string()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -597,6 +606,7 @@ pub(super) fn dismiss(
             // step lets them go, deliberately.
             Some((_, true, _)) => rejected(Rejection::Unsupported {}),
             Some(_) => {
+                given_up = moving::give_up(&tx, id).map_err(internal)?;
                 tx.execute(
                     "DELETE FROM worktree_ops WHERE op_id = ?1",
                     [id.to_string()],
@@ -615,6 +625,10 @@ pub(super) fn dismiss(
     let result = decided.unwrap_or_else(|r| r);
     if matches!(result, ActResult::Done { .. }) {
         publish(shared, id, None);
+        if let Some(session) = given_up {
+            held_changed(shared, Some(session));
+            shared.poke(&session.to_string());
+        }
     }
     result
 }
@@ -646,6 +660,7 @@ pub(super) fn store(
         .map_err(|e| e.to_string())?;
     let now = now_ms();
     let mut terminals = Vec::new();
+    let mut session = session;
     let (result, row, released) = match result {
         // chasmd's own removal on merge that failed before changing anything
         // leaves nothing to retry: merge removal records why.
@@ -680,9 +695,15 @@ pub(super) fn store(
             (rejected(Rejection::WorktreeFailed(failure)), row, None)
         }
         Ok(result) => {
+            // One that ends without having moved its session gave it up.
+            if let Some(kept) = moving::give_up(&tx, op.id).map_err(|e| e.to_string())? {
+                session = Some(kept);
+            }
             // A create leaves the issue it was asked for, or none, in
             // place of whatever its path had; a removal leaves none.
             let link = match (&op.plan, &result) {
+                // An issue is a new worktree's.
+                (Plan::Move(_), _) => None,
                 (Plan::Create(plan), _) => Some((&plan.path, op.request.issue.as_ref())),
                 (
                     Plan::Remove(plan),

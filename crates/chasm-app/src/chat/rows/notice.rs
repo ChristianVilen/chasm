@@ -551,6 +551,9 @@ pub(in crate::chat::rows) fn notice_text(notice: &Notice) -> (String, Rgba) {
             },
             style::faint(),
         ),
+        Notice::Moved {
+            from, to, changes, ..
+        } => (chasm_model::moved_text(from, to, *changes), style::faint()),
         Notice::Imported { omitted, .. } => (
             match omitted {
                 0 => "Earlier, outside Chasm".to_owned(),
@@ -593,6 +596,7 @@ pub(in crate::chat::rows) fn notice_glyph(notice: &Notice) -> Option<AnyElement>
         }
         Notice::Forked { .. } => faint(Icon::Fork),
         Notice::Goal { .. } => faint(Icon::Target),
+        Notice::Moved { .. } => faint(Icon::Branch),
         Notice::SideChat { .. } => faint(Icon::Messages),
         Notice::Rewound { .. } => faint(Icon::Undo),
         Notice::HandedOver { harness, .. } | Notice::Imported { harness, .. } => Some(

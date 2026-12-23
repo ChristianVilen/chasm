@@ -408,7 +408,7 @@ impl Setup {
     pub fn of(op: &WorktreeOpRow) -> Self {
         use chasm_protocol::WorktreeOpState as State;
         match op.state {
-            State::Running {} | State::Stopping {} => Self::Running,
+            State::Waiting {} | State::Running {} | State::Stopping {} => Self::Running,
             State::Failed { .. } => Self::Failed,
             State::Interrupted {} => Self::Interrupted,
         }
@@ -1395,6 +1395,7 @@ pub(crate) mod tests {
             state,
             attempt: op,
             session: None,
+            moves: None,
             stage: Some(chasm_protocol::SetupStage::Hook {}),
             hook: None,
             progress: None,

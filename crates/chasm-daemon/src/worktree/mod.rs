@@ -1,7 +1,7 @@
-//! Worktree operations: `CreateWorktree`, `RestoreWorktree` and
-//! `RemoveWorktree`, run by [`chasm_worktree`] as plans of steps on a
-//! thread each, so neither the actors nor the connection's later actions
-//! wait for their hooks.
+//! Worktree operations: `CreateWorktree`, `RestoreWorktree`,
+//! `RemoveWorktree` and `MoveSession` ([`moving`]), run by
+//! [`chasm_worktree`] as plans of steps on a thread each, so neither the
+//! actors nor the connection's later actions wait for their hooks.
 //!
 //! An admitted operation is a `worktree_ops` row, keyed by the action that
 //! started it and committed before its first step, and an in-memory entry
@@ -107,6 +107,7 @@ mod exec;
 mod fetch;
 pub(crate) mod git;
 mod land;
+mod moving;
 mod naming;
 mod plan;
 mod reconcile;
@@ -121,6 +122,7 @@ pub(crate) use fetch::removed_snapshots;
 pub(crate) use git::files_set_aside;
 use land::CheckoutRole;
 pub(crate) use land::{land, set_base};
+pub(crate) use moving::options as move_options;
 use naming::*;
 use plan::*;
 pub use reconcile::reconcile;
@@ -154,6 +156,8 @@ const NAMING_WAIT: Duration = Duration::from_secs(3);
 
 /// A removal's first step, before [`RemovePlan`]'s.
 const SETTLE_LABEL: &str = "Stop agents and terminals";
+/// The one step of a move to a worktree that is there.
+const MOVE_LABEL: &str = "Move the session";
 
 /// Where an operation's result goes: a client's `Ack`, or chasmd itself.
 #[derive(Clone)]
@@ -299,6 +303,8 @@ impl Drop for StopAttachment<'_> {
 enum Plan {
     Create(Box<CreatePlan>),
     Remove(Box<RemovePlan>),
+    /// Moves a session to a worktree that is there.
+    Move(moving::MovePlan),
 }
 
 /// What the operation was asked beside its plan.
@@ -328,6 +334,9 @@ struct Request {
     /// The issue the new worktree is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<chasm_worktree::snapshot::IssueRef>,
+    /// The session's move to the worktree, in place of a new session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moving: Option<moving::Moving>,
     /// The inspection a removal is checked against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<RemoveToken>,
@@ -405,6 +414,8 @@ struct Op {
     session: Option<SessionId>,
     /// A create's worktree is listed and doesn't have its files yet.
     placed: bool,
+    /// The session of a move has moved.
+    moved: bool,
     /// This run undoes it.
     undo: bool,
 }
@@ -414,22 +425,31 @@ impl Op {
         match &self.plan {
             Plan::Create(p) => &p.main_root,
             Plan::Remove(p) => &p.main_root,
+            Plan::Move(p) => &p.main_root,
         }
     }
 
-    /// The worktree it creates or removes.
+    /// The worktree it creates or removes, or moves a session to.
     fn path(&self) -> &Path {
         match &self.plan {
             Plan::Create(p) => &p.path,
             Plan::Remove(p) => &p.path,
+            Plan::Move(p) => &p.path,
         }
+    }
+
+    /// The move of a session that is still where it was, if this is one.
+    fn unmoved(&self) -> Option<&moving::Moving> {
+        self.request.moving.as_ref().filter(|_| !self.moved)
     }
 
     /// What a create's step `step` does.
     fn stage(&self, step: usize) -> Option<SetupStage> {
         use chasm_worktree::{Source, Step};
-        let Plan::Create(plan) = &self.plan else {
-            return None;
+        let plan = match &self.plan {
+            Plan::Create(plan) => plan,
+            Plan::Remove(_) => return None,
+            Plan::Move(_) => return (step == 0).then_some(SetupStage::Move {}),
         };
         Some(match plan.steps.get(step)? {
             Step::Fetch { .. } | Step::FetchBranch { .. } => SetupStage::Fetch {
@@ -475,6 +495,7 @@ impl Op {
                     .chain(p.steps.iter().map(RemoveStep::label))
                     .collect(),
             ),
+            Plan::Move(p) => (&p.path, p.branch.clone(), vec![MOVE_LABEL.to_owned()]),
         };
         let can_continue = matches!(
             state,
@@ -496,6 +517,7 @@ impl Op {
             step_started_ms: self.started_ms,
             placed: self.placed,
             session: self.session,
+            moves: (self.request.moving.as_ref()).map(|m| m.row(self.moved)),
             can_continue,
             log: Vec::new(),
             log_truncated: false,

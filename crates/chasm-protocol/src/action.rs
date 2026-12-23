@@ -1046,6 +1046,44 @@ pub enum Action {
     /// conversation yet and for `to` its own harness; as
     /// `HarnessUnavailable` for a harness chasmd can't start.
     HandOver { session: SessionId, to: Harness },
+    /// Moves `session` to another worktree of its project: it goes on
+    /// there with its conversation, draft, queued prompts and title, in a
+    /// tab of its own, and its agent's processes in the old one stop.
+    ///
+    /// It runs as a worktree operation, whose row names the session and
+    /// carries [`WorktreeOpRow::moves`](crate::WorktreeOpRow::moves). While
+    /// that row is there the session's prompts wait. While a turn runs or a
+    /// request is open the operation is
+    /// [`Waiting`](crate::WorktreeOpState::Waiting) for its end and the
+    /// `Ack` comes at once, with [`Created::MoveWaits`]; otherwise the
+    /// `Ack` comes once the move ends, with [`Created::Worktree`].
+    ///
+    /// To a new branch, its worktree is made first, as by
+    /// [`Self::CreateWorktree`]; once it has its files the session moves,
+    /// and then its setup runs. What stops it before the session has moved
+    /// leaves the session as it was. [`Self::StopWorktreeOp`] cancels a move
+    /// that waits or hasn't happened yet, [`Self::RetryWorktreeOp`] tries a
+    /// failed one again and [`Self::DismissWorktreeOp`] gives it up; the
+    /// last two and a cancel take what was made of the worktree away, and
+    /// put prompts sent since the move was asked for back into the draft.
+    /// After the session has moved, its setup's failures are those of any
+    /// create.
+    ///
+    /// Rejected as [`Rejection::CannotMove`], with a reason to show; ask
+    /// beforehand with [`FetchReq::MoveOptions`](crate::FetchReq::MoveOptions).
+    MoveSession {
+        session: SessionId,
+        to: MoveTarget,
+        /// Brings the old worktree's uncommitted changes along, staged,
+        /// unstaged and untracked, and leaves it clean. Only to a new
+        /// branch.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        with_changes: bool,
+        /// Once it has moved, and its setup ended, its agent goes on by
+        /// itself, as when it asked for the move in the turn that ends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        go_on: bool,
+    },
     /// Takes the session back to just before `to`, a prompt it sent that
     /// started a turn: that prompt and everything after it leave the
     /// timeline and the agent's conversation, and the prompt's text and
@@ -1129,6 +1167,21 @@ pub enum ActResult {
     },
 }
 
+/// Where a [`Action::MoveSession`] goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MoveTarget {
+    /// A new worktree on the new branch `name`, started from `base`, else
+    /// from what a new worktree's branch starts from.
+    NewBranch {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
+    /// The worktree of the session's project at `path`, its main checkout
+    /// included.
+    Worktree { path: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Created {
     /// The heartbeat an `AddHeartbeat` made.
@@ -1191,6 +1244,11 @@ pub enum Created {
         commits: Option<u64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rebased: bool,
+    },
+    /// A `MoveSession` waits for the session's turn to end, as worktree
+    /// operation `op`.
+    MoveWaits {
+        op: ActionId,
     },
     /// The project an `OpenProject` registered or found, and its main
     /// worktree.
@@ -1294,6 +1352,10 @@ pub enum Rejection {
     },
     /// The session can't be handed over, for `reason`.
     CannotHandOver {
+        reason: String,
+    },
+    /// The session can't move to that worktree, for `reason`.
+    CannotMove {
         reason: String,
     },
     /// The session can't be rewound to that prompt, for `reason`.
@@ -1510,6 +1572,8 @@ pub enum WorktreeStage {
     Remove,
     /// The worktree was made, but the session asked for wasn't.
     Session,
+    /// The session couldn't be moved to the worktree.
+    Move,
 }
 
 fn yes() -> bool {

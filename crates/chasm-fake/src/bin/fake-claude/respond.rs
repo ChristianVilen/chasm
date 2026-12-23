@@ -1,9 +1,9 @@
 //! `### respond`: answers prompts until stdin closes, so a running agent
 //! can be made to raise any Focus cause again and again.
 //!
-//! The first word of each prompt, after the header chasm puts on another
-//! agent's message, picks the turn; any other prompt completes like
-//! `done`:
+//! The first word of each prompt, after a note of chasm's and the header it
+//! puts on another agent's message, picks the turn; any other prompt
+//! completes like `done`:
 //!
 //! - `approval`: asks to run a Bash command and waits for the answer.
 //! - `flagged [N]`: asks to run a delete claude's safety check flags as
@@ -706,8 +706,15 @@ impl<W: Write> Agent<'_, W> {
                 .join(" "),
             _ => String::new(),
         };
-        // The header chasm puts on another agent's message isn't the turn's
-        // first word.
+        // What chasm puts ahead of a prompt, its own notes and the header of
+        // another agent's message, isn't the turn's first word.
+        let text = match text.strip_prefix("<chasm-note>\n") {
+            Some(noted) => match noted.split_once("\n</chasm-note>\n\n") {
+                Some((_, rest)) => rest.to_owned(),
+                None => text,
+            },
+            None => text,
+        };
         let text = match text.split_once("\n\n") {
             Some((head, rest))
                 if head.starts_with("[Message from agent ") && head.ends_with(']') =>

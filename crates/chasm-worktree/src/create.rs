@@ -627,6 +627,11 @@ pub fn base(tools: &Tools, project: &Project) -> Option<String> {
     default_base(tools, &project.root, &config).ok()
 }
 
+/// Whether the repository `root` is in has a local branch `name`.
+pub fn branch_exists(tools: &Tools, root: &Path, name: &str) -> Result<bool, String> {
+    git::branch_exists(tools, root, name).map_err(|e| e.to_string())
+}
+
 /// The base of a new branch when none is given: the config's
 /// `base_branch` (`auto` being the main branch), else the branch checked
 /// out in `start`.

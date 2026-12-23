@@ -1,0 +1,27 @@
+{
+  "FetchResult": {
+    "req": 22,
+    "body": {
+      "Ok": {
+        "MoveOptions": {
+          "options": {
+            "from": "main",
+            "from_path": "/Users/me/code/chasm",
+            "base": "main",
+            "changed": 3,
+            "files": [
+              "src/a.rs",
+              "src/b.rs",
+              "notes.md"
+            ],
+            "changes_blocked": "a merge is under way in main",
+            "tasks": [
+              "cargo watch"
+            ],
+            "waits": true
+          }
+        }
+      }
+    }
+  }
+}

@@ -404,6 +404,7 @@ fn fixtures_cover_every_variant() {
         ("ClientKind", variants::<ClientKind>()),
         ("SendMode", variants::<SendMode>()),
         ("QueuePlace", variants::<QueuePlace>()),
+        ("MoveTarget", variants::<chasm_protocol::MoveTarget>()),
         ("SidebarPlace", variants::<chasm_protocol::SidebarPlace>()),
         ("TerminalKind", variants::<TerminalKind>()),
         ("TerminalLifecycle", variants::<TerminalLifecycle>()),

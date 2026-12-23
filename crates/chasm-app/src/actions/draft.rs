@@ -732,7 +732,8 @@ pub fn describe(reason: &Rejection) -> String {
         | Rejection::CannotDelete { reason }
         | Rejection::CannotWriteConfig { reason }
         | Rejection::BadProjectRoot { reason }
-        | Rejection::CannotHandOver { reason } => reason.clone(),
+        | Rejection::CannotHandOver { reason }
+        | Rejection::CannotMove { reason } => reason.clone(),
         Rejection::Internal { message } => message.clone(),
     }
 }

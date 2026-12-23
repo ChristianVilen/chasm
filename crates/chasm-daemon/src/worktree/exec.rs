@@ -6,6 +6,8 @@ pub(super) enum Outcome {
         path: PathBuf,
         /// The session made in it once it existed.
         session: Option<SessionId>,
+        /// The worktree was there before.
+        existing: bool,
     },
     Removed(Box<remove::Removed>),
     /// A create was undone before its worktree had its files, for the
@@ -116,6 +118,9 @@ pub(super) fn run(
     }
     drop(running);
     held_changed(shared, held);
+    if op.request.moving.is_some() {
+        held_changed(shared, session);
+    }
     for effect in terminals {
         crate::terminal::apply(shared, effect);
     }
@@ -216,27 +221,31 @@ pub(super) fn steps(
         Plan::Create(plan) => {
             let mut session = op.session;
             let mut placed = op.placed;
+            let mut moved = op.moved;
             // What ends it before the worktree has its files.
-            let undone = |step: usize, session, failure, ctx: &mut StepCtx<'_>| {
-                progress.update(shared, |row| {
-                    row.state = WorktreeOpState::Stopping {};
-                    row.progress = None;
-                });
-                match undo(shared, op, plan, session, ctx) {
-                    Ok(()) => {
-                        progress.update(shared, |row| row.session = None);
-                        Outcome::Undone(failure)
+            let undone =
+                |step: usize, session: Option<SessionId>, failure, ctx: &mut StepCtx<'_>| {
+                    progress.update(shared, |row| {
+                        row.state = WorktreeOpState::Stopping {};
+                        row.progress = None;
+                    });
+                    // A session still to move is of another worktree.
+                    let made = session.filter(|_| op.request.moving.is_none());
+                    match undo(shared, op, plan, made, ctx) {
+                        Ok(()) => {
+                            progress.update(shared, |row| row.session = None);
+                            Outcome::Undone(failure)
+                        }
+                        Err(e) => Outcome::Failed {
+                            step,
+                            failure: self::failure(
+                                WorktreeStage::Create,
+                                format!("cannot remove {}: {e}", plan.path.display()),
+                                None,
+                            ),
+                        },
                     }
-                    Err(e) => Outcome::Failed {
-                        step,
-                        failure: self::failure(
-                            WorktreeStage::Create,
-                            format!("cannot remove {}: {e}", plan.path.display()),
-                            None,
-                        ),
-                    },
-                }
-            };
+                };
             if op.undo {
                 return undone(op.from, session, None, &mut ctx);
             }
@@ -251,6 +260,9 @@ pub(super) fn steps(
                     set_placed(shared, op, true);
                     progress.update(shared, |row| row.placed = true);
                 }
+            }
+            if placed && op.unmoved().is_some() {
+                refresh(shared, &plan.main_root);
             }
             if placed && session.is_none() {
                 if op.request.agent {
@@ -299,9 +311,16 @@ pub(super) fn steps(
                             chasm_worktree::Step::Files => WorktreeStage::Files,
                             chasm_worktree::Step::Hook { .. } => WorktreeStage::Hook,
                         };
-                        let gone = matches!(e.kind, FailKind::Stopped | FailKind::Missing);
+                        // A move cancelled before it happened leaves
+                        // nothing; one that failed can be tried again.
+                        let gone = match op.unmoved().filter(|_| !moved) {
+                            Some(_) => e.kind == FailKind::Stopped,
+                            None => {
+                                placed && matches!(e.kind, FailKind::Stopped | FailKind::Missing)
+                            }
+                        };
                         let failure = step_failure(stage, e);
-                        if placed && gone {
+                        if gone {
                             return undone(index, session, Some(failure), &mut ctx);
                         }
                         return Outcome::Failed {
@@ -312,6 +331,32 @@ pub(super) fn steps(
                 };
                 if warning.is_some() {
                     progress.update(shared, |row| row.warning = warning);
+                }
+                if *step == chasm_worktree::Step::Worktree
+                    && !moved
+                    && let Some(moving) = op.unmoved()
+                {
+                    let to = moving::To {
+                        root: &plan.path,
+                        dir: plan.working_dir(),
+                        name: &plan.branch,
+                    };
+                    match moving::land(shared, op, moving, to, stop, progress) {
+                        Ok(()) => moved = true,
+                        Err(e) => {
+                            let stopped = e.kind == FailKind::Stopped;
+                            let failure = step_failure(WorktreeStage::Move, e);
+                            if stopped {
+                                return undone(index, session, Some(failure), &mut ctx);
+                            }
+                            // Giving it up takes the worktree away.
+                            set_placed(shared, op, true);
+                            return Outcome::Failed {
+                                step: index,
+                                failure,
+                            };
+                        }
+                    }
                 }
                 if *step == chasm_worktree::Step::Worktree {
                     placed = false;
@@ -352,6 +397,38 @@ pub(super) fn steps(
             Outcome::Created {
                 path: plan.path.clone(),
                 session,
+                existing: false,
+            }
+        }
+        Plan::Move(plan) => {
+            on_step(0);
+            let moving = op.request.moving.as_ref().expect("a move has its session");
+            let to = moving::To {
+                root: &plan.path,
+                dir: &plan.path,
+                name: &plan.name(),
+            };
+            let landed = match op.moved {
+                true => Ok(()),
+                false => moving::land(shared, op, moving, to, stop, progress),
+            };
+            match landed {
+                Ok(()) => {
+                    on_step(1);
+                    Outcome::Created {
+                        path: plan.path.clone(),
+                        session: op.session,
+                        existing: true,
+                    }
+                }
+                Err(e) => {
+                    let stopped = e.kind == FailKind::Stopped;
+                    let failure = step_failure(WorktreeStage::Move, e);
+                    match stopped {
+                        true => Outcome::Undone(Some(failure)),
+                        false => Outcome::Failed { step: 0, failure },
+                    }
+                }
             }
         }
         Plan::Remove(plan) => {
@@ -533,12 +610,16 @@ pub(super) fn conclude(
         (step, failure)
     };
     let (result, session) = match outcome {
-        Outcome::Created { path, session } => {
+        Outcome::Created {
+            path,
+            session,
+            existing,
+        } => {
             let result = ActResult::Done {
                 created: Some(Created::Worktree {
                     path: path.to_string_lossy().into_owned(),
                     session,
-                    existing: false,
+                    existing,
                 }),
                 draft_rev: None,
             };

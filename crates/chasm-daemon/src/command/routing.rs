@@ -68,6 +68,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::ReopenSideChat { .. }
         | Action::HandOver { .. }
         | Action::CreateWorktree { .. }
+        | Action::MoveSession { .. }
         | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
@@ -148,6 +149,7 @@ pub(super) enum Route<'a> {
 pub(super) fn route(action: &Action) -> Route<'_> {
     match action {
         Action::CreateWorktree { .. }
+        | Action::MoveSession { .. }
         | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }

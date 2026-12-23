@@ -96,6 +96,7 @@ pub(crate) use attention::interrupt_payload;
 use composer::*;
 pub(crate) use composer::{
     Prompt, SystemPrompt, draft_prepend, draft_unprepend, queue, queue_system_prompt,
+    queued_to_draft,
 };
 use query::*;
 pub use query::{
@@ -1431,6 +1432,7 @@ fn decide(
         Action::DeleteSideChat { .. }
         | Action::DeleteHistory { .. }
         | Action::CreateWorktree { .. }
+        | Action::MoveSession { .. }
         | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }

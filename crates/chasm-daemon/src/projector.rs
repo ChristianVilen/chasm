@@ -64,6 +64,9 @@ struct Saved {
     /// as [`crate::rewind::Cuts::key`] has them.
     #[serde(default)]
     rewinds: Vec<(ActionId, RewoundFiles)>,
+    /// The session's moves the timeline shows ([`crate::moves`]).
+    #[serde(default)]
+    moves: Vec<ActionId>,
 }
 
 /// One session's projection. See the module docs.
@@ -115,6 +118,17 @@ impl Projector {
     pub(crate) fn set_rewinds(&mut self, rewinds: Vec<(ActionId, RewoundFiles)>) {
         assert!(self.saved.run.is_none(), "rewinds set after decoding");
         self.saved.rewinds = rewinds;
+    }
+
+    /// Whether the timeline shows move `action`.
+    pub(crate) fn shows_move(&self, action: ActionId) -> bool {
+        self.saved.moves.contains(&action)
+    }
+
+    /// Shows `moved` between the runs decoded and the next.
+    pub(crate) fn moved(&mut self, moved: &crate::moves::Move) -> Vec<ItemChange> {
+        self.saved.moves.push(moved.action);
+        self.saved.reducer.insert(moved.item())
     }
 
     pub(crate) fn driver(&self) -> &'static dyn HarnessDriver {

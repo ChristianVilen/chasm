@@ -242,6 +242,11 @@ impl ItemId {
         Self::user(&action.user_uuid())
     }
 
+    /// The note of the move action `action` made.
+    pub fn moved(action: ActionId) -> Self {
+        Self(format!("moved:{action}"))
+    }
+
     /// An item with no provider ID, keyed by the evidence it came from.
     pub fn at(kind: AtKind, pos: &SpoolPos) -> Self {
         let kind = match kind {

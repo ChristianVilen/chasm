@@ -636,6 +636,41 @@ pub(crate) fn draft_prepend(
     Ok(rev)
 }
 
+/// Puts the prompts the user queued for `session` after the one of row
+/// `since` back into its draft, above what it holds, so that none is sent.
+/// Prompts queued before, and those of agents and chasm, stay queued, for
+/// the run there is now.
+pub(crate) fn queued_to_draft(tx: &Connection, session: &str, since: i64) -> rusqlite::Result<()> {
+    let taken: Vec<(String, String)> = tx
+        .prepare(
+            "SELECT text, attachments FROM prompts WHERE session_id = ?1 AND status = 'queued' \
+             AND source IS NULL AND seq > ?2 ORDER BY seq",
+        )?
+        .query_map(params![session, since], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !taken.is_empty() {
+        let texts: Vec<&str> = (taken.iter().map(|(text, _)| text.as_str()))
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        let attachments: Vec<Attachment> = (taken.iter())
+            .flat_map(|(_, attachments)| attach::from_json(attachments))
+            .collect();
+        draft_prepend(tx, session, &texts.join("\n\n"), &attachments)?;
+        tx.execute(
+            "DELETE FROM prompts WHERE session_id = ?1 AND status = 'queued' \
+             AND source IS NULL AND seq > ?2",
+            params![session, since],
+        )?;
+    }
+    if let Some(run) = resume_mark(tx, session)? {
+        tx.execute(
+            "UPDATE prompts SET resume_from = ?2 WHERE session_id = ?1 AND status = 'queued'",
+            params![session, run],
+        )?;
+    }
+    Ok(())
+}
+
 /// Takes `text` and `attachments`, which [`draft_prepend`] put into the
 /// session's draft, back out of it, as a new revision, if the draft still
 /// starts with them as they were put there.

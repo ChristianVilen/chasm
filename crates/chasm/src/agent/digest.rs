@@ -427,6 +427,15 @@ fn turn_items(out: &mut String, items: &[&Item], tools: bool) {
             } => {
                 let _ = writeln!(out, "  ! {}", one_line(message, 200));
             }
+            ItemBody::Notice {
+                notice:
+                    chasm_model::Notice::Moved {
+                        from, to, changes, ..
+                    },
+            } => {
+                let _ = writeln!(out, "  · {}", chasm_model::moved_text(from, to, *changes));
+                in_reply = false;
+            }
             _ => {}
         }
     }

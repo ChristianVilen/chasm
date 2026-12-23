@@ -47,17 +47,31 @@ pub(super) fn plan(
     action: &Action,
     on_merge: Option<i64>,
 ) -> Result<Planned, ActResult> {
+    {
+        let db = shared.db();
+        decided(&db, shared, action_id, hash)?;
+    }
+    let source = match action {
+        Action::MoveSession { session, .. } => Some(
+            moving::source(shared, *session)
+                .map_err(|reason| store_rejection(shared, action_id, hash, rejected(reason)))?,
+        ),
+        _ => None,
+    };
     let (project_id, kind) = match action {
+        Action::MoveSession { to, .. } => {
+            let kind = match to {
+                chasm_protocol::MoveTarget::NewBranch { .. } => WorktreeOpKind::Create,
+                chasm_protocol::MoveTarget::Worktree { .. } => WorktreeOpKind::Move,
+            };
+            (&source.as_ref().expect("read above").owner.project, kind)
+        }
         Action::CreateWorktree { project, .. } => (project, WorktreeOpKind::Create),
         Action::RecreateWorktree { worktree, .. } => (&worktree.project, WorktreeOpKind::Create),
         Action::RestoreWorktree { project, .. } => (project, WorktreeOpKind::Restore),
         Action::RemoveWorktree { worktree, .. } => (&worktree.project, WorktreeOpKind::Remove),
         _ => unreachable!("only operations that start are admitted"),
     };
-    {
-        let db = shared.db();
-        decided(&db, shared, action_id, hash)?;
-    }
     let fail = |message: String| store_rejection(shared, action_id, hash, plan_failure(message));
     // A folder project's says worktrees need git.
     let Some(project) = project_of(shared, project_id).map_err(fail)? else {
@@ -326,6 +340,25 @@ pub(super) fn plan(
             request.policy = Some(policy);
             Plan::Remove(Box::new(plan))
         }
+        Action::MoveSession {
+            to,
+            with_changes,
+            go_on,
+            ..
+        } => {
+            let source = source.as_ref().expect("read above");
+            let (plan, moving) = moving::plan(
+                shared,
+                &tools,
+                &project,
+                source,
+                to,
+                (*with_changes, *go_on),
+            )
+            .map_err(|reason| store_rejection(shared, action_id, hash, rejected(reason)))?;
+            request.moving = Some(moving);
+            plan
+        }
         _ => unreachable!(),
     };
     // A plan that kept its temporary name renames it with the answer.
@@ -342,8 +375,9 @@ pub(super) fn plan(
             hash: hash.to_vec(),
             from: 0,
             started_ms: now_ms(),
-            session: None,
+            session: source.as_ref().map(|s| s.id),
             placed: false,
+            moved: false,
             undo: false,
         }),
         namer_asked.filter(|_| renames),
@@ -389,6 +423,14 @@ pub(super) fn admit(
         tx.commit().map_err(internal)?;
         return Err(result);
     }
+    if let Some(session) = op.session
+        && let Err(reason) = moving::free(&tx, session).map_err(internal)?
+    {
+        let result = rejected(reason);
+        command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        return Err(result);
+    }
     // A removal takes a worktree whose setup stopped short, and the setup
     // with it; one still running keeps the worktree.
     let mut ended = Vec::new();
@@ -405,8 +447,9 @@ pub(super) fn admit(
     }
     tx.execute(
         "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
-         pending_action, pending_hash, started_at, updated_at, path, attempt) \
-         VALUES (?1, ?2, ?3, 'running', ?4, ?5, 0, ?1, ?6, ?7, ?7, ?8, ?1)",
+         pending_action, pending_hash, started_at, updated_at, path, attempt, session_id, \
+         moves) \
+         VALUES (?1, ?2, ?3, 'running', ?4, ?5, 0, ?1, ?6, ?7, ?7, ?8, ?1, ?9, ?10)",
         params![
             action_id.to_string(),
             kind_name(kind),
@@ -415,7 +458,9 @@ pub(super) fn admit(
             serde_json::to_string(&op.request).expect("a request encodes"),
             hash,
             op.started_ms,
-            op.path().to_string_lossy()
+            op.path().to_string_lossy(),
+            op.session.map(|s| s.to_string()),
+            op.request.moving.as_ref().map(|_| "pending"),
         ],
     )
     .map_err(internal)?;

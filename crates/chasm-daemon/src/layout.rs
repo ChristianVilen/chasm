@@ -1263,6 +1263,92 @@ pub(crate) fn place_new_session(
     }
 }
 
+/// Takes the pane of `session`, which moved to `worktree`, out of its tab
+/// and gives it a tab of its own there. Only if it was the pane in view is
+/// it selected there, and `worktree` with it.
+pub(crate) fn move_session(
+    tx: &Connection,
+    config: &chasm_config::Config,
+    worktree: &WorktreeRef,
+    session: SessionId,
+) -> rusqlite::Result<()> {
+    let binding = Binding::Agent { session };
+    let at = layouts(tx)?
+        .into_iter()
+        .find_map(|l| l.find(&binding).map(|at| (l, at)));
+    if at.as_ref().is_some_and(|(l, _)| l.worktree == *worktree) {
+        return Ok(());
+    }
+    let selection = selection_of(tx, &crate::profile::active(tx, config)?)?;
+    let in_view = at.as_ref().is_some_and(|(layout, (window, pane))| {
+        layout.active == Some(*window)
+            && (layout.windows.iter()).any(|w| w.id == *window && w.selected == *pane)
+            && (selection.as_ref()).is_some_and(|s| s.worktree.as_ref() == Some(&layout.worktree))
+    });
+    unbind_agent(tx, session)?;
+    place_new_session(tx, worktree, session)?;
+    if !in_view {
+        return Ok(());
+    }
+    let Some(layout) = stored(tx, worktree)?.layout else {
+        return Ok(());
+    };
+    let target = LayoutTarget {
+        worktree: worktree.clone(),
+        base_rev: Some(layout.rev),
+    };
+    let selected = edit(tx, &target, |l| match l.find(&binding) {
+        Some((window, pane)) => Ok(l
+            .select_pane(window, pane)
+            .map(|()| None)
+            .map_err(layout_rejection)),
+        None => Ok(Ok(None)),
+    })?;
+    if matches!(selected, ActResult::Done { .. }) {
+        select_worktree(tx, config, worktree.clone(), selection.map(|s| s.rev))?;
+    }
+    Ok(())
+}
+
+/// Takes the pane of `side`, a side chat of `parent`, which moved to
+/// `worktree`, there beside the parent, if a pane shows it. What is
+/// selected there stays selected.
+pub(crate) fn move_side_chat(
+    tx: &Connection,
+    worktree: &WorktreeRef,
+    parent: SessionId,
+    side: SessionId,
+) -> rusqlite::Result<()> {
+    let binding = Binding::Agent { session: side };
+    let shown =
+        (layouts(tx)?.iter()).any(|l| l.worktree != *worktree && l.find(&binding).is_some());
+    if !shown {
+        return Ok(());
+    }
+    let Some(before) = stored(tx, worktree)?.layout else {
+        return Ok(());
+    };
+    unbind_agent(tx, side)?;
+    // Without room for it, it is in no pane, and can be reopened.
+    if place_side_chat(tx, worktree, parent, side)?.is_err() {
+        return Ok(());
+    }
+    let target = LayoutTarget {
+        worktree: worktree.clone(),
+        base_rev: stored(tx, worktree)?.layout.map(|l| l.rev),
+    };
+    edit(tx, &target, |l| {
+        for window in &mut l.windows {
+            if let Some(was) = before.windows.iter().find(|w| w.id == window.id) {
+                window.selected = was.selected;
+            }
+        }
+        (l.active, l.previous) = (before.active, before.previous);
+        Ok(Ok(None))
+    })
+    .map(drop)
+}
+
 /// Shows side chat `side` of `parent` beside the parent's pane in `owner`,
 /// the parent's worktree, and selects it: the first splits the parent's
 /// pane right, so the parent keeps its height; a later one splits the

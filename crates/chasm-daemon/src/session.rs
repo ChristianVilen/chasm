@@ -197,6 +197,8 @@ enum Msg {
     CatalogChanged,
     /// The session's rewinds changed: project it again.
     Rewound,
+    /// The session moved to another worktree: its timeline shows it.
+    Moved,
     /// An action changed the session: publish, then queue its `Ack`.
     Acked(Ack),
     Closed(ConnId),
@@ -621,6 +623,12 @@ impl Engine {
         }
     }
 
+    /// The session moved to another worktree. An actor not running shows it
+    /// when it loads.
+    pub(crate) fn moved(&self, session: &str) {
+        self.tell(session, Msg::Moved);
+    }
+
     pub fn source(&self) -> &Arc<RunSource> {
         &self.source
     }
@@ -976,6 +984,8 @@ struct Actor {
     settle_until: Option<Instant>,
     /// What the session's rewinds keep of its evidence, once loaded.
     cuts: crate::rewind::Cuts,
+    /// The session's moves, as last read ([`crate::moves`]).
+    moves: Vec<crate::moves::Move>,
     /// It was offered a generated title ([`crate::titles`]).
     title_offered: bool,
     /// The activity already recorded for a project close.
@@ -1021,6 +1031,7 @@ impl Actor {
             observer: None,
             settle_until: None,
             cuts: Default::default(),
+            moves: Vec::new(),
             title_offered: false,
             last_close_evidence: RefCell::new(None),
             reported: None,
@@ -1484,6 +1495,18 @@ impl Actor {
                     eprintln!("chasmd: session {}: {e}", self.session);
                 }
             }
+            Msg::Moved => {
+                // Its run's end comes first, if this actor hasn't seen it.
+                let shown = self
+                    .catch_up()
+                    .and_then(|()| self.load_moves())
+                    .and_then(|()| self.show_moves());
+                if let Err(e) = shown {
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                }
+                self.publish.control_changed();
+                self.refresh_catalog(self.publish.app_watches_live());
+            }
             Msg::CatalogChanged => {
                 self.refresh_catalog(self.publish.app_watches_live());
                 self.observe_and_publish();
@@ -1792,6 +1815,43 @@ impl Actor {
             let changes = self.projector.as_mut().expect("loaded").seed(items);
             self.collect(&changes);
         }
+        self.load_moves()?;
+        self.show_moves()
+    }
+
+    fn load_moves(&mut self) -> Result<(), String> {
+        let session = self.session.clone();
+        self.moves = crate::moves::of_session(self.db()?, &session)
+            .map_err(|e| format!("cannot read its moves: {e}"))?;
+        Ok(())
+    }
+
+    /// Shows the session's moves that come before the next run to decode:
+    /// those whose last run before them is decoded, or was dropped by a
+    /// rewind.
+    fn show_moves(&mut self) -> Result<(), String> {
+        let cursor = self.projector().cursor();
+        if cursor.run.is_some() && !cursor.ended {
+            return Ok(());
+        }
+        let due: Vec<_> = (self.moves.iter())
+            .filter(|m| !self.projector().shows_move(m.action))
+            .cloned()
+            .collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        let next = self
+            .runs()?
+            .find(|r| Some(*r) > cursor.run && !self.cuts.skipped(*r));
+        for moved in due {
+            if next.is_some_and(|next| next <= moved.after_run) {
+                break;
+            }
+            let changes = self.projector.as_mut().expect("loaded").moved(&moved);
+            self.collect(&changes);
+            self.dirty = true;
+        }
         Ok(())
     }
 
@@ -2067,6 +2127,7 @@ impl Actor {
         let changes = self.projector.as_mut().expect("loaded").end(outcome, at_ms);
         self.collect(&changes);
         self.dirty = true;
+        self.show_moves()?;
         self.commit();
         Ok(())
     }

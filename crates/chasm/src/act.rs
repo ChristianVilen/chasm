@@ -8,8 +8,8 @@ use chasm_client::ctl::{self, Response};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
 use chasm_protocol::{
-    ActResult, Action, DraftRev, FetchBody, FetchReq, ProjectId, QuestionAnswer, QueuePlace,
-    SendMode, SnoozeUntil, WorktreeRef,
+    ActResult, Action, DraftRev, FetchBody, FetchReq, MoveTarget, ProjectId, QuestionAnswer,
+    QueuePlace, SendMode, SnoozeUntil, WorktreeRef,
 };
 use clap::{Args, Subcommand};
 
@@ -279,6 +279,25 @@ enum Command {
         project: std::path::PathBuf,
         /// The snapshot's ref, or its name under refs/chasm/removed/
         snapshot: String,
+    },
+    /// Move a session to another worktree of its project
+    MoveSession {
+        session: SessionId,
+        /// A new branch, whose worktree is made for it
+        #[arg(long, required_unless_present = "path", conflicts_with = "path")]
+        branch: Option<String>,
+        /// What the new branch starts from
+        #[arg(long, requires = "branch")]
+        base: Option<String>,
+        /// The path of a worktree that is there
+        #[arg(long)]
+        path: Option<String>,
+        /// Bring the uncommitted changes along to the new branch
+        #[arg(long, requires = "branch")]
+        with_changes: bool,
+        /// Have its agent go on by itself once it has moved
+        #[arg(long)]
+        go_on: bool,
     },
     /// Run a failed or interrupted worktree operation again from the step
     /// it stopped at
@@ -795,6 +814,23 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         Command::RestoreWorktree { project, snapshot } => Action::RestoreWorktree {
             project: project_id(paths, &project)?,
             snapshot,
+        },
+        Command::MoveSession {
+            session,
+            branch,
+            base,
+            path,
+            with_changes,
+            go_on,
+        } => Action::MoveSession {
+            session,
+            to: match (branch, path) {
+                (Some(name), _) => MoveTarget::NewBranch { name, base },
+                (None, Some(path)) => MoveTarget::Worktree { path },
+                (None, None) => bail!("name a branch or a path"),
+            },
+            with_changes,
+            go_on,
         },
         Command::RemoveAnyway(OpRun { op, attempt }) => Action::RemoveAnyway { op, attempt },
         Command::RetryWorktreeOp(OpRun { op, attempt }) => Action::RetryWorktreeOp { op, attempt },

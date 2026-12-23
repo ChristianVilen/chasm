@@ -1,0 +1,17 @@
+{
+  "FetchResult": {
+    "req": 22,
+    "body": {
+      "Ok": {
+        "MoveOptions": {
+          "options": {
+            "blocked": "Pi can't continue in another directory",
+            "from": "",
+            "from_path": "",
+            "changed": 0
+          }
+        }
+      }
+    }
+  }
+}

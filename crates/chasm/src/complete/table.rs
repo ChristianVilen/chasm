@@ -111,6 +111,7 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
         (["add"] | ["worktree", "add"], "branch") => Checkout,
         (["agent", "new"], "branch") => Checkout,
         (["worktree", "merge"], "into") => Branch,
+        (["ctl", "act", "move-session"], "branch") => Free,
         (["worktree", "set-base"], "rev") => Revision,
         (["worktree", "rebase"], "onto") => Revision,
         (_, "base") => Revision,

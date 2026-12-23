@@ -27,6 +27,7 @@ pub(crate) fn reason(reason: &ChasmSource, name: impl FnOnce(SessionId) -> Strin
         } => format!("Heartbeat {name} · run {run}"),
         ChasmSource::Heartbeat { run, .. } => format!("Heartbeat · run {run}"),
         ChasmSource::Ci {} => "CI watch".to_owned(),
+        ChasmSource::Moved {} => "Continued in the new worktree".to_owned(),
         ChasmSource::Watch {} => "Watch findings".to_owned(),
         ChasmSource::Report { session } => format!("Report on {}", name(*session)),
     }

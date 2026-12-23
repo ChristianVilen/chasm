@@ -259,6 +259,7 @@ const ROWS: &[&str] = &[
     "session_forks",
     "session_handovers",
     "session_imports",
+    "session_moves",
     "session_rewinds",
     "stop_intents",
     "stopped_jobs",

@@ -364,6 +364,9 @@ pub enum ChasmSource {
     Report {
         session: SessionId,
     },
+    /// To go on in the worktree the session was moved to: its agent asked
+    /// for the move in the turn before.
+    Moved {},
     /// The session's background watches found something: the prompt
     /// carries the findings for its agent to tell the user about.
     Watch {},
@@ -913,6 +916,16 @@ pub enum Notice {
         #[serde(default)]
         omitted: u32,
     },
+    /// The session moved from the worktree on branch `from` to the one on
+    /// `to`, at `path`; a worktree on no branch is named by its directory.
+    /// `changes` counts the files whose uncommitted changes came along.
+    Moved {
+        from: String,
+        to: String,
+        path: String,
+        #[serde(default)]
+        changes: u32,
+    },
     /// The session was rewound to before `prompt` (its text, cut short)
     /// by action `rewind`: the conversation above is what the agent has.
     Rewound {
@@ -924,6 +937,15 @@ pub enum Notice {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         context: bool,
     },
+}
+
+/// What the note of a session's move ([`Notice::Moved`]) says.
+pub fn moved_text(from: &str, to: &str, changes: u32) -> String {
+    match changes {
+        0 => format!("Moved from {from} to {to}"),
+        1 => format!("Moved from {from} to {to} with 1 uncommitted change"),
+        n => format!("Moved from {from} to {to} with {n} uncommitted changes"),
+    }
 }
 
 #[cfg(test)]

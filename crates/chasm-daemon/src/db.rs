@@ -51,6 +51,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0033_plan_usage.sql"),
     include_str!("../migrations/0034_snooze_until_woken.sql"),
     include_str!("../migrations/0035_watches_run_at_once.sql"),
+    include_str!("../migrations/0036_session_moves.sql"),
 ];
 
 #[derive(Debug)]
@@ -269,6 +270,7 @@ mod tests {
                 "session_forks",
                 "session_handovers",
                 "session_imports",
+                "session_moves",
                 "session_rewinds",
                 "sessions",
                 "sidebar_projects",
@@ -905,6 +907,61 @@ mod tests {
         };
         assert_eq!(count("github_seen"), 1);
         assert_eq!(count("github_issue_worktrees"), 0);
+    }
+
+    #[test]
+    fn a_v35_database_upgrades_with_its_worktree_operations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..35] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 35).unwrap();
+        conn.execute(
+            "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, log, \
+             log_truncated, failure, pending_action, pending_hash, hook_pid, hook_start_us, \
+             started_at, updated_at, session_id, path, attempt, placed) \
+             VALUES ('op', 'create', 'p', 'failed', '{}', '{\"a\":1}', 2, '[\"x\"]', 1, '{}', \
+             'act', zeroblob(32), 7, 8, 9, 10, 's', '/w', 'try', 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open(&path).unwrap();
+        let row: Vec<rusqlite::types::Value> = conn
+            .query_row(
+                "SELECT op_id, kind, state, request, step, log, log_truncated, pending_action, \
+                 hook_pid, hook_start_us, started_at, updated_at, session_id, path, attempt, \
+                 placed, moves FROM worktree_ops",
+                [],
+                |r| (0..17).map(|n| r.get(n)).collect(),
+            )
+            .unwrap();
+        use rusqlite::types::Value::{Integer, Null, Text};
+        let text = |s: &str| Text(s.to_owned());
+        assert_eq!(
+            row,
+            [
+                text("op"),
+                text("create"),
+                text("failed"),
+                text("{\"a\":1}"),
+                Integer(2),
+                text("[\"x\"]"),
+                Integer(1),
+                text("act"),
+                Integer(7),
+                Integer(8),
+                Integer(9),
+                Integer(10),
+                text("s"),
+                text("/w"),
+                text("try"),
+                Integer(1),
+                Null,
+            ]
+        );
     }
 
     /// Watches from when the user started each: those never started go,

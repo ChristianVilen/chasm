@@ -595,6 +595,34 @@ fn open_chasm(path: &Path) -> Option<Connection> {
         .ok()
 }
 
+/// `messages`, a page of those before the message `before`, with the notes
+/// of `moves` among them where they happened.
+fn with_moves(
+    moves: Vec<crate::moves::Move>,
+    before: Option<i64>,
+    earlier: bool,
+    mut messages: Vec<HistoryMessage>,
+) -> Vec<HistoryMessage> {
+    let first = messages.first().map(|m| m.id).filter(|_| earlier);
+    let notes = moves.into_iter().filter_map(|moved| {
+        let id = Searcher::id_after(moved.at_ms);
+        if before.is_some_and(|b| id >= b) || first.is_some_and(|f| id < f) {
+            return None;
+        }
+        Some(HistoryMessage {
+            id,
+            user: false,
+            at_ms: moved.at_ms,
+            text: String::new(),
+            tool: None,
+            notice: Some(moved.notice()),
+        })
+    });
+    messages.extend(notes);
+    messages.sort_by_key(|m| m.id);
+    messages
+}
+
 /// What the index answered, before hits are told how they continue.
 enum Answer {
     /// Hits, and for a browse where the next page starts.
@@ -925,6 +953,28 @@ impl SearchWorker {
             }
             _ => None,
         };
+        let (moves, before) = match &req {
+            FetchReq::HistoryMessages {
+                harness,
+                native_id,
+                before,
+                ..
+            } => {
+                if self.chasm.is_none() {
+                    self.chasm = open_chasm(&self.db);
+                    self.titles_ready = false;
+                }
+                let moves = (self.chasm.as_ref())
+                    .and_then(|db| {
+                        crate::moves::of_native(db, *harness, native_id)
+                            .inspect_err(|e| eprintln!("chasmd: cannot read moves: {e}"))
+                            .ok()
+                    })
+                    .unwrap_or_default();
+                (moves, *before)
+            }
+            _ => (Vec::new(), None),
+        };
         let answered = match req {
             FetchReq::SearchHistory {
                 query,
@@ -1051,38 +1101,42 @@ impl SearchWorker {
                 }
             }
             Answer::Messages(Some(page)) => FetchBody::HistoryMessages {
-                messages: page
-                    .messages
-                    .into_iter()
-                    .filter_map(|m| {
-                        let (text, tool, notice) = match m.role {
-                            // A call that doesn't read is left out.
-                            Role::Tool => {
-                                let call: chasm_history::ToolCall =
-                                    serde_json::from_str(&m.text).ok()?;
-                                let tool = HistoryTool {
-                                    tool: call.tool,
-                                    name: call.name,
-                                    input: call.input,
-                                };
-                                (String::new(), Some(tool), None)
-                            }
-                            Role::Notice => {
-                                let notice = serde_json::from_str(&m.text).ok()?;
-                                (String::new(), None, Some(notice))
-                            }
-                            Role::User | Role::Assistant => (m.text, None, None),
-                        };
-                        Some(HistoryMessage {
-                            id: m.id,
-                            user: m.role == Role::User,
-                            at_ms: m.at_ms,
-                            text,
-                            tool,
-                            notice,
+                messages: with_moves(
+                    moves,
+                    before,
+                    page.earlier,
+                    page.messages
+                        .into_iter()
+                        .filter_map(|m| {
+                            let (text, tool, notice) = match m.role {
+                                // A call that doesn't read is left out.
+                                Role::Tool => {
+                                    let call: chasm_history::ToolCall =
+                                        serde_json::from_str(&m.text).ok()?;
+                                    let tool = HistoryTool {
+                                        tool: call.tool,
+                                        name: call.name,
+                                        input: call.input,
+                                    };
+                                    (String::new(), Some(tool), None)
+                                }
+                                Role::Notice => {
+                                    let notice = serde_json::from_str(&m.text).ok()?;
+                                    (String::new(), None, Some(notice))
+                                }
+                                Role::User | Role::Assistant => (m.text, None, None),
+                            };
+                            Some(HistoryMessage {
+                                id: m.id,
+                                user: m.role == Role::User,
+                                at_ms: m.at_ms,
+                                text,
+                                tool,
+                                notice,
+                            })
                         })
-                    })
-                    .collect(),
+                        .collect(),
+                ),
                 earlier: page.earlier,
             },
         })

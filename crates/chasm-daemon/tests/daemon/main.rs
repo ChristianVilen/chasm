@@ -19,6 +19,7 @@ mod git_tool;
 mod github_inbox;
 mod jobs;
 mod live;
+mod moves;
 mod opencode;
 mod pi;
 mod profiles;

@@ -169,6 +169,7 @@ impl Harness {
                 approvals_mode: false,
                 goals: false,
                 side_chats: true,
+                moves: true,
             },
             Self::Agy => HarnessCaps {
                 interrupt_turn_scoped: false,
@@ -180,6 +181,7 @@ impl Harness {
                 approvals_mode: true,
                 goals: false,
                 side_chats: true,
+                moves: false,
             },
             Self::Pi | Self::OpenCode => HarnessCaps {
                 interrupt_turn_scoped: false,
@@ -190,6 +192,7 @@ impl Harness {
                 approvals_mode: false,
                 goals: false,
                 side_chats: true,
+                moves: false,
             },
             Self::Codex => HarnessCaps {
                 interrupt_turn_scoped: true,
@@ -200,6 +203,7 @@ impl Harness {
                 approvals_mode: true,
                 goals: true,
                 side_chats: true,
+                moves: false,
             },
         }
     }
@@ -277,6 +281,11 @@ pub struct HarnessCaps {
     /// own that continues the conversation up to the session's last
     /// finished reply (`Action::StartSideChat` in chasm-protocol).
     pub side_chats: bool,
+    /// A session's next run can start in another directory than the one
+    /// before and continue the conversation there
+    /// (`Action::MoveSession` in chasm-protocol).
+    #[serde(default)]
+    pub moves: bool,
 }
 
 /// Whether a session's agent asks before running commands and edits.

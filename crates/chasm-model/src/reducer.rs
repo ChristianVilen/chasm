@@ -320,6 +320,15 @@ impl State {
             .collect()
     }
 
+    /// Adds `item`, complete, after those there are, unless it is there.
+    pub fn insert(&mut self, item: Item) -> Vec<ItemChange> {
+        let mut out = Vec::new();
+        if !self.is_known(&item.id) {
+            self.final_item(item, &mut out);
+        }
+        out
+    }
+
     /// Only a regular follow-up moves past every inline question. A
     /// structured reply leaves questions from the same message open.
     fn track_questions(&mut self, item: &Item) {

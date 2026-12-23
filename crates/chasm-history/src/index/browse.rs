@@ -503,6 +503,12 @@ impl Searcher {
         Ok(serde_json::to_string(&found).expect("numbers encode"))
     }
 
+    /// An ID after those of every message of the millisecond `at_ms` and
+    /// before those of the next, for a note put among the messages.
+    pub fn id_after(at_ms: i64) -> i64 {
+        ((at_ms + 1) << TIME_SHIFT) - 1
+    }
+
     /// Up to `limit` messages of `harness`'s session `native_id` before
     /// the message `before` (from the newest when `None`), oldest first;
     /// `None` when the index doesn't hold the session.
