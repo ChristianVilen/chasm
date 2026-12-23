@@ -84,6 +84,7 @@ impl ChangesView {
     /// The changes moved: reads them again, or once the comment being
     /// written is added or dropped.
     pub(super) fn moved_on(&mut self, cx: &mut Context<Self>) {
+        self.state_behind();
         self.read_history(cx);
         if self.drafting.is_some() {
             self.held = true;

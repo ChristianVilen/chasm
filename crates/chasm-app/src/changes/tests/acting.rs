@@ -260,6 +260,79 @@ fn a_file_is_discarded_as_it_was_seen_and_undone(cx: &mut TestAppContext) {
     assert_eq!(said(&heard), ("Undone: discarded b.txt".into(), None));
 }
 
+/// What was asked for since the first `since` fetches, but for patches and
+/// the wait for changes.
+fn asked_since(
+    view: &Entity<ChangesView>,
+    since: usize,
+    cx: &mut VisualTestContext,
+) -> Vec<&'static str> {
+    (fetches(view, cx)[since..].iter())
+        .filter_map(|(_, what)| match what {
+            FetchReq::GitState { .. } => Some("state"),
+            FetchReq::WorktreeHistory { .. } => Some("history"),
+            FetchReq::Changes { .. } => Some("files"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The files of commits are asked for with no state before them; those a
+/// write may name never are.
+#[gpui::test]
+fn only_the_files_of_commits_are_read_without_the_state(cx: &mut TestAppContext) {
+    let (view, heard, cx) = uncommitted(cx);
+    let files = |view: &Entity<ChangesView>, path: &str, cx: &mut VisualTestContext| {
+        let req = view.read_with(cx, |view, _| view.listing_req.as_ref().unwrap().0);
+        let changes = Changes {
+            files: vec![file(path, 'M', None)],
+            live: true,
+            ..Changes::default()
+        };
+        answer(view, req, Ok(FetchBody::Changes { changes }), cx);
+    };
+    let a = vec![file("a.txt", 'M', None)];
+    reread(&view, &state(&["a.txt"]), history(2, 1), a, cx);
+    let since = fetches(&view, cx).len();
+    view.update(cx, |view, cx| view.choose(Row::Commit(0), false, cx));
+    assert_eq!(asked_since(&view, since, cx), ["files"]);
+    files(&view, "b.txt", cx);
+
+    // A write from there names the state read before the commits listed.
+    view.update(cx, |view, cx| view.rebase(cx));
+    match heard.borrow().last() {
+        Some(ChangesEvent::Rebase(_, seen)) => assert_eq!(seen.version, "v1"),
+        _ => panic!("no rebase asked for"),
+    }
+
+    let since = fetches(&view, cx).len();
+    view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
+    assert_eq!(asked_since(&view, since, cx), ["state"]);
+    // A commit picked before it is told has its files read once.
+    view.update(cx, |view, cx| view.choose(Row::Commit(1), false, cx));
+    assert_eq!(asked_since(&view, since, cx), ["state", "files"]);
+
+    // The branch moves: the state on its way is from before it did.
+    view.update(cx, |view, cx| view.moved_on(cx));
+    let req = view.read_with(cx, |view, _| view.acting.asked()).unwrap();
+    let old = Box::new(state(&["a.txt"]));
+    answer(&view, req, Ok(FetchBody::GitState { state: old }), cx);
+    assert_eq!(asked_since(&view, since, cx), ["state", "files", "state"]);
+    let mut later = state(&["a.txt"]);
+    later.version = "v2".into();
+    known(&view, &later, cx);
+    let asked = asked_since(&view, since, cx);
+    assert_eq!(asked, ["state", "files", "state", "history"]);
+    files(&view, "a.txt", cx);
+    told(&view, history(2, 1), cx);
+    assert_eq!(asked_since(&view, since, cx), asked);
+    view.update(cx, |view, cx| view.rebase(cx));
+    match heard.borrow().last() {
+        Some(ChangesEvent::Rebase(_, seen)) => assert_eq!(seen.version, "v2"),
+        _ => panic!("no rebase asked for"),
+    }
+}
+
 #[gpui::test]
 fn a_hunk_is_discarded_from_the_patch_it_was_read_in(cx: &mut TestAppContext) {
     let (view, heard, cx) = uncommitted(cx);

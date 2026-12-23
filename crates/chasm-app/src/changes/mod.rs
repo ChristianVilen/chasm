@@ -1074,6 +1074,7 @@ impl ChangesView {
 
     /// Asks for the branch's commits and the scope's files again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.state_behind();
         self.read_history(cx);
         self.refresh_files(cx);
     }
@@ -1100,7 +1101,8 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// Asks for the scope's files, the worktree's state having been told.
+    /// Asks for the scope's files, the worktree's state having been told
+    /// unless they are those of commits.
     fn ask_files(&mut self, cx: &mut Context<Self>) {
         let Some(what) = self.listing_want() else {
             return;

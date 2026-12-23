@@ -4,7 +4,8 @@
 //!
 //! What was seen is a [`GitState`], read before the history and the files
 //! that show with it, so whatever moves in between only has a write
-//! refused. Each keeps the state it was read after: the commits
+//! refused. What commits changed is read without it: it never moves, and no
+//! write names it. Each keeps the state it was read after: the commits
 //! ([`Acting::history_seen`]), the files' list ([`Acting::listing_seen`])
 //! and every patch ([`Source::seen`]). A refused write reads all of it
 //! again and is never sent again by itself.
@@ -238,10 +239,22 @@ impl ChangesView {
         self.ask_state(again, cx);
     }
 
-    /// Asks for the files once the state is told.
+    /// Asks for the files once the state is told, or at once for those of
+    /// commits.
     pub(super) fn files_after_state(&mut self, cx: &mut Context<Self>) {
+        if settled(self.scope_picked()) {
+            self.acting.files_due = false;
+            self.acting.listing_after = None;
+            return self.ask_files(cx);
+        }
         let again = std::mem::replace(&mut self.acting.files_due, true);
         self.ask_state(again, cx);
+    }
+
+    /// Everything is about to be read again: a state on its way may be from
+    /// before what has it read, so it is asked for again.
+    pub(super) fn state_behind(&mut self) {
+        self.acting.again |= self.acting.req.is_some();
     }
 
     /// Asks for the state unless it is asked for already. An answer on its
