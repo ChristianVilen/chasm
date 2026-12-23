@@ -815,7 +815,7 @@ const SPECS: &[Spec] = &[
         "show-settings",
         "Settings…",
         Group::App,
-        "preferences options config sound font text size terminal default mode",
+        "preferences options config sound font text size terminal default mode status bar items",
     ),
     spec(
         "add-project-root",

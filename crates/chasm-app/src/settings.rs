@@ -41,6 +41,7 @@ use crate::sync::{Fetched, Lease, SyncHub};
 use crate::themes::Target;
 
 mod agents;
+pub(crate) mod status_bar;
 
 actions!(settings, [FocusNext, FocusPrevious]);
 
@@ -63,6 +64,12 @@ pub enum SettingsEvent {
     /// Asks for the theme picker, which shows each theme as it is
     /// highlighted.
     SelectTheme(Target),
+    /// Asks for a status bar item's program, at this path, in the editor.
+    OpenProgram(String),
+    /// The program of a status bar item, this file, is in the Trash now.
+    ProgramRemoved(String),
+    /// Asks for a chat to have an agent make a status bar item in.
+    AskForStatusItem,
     Close,
 }
 
@@ -301,12 +308,6 @@ const APPEARANCE: &[Group] = &[Group {
             Control::SpinnerColor,
         ),
         row(
-            "ui.usage_meters",
-            "Plan usage meters",
-            "How the status bar draws each provider's plan usage.",
-            Control::Segments(&[("columns", "Columns"), ("stacked", "Stacked")]),
-        ),
-        row(
             "ui.inactive_pane_opacity",
             "Unselected pane opacity",
             "How opaque a split's panes other than the selected one are drawn, from 0 to 1. At 1 they aren't faded.",
@@ -317,6 +318,16 @@ const APPEARANCE: &[Group] = &[Group {
             },
         ),
     ],
+}];
+
+const STATUS_BAR: &[Group] = &[Group {
+    title: None,
+    rows: &[row(
+        "ui.usage_meters",
+        "Plan usage meters",
+        "How the status bar draws each provider's plan usage.",
+        Control::Segments(&[("columns", "Columns"), ("stacked", "Stacked")]),
+    )],
 }];
 
 const SIDEBAR: &[Group] = &[Group {
@@ -485,6 +496,7 @@ pub enum Section {
     Agents,
     Notifications,
     Appearance,
+    StatusBar,
     Sidebar,
     Terminal,
     Projects,
@@ -496,10 +508,11 @@ pub enum Section {
 
 impl Section {
     /// Those changed on the page, then those mostly edited in the file.
-    const ORDINARY: [Self; 6] = [
+    const ORDINARY: [Self; 7] = [
         Self::Agents,
         Self::Notifications,
         Self::Appearance,
+        Self::StatusBar,
         Self::Sidebar,
         Self::Terminal,
         Self::Projects,
@@ -511,6 +524,7 @@ impl Section {
             Self::Agents => "agents",
             Self::Notifications => "notifications",
             Self::Appearance => "appearance",
+            Self::StatusBar => "status-bar",
             Self::Terminal => "terminal",
             Self::Sidebar => "sidebar",
             Self::Profiles => "profiles",
@@ -526,6 +540,7 @@ impl Section {
             Self::Agents => "Agents",
             Self::Notifications => "Notifications",
             Self::Appearance => "Appearance",
+            Self::StatusBar => "Status bar",
             Self::Terminal => "Terminal",
             Self::Sidebar => "Sidebar",
             Self::Profiles => "Profiles",
@@ -544,7 +559,7 @@ impl Section {
             Self::Notifications => {
                 "Banners when an agent or a terminal program wants you while you aren't looking, and the sound of each kind."
             }
-            Self::Appearance | Self::Sidebar | Self::Terminal => "",
+            Self::Appearance | Self::StatusBar | Self::Sidebar | Self::Terminal => "",
             Self::Profiles => {
                 "Profiles separate your accounts, such as work and personal, within one Chasm. Each has its own harness sign-ins, credentials and project roots, and the sidebar shows the active profile's projects."
             }
@@ -578,6 +593,7 @@ impl Section {
             Self::Agents => AGENTS,
             Self::Notifications => NOTIFICATIONS,
             Self::Appearance => APPEARANCE,
+            Self::StatusBar => STATUS_BAR,
             Self::Terminal => TERMINAL,
             Self::Sidebar => SIDEBAR,
             _ => &[],
@@ -651,6 +667,9 @@ pub struct SettingsPage {
     /// Monotonic counter incremented whenever `last_config` changes.
     config_rev: u64,
     roots: Roots,
+    /// The user's status bar items, while their section shows.
+    items: status_bar::Items,
+    follows_switches: Option<Subscription>,
     /// Counts sound previews, the latest the one to play.
     preview_seq: u64,
     /// The focus of what the page draws, by name: see [`Self::handle`].
@@ -725,6 +744,8 @@ impl SettingsPage {
             last_config,
             config_rev: 0,
             roots: Roots::default(),
+            items: Default::default(),
+            follows_switches: None,
             preview_seq: 0,
             handles: RefCell::default(),
             keyed: HashSet::new(),
@@ -754,6 +775,7 @@ impl SettingsPage {
             self.scroll = ScrollHandle::new();
             cx.notify();
         }
+        self.show_items(section == Section::StatusBar, cx);
         if section == Section::Projects {
             self.list_roots(cx);
         }
@@ -986,7 +1008,7 @@ impl SettingsPage {
     /// Moves the focus to the next control or the one before. An open menu
     /// or sheet keeps it.
     fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_some() || self.roots.sheet.is_some() {
+        if self.menu.is_some() || self.items.menu.is_some() || self.roots.sheet.is_some() {
             return cx.propagate();
         }
         match forward {
@@ -998,9 +1020,10 @@ impl SettingsPage {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        match self.menu.take() {
-            Some(_) => cx.notify(),
-            None => cx.emit(SettingsEvent::Close),
+        let menu = self.menu.take().is_some();
+        match self.items.menu.take().is_some() || menu {
+            true => cx.notify(),
+            false => cx.emit(SettingsEvent::Close),
         }
     }
 
@@ -1318,6 +1341,10 @@ impl SettingsPage {
                 }))
             })
             .children(groups)
+            .when(section == Section::StatusBar, |d| {
+                d.child(Self::items_heading())
+                    .child(self.status_items(config, away, cx))
+            })
             .when(section.groups().is_empty(), |d| {
                 d.child(self.listed(config, cx))
             })
@@ -2861,7 +2888,7 @@ mod tests {
             .collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 10);
+        assert_eq!(ids.len(), 11);
         let mut keys: Vec<_> = (Section::ORDINARY.iter())
             .flat_map(|s| s.rows())
             .map(|r| r.key)
@@ -2922,7 +2949,7 @@ mod tests {
 
     /// Publishes `yaml` as chasmd's config, connecting first when `rev`
     /// is 1.
-    fn publish_config(
+    pub(super) fn publish_config(
         hub: &Entity<SyncHub>,
         yaml: &str,
         rev: u32,

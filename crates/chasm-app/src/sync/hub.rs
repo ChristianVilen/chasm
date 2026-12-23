@@ -410,7 +410,8 @@ impl SyncHub {
             // Tracked before the pump runs again, so no event is missed.
             self.state.store_mut().track(handle, topic.clone());
             self.cells.insert(handle, cx.new(|_| TopicCell));
-            if self.state.can_act() != could_act {
+            // The items' followers, who don't hold them, look again.
+            if self.state.can_act() != could_act || matches!(topic, Topic::StatusBar {}) {
                 cx.notify();
             }
         }
@@ -439,13 +440,13 @@ impl SyncHub {
             cx.background_executor()
                 .timer(at.saturating_duration_since(Instant::now()))
                 .await;
-            let _ = this.update(cx, |hub, cx| hub.expire(cx));
+            let _ = this.update(cx, |hub, cx| hub.expire(Instant::now(), cx));
         }));
     }
 
-    fn expire(&mut self, cx: &mut Context<Self>) {
+    fn expire(&mut self, now: Instant, cx: &mut Context<Self>) {
         let could_act = self.state.can_act();
-        for handle in self.leases.expire(Instant::now()) {
+        for handle in self.leases.expire(now) {
             self.client.unsubscribe(handle);
             self.state.store_mut().untrack(handle);
             self.cells.remove(&handle);
@@ -454,6 +455,13 @@ impl SyncHub {
             cx.notify();
         }
         self.schedule_linger(cx);
+    }
+
+    /// Ends the subscriptions no view holds now, as [`super::leases::LINGER`]
+    /// does in time.
+    #[cfg(test)]
+    pub fn end_lingering(&mut self, cx: &mut Context<Self>) {
+        self.expire(Instant::now() + super::leases::LINGER, cx);
     }
 
     pub fn state(&self) -> &SyncState {
@@ -473,6 +481,19 @@ impl SyncHub {
             (View::Index(rows), _) => Some(rows),
             _ => None,
         }
+    }
+
+    /// The cell of a topic some view holds, for one that shows what is
+    /// there without holding it: it isn't subscribed for that, and goes
+    /// once its holders have let go.
+    pub fn followed(&self, topic: &Topic) -> Option<Entity<TopicCell>> {
+        self.cells.get(&self.leases.handle(topic)?).cloned()
+    }
+
+    /// The view of a topic some view holds; see [`Self::followed`].
+    pub fn followed_view(&self, topic: &Topic) -> Option<&View> {
+        let (view, _) = self.state.view(self.leases.handle(topic)?)?;
+        Some(view)
     }
 
     /// A held topic's view, and whether it follows a live subscription.

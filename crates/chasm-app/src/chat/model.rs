@@ -257,6 +257,8 @@ pub struct ChatModel {
     /// Calls with live output in the projected scopes, including those
     /// tucked into a run while another call has its live row.
     pub(super) streaming_calls: HashMap<ItemId, ScopeId>,
+    /// The calls that show as a status bar item's card.
+    item_cards: HashSet<ItemId>,
     /// The files opened in a files row, by turn and path.
     open_files: HashSet<(TurnId, String)>,
     /// The skills a prompt can start, as typed (`/grill`).
@@ -270,6 +272,12 @@ pub struct ChatModel {
 }
 
 impl ChatModel {
+    /// Whether the call `id` shows as the card of the status bar item it
+    /// checked.
+    pub(super) fn is_item_card(&self, id: &ItemId) -> bool {
+        self.item_cards.contains(id)
+    }
+
     pub fn is_open(&self, key: &RowKey) -> bool {
         self.open.contains(key)
     }
@@ -319,6 +327,7 @@ impl ChatModel {
     pub fn project(&mut self, main: Option<&TimelineView>, tail: &Tail) -> Vec<Row> {
         let mut out = Vec::new();
         self.streaming_calls.clear();
+        self.item_cards.clear();
         let working = self.running.is_some();
         self.scope(&ScopeId::Main {}, 0, main, working, &mut out);
         self.reveal = None;
@@ -484,6 +493,10 @@ impl ChatModel {
             self.ended = ended(view, self.running);
         }
         let plans = plan_answers(view);
+        let cards = super::status_items::cards(view);
+        // Projected before, a check may not have been followed by another.
+        self.item_cards.retain(|id| view.get(id).is_none());
+        (self.item_cards).extend(cards.iter().map(|id| (*id).clone()));
         let mut items = view.rows.values().enumerate().peekable();
         while let Some((at, item)) = items.next() {
             if let ItemBody::ToolCall {
@@ -537,6 +550,8 @@ impl ChatModel {
             }
             // A wake-up the agent set has a row of its own.
             let wake_up = super::heartbeats::wake_up_set(&item.item.body).is_some();
+            // The status bar item it made has a card, which never folds.
+            let card = cards.contains(&item.item.id);
             // So does a skill call, which changes how the agent goes on,
             // and a subagent type's definition, which later launches use.
             let own_line = matches!(
@@ -566,6 +581,7 @@ impl ChatModel {
             if let Some((_, true)) = ended
                 && !ends_turn
                 && !explains
+                && !card
                 && !hands_off(item)
                 && !matches!(
                     item.item.body,
@@ -587,7 +603,7 @@ impl ChatModel {
             // between calls doesn't split them, and thoughts in a row
             // share one row.
             let member = match item.item.body {
-                ItemBody::ToolCall { .. } => !wake_up && !own_line,
+                ItemBody::ToolCall { .. } => !wake_up && !own_line && !card,
                 ItemBody::Reasoning { .. } => true,
                 _ => false,
             };
@@ -612,6 +628,11 @@ impl ChatModel {
             };
             let at = out.len();
             self.push_item(scope, depth, item, out);
+            if card {
+                // Not as tall as the command it is in a run.
+                let row = &mut out[at].0;
+                row.ver = rehash(row.ver, "card");
+            }
             // A plan's card shows how it was answered.
             if let Some(request) = plans.get(&item.item.id) {
                 let row = &mut out[at].0;
@@ -1018,7 +1039,8 @@ fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Optio
         let call = matches!(
             row.item.body,
             ItemBody::ToolCall { .. } | ItemBody::Subagent { .. }
-        ) && !hands_off(row);
+        ) && !hands_off(row)
+            && super::status_items::item_checked(&row.item.body).is_none();
         let last = matches!(
             row.item.body,
             ItemBody::Notice { .. } | ItemBody::SubagentReport { .. }

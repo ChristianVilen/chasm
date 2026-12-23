@@ -671,8 +671,8 @@ impl ChatView {
         };
         let streaming = item.item.status == ItemStatus::Streaming;
         match &item.item.body {
-            // A skill's call, a subagent type's definition and a
-            // heartbeat's set-up draw rows of their own, not a card.
+            // A skill's call, a subagent type's definition, a heartbeat's
+            // set-up and a status bar item's check draw rows of their own, not a card.
             ItemBody::ToolCall {
                 tool: chasm_model::ToolKind::Skill,
                 ..
@@ -681,6 +681,7 @@ impl ChatView {
             body @ ItemBody::ToolCall { .. } if super::heartbeats::wake_up_set(body).is_some() => {
                 RowText::default()
             }
+            ItemBody::ToolCall { .. } if self.model.is_item_card(id) => RowText::default(),
             ItemBody::ToolCall { .. } => {
                 let item = item.clone();
                 RowText {

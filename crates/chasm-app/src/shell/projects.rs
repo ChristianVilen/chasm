@@ -105,6 +105,11 @@ fn icon_prompt(kind: ProjectKind) -> &'static str {
     }
 }
 
+/// What a chat opened to ask for a status bar item is filled in with, for
+/// the user to say what it shows.
+const STATUS_ITEM_PROMPT: &str =
+    "Read `chasm skill statusbar`, then add an item to my status bar in Chasm that shows ";
+
 impl Shell {
     /// Gives `project` `icon`, or without one lets it follow its
     /// repository's images.
@@ -144,6 +149,46 @@ impl Shell {
             send: false,
         };
         self.place_agent_with_intent(main, AgentIntent::Prefill(Rc::new(prefill)), cx);
+    }
+
+    /// Opens a chat whose prompt, left for the user to finish and send,
+    /// asks for a status bar item: in the worktree shown, or without one
+    /// in Home.
+    pub(super) fn ask_for_status_item(&mut self, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; no agent can start now.", cx);
+        }
+        let home = || {
+            let home = (self.model.projects.iter()).find(|p| p.kind == ProjectKind::Home)?;
+            Some(WorktreeRef {
+                project: home.id.clone(),
+                path: home.worktrees.first()?.path.clone(),
+            })
+        };
+        let intent = AgentIntent::Prefill(Rc::new(Prefill {
+            harness: None,
+            model: None,
+            effort: None,
+            prompt: STATUS_ITEM_PROMPT.into(),
+            worktree: false,
+            issue: None,
+            pull: None,
+            send: false,
+        }));
+        // Where a new chat starts by itself, when none is shown.
+        let default = || {
+            let target = self.sidebar_agent_target(None, &intent, cx)?;
+            let worktree = WorktreeRef {
+                project: target.project?,
+                path: target.cwd,
+            };
+            self.model.worktree(&worktree).map(|_| worktree)
+        };
+        let shown = self.shown_worktree().cloned();
+        let Some(worktree) = shown.or_else(home).or_else(default) else {
+            return self.hint("Open a project to start an agent in.", cx);
+        };
+        self.place_agent_with_intent(worktree, intent, cx);
     }
 
     /// Asks for an image file to be `project`'s icon.
@@ -712,5 +757,36 @@ mod tests {
             asked_for_icon(cx, ProjectKind::Home),
             "Make an icon for Home in Chasm's sidebar."
         );
+    }
+
+    /// The prompt waits in a chat where the user is, for them to say what
+    /// the item shows.
+    #[gpui::test]
+    fn asking_for_a_status_item_fills_in_a_chat_and_sends_nothing(cx: &mut TestAppContext) {
+        let (shell, cx) = shown(cx, Start::Placed);
+        shell.update(cx, |shell, cx| shell.ask_for_status_item(cx));
+        cx.run_until_parked();
+        let launch = sent(cx, Start::Placed);
+        created(cx, Start::Placed, launch);
+        facts(cx);
+        check_form(&shell, cx, 2, false);
+        assert!(!starts(cx));
+        let draft = cx.update(|_, cx| {
+            let actions = crate::actions::Actions::global(cx);
+            (actions.read(cx).draft(id(2))).map_or(String::new(), |d| d.text().to_owned())
+        });
+        assert_eq!(draft, STATUS_ITEM_PROMPT);
+    }
+
+    #[gpui::test]
+    fn with_nothing_shown_a_status_item_is_asked_for_in_an_open_project(cx: &mut TestAppContext) {
+        let (shell, cx) = shown(cx, Start::Placed);
+        shell.update(cx, |shell, cx| {
+            shell.worktree = None;
+            shell.ask_for_status_item(cx);
+            assert!(shell.hint.is_none());
+        });
+        cx.run_until_parked();
+        sent(cx, Start::Placed);
     }
 }

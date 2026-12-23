@@ -405,6 +405,12 @@ impl ChatView {
                     None => div().into_any_element(),
                 }
             }
+            ItemBody::ToolCall { .. }
+                if self.model.is_item_card(&item.id)
+                    && let Some(file) = super::status_items::item_checked(&item.body) =>
+            {
+                self.status_item_card(&item.id, file, cx)
+            }
             ItemBody::ToolCall { .. } => {
                 match super::heartbeats::wake_up_set(&item.body)
                     .and_then(|id| self.wake_up_row(id, cx))

@@ -1045,6 +1045,11 @@ impl Shell {
                 SettingsEvent::SelectTheme(target) => this.pick_theme(*target, false, window, cx),
                 SettingsEvent::OpenConfig(line) => this.open_config(*line, cx),
                 SettingsEvent::OpenProblem(problem) => this.open_config_problem(problem, cx),
+                SettingsEvent::OpenProgram(path) => this.edit(path.into(), None, None, cx),
+                SettingsEvent::ProgramRemoved(file) => {
+                    this.toast(format!("{file} is in the Trash"), None, cx)
+                }
+                SettingsEvent::AskForStatusItem => this.ask_for_status_item(cx),
                 SettingsEvent::Close => this.close_page(cx),
             },
         );

@@ -77,6 +77,7 @@ mod side_chat;
 mod sign_in;
 mod skill;
 mod stash;
+mod status_items;
 mod subagent_cards;
 mod subagent_dock;
 mod subagent_pane;
@@ -219,6 +220,8 @@ pub struct ChatView {
     agent_menu: bool,
     /// The popover of the header's heartbeat marks is open.
     heartbeat_menu: bool,
+    /// How removing status bar items from their cards went, by file.
+    status_removals: HashMap<String, status_items::Removal>,
     /// The watches' setup cards and the header's watch popover.
     watches: watches::Watches,
     mcp: mcp::Panel,
@@ -796,6 +799,7 @@ impl ChatView {
             model_menu: false,
             agent_menu: false,
             heartbeat_menu: false,
+            status_removals: HashMap::new(),
             watches: watches::Watches::default(),
             mcp: Default::default(),
             room: gpui::Pixels::MAX,
