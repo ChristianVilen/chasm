@@ -18,6 +18,7 @@ mod agent_report;
 #[cfg(test)]
 mod anchoring;
 mod approval;
+mod approval_keys;
 mod away;
 pub(crate) use away::Departure;
 mod asked;
@@ -121,6 +122,9 @@ use model::{ChatModel, Row, RowKey, Tail, diff};
 pub(crate) use watches::palette_state as watch_palette_state;
 
 pub use activation::Mode;
+#[cfg(test)]
+pub(crate) use approval_keys::SETTLE;
+pub use approval_keys::{ApprovalChanged, ApprovalReply, ReplyKeys};
 pub use commands::ComposerMenu;
 pub(crate) use rows::{
     Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble,
@@ -169,6 +173,8 @@ pub struct ChatView {
     answered: HashMap<RequestId, (chasm_model::OpenRequest, dock::Outcome)>,
     /// The approval card that has just closed and is on its way out.
     leaving: Option<dock::Leaving>,
+    /// What answering an approval from the keyboard goes by.
+    approval_keys: approval_keys::ApprovalKeys,
     interactions: HashMap<RequestId, interaction::Card>,
     secret: Option<secret::Card>,
     /// Inline answers leave the follow-up composer available while a turn runs.
@@ -746,6 +752,7 @@ impl ChatView {
             denial_feedback: HashMap::new(),
             answered: HashMap::new(),
             leaving: None,
+            approval_keys: Default::default(),
             interactions: HashMap::new(),
             secret: None,
             async_answers: HashMap::new(),
@@ -2431,6 +2438,7 @@ impl Render for ChatView {
             self.unreconciled = true;
         }
         self.reconcile(window, cx);
+        self.note_approval(cx);
         let settled = attachments::texts_settled(cx);
         if self
             .find

@@ -16,7 +16,7 @@ pub(crate) fn typed_in(window: &Window, cx: &App) -> Unsaved {
 }
 
 impl Shell {
-    fn mounted_chats(&self) -> impl Iterator<Item = &Entity<ChatView>> {
+    pub(super) fn mounted_chats(&self) -> impl Iterator<Item = &Entity<ChatView>> {
         (self.slots.values().filter_map(|slot| slot.chat.as_ref())).chain(self.loose_chat.as_ref())
     }
 

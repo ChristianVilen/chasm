@@ -81,6 +81,7 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Jump to sidebar row 1–9 | - | `⌥⌘1`–`9` | *(bind in config)* |
 | Next / previous sidebar row | `)` / `(` | `⌥⌘J` / `⌥⌘K` | - |
 | Next agent needing attention | `Space` | `⇧⌘A` | `Ctrl+Shift+A` |
+| Allow / deny an agent's approval request | `y` / `u` | *(bind in config)* | *(bind in config)* |
 | New worktree (with agent) | `a n` | `⌘N` | `Ctrl+Alt+N` (Linux only) |
 | Open branch or PR | `g` | `⇧⌘N` | - |
 | Switch project | `⌃J` | `⌘J` | - |
@@ -113,6 +114,17 @@ A few fast patterns for bouncing between chats and shells:
 - **Within a split layout:** Use `<prefix> h/j/k/l` (or `⌃⌘H/J/K/L` on macOS, `Ctrl+Shift+H/J/K/L` on Linux/Windows) to move directly between an agent pane and a terminal split beside it, or `<prefix> o` to cycle panes.
 - **Across tabs in a worktree:** Use `<prefix> Tab` to flip between your last two tabs, or `⌘1`–`9` / `<prefix> 1`–`9` for direct tab jumps.
 - **Across worktrees and projects:** Use `⌥⌘1`–`9` (macOS) for numbered sidebar jumps, or `<prefix> Space` (`⇧⌘A` / `Ctrl+Shift+A`) to jump straight to the next agent waiting on your input or approval.
+
+## Answering approval requests
+
+Press `<prefix> y` to allow the request an agent is waiting on, once, or `<prefix> u` to deny it. The card shows these keys on its buttons when they'll answer it.
+
+- They answer the agent in the selected pane. While a terminal is selected, they answer the agent in view that's waiting, as long as there's only one, and the cursor stays in the terminal.
+- With several requests open, they answer the first, then the next.
+- A request has to be on screen for half a second first, so a key pressed for one request doesn't answer another that has just replaced it. If the card is scrolled out of view, the first press scrolls to it.
+- **Always allow**, plans and an agent's private prompts are answered on the card.
+
+To use a direct shortcut, bind `approve-request` and `deny-request` in [Configuration](/configuration/).
 
 ## Changes panel
 

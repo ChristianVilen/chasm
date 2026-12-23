@@ -686,6 +686,8 @@ impl Cmd {
             "toggle-read" => ToggleRead,
             "stop-agent" => StopAgent,
             "stop-turn" => StopTurn,
+            "approve-request" => ApproveRequest,
+            "deny-request" => DenyRequest,
             "fork-session" => ForkSession,
             "edit-last-prompt" => EditLastPrompt,
             "hand-over" => HandOver,

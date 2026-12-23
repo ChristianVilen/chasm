@@ -420,6 +420,8 @@ impl Shell {
             | Cmd::ToggleRead
             | Cmd::StopAgent
             | Cmd::StopTurn
+            | Cmd::ApproveRequest
+            | Cmd::DenyRequest
             | Cmd::ForkSession
             | Cmd::EditLastPrompt
             | Cmd::HandOver

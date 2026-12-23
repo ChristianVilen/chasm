@@ -470,6 +470,18 @@ const SPECS: &[Spec] = &[
         "interrupt cancel abort halt esc agent",
     ),
     spec(
+        "approve-request",
+        "Allow the agent's request once",
+        Group::Agents,
+        "approve approval permission accept yes command tool",
+    ),
+    spec(
+        "deny-request",
+        "Deny the agent's request",
+        Group::Agents,
+        "reject refuse approval permission decline no command tool",
+    ),
+    spec(
         "fork-session",
         "Fork from the latest reply",
         Group::Agents,

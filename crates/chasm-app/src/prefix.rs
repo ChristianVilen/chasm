@@ -251,6 +251,11 @@ pub enum Cmd {
     StopAgent,
     /// Stops the shown session's running turn, as the composer's Stop does.
     StopTurn,
+    /// Allows the request the agent in view waits on, once, as its card's
+    /// Allow does.
+    ApproveRequest,
+    /// Denies it, as its card's Deny does.
+    DenyRequest,
     /// Forks the shown session from its latest reply, as that reply's
     /// "Fork from here" does.
     ForkSession,
@@ -441,6 +446,11 @@ const GROUPS: &[(&str, &[Row])] = &[
         "Project",
         &[
             row(&["next-attention"], &["Space"], "next agent that needs you"),
+            row(
+                &["approve-request", "deny-request"],
+                &["y", "u"],
+                "allow / deny the request",
+            ),
             row(&["rename-session"], &["$"], "rename session"),
             row(&["archive-session"], &["⌃A"], "archive session"),
             row(&["open-branch"], &["g"], "open branch or PR…"),
@@ -563,6 +573,11 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
                 "next / previous sidebar line",
             ),
             row(&["next-attention"], &["⇧⌘A"], "next agent that needs you"),
+            row(
+                &["approve-request", "deny-request"],
+                &[],
+                "allow / deny the request",
+            ),
             row(&["rename-session"], &["⌃⌘R"], "rename session"),
             row(&["archive-session"], &["⌃⌘A"], "archive session"),
             row(&["toggle-changes"], &["⌘B"], "show changes"),
@@ -2111,7 +2126,6 @@ mod tests {
             "shift-tab",
             "shift-c",
             "shift-x",
-            "y",
             "cmd-c",
             "ctrl-c",
             "alt-h",

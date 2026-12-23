@@ -113,7 +113,12 @@ fn the_palette_lists_the_profile_s_watches_paused_ones_too(cx: &mut TestAppConte
 }
 
 /// Serves session `n`'s chat `live` again, as a fresh snapshot.
-fn serve_live(cx: &mut VisualTestContext, n: u8, live: chasm_protocol::LiveSnapshot, sub: u32) {
+pub(super) fn serve_live(
+    cx: &mut VisualTestContext,
+    n: u8,
+    live: chasm_protocol::LiveSnapshot,
+    sub: u32,
+) {
     use chasm_client::Event;
     use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
     let hub = cx.update(|_, cx| SyncHub::global(cx));

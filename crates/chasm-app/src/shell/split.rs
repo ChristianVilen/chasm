@@ -263,6 +263,7 @@ impl Shell {
         for id in self.visible_terminals() {
             self.mount_terminal(id, window, cx);
         }
+        self.sync_reply_keys(cx);
         self.open_wanted_watch_menu(cx);
     }
 
@@ -305,6 +306,9 @@ impl Shell {
             chat.resume_transcript(departure, unread);
             chat
         });
+        // Which keys answer an approval depends on every chat in view.
+        cx.subscribe(&chat, |_, _, _: &chat::ApprovalChanged, cx| cx.notify())
+            .detach();
         // Its pane's header names the model.
         cx.subscribe(&chat, |_, _, _: &chat::ModelChanged, cx| cx.notify())
             .detach();

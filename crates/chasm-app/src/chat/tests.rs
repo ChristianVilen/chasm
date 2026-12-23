@@ -469,7 +469,7 @@ pub(crate) fn asked(
     (chat, cx)
 }
 
-pub(super) fn approval(provider: &str, command: &str) -> chasm_model::OpenRequest {
+pub(crate) fn approval(provider: &str, command: &str) -> chasm_model::OpenRequest {
     chasm_model::OpenRequest {
         id: RequestId {
             provider: provider.into(),

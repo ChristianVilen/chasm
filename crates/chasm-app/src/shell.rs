@@ -6,6 +6,8 @@
 //! is an agent or shell outside every worktree, which no tab can show: it
 //! shows in the main area by itself until something else is selected.
 
+#[cfg(test)]
+mod approval_tests;
 mod archive;
 #[cfg(test)]
 mod archive_row_tests;
@@ -892,7 +894,9 @@ impl Shell {
         // into !). Match repeats against the keystroke that ran the action.
         cx.observe_keystrokes(|this, event, window, _| {
             if !this.keys_taken()
-                && let Some(Run(prefix::Cmd::Script(_))) = event
+                && let Some(Run(
+                    prefix::Cmd::Script(_) | prefix::Cmd::ApproveRequest | prefix::Cmd::DenyRequest,
+                )) = event
                     .action
                     .as_deref()
                     .and_then(|action| action.as_any().downcast_ref::<Run>())

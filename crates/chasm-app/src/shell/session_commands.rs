@@ -9,7 +9,7 @@ use gpui::{App, Context, Point, Window, px};
 use super::chosen::ActsOn;
 use super::{OpenMenu, PendingSheet, Shell};
 use crate::actions::focus::FocusOp;
-use crate::chat::{ChatView, ComposerMenu};
+use crate::chat::{ApprovalReply, ChatView, ComposerMenu, ReplyKeys};
 use crate::prefix::Cmd;
 use crate::sidebar::menu::{self, MenuCtx, MenuTarget, OpenIn};
 use crate::sidebar::model::AgentRow;
@@ -45,6 +45,54 @@ impl Shell {
         (self.selected_chat())
             .filter(|c| c.read(cx).session() == row.id)
             .ok_or("The session's chat isn't shown.")
+    }
+
+    /// The chat whose approval the keys answer, or why there is none: the
+    /// selected agent's, or while a terminal is selected that of the only
+    /// agent in view that waits for one. Never one out of view.
+    fn approval_chat(&self, cx: &App) -> Result<&gpui::Entity<ChatView>, &'static str> {
+        if self.panes_covered() {
+            return Err("The agent isn't in view.");
+        }
+        if !matches!(self.selected(), Some(Selection::Terminal(_))) {
+            return self.shown_chat(cx);
+        }
+        let visible = self.visible_chats();
+        let mut waiting = (self.mounted_chats())
+            .filter(|c| visible.contains(&c.entity_id()) && c.read(cx).approval_waits(cx));
+        match (waiting.next(), waiting.next()) {
+            (Some(chat), None) => Ok(chat),
+            (None, _) => Err("No agent in view is waiting for approval."),
+            (Some(_), Some(_)) => {
+                Err("Several agents in view are waiting for approval. Select one first.")
+            }
+        }
+    }
+
+    /// Tells each chat whether it is on screen, and the one whose approval
+    /// the keys answer which keys those are.
+    pub(super) fn sync_reply_keys(&self, cx: &mut Context<Self>) {
+        let visible = self.visible_chats();
+        let target = (self.approval_chat(cx).ok())
+            .filter(|c| c.read(cx).approval_waits(cx))
+            .map(gpui::Entity::entity_id);
+        let keys = target.map(|_| {
+            let terminal = matches!(self.selected(), Some(Selection::Terminal(_)));
+            let keymap = self.keymap.for_hints(terminal);
+            let key = |cmd| keymap.shortcut(cmd).map(Into::into);
+            ReplyKeys {
+                allow: key(Cmd::ApproveRequest),
+                deny: key(Cmd::DenyRequest),
+            }
+        });
+        let chats: Vec<_> = self.mounted_chats().cloned().collect();
+        for chat in chats {
+            let id = chat.entity_id();
+            let keys = keys.clone().filter(|_| target == Some(id));
+            chat.update(cx, |chat, cx| {
+                chat.set_reply_keys(visible.contains(&id), keys, cx)
+            });
+        }
     }
 
     /// Why a session or project command can't run now; `None` for the
@@ -111,6 +159,10 @@ impl Shell {
             },
             Cmd::StopTurn => match self.shown_chat(cx) {
                 Ok(chat) => chat.read(cx).stop_blocked(cx).map(str::to_owned),
+                Err(e) => why(Err(e)),
+            },
+            Cmd::ApproveRequest | Cmd::DenyRequest => match self.approval_chat(cx) {
+                Ok(chat) => (chat.read(cx).reply_blocked(reply_of(cmd), cx)).map(str::to_owned),
                 Err(e) => why(Err(e)),
             },
             Cmd::ForkSession => match self.shown_chat(cx) {
@@ -222,6 +274,13 @@ impl Shell {
             Cmd::StopTurn => {
                 if let Some(chat) = chat {
                     chat.update(cx, |chat, cx| chat.stop_turn(cx));
+                }
+            }
+            Cmd::ApproveRequest | Cmd::DenyRequest => {
+                if let Ok(chat) = self.approval_chat(cx).cloned()
+                    && let Err(why) = chat.update(cx, |chat, cx| chat.reply(reply_of(cmd), cx))
+                {
+                    self.hint(why, cx);
                 }
             }
             Cmd::ForkSession => {
@@ -348,6 +407,13 @@ impl Shell {
         if shells {
             chat.update(cx, |chat, cx| chat.rewind_key(event, window, cx));
         }
+    }
+}
+
+fn reply_of(cmd: Cmd) -> ApprovalReply {
+    match cmd {
+        Cmd::ApproveRequest => ApprovalReply::Allow,
+        _ => ApprovalReply::Deny,
     }
 }
 

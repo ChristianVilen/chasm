@@ -315,6 +315,15 @@ impl ChatView {
         if leaving.is_some() {
             window.request_animation_frame();
         }
+        self.approval_keys.card.set(
+            (self.first_approval(cx))
+                .and_then(|id| {
+                    (state.open_requests.iter())
+                        .filter(|open| !asked.contains(&open.id))
+                        .position(|open| open.id == *id)
+                })
+                .map(|ix| ix + usize::from(leaving.is_some())),
+        );
         let cards: Vec<AnyElement> = leaving
             .into_iter()
             .map(|l| self.request_card(&l.open, false, unsupported, running, typing, actions, cx))
@@ -358,6 +367,7 @@ impl ChatView {
                     .children(cards)
                     .children(rest.into_iter().flatten().map(|row| dock_row().child(row))),
             )
+            .tracked_by(&self.approval_keys.scroll)
             .into_any_element(),
         )
     }
@@ -578,8 +588,7 @@ impl ChatView {
             .flex_none()
             .w_full()
             .max_w(style::column::MAX_WIDTH);
-        let plan = self.is_claude()
-            && matches!(&open.req, Request::Approval { tool, .. } if tool == "ExitPlanMode");
+        let plan = self.is_plan(open);
         let deny = self.deny_button(&open.id, plan, enabled, cx);
         match &open.req {
             Request::Interactive {} => self
@@ -611,9 +620,11 @@ impl ChatView {
                 // The subagent that asks, where the request names one the
                 // chat knows of.
                 let asker = (subagent.as_ref()).and_then(|task| self.find_subagent(task, cx));
+                let keys = self.reply_keys(open, cx);
                 let deny = deny.when(enabled, |b| {
                     b.children(crate::dev_control::maybe_target(|| "approval-deny"))
                 });
+                let deny = deny.children(key_caps("deny-keys", keys.deny, Cap::Fill));
                 let always = always.as_ref().and_then(always_label).map(|label| {
                     let (action, grant) = label;
                     let part = || div().min_w_0().max_w(style::r(320.)).truncate();
@@ -672,18 +683,7 @@ impl ChatView {
                         .debug_selector(move || id.clone())
                         .when(enabled && !unsupported, |b| {
                             b.on_click(cx.listener(move |this, _, _, cx| {
-                                let action = Action::Approve {
-                                    session,
-                                    request: request.clone(),
-                                    mode,
-                                    from: None,
-                                };
-                                let sent = this.actions.update(cx, |a, cx| {
-                                    a.act(Busy::Request(session, request.clone()), action, cx)
-                                });
-                                if sent.is_some() {
-                                    this.note_answer(&request, Outcome::Allowed, cx);
-                                }
+                                this.approve(&request, mode, cx);
                             }))
                         })
                 };
@@ -697,7 +697,8 @@ impl ChatView {
                     },
                     Tone::Primary,
                     plan.then_some(chasm_model::AgentMode::AcceptEdits),
-                );
+                )
+                .children(key_caps("approve-keys", keys.allow, Cap::OnAccent));
                 let ask_edits = (plan && !busy).then(|| {
                     approve(
                         format!("approve-asking-{}", open.id.provider),
@@ -2611,6 +2612,18 @@ fn approval_text(
         _ => (GENERIC_VERB, json()),
     };
     (verb, text.map(|t| (tool == "Bash", t)))
+}
+
+/// `key`'s caps on the button it presses, a cap for each of its steps.
+fn key_caps(selector: &'static str, key: Option<SharedString>, cap: Cap) -> Option<Div> {
+    let key = key?;
+    Some(
+        div()
+            .debug_selector(move || selector.into())
+            .flex()
+            .gap(style::r(3.))
+            .children(key.split(' ').map(|step| kbd(step.to_owned(), cap))),
+    )
 }
 
 /// How long a key-picked option shows picked before it answers.

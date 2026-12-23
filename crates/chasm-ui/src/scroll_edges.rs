@@ -279,6 +279,7 @@ pub fn shaded(mut area: Stateful<Div>) -> Shaded {
         edges: [y, y, x, x],
         radius: Pixels::ZERO,
         ink: Ink::Shadow,
+        handle: None,
     }
 }
 
@@ -288,9 +289,17 @@ pub struct Shaded {
     edges: [bool; 4],
     radius: Pixels,
     ink: Ink,
+    handle: Option<ScrollHandle>,
 }
 
 impl Shaded {
+    /// Scrolls the area by `handle`, which the caller keeps, rather than
+    /// by one of its own.
+    pub fn tracked_by(mut self, handle: &ScrollHandle) -> Self {
+        self.handle = Some(handle.clone());
+        self
+    }
+
     /// As [`ScrollEdges::rounded`].
     pub fn rounded(mut self, radius: Pixels) -> Self {
         self.radius = radius;
@@ -335,6 +344,7 @@ impl Element for Shaded {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let handle = match id {
+            _ if let Some(handle) = &self.handle => handle.clone(),
             Some(id) => window.with_element_state(id, |handle: Option<ScrollHandle>, _| {
                 let handle = handle.unwrap_or_default();
                 (handle.clone(), handle)
