@@ -439,15 +439,7 @@ impl Watches {
         common: &Path,
         members: &[Arc<Member>],
     ) -> Result<notify::RecommendedWatcher, String> {
-        let mut routes = Routes {
-            common: common.to_owned(),
-            members: members
-                .iter()
-                .map(|m| (m.clone(), Ignored::new(&m.tools, &m.top)))
-                .collect(),
-            state: self.state.clone(),
-            moved: self.moved.clone(),
-        };
+        let mut routes = Routes::new(common, members, self.state.clone(), self.moved.clone());
         // Asking git what it ignores takes a while, so not on the backend's
         // thread: what changes meanwhile is asked together after. Windows
         // delivers changes in an I/O completion callback, where running git
@@ -527,11 +519,68 @@ impl State {
 struct Routes {
     common: PathBuf,
     members: Vec<(Arc<Member>, Ignored)>,
+    /// The members by the directories whose changes can be theirs: what
+    /// [`classify`] looks for a path under.
+    within: HashMap<PathBuf, Vec<usize>>,
     state: Arc<Mutex<State>>,
     moved: Arc<Condvar>,
 }
 
 impl Routes {
+    fn new(
+        common: &Path,
+        members: &[Arc<Member>],
+        state: Arc<Mutex<State>>,
+        moved: Arc<Condvar>,
+    ) -> Self {
+        let mut within: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+        for (at, member) in members.iter().enumerate() {
+            let linked = member.linked.iter().flat_map(|l| [&l.own, &l.common]);
+            for dir in linked.chain([&member.top]) {
+                within.entry(dir.clone()).or_default().push(at);
+            }
+        }
+        Self {
+            common: common.to_owned(),
+            members: members
+                .iter()
+                .map(|m| (m.clone(), Ignored::new(&m.tools, &m.top)))
+                .collect(),
+            within,
+            state,
+            moved,
+        }
+    }
+
+    /// For each member, which of `events` can change it, in order: those
+    /// under its directories, and those `broadcasts` or an error has for
+    /// all. A build in one worktree writes many files, none of them
+    /// another's.
+    fn sort(
+        &self,
+        events: &[notify::Result<notify::Event>],
+        broadcasts: &[Option<Change>],
+    ) -> Vec<Vec<usize>> {
+        let mut theirs = vec![Vec::new(); self.members.len()];
+        for (n, event) in events.iter().enumerate() {
+            let mut add = |at: usize| {
+                if theirs[at].last() != Some(&n) {
+                    theirs[at].push(n);
+                }
+            };
+            match (event, broadcasts[n]) {
+                (_, Some(Change::None)) => {}
+                (Ok(event), None) => (event.paths.iter())
+                    .flat_map(|path| path.ancestors())
+                    .filter_map(|dir| self.within.get(dir))
+                    .flatten()
+                    .for_each(|&at| add(at)),
+                _ => (0..self.members.len()).for_each(add),
+            }
+        }
+        theirs
+    }
+
     /// Counts the changes `events` tell of, in the order they came. Those
     /// that count whatever git ignores are counted first; git is asked once
     /// for all the paths only it can tell, and not at all where the
@@ -542,13 +591,14 @@ impl Routes {
             .iter()
             .map(|e| e.as_ref().ok().and_then(|e| common_change(e, &self.common)))
             .collect();
+        let theirs = self.sort(events, &broadcasts);
         let mut unsure = Vec::new();
         for (at, (member, ignored)) in self.members.iter_mut().enumerate() {
             let mut counted = Change::None;
             let mut asking = Vec::new();
-            for (event, broadcast) in events.iter().zip(&broadcasts) {
-                let change = match (event, broadcast) {
-                    (_, Some(change)) => *change,
+            for &n in &theirs[at] {
+                let change = match (&events[n], broadcasts[n]) {
+                    (_, Some(change)) => change,
                     (Err(_), None) => Change::Shared,
                     (Ok(event), None) => {
                         let mut change = Change::None;
@@ -1283,12 +1333,12 @@ mod tests {
         let mut state = watches.state.lock().unwrap();
         state.watched.get_mut(top).unwrap().member = Some(member.clone());
         drop(state);
-        let mut routes = super::Routes {
-            common: top.join(".git"),
-            members: vec![(member, super::Ignored::new(&tools, top))],
-            state: watches.state.clone(),
-            moved: watches.moved.clone(),
-        };
+        let mut routes = super::Routes::new(
+            &top.join(".git"),
+            &[member],
+            watches.state.clone(),
+            watches.moved.clone(),
+        );
         let top = top.to_owned();
         move |paths| {
             let moved = |routes: &super::Routes| routes.state.lock().unwrap().watched[&top].moved;
@@ -1299,6 +1349,74 @@ mod tests {
                 .collect();
             routes.take(&events);
             (moved(&routes) != before, routes.members[0].1.asks - asks)
+        }
+    }
+
+    /// A change is told apart from the other worktrees', but for one below
+    /// another's top, which is both's, and git's shared directory, which
+    /// is all's.
+    #[test]
+    fn a_change_goes_to_the_worktrees_it_can_be_of() {
+        let member = |top: &str, own: Option<&str>| {
+            Arc::new(super::Member {
+                top: top.into(),
+                directory: super::Directory {
+                    top: (0, 0),
+                    git: None,
+                },
+                linked: own.map(|own| Linked {
+                    own: own.into(),
+                    common: "/r/.git".into(),
+                }),
+                tools: Tools::inherit(),
+            })
+        };
+        let members = [
+            member("/r", None),
+            member("/w", Some("/r/.git/worktrees/w")),
+            member("/r/in/v", Some("/r/.git/worktrees/v")),
+        ];
+        let watches = Watches::default();
+        let routes = super::Routes::new(
+            Path::new("/r/.git"),
+            &members,
+            watches.state.clone(),
+            watches.moved.clone(),
+        );
+        let event = |paths: &[&str]| {
+            (paths.iter()).fold(notify::Event::new(notify::EventKind::Any), |e, p| {
+                e.add_path(p.into())
+            })
+        };
+        let events = [
+            Ok(event(&["/r/a"])),
+            Ok(event(&["/w/a"])),
+            Ok(event(&["/r/in/v/a"])),
+            Ok(event(&["/w2/a"])),
+            Ok(event(&["/w/a", "/r/b"])),
+            Ok(event(&["/r/.git/worktrees/w/index"])),
+            Ok(event(&["/r/.git/HEAD"])),
+            Err(notify::Error::generic("x")),
+        ];
+        let broadcasts: Vec<_> = (events.iter())
+            .map(|e| (e.as_ref().ok()).and_then(|e| super::common_change(e, &routes.common)))
+            .collect();
+        let sorted = routes.sort(&events, &broadcasts);
+        assert_eq!(sorted[0], [0, 2, 4, 5, 6, 7]);
+        assert_eq!(sorted[1], [1, 4, 5, 6, 7]);
+        assert_eq!(sorted[2], [2, 5, 6, 7]);
+        // Where it leaves an event out, the event is no change.
+        for (member, sorted) in members.iter().zip(&sorted) {
+            for (n, event) in events
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| !sorted.contains(n))
+            {
+                for path in &event.as_ref().unwrap().paths {
+                    let of = classify(path, &member.top, member.linked.as_ref());
+                    assert_eq!(of, super::Change::None, "event {n}");
+                }
+            }
         }
     }
 
