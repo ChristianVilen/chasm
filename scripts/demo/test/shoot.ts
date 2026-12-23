@@ -13,7 +13,7 @@ sources.needles = async () => ["syntheticsecret"];
 Object.assign(stage, {
   demoApp: demo,
   SCENES: ["overview", "approval", "history"],
-  agentScenes: async () => [],
+  agentScenes: [],
   load: async () => new Map(),
   isolation: () => [],
   scene: async () => {},

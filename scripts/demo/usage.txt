@@ -92,7 +92,7 @@ open ones with nothing new; pull requests checked out in worktrees are
 never new.
 
 The agents scenario plays the native subagents prototype
-(scripts/demo_agents.py): a project chasm whose ui-dialog-redesign
+(scripts/demo/agents/): a project chasm whose ui-dialog-redesign
 worktree holds the lead session "Redesign question cards" on Fable 5.2,
 which hands work to background subagents, beside finished and working
 sessions elsewhere. --story picks what it plays:

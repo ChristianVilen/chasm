@@ -327,7 +327,7 @@ for (const [i,m] of T.rounding.entries()) {
     state:'done', foreground:true, t0:Date.now()-180000, elapsed:m.ms/1000, msgs:[brief,...steps], report };
 }
 
-// The three-way handoff from scripts/demo_agents.py, paused at the test request.
+// The three-way handoff from scripts/demo/agents/stories.ts, paused at the test request.
 {
   const cmd = 'cargo nextest run -p chasm-app question_dock', now = Date.now();
   const read = arg => ({tool:'Read', arg, res:'84 lines', out:'…'});

@@ -84,10 +84,6 @@ export function linuxFixtureCommand(...args: string[]): string[] {
   return ["/usr/bin/python3", "-I", `${root}/scripts/demo_linux.py`, ...args];
 }
 
-export function agentsCommand(...args: string[]): string[] {
-  return ["/usr/bin/python3", "-I", `${root}/scripts/demo_agents.py`, ...args];
-}
-
 /** Reads fixture `dir`'s demo.env and makes its channel the current one.
  * An agents demo's story replaces the one in `options`. */
 export async function load(dir: string, options: Options): Promise<Record> {

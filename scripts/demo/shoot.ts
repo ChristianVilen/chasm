@@ -1,6 +1,7 @@
 // `shoot`: captures scenes of demos set up for it, scans them and takes the
 // demos down.
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync } from "node:fs";
+import { AGENT_SCENES } from "./agents/scenes";
 import { build } from "./build";
 import { demoApp, linux } from "./env";
 import { control, isFile, isolation, load, physical, type Demo } from "./fixture";
@@ -8,11 +9,11 @@ import { usage, type Options } from "./options";
 import { die, print, say, write } from "./output";
 import { output, run, sleep, start, type Job } from "./proc";
 import { scan } from "./privacy";
-import { agentScene, agentScenes, scene, SCENES, undoAgentScene, undoScene } from "./scenes";
+import { agentScene, scene, SCENES, undoAgentScene, undoScene } from "./scenes";
 import { onExit } from "./signals";
 
 /** What shoot starts and drives its demos with. */
-export const stage = { demoApp, load, isolation, control, scene, undoScene, sleep, SCENES, agentScenes };
+export const stage = { demoApp, load, isolation, control, scene, undoScene, sleep, SCENES, agentScenes: AGENT_SCENES };
 
 /** The demo that is up now. */
 let up: { job: Job; state: string; logs: string } | undefined;
@@ -104,7 +105,7 @@ export async function shoot(options: Options): Promise<void> {
   if (args.length !== 1 || state) usage();
   options.size ||= "1440x900";
   options.scale ||= "2";
-  const agents = await stage.agentScenes();
+  const agents = stage.agentScenes;
   const names = chosen(options.scenes || stage.SCENES.join(" "), agents.map(({ name }) => name));
   mkdirSync(args[0]!, { recursive: true });
   const out = physical(args[0]!);

@@ -62,11 +62,6 @@ command = ["scripts/clippy-darwin", "--message-format=json", "--all-targets", "-
 name = "prepare-check"
 command = ["scripts/test-prepare-check"]
 
-# The demo-app agents scenario's stories, without running a demo.
-[[check]]
-name = "demo-agents"
-command = ["scripts/test-demo-agents"]
-
 # demo-app's code, which Bun runs.
 [[check]]
 name = "demo-types"
@@ -154,7 +149,6 @@ checks = [
   "agent-visible-guard",
   "claude-cargo-guard",
   "bench",
-  "demo-agents",
   "demo-types",
   "demo-code",
   "ui-test",

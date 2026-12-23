@@ -45,7 +45,7 @@ export function toolResult(
   return {
     type: "user",
     message: { role: "user", content: [{ tool_use_id: tool, type: "tool_result", content, is_error: error }] },
-    parent_tool_use_id: parent, tool_use_result: result, session_id: session, uuid,
+    parent_tool_use_id: parent, ...(result !== undefined && { tool_use_result: result }), session_id: session, uuid,
   };
 }
 

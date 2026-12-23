@@ -33,6 +33,14 @@ export function values(text: string, name: string): string {
     .join("\n").replace(/\n+$/, "");
 }
 
+/** The values of `lines` that are NAME=VALUE, by name. */
+export function assignments(lines: string[]): Record<string, string> {
+  return Object.fromEntries(lines.filter((line) => line.includes("=")).map((line) => {
+    const at = line.indexOf("=");
+    return [line.slice(0, at), line.slice(at + 1)];
+  }));
+}
+
 export function dirname(path: string): string {
   const cut = path.replace(/\/+$/, "").replace(/[^/]*$/, "");
   if (cut === "") return path.startsWith("/") ? "/" : ".";

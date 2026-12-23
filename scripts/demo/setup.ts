@@ -2,9 +2,11 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { linux, type Env } from "./env";
+import type { Demo } from "./fixture";
 import { die } from "./output";
 import { capture } from "./proc";
 import { pause } from "./signals";
+import { assignments } from "./text";
 
 /** Writes `text` to `path`, in directories made for it. */
 export function write(path: string, text: string, mode?: number): void {
@@ -35,6 +37,11 @@ export function writeRecord(fixture: string, lines: string[]): void {
 export interface Stage {
   fixture: string;
   env: Env;
+}
+
+/** The stage of `demo`, whose environment is its isolation alone. */
+export function stageOf({ dir, iso }: Demo): Stage {
+  return { fixture: dir, env: assignments(iso) };
 }
 
 /** Runs `argv` for `stage` and returns what it prints. Its failure ends the

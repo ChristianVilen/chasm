@@ -2,13 +2,15 @@
 // the fixture in --state: sets the scenario up, or starts it again, and runs
 // the app.
 import { rmSync, writeFileSync } from "node:fs";
+import { setUp as setUpAgents } from "./agents/setup";
+import { findStory } from "./agents/stories";
 import { teardown } from "./cleanup";
-import { env, linux, root, runtimeRoot } from "./env";
-import { agentsCommand, home, isFile, load, recorded } from "./fixture";
+import { env, linux, runtimeRoot } from "./env";
+import { home, isFile, load, recorded } from "./fixture";
 import { prepareLab } from "./lab";
 import type { Options } from "./options";
 import { die, print } from "./output";
-import { capture, inheritLock, must, releaseLock } from "./proc";
+import { inheritLock, must, releaseLock } from "./proc";
 import { setUp as setUpShowcase } from "./showcase/setup";
 import { endOnQuit, onExit, pause, SHELL_STATUSES, trap } from "./signals";
 import { quote } from "./text";
@@ -95,13 +97,13 @@ async function agents(fixture: string, options: Options): Promise<void> {
   if (isFile(`${fixture}/demo.env`)) {
     await startDaemon(fixture, true);
   } else {
-    await undoable(fixture, () => must(agentsCommand("setup", fixture, root, options.story || "one")));
+    await undoable(fixture, () => setUpAgents(fixture, options.story || "one"));
   }
   setupDone(fixture, options.hold);
   const record = await load(fixture, options);
   const { story } = options;
   print(`demo channel ${env.CHASM_CHANNEL}, fixture in ${fixture}, story ${story} at ${recorded(record, "moment")}`);
-  print(`moments: ${(await capture(agentsCommand("moments", story))).out}`);
+  print(`moments: ${story} ${Object.keys(findStory(story).moments).join(" ")}`);
   print(`play on to a moment: scripts/demo-app trigger --state ${quote(fixture)} MOMENT`);
 }
 

@@ -1,10 +1,13 @@
 // What `shoot` captures: the showcase's scenes and the agents scenario's,
 // each set up in a running demo and taken back after.
 import { readFileSync } from "node:fs";
+import { play } from "./agents/play";
+import type { AgentScene } from "./agents/scenes";
 import { keys } from "./env";
-import { agentsCommand, control, ctl, isolated, recorded, type Demo } from "./fixture";
+import { control, ctl, recorded, type Demo } from "./fixture";
 import { die } from "./output";
-import { must, output, sleep } from "./proc";
+import { sleep } from "./proc";
+import { stageOf } from "./setup";
 import { values } from "./text";
 
 /** The showcase's, in the order shoot takes them. */
@@ -65,30 +68,6 @@ export async function undoScene(name: string): Promise<void> {
   }
 }
 
-/** One of the agents scenario's, a row of demo_agents.py's table. */
-export interface AgentScene {
-  name: string;
-  story: string;
-  moment: string;
-  /** The window's, or shoot's if "". */
-  size: string;
-  worktree: string;
-  /** The id of the target it clicks, if any. */
-  click: string;
-  /** Whether that opens the agent pane. */
-  pane: boolean;
-}
-
-/** The agents scenario's scenes in the order shoot takes them. Each story
- * is set up in a demo of its own. */
-export async function agentScenes(): Promise<AgentScene[]> {
-  const table = await output(agentsCommand("scenes"));
-  return table.split("\n").map((row) => {
-    const [name = "", story = "", moment = "", size = "", worktree = "", click = "", pane = ""] = row.split("\t");
-    return { name, story, moment, size, worktree, click, pane: pane !== "" };
-  });
-}
-
 /** Clicks the target with id `id` once it is painted. */
 async function clickWhen(id: string): Promise<void> {
   await ask(`wait-id ${id}`);
@@ -99,9 +78,9 @@ async function clickWhen(id: string): Promise<void> {
  * scene shows. */
 export async function agentScene(demo: Demo, scene: AgentScene): Promise<void> {
   if (scene.moment !== values(readFileSync(`${demo.dir}/demo.env`, "utf8"), "moment")) {
-    await must(isolated(demo, agentsCommand("advance", demo.dir, scene.moment)), { stdout: "null" });
+    await play(stageOf(demo), scene.moment);
   }
-  await select(demo, scene.worktree === "main" ? "main" : "lead");
+  await select(demo, scene.worktree);
   await sleep(1);
   if (scene.click) await clickWhen(scene.click);
   // Off whatever was clicked, whose hover would show in the shot.

@@ -1,13 +1,15 @@
 // The commands that drive a running demo's app and agents.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { play } from "./agents/play";
 import { CAUSES, chdir, env, linux } from "./env";
 import {
-  agentsCommand, chasm, contents, control, controlOutput, ctl, fullPath, isDirectory, isFile, isolated, logical, open, pngSize,
+  chasm, contents, control, controlOutput, ctl, fullPath, isDirectory, isFile, isolated, logical, open, pngSize,
   recorded, recordHasLine, type Demo,
 } from "./fixture";
 import { usage, type Driving, type Options } from "./options";
 import { die, exit, print } from "./output";
 import { must, output, run, sleep } from "./proc";
+import { stageOf } from "./setup";
 import { onExit } from "./signals";
 import { NUMBER } from "./text";
 
@@ -213,7 +215,7 @@ export async function trigger(options: Options): Promise<void> {
   }
   if (options.story) {
     if (args.length !== 1) die("trigger: an agents demo takes a moment only");
-    await must(isolated(demo, agentsCommand("advance", demo.dir, cause)));
+    await play(stageOf(demo), cause);
     // The lead's worktree, which shows the moment.
     return ctl(demo, ["layout", "select", recorded(demo.record, "worktree_lead")], { stdout: "null" });
   }
