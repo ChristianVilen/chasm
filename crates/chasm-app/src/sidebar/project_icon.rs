@@ -617,16 +617,30 @@ pub(super) fn project_icon(
         {
             slot.child(icon(Icon::Home, style::r(16. * scale)).text_color(style::muted()))
         }
-        Shown::Letter => {
-            let (tile, ink) = letter_colors(&project.name, style::panel(), style::strong());
-            slot.rounded(radius)
-                .bg(tile)
-                .ty(style::ty::MICRO.scaled(scale))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(ink)
-                .child(letter(&project.name))
-        }
+        Shown::Letter => lettered(slot, &project.name, scale),
     }
+}
+
+/// `slot` with the letter of the project `name` on a tile of its colour.
+fn lettered(slot: Div, name: &str, scale: f32) -> Div {
+    let (tile, ink) = letter_colors(name, style::panel(), style::strong());
+    slot.rounded(style::radius::R4 * scale)
+        .bg(tile)
+        .ty(style::ty::MICRO.scaled(scale))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .child(letter(name))
+}
+
+/// The icon of a project `name` that has only its letter.
+pub(super) fn letter_icon(name: &str) -> Div {
+    let slot = div()
+        .flex_none()
+        .size(style::r(SIDE))
+        .flex()
+        .items_center()
+        .justify_center();
+    lettered(slot, name, 1.)
 }
 
 #[cfg(test)]

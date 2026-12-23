@@ -182,7 +182,7 @@ pub(super) fn tooltip(group: &WorktreeGroup) -> Option<String> {
     }
 }
 
-fn numbers(d: &DiffStat, dim: bool) -> Div {
+pub(super) fn numbers(d: &DiffStat, dim: bool) -> Div {
     let tint = |c| if dim { style::alpha(c, 0.55) } else { c };
     let row = div().flex_none().flex().gap(style::r(GAP));
     if d.added == 0 && d.deleted == 0 {

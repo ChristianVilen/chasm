@@ -1068,7 +1068,7 @@ impl ChatView {
 /// A well of diff rows. The rows are as wide as the longest line and the
 /// well scrolls sideways to it, so no line is clipped; every row's tint
 /// spans that width.
-pub(super) fn well(rows: Vec<AnyElement>) -> gpui::Div {
+pub(crate) fn well(rows: Vec<AnyElement>) -> gpui::Div {
     div()
         .border_t_1()
         .border_color(style::border())

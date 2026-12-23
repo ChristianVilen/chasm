@@ -14,13 +14,14 @@ use chasm_editor::{Editor, EditorEvent};
 use chasm_ui::scheme::{self, ColorScheme};
 use chasm_ui::theme::{self, Preview};
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight,
-    KeyBinding, MouseButton, Pixels, Rgba, ScrollStrategy, SharedString, Subscription,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    FontWeight, KeyBinding, MouseButton, Pixels, ScrollStrategy, SharedString, Subscription,
     UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
 use markup::Document;
 
-use crate::chat::ui::{Tone, button};
+use crate::chat::diff::{Hunk, Prepared, Sign, draw_row};
+use crate::chat::ui::{self, Tone, button};
 use crate::chooser::{self, Complete, Confirm, Dismiss, Next, Previous};
 use crate::icons::{Icon, icon};
 use crate::style::{self, Pressable as _, Typed as _};
@@ -42,11 +43,27 @@ const LIST_W: f32 = 296.;
 
 /// The picker's width with a sample, and without where the window has no
 /// room for one.
-const WIDTH: f32 = 880.;
+const WIDTH: f32 = 1060.;
 const WIDTH_ALONE: f32 = 460.;
 
+/// How wide the sample's chat is beside a sidebar, where its code fits, and
+/// the narrowest it is alone.
+const CHAT_W: f32 = 436.;
+const CHAT_MIN_W: f32 = 376.;
+
+/// The narrowest the sample's sidebar is: a narrower picker leaves it out.
+const SIDEBAR_MIN_W: f32 = 180.;
+
+/// What is beside the sample in the picker: the list, the sample's own
+/// padding, and borders.
+const BESIDE_SAMPLE: f32 = LIST_W + 2. * 14. + 5.;
+
+/// The shortest picker body whose sample has room for a composer under its
+/// chat.
+const COMPOSER_MIN_H: f32 = 576.;
+
 /// The reply in the sample. It has every common kind of token.
-const SAMPLE: &str = r#"Failed calls now wait before trying again, in `client.rs`:
+const SAMPLE: &str = r#"`client.rs` waits longer each time, as [the docs](https://example.com) advise:
 
 ```rust
 pub fn next(&mut self) -> Option<Duration> {
@@ -55,12 +72,23 @@ pub fn next(&mut self) -> Option<Duration> {
     Some(Duration::from_millis(250 * self.tries))
 }
 ```
-
-```diff
--    sleep(SECOND).await;
-+    sleep(backoff.next()?).await;
-```
 "#;
+
+/// The edit in the sample, of `src/client.rs`.
+fn sample_edit() -> Prepared {
+    let line = |sign, text: &str| (sign, text.to_owned());
+    let hunk = Hunk {
+        start: Some((41, 41)),
+        lines: vec![
+            line(Sign::Same, "while let Err(e) = send(&req).await {"),
+            line(Sign::Removed, "    sleep(SECOND).await;"),
+            line(Sign::Added, "    let wait = retry.next().ok_or(e)?;"),
+            line(Sign::Added, "    sleep(wait).await;"),
+            line(Sign::Same, "}"),
+        ],
+    };
+    Prepared::new("client.rs", &[hunk])
+}
 
 /// After the editor's and the chooser's bindings, so these win in its
 /// search field.
@@ -106,6 +134,7 @@ pub struct ThemePicker {
     /// kept.
     before: Option<Option<Preview>>,
     sample: Document,
+    edit: Prepared,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _subscriptions: [Subscription; 3],
@@ -160,6 +189,7 @@ impl ThemePicker {
             selected: None,
             before: Some(theme::preview(cx)),
             sample: markup::github::parse(SAMPLE),
+            edit: sample_edit(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _subscriptions: [edits, colors, release],
@@ -281,7 +311,7 @@ impl ThemePicker {
     }
 
     /// All, Dark and Light, each with how many themes the query finds.
-    fn kinds_control(&self, cx: &Context<Self>) -> gpui::AnyElement {
+    fn kinds_control(&self, cx: &Context<Self>) -> AnyElement {
         let found = self.found(cx);
         div()
             .flex_none()
@@ -321,7 +351,7 @@ impl ThemePicker {
             .into_any_element()
     }
 
-    fn row(&self, at: usize, cx: &Context<Self>) -> gpui::AnyElement {
+    fn row(&self, at: usize, cx: &Context<Self>) -> AnyElement {
         let id = match self.rows[at] {
             Row::Theme(id) => id,
             Row::Heading(name) => {
@@ -411,9 +441,26 @@ impl ThemePicker {
             })
     }
 
+    /// The sample edit's lines, highlighted as soon as they can be.
+    fn edit_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let colors = style::well_syntax_colors();
+        let shown = 0..self.edit.rows.len();
+        let code = (self.edit).segments(shown, Some(&colors), cx.entity_id(), cx);
+        (self.edit.rows.iter().zip(&code))
+            .map(|(row, code)| draw_row(row, code, None, None))
+            .collect()
+    }
+
     /// The highlighted theme's name, what keeping it does, and the app in
-    /// its colours.
-    fn sample(&self, id: ThemeId, cx: &Context<Self>) -> gpui::Div {
+    /// its colours, with a sidebar as wide as `sidebar` and a `composer`
+    /// where there is room for them.
+    fn sample(
+        &mut self,
+        id: ThemeId,
+        sidebar: Option<f32>,
+        composer: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let origin = match id {
             ThemeId::Custom(theme) => format!("themes/{}.yaml", theme.slug),
             _ => "built in".to_owned(),
@@ -425,6 +472,9 @@ impl ThemePicker {
             Target::Dark => "Use in dark mode",
         };
         let saves = format!("{}: {}", self.target.key(), id.as_str());
+        let rows = self.edit_rows(cx);
+        let composer =
+            composer.then(|| crate::chat::composer::sample("And stop after ", "30 seconds", cx));
         div()
             .flex_1()
             .min_w_0()
@@ -472,8 +522,53 @@ impl ThemePicker {
                             })),
                     ),
             )
-            .child(app_sample(&self.sample))
+            .child(app_sample(
+                &self.sample,
+                edit_sample(rows),
+                sidebar,
+                composer,
+            ))
     }
+}
+
+/// A changed file's card, as a chat shows one, its edit open.
+fn edit_sample(rows: Vec<AnyElement>) -> gpui::Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R8)
+        .overflow_hidden()
+        .ty(style::ty::LABEL)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(style::height::H28)
+                .px(style::space::S10)
+                .bg(style::panel())
+                .child(ui::chevron(true, style::icon::I12))
+                .child(
+                    div()
+                        .flex_none()
+                        .ty(style::ty::CODE)
+                        .text_color(style::text())
+                        .child("client.rs"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .ty(style::ty::CAPTION.mono())
+                        .text_color(style::muted())
+                        .child("src/"),
+                )
+                .child(ui::change_counts((2, 1), style::space::S6)),
+        )
+        .child(crate::chat::diff::well(rows))
 }
 
 /// A theme's background with a few of its colours on it: its accent, then
@@ -503,49 +598,15 @@ pub fn swatch(id: ThemeId) -> gpui::Div {
         )
 }
 
-/// A small window of the app: the sidebar, a chat with code and a diff,
+/// A small window of the app: the sidebar, a chat with code and an edit,
 /// and a terminal. What doesn't fit is cut off at the terminal's top.
-fn app_sample(reply: &Document) -> gpui::Div {
-    let agent = |name: &'static str, color: Rgba, selected: bool| {
-        div()
-            .h(style::r(24.))
-            .px(style::r(8.))
-            .flex()
-            .items_center()
-            .gap(style::r(7.))
-            .rounded(style::radius::R5)
-            .when(selected, |d| d.bg(style::sel()))
-            .ty(style::ty::CAPTION)
-            .text_color(if selected {
-                style::text()
-            } else {
-                style::text2()
-            })
-            .child(crate::sidebar::status_dot(color, false))
-            .child(div().min_w_0().truncate().child(name))
-    };
-    let sidebar = div()
-        .flex_none()
-        .w(style::r(116.))
-        .p(style::r(6.))
-        .flex()
-        .flex_col()
-        .gap(style::r(2.))
-        .border_r_1()
-        .border_color(style::border())
-        .bg(style::panel())
-        .child(
-            div()
-                .px(style::r(8.))
-                .py(style::r(4.))
-                .ty(style::ty::CAPTION)
-                .text_color(style::faint())
-                .child("webshop"),
-        )
-        .child(agent("retries", style::run(), true))
-        .child(agent("login-form", style::wait(), false))
-        .child(agent("search", style::fail(), false))
-        .child(agent("docs", style::done(), false));
+fn app_sample(
+    reply: &Document,
+    edit: gpui::Div,
+    sidebar: Option<f32>,
+    composer: Option<gpui::Div>,
+) -> gpui::Div {
+    let sidebar = sidebar.map(|width| crate::sidebar::sample::sidebar(style::r(width)));
     let mut markup = style::chat_markup(true, 1.);
     markup.code_copy = None;
     markup.code_wraps = false;
@@ -575,8 +636,10 @@ fn app_sample(reply: &Document) -> gpui::Div {
             &markup,
             "theme-sample",
             None,
-        )));
+        )))
+        .child(edit);
     div()
+        .relative()
         .flex_1()
         .min_h_0()
         .flex()
@@ -585,7 +648,7 @@ fn app_sample(reply: &Document) -> gpui::Div {
         .border_1()
         .border_color(style::edge())
         .bg(style::bg())
-        .child(sidebar)
+        .children(sidebar)
         .child(
             div()
                 .flex_1()
@@ -593,8 +656,17 @@ fn app_sample(reply: &Document) -> gpui::Div {
                 .flex()
                 .flex_col()
                 .child(chat)
+                .children(composer.map(|composer| {
+                    div()
+                        .flex_none()
+                        .px(style::r(14.))
+                        .py(style::r(12.))
+                        .child(composer)
+                }))
                 .child(terminal_sample()),
         )
+        // It is only to look at: its link opens nothing.
+        .child(div().absolute().inset_0().occlude())
 }
 
 /// A command and the terminal's sixteen colours, dark over bright.
@@ -657,13 +729,15 @@ fn terminal_sample() -> gpui::Div {
 /// How tall the list and the sample are.
 fn body_h(window: &Window) -> Pixels {
     let most = style::r(620.).to_pixels(window.rem_size());
-    (window.viewport_size().height * 0.66).min(most)
+    (window.viewport_size().height * 0.7).min(most)
 }
 
 impl Render for ThemePicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = style::r(WIDTH).to_pixels(window.rem_size());
-        let beside = window.viewport_size().width - px(48.) >= wide * 0.8;
+        // What the picker may take of the window, in design px.
+        let room =
+            (window.viewport_size().width - px(48.)) / style::r(1.).to_pixels(window.rem_size());
+        let beside = room >= BESIDE_SAMPLE + CHAT_MIN_W;
         let highlighted = self.highlighted().filter(|_| beside);
         self.query.update(cx, |e, _| {
             e.sync_placeholder(match self.target {
@@ -673,6 +747,11 @@ impl Render for ThemePicker {
             })
         });
         let kinds = self.kinds_control(cx);
+        let list = self.list(cx);
+        let sidebar =
+            Some(room.min(WIDTH) - BESIDE_SAMPLE - CHAT_W).filter(|width| *width >= SIDEBAR_MIN_W);
+        let composer = body_h(window) >= style::r(COMPOSER_MIN_H).to_pixels(window.rem_size());
+        let sample = highlighted.map(|id| self.sample(id, sidebar, composer, cx));
         let field = self.query.clone().into_any_element();
         crate::sheet::modal_shell(
             crate::sheet::ModalShell {
@@ -700,11 +779,11 @@ impl Render for ThemePicker {
                             .flex()
                             .border_t_1()
                             .border_color(style::border())
-                            .child(self.list(cx).map(|d| match beside {
+                            .child(list.map(|d| match beside {
                                 true => d.w(style::r(LIST_W)),
                                 false => d.w_full(),
                             }))
-                            .children(highlighted.map(|id| self.sample(id, cx))),
+                            .children(sample),
                     )
                     .child(
                         crate::sheet::picker_footer()

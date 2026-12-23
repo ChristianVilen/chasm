@@ -7,9 +7,17 @@ use chasm_ui::fade::{Hover, once_slow};
 
 pub(super) fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
     let selector = id.clone();
-    div()
+    line_box(selected)
         .id(id)
         .debug_selector(move || selector.to_string())
+        .cursor_pointer()
+        .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+        .active(|s| s.bg(style::sel()))
+}
+
+/// How a line looks at rest.
+pub(super) fn line_box(selected: bool) -> Div {
+    div()
         .flex_none()
         .flex()
         .flex_col()
@@ -20,10 +28,7 @@ pub(super) fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
         .pr(style::space::S4)
         .py(style::r(3.))
         .rounded(style::radius::R6)
-        .cursor_pointer()
         .when(selected, |d| d.bg(style::sel()))
-        .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
-        .active(|s| s.bg(style::sel()))
 }
 
 /// A card's lines, two pixels apart so adjacent highlights stay distinct,
@@ -209,8 +214,6 @@ pub(super) fn agent_line(
     let row = a.row;
     let (glyph, color) = agent_glyph(row);
     let cause = row.and_then(|r| r.effective.as_ref().filter(|_| r.needs_attention()));
-    // Lines that need nothing from the user recede.
-    let recede = cause.is_none() && !selected;
     let title_text = model::agent_name(row);
     let group_name = SharedString::from(format!("ag-{}", a.id));
     let covered = |d: Div| covered(d, a, &group_name, cx);
@@ -320,16 +323,7 @@ pub(super) fn agent_line(
                     row.map_or(Harness::Claude, |r| r.harness),
                     selected,
                 ))
-                .child(
-                    title(title_text)
-                        .when(cause.is_some(), |d| d.font_weight(FontWeight::MEDIUM))
-                        .text_color(match () {
-                            _ if cause.is_some() => style::strong(),
-                            _ if selected => style::text(),
-                            _ if recede => style::muted(),
-                            _ => style::text2(),
-                        }),
-                )
+                .child(agent_title(title_text, cause.is_some(), selected))
                 .children(markers)
                 .children(chip)
                 .children(ports)
@@ -564,6 +558,17 @@ pub(super) fn title(text: String) -> Div {
         .text_ellipsis()
         .ty(style::ty::UI)
         .child(SharedString::from(text))
+}
+
+/// An agent line's title. One that needs nothing from the user recedes.
+pub(super) fn agent_title(text: String, needs_attention: bool, selected: bool) -> Div {
+    title(text)
+        .when(needs_attention, |d| d.font_weight(FontWeight::MEDIUM))
+        .text_color(match () {
+            _ if needs_attention => style::strong(),
+            _ if selected => style::text(),
+            _ => style::muted(),
+        })
 }
 
 /// The session's harness mark, dimmed unless its line is selected.

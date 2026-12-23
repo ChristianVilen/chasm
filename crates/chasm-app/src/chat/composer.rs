@@ -2838,6 +2838,62 @@ fn composer_box(body: AnyElement, foot: Div) -> Div {
         .child(foot)
 }
 
+/// A focused composer holding a draft of one row, whose end is selected,
+/// that takes no input.
+pub(crate) fn sample(draft: &'static str, selected: &'static str, cx: &App) -> Div {
+    let editor = editor_style();
+    let text = div()
+        .flex()
+        .items_center()
+        .px(style::r(editor.padding_x.into()))
+        .pt(style::r(editor.padding_top.into()))
+        .pb(style::r(editor.padding_bottom.into()))
+        .ty(style::ty::BODY)
+        .whitespace_nowrap()
+        .text_color(editor.text)
+        .child(draft)
+        .child(div().bg(editor.selection).child(selected))
+        .child(div().w(px(1.5)).h(style::r(18.)).bg(editor.caret));
+    let model = meta::model_pill(
+        Harness::Claude,
+        meta::PillName::Named("Opus 5.6".to_owned()),
+        None,
+        None,
+        true,
+        true,
+        cx,
+    );
+    let send = send_button(
+        "sample-send",
+        "Send",
+        keymap::prompt_keys(cx).primary,
+        Some(style::accent()),
+        Press::Idle,
+    );
+    composer_box(
+        text.into_any_element(),
+        foot(
+            None,
+            Harness::Claude,
+            true,
+            Some(model.into_any_element()),
+            Some(attach_mark(false).into_any_element()),
+            None,
+            [None, None, None],
+            None,
+            send.into_any_element(),
+            div(),
+        ),
+    )
+    .border_color(style::accent())
+    .child(chasm_ui::focus_ring(
+        style::radius::R10,
+        px(1.),
+        px(3.),
+        style::ring().into(),
+    ))
+}
+
 /// The composer's foot (`.cfoot`): the session's model and its other
 /// `settings`, its context, a hint, then its button. An `inert` foot opens
 /// no tooltips.

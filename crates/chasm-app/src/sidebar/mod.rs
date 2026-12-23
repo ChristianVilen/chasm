@@ -16,6 +16,7 @@ pub mod model;
 pub mod peek;
 pub mod pr_card;
 pub mod project_icon;
+pub(crate) mod sample;
 pub(crate) mod stats;
 pub mod traversal;
 mod workers;
@@ -1763,34 +1764,50 @@ pub(crate) fn checks_mark(checks: Checks) -> gpui::Svg {
     icon(glyph, style::icon::I9).text_color(color)
 }
 
+/// A pull request's number, "#482", with a mark for its checks unless it
+/// is merged.
+fn pr_label(number: u64, state: PrState, checks: Option<Checks>) -> Div {
+    let mark = (checks.filter(|_| state != PrState::Merged)).map(checks_mark);
+    div()
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S4)
+        .child(SharedString::from(format!("#{number}")))
+        .children(mark)
+}
+
+/// The colour of a card's [`pr_label`]: plain unless merged or failing.
+fn pr_label_color(state: PrState, checks: Option<Checks>) -> Rgba {
+    if state == PrState::Merged || checks == Some(Checks::Failing) {
+        pr_state_color(state, checks)
+    } else {
+        style::muted()
+    }
+}
+
 /// A pull request's badge, "#482" with a mark for its checks unless it is
 /// merged, which opens it in the browser. `pill` is the chat header's
 /// and the chooser's: tinted in its state's colour. Otherwise it is the
 /// sidebar card's, plain, coloured only when merged or failing.
 pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> Stateful<Div> {
     let id: SharedString = id.into();
-    let merged = pr.state == PrState::Merged;
-    let mark = pr.checks.filter(|_| !merged).map(checks_mark);
     let state_color = match pr.state {
         PrState::Open => style::run(),
         PrState::Draft => style::draft(),
         PrState::Merged => style::merged(),
         PrState::Closed => style::faint(),
     };
-    let color = match () {
-        _ if pill => state_color,
-        _ if merged || pr.checks == Some(Checks::Failing) => pr_color(pr),
-        _ => style::muted(),
+    let color = if pill {
+        state_color
+    } else {
+        pr_label_color(pr.state, pr.checks)
     };
     let url = pr.url.clone();
     let pressed = id.clone();
-    let badge = div()
+    let badge = pr_label(pr.number, pr.state, pr.checks)
         .id(id.clone())
-        .relative()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(style::space::S4)
         .text_color(color)
         .cursor_pointer()
         .when(pill, |d| {
@@ -1810,8 +1827,6 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
             cx.stop_propagation();
             crate::dev_control::open_url(&url, cx);
         })
-        .child(SharedString::from(format!("#{}", pr.number)))
-        .children(mark)
         .children(crate::dev_control::maybe_target(|| id.clone()));
     pr_card::hook(badge, id, pr)
 }
@@ -1863,6 +1878,32 @@ fn card_frame(on: bool) -> Div {
             gpui::transparent_black().into()
         })
         .when(on, |d| d.bg(style::alpha(style::text(), 0.03)))
+}
+
+/// The line at a card's top, which holds its branch.
+fn card_header() -> Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .gap(style::r(7.))
+        .h(style::r(24.))
+        .pl(style::r(7.))
+        .pr(style::r(8.))
+        .rounded(style::radius::R6)
+}
+
+/// The branch in a card's header, cut short with an ellipsis.
+fn card_name(name: String, color: Rgba) -> Div {
+    div()
+        .flex_initial()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .ty(style::ty::CAPTION.mono())
+        .text_color(color)
+        .child(SharedString::from(name))
 }
 
 fn card(card: &Card, cx: &Ctx) -> Div {
@@ -1969,21 +2010,13 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     })
     .child(more);
     let strip = worktree_hover::controls(strip, &cx.props.peek.worktree);
-    let header = div()
+    let header = card_header()
         .id(header_id.clone())
         .debug_selector(move || header_id.to_string())
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
         .children(reveal_worktree_mark(worktree, cx))
-        .relative()
-        .flex()
-        .items_center()
-        .gap(style::r(7.))
-        .h(style::r(24.))
-        .pl(style::r(7.))
-        .pr(style::r(8.))
         .hover(|s| s.pr(style::r(strip_room)))
-        .rounded(style::radius::R6)
         .when(chosen, |d| d.bg(style::sel()))
         .cursor_pointer()
         .on_click(move |event: &ClickEvent, window, cx| {
@@ -2020,20 +2053,15 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             .into_any_element(),
         })
         .child(
-            div()
-                .flex_initial()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .ty(style::ty::CAPTION.mono())
-                .text_color(name_color)
-                .group_hover(group_name, |s| s.text_color(style::text()))
-                .child(SharedString::from(if group.detached && !group.folder {
+            card_name(
+                if group.detached && !group.folder {
                     format!("{} (detached)", group.label)
                 } else {
                     group.label.clone()
-                })),
+                },
+                name_color,
+            )
+            .group_hover(group_name, |s| s.text_color(style::text())),
         )
         // The badge's own card shows instead of the heading's.
         .children(
