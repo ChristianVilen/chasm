@@ -1112,7 +1112,7 @@ fn start(p: &WorktreeProcess) -> ProcessStart {
 
 /// Whether chasmd would remove it as inspected: unlocked, or with a lock
 /// the removal takes off, and with nothing a snapshot can't keep.
-fn removable(inspection: &WorktreeInspection) -> bool {
+pub(crate) fn removable(inspection: &WorktreeInspection) -> bool {
     inspection.token.is_some() && !is_locked(inspection)
 }
 

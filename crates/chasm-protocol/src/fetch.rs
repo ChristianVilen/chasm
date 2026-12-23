@@ -1536,7 +1536,7 @@ pub struct RemovedWorktree {
 /// Why a worktree was removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemovalReason {
-    /// By the user, one at a time.
+    /// By the user, who decided on it by itself.
     Manual,
     /// By cleanup.
     Cleanup,

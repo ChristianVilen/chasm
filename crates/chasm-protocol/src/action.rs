@@ -132,11 +132,12 @@ pub enum SendMode {
 /// removal's fence before anything is archived, and on a retry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemovalPolicy {
-    /// The user reviewed it alone: what they saw is what goes, and
+    /// The user decided on this worktree itself, reviewed alone or chosen
+    /// in a list that shows what holds it: what they saw is what goes, and
     /// processes chasm didn't start are left running only with
     /// `allow_processes`.
     Manual { allow_processes: bool },
-    /// Cleanup of many: a hard [`Hold`](crate::Hold) refuses it.
+    /// Cleanup of many, none decided on by itself: a hard [`Hold`](crate::Hold) refuses it.
     Cleanup {},
 }
 

@@ -193,7 +193,18 @@ Open **Cleanup** from a project's menu (or across all projects) to review worktr
 
 Check **Delete branch** on a row to delete that worktree's local branch too. The checkbox in the column's heading applies to every selected worktree: it keeps all the branches, or deletes the ones whose commits are merged. To delete a branch that isn't merged, check it on its own row.
 
-A worktree with uncommitted changes, unpushed commits or something still running is held back. **Review** opens it on its own.
+A worktree with uncommitted changes, unpushed commits or something still running is **held**: Chasm never selects it for you, and its row says what holds it. To remove it anyway, tick it. It then goes with the others, without another confirmation:
+
+- Uncommitted and untracked files are kept in its [snapshot](#30-day-snapshots); ignored files aren't.
+- Agents at work and commands in Chasm's terminals are stopped, and queued prompts are dropped.
+- Processes Chasm didn't start keep running, in a folder that no longer exists.
+- Its branch stays unless you check **Delete branch** too.
+
+If something changes in the worktree after you open the list, Chasm keeps the worktree and says what changed, though an agent at work there may already have been stopped. A group's checkbox skips held worktrees, so you tick those one at a time. **Review…** opens a held worktree on its own, to see its files or stop its processes.
+
+Some worktrees can't be ticked until you deal with what their row names: a lock, a merge conflict, changes inside a submodule, an untracked repository inside the worktree, a branch without commits, or another operation still running.
+
+To remove particular worktrees, select several in the sidebar and choose to remove them. The same list opens with only those, and the checkbox above it selects the held ones too.
 
 From a shell, `chasm worktree clean` lists merged worktrees, their size and what holds them (`--include` adds the other reasons). `chasm worktree clean -f` removes the ones nothing holds.
 

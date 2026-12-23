@@ -5,6 +5,11 @@
 //!
 //! Opened for worktrees chosen together in the sidebar, it lists only
 //! those, each selected and checked unless something holds it.
+//!
+//! One that is held starts out unselected, with what holds it on its row.
+//! Selecting it is the user's decision to remove it as shown, so it goes
+//! by the policy of a worktree reviewed alone, the others by cleanup's.
+//! One chasmd would refuse, or couldn't snapshot, can't be selected.
 
 use crate::style::Pressable;
 use chasm_ui::float::Floats as _;
@@ -14,7 +19,8 @@ use chasm_client::View;
 use chasm_protocol::{
     ActResult, Action, CleanupCandidate, CleanupReason, Created, FetchBody, FetchId, FetchReq,
     Hold, Key, ProjectId, Rejection, RemovalPolicy, RemovedBranch, Row as IndexRow, Topic,
-    WorktreeFailure, WorktreeInspection, WorktreeOpRow, WorktreeRef, WorktreeSize, WorktreeStage,
+    WorktreeFailure, WorktreeInspection, WorktreeOpRow, WorktreeProcess, WorktreeRef, WorktreeSize,
+    WorktreeStage,
 };
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -175,15 +181,45 @@ impl Row {
         }
     }
 
-    /// It can be selected: checked in full, holding nothing.
+    /// It can be selected. One that is held can once its full check says
+    /// all that goes with it.
     fn selectable(&self) -> bool {
-        !self.held()
-            && matches!(self.status, Status::Idle)
+        matches!(self.status, Status::Idle)
             && match &self.inspection {
-                Load::Ready(i) => i.token.is_some(),
+                Load::Ready(_) => self.removable(),
                 Load::Failed(_) => false,
-                Load::Idle | Load::Pending(_) => self.c.holds.is_some(),
+                Load::Idle | Load::Pending(_) => self.c.holds.is_some() && !self.held(),
             }
+    }
+
+    /// chasmd would remove it as its full check found it, if the user says
+    /// so.
+    fn removable(&self) -> bool {
+        self.inspection
+            .ready()
+            .is_some_and(|i| crate::remove_worktree::removable(i) && !i.holds.iter().any(refused))
+    }
+
+    /// The full check found that it can't be removed as it is.
+    fn stuck(&self) -> bool {
+        self.inspection.ready().is_some() && !self.removable()
+    }
+
+    /// Its full check is still to come.
+    fn unchecked(&self) -> bool {
+        matches!(self.inspection, Load::Idle | Load::Pending(_))
+    }
+
+    /// What its removal may remove: held, what its row showed the user who
+    /// selected it. The processes listed there were shown to keep running;
+    /// one that starts after is a change chasmd refuses the removal over.
+    fn policy(&self) -> RemovalPolicy {
+        match self.inspection.ready() {
+            Some(i) if self.held() => RemovalPolicy::Manual {
+                allow_processes: !i.processes.is_empty(),
+            },
+            _ => RemovalPolicy::Cleanup {},
+        }
     }
 
     fn running(&self) -> bool {
@@ -208,6 +244,27 @@ impl Row {
     fn name(&self) -> &str {
         let folder = || basename(&self.c.worktree.path);
         self.c.branch.as_deref().unwrap_or_else(folder)
+    }
+}
+
+/// Whether chasmd refuses to remove a worktree `hold` holds, whatever the
+/// policy.
+fn refused(hold: &Hold) -> bool {
+    match hold {
+        Hold::Conflicts { .. } | Hold::NoCommit {} | Hold::Locked { .. } | Hold::Operation {} => {
+            true
+        }
+        Hold::Changes { .. }
+        | Hold::SetAside { .. }
+        | Hold::Unpushed { .. }
+        | Hold::AgentBusy { .. }
+        | Hold::Queued { .. }
+        | Hold::TerminalRunning { .. }
+        | Hold::Processes { .. }
+        | Hold::ScanIncomplete {}
+        | Hold::IgnoredFiles { .. }
+        | Hold::RecentActivity { .. }
+        | Hold::Unseen { .. } => false,
     }
 }
 
@@ -352,6 +409,7 @@ impl Cleanup {
             for row in &mut self.rows {
                 row.selected = false;
             }
+            self.add_unlisted();
             self.pick();
         }
     }
@@ -430,10 +488,47 @@ impl Cleanup {
             }
             self.rows.push(row);
         }
+        self.sort();
+    }
+
+    fn sort(&mut self) {
         self.rows.sort_by(|a, b| {
             let key = |r: &Row| (r.project.to_lowercase(), r.c.worktree.project.0.clone());
             key(a).cmp(&key(b))
         });
+    }
+
+    /// Adds a row for each worktree picked that its project's list left
+    /// out, as it does a locked one: its full check says why it can't go.
+    fn add_unlisted(&mut self) {
+        let Some(picked) = &self.picked else { return };
+        let missing: Vec<WorktreeRef> = (picked.iter())
+            .filter(|w| {
+                let project = Some(w.project.clone());
+                let failed = [&project, &None].into_iter().any(|p| {
+                    let list = self.lists.get(p).and_then(Load::ready);
+                    list.is_some_and(|failed| failed.iter().any(|(p, _)| *p == w.project))
+                });
+                self.listed(&project) && !failed && !self.rows.iter().any(|r| r.c.worktree == **w)
+            })
+            .cloned()
+            .collect();
+        for worktree in missing {
+            let project = self.name(&worktree.project);
+            let c = CleanupCandidate {
+                worktree,
+                branch: None,
+                reasons: Vec::new(),
+                merge: None,
+                last_activity_ms: None,
+                unpushed_count: 0,
+                agents: 0,
+                terminals: 0,
+                holds: None,
+            };
+            self.rows.push(Row::new(c, project));
+        }
+        self.sort();
     }
 
     fn name(&self, project: &ProjectId) -> String {
@@ -513,6 +608,7 @@ impl Cleanup {
                 Err(e) => Load::Failed(fetch_error(e)),
             };
             self.lists.insert(project, load);
+            self.add_unlisted();
             self.pump(cx);
             cx.notify();
             return;
@@ -530,13 +626,23 @@ impl Cleanup {
                 let ignored =
                     |holds: &[Hold]| holds.iter().any(|h| matches!(h, Hold::IgnoredFiles { .. }));
                 let newly_ignored = ignored(&inspection.holds) && !ignored(row.holds());
+                let merged = (inspection.merge.as_ref()).is_some_and(|m| m.merged_at_head());
+                row.inspection = Load::Ready(inspection.clone());
+                // A row the list left out has these from its check alone.
+                if row.c.branch.is_none() {
+                    row.c.branch = inspection.branch.clone();
+                }
+                if row.c.last_activity_ms.is_none() {
+                    row.c.last_activity_ms = inspection.last_activity_ms;
+                }
                 // The removal is by this check: its branch goes only if
-                // it shows the branch merged.
-                if !(inspection.merge.as_ref()).is_some_and(|m| m.merged_at_head()) {
+                // it shows the branch merged and nothing else to lose.
+                if !merged || row.held() {
                     row.delete_branch = false;
                 }
-                row.inspection = Load::Ready(inspection.clone());
-                if !row.selectable() || (newly_ignored && !row.touched) {
+                // Selected before what holds it was shown isn't a decision
+                // to remove it so.
+                if row.held() || !row.selectable() || (newly_ignored && !row.touched) {
                     row.selected = false;
                 }
             }
@@ -577,18 +683,18 @@ impl Cleanup {
             let g = r.group();
             !this.folds(g) || this.open.contains(&g)
         };
-        // Full checks: unheld rows of the open groups, the selected first.
+        // Full checks: rows of the open groups, the selected first and
+        // those held last.
         let mut inspect: Vec<usize> = self
             .shown()
             .filter(|(_, r)| {
                 matches!(r.inspection, Load::Idle)
-                    && !r.held()
                     && matches!(r.status, Status::Idle)
                     && open(self, r)
             })
             .map(|(i, _)| i)
             .collect();
-        inspect.sort_by_key(|i| !self.rows[*i].selected);
+        inspect.sort_by_key(|i| (!self.rows[*i].selected, self.rows[*i].held()));
         let mut sizes: Vec<usize> = self
             .shown()
             .filter(|(_, r)| {
@@ -654,7 +760,7 @@ impl Cleanup {
         if self.run.is_some() {
             return;
         }
-        let rows: Vec<usize> = (self.shown())
+        let mut rows: Vec<usize> = (self.shown())
             .filter(|(_, r)| r.group() == group)
             .map(|(i, _)| i)
             .collect();
@@ -671,6 +777,8 @@ impl Cleanup {
             cx.notify();
             return;
         }
+        // Nobody chose these one by one: a held one takes its own click.
+        rows.retain(|i| !self.rows[*i].held());
         self.toggle_rows(rows, cx);
     }
 
@@ -732,7 +840,7 @@ impl Cleanup {
     fn ready(&self) -> bool {
         let mut any = false;
         for (_, r) in self.selected() {
-            if r.token().is_none() || r.held() {
+            if !r.removable() {
                 return false;
             }
             any = true;
@@ -793,7 +901,7 @@ impl Cleanup {
                 worktree: row.c.worktree.clone(),
                 token,
                 delete_branch: row.delete_branch,
-                policy: RemovalPolicy::Cleanup {},
+                policy: row.policy(),
             };
             row.status = Status::Removing(self.hub.update(cx, |hub, _| hub.act(action)));
         }
@@ -995,8 +1103,9 @@ impl Cleanup {
                 format!("{listed}, {} selected", selected.len())
             }
         };
+        let left = |r: &Row| !r.selected && (r.held() || r.stuck());
         let held = match &self.picked {
-            Some(_) => self.shown().filter(|(_, r)| r.held()).count(),
+            Some(_) => self.shown().filter(|(_, r)| left(r)).count(),
             None => 0,
         };
         let (mut sized, mut any, mut partial) = (0u64, false, false);
@@ -1030,27 +1139,24 @@ impl Cleanup {
                 d.child(dot())
                     .child(
                         div()
+                            .id("cleanup-frees")
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(style::text())
-                            .child(SharedString::from(frees)),
+                            .child(SharedString::from(frees))
+                            .when(linked > 0, |d| {
+                                let tip = format!(
+                                    "{} more in linked folders isn't touched or counted",
+                                    bytes(linked)
+                                );
+                                d.tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+                            }),
                     )
                     .child(dot())
                     .child(SharedString::from(branches))
             })
             .when(held > 0, |d| {
-                d.child(dot()).child(
-                    cut(format!("{held} held: review each on its own")).text_color(style::wait()),
-                )
-            })
-            .when(linked > 0, |d| {
-                let text = format!("{} more in linked folders isn't counted", bytes(linked));
-                let tip = text.clone();
-                d.child(dot()).child(
-                    cut(text)
-                        .id("cleanup-linked")
-                        .text_color(style::faint())
-                        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
-                )
+                d.child(dot())
+                    .child(cut(format!("{held} held")).text_color(style::wait()))
             })
             .into_any_element()
     }
@@ -1180,7 +1286,7 @@ impl Cleanup {
             Some(tick(Tick::of(chosen, of), of == 0))
         };
         let hint = match group {
-            Group::Held if idle => Some("remove these one at a time, after a look"),
+            Group::Held if idle => Some("tick the ones to remove anyway"),
             Group::Other if idle && !self.open.contains(&group) => {
                 Some("not checked until you unfold it")
             }
@@ -1260,6 +1366,8 @@ impl Cleanup {
             Status::Idle if can_tick => {
                 Some(tick(if r.selected { Tick::On } else { Tick::Off }, false))
             }
+            // Its box, dimmed until its check says whether it can go.
+            Status::Idle if idle && r.held() && r.unchecked() => Some(tick(Tick::Off, true)),
             Status::Idle | Status::Queued => None,
         };
         let line = div()
@@ -1286,7 +1394,7 @@ impl Cleanup {
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
             })
             .child(line)
-            .children(self.notes(i, r))
+            .children(self.notes(i, r, cx))
             .into_any_element()
     }
 
@@ -1297,9 +1405,11 @@ impl Cleanup {
             d.ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
                 .text_color(style::faint())
         };
-        let color = if r.held() {
+        let color = if r.selected {
+            style::strong()
+        } else if matches!(r.status, Status::Idle) && (r.held() || r.stuck()) {
             style::muted()
-        } else if r.selected || self.run.is_some() {
+        } else if self.run.is_some() {
             style::strong()
         } else {
             style::text2()
@@ -1370,8 +1480,23 @@ impl Cleanup {
             }))
     }
 
-    /// Before a run: whether a selected worktree's branch goes too, or for
-    /// one that can't be selected, the way to remove it alone.
+    /// The quiet form of [`Self::review`], at the end of a note.
+    fn look(&self, i: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let worktree = self.rows[i].c.worktree.clone();
+        div()
+            .id(("cleanup-look", i))
+            .flex_none()
+            .text_color(style::muted())
+            .cursor_pointer()
+            .hover(|s| s.text_color(style::text()).underline())
+            .child("Review…")
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(CleanupEvent::Review(worktree.clone()))
+            }))
+    }
+
+    /// Before a run: whether a selected worktree's branch goes too.
     fn branch_cell(&self, i: usize, r: &Row, cx: &mut Context<Self>) -> gpui::AnyElement {
         let cell = div()
             .id(("cleanup-branch", i))
@@ -1382,9 +1507,6 @@ impl Cleanup {
             .items_center()
             .gap(style::r(7.))
             .ty(style::ty::CAPTION);
-        if r.held() || matches!(r.inspection, Load::Failed(_)) {
-            return cell.child(self.review(i, cx)).into_any_element();
-        }
         if !r.selected {
             return cell.into_any_element();
         }
@@ -1474,8 +1596,9 @@ impl Cleanup {
 
     /// The second line: what a run found, what holds it, the ignored files
     /// deleted for good, and what removal stops. It ends in an ellipsis,
-    /// and is whole in its tooltip.
-    fn notes(&self, i: usize, r: &Row) -> Option<gpui::AnyElement> {
+    /// and is whole in its tooltip. Before a run, one that is held or can't
+    /// be removed has a way to look closer after it.
+    fn notes(&self, i: usize, r: &Row, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (alert, color, rest) = note_text(r)?;
         let tip = [&alert, &rest]
             .into_iter()
@@ -1498,6 +1621,11 @@ impl Cleanup {
             .when(!rest.is_empty(), |d| {
                 d.child(cut(rest).text_color(style::faint()))
             })
+            .when(
+                self.run.is_none()
+                    && (r.held() || r.stuck() || matches!(r.inspection, Load::Failed(_))),
+                |d| d.child(self.look(i, cx)),
+            )
             .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx));
         Some(line.into_any_element())
     }
@@ -1527,10 +1655,39 @@ fn note_text(r: &Row) -> Option<(String, Option<gpui::Rgba>, String)> {
         color = Some(style::fail());
         alerts.push(format!("couldn't be checked: {why}"));
     }
+    let check = r.inspection.ready();
+    if let Some(i) = check {
+        if !i.submodules.is_empty() {
+            let paths = i.submodules.join(", ");
+            alerts.push(format!("changes in {paths} can't be kept by a snapshot"));
+        }
+        if !i.nested.is_empty() {
+            let paths = i.nested.join(", ");
+            alerts.push(format!(
+                "untracked repository {paths} can't be kept by a snapshot"
+            ));
+        }
+    }
     for hold in r.holds() {
         alerts.push(match hold {
             // The Active column shows it.
             Hold::RecentActivity { .. } => continue,
+            Hold::Locked { .. } => format!("{}; unlock it first", hold.label()),
+            Hold::Operation {} => format!("{}; wait for it to end", hold.label()),
+            Hold::NoCommit {} => format!("{}, so it couldn't be restored", hold.label()),
+            Hold::Conflicts { .. } => format!("{} a snapshot can't keep", hold.label()),
+            Hold::SetAside { .. } => format!("{}, not in the snapshot", hold.label()),
+            Hold::AgentBusy { agents: 1 } => "stops an agent at work".into(),
+            Hold::AgentBusy { agents } => format!("stops {agents} agents at work"),
+            Hold::Queued { .. } => format!("drops {}", hold.label()),
+            Hold::TerminalRunning { commands } => {
+                format!("stops {} in a terminal", commands.join(", "))
+            }
+            Hold::Processes { count } => leaves_running(
+                check.map(|i| i.processes.as_slice()).unwrap_or_default(),
+                *count as usize,
+            ),
+            Hold::ScanIncomplete {} => format!("{} and may keep running", hold.label()),
             Hold::IgnoredFiles { paths } => {
                 let shown: Vec<&str> = paths.iter().take(2).map(String::as_str).collect();
                 let more = match paths.len() - shown.len() {
@@ -1557,6 +1714,44 @@ fn note_text(r: &Row) -> Option<(String, Option<gpui::Rgba>, String)> {
         return None;
     }
     Some((capital(alerts.join(" · ")), color, capital(rest.join(", "))))
+}
+
+/// That the `count` processes chasm didn't start, `processes`, outlive the
+/// worktree they work in: "leaves vite and 2 more running in a deleted
+/// folder".
+fn leaves_running(processes: &[WorktreeProcess], count: usize) -> String {
+    let what = match processes {
+        [] => format!(
+            "{} chasm didn't start",
+            plural(count, "process", "processes")
+        ),
+        [one] => one.name.clone(),
+        [one, two] => format!("{} and {}", one.name, two.name),
+        [one, rest @ ..] => format!("{} and {} more", one.name, rest.len()),
+    };
+    format!("leaves {what} running in a deleted folder")
+}
+
+/// What goes with the held worktrees `rows` selected for removal, and that
+/// it can be restored: only what their snapshots keep. None if they lose
+/// nothing of the kind.
+fn loss<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<String> {
+    let (mut files, mut commits) = (false, false);
+    for r in rows.filter(|r| r.held()) {
+        if let Some(i) = r.inspection.ready() {
+            files |= !i.changed.is_empty() || !i.untracked.is_empty();
+            commits |= i.commits_lost(r.delete_branch) > 0;
+        }
+    }
+    let what = match (files, commits) {
+        (true, true) => "Uncommitted files and unpushed commits",
+        (true, false) => "Uncommitted files",
+        (false, true) => "Unpushed commits",
+        (false, false) => return None,
+    };
+    Some(format!(
+        "{what} go too. Recently removed can restore them for 30 days, but not ignored files."
+    ))
 }
 
 fn mark_cell(mark: Option<gpui::AnyElement>) -> Div {
@@ -2129,6 +2324,10 @@ impl Render for Cleanup {
         let columns = self.column_heads(cx);
         let body = self.list_body(cx);
         let buttons = self.action_buttons(cx);
+        let loss = match self.run {
+            None => loss(self.selected().map(|(_, r)| r)),
+            Some(_) => None,
+        };
         let max_h = viewport.height * 0.84;
         let header = self.header(cx);
         crate::sheet::modal_shell(
@@ -2196,6 +2395,14 @@ impl Render for Cleanup {
                                     .clone()
                                     .map(|e| inline_error(&e).flex_1().min_w_0()),
                             )
+                            .children(loss.filter(|_| self.error.is_none()).map(|loss| {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .ty(style::ty::CAPTION)
+                                    .text_color(style::muted())
+                                    .child(SharedString::from(loss))
+                            }))
                             .child(buttons),
                     )
                     .into_any_element()
@@ -2382,7 +2589,8 @@ mod tests {
             )
         });
         assert_eq!(shown, ["/w/a2", "/w/b1"]);
-        // Changes hold the one with them: it is listed, to review alone.
+        // Changes hold the one with them: it is listed, for the user to
+        // select.
         assert_eq!(selected, ["/w/a2"]);
         assert!(sheet.read_with(cx, |sheet, _| sheet.ready()));
         sheet.update(cx, |sheet, cx| sheet.start(cx));
@@ -2773,5 +2981,342 @@ mod tests {
         // Every project's list says no more than it did.
         sheet.update_in(cx, |sheet, window, cx| sheet.show(Scope::All, window, cx));
         assert!(failures(&sheet, cx).is_empty());
+    }
+
+    /// A row checked in full, not selected, with `holds` and the other
+    /// facts of `more`.
+    fn held(project: &str, path: &str, holds: Vec<Hold>, more: serde_json::Value) -> Row {
+        let mut facts = serde_json::json!({
+            "path": path,
+            "unpushed_count": 0,
+            "upstream": {"None": {}},
+            "token": path,
+            "holds": holds,
+        });
+        for (key, value) in more.as_object().unwrap() {
+            facts[key] = value.clone();
+        }
+        Row {
+            inspection: Load::Ready(serde_json::from_value(facts).unwrap()),
+            selected: false,
+            ..row(project, path, false)
+        }
+    }
+
+    fn changes() -> Hold {
+        Hold::Changes {
+            changed: 1,
+            untracked: 1,
+        }
+    }
+
+    fn dirty(project: &str, path: &str) -> Row {
+        let files = serde_json::json!({"changed": ["a.rs"], "untracked": ["b.rs"]});
+        held(project, path, vec![changes()], files)
+    }
+
+    fn process(name: &str) -> serde_json::Value {
+        serde_json::json!({"pid": 7, "start_us": 1, "name": name, "cwd": "/w"})
+    }
+
+    /// The path and policy of each removal sent, in order.
+    fn policies(cx: &mut VisualTestContext) -> Vec<(String, RemovalPolicy)> {
+        cx.update(|_, cx| {
+            (SyncHub::global(cx).read(cx).acted().iter())
+                .filter_map(|(_, action)| match action {
+                    Action::RemoveWorktree {
+                        worktree, policy, ..
+                    } => Some((worktree.path.clone(), *policy)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn chosen(sheet: &Entity<Cleanup>, cx: &mut VisualTestContext) -> Vec<String> {
+        sheet.read_with(cx, |sheet, _| {
+            (sheet.selected())
+                .map(|(_, r)| r.c.worktree.path.clone())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn a_hold_can_be_overruled_unless_chasmd_refuses_or_cant_snapshot() {
+        let none = || serde_json::json!({});
+        let agents = |state: &str| {
+            serde_json::json!({"agents": [{
+                "session": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "state": {state: {}},
+            }]})
+        };
+        let vite = serde_json::json!({"processes": [process("vite")]});
+        let set_aside = serde_json::json!({"set_aside": ["a.rs", "b.rs"]});
+        for (hold, more, says) in [
+            (changes(), none(), "1 changed file, 1 untracked file"),
+            (
+                Hold::SetAside { files: 2 },
+                set_aside,
+                "2 files set aside by a rebase, not in the snapshot",
+            ),
+            (Hold::Unpushed { count: 2 }, none(), "2 unpushed commits"),
+            (
+                Hold::AgentBusy { agents: 1 },
+                agents("Working"),
+                "Stops an agent at work",
+            ),
+            (
+                Hold::Queued { prompts: 2 },
+                none(),
+                "Drops 2 queued prompts",
+            ),
+            (
+                Hold::TerminalRunning {
+                    commands: vec!["make".into()],
+                },
+                none(),
+                "Stops make in a terminal",
+            ),
+            (
+                Hold::Processes { count: 1 },
+                vite,
+                "Leaves vite running in a deleted folder",
+            ),
+            (
+                Hold::ScanIncomplete {},
+                none(),
+                "Some processes couldn't be checked and may keep running",
+            ),
+        ] {
+            let r = held("a", "/w/a1", vec![hold.clone()], more);
+            assert!(r.held() && r.selectable() && !r.stuck(), "{hold:?}");
+            assert_eq!(note_text(&r).unwrap().0, says);
+            assert!(matches!(r.policy(), RemovalPolicy::Manual { .. }));
+        }
+        let reason = "in use".to_owned();
+        let conflicts = serde_json::json!({"token": null, "conflicted": ["a", "b"]});
+        for (hold, more, says) in [
+            (
+                Hold::Locked { reason },
+                serde_json::json!({"locked": "in use"}),
+                "Locked: in use; unlock it first",
+            ),
+            (
+                Hold::Operation {},
+                none(),
+                "An operation is running on it; wait for it to end",
+            ),
+            (
+                Hold::NoCommit {},
+                none(),
+                "No commit yet, so it couldn't be restored",
+            ),
+            (
+                Hold::Conflicts { count: 2 },
+                conflicts,
+                "2 merge conflicts a snapshot can't keep",
+            ),
+        ] {
+            let r = held("a", "/w/a1", vec![hold.clone()], more);
+            assert!(!r.selectable() && r.stuck(), "{hold:?}");
+            assert_eq!(note_text(&r).unwrap().0, says);
+        }
+        // No hold stands for these: only the missing token does.
+        for (more, says) in [
+            (
+                serde_json::json!({"token": null, "submodules": ["dep"]}),
+                "Changes in dep can't be kept by a snapshot",
+            ),
+            (
+                serde_json::json!({"token": null, "nested": ["tmp/x"]}),
+                "Untracked repository tmp/x can't be kept by a snapshot",
+            ),
+        ] {
+            let r = held("a", "/w/a1", Vec::new(), more);
+            assert!(!r.selectable() && r.stuck());
+            assert_eq!(note_text(&r).unwrap().0, says);
+        }
+    }
+
+    #[test]
+    fn a_held_row_waits_for_its_full_check() {
+        let mut r = dirty("a", "/w/a1");
+        r.inspection = Load::Idle;
+        r.c.holds = Some(vec![changes()]);
+        assert!(r.held() && !r.selectable() && !r.stuck());
+    }
+
+    #[gpui::test]
+    fn a_held_row_ticked_goes_with_the_others_by_its_own_policy(cx: &mut TestAppContext) {
+        let busy = held(
+            "c",
+            "/w/c1",
+            vec![Hold::Processes { count: 1 }],
+            serde_json::json!({"processes": [process("vite")]}),
+        );
+        let rows = vec![
+            row("a", "/w/a1", false),
+            dirty("b", "/w/b1"),
+            busy,
+            dirty("d", "/w/d1"),
+        ];
+        let picked = (rows.iter()).map(|r| r.c.worktree.clone()).collect();
+        let (sheet, finished, cx) = mount(Scope::Picked(picked), rows, cx);
+        sheet.update(cx, |sheet, cx| {
+            sheet.toggle(1, cx);
+            sheet.toggle(2, cx);
+            assert!(sheet.ready());
+            sheet.start(cx);
+        });
+        let ids = |cx: &mut VisualTestContext| -> Vec<ActionId> {
+            cx.update(|_, cx| {
+                (SyncHub::global(cx).read(cx).acted().iter())
+                    .map(|(id, _)| *id)
+                    .collect()
+            })
+        };
+        let first = ids(cx);
+        ack(first[0], done(), cx);
+        // Written to after it was ticked: chasmd refuses, the others go on.
+        let changed = ActResult::Rejected {
+            reason: Rejection::WorktreeChanged {
+                changes: vec!["files changed".into()],
+                inspection: None,
+                snapshot: None,
+            },
+        };
+        ack(first[1], changed, cx);
+        ack(ids(cx)[2], done(), cx);
+        let manual = |allow_processes| RemovalPolicy::Manual { allow_processes };
+        assert_eq!(
+            policies(cx),
+            [
+                ("/w/a1".to_owned(), RemovalPolicy::Cleanup {}),
+                ("/w/b1".to_owned(), manual(false)),
+                ("/w/c1".to_owned(), manual(true)),
+            ]
+        );
+        assert_eq!(
+            statuses(&sheet, cx),
+            ["removed", "changed", "removed", "idle"]
+        );
+        assert_eq!(
+            *finished.borrow(),
+            ["Removed 2 worktrees · 1 changed since you looked"]
+        );
+    }
+
+    #[gpui::test]
+    fn the_checkbox_over_picked_worktrees_takes_the_held_ones(cx: &mut TestAppContext) {
+        let locked = held(
+            "a",
+            "/w/a3",
+            vec![Hold::Locked { reason: "".into() }],
+            serde_json::json!({"locked": ""}),
+        );
+        let rows = vec![row("a", "/w/a1", false), dirty("a", "/w/a2"), locked];
+        let picked = (rows.iter()).map(|r| r.c.worktree.clone()).collect();
+        let (sheet, _, cx) = mount(Scope::Picked(picked), rows, cx);
+        let all = |cx: &mut VisualTestContext| {
+            sheet.update(cx, |sheet, cx| {
+                let rows = sheet.shown().map(|(i, _)| i).collect();
+                sheet.toggle_rows(rows, cx)
+            })
+        };
+        all(cx);
+        assert_eq!(chosen(&sheet, cx), ["/w/a1", "/w/a2"]);
+        all(cx);
+        assert!(chosen(&sheet, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_groups_checkbox_leaves_the_held_ones(cx: &mut TestAppContext) {
+        let merged = |r: Row| Row {
+            c: CleanupCandidate {
+                reasons: vec![CleanupReason::PrMerged],
+                ..r.c.clone()
+            },
+            selected: false,
+            ..r
+        };
+        let rows = vec![
+            merged(row("a", "/w/a1", false)),
+            merged(row("a", "/w/a2", false)),
+            merged(dirty("a", "/w/a3")),
+        ];
+        let (sheet, _, cx) = mount(Scope::All, rows, cx);
+        let group = Group::Reason(CleanupReason::PrMerged);
+        sheet.update(cx, |sheet, cx| sheet.toggle_group(group, cx));
+        assert_eq!(chosen(&sheet, cx), ["/w/a1", "/w/a2"]);
+        // Opening the held ones selects none; each takes its own click,
+        // and none stays selected out of sight.
+        sheet.update(cx, |sheet, cx| sheet.toggle_group(Group::Held, cx));
+        assert_eq!(chosen(&sheet, cx), ["/w/a1", "/w/a2"]);
+        sheet.update(cx, |sheet, cx| sheet.toggle(2, cx));
+        assert_eq!(chosen(&sheet, cx), ["/w/a1", "/w/a2", "/w/a3"]);
+        sheet.update(cx, |sheet, cx| sheet.toggle_group(Group::Held, cx));
+        assert_eq!(chosen(&sheet, cx), ["/w/a1", "/w/a2"]);
+    }
+
+    #[gpui::test]
+    fn a_full_check_that_finds_a_hold_takes_the_tick_away(cx: &mut TestAppContext) {
+        let req = FetchId(1);
+        let mut unchecked = row("a", "/w/a1", true);
+        unchecked.inspection = Load::Pending(req);
+        unchecked.touched = true;
+        let (sheet, _, cx) = mount(Scope::All, vec![unchecked], cx);
+        let Load::Ready(inspection) = dirty("a", "/w/a1").inspection else {
+            unreachable!()
+        };
+        let body = Ok(FetchBody::InspectWorktree { inspection });
+        sheet.update(cx, |sheet, cx| {
+            sheet.fetched(&Fetched { req, body }, cx);
+            let r = &sheet.rows[0];
+            assert!(!r.selected && !r.delete_branch && r.selectable());
+        });
+    }
+
+    #[gpui::test]
+    fn a_picked_worktree_the_list_leaves_out_still_shows(cx: &mut TestAppContext) {
+        let picked = vec![worktree("a", "/w/a1"), worktree("a", "/w/locked")];
+        let (sheet, cx) = open(Scope::Picked(picked), cx);
+        answer(&sheet, Some("a"), &[("a", "/w/a1")], &[], cx);
+        assert_eq!(paths(&sheet, cx), ["/w/a1", "/w/locked"]);
+        assert_eq!(chosen(&sheet, cx), ["/w/a1"]);
+    }
+
+    #[test]
+    fn what_goes_is_said_only_of_what_a_snapshot_keeps() {
+        let says = |rows: &[Row]| loss(rows.iter());
+        assert_eq!(says(&[row("a", "/w/a1", false)]), None);
+        let restore = "Recently removed can restore them for 30 days, but not ignored files.";
+        assert_eq!(
+            says(&[dirty("a", "/w/a1")]),
+            Some(format!("Uncommitted files go too. {restore}"))
+        );
+        // Its commits go only with its branch.
+        let unpushed = |delete_branch| Row {
+            delete_branch,
+            ..held(
+                "a",
+                "/w/a2",
+                vec![Hold::Unpushed { count: 1 }],
+                serde_json::json!({"unpushed_count": 1, "branch": "a2"}),
+            )
+        };
+        assert_eq!(says(&[unpushed(false)]), None);
+        assert_eq!(
+            says(&[unpushed(true)]),
+            Some(format!("Unpushed commits go too. {restore}"))
+        );
+        assert_eq!(
+            says(&[dirty("a", "/w/a1"), unpushed(true)]),
+            Some(format!(
+                "Uncommitted files and unpushed commits go too. {restore}"
+            ))
+        );
+        let aside = serde_json::json!({"set_aside": ["a.rs"]});
+        let aside = held("a", "/w/a3", vec![Hold::SetAside { files: 1 }], aside);
+        assert_eq!(says(&[aside]), None, "no snapshot has it");
     }
 }
