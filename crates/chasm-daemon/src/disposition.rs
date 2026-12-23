@@ -1,14 +1,15 @@
 //! Session dispositions: what the user set a session aside as, durable in
 //! the `dispositions` table.
 //!
-//! A snooze hides the session's attention until its deadline, a `Wake`, or
-//! an urgent cause that wasn't open when it began: the causes open then
-//! are its baseline. Actions change a disposition in their own
-//! transaction ([`crate::command`]); the global actor ends a snooze by
-//! itself, on its deadline or an urgent cause, only at the generation it
-//! read, so it never undoes a change it hasn't seen. An undo ends only the
-//! snooze its `Snooze` action began, while that snooze is still the
-//! session's and its deadline hasn't passed.
+//! A snooze hides the session's attention until its deadline, a `Wake`, the
+//! user's own prompt, or an urgent cause that wasn't open when it began: the
+//! causes open then are its baseline. One until woken has no deadline, and
+//! neither a prompt nor a cause ends it. Actions change a disposition in
+//! their own transaction ([`crate::command`]); the global actor ends a
+//! snooze by itself, on its deadline or an urgent cause, only at the
+//! generation it read, so it never undoes a change it hasn't seen. An undo
+//! ends only the snooze its `Snooze` action began, while that snooze is
+//! still the session's and its deadline hasn't passed.
 //!
 //! An archived session is out of the Focus list and its attention until it is
 //! restored; nothing but a restore, or an undo of the `Archive` action that
@@ -24,20 +25,34 @@ use rusqlite::{Connection, OptionalExtension, params};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snooze {
     pub since_ms: i64,
-    /// `None` until an urgent cause arises.
-    pub until_ms: Option<i64>,
+    pub until: SnoozeUntil,
     /// The IDs of the urgent causes open when it began.
     pub baseline: Vec<String>,
 }
 
 impl Snooze {
+    /// When it ends by itself, if it has a deadline.
+    pub fn deadline_ms(&self) -> Option<i64> {
+        match self.until {
+            SnoozeUntil::Deadline { at_ms } => Some(at_ms),
+            SnoozeUntil::UntilNeeded {} | SnoozeUntil::UntilWoken {} => None,
+        }
+    }
+
+    /// Whether urgent cause `cause_id` ends it.
+    pub fn woken_by(&self, cause_id: &str) -> bool {
+        match self.until {
+            SnoozeUntil::Deadline { .. } | SnoozeUntil::UntilNeeded {} => {
+                !self.baseline.iter().any(|b| b == cause_id)
+            }
+            SnoozeUntil::UntilWoken {} => false,
+        }
+    }
+
     /// The Index row's view of it.
     pub fn disposition(&self) -> Disposition {
         Disposition::Snoozed {
-            until: match self.until_ms {
-                Some(at_ms) => SnoozeUntil::Deadline { at_ms },
-                None => SnoozeUntil::UntilNeeded {},
-            },
+            until: self.until,
             since_ms: self.since_ms,
         }
     }
@@ -71,8 +86,8 @@ impl Stored {
 
 pub fn read(db: &Connection, session: &str) -> rusqlite::Result<Stored> {
     db.query_row(
-        "SELECT generation, kind, since_ms, until_ms, baseline FROM dispositions \
-         WHERE session_id = ?1",
+        "SELECT generation, kind, since_ms, until_ms, baseline, until_woken \
+         FROM dispositions WHERE session_id = ?1",
         [session],
         |r| stored_at(r, 0),
     )
@@ -83,24 +98,30 @@ pub fn read(db: &Connection, session: &str) -> rusqlite::Result<Stored> {
 /// Every session's stored disposition but the default, by session ID.
 pub fn all(db: &Connection) -> rusqlite::Result<HashMap<String, Stored>> {
     db.prepare(
-        "SELECT session_id, generation, kind, since_ms, until_ms, baseline FROM dispositions",
+        "SELECT session_id, generation, kind, since_ms, until_ms, baseline, until_woken \
+         FROM dispositions",
     )?
     .query_map([], |r| Ok((r.get(0)?, stored_at(r, 1)?)))?
     .collect()
 }
 
-/// A [`Stored`] from `generation`, `kind`, `since_ms`, `until_ms` and
-/// `baseline` of `row`, from column `at` on.
+/// A [`Stored`] from `generation`, `kind`, `since_ms`, `until_ms`,
+/// `baseline` and `until_woken` of `row`, from column `at` on.
 fn stored_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Stored> {
     let generation: i64 = row.get(at)?;
     let kind: String = row.get(at + 1)?;
     let since_ms: Option<i64> = row.get(at + 2)?;
     let until_ms: Option<i64> = row.get(at + 3)?;
     let baseline: Option<String> = row.get(at + 4)?;
+    let until_woken: bool = row.get(at + 5)?;
     let archived_ms = (kind == "archived").then(|| since_ms.unwrap_or(0));
     let snooze = (kind == "snoozed").then(|| Snooze {
         since_ms: since_ms.unwrap_or(0),
-        until_ms,
+        until: match until_ms {
+            _ if until_woken => SnoozeUntil::UntilWoken {},
+            Some(at_ms) => SnoozeUntil::Deadline { at_ms },
+            None => SnoozeUntil::UntilNeeded {},
+        },
         // Unreadable, it holds no cause: the next urgent one wakes it.
         baseline: baseline
             .and_then(|b| serde_json::from_str(&b).ok())
@@ -135,19 +156,29 @@ pub fn snooze(
     action_id: ActionId,
     now: i64,
 ) -> rusqlite::Result<()> {
-    let until_ms = match until {
-        SnoozeUntil::Deadline { at_ms } => Some(at_ms),
-        SnoozeUntil::UntilNeeded {} => None,
+    let (until_ms, until_woken) = match until {
+        SnoozeUntil::Deadline { at_ms } => (Some(at_ms), false),
+        SnoozeUntil::UntilNeeded {} => (None, false),
+        SnoozeUntil::UntilWoken {} => (None, true),
     };
     let baseline = serde_json::to_string(baseline).expect("cause IDs encode");
     tx.execute(
         "INSERT INTO dispositions \
-           (session_id, generation, kind, since_ms, until_ms, baseline, action_id) \
-         VALUES (?1, 1, 'snoozed', ?2, ?3, ?4, ?5) \
+           (session_id, generation, kind, since_ms, until_ms, baseline, action_id, \
+            until_woken) \
+         VALUES (?1, 1, 'snoozed', ?2, ?3, ?4, ?5, ?6) \
          ON CONFLICT (session_id) DO UPDATE SET generation = generation + 1, \
            kind = 'snoozed', since_ms = excluded.since_ms, until_ms = excluded.until_ms, \
-           baseline = excluded.baseline, action_id = excluded.action_id",
-        params![session, now, until_ms, baseline, action_id.to_string()],
+           baseline = excluded.baseline, action_id = excluded.action_id, \
+           until_woken = excluded.until_woken",
+        params![
+            session,
+            now,
+            until_ms,
+            baseline,
+            action_id.to_string(),
+            until_woken
+        ],
     )
     .map(drop)
 }
@@ -169,7 +200,7 @@ pub fn archive(
          VALUES (?1, 1, 'archived', ?2, NULL, NULL, ?3) \
          ON CONFLICT (session_id) DO UPDATE SET generation = generation + 1, \
            kind = 'archived', since_ms = excluded.since_ms, until_ms = NULL, \
-           baseline = NULL, action_id = excluded.action_id",
+           baseline = NULL, action_id = excluded.action_id, until_woken = 0",
         params![session, now, action_id.to_string()],
     )
     .map(drop)
@@ -198,12 +229,19 @@ pub fn restore(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
 }
 
 const AWAKE: &str = "UPDATE dispositions SET generation = generation + 1, kind = 'awake', \
-     since_ms = NULL, until_ms = NULL, baseline = NULL, action_id = NULL \
-     WHERE session_id = ?1 AND kind = 'snoozed'";
+     since_ms = NULL, until_ms = NULL, baseline = NULL, action_id = NULL, \
+     until_woken = 0 WHERE session_id = ?1 AND kind = 'snoozed'";
 
 /// Wakes `session`; whether it was snoozed.
 pub fn wake(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     Ok(tx.execute(AWAKE, [session])? > 0)
+}
+
+/// Wakes `session` for a prompt the user sent it, unless its snooze is
+/// until woken.
+pub fn wake_for_prompt(tx: &Connection, session: &str) -> rusqlite::Result<()> {
+    tx.execute(&format!("{AWAKE} AND until_woken = 0"), [session])
+        .map(drop)
 }
 
 /// Wakes `session` if its disposition is still snoozed at `generation`;
@@ -252,7 +290,7 @@ mod tests {
             first.snooze,
             Some(Snooze {
                 since_ms: 10,
-                until_ms: Some(100),
+                until: SnoozeUntil::Deadline { at_ms: 100 },
                 baseline: vec!["req:a".into()],
             })
         );
@@ -303,6 +341,31 @@ mod tests {
         );
         assert!(!restore(&db, "s").unwrap());
         assert!(!archived_by(&db, "s", id(2)).unwrap());
+    }
+
+    #[test]
+    fn a_snooze_until_woken_outlasts_prompts_and_ends_as_any_other() {
+        let (_dir, db) = db();
+        let held = |n: u128| {
+            snooze(&db, "s", SnoozeUntil::UntilWoken {}, &[], id(n), 10).unwrap();
+            wake_for_prompt(&db, "s").unwrap();
+            let snooze = read(&db, "s").unwrap().snooze.expect("still snoozed");
+            assert_eq!(snooze.until, SnoozeUntil::UntilWoken {});
+            assert_eq!(all(&db).unwrap()["s"].snooze, Some(snooze));
+        };
+        held(1);
+        assert!(wake(&db, "s").unwrap());
+        held(2);
+        assert!(undo(&db, "s", id(2), 30).unwrap());
+        held(3);
+        archive(&db, "s", id(4), 40).unwrap();
+        assert!(restore(&db, "s").unwrap());
+        assert_eq!(read(&db, "s").unwrap().snooze, None);
+        // Another snooze in its place ends as that one does.
+        held(5);
+        snooze(&db, "s", SnoozeUntil::UntilNeeded {}, &[], id(6), 50).unwrap();
+        wake_for_prompt(&db, "s").unwrap();
+        assert_eq!(read(&db, "s").unwrap().snooze, None);
     }
 
     #[test]

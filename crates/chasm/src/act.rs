@@ -339,15 +339,19 @@ enum Command {
         #[arg(long)]
         run: Option<u32>,
     },
-    /// Snooze a session until a time or until an urgent cause arises
+    /// Snooze a session until a time, until an urgent cause arises or
+    /// until it is woken
     Snooze {
         session: SessionId,
         /// Wake at this time, in ms since the epoch
-        #[arg(long, required_unless_present = "until_needed")]
+        #[arg(long, required_unless_present_any = ["until_needed", "until_woken"])]
         until_ms: Option<i64>,
         /// Wake only when an urgent cause arises
         #[arg(long, conflicts_with = "until_ms")]
         until_needed: bool,
+        /// Wake only with `wake`, whatever happens in the session
+        #[arg(long, conflicts_with_all = ["until_ms", "until_needed"])]
+        until_woken: bool,
     },
     /// End a session's snooze
     Wake { session: SessionId },
@@ -708,10 +712,12 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             session,
             until_ms,
             until_needed: _,
+            until_woken,
         } => Action::Snooze {
             session,
             until: match until_ms {
                 Some(at_ms) => SnoozeUntil::Deadline { at_ms },
+                None if until_woken => SnoozeUntil::UntilWoken {},
                 None => SnoozeUntil::UntilNeeded {},
             },
         },

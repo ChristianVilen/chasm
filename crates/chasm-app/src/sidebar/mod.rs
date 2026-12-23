@@ -2661,7 +2661,14 @@ pub fn status_label(
         return StatusLabel::plain(glyph, "Archived".into(), style::faint());
     }
     if row.snoozed() {
-        return StatusLabel::plain(glyph, "Snoozed".into(), style::faint());
+        let label = match row.disposition {
+            Some(Disposition::Snoozed {
+                until: SnoozeUntil::UntilWoken {},
+                ..
+            }) => "Snoozed until woken",
+            _ => "Snoozed",
+        };
+        return StatusLabel::plain(glyph, label.into(), style::faint());
     }
     if let Some(setup) = row.setup {
         let (label, color) = match setup {
@@ -2845,7 +2852,9 @@ mod subagent_tests;
 #[cfg(test)]
 mod tests {
     use chasm_model::{InterruptReason, RunOutcome};
-    use chasm_protocol::{AttentionRank, AttentionReason, EffectiveAttention, SessionStatus};
+    use chasm_protocol::{
+        AttentionRank, AttentionReason, Disposition, EffectiveAttention, SessionStatus, SnoozeUntil,
+    };
 
     use super::menu::tests::row;
     use super::{IdleStop, Setup, agent_glyph, process_tip, status_label};
@@ -3263,6 +3272,13 @@ mod tests {
         let mut archived = row(SessionStatus::Idle {});
         archived.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 0 });
         assert_eq!(status_label(Some(&archived), true, None).text, "Archived");
+        let mut snoozed = row(SessionStatus::Idle {});
+        let mut label = |until| {
+            snoozed.disposition = Some(Disposition::Snoozed { until, since_ms: 0 });
+            status_label(Some(&snoozed), true, None).text
+        };
+        assert_eq!(label(SnoozeUntil::UntilNeeded {}), "Snoozed");
+        assert_eq!(label(SnoozeUntil::UntilWoken {}), "Snoozed until woken");
     }
 
     #[test]

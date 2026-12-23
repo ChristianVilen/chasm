@@ -49,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0031_early_worktrees.sql"),
     include_str!("../migrations/0032_git_ops.sql"),
     include_str!("../migrations/0033_plan_usage.sql"),
+    include_str!("../migrations/0034_snooze_until_woken.sql"),
 ];
 
 #[derive(Debug)]
@@ -426,7 +427,7 @@ mod tests {
     fn archive_keeps_dispositions_undo_ids_heartbeat_ends_and_receipts() {
         use crate::{command, disposition, schedule};
         use chasm_model::ActionId;
-        use chasm_protocol::{ActResult, HeartbeatEnd, Rejection};
+        use chasm_protocol::{ActResult, HeartbeatEnd, Rejection, SnoozeUntil};
 
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DB_FILE);
@@ -442,7 +443,8 @@ mod tests {
             r#"INSERT INTO dispositions VALUES
                ('a', 2, 'awake', NULL, NULL, NULL, NULL),
                ('b', 3, 'snoozed', 10, 100, '["req:x"]', ?1),
-               ('c', 5, 'settled', 20, NULL, NULL, ?2)"#,
+               ('c', 5, 'settled', 20, NULL, NULL, ?2),
+               ('d', 1, 'snoozed', 10, NULL, '[]', ?1)"#,
             [snooze.to_string(), archive.to_string()],
         )
         .unwrap();
@@ -477,11 +479,15 @@ mod tests {
             rows["b"].snooze,
             Some(disposition::Snooze {
                 since_ms: 10,
-                until_ms: Some(100),
+                until: SnoozeUntil::Deadline { at_ms: 100 },
                 baseline: vec!["req:x".into()],
             })
         );
         assert!(disposition::undo(&conn, "b", snooze, 30).unwrap());
+        assert_eq!(
+            rows["d"].snooze.as_ref().map(|s| s.until),
+            Some(SnoozeUntil::UntilNeeded {})
+        );
         assert_eq!(rows["c"].generation, 5);
         assert_eq!(rows["c"].archived_ms, Some(20));
         assert!(command::has_receipt(&conn, archive).unwrap());
@@ -495,7 +501,12 @@ mod tests {
                 reason: Rejection::Archived {}
             })
         );
-        for invalid in ["kind = 'settled'", "action_id = NULL", "until_ms = 30"] {
+        for invalid in [
+            "kind = 'settled'",
+            "action_id = NULL",
+            "until_ms = 30",
+            "until_woken = 1",
+        ] {
             assert!(
                 conn.execute(
                     &format!("UPDATE dispositions SET {invalid} WHERE session_id = 'c'"),

@@ -201,7 +201,7 @@ pub(super) fn decide(
             if matches!(until, SnoozeUntil::Deadline { at_ms } if *at_ms <= now) {
                 return Ok(rejected(Rejection::Expired {}));
             }
-            // The urgent causes open now don't wake it; any other does.
+            // The urgent causes open now don't wake it.
             let baseline: Vec<String> = SessionFacts::from_live(session, live, now)
                 .in_force_at(now)
                 .filter(|a| a.rank == AttentionRank::NeedsYou)

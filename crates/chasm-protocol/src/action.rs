@@ -856,8 +856,9 @@ pub enum Action {
     /// [`Topic::Workspace`]: crate::Topic::Workspace
     Layout(LayoutAction),
     /// Snoozes the session: its attention leaves counts, traversal and
-    /// edges until `until`, a [`Self::Wake`], or an urgent cause that wasn't
-    /// open when it was snoozed. Replaces any snooze it has. A deadline that
+    /// edges until `until`, a [`Self::Wake`], a prompt the user sends it, or
+    /// an urgent cause that wasn't open when it was snoozed. Neither a
+    /// prompt nor a cause ends a [`SnoozeUntil::UntilWoken`]. Replaces any snooze it has. A deadline that
     /// already passed is rejected as `Expired`.
     Snooze {
         session: SessionId,
@@ -1121,6 +1122,8 @@ pub enum SnoozeUntil {
     Deadline { at_ms: i64 },
     /// Only when an urgent cause arises.
     UntilNeeded {},
+    /// Never, whatever happens in the session.
+    UntilWoken {},
 }
 
 /// The answer to one question of a `Question` request.

@@ -1184,6 +1184,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
             match until {
                 SnoozeUntil::Deadline { at_ms } => wakes_in(*at_ms, cx.now_ms),
                 SnoozeUntil::UntilNeeded {} => "until needed".to_owned(),
+                SnoozeUntil::UntilWoken {} => "until woken".to_owned(),
             },
             menu::snoozed_until(until, &now),
         ),

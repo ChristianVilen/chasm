@@ -1,6 +1,7 @@
 //! Snoozes from real fake-claude runs: what the Index shows of a snoozed
 //! session, the urgent causes and prompts that wake it and those that
-//! don't, its deadline across a restart, and which undo still applies.
+//! don't, its deadline across a restart, which undo still applies, and
+//! that one until woken outlasts everything but a wake.
 
 use crate::support;
 
@@ -474,4 +475,116 @@ fn the_users_prompt_wakes_a_snooze_and_an_agents_does_not() {
     )
     .0);
     assert_eq!(summary(&app, handle, worker).disposition, None);
+}
+
+#[test]
+fn a_snooze_until_woken_outlasts_prompts_causes_and_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let go = dir.path().join("go");
+    let mut live = Live::new(&[&approvals(go.to_str().unwrap())]);
+    let (mut app, handle) = index(&live);
+    let s = start(&live);
+    until(&mut app, "two open approvals", |app| {
+        app.summary(handle, s)
+            .is_some_and(|s| s.open_request_ids.len() == 2)
+    });
+    quiet(&mut app, Duration::from_millis(300));
+
+    let ok = |app: &mut App, action| {
+        let (result, edges) = act(app, chasm_client::new_action_id(), action);
+        assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+        edges
+    };
+    let held = |app: &App| {
+        let row = summary(app, handle, s);
+        assert!(
+            matches!(
+                row.disposition,
+                Some(Disposition::Snoozed {
+                    until: SnoozeUntil::UntilWoken {},
+                    ..
+                })
+            ),
+            "{:?}",
+            row.disposition
+        );
+        assert_eq!(row.effective_attention, None);
+    };
+    ok(
+        &mut app,
+        Action::Snooze {
+            session: s,
+            until: SnoozeUntil::UntilWoken {},
+        },
+    );
+    held(&app);
+
+    // The user's own prompt leaves it snoozed.
+    let mut edges = ok(
+        &mut app,
+        Action::Send {
+            session: s,
+            text: "more".into(),
+            attachments: Vec::new(),
+            mode: chasm_protocol::SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+            no_report: true,
+        },
+    );
+    held(&app);
+
+    // So does an approval asked for since, which raises nothing.
+    edges.extend(ok(
+        &mut app,
+        Action::Approve {
+            session: s,
+            request: RequestId {
+                run: RunSeq(1),
+                provider: "perm-1".into(),
+            },
+            mode: None,
+            from: None,
+        },
+    ));
+    fs::write(&go, "").unwrap();
+    edges.extend(until(&mut app, "the new approval", |app| {
+        app.summary(handle, s)
+            .is_some_and(|s| s.open_request_ids.iter().any(|r| r.provider == "perm-3"))
+    }));
+    edges.extend(quiet(&mut app, Duration::from_millis(500)));
+    assert_eq!(edges, [], "no edge while snoozed");
+    held(&app);
+    drop(app);
+
+    // It holds with the approvals still open after a restart.
+    live.kill9();
+    live.start();
+    let (mut app, handle) = index(&live);
+    let mut edges = until(&mut app, "the open approvals after the restart", |app| {
+        app.summary(handle, s)
+            .is_some_and(|s| s.open_request_ids.len() == 2)
+    });
+    edges.extend(quiet(&mut app, Duration::from_millis(500)));
+    assert_eq!(edges, [], "nothing raised after the restart");
+    let row = summary(&app, handle, s);
+    assert!(
+        matches!(
+            row.disposition,
+            Some(Disposition::Snoozed {
+                until: SnoozeUntil::UntilWoken {},
+                ..
+            })
+        ) && row.effective_attention.is_none(),
+        "{row:?}"
+    );
+
+    // Wake ends it, showing what waits.
+    ok(&mut app, Action::Wake { session: s });
+    let row = summary(&app, handle, s);
+    assert_eq!(row.disposition, None);
+    assert_eq!(
+        row.effective_attention.map(|e| e.cause_id),
+        Some(format!("req:{s}:1:perm-2"))
+    );
 }

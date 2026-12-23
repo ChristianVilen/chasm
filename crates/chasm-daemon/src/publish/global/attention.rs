@@ -169,7 +169,7 @@ impl Attention {
         now: i64,
     ) {
         let tracked = self.sessions.entry(id).or_default();
-        let deadline = snooze.and_then(|s| tracked.retry_ms.or(s.until_ms));
+        let deadline = snooze.and_then(|s| tracked.retry_ms.or(s.deadline_ms()));
         tracked.lapses_ms = facts.next_lapse(now).into_iter().chain(deadline).min();
         if let Some(at) = tracked.lapses_ms {
             self.next_lapse = Some(self.next_lapse.map_or(at, |next| next.min(at)));
@@ -223,10 +223,9 @@ impl Attention {
     }
 
     /// Ends session `id`'s snooze, held in `stored`, at its deadline, or,
-    /// once its facts are whole, on an urgent cause in force that wasn't
-    /// open when it began. A checkpoint short of its run's end may be
-    /// stale, so what it shows wakes nothing until the session actor
-    /// reports.
+    /// once its facts are whole, on an urgent cause in force that wakes
+    /// it. A checkpoint short of its run's end may be stale, so what it
+    /// shows wakes nothing until the session actor reports.
     pub fn reconcile(
         &mut self,
         id: SessionId,
@@ -247,12 +246,12 @@ impl Attention {
         if tracked.retry_ms.is_some_and(|at| now < at) {
             return;
         }
-        let due = snooze.until_ms.is_some_and(|at| at <= now);
+        let due = snooze.deadline_ms().is_some_and(|at| at <= now);
         let needed = live
             && tracked.fresh
-            && facts.in_force_at(now).any(|a| {
-                a.rank == AttentionRank::NeedsYou && !snooze.baseline.contains(&a.cause_id)
-            });
+            && facts
+                .in_force_at(now)
+                .any(|a| a.rank == AttentionRank::NeedsYou && snooze.woken_by(&a.cause_id));
         if live {
             tracked.fresh = false;
         }

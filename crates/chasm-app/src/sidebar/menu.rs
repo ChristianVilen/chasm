@@ -530,6 +530,11 @@ pub fn session_menu<Tz: TimeZone>(
         None,
         FocusOp::Snooze(SnoozeUntil::UntilNeeded {}),
     ));
+    items.push(entry(
+        "Until I wake it",
+        None,
+        FocusOp::Snooze(SnoozeUntil::UntilWoken {}),
+    ));
     items.push(separator());
     if row.snoozed() {
         items.push(entry("Wake", unavailable.map(Into::into), FocusOp::Wake));
@@ -774,6 +779,11 @@ pub fn chosen_menu<Tz: TimeZone>(
         "Until it needs you".into(),
         None,
         FocusOp::Snooze(SnoozeUntil::UntilNeeded {}),
+    ));
+    items.push(entry(
+        "Until I wake it".into(),
+        None,
+        FocusOp::Snooze(SnoozeUntil::UntilWoken {}),
     ));
     items.push(separator());
     items.push(Archival::of(rows, &cx).item());
@@ -1916,6 +1926,7 @@ pub fn with_listing(
 pub fn snoozed_until<Tz: TimeZone>(until: &SnoozeUntil, now: &DateTime<Tz>) -> String {
     let at_ms = match until {
         SnoozeUntil::UntilNeeded {} => return "Snoozed until it needs you".to_owned(),
+        SnoozeUntil::UntilWoken {} => return "Snoozed until you wake it".to_owned(),
         SnoozeUntil::Deadline { at_ms } => *at_ms,
     };
     if at_ms <= now.timestamp_millis() {
@@ -2966,6 +2977,7 @@ pub(crate) mod tests {
                 "Tomorrow (Fri 9:00)",
                 "Next week (Mon 9:00)",
                 "Until it needs you",
+                "Until I wake it",
                 "Stop turn",
                 "-Stop the agent's process (mid-turn)",
                 "-Archive (turn running)",
@@ -2993,6 +3005,16 @@ pub(crate) mod tests {
         assert!(shown(&items).contains(&"Wake".to_owned()));
         let wake = items.iter().find(|i| i.label.as_ref() == "Wake").unwrap();
         assert_eq!(wake.action, Some(Pick::Act(snoozed.id, FocusOp::Wake)));
+        let hold = items
+            .iter()
+            .find(|i| i.label.as_ref() == "Until I wake it")
+            .unwrap();
+        let until = SnoozeUntil::UntilWoken {};
+        assert_eq!(
+            hold.action,
+            Some(Pick::Act(snoozed.id, FocusOp::Snooze(until)))
+        );
+        assert_eq!(snoozed_until(&until, &now()), "Snoozed until you wake it");
     }
 
     #[test]
@@ -3100,6 +3122,17 @@ pub(crate) mod tests {
         );
         assert_eq!(items[1].label.as_ref(), "Mark 1 as read");
         assert!(items.iter().any(|i| i.label.as_ref() == "Snooze 3 until"));
+        let hold = items
+            .iter()
+            .find(|i| i.label.as_ref() == "Until I wake it")
+            .unwrap();
+        assert_eq!(
+            hold.action,
+            Some(Pick::ActAll(
+                vec![id(1), id(2), id(3)],
+                FocusOp::Snooze(SnoozeUntil::UntilWoken {})
+            ))
+        );
         let archive = items.last().unwrap();
         assert_eq!(archive.label.as_ref(), "Archive 2 of 3 sessions");
         assert_eq!(archive.detail.as_deref(), Some("1 turn running"));
@@ -3250,7 +3283,7 @@ pub(crate) mod tests {
             assert!(link.enabled);
             assert_eq!(link.action, Some(Pick::CopySessionLink(idle.id)));
             // Disabled items stay items, not separators.
-            assert_eq!(shown(&items).len(), 14);
+            assert_eq!(shown(&items).len(), 15);
         }
     }
 
