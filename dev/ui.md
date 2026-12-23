@@ -230,6 +230,11 @@ images instead of comparing whole-frame hashes across runs.
 | Scenario | What to look for |
 | --- | --- |
 | `browser` | Open a loopback page beside a new fake Claude chat. Drag and reset the divider, resize the window, maximise the page over the chat and put it back, mark the card and send a note, then check that the draft survives. Click, type and scroll in the page, cancel Annotate, resize the window while a busy page is being captured, split a second chat's page down and drag it, then get refused navigating away from loopback and annotate the page anyway. The note's picture must have the window's pixels per point and detail finer than a point. Inspect the note popover, the crop in the chat and the warning line. |
+| `changes_discard` | In the lab, with a repository the scenario fills: discard a hunk, a file and everything in the maximised changes panel, and undo each. Git's status and the files' bytes are checked after every step. |
+| `changes_live` | The agent edits and commits while the panel is open and scrolled: the line being read stays and Uncommitted becomes the commit. A commit referred to in the chat is what the agent receives. |
+| `changes_look` | Everything, Last turn, Uncommitted, a commit, a range, by turn and the base's commits, by click, stepper and key, with the list closed and open, beside the chat and maximised. |
+| `changes_push` | Push, replace pushed commits and be refused after someone else pushed, against a local bare remote; create a branch from a detached HEAD; merge into the base. |
+| `changes_rebase` | Rebase with uncommitted changes and undo it; one that stops, is resolved by the agent and continues; one aborted; changes set aside that conflict, put back with markers and undone. |
 | `diagnostics` | Open from Settings, the config banner and the doctor alias. Check the first and last groups with filters pinned, the broken demo config, report previews, an unavailable demo socket, cancellation and recovery. |
 | `merges` | In the lab, with a live clock: a lead's four workers and one agent of its own merge into `main` behind a pre-merge check that the scenario holds open. Check the queue, a failed check while its agent works and once it stopped, the second try, a conflict, a question, a worktree's own heading, and the count of landings on `main`, which goes by itself 30 seconds after the last. |
 | `navigation` | Select invoice, open a loaded History preview, return to invoice, then search for passkey and open an untitled agent in that worktree. |
@@ -246,6 +251,14 @@ zero-based indices. Inspect patch content in the shots. For a terminal,
 click `new-shell-<worktree basename>` and wait for `terminal-ready`,
 `terminal-input` and `terminal-output` in sequence. These targets depend on
 the showcase prompt and the specific command in `terminal.py`.
+
+The `changes_*` scenarios share `scripts/ui_git.py`, which fills the
+worktree of a lab agent and asks git what was done to it. The panel tells
+what it has drawn by `changes-shows-<what>` (`all`, `last`,
+`uncommitted`, `commit-N`, `commits-A-to-B`, `turn-N`) and
+`changes-files-<count>`, and that it has read the base's new commits by
+`changes-base-has-<count>`. A control that can't be used now is named
+`<id>-blocked`, so waiting for `<id>` waits until it can.
 
 The `browser` scenario serves its page from the batch on `127.0.0.1` and
 needs a worker build with WebKitGTK 4.1 (2.40 or later to build, 2.52 or

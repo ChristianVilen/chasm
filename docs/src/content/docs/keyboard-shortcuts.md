@@ -112,6 +112,31 @@ A few fast patterns for bouncing between chats and shells:
 - **Across tabs in a worktree:** Use `<prefix> Tab` to flip between your last two tabs, or `⌘1`–`9` / `<prefix> 1`–`9` for direct tab jumps.
 - **Across worktrees and projects:** Use `⌥⌘1`–`9` (macOS) for numbered sidebar jumps, or `<prefix> Space` (`⇧⌘A` / `Ctrl+Shift+A`) to jump straight to the next agent waiting on your input or approval.
 
+## Changes panel
+
+These work while the Changes panel has focus.
+
+| Action | Key |
+| --- | --- |
+| Previous / next row in the commit list | `↑` / `↓` or `K` / `J` |
+| Extend the selection | `⇧↑` / `⇧↓` |
+| Older / newer commit | `[` / `]` |
+| Previous / next file | `P` / `N` |
+| Everything since the base branch | `B` |
+| Last turn | `L` |
+| Uncommitted | `U` |
+| Group commits by turn | `T` |
+| Show / hide the commit list | `H` |
+| Show / hide the file list | `F` |
+| Refer to the selection in the chat | `A` |
+| Copy the commit's hash | `Y` |
+| Open the whole file, or go back to its diff | `O` |
+| Scroll the diff | `PageUp` / `PageDown` or `⇧Space` / `Space` |
+| Top / end of the diff | `Home` / `End` |
+| Undo the last discard or rebase | `⌘Z` (macOS) / `Ctrl+Z` (Linux/Windows) |
+| Go to a line | `⌃G` |
+| Show these keys in the panel | `?` |
+
 ## Chat composer
 
 | Action | Key |

@@ -21,7 +21,7 @@ It's built to replace tmux without breaking muscle memory. There are prefix-base
 - Stores session transcripts in SQLite (including sessions from external CLIs) and starts each harness on demand, so chats stay visible and searchable without keeping idle agent processes running in memory.
 - Keeps every agent and terminal running inside per-process shims under `chasmd`, so closing the window or restarting the daemon never interrupts active work.
 - Reads `.chasm.yaml` project settings and handles PR checkouts, serialized rebases, merges, cleanup, and 30-day worktree snapshots.
-- Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel (uncommitted, branch, and turn diffs) with inline review comments.
+- Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel (branch, commit, turn and uncommitted diffs) with inline review comments, discard, rebase, merge and push.
 - Opens localhost browser previews in a split beside your chat, where you can annotate regions directly for the agent or let the agent inspect and drive the page.
 - Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, sidebar, and live usage meters.
 - Scriptable like tmux via the `chasm` CLI: automate worktrees, tabs, splits, terminals, and browser previews, and let agents start workers, message each other, and watch CI.
@@ -138,7 +138,7 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
 | **Layout** | Free tabs & nested splits (agents + terminals) | Free tabs & nested splits (any pane type) | Main thread + tabbed right panel (+ terminal splits, pop-outs) |
 | **Keyboard / tmux** | Tmux prefix keys, direct shortcuts, command palette, overlay popups, scripted layouts | Direct shortcuts, command palette | Direct shortcuts, command palette |
 | **Worktrees & Git** | `.chasm.yaml`, PR checkout, serialized rebase/merge, 30-day snapshots | `orca.yaml`, PR checkout & stacked PRs, GitHub/GitLab/Linear/Jira views | `t3.json`, multi-host PR review & merge, Linear/Jira views |
-| **Diffs & review** | Uncommitted/branch/turn diffs, file viewer, inline comments | Uncommitted/branch/commit/turn diffs, Monaco editor, inline comments | Uncommitted/branch/turn/commit diffs, file editor, inline comments |
+| **Diffs & review** | Uncommitted/branch/commit/turn diffs, file viewer, inline comments | Uncommitted/branch/commit/turn diffs, Monaco editor, inline comments | Uncommitted/branch/turn/commit diffs, file editor, inline comments |
 | **Session tools** | Rewind (+ files), fork, `/side` chats, handoff, image markup | Rewind (+ files), fork, `/side` chats, handoff, chat ↔ CLI, image/video markup | Rewind (+ files), fork, `/side` chats, mid-thread switch, image markup |
 | **Browser preview** | Localhost split, agent control, annotations | Embedded Chromium, agent control, Design Mode/annotations, extensions | Embedded/streamed browser, agent control, picker/annotations, recordings |
 | **Orchestration** | `chasm` CLI, `/coordinator`, worker auto-reports, heartbeats | `orca` CLI, workers, automations, Slack/GitHub/Linear bots | Subagents, `t3` CLI, schedules, workflows |
