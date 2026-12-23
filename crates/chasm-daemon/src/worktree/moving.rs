@@ -177,15 +177,18 @@ fn source_but(
         .map_err(internal)?
         .ok_or_else(|| cannot("it isn't in a project"))?;
     let live = shared.engine().live(&session).map_err(internal)?;
+    let busy = matches!(live.turn, TurnState::Running { .. }) || !live.open_requests.is_empty();
+    // A turn waits for what it runs in the foreground, so a move after the
+    // turn stops none of that.
     let tasks = (live.tasks.iter())
-        .filter(|t| t.status == TaskStatus::Running)
+        .filter(|t| t.status == TaskStatus::Running && (t.backgrounded || !busy))
         .map(|t| t.description.clone())
         .collect();
     Ok(Source {
         id,
         owner,
         cwd: chasm_core::os::canonicalize(&cwd).unwrap_or(cwd),
-        busy: matches!(live.turn, TurnState::Running { .. }) || !live.open_requests.is_empty(),
+        busy,
         tasks,
     })
 }

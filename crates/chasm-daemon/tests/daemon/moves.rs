@@ -827,6 +827,26 @@ fn a_move_waits_for_the_turn_and_its_agent_goes_on_there() {
     assert_eq!(sent_on(&fx, id), 1);
 }
 
+/// The turn a move waits for ends what it runs in the foreground itself.
+#[test]
+fn only_what_outlasts_the_turn_is_said_to_stop() {
+    let fx = Fixture::with_scripts(30_000, &[RESPOND]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = session(&fx, &mut app);
+    let live = app.subscribe(Topic::Live { session: id });
+    send(&mut app, id, "background exec sleep 300");
+    idle(&fx, id);
+    send(&mut app, id, "subagent 60");
+    app.wait_turn(&fx.live, index, id);
+    app.wait("both tasks", |app| {
+        app.live(live).is_some_and(|l| l.state.tasks.len() == 2)
+    });
+    let shown = options(&mut app, id);
+    assert!(shown.waits);
+    assert_eq!(shown.tasks, ["exec sleep 300"]);
+}
+
 #[test]
 fn stopping_the_turn_moves_the_session_and_leaves_the_next_word_to_the_user() {
     let fx = Fixture::with_scripts(30_000, &[RESPOND; 3]);
