@@ -1090,8 +1090,9 @@ fn an_interrupted_operation_keeps_its_result_past_the_receipt_window() {
 fn removed_list(app: &mut App, fx: &Fixture) -> Vec<String> {
     match app.fetch(FetchReq::RemovedWorktrees {
         project: fx.project.clone(),
+        landed: false,
     }) {
-        Ok(FetchBody::RemovedWorktrees { snapshots }) => {
+        Ok(FetchBody::RemovedWorktrees { snapshots, .. }) => {
             snapshots.into_iter().map(|s| s.snapshot).collect()
         }
         other => panic!("{other:?}"),
@@ -1256,13 +1257,40 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
 
     let listed = match app.fetch(FetchReq::RemovedWorktrees {
         project: fx.project.clone(),
+        landed: false,
     }) {
-        Ok(FetchBody::RemovedWorktrees { snapshots }) => snapshots,
+        Ok(FetchBody::RemovedWorktrees { snapshots, .. }) => snapshots,
         other => panic!("{other:?}"),
     };
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].snapshot, snapshot);
     assert_eq!(listed[0].branch.as_deref(), Some("topic"));
+    assert!(!listed[0].landed, "not asked");
+
+    // Asked, chasmd tells it from one that held nothing of its own.
+    created(&app.act(fx.create("plain", false)));
+    let shown = inspect(&mut app, fx.worktree("plain"));
+    app.act(Action::RemoveWorktree {
+        worktree: fx.worktree("plain"),
+        token: shown.token.unwrap(),
+        delete_branch: true,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
+    });
+    match app.fetch(FetchReq::RemovedWorktrees {
+        project: fx.project.clone(),
+        landed: true,
+    }) {
+        Ok(FetchBody::RemovedWorktrees { snapshots, base }) => {
+            let told: Vec<_> = (snapshots.iter())
+                .map(|s| (s.branch.as_deref().unwrap(), s.landed))
+                .collect();
+            assert_eq!(told, [("plain", true), ("topic", false)]);
+            assert_eq!(base.as_deref(), Some("main"));
+        }
+        other => panic!("{other:?}"),
+    }
 
     let restored = app.act(Action::RestoreWorktree {
         project: fx.project.clone(),
@@ -2331,8 +2359,9 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
     // Restored from the list, with the dirty file.
     let listed = match app.fetch(FetchReq::RemovedWorktrees {
         project: fx.project.clone(),
+        landed: false,
     }) {
-        Ok(FetchBody::RemovedWorktrees { snapshots }) => snapshots,
+        Ok(FetchBody::RemovedWorktrees { snapshots, .. }) => snapshots,
         other => panic!("{other:?}"),
     };
     assert_eq!(listed.len(), 1);
@@ -3010,8 +3039,11 @@ fn cleanup_removes_only_what_nothing_holds() {
     assert!(!fx.path("clean").exists());
     // Its snapshot says cleanup removed it.
     let project = fx.worktree("clean").project;
-    match app.fetch(FetchReq::RemovedWorktrees { project }) {
-        Ok(FetchBody::RemovedWorktrees { snapshots }) => {
+    match app.fetch(FetchReq::RemovedWorktrees {
+        project,
+        landed: false,
+    }) {
+        Ok(FetchBody::RemovedWorktrees { snapshots, .. }) => {
             let clean = snapshots
                 .iter()
                 .find(|s| s.path.ends_with("/clean"))

@@ -1,5 +1,9 @@
 use super::*;
 
+/// How long telling which removed worktrees landed may take, as the user
+/// waits for the list. Those not compared by then count as not landed.
+const LANDED_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// The paths of project `id`'s removed worktrees, each once as it was
 /// last removed, with the branch it had. Runs git.
 pub(crate) fn removed_snapshots(
@@ -34,7 +38,7 @@ pub(crate) fn fetch(
         FetchReq::InspectWorktree { worktree } | FetchReq::WorktreeLog { worktree, .. } => {
             &worktree.project
         }
-        FetchReq::RemovedWorktrees { project }
+        FetchReq::RemovedWorktrees { project, .. }
         | FetchReq::PullRequests { project }
         | FetchReq::Branches { project }
         | FetchReq::CheckoutBranches { project, .. } => project,
@@ -57,7 +61,7 @@ pub(crate) fn fetch(
                 ),
             })
         }
-        FetchReq::RemovedWorktrees { .. } => {
+        FetchReq::RemovedWorktrees { landed, .. } => {
             expire(shared, &tools, &project.root).map_err(internal)?;
             let listed = chasm_worktree::snapshot::list(&tools, &project.root).map_err(internal)?;
             // Read after the list: a removal whose snapshot is listed
@@ -66,11 +70,27 @@ pub(crate) fn fetch(
             // One that ended meanwhile without removing its worktree
             // deleted its snapshot first: what is still there is kept.
             let still = chasm_worktree::snapshot::list(&tools, &project.root).map_err(internal)?;
+            let listed: Vec<_> = (listed.into_iter())
+                .filter(|s| !taken_by(&running, s) && still.contains(s))
+                .collect();
+            let found = match landed {
+                true => {
+                    let by = Instant::now() + LANDED_TIMEOUT;
+                    chasm_worktree::landed::landed(&tools, &project, &listed, by).unwrap_or_else(
+                        |e| {
+                            eprintln!("chasmd: cannot tell which removed worktrees landed: {e}");
+                            None
+                        },
+                    )
+                }
+                false => None,
+            };
             Ok(FetchBody::RemovedWorktrees {
                 snapshots: listed
                     .into_iter()
-                    .filter(|s| !taken_by(&running, s) && still.contains(s))
                     .map(|s| RemovedWorktree {
+                        landed: (found.as_ref())
+                            .is_some_and(|f| f.references.contains(&s.reference)),
                         snapshot: s.reference,
                         path: s.path.to_string_lossy().into_owned(),
                         branch: s.branch,
@@ -79,6 +99,7 @@ pub(crate) fn fetch(
                         pr: s.pr,
                     })
                     .collect(),
+                base: found.map(|f| f.base),
             })
         }
         FetchReq::WorktreeLog { worktree, limit } => {

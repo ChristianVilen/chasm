@@ -22,6 +22,7 @@
 //! - [`rebase`]: a stopped rebase, and changes set aside for one.
 //! - [`remove`]: the checked removal.
 //! - [`land`]: a worktree's branch merged into its base branch.
+//! - [`landed`]: which snapshots hold nothing the base branch lacks.
 //! - [`list`]: the worktrees with their base and state.
 //! - [`log`]: a worktree's branch against its base, and its own commits.
 //! - [`merge`]: whether a worktree's commits are in a merged pull request
@@ -45,6 +46,7 @@ pub mod history;
 pub mod hooks;
 pub mod inspect;
 pub mod land;
+pub mod landed;
 pub mod list;
 pub mod log;
 pub mod merge;

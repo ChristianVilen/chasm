@@ -222,7 +222,7 @@ A snapshot preserves:
 
 Ignored files (such as build artifacts and `node_modules`) are not stored in snapshots.
 
-To bring a removed worktree back, open **Recently removed** from the project's menu and choose the snapshot to restore. Chasm recreates the worktree with its commits, staged changes, and working files intact, putting it back on its original branch and path if free, or creating `<branch>-restored` otherwise. Restore skips `post_create` hooks so nothing alters your recovered files.
+To bring a removed worktree back, open **Recently removed** from the project's menu and choose the snapshot to restore. Worktrees whose work is already on the base branch are folded into one line at the end of the list; click it to see them. Chasm recreates the worktree with its commits, staged changes, and working files intact, putting it back on its original branch and path if free, or creating `<branch>-restored` otherwise. Restore skips `post_create` hooks so nothing alters your recovered files.
 
 ## Per-repo workflows with `.chasm.yaml`
 

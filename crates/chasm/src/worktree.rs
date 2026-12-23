@@ -215,8 +215,14 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
         UserWorktree::Removed { project } => {
             let project = act::project_id(paths, &project)?;
             let mut chasmd = Chasmd::connect(paths)?;
-            let snapshots = match fetch(&mut chasmd, FetchReq::RemovedWorktrees { project })? {
-                Some(FetchBody::RemovedWorktrees { snapshots }) => snapshots,
+            let snapshots = match fetch(
+                &mut chasmd,
+                FetchReq::RemovedWorktrees {
+                    project,
+                    landed: false,
+                },
+            )? {
+                Some(FetchBody::RemovedWorktrees { snapshots, .. }) => snapshots,
                 Some(other) => bail!(crate::unexpected("fetch result", other)),
                 None => return Ok(false),
             };
@@ -950,8 +956,14 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
         Worktree::Removed { project } => {
             let project = act::project_id(paths, &project)?;
             let mut chasmd = Chasmd::connect(paths)?;
-            match fetch(&mut chasmd, FetchReq::RemovedWorktrees { project })? {
-                Some(FetchBody::RemovedWorktrees { snapshots }) => {
+            match fetch(
+                &mut chasmd,
+                FetchReq::RemovedWorktrees {
+                    project,
+                    landed: false,
+                },
+            )? {
+                Some(FetchBody::RemovedWorktrees { snapshots, .. }) => {
                     for snapshot in snapshots {
                         println!("{}", serde_json::to_string(&snapshot)?);
                     }

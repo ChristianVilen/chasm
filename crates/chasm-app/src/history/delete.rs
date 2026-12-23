@@ -276,11 +276,11 @@ impl Render for DeleteHistory {
             KEY_CONTEXT,
             &self.focus,
             window,
+            title("Delete this session?", "", cx),
             div()
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(title("Delete this session?", "", cx))
                 .child(
                     div()
                         .px(px(11.))
@@ -302,8 +302,8 @@ impl Render for DeleteHistory {
                             )
                         }),
                 )
-                .child(body)
-                .child(buttons),
+                .child(body),
+            buttons,
         )
         .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
             if !matches!(this.stage, Stage::Deleting(_)) {

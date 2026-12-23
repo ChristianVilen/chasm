@@ -166,7 +166,13 @@ pub enum FetchReq {
     WorktreeLog { worktree: WorktreeRef, limit: u32 },
     /// The project's snapshots of removed worktrees, newest first. Expired
     /// ones are deleted first.
-    RemovedWorktrees { project: ProjectId },
+    RemovedWorktrees {
+        project: ProjectId,
+        /// Tell which hold nothing the project's base branch lacks
+        /// ([`RemovedWorktree::landed`]), which takes longer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        landed: bool,
+    },
     /// Up to `limit` prompts the user sent to `sessions`, for the composer
     /// to recall: each session's newest first, the sessions in the order
     /// given, a text sent again only where it first appears. Sessions
@@ -363,6 +369,9 @@ pub enum FetchBody {
     },
     RemovedWorktrees {
         snapshots: Vec<RemovedWorktree>,
+        /// The base branch they were compared with, if asked and known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
     },
     PromptHistory {
         prompts: Vec<String>,
@@ -1556,6 +1565,11 @@ pub struct RemovedWorktree {
     /// The pull request its removal went by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<String>,
+    /// It had no uncommitted changes, and the base branch has each of its
+    /// commits or the same change. `false` too when not asked, or when
+    /// that can't be told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub landed: bool,
 }
 
 /// Why a worktree was removed.

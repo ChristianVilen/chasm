@@ -80,11 +80,11 @@ impl Render for CloseProject {
             KEY_CONTEXT,
             &self.focus,
             window,
+            title("Close", &self.name, cx),
             div()
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(title("Close", &self.name, cx))
                 .child(
                     div()
                         .flex()
@@ -92,8 +92,8 @@ impl Render for CloseProject {
                         .gap(px(4.))
                         .children(self.ends.iter().map(|l| note(l, style::text2()))),
                 )
-                .child(note("Its sessions stay in History.", style::muted()))
-                .child(buttons),
+                .child(note("Its sessions stay in History.", style::muted())),
+            buttons,
         )
         .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(CloseEvent::Dismissed)))
         .on_action(cx.listener(|_, _: &Confirm, _, cx| cx.emit(CloseEvent::Confirmed)))

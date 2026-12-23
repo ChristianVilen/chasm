@@ -90,11 +90,11 @@ impl Render for OpenFolder {
             KEY_CONTEXT,
             &self.focus,
             window,
+            title("Open", &name, cx),
             div()
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(title("Open", &name, cx))
                 .children(self.changed.then(|| {
                     note(
                         "The folder this link leads to changed since you were asked.",
@@ -114,8 +114,8 @@ impl Render for OpenFolder {
                 .child(note(
                     "Opening it adds it to your projects. Nothing runs in it.",
                     style::muted(),
-                ))
-                .child(buttons),
+                )),
+            buttons,
         )
         .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(OpenFolderEvent::Cancelled)))
         .on_action(cx.listener(|_, _: &Confirm, _, cx| cx.emit(OpenFolderEvent::Confirmed)))

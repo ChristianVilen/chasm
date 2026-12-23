@@ -89,14 +89,14 @@ impl Render for RebaseBusy {
             KEY_CONTEXT,
             &self.focus,
             window,
+            title("Merge", name, cx),
             div()
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(title("Merge", name, cx))
                 .child(note(&busy, style::text2()))
-                .child(note(&why, style::text2()))
-                .child(buttons),
+                .child(note(&why, style::text2())),
+            buttons,
         )
         .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(RebaseBusyEvent::Dismissed)))
         .on_action(cx.listener(|_, _: &Confirm, _, cx| cx.emit(RebaseBusyEvent::Confirmed)))

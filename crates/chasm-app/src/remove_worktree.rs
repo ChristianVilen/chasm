@@ -26,8 +26,8 @@ use chasm_protocol::{
     WorktreeStage,
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, SharedString, Window,
-    actions, div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, ScrollHandle,
+    SharedString, Window, actions, div, prelude::*,
 };
 
 use crate::actions::draft::describe;
@@ -35,8 +35,8 @@ use crate::fmt::plural;
 use crate::icons::{Icon, icon};
 use crate::paths::basename;
 use crate::sheet::{
-    Look, block, block_with, button, checkbox, checking, fetch_error, inline_error, kbd, line,
-    note, sheet, small_action, title,
+    INSET, Look, block, block_with, button, checkbox, checking, fetch_error, inline_error, kbd,
+    line, note, sheet, sheet_around, small_action, title,
 };
 use crate::sidebar::{WorktreeOp, WorktreeOpState};
 use crate::style;
@@ -1380,6 +1380,7 @@ impl Render for RemoveWorktree {
             }
             buttons = buttons.child(
                 button("remove-confirm", label, Look::Danger)
+                    .debug_selector(|| "remove-confirm".to_owned())
                     .child(kbd("↵", Look::Danger))
                     .when(blocked, |b| b.opacity(0.45).cursor_default())
                     .when(!blocked, |b| {
@@ -1434,11 +1435,11 @@ impl Render for RemoveWorktree {
             KEY_CONTEXT,
             &self.focus,
             window,
+            title(heading, &self.name, cx),
             div()
                 .flex()
                 .flex_col()
                 .gap(style::r(12.))
-                .child(title(heading, &self.name, cx))
                 .child(note(
                     &format!(
                         "{lead} {branch} Its changes and commits are kept for 30 days in \
@@ -1447,8 +1448,8 @@ impl Render for RemoveWorktree {
                     style::muted(),
                 ))
                 .when_some(done, |d, done| d.child(note(&done, style::merged())))
-                .child(body)
-                .child(buttons),
+                .child(body),
+            buttons,
         )
         .debug_selector(|| "remove-sheet".to_owned())
         .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
@@ -1486,13 +1487,46 @@ pub struct RecentlyRemoved {
     /// The restore running, by snapshot.
     restoring: Option<(ActionId, String)>,
     error: Option<String>,
+    /// Of the list, whose children are its rows.
+    scroll: ScrollHandle,
     focus: FocusHandle,
 }
 
 enum List {
     Loading(FetchId),
-    Shown(Vec<RemovedWorktree>),
+    Shown(Removed),
     Failed(String),
+}
+
+/// Removed worktrees, those that landed on the base branch folded into one
+/// line below the others until the user opens it.
+struct Removed {
+    rows: Vec<RemovedWorktree>,
+    folded: Vec<RemovedWorktree>,
+    base: Option<String>,
+}
+
+impl Removed {
+    fn new(found: impl Iterator<Item = RemovedWorktree>, base: Option<String>) -> Self {
+        let (folded, rows) = found.partition(|s| s.landed);
+        Self { rows, folded, base }
+    }
+
+    /// How many lines can be selected: the rows, and the one for the
+    /// folded, which is last.
+    fn lines(&self) -> usize {
+        self.rows.len() + usize::from(!self.folded.is_empty())
+    }
+
+    /// What the line for the folded ones says.
+    fn folded_line(&self) -> String {
+        let count = match (self.rows.is_empty(), self.folded.len()) {
+            (true, n) => plural(n, "removed worktree", "removed worktrees"),
+            (false, n) => format!("{n} more"),
+        };
+        let base = self.base.as_deref().unwrap_or("the base branch");
+        format!("{count}, already on {base}")
+    }
 }
 
 impl EventEmitter<RestoreEvent> for RecentlyRemoved {}
@@ -1516,8 +1550,10 @@ impl RecentlyRemoved {
             this.acked(acked, cx)
         })
         .detach();
+        // Looking for one directory's snapshot, the landed ones count too.
         let what = FetchReq::RemovedWorktrees {
             project: project.clone(),
+            landed: hit.is_none(),
         };
         let me = cx.weak_entity();
         let req = hub.update(cx, |hub, _| {
@@ -1526,13 +1562,11 @@ impl RecentlyRemoved {
                     && fetched.req == req
                 {
                     this.list = match &fetched.body {
-                        Ok(FetchBody::RemovedWorktrees { snapshots }) => List::Shown(
-                            snapshots
-                                .iter()
-                                .filter(|s| this.recovery.as_ref().is_none_or(|r| r.matches(s)))
-                                .cloned()
-                                .collect(),
-                        ),
+                        Ok(FetchBody::RemovedWorktrees { snapshots, base }) => {
+                            let found = (snapshots.iter())
+                                .filter(|s| this.recovery.as_ref().is_none_or(|r| r.matches(s)));
+                            List::Shown(Removed::new(found.cloned(), base.clone()))
+                        }
                         Ok(_) => List::Failed("chasmd answered something else.".into()),
                         Err(e) => List::Failed(fetch_error(e)),
                     };
@@ -1554,6 +1588,7 @@ impl RecentlyRemoved {
             selected: 0,
             restoring: None,
             error: None,
+            scroll: ScrollHandle::new(),
             focus,
         }
     }
@@ -1580,18 +1615,34 @@ impl RecentlyRemoved {
     /// Moves the selection by `by` rows, within the list.
     fn select(&mut self, by: isize, cx: &mut Context<Self>) {
         if let List::Shown(list) = &self.list
-            && !list.is_empty()
+            && list.lines() > 0
         {
-            self.selected = self.selected.saturating_add_signed(by).min(list.len() - 1);
+            self.selected = (self.selected.saturating_add_signed(by)).min(list.lines() - 1);
+            self.scroll.scroll_to_item(self.selected);
             cx.notify();
         }
     }
 
     fn restore_selected(&mut self, cx: &mut Context<Self>) {
-        if let List::Shown(list) = &self.list
-            && let Some(s) = list.get(self.selected)
+        let List::Shown(list) = &self.list else {
+            return;
+        };
+        match list.rows.get(self.selected) {
+            Some(s) => self.restore(s.snapshot.clone(), cx),
+            None => self.unfold(cx),
+        }
+    }
+
+    /// Lists the worktrees that landed below the others, the first of them
+    /// selected.
+    fn unfold(&mut self, cx: &mut Context<Self>) {
+        if let List::Shown(list) = &mut self.list
+            && !list.folded.is_empty()
         {
-            self.restore(s.snapshot.clone(), cx);
+            self.selected = list.rows.len();
+            list.rows.append(&mut list.folded);
+            self.scroll.scroll_to_item(self.selected);
+            cx.notify();
         }
     }
 
@@ -1626,7 +1677,7 @@ impl Render for RecentlyRemoved {
         let body = match &self.list {
             List::Loading(_) => checking("Loading…", cx),
             List::Failed(e) => inline_error(e).into_any_element(),
-            List::Shown(list) if list.is_empty() => note(
+            List::Shown(list) if list.lines() == 0 => note(
                 if self.recovery.is_some() {
                     "No snapshot matches this directory since the session’s last message."
                 } else {
@@ -1637,19 +1688,19 @@ impl Render for RecentlyRemoved {
             .into_any_element(),
             List::Shown(list) => {
                 let mut rows = div()
+                    .id("removed-rows")
+                    .min_h_0()
                     .flex()
                     .flex_col()
-                    .rounded(style::radius::R8)
-                    .border_1()
-                    .border_color(style::border())
-                    .overflow_hidden();
-                for (n, s) in list.iter().enumerate() {
+                    .overflow_y_scroll();
+                for (n, s) in list.rows.iter().enumerate() {
                     let name = if self.recovery.is_some() {
                         basename(&s.snapshot).to_owned()
                     } else {
                         basename(&s.path).to_owned()
                     };
-                    let branch = s.branch.clone().unwrap_or_else(|| "detached".into());
+                    let detail =
+                        removed_detail(&name, s.branch.as_deref(), &removed_ago(s.removed_ms, now));
                     let busy = self
                         .restoring
                         .as_ref()
@@ -1664,6 +1715,8 @@ impl Render for RecentlyRemoved {
                     };
                     rows = rows.child(
                         div()
+                            .debug_selector(|| format!("removed-row-{n}"))
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(style::r(10.))
@@ -1704,10 +1757,7 @@ impl Render for RecentlyRemoved {
                                         div()
                                             .ty(style::ty::CAPTION)
                                             .text_color(style::faint())
-                                            .child(SharedString::from(format!(
-                                                "{branch} · removed {}",
-                                                removed_ago(s.removed_ms, now)
-                                            ))),
+                                            .child(SharedString::from(detail)),
                                     ),
                             )
                             .child(
@@ -1730,10 +1780,43 @@ impl Render for RecentlyRemoved {
                             ),
                     );
                 }
-                rows.into_any_element()
+                if !list.folded.is_empty() {
+                    let n = list.rows.len();
+                    rows = rows.child(
+                        div()
+                            .id("removed-more")
+                            .debug_selector(|| "removed-more".to_owned())
+                            .flex_none()
+                            .px(style::r(11.))
+                            .py(style::r(7.))
+                            .when(n > 0, |d| d.border_t_1().border_color(style::border()))
+                            .when(n == self.selected, |d| d.bg(style::panel2()))
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(style::text2()))
+                            .child(SharedString::from(list.folded_line()))
+                            .on_click(cx.listener(|this, _, _, cx| this.unfold(cx))),
+                    );
+                }
+                // The border is outside the scroll area, whose range
+                // doesn't count one of its own.
+                div()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .rounded(style::radius::R8)
+                    .border_1()
+                    .border_color(style::border())
+                    .child(
+                        chasm_ui::scroll_edges::shaded(rows)
+                            .tracked_by(&self.scroll)
+                            .rounded(style::radius::R7),
+                    )
+                    .into_any_element()
             }
         };
-        sheet(
+        sheet_around(
             RESTORE_CONTEXT,
             &self.focus,
             window,
@@ -1758,12 +1841,17 @@ impl Render for RecentlyRemoved {
                     "Restoring brings a worktree back with the changes and commits it had, \
                      as a new worktree.",
                     style::muted(),
-                ))
-                .child(body)
+                )),
+            div().min_h_0().flex().flex_col().px(INSET).child(body),
+            div()
+                .flex()
+                .flex_col()
+                .gap(style::r(12.))
                 .when_some(self.error.clone(), |d, e| d.child(inline_error(&e)))
                 .child(
                     div().flex().justify_end().child(
                         button("removed-close", "Close", Look::Quiet)
+                            .debug_selector(|| "removed-close".to_owned())
                             .child(kbd("esc", Look::Quiet))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(RestoreEvent::Dismissed))),
                     ),
@@ -1773,6 +1861,15 @@ impl Render for RecentlyRemoved {
         .on_action(cx.listener(|this, _: &Confirm, _, cx| this.restore_selected(cx)))
         .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select(-1, cx)))
         .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select(1, cx)))
+    }
+}
+
+/// What a removed worktree's row says under `name`: its branch, unless
+/// that is the name again, and when it was removed.
+fn removed_detail(name: &str, branch: Option<&str>, ago: &str) -> String {
+    match branch {
+        Some(branch) if branch == name => format!("Removed {ago}"),
+        branch => format!("{} · removed {ago}", branch.unwrap_or("detached")),
     }
 }
 
@@ -1803,6 +1900,7 @@ mod tests {
             branch: Some("topic".into()),
             reason: None,
             pr: None,
+            landed: false,
         };
         assert!(!recovery.matches(&snapshot));
         snapshot.path.clone_from(&recovery.cwd);
@@ -2190,5 +2288,175 @@ mod tests {
         assert!(clear(&one, &one, &[], &[]));
         assert!(!clear(&one, &other, &[], &[]));
         assert!(!clear(&clean, &one, &[], &[]));
+    }
+
+    #[test]
+    fn a_removed_row_names_its_branch_only_when_it_differs() {
+        let detail = |branch| removed_detail("topic", branch, "4h ago");
+        assert_eq!(detail(Some("topic")), "Removed 4h ago");
+        assert_eq!(detail(Some("fix/topic")), "fix/topic · removed 4h ago");
+        assert_eq!(detail(None), "detached · removed 4h ago");
+    }
+
+    /// Recently removed listing `n` worktrees and `landed` more that landed
+    /// on main, in a window `height` high.
+    fn mount_removed(
+        n: usize,
+        landed: usize,
+        height: f32,
+        cx: &mut TestAppContext,
+    ) -> (Entity<RecentlyRemoved>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let (sheet, cx) = cx.add_window_view(|window, cx| {
+            RecentlyRemoved::new(ProjectId("p".into()), "acme".into(), None, window, cx)
+        });
+        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(height)));
+        sheet.update(cx, |sheet, cx| {
+            let found = (0..n + landed).map(|i| RemovedWorktree {
+                path: format!("/w/topic-{i}"),
+                snapshot: format!("refs/chasm/removed/topic-{i}"),
+                removed_ms: 1,
+                branch: Some(format!("topic-{i}")),
+                reason: None,
+                pr: None,
+                landed: i < landed,
+            });
+            sheet.list = List::Shown(Removed::new(found, Some("main".into())));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (sheet, cx)
+    }
+
+    fn bounds(id: &'static str, cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds(id).unwrap()
+    }
+
+    fn within(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) -> bool {
+        inner.top() >= outer.top() && inner.bottom() <= outer.bottom()
+    }
+
+    #[gpui::test]
+    fn a_long_removed_list_scrolls_between_its_title_and_close(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_removed(40, 0, 440., cx);
+        let window = gpui::Bounds {
+            origin: gpui::Point::default(),
+            size: gpui::size(gpui::px(900.), gpui::px(440.)),
+        };
+        let list = |cx: &mut VisualTestContext| {
+            bounds("sheet-panel", cx);
+            sheet.read_with(cx, |sheet, _| sheet.scroll.bounds())
+        };
+        let panel = bounds("sheet-panel", cx);
+        let close = bounds("removed-close", cx);
+        assert!(within(panel, window), "{panel:?}");
+        assert!(within(close, panel), "{close:?} in {panel:?}");
+        assert!(list(cx).bottom() <= close.top());
+        assert!(!within(bounds("removed-row-39", cx), list(cx)));
+
+        for _ in 0..39 {
+            cx.simulate_keystrokes("down");
+        }
+        let (row, shown) = (bounds("removed-row-39", cx), list(cx));
+        assert!(within(row, shown), "{row:?} in {shown:?}");
+        assert_eq!(bounds("removed-close", cx), close);
+
+        // An error takes its room from the list.
+        sheet.update(cx, |sheet, cx| {
+            sheet.error = Some("Not restored: its branch is checked out elsewhere".into());
+            cx.notify();
+        });
+        assert_eq!(bounds("removed-close", cx), close);
+        assert!(list(cx).bottom() < shown.bottom());
+
+        for _ in 0..39 {
+            cx.simulate_keystrokes("up");
+        }
+        let (row, shown) = (bounds("removed-row-0", cx), list(cx));
+        assert!(within(row, shown), "{row:?} in {shown:?}");
+    }
+
+    #[gpui::test]
+    fn a_short_removed_list_is_as_high_as_its_rows(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_removed(2, 0, 900., cx);
+        let last = bounds("removed-row-1", cx);
+        let list = sheet.read_with(cx, |sheet, _| sheet.scroll.bounds());
+        assert!(within(last, list));
+        assert!(list.bottom() - last.bottom() <= gpui::px(1.));
+        assert!(bounds("sheet-panel", cx).size.height < gpui::px(300.));
+    }
+
+    #[gpui::test]
+    fn landed_worktrees_are_one_line_until_it_is_chosen(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_removed(2, 3, 900., cx);
+        let list = |cx: &mut VisualTestContext| {
+            sheet.read_with(cx, |sheet, _| match &sheet.list {
+                List::Shown(list) => (list.rows.len(), list.folded.len(), list.folded_line()),
+                _ => panic!("not shown"),
+            })
+        };
+        assert_eq!(list(cx), (2, 3, "3 more, already on main".into()));
+        assert!(bounds("removed-more", cx).top() >= bounds("removed-row-1", cx).bottom());
+        // Past the last row is the line; ↵ there restores nothing.
+        cx.simulate_keystrokes("down down down enter");
+        assert_eq!(list(cx).0, 5);
+        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.selected), 2);
+        assert!(acted(cx).is_empty());
+        bounds("removed-row-4", cx);
+        assert!(cx.debug_bounds("removed-more").is_none());
+    }
+
+    #[gpui::test]
+    fn unfolding_a_long_list_brings_the_first_landed_row_into_view(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_removed(20, 20, 440., cx);
+        for _ in 0..20 {
+            cx.simulate_keystrokes("down");
+        }
+        cx.simulate_keystrokes("enter");
+        let row = bounds("removed-row-20", cx);
+        let list = sheet.read_with(cx, |sheet, _| sheet.scroll.bounds());
+        assert!(within(row, list), "{row:?} in {list:?}");
+    }
+
+    #[gpui::test]
+    fn with_every_worktree_landed_the_line_is_all_there_is(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_removed(0, 3, 900., cx);
+        sheet.read_with(cx, |sheet, _| {
+            let List::Shown(list) = &sheet.list else {
+                panic!("not shown")
+            };
+            assert_eq!(list.folded_line(), "3 removed worktrees, already on main");
+        });
+        let more = bounds("removed-more", cx).center();
+        cx.simulate_click(more, gpui::Modifiers::default());
+        bounds("removed-row-2", cx);
+        assert!(cx.debug_bounds("removed-more").is_none());
+    }
+
+    #[gpui::test]
+    fn a_long_review_keeps_its_buttons_in_view(cx: &mut TestAppContext) {
+        let paths = |kind: &str| (0..9).map(|i| format!("{kind}{i}.rs")).collect::<Vec<_>>();
+        let (_, cx) = mount_with(
+            cx,
+            inspection(serde_json::json!({
+                "path": "/w/a",
+                "branch": "a",
+                "token": "t1",
+                "changed": paths("c"),
+                "untracked": paths("u"),
+                "processes": [
+                    {"pid": 11, "start_us": 1, "name": "sleep", "cwd": "/w/a"},
+                ],
+            })),
+        );
+        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(440.)));
+        let panel = bounds("sheet-panel", cx);
+        let confirm = bounds("remove-confirm", cx);
+        assert!(within(confirm, panel), "{confirm:?} in {panel:?}");
+        assert!(panel.bottom() <= gpui::px(440.));
     }
 }

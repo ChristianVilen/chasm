@@ -1033,6 +1033,118 @@ fn a_snapshot_restores_staged_unstaged_untracked_and_unpushed_work() {
     assert!(snapshot::list(&sb.tools, &sb.root).unwrap().is_empty());
 }
 
+/// The branches of `snapshots` that landed on the project's base, and the
+/// base's name.
+fn landed(sb: &Sandbox, snapshots: &[snapshot::Snapshot]) -> Option<(Vec<String>, String)> {
+    let by = Instant::now() + Duration::from_secs(30);
+    let found = chasm_worktree::landed::landed(&sb.tools, &sb.project(), snapshots, by).unwrap()?;
+    let mut branches: Vec<String> = (snapshots.iter())
+        .filter(|s| found.references.contains(&s.reference))
+        .map(|s| s.branch.clone().unwrap())
+        .collect();
+    branches.sort();
+    Some((branches, found.base))
+}
+
+#[test]
+fn a_snapshot_landed_if_the_base_has_all_it_held() {
+    let sb = Sandbox::new("");
+    let lines = |first: &str, last: &str| {
+        let middle: String = (0..20).map(|n| format!("line {n}\n")).collect();
+        format!("{first}\n{middle}{last}\n")
+    };
+    let file = sb.root.join("file.txt");
+    fs::write(&file, lines("first", "last")).unwrap();
+    sb.git(&sb.root, &["add", "-A"]);
+    sb.git(&sb.root, &["commit", "-q", "-m", "file"]);
+    let commit = |dir: &Path, name: &str, text: &str| {
+        fs::write(dir.join(name), text).unwrap();
+        sb.git(dir, &["add", "-A"]);
+        sb.git(dir, &["commit", "-q", "-m", name]);
+    };
+    let names = [
+        "altered",
+        "empty",
+        "forwarded",
+        "half",
+        "merged",
+        "picked",
+        "rebased",
+        "same",
+        "staged",
+        "unmerged",
+        "untracked",
+    ];
+    let wt: std::collections::HashMap<&str, PathBuf> =
+        names.iter().map(|name| (*name, sb.created(name))).collect();
+
+    commit(&wt["forwarded"], "forwarded.txt", "f\n");
+    sb.git(&sb.root, &["merge", "-q", "--ff-only", "forwarded"]);
+    // On main the file has another first line by the time it is applied,
+    // so its blobs differ and only the change is the same.
+    commit(&wt["rebased"], "file.txt", &lines("first", "rebased"));
+    commit(&wt["picked"], "picked.txt", "p\n");
+    commit(&wt["half"], "half.txt", "h\n");
+    commit(&wt["altered"], "altered.txt", "a\n");
+    commit(&wt["unmerged"], "unmerged.txt", "u\n");
+    sb.git(
+        &wt["empty"],
+        &["commit", "-q", "--allow-empty", "-m", "nothing"],
+    );
+    commit(&sb.root, "file.txt", &lines("other", "last"));
+    for branch in ["rebased", "picked", "half"] {
+        sb.git(&sb.root, &["cherry-pick", branch]);
+    }
+    commit(&wt["half"], "more.txt", "m\n");
+    // The same subject and file, but not the same change.
+    commit(&sb.root, "altered.txt", "b\n");
+    sb.git(
+        &wt["merged"],
+        &["merge", "-q", "--no-ff", "unmerged", "-m", "merge"],
+    );
+    // At a commit main has, with files or an index of its own.
+    fs::write(wt["untracked"].join("notes.md"), "n\n").unwrap();
+    fs::write(wt["staged"].join("README"), "staged\n").unwrap();
+    sb.git(&wt["staged"], &["add", "README"]);
+    fs::write(wt["staged"].join("README"), "hello\n").unwrap();
+
+    for name in names {
+        let found = inspect::inspect(&sb.tools, &sb.project(), &wt[name]).unwrap();
+        sb.remove(&wt[name], found.token.as_ref().unwrap(), true)
+            .unwrap();
+    }
+    let mut listed = snapshot::list(&sb.tools, &sb.root).unwrap();
+    assert_eq!(listed.len(), names.len());
+    let all = ["empty", "forwarded", "picked", "rebased", "same"].map(str::to_owned);
+    assert_eq!(
+        landed(&sb, &listed),
+        Some((all.to_vec(), "main".to_owned()))
+    );
+
+    // One whose HEAD can't be read doesn't count, and leaves the others be.
+    let same = (listed.iter_mut()).find(|s| s.branch.as_deref() == Some("same"));
+    same.unwrap().head = Some("0123456789abcdef0123456789abcdef01234567".into());
+    assert_eq!(landed(&sb, &listed).unwrap().0, all[..4]);
+
+    // Nor does any without a base branch to compare with.
+    sb.git(&sb.root, &["branch", "-m", "main", "trunk"]);
+    assert_eq!(landed(&sb, &listed), None);
+    // The remote's copy of it is enough.
+    sb.git(
+        &sb.root,
+        &["update-ref", "refs/remotes/origin/main", "trunk"],
+    );
+    sb.git(
+        &sb.root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    assert_eq!(landed(&sb, &listed).unwrap().0, all[..4]);
+}
+
 #[test]
 fn removal_stops_for_a_file_written_after_the_inspection() {
     let sb = Sandbox::new("");

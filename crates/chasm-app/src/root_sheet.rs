@@ -466,19 +466,17 @@ impl Render for RootSheet {
             &self.focus,
             window,
             div()
+                .flex()
+                .items_center()
+                .gap(style::r(8.))
+                .child(icon(Icon::Folder, style::icon::I14).text_color(style::muted()))
+                .child(crate::sheet::title("Add project root", "", cx)),
+            div()
                 .debug_selector(|| "root-sheet".to_owned())
                 .children(crate::dev_control::maybe_target(|| "root-sheet"))
                 .flex()
                 .flex_col()
                 .gap(style::r(12.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(style::r(8.))
-                        .child(icon(Icon::Folder, style::icon::I14).text_color(style::muted()))
-                        .child(crate::sheet::title("Add project root", "", cx)),
-                )
                 .child(note(
                     "Chasm lists the Git repositories directly inside this folder.",
                     style::muted(),
@@ -491,8 +489,8 @@ impl Render for RootSheet {
                     ))
                 })
                 .children(self.preview_line())
-                .children(unwritten)
-                .child(buttons),
+                .children(unwritten),
+            buttons,
         )
         .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(RootSheetEvent::Dismissed)))
         .on_action(cx.listener(|this, _: &Confirm, _, cx| this.add(cx)))

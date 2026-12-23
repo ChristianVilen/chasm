@@ -427,12 +427,41 @@ pub(crate) fn picker_footer() -> gpui::Div {
         .text_color(style::faint())
 }
 
-/// The scrim and centered panel of a sheet.
+/// How far what a sheet holds sits from its panel's sides.
+pub(crate) const INSET: gpui::Rems = style::r(18.);
+
+/// The scrim and centered panel of a sheet: `head`, its title, above
+/// `body` and `foot`, its buttons. In a window too low for all of it, the
+/// body scrolls and the other two stay in view.
 pub(crate) fn sheet(
     key_context: &'static str,
     focus: &FocusHandle,
     window: &Window,
-    content: impl IntoElement,
+    head: impl IntoElement,
+    body: impl IntoElement,
+    foot: impl IntoElement,
+) -> gpui::Stateful<gpui::Div> {
+    let body = chasm_ui::scroll_edges::shaded(
+        div()
+            .id("sheet-body")
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(INSET)
+            .child(body),
+    );
+    sheet_around(key_context, focus, window, head, body, foot)
+}
+
+/// A [`sheet`] whose `middle` does its own scrolling, such as a bordered
+/// list: it reaches the panel's sides, and has to shrink (`min_h_0`) when
+/// the panel is at its full height.
+pub(crate) fn sheet_around(
+    key_context: &'static str,
+    focus: &FocusHandle,
+    window: &Window,
+    head: impl IntoElement,
+    middle: impl IntoElement,
+    foot: impl IntoElement,
 ) -> gpui::Stateful<gpui::Div> {
     let max_h = window.viewport_size().height * 0.8;
     modal_shell(
@@ -448,17 +477,15 @@ pub(crate) fn sheet(
         },
         window,
         |panel| {
-            chasm_ui::scroll_edges::shaded(
-                panel
-                    .max_h(max_h)
-                    .overflow_y_scroll()
-                    .gap(style::r(12.))
-                    .px(style::r(18.))
-                    .py(style::r(16.))
-                    .child(content),
-            )
-            .rounded(style::radius::R12)
-            .into_any_element()
+            panel
+                .debug_selector(|| "sheet-panel".to_owned())
+                .max_h(max_h)
+                .gap(style::r(12.))
+                .py(style::r(16.))
+                .child(div().flex_none().px(INSET).child(head))
+                .child(middle)
+                .child(div().flex_none().px(INSET).child(foot))
+                .into_any_element()
         },
     )
 }

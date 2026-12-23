@@ -32,9 +32,11 @@
               "branch": "fix-rounding",
               "removed_ms": 1796558400000,
               "reason": "Merged",
-              "pr": "https://github.com/acme/chasm/pull/482"
+              "pr": "https://github.com/acme/chasm/pull/482",
+              "landed": true
             }
-          ]
+          ],
+          "base": "main"
         }
       }
     }
