@@ -208,7 +208,10 @@ impl ChangesView {
                 self.set_scope(wanted.scope, cx);
             }
         }
-        if let Some(changes) = self.timeline.emptied.take()
+        // One read before the files were may not know of the commit yet.
+        let older = again && self.timeline.history().is_some_and(dirty);
+        if !older
+            && let Some(changes) = self.timeline.emptied.take()
             && *self.scope_picked() == (ChangeScope::Uncommitted {})
         {
             self.listed(changes, cx);
@@ -385,15 +388,19 @@ impl ChangesView {
     }
 
     /// Whether the uncommitted changes going may be a commit's doing, which
-    /// the history being read will tell: `changes` wait for it.
-    pub(super) fn await_history(&mut self, changes: &Changes) -> bool {
-        let wait = *self.scope_picked() == (ChangeScope::Uncommitted {})
+    /// a history read after `changes` will tell: they wait for it.
+    pub(super) fn await_history(&mut self, changes: &Changes, cx: &mut Context<Self>) -> bool {
+        let gone = *self.scope_picked() == (ChangeScope::Uncommitted {})
             && self.next.is_none()
             && changes.files.is_empty()
-            && !self.files().is_empty()
-            && (self.timeline.req.is_some() || self.acting.history_due());
-        if wait {
-            self.timeline.emptied = Some(changes.clone());
+            && !self.files().is_empty();
+        let wait = gone
+            && (self.timeline.req.is_some()
+                || self.acting.history_due()
+                || self.timeline.history().is_some_and(dirty));
+        self.timeline.emptied = wait.then(|| changes.clone());
+        if wait && !self.acting.history_due() {
+            self.read_history(cx);
         }
         wait
     }

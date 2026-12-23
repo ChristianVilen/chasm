@@ -1171,7 +1171,7 @@ impl ChangesView {
             }
             self.acting.listing_told();
             match &fetched.body {
-                Ok(FetchBody::Changes { changes }) if self.await_history(changes) => {}
+                Ok(FetchBody::Changes { changes }) if self.await_history(changes, cx) => {}
                 Ok(FetchBody::Changes { changes }) => self.listed(changes.clone(), cx),
                 Ok(other) => self.failed(format!("chasmd answered {other:?}")),
                 Err(e) => self.failed(fetch_error(e)),

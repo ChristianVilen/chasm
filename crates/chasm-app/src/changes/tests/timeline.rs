@@ -91,6 +91,11 @@ pub(super) fn told(
     cx: &mut VisualTestContext,
 ) {
     state_told(view, cx);
+    told_asked(view, history, cx);
+}
+
+/// The history already asked for is `history`.
+fn told_asked(view: &Entity<ChangesView>, history: WorktreeHistory, cx: &mut VisualTestContext) {
     let req = view.read_with(cx, |view, _| view.timeline.asked());
     let history = Box::new(history);
     let body = Ok(FetchBody::WorktreeHistory { history });
@@ -250,6 +255,76 @@ fn what_was_uncommitted_is_followed_to_its_commit(cx: &mut TestAppContext) {
     listed_files(&view, &["a.txt"], cx);
     reread(&view, history(3, 0), cx);
     assert_eq!(picked(&view, cx), ChangeScope::Branch {});
+}
+
+/// The history can be read just before a commit and the files just after
+/// it: nothing is taken down on the word of the files alone.
+#[gpui::test]
+fn a_history_older_than_the_files_is_read_again(cx: &mut TestAppContext) {
+    let (view, cx) = panel(history(2, 1), cx);
+    view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
+    listed_files(&view, &["a.txt"], cx);
+    patched_a(&view, &["+one", "+two"], cx);
+
+    reread(&view, history(2, 1), cx);
+    listed_files(&view, &[], cx);
+    view.read_with(cx, |view, _| assert_eq!(view.files().len(), 1));
+    told(&view, history(3, 0), cx);
+    assert_eq!(picked(&view, cx), one(102));
+    view.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.patches.get("a.txt"),
+            Some(Patch::Ready { .. })
+        ));
+    });
+}
+
+/// Nor on the word of a history already asked for when they were read.
+#[gpui::test]
+fn a_history_asked_for_before_the_files_is_not_the_last_word(cx: &mut TestAppContext) {
+    let (view, cx) = panel(history(2, 1), cx);
+    view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
+    listed_files(&view, &["a.txt"], cx);
+    patched_a(&view, &["+one", "+two"], cx);
+
+    view.update(cx, |view, cx| view.moved_on(cx));
+    state_told(&view, cx);
+    listed_files(&view, &[], cx);
+    told_asked(&view, history(2, 1), cx);
+    view.read_with(cx, |view, _| assert_eq!(view.files().len(), 1));
+    told(&view, history(3, 0), cx);
+    assert_eq!(picked(&view, cx), one(102));
+    view.read_with(cx, |view, _| assert_eq!(view.files().len(), 1));
+}
+
+/// The files are believed once a history read after them has been told.
+#[gpui::test]
+fn files_gone_are_believed_after_the_history_is_read_again(cx: &mut TestAppContext) {
+    let (view, cx) = panel(history(2, 1), cx);
+    view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
+    listed_files(&view, &["a.txt"], cx);
+    reread(&view, history(2, 1), cx);
+    listed_files(&view, &[], cx);
+    told(&view, history(2, 1), cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.files().is_empty());
+        assert!(view.timeline.asked().is_none());
+    });
+}
+
+/// Files listed since those found gone are not taken down for them.
+#[gpui::test]
+fn files_back_before_the_history_is_read_stay(cx: &mut TestAppContext) {
+    let (view, cx) = panel(history(2, 1), cx);
+    view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
+    listed_files(&view, &["a.txt"], cx);
+    reread(&view, history(2, 1), cx);
+    listed_files(&view, &[], cx);
+    view.update(cx, |view, cx| view.refresh_files(cx));
+    state_told(&view, cx);
+    listed_files(&view, &["b.txt"], cx);
+    told_asked(&view, history(2, 1), cx);
+    view.read_with(cx, |view, _| assert_eq!(view.files()[0].path, "b.txt"));
 }
 
 #[gpui::test]
