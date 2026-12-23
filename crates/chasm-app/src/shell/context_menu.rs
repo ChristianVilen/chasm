@@ -240,7 +240,7 @@ impl Shell {
                 if let Some(file) = entry.program() {
                     bar.row(file)?;
                 }
-                let connected = self.hub.read(cx).state().connected();
+                let connected = self.local_hub.read(cx).state().connected();
                 Some(menu::status_bar_menu(entry.program().is_some(), connected))
             }
             MenuTarget::Sort => Some(menu::sort_menu(self.sidebar_order().sort)),

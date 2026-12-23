@@ -810,7 +810,10 @@ pub struct Shell {
     pub(crate) project_icons: sidebar::project_icon::ProjectIcons,
     /// The window's bottom bar, drawn only when what it shows changes.
     status_bar: Entity<StatusBar>,
-    /// The user's own items in it.
+    /// This machine's chasmd, whichever host the shell is of: the status
+    /// bar is of this machine.
+    local_hub: Entity<SyncHub>,
+    /// The user's own items in the status bar.
     status_topic: Lease,
     /// When a plan usage window next resets, and the wait for it.
     status_reset: Option<(i64, Task<()>)>,
@@ -882,12 +885,20 @@ impl Shell {
         if is_local && active_host {
             window.focus(&focus, cx);
         }
-        let (index, workspace, jobs, status_topic) = hub.update(cx, |hub, cx| {
+        let local_hub = match HostRegistry::try_global(cx) {
+            Some(hosts) if !is_local => hosts.read(cx).local().hub().clone(),
+            _ => hub.clone(),
+        };
+        let status_topic = local_hub.update(cx, |hub, cx| hub.acquire(Topic::StatusBar {}, cx));
+        if !is_local {
+            cx.observe(&local_hub, |this, _, cx| this.status_items_changed(cx))
+                .detach();
+        }
+        let (index, workspace, jobs) = hub.update(cx, |hub, cx| {
             (
                 hub.acquire(Topic::Index {}, cx),
                 hub.acquire(Topic::Workspace {}, cx),
                 hub.acquire(Topic::Jobs {}, cx),
-                hub.acquire(Topic::StatusBar {}, cx),
             )
         });
         // Folds changed while chasmd was away are stored once it's back.
@@ -1264,6 +1275,7 @@ impl Shell {
             sidebar_rev: 0,
             project_icons: Default::default(),
             status_bar,
+            local_hub,
             status_topic,
             status_reset: None,
             index_seen: (false, 0),
@@ -1308,6 +1320,7 @@ impl Shell {
             cx.stop_active_drag(window);
         } else {
             self.focus_selected = true;
+            self.status_items_changed(cx);
         }
         self.sync_showing(cx);
         self.sync_jobs_watch(cx);
@@ -1575,6 +1588,7 @@ struct LocalStatusOverride {
     live: Option<usize>,
     resources: Option<crate::resources::StatusItem>,
     plugin_problem: Option<String>,
+    layout: chasm_config::BarLayout,
 }
 
 /// Pure description of a connection banner for unit testing and rendering.
@@ -1683,6 +1697,7 @@ impl Shell {
             state.live = ov.live;
             state.resources = ov.resources;
             state.plugin_problem = ov.plugin_problem;
+            state.layout = ov.layout;
             state.update = crate::updates::Updates::try_global(cx)
                 .and_then(|u| u.read(cx).item())
                 .filter(|_| state.conn != status_bar::Conn::Superseded);
@@ -5745,7 +5760,7 @@ pub(crate) fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::
 #[derive(Clone, Debug)]
 pub(crate) enum SettingsRequest {
     General,
-    ProjectRoots,
+    Section(crate::settings::Section),
     AddProjectRoot,
     Server(crate::hosts::ServerId),
     AddServer,
@@ -5772,6 +5787,11 @@ pub(crate) enum WindowEvent {
     ReconnectServer(crate::hosts::ServerId),
     OpenLocalSession(SessionId),
     OpenLocalWorktree(WorktreeRef),
+    /// Opens the program of a status bar item, at this path on this
+    /// machine, in the editor.
+    EditProgram(String),
+    /// Opens a chat on this machine to repair a broken status bar item.
+    FixStatusItem(status_bar::bar::Failure),
     OpenSettings(SettingsRequest),
     SettingsClosed,
     ClearSettingsReturn,
@@ -6132,6 +6152,16 @@ impl Root {
                 }
                 cx.notify();
             }
+            WindowEvent::EditProgram(path) => {
+                let _ = self.activate_host(HostId::Local, window, cx);
+                let shell = self.shell().clone();
+                shell.update(cx, |s, cx| s.edit_program(path.clone(), cx));
+            }
+            WindowEvent::FixStatusItem(failure) => {
+                let _ = self.activate_host(HostId::Local, window, cx);
+                let shell = self.shell().clone();
+                shell.update(cx, |s, cx| s.ask_to_fix(failure, cx));
+            }
             WindowEvent::OpenSettings(req) => {
                 self.open_settings_on_local(req.clone(), window, cx);
             }
@@ -6172,7 +6202,7 @@ impl Root {
         let local = self.shell().clone();
         local.update(cx, |s, cx| match req {
             SettingsRequest::General => s.open_settings(window, cx),
-            SettingsRequest::ProjectRoots => s.open_project_roots(window, cx),
+            SettingsRequest::Section(section) => s.open_settings_at(section, window, cx),
             SettingsRequest::AddProjectRoot => s.add_project_root(window, cx),
             SettingsRequest::Server(server_id) => s.open_server_settings(server_id, window, cx),
             SettingsRequest::AddServer => s.add_server(window, cx),
@@ -6836,6 +6866,7 @@ impl Render for Root {
                 resources: local_res,
                 plugin_problem: local_daemon
                     .and_then(|d| d.plugin_problem.as_deref().map(str::to_owned)),
+                layout: local_shell.bar_layout.clone(),
             }
         });
         let sidebar_override = if multi_host {
@@ -8485,6 +8516,74 @@ pub(crate) mod tests {
         let shown_conn = remote_shell.read_with(cx, |s, cx| s.status_bar.read(cx).state().conn);
         assert_eq!(shown_conn, crate::status_bar::Conn::Connected);
 
+        // So are its layout, its items and what is done to them.
+        let entry = chasm_config::BarEntry::Program("load.py".into());
+        local_shell.update(cx, |s, cx| {
+            s.bar_layout.left = vec![entry.clone()];
+            cx.notify();
+        });
+        let handle = local_hub.read_with(cx, |h, _| h.handle(&Topic::StatusBar {}).unwrap());
+        let sub = chasm_protocol::SubId(9);
+        let row = chasm_protocol::StatusItemRow {
+            file: "load.py".into(),
+            path: "/Users/me/.config/chasm/statusbar/load.py".into(),
+            state: chasm_protocol::StatusItemState::Running { since_ms: 0 },
+            picture: None,
+            printed_ms: None,
+            warnings: Vec::new(),
+        };
+        let body = chasm_protocol::TopicSnapshot::StatusBar {
+            rows: vec![Row::StatusItem(Box::new(row))],
+        };
+        local_hub.update(cx, |hub, cx| {
+            let msg = chasm_protocol::ServerMsg::Snapshot { sub, seq: 0, body };
+            let events = vec![
+                Event::Resubscribed { handle, sub },
+                Event::Topic { handle, msg },
+            ];
+            hub.apply_events(events, cx)
+        });
+        win.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.run_until_parked();
+        remote_shell.read_with(cx, |s, cx| {
+            let bar = s.status_bar.read(cx);
+            assert_eq!(bar.state().layout.left, std::slice::from_ref(&entry));
+            assert!(bar.row("load.py").is_some());
+        });
+        // The user is at none of this machine's worktrees.
+        local_hub.read_with(cx, |h, _| {
+            assert_eq!(h.status_focuses().last(), Some(&Default::default()));
+        });
+        win.update(cx, |_, window, cx| {
+            remote_shell.update(cx, |s, cx| {
+                let pick = crate::sidebar::menu::StatusPick::TurnOff;
+                s.status_bar_picked(entry.clone(), pick, window, cx);
+            });
+        })
+        .unwrap();
+        let arranged = |hub: &gpui::Entity<crate::sync::SyncHub>, cx: &mut gpui::TestAppContext| {
+            hub.read_with(cx, |h, _| {
+                (h.acted().iter())
+                    .any(|(_, action)| matches!(action, Action::ArrangeStatusBar { .. }))
+            })
+        };
+        assert!(arranged(&local_hub, cx));
+        assert!(!arranged(&remote_hub, cx));
+        // Its program is opened from this machine's shell.
+        win.update(cx, |_, window, cx| {
+            remote_shell.update(cx, |s, cx| {
+                let pick = crate::sidebar::menu::StatusPick::Open;
+                s.status_bar_picked(entry.clone(), pick, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        win.update(cx, |root, window, cx| {
+            assert_eq!(root.active_host(), &HostId::Local);
+            root.activate_host(remote_id.clone(), window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
         // Opening Settings while disconnected remote host is active opens on HostId::Local.
         win.update(cx, |_, window, cx| {
             remote_shell.update(cx, |s, cx| s.open_settings(window, cx));

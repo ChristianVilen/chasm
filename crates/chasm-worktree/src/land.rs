@@ -504,8 +504,8 @@ pub fn merge(
 
 /// Resolves the merge target for `branch`: `into`, else a recorded
 /// `chasm-parent-branch` (strict local ref, failing instead of falling back
-/// to `main` if vanished), else `workmux-base` when it resolves to a local
-/// branch, else the main branch.
+/// to `main` if vanished), else the recorded base (`chasm-base`, or
+/// `workmux-base`) when it resolves to a local branch, else the main branch.
 pub(crate) fn target_branch(
     tools: &Tools,
     project: &Project,

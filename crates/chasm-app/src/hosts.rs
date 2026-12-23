@@ -2524,6 +2524,7 @@ mod tests {
                     | ClientMsg::ShutdownForUpgrade { .. }
                     | ClientMsg::Ctl { .. }
                     | ClientMsg::Focused {}
+                    | ClientMsg::StatusFocus { .. }
                     | ClientMsg::WatchJobs { .. }
                     | ClientMsg::Showing { .. }
                     | ClientMsg::BrowserReply { .. } => {}
@@ -2813,6 +2814,7 @@ mod tests {
                                 len: 0,
                                 older: None,
                             },
+                            Topic::StatusBar {} => TopicSnapshot::StatusBar { rows: Vec::new() },
                         };
                         events.push(chasm_client::Event::Resubscribed { handle, sub });
                         events.push(chasm_client::Event::Topic {

@@ -1126,6 +1126,7 @@ mod host_tests {
             open_request_ids: Vec::new(),
             created_ms: 0,
             last_activity_ms: 0,
+            usage_limit: None,
         };
         let local = content::content(&row, &HashMap::new(), &AttentionReason::Question {}, None);
         let remote = content::content_for_host(

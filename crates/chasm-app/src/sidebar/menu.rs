@@ -1687,7 +1687,8 @@ pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> 
     let mut items = Vec::new();
     if let Some(label) = file.whole {
         let key = crate::changes::WHOLE_KEY.to_owned();
-        items.push(match file.exists {
+        // chasmd reads the file, so it opens whole from a server too.
+        items.push(match file.exists || remote {
             true => item(label, Some(key), Pick::OpenWhole),
             false => disabled(label, gone(), Pick::OpenWhole),
         });

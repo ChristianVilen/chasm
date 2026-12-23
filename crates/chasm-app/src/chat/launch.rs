@@ -3772,6 +3772,7 @@ mod tests {
             cwd: "/local/demo-repo".into(),
             worktrees: Vec::new(),
             setup: None,
+            limit: None,
         };
         let issues = cx.update(|cx| validate_destination_for_host(&dest, &facts, &[], cx));
         assert!(issues.iter().any(|m| m.contains("offline")), "{issues:?}");
@@ -3837,6 +3838,7 @@ mod tests {
                 icon: None,
                 images: Vec::new(),
                 github: None,
+                worktrees_unread: false,
             });
             local_hub.update(cx, |h, cx| {
                 h.apply_events(
@@ -3912,6 +3914,7 @@ mod tests {
             cwd: "/srv/ledger".into(),
             worktrees: Vec::new(),
             setup: None,
+            limit: None,
         };
         let existing_dest = || CrossHostDestination {
             host: HostId::Local,

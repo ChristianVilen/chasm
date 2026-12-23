@@ -4,8 +4,11 @@
 //! command in a popup on the chat's machine; chasmd looks again at which
 //! agents can run when that ends and when the window becomes active.
 
+use std::collections::HashSet;
+
+use chasm_client::View;
 use chasm_model::Harness;
-use chasm_protocol::{Action, Availability};
+use chasm_protocol::{Action, Availability, Row, SessionStatus};
 use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, ClipboardItem, Context, Div, SharedString, Window, div, prelude::*};
 
@@ -13,6 +16,7 @@ use super::facts::Facts;
 use super::ui::text_button;
 use super::{ChatView, InstallAgent, Mode};
 use crate::harness::{CHOICES, FALLBACKS, mark, pick};
+use crate::hosts::HostRegistry;
 use crate::style;
 use crate::style::Typed as _;
 
@@ -39,17 +43,28 @@ pub(super) fn step(availability: &Availability, posix: bool) -> Option<Step> {
     })
 }
 
-/// The agents to list, in order: the user's own `order`, as it is, if
-/// they set one.
-fn listed(order: Option<&[Harness]>) -> Vec<Harness> {
-    order.unwrap_or(&FALLBACKS).to_vec()
+/// The agents to list, in order: `order`, the user's own, as it is; else
+/// those in `used`, then the others.
+fn listed(order: Option<&[Harness]>, used: &HashSet<Harness>) -> Vec<Harness> {
+    if let Some(order) = order {
+        return order.to_vec();
+    }
+    let mut all = FALLBACKS.to_vec();
+    all.sort_by_key(|h| !used.contains(h));
+    all
 }
 
-/// The note's line.
-fn title(can_set_up: bool) -> &'static str {
-    match can_set_up {
+/// The note's line, with the name of the server the agents run on if they
+/// run on one.
+fn title(server: Option<&str>, can_set_up: bool) -> String {
+    let what = match can_set_up {
         true => "Choose an agent to set up",
-        false => "No agent can run here",
+        false => "No agent can run",
+    };
+    match (server, can_set_up) {
+        (Some(server), _) => format!("{what} on {server}"),
+        (None, true) => what.to_owned(),
+        (None, false) => format!("{what} here"),
     }
 }
 
@@ -87,15 +102,23 @@ impl ChatView {
         if !none_ready(facts) {
             return None;
         }
+        let remote = self.is_remote(cx);
         let order = self.agent_order(cx);
-        let steps: Vec<_> = listed(order.as_deref())
+        let steps: Vec<_> = listed(order.as_deref(), &self.used_here(cx))
             .into_iter()
             .filter_map(|h| {
-                let step = step(&facts.availability(h), !cfg!(windows))?;
+                let step = step(&facts.availability(h), remote || !cfg!(windows))?;
                 Some((h, step))
             })
             .collect();
         let can_set_up = steps.iter().any(|(_, s)| !matches!(s, Step::Blocked(_)));
+        let host = self.host_id(cx);
+        let server = remote.then(|| {
+            HostRegistry::try_global(cx).map_or_else(
+                || "the server".to_owned(),
+                |r| r.read(cx).host_display_name(&host).to_owned(),
+            )
+        });
         // Where chasmd looked, for an agent installed somewhere else.
         let searched = CHOICES
             .into_iter()
@@ -137,7 +160,12 @@ impl ChatView {
                         .pl(style::space::S8)
                         .pb(style::space::S4)
                         .text_color(style::text2())
-                        .child(div().flex_1().min_w_0().child(title(can_set_up)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(title(server.as_deref(), can_set_up)),
+                        )
                         .child(check),
                 )
                 .children(
@@ -263,6 +291,23 @@ impl ChatView {
         });
     }
 
+    /// The agents with sessions that ran on this computer, for a chat on a server;
+    /// none for one here, where no agent can run.
+    fn used_here(&self, cx: &gpui::App) -> HashSet<Harness> {
+        let Some((hub, lease)) = &self.local_index else {
+            return HashSet::new();
+        };
+        match hub.read(cx).view(lease) {
+            Some((View::Index(rows), _)) => (rows.values())
+                .filter_map(|row| match row {
+                    Row::Session(s) if s.status != SessionStatus::New {} => Some(s.harness),
+                    _ => None,
+                })
+                .collect(),
+            _ => HashSet::new(),
+        }
+    }
+
     /// Asks chasmd to look again at which harnesses can run, saying so
     /// meanwhile if the user `asked`.
     pub(super) fn recheck(&mut self, asked: bool, cx: &mut Context<Self>) {
@@ -344,10 +389,15 @@ mod tests {
     }
 
     #[test]
-    fn agents_are_listed_in_the_users_order_if_set() {
-        assert_eq!(listed(None), FALLBACKS);
+    fn agents_used_here_come_first_unless_the_user_ordered_them() {
+        let none = HashSet::new();
+        assert_eq!(listed(None, &none), FALLBACKS);
+        let used = HashSet::from([Harness::OpenCode, Harness::Pi]);
+        let shown = listed(None, &used);
+        assert_eq!(shown[..2], [Harness::Pi, Harness::OpenCode]);
+        assert_eq!(shown.len(), FALLBACKS.len());
         let order = [Harness::Codex, Harness::Claude];
-        assert_eq!(listed(Some(&order)), order);
+        assert_eq!(listed(Some(&order), &used), order);
     }
 
     #[test]
@@ -364,8 +414,13 @@ mod tests {
     }
 
     #[test]
-    fn the_title_says_whether_an_agent_can_be_set_up() {
-        assert_eq!(title(true), "Choose an agent to set up");
-        assert_eq!(title(false), "No agent can run here");
+    fn the_title_names_only_a_server() {
+        assert_eq!(title(None, true), "Choose an agent to set up");
+        assert_eq!(
+            title(Some("build"), true),
+            "Choose an agent to set up on build"
+        );
+        assert_eq!(title(None, false), "No agent can run here");
+        assert_eq!(title(Some("build"), false), "No agent can run on build");
     }
 }

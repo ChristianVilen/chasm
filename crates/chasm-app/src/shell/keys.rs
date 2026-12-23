@@ -1163,6 +1163,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.host.id().is_local() {
+            cx.emit(super::WindowEvent::OpenSettings(
+                super::SettingsRequest::Section(section),
+            ));
+            return;
+        }
         self.open_settings(window, cx);
         if let Some(open) = &self.settings {
             open.view.update(cx, |page, cx| page.show(section, cx));
@@ -1171,12 +1177,6 @@ impl Shell {
 
     /// Shows the settings page at the project roots.
     pub(super) fn open_project_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.host.id().is_local() {
-            cx.emit(super::WindowEvent::OpenSettings(
-                super::SettingsRequest::ProjectRoots,
-            ));
-            return;
-        }
         self.open_settings_at(crate::settings::Section::Projects, window, cx);
     }
 

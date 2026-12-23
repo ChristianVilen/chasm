@@ -35,7 +35,7 @@ fn fix_prompt(failure: &Failure) -> String {
 impl Shell {
     /// Hands the items on as chasmd has them now.
     pub(super) fn status_items_changed(&mut self, cx: &mut Context<Self>) {
-        let hub = self.hub.clone();
+        let hub = self.local_hub.clone();
         let hub = hub.read(cx);
         let Some((View::StatusBar(rows), _)) = hub.view(&self.status_topic) else {
             return;
@@ -49,8 +49,15 @@ impl Shell {
             .update(cx, |bar, cx| bar.set_items(&rows, connected, cx));
     }
 
-    /// Tells chasmd where the user is, for the items that ask.
+    /// Tells this machine's chasmd where the user is, for the items that
+    /// ask: nowhere it has while they are on a server.
     pub(super) fn tell_focus(&self, cx: &mut Context<Self>) {
+        if !self.active_host {
+            return;
+        }
+        if !self.host.id().is_local() {
+            return (self.local_hub).update(cx, |hub, _| hub.status_focus(Focus::default()));
+        }
         if !self.loaded || !self.workspace_loaded {
             return;
         }
@@ -98,7 +105,7 @@ impl Shell {
             (StatusPick::Open, Some(file)) => {
                 let row = self.status_bar.read(cx).row(file);
                 if let Some(path) = row.map(|r| r.path.clone()) {
-                    self.edit_file(path.into(), None, None, cx);
+                    self.edit_program(path, cx);
                 }
             }
             (StatusPick::Restart, Some(file)) => {
@@ -156,15 +163,18 @@ impl Shell {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<String>, &mut Context<Self>) + 'static,
     ) {
-        if !self.hub.read(cx).state().connected() {
+        if !self.local_hub.read(cx).state().connected() {
             return self.hint("chasmd isn't connected.", cx);
         }
-        self.act_then(action, cx, |this, _, result, cx| {
-            let refused = match result {
-                ActResult::Rejected { reason } => Some(describe(&reason).to_string()),
-                ActResult::Done { .. } => None,
-            };
-            then(this, refused, cx)
+        let this = cx.weak_entity();
+        self.local_hub.update(cx, |hub, _| {
+            hub.act_then(action, this, |this: &mut Self, _, result, cx| {
+                let refused = match result {
+                    ActResult::Rejected { reason } => Some(describe(&reason).to_string()),
+                    ActResult::Done { .. } => None,
+                };
+                then(this, refused, cx)
+            })
         });
     }
 
@@ -173,9 +183,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// Opens an item's program, which is on this machine, in the editor.
+    pub(super) fn edit_program(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.host.id().is_local() {
+            return cx.emit(WindowEvent::EditProgram(path));
+        }
+        self.edit_file(path.into(), None, None, cx);
+    }
+
     /// Opens a chat whose prompt, left for the user to send, asks to repair
-    /// a broken item.
-    fn ask_to_fix(&mut self, failure: &Failure, cx: &mut Context<Self>) {
+    /// a broken item. It is on this machine, where the program is.
+    pub(super) fn ask_to_fix(&mut self, failure: &Failure, cx: &mut Context<Self>) {
+        if !self.host.id().is_local() {
+            return cx.emit(WindowEvent::FixStatusItem(failure.clone()));
+        }
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; no agent can start now.", cx);
         }

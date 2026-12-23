@@ -259,11 +259,6 @@ pub fn recreate(
     })
 }
 
-/// Whether local branch `branch` exists in the repository at `root`.
-pub fn branch_exists(tools: &Tools, root: &Path, branch: &str) -> Result<bool, String> {
-    git::branch_exists(tools, root, branch).map_err(String::from)
-}
-
 /// Verifies that the parent worktree at `start` is on an existing local
 /// branch with no uncommitted changes or in-progress git operation, returning
 /// that branch name so a remote coordinator's worker can branch from it.

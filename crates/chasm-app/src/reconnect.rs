@@ -406,6 +406,7 @@ mod tests {
             parent: None,
             model: None,
             subagents: Vec::new(),
+            usage_limit: None,
         }
     }
 

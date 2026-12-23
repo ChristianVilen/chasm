@@ -36,9 +36,9 @@ fn listed_as(
 }
 
 fn labels(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<Option<&'static str>> {
-    view.read_with(cx, |view, _| {
+    view.read_with(cx, |view, cx| {
         (0..view.files().len())
-            .map(|index| view.file_target(index).unwrap().whole)
+            .map(|index| view.file_target(index, cx).unwrap().whole)
             .collect()
     })
 }

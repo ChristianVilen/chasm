@@ -334,6 +334,9 @@ pub struct ChatView {
     setup_copied: Option<chasm_model::Harness>,
     /// Whether the window was active when last told.
     window_was_active: bool,
+    /// For a chat on a server, this computer's `Index`, for the agents
+    /// used here.
+    local_index: Option<(Entity<SyncHub>, Lease)>,
     /// `None` until the `Index` lists the session.
     facts: Option<Facts>,
     /// The lease on the main transcript.
@@ -829,6 +832,14 @@ impl ChatView {
             _observe: cx.observe(lease.cell(), |_, _, cx| cx.notify()),
             lease,
         };
+        let local_index = (!hub.read(cx).host().is_local())
+            .then(|| crate::hosts::HostRegistry::try_global(cx))
+            .flatten()
+            .map(|r| r.read(cx).local().hub().clone())
+            .map(|local| {
+                let lease = local.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
+                (local, lease)
+            });
         let editor = Self::new_editor(session, mode, &actions, window, cx);
         let typed_len = editor.read(cx).text().len();
         let main = Self::hold(&hub, timeline(session, ScopeId::Main {}), cx);
@@ -946,6 +957,7 @@ impl ChatView {
             awaits_agent: false,
             setup_copied: None,
             window_was_active: window.is_window_active(),
+            local_index,
             facts: None,
             main,
             model: ChatModel::default(),
