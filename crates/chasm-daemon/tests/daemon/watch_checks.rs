@@ -1,4 +1,4 @@
-//! Watch checks run on chasmd's clock: a confirmed watch checks at once
+//! Watch checks run on chasmd's clock: an added watch checks at once
 //! and commits its finding, without a turn of its session.
 
 use crate::support;
@@ -102,24 +102,18 @@ fn a_watch_without_a_model_reports_a_changed_page() {
         limits: WatchLimits::default(),
         caveats: vec![],
     };
-    let (watch, rev) = match app.act(Action::ProposeWatch {
+    let watch = match app.act(Action::AddWatch {
         session,
         proposal: Box::new(proposal),
         replaces: None,
         from: None,
     }) {
         ActResult::Done {
-            created: Some(Created::Watch { id, rev }),
+            created: Some(Created::Watch { id }),
             ..
-        } => (id, rev),
+        } => id,
         other => panic!("{other:?}\n{}", live.log()),
     };
-    let confirmed = app.act(Action::ConfirmWatch {
-        session,
-        watch: watch.clone(),
-        rev,
-    });
-    assert!(matches!(confirmed, ActResult::Done { .. }), "{confirmed:?}");
     // The first check records the page silently.
     wait_until("the first check", || runs(&mut app, session, &watch) == 1);
     assert!(findings(&mut app, session).is_empty());

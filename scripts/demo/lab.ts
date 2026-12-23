@@ -59,7 +59,7 @@ export function prepareLab(fixture: string): Lab {
     `head -n 1 ${at("name")}`,
   ]);
   // Stands for the model that checks watches: every check's first record
-  // matches. The fixture's `issues` is a lookup program to propose watches
+  // matches. The fixture's `issues` is a lookup program to add watches
   // with, by its full path; it always lists the same one record, so a watch
   // shows a match only with the FirstQualifying trigger. To show other
   // checks, write the fixture's `fake/watch-feed` (the lookup's output) and

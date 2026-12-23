@@ -128,7 +128,7 @@ mod tests {
 
     use super::*;
     use crate::command::{LIVE_FINDING_ITEMS, LIVE_FINDINGS, control};
-    use crate::watches::store::{self, Card};
+    use crate::watches::store::Card;
 
     /// A session stored in a fresh database.
     fn session(db: &Connection) -> SessionId {
@@ -149,7 +149,12 @@ mod tests {
     /// A watch of `session`.
     fn watch(db: &Connection, session: SessionId) -> String {
         let id = ulid::Ulid::generate().to_string();
-        store::insert_draft(db, &id, &session.to_string(), "{}", 0).unwrap();
+        db.execute(
+            "INSERT INTO watches (id, session, spec, state, created_ms) \
+             VALUES (?1, ?2, '{}', 'active', 0)",
+            [&id, &session.to_string()],
+        )
+        .unwrap();
         id
     }
 
@@ -176,6 +181,7 @@ mod tests {
             ],
             changed: false,
             ended: false,
+            paused: None,
         };
         db.execute(
             "INSERT INTO watch_findings (watch, run_id, at_ms, body) VALUES (?1, \

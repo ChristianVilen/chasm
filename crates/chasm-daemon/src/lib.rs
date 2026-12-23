@@ -402,15 +402,18 @@ impl Daemon {
         let mut conn = db::open(&paths.data_dir.join(db::DB_FILE))
             .map_err(|e| other("cannot open the database", &e))?;
         let epoch = db::bump_epoch(&conn).map_err(|e| other("cannot raise the epoch", &e))?;
+        // Read first: the engine and History resolve profiles from it.
+        let settings = Arc::new(config::Settings::load(paths.channel.as_str()));
         // No check can be running yet: a claim still open is a previous
         // chasmd's.
-        watches::store::recover(&mut conn, now_ms())
+        let found = |tx: &rusqlite::Connection, session: &str| {
+            watches::wake::found_in(tx, &settings.config(), &paths, session)
+        };
+        watches::store::recover(&mut conn, now_ms(), &found)
             .map_err(|e| other("cannot recover watch checks", &e))?;
         let socket = SocketGuard::publish(&paths, &lock)
             .map_err(|e| other("cannot publish chasmd.sock", &e))?;
         let source = Arc::new(RunSource::new(paths.clone()));
-        // Read first: the engine and History resolve profiles from it.
-        let settings = Arc::new(config::Settings::load(paths.channel.as_str()));
         // Every actor's queue exists before the engine and `Shared`, so a
         // message sent while chasmd starts waits for its actor.
         let (publisher, inboxes) = Publisher::channels();

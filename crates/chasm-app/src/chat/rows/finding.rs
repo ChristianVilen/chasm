@@ -1,11 +1,11 @@
 //! A watch's finding card: what one check found, with each item's
-//! evidence.
+//! evidence, or why it paused the watch.
 
 use chasm_protocol::{Action, FindingId};
 
 use super::*;
 use crate::actions::Busy;
-use crate::chat::findings::{found, matches_label, shown_items, stoppable};
+use crate::chat::findings::{found, matches_label, offers, shown_items};
 use crate::chat::heartbeats::clock;
 
 impl ChatView {
@@ -17,7 +17,10 @@ impl ChatView {
         let Some(card) = self.findings.get(id) else {
             return div().into_any_element();
         };
-        let tone = style::accent();
+        let tone = match card.paused {
+            Some(_) => style::wait(),
+            None => style::accent(),
+        };
         let head = ui::card_head(Icon::Search, tone)
             .child(
                 div()
@@ -40,7 +43,10 @@ impl ChatView {
                             // The card head's text is BODY.
                             .ty_beside(style::ty::LABEL, style::ty::BODY, cx)
                             .text_color(style::muted())
-                            .child(matches_label(card)),
+                            .child(match card.paused {
+                                Some(_) => "Watch paused".to_owned(),
+                                None => matches_label(card),
+                            }),
                     ),
             )
             .child(
@@ -79,6 +85,10 @@ impl ChatView {
             .px(style::space::S14)
             .pb(style::space::S10)
             .children(items)
+            .children(
+                (card.paused.as_ref())
+                    .map(|why| crate::chat::watches::warning(why.text(), style::wait())),
+            )
             .when(rest > 0, |b| {
                 b.child(
                     div().flex().child(
@@ -97,30 +107,39 @@ impl ChatView {
                 )
             });
         let watches = self.live_ref(cx).map_or(&[][..], |l| &l.watches[..]);
-        let stop = stoppable(card, watches).then(|| {
-            let (session, watch) = (self.session, card.watch.clone());
-            let busy = Busy::Watch(session, watch.clone());
-            let enabled = self.mode == crate::chat::Mode::Active
-                && self.hub.read(cx).state().can_act()
-                && !self.actions.read(cx).is_busy(&busy);
-            ui::text_button(format!("finding-{}-stop", id.0), "Stop watch", enabled)
-                .debug_selector(move || format!("finding-{}-stop", id.0))
+        let offers = offers(card, watches);
+        let (session, watch) = (self.session, card.watch.clone());
+        let busy = Busy::Watch(session, watch.clone());
+        let enabled = self.mode == crate::chat::Mode::Active
+            && self.hub.read(cx).state().can_act()
+            && !self.actions.read(cx).is_busy(&busy);
+        let control = |name: &'static str, label: &'static str, action: Action| {
+            let busy = busy.clone();
+            ui::text_button(format!("finding-{}-{name}", id.0), label, enabled)
+                .debug_selector(move || format!("finding-{}-{name}", id.0))
                 .when(enabled, |b| {
                     b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        let action = Action::StopWatch {
-                            session,
-                            watch: watch.clone(),
-                        };
-                        let busy = busy.clone();
+                        let (busy, action) = (busy.clone(), action.clone());
                         this.actions.update(cx, |a, cx| a.act(busy, action, cx));
                     }))
                 })
+        };
+        let resume = offers.resume.then(|| {
+            let watch = watch.clone();
+            control(
+                "resume",
+                "Resume watch",
+                Action::ResumeWatch { session, watch },
+            )
         });
+        let stop = (offers.stop)
+            .then(|| control("stop", "Stop watch", Action::StopWatch { session, watch }));
+        let foot = stop.map(|stop| ui::card_foot(true).children(resume).child(stop));
         let card = ui::card(tone)
             .debug_selector(move || format!("finding-{}", id.0))
             .child(head)
             .child(body)
-            .children(stop.map(|stop| ui::card_foot(true).child(stop)));
+            .children(foot);
         centered(column().child(card)).into_any_element()
     }
 }

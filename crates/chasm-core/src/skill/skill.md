@@ -211,10 +211,11 @@ chasm agent heartbeat rm deploy
 - A one-time wake-up armed while working on another agent's prompt reports
   to that agent. A repeating heartbeat doesn't.
 
-When the user wants a source checked periodically and to be told of
-matches, propose a watch: run `chasm skill watch` first and follow it. Use a
-heartbeat when you must act on the result yourself, or the check needs your
-tools or this conversation.
+When a cheap lookup (`gh`, `curl`) can decide whether there is work, add a
+watch instead: run `chasm skill watch` first and follow it. It checks in the
+background and wakes you, starting a turn, only on a match, so it also fits
+when you then act on it. Use a heartbeat when each check needs you. Don't
+write a polling script in a terminal for either.
 
 ## History
 

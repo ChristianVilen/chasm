@@ -230,58 +230,34 @@ pub enum Action {
         session: SessionId,
         heartbeat: String,
     },
-    /// Makes a draft watch of `session` from `proposal`, resolving each
-    /// source's program into its first revision ([`Created::Watch`]). A
-    /// draft never runs until the user confirms a revision of it with
-    /// [`Action::ConfirmWatch`]. Rejected as `BadWatch` for a proposal
-    /// chasmd can't take.
-    ProposeWatch {
+    /// Adds a watch of `session` from `proposal` ([`Created::Watch`]). It
+    /// is active at once and checks right away. Rejected as `BadWatch`,
+    /// adding nothing, for a proposal chasmd can't take or run: a program
+    /// not found, say, or an unknown model.
+    AddWatch {
         session: SessionId,
         proposal: Box<crate::WatchProposal>,
-        /// A watch of `session` this one takes the place of: confirming
-        /// this one ends it as `Replaced`, in the same commit.
+        /// A watch of `session` this one takes the place of, which ends as
+        /// `Replaced` in the same commit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replaces: Option<crate::WatchId>,
-        /// The chasm session whose agent proposes it, when one does.
+        /// The chasm session whose agent adds it, when one does.
         /// Attributes, doesn't authenticate.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
-    },
-    /// Replaces a draft's proposal with a new revision. Rejected as
-    /// `WatchChanged` unless `base` is its latest revision, and as
-    /// `BadWatch` once it has started.
-    ReviseWatch {
-        session: SessionId,
-        watch: crate::WatchId,
-        base: crate::WatchRev,
-        proposal: Box<crate::WatchProposal>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        from: Option<SessionId>,
-    },
-    /// Starts a draft at revision `rev`, exactly as that revision has it.
-    /// Only the user confirms: chasmd takes it from the app alone. Rejected
-    /// as `WatchChanged` unless `rev` is the latest and its programs still
-    /// match their pins, and as `BadWatch` while the revision has problems.
-    ConfirmWatch {
-        session: SessionId,
-        watch: crate::WatchId,
-        rev: crate::WatchRev,
     },
     /// Pauses an active watch and cancels its running check.
     PauseWatch {
         session: SessionId,
         watch: crate::WatchId,
     },
-    /// Resumes a paused watch at its confirmed revision, keeping what it
-    /// remembers, and checks once right away. From an agent, rejected as
-    /// `WatchChanged` when a program no longer matches its pin; from the
-    /// app, its programs are pinned again as they are now, at the same
-    /// revision.
+    /// Resumes a paused watch, keeping what it remembers, and checks once
+    /// right away.
     ResumeWatch {
         session: SessionId,
         watch: crate::WatchId,
     },
-    /// Ends a watch, or discards a draft, and cancels its running check.
+    /// Ends a watch and cancels its running check.
     StopWatch {
         session: SessionId,
         watch: crate::WatchId,
@@ -1159,11 +1135,9 @@ pub enum Created {
     Heartbeat {
         id: String,
     },
-    /// The watch a `ProposeWatch` made, or the revision a `ReviseWatch`
-    /// made of it.
+    /// The watch an `AddWatch` made.
     Watch {
         id: crate::WatchId,
-        rev: crate::WatchRev,
     },
     Session {
         session: SessionId,
@@ -1309,15 +1283,8 @@ pub enum Rejection {
     BadHeartbeat {
         reason: String,
     },
-    /// A watch can't be proposed, revised or started, for `reason`.
+    /// A watch can't be added, paused or resumed, for `reason`.
     BadWatch {
-        reason: String,
-    },
-    /// The watch moved on from what the action expects: `rev` is its
-    /// latest revision, and `reason` says what changed, such as a program
-    /// that no longer matches its pin.
-    WatchChanged {
-        rev: crate::WatchRev,
         reason: String,
     },
     /// The session can't be forked at that reply, for `reason`: its agent

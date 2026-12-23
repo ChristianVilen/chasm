@@ -1,12 +1,11 @@
-//! Watches: reviewed local lookups chasm runs on a clock for a session,
-//! whose results a fresh one-shot agent judges against a brief. A match
-//! shows in the session as a finding card; nothing else of a check does.
+//! Watches: local lookups chasm runs on a clock for a session, whose
+//! results a fresh one-shot agent may judge against a brief. A match shows
+//! in the session as a finding card and wakes its agent; nothing else of a
+//! check does.
 //!
-//! An agent proposes a watch as a draft. chasmd resolves it into a
-//! revision ([`WatchSpec`]), and only the user, in the app, confirms a
-//! revision to start it. Its proposal is fixed from then on; the user
-//! resuming it may pin its programs again, at the same revision. The
-//! model's reply schema, item memory and claim generations are chasmd's
+//! An agent adds a watch, which runs from then on. What it checks
+//! ([`WatchSpec`]) never changes: another watch takes its place instead.
+//! The model's reply schema, item memory and claim generations are chasmd's
 //! own and never on the wire.
 
 use chasm_model::{Harness, SessionId};
@@ -18,13 +17,6 @@ use crate::Repeat;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WatchId(pub String);
-
-/// A revision of a watch's spec, from 1, growing by one with each. A
-/// revision's proposal never changes once made; the user resuming a
-/// started watch may pin its programs again at the same revision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct WatchRev(pub u32);
 
 /// A check of a watch. Grows across all watches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -106,17 +98,16 @@ impl WatchOutput {
     }
 }
 
-/// One reviewed lookup: a program run with literal arguments, no implicit
+/// One lookup: a program run with literal arguments, no implicit
 /// shell, that prints JSON or plain text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchSource {
     /// The namespace of its keys, such as `cli-issues`. Sources may share one,
     /// which merges their records by key.
     pub source: String,
-    /// The program and its arguments, as proposed. chasmd resolves the
-    /// program, a name on the profile's `PATH` or an absolute path, when it
-    /// makes a revision, and a check runs the pinned program
-    /// ([`WatchSpec::executables`]) with the rest of these arguments.
+    /// The program, a name on the profile's `PATH` or an absolute path,
+    /// and its arguments. Each check looks the program up again, so an
+    /// upgraded one just runs.
     pub argv: Vec<String>,
     #[serde(default, skip_serializing_if = "WatchOutput::is_json")]
     pub output: WatchOutput,
@@ -133,19 +124,9 @@ pub struct WatchSource {
     /// record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<String>,
-    /// What one scan covers, as shown in review, such as "newest 30
-    /// results".
+    /// What one scan covers, as the watch's card says it, such as "newest
+    /// 30 results".
     pub coverage: String,
-}
-
-/// The program a source runs, as resolved and pinned in a revision. A
-/// check whose program no longer matches pauses the watch.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WatchExecutable {
-    /// Absolute.
-    pub path: String,
-    /// Hex SHA-256 of its contents.
-    pub sha256: String,
 }
 
 /// The agent that judges a check's records.
@@ -187,8 +168,8 @@ impl WatchLimits {
     }
 }
 
-/// A watch as proposed, by an agent or the user, before chasmd resolves
-/// it.
+/// What a watch checks, how often and what it reports, as an agent or the
+/// user writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchProposal {
     pub title: String,
@@ -196,7 +177,7 @@ pub struct WatchProposal {
     /// corrections, exclusions and how to tell results apart.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub brief: String,
-    /// What makes one record qualify, as one sentence shown in review.
+    /// What makes one record qualify, as one sentence.
     /// The checking agent judges each scan on its own, so it states the
     /// condition only: `trigger` decides what is new. Empty for a watch
     /// with no checking agent, where every record qualifies and `trigger`
@@ -210,9 +191,9 @@ pub struct WatchProposal {
     #[serde(flatten)]
     pub repeat: Repeat,
     pub sources: Vec<WatchSource>,
-    /// The checking agent of a watch with `matches`. None there asks for
-    /// one in review, and a revision without one can't start; a watch
-    /// without `matches` has none.
+    /// The checking agent of a watch with `matches`; a watch without
+    /// `matches` has none. Left out where there are `matches`, chasmd picks
+    /// a cheap one of those the session's agent lists as it adds the watch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<WatchModel>,
     /// Items never reported.
@@ -232,7 +213,7 @@ pub struct WatchProposal {
     pub expires_in_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "WatchLimits::is_default")]
     pub limits: WatchLimits,
-    /// What its sources can't establish, shown in review.
+    /// What its sources can't establish, shown on its card.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caveats: Vec<String>,
 }
@@ -244,26 +225,13 @@ impl WatchProposal {
     }
 }
 
-/// One revision of a watch: its proposal as chasmd resolved it, which is
-/// exactly what confirming it starts. Its proposal never changes; the
-/// user resuming a started watch may pin its `executables` again.
+/// A watch as it runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchSpec {
-    pub rev: WatchRev,
-    /// The profile its checks run with: its session's.
+    /// The profile its checks run with: its session's when it was added.
     pub profile: String,
+    /// Its `model` is set if it needs one.
     pub proposal: WatchProposal,
-    /// The program of each of `proposal.sources`, in order; `None` for
-    /// one not found, which `problems` says.
-    pub executables: Vec<Option<WatchExecutable>>,
-    /// Why it can't start as it is, such as a missing model or a program
-    /// not found; empty when it can.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub problems: Vec<String>,
-    /// The watch of the same session that starting this one ends, as
-    /// `Replaced`. Every revision of a draft keeps its first's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replaces: Option<WatchId>,
 }
 
 /// Why a watch is paused.
@@ -271,22 +239,39 @@ pub struct WatchSpec {
 pub enum WatchPause {
     /// The user paused it.
     User {},
-    /// `count` checks in a row failed; `last` says how the latest did,
-    /// bounded.
+    /// `count` checks failed with no complete one between them, for
+    /// reasons that don't pass by themselves; `last` says how the latest
+    /// did, bounded.
     Failures { count: u32, last: String },
     /// `count` complete scans in a row found only uncertain candidates;
     /// failed checks between them don't break the run.
     Inconclusive { count: u32 },
     /// A source needs a sign-in or refused the request. Bounded.
     Blocked { detail: String },
-    /// A source or its output isn't one chasm can use. Bounded.
-    Unsupported { detail: String },
-    /// A source's program no longer matches its pinned identity.
-    ExecutableChanged { path: String },
     /// The checking agent's model or harness isn't available.
     ModelUnavailable { detail: String },
     /// Bounded.
     Other { detail: String },
+}
+
+impl WatchPause {
+    /// Why it is paused, as a sentence without its full stop.
+    pub fn text(&self) -> String {
+        match self {
+            WatchPause::User {} => "Paused".into(),
+            WatchPause::Failures { count, last } => {
+                format!("Paused after {count} failed checks: {last}")
+            }
+            WatchPause::Inconclusive { count } => {
+                format!("Paused after {count} checks found only uncertain results")
+            }
+            WatchPause::Blocked { detail } => format!("Paused: a source is blocked ({detail})"),
+            WatchPause::ModelUnavailable { detail } => {
+                format!("Paused: the checking model isn't available ({detail})")
+            }
+            WatchPause::Other { detail } => format!("Paused: {detail}"),
+        }
+    }
 }
 
 /// Why a watch ended.
@@ -294,8 +279,6 @@ pub enum WatchPause {
 pub enum WatchEnd {
     /// The user or its agent stopped it.
     Stopped {},
-    /// A draft was cancelled before it started.
-    Discarded {},
     /// A once-watch found its match.
     Matched { finding: FindingId },
     /// Its `expires_in_ms` passed.
@@ -312,17 +295,9 @@ pub enum WatchEnd {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WatchState {
-    /// Waiting for the user to confirm a revision.
-    Draft {},
     Active {},
-    Paused {
-        reason: WatchPause,
-        since_ms: i64,
-    },
-    Ended {
-        reason: WatchEnd,
-        at_ms: i64,
-    },
+    Paused { reason: WatchPause, since_ms: i64 },
+    Ended { reason: WatchEnd, at_ms: i64 },
 }
 
 /// The step of a check that failed.
@@ -400,11 +375,6 @@ pub struct WatchSummary {
     pub profile: String,
     pub title: String,
     pub state: WatchState,
-    /// Its latest revision.
-    pub rev: WatchRev,
-    /// The revision the user started, once one is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confirmed: Option<WatchRev>,
     pub trigger: WatchTrigger,
     pub lifetime: WatchLifetime,
     #[serde(flatten)]
@@ -463,7 +433,8 @@ pub struct FindingItem {
     pub link: Option<String>,
 }
 
-/// A finding batch: what one check reported, shown as one card.
+/// A finding batch: what one check reported, or that it paused the watch,
+/// shown as one card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchFinding {
     pub id: FindingId,
@@ -485,14 +456,18 @@ pub struct WatchFinding {
     /// The watch ended with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
+    /// The check paused the watch for this instead of finding anything:
+    /// `items` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<WatchPause>,
 }
 
 /// Whose watches `FetchReq::Watches` lists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WatchScope {
-    /// A session's: drafts, active and paused ones, then the latest ended.
+    /// A session's: active and paused ones, then the latest ended.
     Session { session: SessionId },
-    /// The drafts, active and paused watches of a profile's sessions.
+    /// The active and paused watches of a profile's sessions.
     Profile { profile: String },
 }
 
@@ -595,7 +570,6 @@ mod tests {
             "profile": "default",
             "title": "Crash reports",
             "state": { "Paused": { "reason": { "Failures": { "count": 3, "last": "exit 1" } }, "since_ms": 5 } },
-            "rev": 1,
             "trigger": { "Crossing": {} },
             "lifetime": { "Once": {} },
             "every_ms": 60000,

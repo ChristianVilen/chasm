@@ -56,8 +56,6 @@ fn watch_finding_cards_stay_in_the_transcript(cx: &mut TestAppContext) {
         profile: "default".into(),
         title: "Tori".into(),
         state: chasm_protocol::WatchState::Active {},
-        rev: chasm_protocol::WatchRev(1),
-        confirmed: Some(chasm_protocol::WatchRev(1)),
         trigger: chasm_protocol::WatchTrigger::New {},
         lifetime: chasm_protocol::WatchLifetime::Ongoing {},
         repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },

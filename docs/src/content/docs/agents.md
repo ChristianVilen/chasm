@@ -118,9 +118,9 @@ To give visual feedback on what's rendered, click **Annotate** (or run **Annotat
 
 ## Background watches
 
-Ask an agent in plain words to keep an eye on something, such as new issues mentioning a startup crash or a page changing. Review the proposed setup card and click **Start watch**. Chasm checks in the background and wakes the agent when something matches.
+Ask an agent in plain words to keep an eye on something, such as new issues mentioning a startup crash or a page changing. The agent starts the watch, and a card in the chat shows what it checks. Chasm checks in the background and wakes the agent when something matches.
 
-See [Background watches](/watches/) for schedules, setup review, managing watches, and paused checks.
+See [Background watches](/watches/) for schedules, managing watches, and paused checks.
 
 ## Multi-agent coordination
 

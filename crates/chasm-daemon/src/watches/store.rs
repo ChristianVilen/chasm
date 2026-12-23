@@ -12,6 +12,13 @@
 //! a check that outlives one commits nothing. [`recover`] closes the claims
 //! a previous chasmd left open.
 //!
+//! A check that fails is tried again soon, then at the watch's slots
+//! ([`backoff`]). One that failed as its service couldn't be reached never
+//! pauses the watch, however long that lasts; others do once they last
+//! ([`Trouble::lasting`]). A pause chasm makes is itself a batch without items
+//! ([`Card::paused`]), so the watch's agent hears of it as it does of
+//! findings.
+//!
 //! The stored spec is the JSON of a [`WatchSpec`]. Run results, pause and
 //! end reasons are stored as the JSON of [`WatchRunOutcome`], [`WatchPause`]
 //! and [`WatchEnd`]; a finding batch as a [`Card`], a
@@ -45,10 +52,15 @@ pub(crate) const MAX_KEYS: u32 = 50_000;
 /// How many run summaries a watch keeps.
 const KEEP_RUNS: i64 = 20;
 
-/// Checks in a row that failed, or complete scans in a row that were
-/// inconclusive (failed checks between them don't break the run), before a
-/// watch pauses.
+/// Faults with no complete scan between them, inconclusive scans in a row
+/// (failed checks between them don't break the run) or crashes in a row
+/// before a watch pauses; the first two only once [`Trouble::lasting`].
 pub(crate) const PAUSE_AFTER: u32 = 3;
+
+/// How long a watch that has worked puts up with faults or inconclusive
+/// scans, so an outage that reads as neither network nor rate limit, such
+/// as an error page, doesn't end a long watch.
+const PATIENCE_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// An item's key as `watch_items` stores it and as seeds and ignored keys
 /// are matched: JSON `[source, id]`.
@@ -59,6 +71,11 @@ pub(crate) fn item_key(key: &WatchKey) -> String {
 /// Reads a stored `WatchSpec`.
 pub(crate) fn parse_spec(text: &str) -> Result<WatchSpec, String> {
     serde_json::from_str(text).map_err(|e| format!("unreadable watch spec: {e}"))
+}
+
+/// The title in the stored spec `text`, which may not read as one.
+fn title(text: &str) -> String {
+    parse_spec(text).map_or_else(|_| "(unreadable watch)".into(), |s| s.proposal.title)
 }
 
 /// The next slot of `spec` after `after`, never past the watch's expiry,
@@ -80,6 +97,9 @@ pub(crate) struct Card {
     pub changed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
+    /// The watch paused for this; there are no items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<WatchPause>,
 }
 
 /// One record of a complete, validated scan, in the order its sources gave
@@ -105,12 +125,15 @@ pub(crate) enum Outcome {
     Scan(Vec<Found>),
     /// A source needs a sign-in or refused: pauses at once.
     Blocked(String),
-    /// A transient failure: backs off, pauses after [`PAUSE_AFTER`].
+    /// A fault: backs off, and pauses once it lasts ([`Trouble::lasting`]).
     Failed { stage: WatchStage, reason: String },
-    /// A transient timeout, as [`Outcome::Failed`].
+    /// Its service couldn't be reached or limits its rate: backs off,
+    /// never pauses.
+    Unreachable { stage: WatchStage, reason: String },
+    /// Backs off, never pauses.
     TimedOut(WatchStage),
-    /// A failure a retry won't fix, such as a changed program: pauses at
-    /// once for `pause`.
+    /// A failure a retry won't fix, such as a model that isn't available:
+    /// pauses at once for `pause`.
     Halt {
         stage: WatchStage,
         reason: String,
@@ -142,7 +165,7 @@ pub(crate) struct Claimed {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Finished {
     /// The check committed. `batch_id` is its finding batch, if it found
-    /// anything; publishing it is the caller's.
+    /// anything or paused the watch; publishing it is the caller's.
     Committed {
         session: String,
         batch_id: Option<i64>,
@@ -156,70 +179,39 @@ fn json<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).expect("watch rows encode")
 }
 
-fn spec_error(e: String) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(e.into())
-}
-
-/// Adds a draft watch of `session` with the `WatchSpec` JSON `spec`.
-pub(crate) fn insert_draft(
+/// Adds active watch `id` of `session`: its first check is due at once, its
+/// expiry is fixed and its seeds are written, standing for the first scan
+/// when they are complete. A spec with more than [`MAX_KEYS`] distinct
+/// seeds is an error and adds nothing.
+pub(crate) fn add(
     tx: &Connection,
     id: &str,
     session: &str,
-    spec: &str,
+    spec: &WatchSpec,
     now: i64,
 ) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO watches (id, session, spec, state, created_ms, state_ms) \
-         VALUES (?1, ?2, ?3, 'draft', ?4, ?4)",
-        params![id, session, spec, now],
-    )
-    .map(drop)
-}
-
-/// Starts draft `id` now: its first check is due at once, its expiry is
-/// fixed and its seeds are written, standing for the first scan when they
-/// are complete. Whether it was a draft. A spec with more than
-/// [`MAX_KEYS`] distinct seeds is an error and starts nothing.
-pub(crate) fn activate(tx: &Connection, id: &str, now: i64) -> rusqlite::Result<bool> {
-    let Some(text) = tx
-        .query_row(
-            "SELECT spec FROM watches WHERE id = ?1 AND state = 'draft'",
-            [id],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-    else {
-        return Ok(false);
-    };
-    let spec = parse_spec(&text).map_err(spec_error)?;
-    let seeds: Vec<(String, Option<bool>)> = spec
-        .proposal
-        .seeds
-        .iter()
+    let p = &spec.proposal;
+    let seeds: Vec<(String, Option<bool>)> = (p.seeds.iter())
         .map(|seed| (item_key(&seed.key), seed.last))
         .collect();
-    let mut distinct = HashSet::new();
-    for (key, _) in &seeds {
-        if distinct.insert(key.as_str()) && distinct.len() > MAX_KEYS as usize {
-            return Err(spec_error(format!(
-                "more than the {MAX_KEYS} distinct seeds a watch remembers"
-            )));
-        }
+    let distinct: HashSet<&str> = seeds.iter().map(|(key, _)| key.as_str()).collect();
+    if distinct.len() > MAX_KEYS as usize {
+        return Err(rusqlite::Error::ToSqlConversionFailure(
+            format!("more than the {MAX_KEYS} distinct seeds a watch remembers").into(),
+        ));
     }
-    let expires = spec
-        .proposal
-        .expires_in_ms
-        .map(|ms| now.saturating_add(i64::try_from(ms).unwrap_or(i64::MAX)));
+    let expires =
+        (p.expires_in_ms).map(|ms| now.saturating_add(i64::try_from(ms).unwrap_or(i64::MAX)));
     tx.execute(
-        "UPDATE watches SET state = 'active', generation = generation + 1, state_ms = ?2, \
-         reason = NULL, anchor_ms = ?2, next_ms = ?2, expires_ms = ?3, baseline_done = ?4 \
-         WHERE id = ?1",
-        params![id, now, expires, spec.proposal.seeds_complete],
+        "INSERT INTO watches (id, session, spec, state, generation, created_ms, state_ms, \
+         anchor_ms, next_ms, expires_ms, baseline_done) \
+         VALUES (?1, ?2, ?3, 'active', 1, ?4, ?4, ?4, ?4, ?5, ?6)",
+        params![id, session, json(spec), now, expires, p.seeds_complete],
     )?;
     for (key, last) in &seeds {
         write_item(tx, id, key, rule::seed(*last))?;
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Closes the open claim of watch `id`, if any, as `result`.
@@ -237,7 +229,7 @@ fn close_claim(
 }
 
 /// Pauses active watch `id` for `why`, cancelling its check. Whether it
-/// was active.
+/// was active. Its agent isn't told ([`tell_paused`]).
 pub(crate) fn pause(
     tx: &Connection,
     id: &str,
@@ -255,15 +247,65 @@ pub(crate) fn pause(
     Ok(paused)
 }
 
+/// Records the pause of watch `id`, titled `title`, for `why` by run `run`
+/// as a finding batch, so its agent hears of it once. The batch's ID.
+fn tell_paused(
+    tx: &Connection,
+    id: &str,
+    title: &str,
+    why: WatchPause,
+    run: i64,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    let card = Card {
+        title: title.to_owned(),
+        items: vec![],
+        changed: false,
+        ended: false,
+        paused: Some(why),
+    };
+    insert_batch(tx, id, run, &card, now)
+}
+
+/// Writes finding batch `card` of run `run` of watch `id`; its ID.
+fn insert_batch(
+    tx: &Connection,
+    id: &str,
+    run: i64,
+    card: &Card,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    tx.execute(
+        "INSERT INTO watch_findings (watch, run_id, at_ms, body) VALUES (?1, ?2, ?3, ?4)",
+        params![id, run, now, json(card)],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// Drops word of a pause of watch `id` no prompt has carried: it no longer
+/// holds.
+fn untell_paused(tx: &Connection, id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM watch_findings WHERE watch = ?1 AND carried_by IS NULL AND \
+         CASE WHEN json_valid(body) THEN json_extract(body, '$.paused') IS NOT NULL ELSE 0 END",
+        [id],
+    )
+    .map(drop)
+}
+
 /// Resumes paused watch `id` with its memory: it checks again at once,
 /// then on a clock anchored now. Whether it was paused.
 pub(crate) fn resume(tx: &Connection, id: &str, now: i64) -> rusqlite::Result<bool> {
-    Ok(tx.execute(
+    let resumed = tx.execute(
         "UPDATE watches SET state = 'active', generation = generation + 1, state_ms = ?2, \
-         reason = NULL, failures = 0, inconclusive = 0, anchor_ms = ?2, next_ms = ?2 \
-         WHERE id = ?1 AND state = 'paused'",
+         reason = NULL, failures = 0, inconclusive = 0, faults = 0, trouble_ms = NULL, \
+         crashes = 0, anchor_ms = ?2, next_ms = ?2 WHERE id = ?1 AND state = 'paused'",
         params![id, now],
-    )? > 0)
+    )? > 0;
+    if resumed {
+        untell_paused(tx, id)?;
+    }
+    Ok(resumed)
 }
 
 /// Ends watch `id` for `why`, cancelling its check and forgetting its
@@ -276,6 +318,7 @@ pub(crate) fn end(tx: &Connection, id: &str, why: &WatchEnd, now: i64) -> rusqli
     )? > 0;
     if ended {
         close_claim(tx, id, &WatchRunOutcome::Cancelled {}, now)?;
+        untell_paused(tx, id)?;
         tx.execute("DELETE FROM watch_items WHERE watch = ?1", [id])?;
     }
     Ok(ended)
@@ -332,24 +375,36 @@ pub(crate) fn interrupt(db: &mut Connection, runs: &[i64], now: i64) -> rusqlite
 /// Closes the claims a previous chasmd left open as interrupted; how many.
 /// Call before claiming anything. A clean stop closes its claims
 /// ([`interrupt`]), so these are a crash's: each counts as a failed check,
-/// so a check that keeps taking chasmd down pauses its watch.
-pub(crate) fn recover(db: &mut Connection, now: i64) -> rusqlite::Result<usize> {
+/// so a check that keeps taking chasmd down pauses its watch, calling
+/// `found` as [`finish_with`] does.
+pub(crate) fn recover(
+    db: &mut Connection,
+    now: i64,
+    found: &dyn Fn(&Connection, &str),
+) -> rusqlite::Result<usize> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let open: Vec<(String, u32)> = tx
+    let open: Vec<(String, String, String, u32, i64)> = tx
         .prepare(
-            "UPDATE watches SET failures = failures + 1 WHERE id IN \
-             (SELECT watch FROM watch_runs WHERE ended_ms IS NULL) RETURNING id, failures",
+            "UPDATE watches SET failures = failures + 1, crashes = crashes + 1 WHERE id IN \
+             (SELECT watch FROM watch_runs WHERE ended_ms IS NULL) \
+             RETURNING id, session, spec, crashes, (SELECT id FROM watch_runs r \
+               WHERE r.watch = watches.id AND r.ended_ms IS NULL)",
         )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
-    for (id, count) in &open {
+    for (id, session, spec, count, run) in &open {
         close_claim(&tx, id, &WatchRunOutcome::Interrupted {}, now)?;
         if *count >= PAUSE_AFTER {
             let why = WatchPause::Failures {
                 count: *count,
                 last: "chasmd stopped during the check".into(),
             };
-            pause(&tx, id, &why, now)?;
+            if pause(&tx, id, &why, now)? {
+                tell_paused(&tx, id, &title(spec), why, *run, now)?;
+                found(&tx, session);
+            }
         }
     }
     tx.commit()?;
@@ -385,8 +440,14 @@ pub(crate) fn next_due(db: &Connection, busy: &[String]) -> rusqlite::Result<Opt
 /// Claims the earliest due active watch without an open claim, as of
 /// `now`, skipping those in `busy`: watches whose cancelled check hasn't
 /// stopped yet. A due watch past its expiry or out of runs ends instead,
-/// and one whose spec can't be read pauses.
-pub(crate) fn claim(db: &mut Connection, now: i64, busy: &[String]) -> rusqlite::Result<Claimed> {
+/// and one whose spec can't be read pauses, calling `found` as
+/// [`finish_with`] does.
+pub(crate) fn claim(
+    db: &mut Connection,
+    now: i64,
+    busy: &[String],
+    found: &dyn Fn(&Connection, &str),
+) -> rusqlite::Result<Claimed> {
     let busy = json(&busy);
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut out = Claimed::default();
@@ -418,7 +479,21 @@ pub(crate) fn claim(db: &mut Connection, now: i64, busy: &[String]) -> rusqlite:
         let spec = match parse_spec(&text) {
             Ok(spec) => spec,
             Err(detail) => {
-                pause(&tx, &id, &WatchPause::Other { detail }, now)?;
+                // The pause's batch belongs to a run, as every batch does.
+                let failed = WatchRunOutcome::Failed {
+                    stage: WatchStage::Lookup {},
+                    reason: detail.clone(),
+                };
+                tx.execute(
+                    "INSERT INTO watch_runs (watch, generation, started_ms, ended_ms, result) \
+                     VALUES (?1, ?2, ?3, ?3, ?4)",
+                    params![id, generation, now, json(&failed)],
+                )?;
+                let run = tx.last_insert_rowid();
+                let why = WatchPause::Other { detail };
+                pause(&tx, &id, &why, now)?;
+                tell_paused(&tx, &id, &title(&text), why, run, now)?;
+                found(&tx, &session);
                 out.changed.push(session);
                 continue;
             }
@@ -521,7 +596,8 @@ pub(crate) fn finish(
 }
 
 /// [`finish`], calling `found` with the transaction and the watch's
-/// session when it writes a finding batch, before it commits.
+/// session when it writes a finding batch, a pause's included, before it
+/// commits.
 pub(crate) fn finish_with(
     db: &mut Connection,
     claim: &Claim,
@@ -530,10 +606,11 @@ pub(crate) fn finish_with(
     found: &dyn Fn(&Connection, &str),
 ) -> rusqlite::Result<Finished> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some((anchor, expires, attempts, failures, inconclusive, baseline_done)) = tx
+    let Some((anchor, expires, attempts, failures, inconclusive, baseline_done, trouble)) = tx
         .query_row(
             "SELECT w.anchor_ms, w.expires_ms, w.attempts, w.failures, \
-               w.inconclusive, w.baseline_done FROM watches w \
+               w.inconclusive, w.baseline_done, w.faults, w.trouble_ms, w.last_ok_ms \
+             FROM watches w \
              JOIN watch_runs r ON r.watch = w.id \
              WHERE w.id = ?1 AND r.id = ?2 AND r.generation = ?3 AND r.ended_ms IS NULL \
                AND w.state = 'active' AND w.generation = r.generation",
@@ -546,6 +623,11 @@ pub(crate) fn finish_with(
                     r.get::<_, u32>(3)?,
                     r.get::<_, u32>(4)?,
                     r.get::<_, bool>(5)?,
+                    Trouble {
+                        faults: r.get(6)?,
+                        since: r.get(7)?,
+                        last_ok: r.get(8)?,
+                    },
                 ))
             },
         )
@@ -556,8 +638,10 @@ pub(crate) fn finish_with(
     let spec = &*claim.spec;
     let anchor = anchor.unwrap_or(now);
     let slot = next(spec, anchor, now, expires);
+    let retry = Next::Slot(backoff(slot, now, failures + 1));
 
     let mut applied = None;
+    let mut fault = false;
     let (mut result, next) = match outcome {
         Outcome::Scan(found) => match scan(&tx, claim, baseline_done, &found)? {
             (a, c) if c.records > 0 && c.yes == 0 && c.no == 0 => {
@@ -568,7 +652,7 @@ pub(crate) fn finish_with(
                         records: c.records,
                         unknown: c.unknown,
                     },
-                    if count >= PAUSE_AFTER {
+                    if trouble.lasting(count, anchor, now) {
                         Next::Pause(WatchPause::Inconclusive { count })
                     } else {
                         Next::Slot(slot)
@@ -595,17 +679,23 @@ pub(crate) fn finish_with(
             },
             Next::Pause(WatchPause::Blocked { detail: reason }),
         ),
-        Outcome::Failed { stage, reason } => (
-            WatchRunOutcome::Failed {
-                stage,
-                reason: reason.clone(),
-            },
-            backoff(slot, now, failures + 1, reason),
-        ),
-        Outcome::TimedOut(stage) => (
-            WatchRunOutcome::TimedOut { stage },
-            backoff(slot, now, failures + 1, "timed out".into()),
-        ),
+        Outcome::Failed { stage, reason } => {
+            fault = true;
+            let count = trouble.faults + 1;
+            let next = if trouble.lasting(count, anchor, now) {
+                Next::Pause(WatchPause::Failures {
+                    count,
+                    last: reason.clone(),
+                })
+            } else {
+                retry
+            };
+            (WatchRunOutcome::Failed { stage, reason }, next)
+        }
+        Outcome::Unreachable { stage, reason } => {
+            (WatchRunOutcome::Failed { stage, reason }, retry)
+        }
+        Outcome::TimedOut(stage) => (WatchRunOutcome::TimedOut { stage }, retry),
         Outcome::Halt {
             stage,
             reason,
@@ -618,7 +708,7 @@ pub(crate) fn finish_with(
     let ok = matches!(result, WatchRunOutcome::Ok { .. });
     // A complete scan uses up a run and clears the failures; only a
     // conclusive one clears the inconclusive scans. A failed check uses up
-    // no run: failures pause the watch soon enough.
+    // no run.
     let (attempts, failures, inconclusive) = match result {
         WatchRunOutcome::Ok { .. } => (attempts + 1, 0, 0),
         WatchRunOutcome::Inconclusive { .. } => (attempts + 1, 0, inconclusive + 1),
@@ -627,6 +717,18 @@ pub(crate) fn finish_with(
         | WatchRunOutcome::TimedOut { .. }
         | WatchRunOutcome::Cancelled {}
         | WatchRunOutcome::Interrupted {} => (attempts, failures + 1, inconclusive),
+    };
+    let complete = applied.is_some();
+    let faults = if complete {
+        0
+    } else {
+        trouble.faults + u32::from(fault)
+    };
+    let troubled = fault || matches!(result, WatchRunOutcome::Inconclusive { .. });
+    let trouble_ms = match trouble.since {
+        _ if ok => None,
+        None if troubled => Some(now),
+        since => since,
     };
     let matched = applied.as_ref().is_some_and(|a| a.matched);
     // The last run allowed ends the watch, whatever it found.
@@ -661,12 +763,9 @@ pub(crate) fn finish_with(
                 items: a.items,
                 changed: spec.proposal.trigger == (WatchTrigger::Changed {}),
                 ended: matched || out_of_runs,
+                paused: None,
             };
-            tx.execute(
-                "INSERT INTO watch_findings (watch, run_id, at_ms, body) VALUES (?1, ?2, ?3, ?4)",
-                params![claim.watch, claim.run, now, json(&card)],
-            )?;
-            let id = tx.last_insert_rowid();
+            let id = insert_batch(&tx, &claim.watch, claim.run, &card, now)?;
             batch_id = Some(id);
             if let WatchRunOutcome::Ok { finding, .. } = &mut result {
                 *finding = Some(FindingId(id));
@@ -679,8 +778,18 @@ pub(crate) fn finish_with(
     }
     tx.execute(
         "UPDATE watches SET failures = ?2, inconclusive = ?3, attempts = ?6, \
-         last_ok_ms = CASE WHEN ?4 THEN ?5 ELSE last_ok_ms END WHERE id = ?1",
-        params![claim.watch, failures, inconclusive, ok, now, attempts],
+         last_ok_ms = CASE WHEN ?4 THEN ?5 ELSE last_ok_ms END, \
+         faults = ?7, trouble_ms = ?8, crashes = 0 WHERE id = ?1",
+        params![
+            claim.watch,
+            failures,
+            inconclusive,
+            ok,
+            now,
+            attempts,
+            faults,
+            trouble_ms
+        ],
     )?;
     if let Some(finding) = batch_id.filter(|_| matched) {
         end(
@@ -697,6 +806,8 @@ pub(crate) fn finish_with(
         match next {
             Next::Pause(why) => {
                 pause(&tx, &claim.watch, &why, now)?;
+                let title = &spec.proposal.title;
+                batch_id = Some(tell_paused(&tx, &claim.watch, title, why, claim.run, now)?);
             }
             Next::Slot(at) => {
                 tx.execute(
@@ -746,21 +857,39 @@ fn trim_runs(tx: &Connection, watch: &str) -> rusqlite::Result<()> {
     .map(drop)
 }
 
-/// How long a watch waits to retry after each transient failure in a row
-/// before the one that pauses it ([`PAUSE_AFTER`]).
-const RETRY_MS: [i64; PAUSE_AFTER as usize - 1] = [60_000, 5 * 60_000];
+/// How long a watch waits to retry after each of its first failures in a
+/// row. After those it waits for its slots.
+const RETRY_MS: [i64; 2] = [60_000, 5 * 60_000];
 
-/// When to check again after the `count`th transient failure in a row, or
-/// a pause after [`PAUSE_AFTER`]: after [`RETRY_MS`], never later than
-/// `slot`, the next slot, so a daily or weekly watch loses minutes to a
-/// failure rather than days. Slots stay on the anchor or the clock times,
-/// so a retry that succeeds leaves the schedule as it was.
-fn backoff(slot: i64, now: i64, count: u32, last: String) -> Next {
-    if count >= PAUSE_AFTER {
-        return Next::Pause(WatchPause::Failures { count, last });
+/// When to check again after the `count`th failure in a row: after
+/// [`RETRY_MS`], never later than `slot`, the next slot, so a daily or
+/// weekly watch loses minutes to a short failure rather than days. Slots
+/// stay on the anchor or the clock times, so a retry that succeeds leaves
+/// the schedule as it was.
+fn backoff(slot: i64, now: i64, count: u32) -> i64 {
+    RETRY_MS
+        .get(count.saturating_sub(1) as usize)
+        .map_or(slot, |wait| slot.min(now + wait))
+}
+
+/// How a watch has done since its last conclusive scan.
+struct Trouble {
+    faults: u32,
+    /// When its first fault or inconclusive scan was.
+    since: Option<i64>,
+    last_ok: Option<i64>,
+}
+
+impl Trouble {
+    /// Whether the `count`th fault or inconclusive scan pauses the watch:
+    /// the [`PAUSE_AFTER`]th of one that never worked since `anchor`, when
+    /// it was added or resumed, as it needs fixing; else only once they
+    /// have gone on for [`PATIENCE_MS`].
+    fn lasting(&self, count: u32, anchor: i64, now: i64) -> bool {
+        let worked = self.last_ok.is_some_and(|ok| ok >= anchor);
+        count >= PAUSE_AFTER
+            && (!worked || self.since.is_some_and(|since| now - since >= PATIENCE_MS))
     }
-    let wait = RETRY_MS[count.saturating_sub(1) as usize];
-    Next::Slot(slot.min(now + wait))
 }
 
 /// Recomputes, as of `now`, when each active cron watch next checks, for
@@ -940,13 +1069,47 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        json!({ "rev": 1, "profile": "default", "proposal": proposal, "executables": [] })
-            .to_string()
+        json!({ "profile": "default", "proposal": proposal }).to_string()
     }
 
     fn start(db: &Connection, id: &str, spec: &str, now: i64) {
-        insert_draft(db, id, S, spec, now).unwrap();
-        assert!(activate(db, id, now).unwrap());
+        add(db, id, S, &parse_spec(spec).unwrap(), now).unwrap();
+    }
+
+    fn claim(db: &mut Connection, now: i64, busy: &[String]) -> rusqlite::Result<Claimed> {
+        super::claim(db, now, busy, &|_, _| {})
+    }
+
+    fn recover(db: &mut Connection, now: i64) -> rusqlite::Result<usize> {
+        super::recover(db, now, &|_, _| {})
+    }
+
+    fn fail() -> Outcome {
+        Outcome::Failed {
+            stage: WatchStage::Lookup {},
+            reason: "exit 1".into(),
+        }
+    }
+
+    fn offline() -> Outcome {
+        Outcome::Unreachable {
+            stage: WatchStage::Lookup {},
+            reason: "couldn't connect".into(),
+        }
+    }
+
+    /// Checks watch `w` with `outcome` when it next falls due; when that
+    /// was.
+    fn next_check(db: &mut Connection, outcome: Outcome) -> i64 {
+        let at = state(db, "w").2.expect("an active watch");
+        let c = take(db, at);
+        committed(finish(db, &c, outcome, at).unwrap());
+        at
+    }
+
+    fn pause_reason(db: &Connection, id: &str) -> Option<WatchPause> {
+        let (state, reason, _) = state(db, id);
+        (state == "paused").then(|| serde_json::from_str(&reason.unwrap()).unwrap())
     }
 
     fn found(id: &str, verdict: Option<bool>) -> Found {
@@ -1018,13 +1181,7 @@ mod tests {
     #[test]
     fn a_claim_takes_a_due_watch_once() {
         let (_dir, mut db) = open();
-        insert_draft(&db, "w", S, &spec("New", "Ongoing", json!({})), T0).unwrap();
-        assert!(
-            claim(&mut db, T0, &[]).unwrap().claim.is_none(),
-            "a draft never runs"
-        );
-        assert!(activate(&db, "w", T0).unwrap());
-        assert!(!activate(&db, "w", T0).unwrap());
+        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
         assert_eq!(next_due(&db, &[]).unwrap(), Some(T0));
         let c = take(&mut db, T0);
         assert_eq!((c.watch.as_str(), c.session.as_str()), ("w", S));
@@ -1368,10 +1525,6 @@ mod tests {
         // after it.
         let late = (0..7).fold(first, |at, _| slot(at)) + 1_000;
         let c = take(&mut db, late);
-        let fail = || Outcome::Failed {
-            stage: WatchStage::Lookup {},
-            reason: "exit 1".into(),
-        };
         finish(&mut db, &c, fail(), late).unwrap();
         // A failure retries a minute on, never past the next slot.
         assert_eq!(state(&db, "w").2, Some(late + MIN));
@@ -1391,10 +1544,6 @@ mod tests {
             &spec("New", "Ongoing", json!({ "every_ms": DAY })),
             T0,
         );
-        let fail = || Outcome::Failed {
-            stage: WatchStage::Lookup {},
-            reason: "exit 1".into(),
-        };
         let c = take(&mut db, T0);
         finish(&mut db, &c, scan(&[]), T0 + 5).unwrap();
         assert_eq!(state(&db, "w").2, Some(T0 + DAY));
@@ -1409,44 +1558,132 @@ mod tests {
         assert_eq!(count(&db, "SELECT failures FROM watches"), 0);
         assert_eq!(state(&db, "w").2, Some(T0 + 2 * DAY));
 
-        // Failing on: a minute, then five, then a pause.
+        // Failing on: a minute, then five, then its slots, without a pause.
         let at = T0 + 2 * DAY;
-        let c = take(&mut db, at);
-        finish(&mut db, &c, fail(), at).unwrap();
-        assert_eq!(state(&db, "w").2, Some(at + MIN));
-        let c = take(&mut db, at + MIN);
-        finish(
-            &mut db,
-            &c,
-            Outcome::TimedOut(WatchStage::Model {}),
-            at + MIN,
-        )
-        .unwrap();
-        assert_eq!(state(&db, "w").2, Some(at + 6 * MIN));
-        let c = take(&mut db, at + 6 * MIN);
-        finish(&mut db, &c, fail(), at + 6 * MIN).unwrap();
-        let (st, reason, next) = state(&db, "w");
-        assert_eq!((st.as_str(), next), ("paused", None));
-        assert_eq!(
-            serde_json::from_str::<WatchPause>(&reason.unwrap()).unwrap(),
-            WatchPause::Failures {
-                count: 3,
-                last: "exit 1".into()
-            }
-        );
+        assert_eq!(next_check(&mut db, fail()), at);
+        let timeout = Outcome::TimedOut(WatchStage::Model {});
+        assert_eq!(next_check(&mut db, timeout), at + MIN);
+        assert_eq!(next_check(&mut db, fail()), at + 6 * MIN);
+        assert_eq!(state(&db, "w"), ("active".into(), None, Some(at + DAY)));
         // Only the two complete checks count as runs.
         assert_eq!(count(&db, "SELECT attempts FROM watches"), 2);
+    }
 
-        // Resumed, it starts the count over, and a success clears it.
-        assert!(resume(&db, "w", at + 10 * MIN).unwrap());
-        let c = take(&mut db, at + 10 * MIN);
-        finish(&mut db, &c, fail(), at + 10 * MIN).unwrap();
-        assert_eq!(state(&db, "w").2, Some(at + 11 * MIN));
-        let c = take(&mut db, at + 11 * MIN);
-        finish(&mut db, &c, scan(&[]), at + 11 * MIN).unwrap();
+    #[test]
+    fn being_offline_never_pauses() {
+        let (_dir, mut db) = open();
+        // Neither a watch that hasn't worked yet, nor one that has.
+        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
+        for scanned in [false, true] {
+            if scanned {
+                next_check(&mut db, scan(&[("a", YES)]));
+            }
+            for _ in 0..100 {
+                next_check(&mut db, offline());
+                next_check(&mut db, Outcome::TimedOut(WatchStage::Lookup {}));
+            }
+            assert_eq!(state(&db, "w").0, "active");
+        }
+        assert_eq!(count(&db, "SELECT failures FROM watches"), 200);
+        // Back online, it goes on where it was.
+        next_check(&mut db, scan(&[("a", YES), ("b", YES)]));
         assert_eq!(count(&db, "SELECT failures FROM watches"), 0);
-        // Resuming anchors it afresh.
-        assert_eq!(state(&db, "w").2, Some(at + 10 * MIN + DAY));
+        let cards = cards(&db, "w");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].items[0].key.id, "b");
+    }
+
+    #[test]
+    fn a_watch_that_never_worked_pauses_after_three_failures() {
+        let (_dir, mut db) = open();
+        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
+        next_check(&mut db, fail());
+        // Being offline between them neither counts nor starts over.
+        next_check(&mut db, offline());
+        next_check(&mut db, fail());
+        assert_eq!(pause_reason(&db, "w"), None);
+        next_check(&mut db, fail());
+        let why = WatchPause::Failures {
+            count: 3,
+            last: "exit 1".into(),
+        };
+        assert_eq!(pause_reason(&db, "w"), Some(why));
+
+        // Resumed after having worked, it is on trial again.
+        let at = T0 + 100 * MIN;
+        assert!(resume(&db, "w", at).unwrap());
+        assert_eq!(next_check(&mut db, scan(&[])), at);
+        assert!(pause(&db, "w", &WatchPause::User {}, at + 1).unwrap());
+        assert!(resume(&db, "w", at + 2).unwrap());
+        for _ in 0..3 {
+            assert_eq!(pause_reason(&db, "w"), None);
+            next_check(&mut db, fail());
+        }
+        assert!(pause_reason(&db, "w").is_some());
+    }
+
+    #[test]
+    fn a_watch_that_worked_pauses_once_it_has_failed_for_a_day() {
+        let (_dir, mut db) = open();
+        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
+        next_check(&mut db, scan(&[]));
+        let first = next_check(&mut db, fail());
+        let last = loop {
+            let at = next_check(&mut db, fail());
+            if pause_reason(&db, "w").is_some() {
+                break at;
+            }
+        };
+        assert!((PATIENCE_MS..PATIENCE_MS + 2 * MIN).contains(&(last - first)));
+
+        // One good check in between starts the day over.
+        assert!(resume(&db, "w", last).unwrap());
+        next_check(&mut db, scan(&[]));
+        for _ in 0..1000 {
+            next_check(&mut db, fail());
+        }
+        next_check(&mut db, scan(&[]));
+        for _ in 0..1000 {
+            next_check(&mut db, fail());
+        }
+        assert_eq!(pause_reason(&db, "w"), None);
+    }
+
+    #[test]
+    fn a_pause_is_told_once_and_not_after_it_is_over() {
+        let (_dir, mut db) = open();
+        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
+        let told = std::cell::Cell::new(0);
+        let block = |db: &mut Connection, now| {
+            let c = take(db, now);
+            let out = Outcome::Blocked("sign in".into());
+            finish_with(db, &c, out, now, &|_, _| told.set(told.get() + 1)).unwrap();
+        };
+        block(&mut db, T0);
+        assert_eq!(told.get(), 1);
+        let card = &cards(&db, "w")[0];
+        assert!(card.items.is_empty() && !card.ended);
+        assert_eq!(card.paused, pause_reason(&db, "w"));
+        assert!(claim(&mut db, T0 + MIN, &[]).unwrap().claim.is_none());
+
+        // Resumed before any prompt carried it, there is nothing to tell.
+        assert!(resume(&db, "w", T0 + MIN).unwrap());
+        assert!(cards(&db, "w").is_empty());
+        // One a prompt carried stays, as does what was found.
+        block(&mut db, T0 + MIN);
+        db.execute("UPDATE watch_findings SET carried_by = 'a'", [])
+            .unwrap();
+        assert!(resume(&db, "w", T0 + 2 * MIN).unwrap());
+        assert_eq!(cards(&db, "w").len(), 1);
+
+        // The user's own pause isn't told, nor is one of an ended watch.
+        assert!(pause(&db, "w", &WatchPause::User {}, T0 + 3 * MIN).unwrap());
+        assert_eq!(cards(&db, "w").len(), 1);
+        assert!(resume(&db, "w", T0 + 4 * MIN).unwrap());
+        block(&mut db, T0 + 4 * MIN);
+        assert_eq!(cards(&db, "w").len(), 2);
+        assert!(end(&db, "w", &WatchEnd::Stopped {}, T0 + 5 * MIN).unwrap());
+        assert_eq!(cards(&db, "w").len(), 1);
     }
 
     #[test]
@@ -1454,8 +1691,7 @@ mod tests {
         let (_dir, mut db) = open();
         start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
         for n in 0..3 {
-            let c = take(&mut db, T0 + n * MIN);
-            committed(finish(&mut db, &c, scan(&[("a", None)]), T0 + n * MIN).unwrap());
+            assert_eq!(next_check(&mut db, scan(&[("a", None)])), T0 + n * MIN);
         }
         assert_eq!(
             results(&db, "w")[0],
@@ -1464,12 +1700,8 @@ mod tests {
                 unknown: 1
             }
         );
-        let (st, reason, _) = state(&db, "w");
-        assert_eq!(st, "paused");
-        assert_eq!(
-            serde_json::from_str::<WatchPause>(&reason.unwrap()).unwrap(),
-            WatchPause::Inconclusive { count: 3 }
-        );
+        let why = WatchPause::Inconclusive { count: 3 };
+        assert_eq!(pause_reason(&db, "w"), Some(why));
         assert_eq!(count(&db, "SELECT last_ok_ms IS NULL FROM watches"), 1);
     }
 
@@ -1481,15 +1713,15 @@ mod tests {
         let c = take(&mut db, T0);
         finish(&mut db, &c, Outcome::Blocked("sign in".into()), T0).unwrap();
         let c = take(&mut db, T0);
-        let why = WatchPause::ExecutableChanged {
-            path: "/usr/bin/feed".into(),
+        let why = WatchPause::ModelUnavailable {
+            detail: "signed out".into(),
         };
         finish(
             &mut db,
             &c,
             Outcome::Halt {
                 stage: WatchStage::Lookup {},
-                reason: "changed".into(),
+                reason: "signed out".into(),
                 pause: why.clone(),
             },
             T0,
@@ -1582,11 +1814,7 @@ mod tests {
             assert_eq!(interrupt(&mut db, &[c.run], T0 + n).unwrap(), 1);
         }
         let c = take(&mut db, T0);
-        let fail = Outcome::Failed {
-            stage: WatchStage::Lookup {},
-            reason: "exit 1".into(),
-        };
-        finish(&mut db, &c, fail, T0).unwrap();
+        finish(&mut db, &c, fail(), T0).unwrap();
         let c = take(&mut db, T0 + MIN);
         finish(
             &mut db,
@@ -1691,14 +1919,19 @@ mod tests {
         let got = claim(&mut db, T0, &[]).unwrap();
         assert!(got.claim.is_none());
         assert_eq!(got.changed, [S]);
-        assert_eq!(state(&db, "w").0, "paused");
+        assert!(matches!(
+            pause_reason(&db, "w"),
+            Some(WatchPause::Other { .. })
+        ));
+        // Its agent hears of it, by the title that can still be read.
+        assert_eq!(cards(&db, "w")[0].paused, pause_reason(&db, "w"));
     }
 
     #[test]
     fn archive_ends_the_session_s_watches() {
         let (_dir, mut db) = open();
         start(&db, "w1", &spec("New", "Ongoing", json!({})), T0);
-        insert_draft(&db, "w2", S, &spec("New", "Ongoing", json!({})), T0).unwrap();
+        start(&db, "w2", &spec("New", "Ongoing", json!({})), T0);
         let c = take(&mut db, T0);
         crate::disposition::archive(&db, S, chasm_model::ActionId(ulid::Ulid(1)), T0 + 1).unwrap();
         assert_eq!(
@@ -1937,9 +2170,8 @@ mod tests {
     fn too_many_seeds_start_nothing() {
         let (_dir, db) = open();
         let spec = spec("New", "Ongoing", seeds(0..=MAX_KEYS));
-        insert_draft(&db, "w", S, &spec, T0).unwrap();
-        assert!(activate(&db, "w", T0).is_err());
-        assert_eq!(state(&db, "w").0, "draft");
+        assert!(add(&db, "w", S, &parse_spec(&spec).unwrap(), T0).is_err());
+        assert_eq!(count(&db, "SELECT count(*) FROM watches"), 0);
         assert_eq!(count(&db, "SELECT count(*) FROM watch_items"), 0);
     }
 
@@ -1970,10 +2202,6 @@ mod tests {
     fn failures_and_inconclusive_scans_count_apart() {
         let (_dir, mut db) = open();
         start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
-        let fail = || Outcome::Failed {
-            stage: WatchStage::Lookup {},
-            reason: "exit 1".into(),
-        };
         // Inconclusive, failed, inconclusive: neither streak reaches three.
         let c = take(&mut db, T0);
         finish(&mut db, &c, scan(&[("a", None)]), T0).unwrap();
@@ -2008,7 +2236,7 @@ mod tests {
         db.execute("UPDATE sessions SET discardable = 1", [])
             .unwrap();
         assert!(crate::discard::untouched(&db, S).unwrap());
-        insert_draft(&db, "w", S, &spec("New", "Ongoing", json!({})), T0).unwrap();
+        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
         assert!(!crate::discard::untouched(&db, S).unwrap());
     }
 }

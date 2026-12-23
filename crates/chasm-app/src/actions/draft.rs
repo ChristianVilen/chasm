@@ -680,7 +680,6 @@ pub fn describe(reason: &Rejection) -> String {
         | Rejection::BadProjectIcon { reason }
         | Rejection::BadHeartbeat { reason }
         | Rejection::BadWatch { reason } => reason.clone(),
-        Rejection::WatchChanged { reason, .. } => format!("the watch changed: {reason}"),
         Rejection::HarnessUnavailable { reason, .. } => reason.clone(),
         Rejection::ProjectCloseChanged {} => {
             "its work changed. Review the project and try closing it again".into()

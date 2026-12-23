@@ -347,9 +347,8 @@ enum Command {
         #[command(subcommand)]
         command: heartbeat::HeartbeatCmd,
     },
-    /// Propose a background watch for the user to start in the app: chasm
-    /// runs reviewed lookups on a clock and a cheap agent judges the
-    /// results, and only a match shows in this chat
+    /// Add a background watch: chasm runs cheap lookups on a clock, and
+    /// only a match shows in this chat and wakes the agent
     Watch {
         #[command(subcommand)]
         command: watch::WatchCmd,

@@ -204,10 +204,26 @@ pub(super) fn runs(watch: &WatchSummary) -> bool {
     )
 }
 
-/// Whether `card`'s watch, among the session's `watches`, still runs, so
-/// the card offers to stop it.
-pub(super) fn stoppable(card: &WatchFinding, watches: &[WatchSummary]) -> bool {
-    !card.ended && watches.iter().any(|w| w.id == card.watch && runs(w))
+/// What a card offers to do with its watch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Offers {
+    /// It still runs, so it can stop.
+    pub stop: bool,
+    /// It is still paused for what the card says, and can go on.
+    pub resume: bool,
+}
+
+/// What `card` offers to do with its watch, among the session's `watches`.
+pub(super) fn offers(card: &WatchFinding, watches: &[WatchSummary]) -> Offers {
+    let watch = (watches.iter()).find(|w| w.id == card.watch && runs(w));
+    let paused = |w: &WatchSummary| match &w.state {
+        WatchState::Paused { reason, .. } => card.paused.as_ref() == Some(reason),
+        _ => false,
+    };
+    Offers {
+        stop: !card.ended && watch.is_some(),
+        resume: watch.is_some_and(paused),
+    }
 }
 
 /// How many of `card`'s items show: all it holds once `expanded`.
@@ -263,6 +279,7 @@ pub(super) mod tests {
             more: 0,
             changed: false,
             ended: false,
+            paused: None,
         }
     }
 
@@ -312,6 +329,29 @@ pub(super) mod tests {
         assert_eq!(matches_label(&c), "3 changes");
         c.more = 0;
         assert_eq!(matches_label(&c), "1 change");
+    }
+
+    #[test]
+    fn a_pause_s_card_offers_to_resume_while_it_holds() {
+        use chasm_protocol::WatchPause;
+        let blocked = WatchPause::Blocked {
+            detail: "sign in".into(),
+        };
+        let mut c = card(1, 100, 0);
+        c.paused = Some(blocked.clone());
+        let on = |state| {
+            let watch = crate::chat::watches::tests::summary("w1", state);
+            offers(&c, &[watch])
+        };
+        let paused = |reason| WatchState::Paused {
+            reason,
+            since_ms: 0,
+        };
+        let both = |stop, resume| Offers { stop, resume };
+        assert_eq!(on(paused(blocked)), both(true, true));
+        assert_eq!(on(paused(WatchPause::User {})), both(true, false));
+        assert_eq!(on(WatchState::Active {}), both(true, false));
+        assert_eq!(offers(&c, &[]), both(false, false));
     }
 
     #[test]

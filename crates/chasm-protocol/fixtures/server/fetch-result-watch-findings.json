@@ -6,6 +6,19 @@
         "WatchFindings": {
           "findings": [
             {
+              "id": 13,
+              "watch": "w7k2pq",
+              "run": 221,
+              "at_ms": 1764800900000,
+              "title": "Crash reports · cli",
+              "items": [],
+              "paused": {
+                "Blocked": {
+                  "detail": "cli-issues: exit status: 4: it needs a sign-in or was refused"
+                }
+              }
+            },
+            {
               "id": 12,
               "watch": "w7k2pq",
               "run": 220,

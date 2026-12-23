@@ -204,13 +204,8 @@ pub(crate) fn retryable(result: &ActResult) -> bool {
     )
 }
 
-/// Decides and commits `action`, sent by the app if `from_app`.
-fn execute(
-    shared: &Shared,
-    from_app: bool,
-    action_id: ActionId,
-    action: &Action,
-) -> (ActResult, Effects) {
+/// Decides and commits `action`.
+fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult, Effects) {
     let hash = hash(action);
     // A replay or a refusal leaves the file system alone.
     match receipt(&shared.db(), action_id, &hash) {
@@ -223,7 +218,7 @@ fn execute(
     }
     // Asks git and touches the file system, so outside the transaction and
     // state lock.
-    let prepared = match prepare(shared, from_app, action_id, action) {
+    let prepared = match prepare(shared, action_id, action) {
         Ok(prepared) => prepared,
         Err(e) => return (internal(e), Effects::default()),
     };
@@ -244,7 +239,7 @@ fn execute(
     ) {
         // Ownership preparation missed a concurrent database change. Try
         // once more with the same confirmed plan and a fresh snapshot.
-        return match prepare(shared, from_app, action_id, action) {
+        return match prepare(shared, action_id, action) {
             Ok(prepared) => execute_with(shared, action_id, &hash, action, prepared),
             Err(error) => (internal(error), Effects::default()),
         };
@@ -302,8 +297,6 @@ struct Prepared {
     default_modes: std::collections::BTreeMap<Harness, AgentMode>,
     /// The config in force, for the profiles sessions start in.
     config: std::sync::Arc<chasm_config::Config>,
-    /// The app sent it, not a `chasm` command or chasmd itself.
-    from_app: bool,
     /// What only its own kind of action needs.
     kind: Prep,
 }
@@ -350,8 +343,8 @@ enum Prep {
     /// The reports an `AddHeartbeat`'s wake-up carries on from the turn
     /// that armed it, if it carries any.
     AddHeartbeat(Option<crate::schedule::Carry>),
-    /// A watch action's programs, resolved or checked against their pins.
-    Watch(Box<Result<watch::Checked, Rejection>>),
+    /// An `AddWatch`'s spec, its programs and model found.
+    AddWatch(Box<Result<chasm_protocol::WatchSpec, Rejection>>),
 }
 
 /// Takes the one kind of preparation its action made, which [`prepare`]
@@ -442,12 +435,7 @@ impl Prepared {
     }
 }
 
-fn prepare(
-    shared: &Shared,
-    from_app: bool,
-    action_id: ActionId,
-    action: &Action,
-) -> Result<Prepared, String> {
+fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prepared, String> {
     let worktree = match action {
         Action::CreateShell { worktree }
         | Action::EnsurePopup { worktree }
@@ -458,7 +446,6 @@ fn prepare(
     let worktree = worktree.map(|w| terminal::resolve(shared, w)).transpose()?;
     let mut prepared = Prepared {
         config: shared.settings.config(),
-        from_app,
         ..Prepared::default()
     };
     if matches!(
@@ -685,19 +672,23 @@ fn prepare(
         } if from == session => {
             prepared.kind = Prep::AddHeartbeat(crate::report::carry(shared, *session));
         }
-        Action::ProposeWatch { .. }
-        | Action::ReviseWatch { .. }
-        | Action::ConfirmWatch { .. }
-        | Action::ResumeWatch { .. } => {
-            let checked = watch::prepare(
+        Action::AddWatch {
+            session, proposal, ..
+        } => {
+            // Reading the models may wait for an agent to list them.
+            let models = |harness, cwd: &str, profile| {
+                (shared.engine()).start_models(harness, Path::new(cwd), profile)
+            };
+            let resolved = watch::resolve(
                 || shared.db(),
                 &prepared.config,
                 crate::watches::runner::watch_bin(),
-                from_app,
-                action,
+                &models,
+                *session,
+                proposal,
             )
             .map_err(|e| e.to_string())?;
-            prepared.kind = Prep::Watch(Box::new(checked));
+            prepared.kind = Prep::AddWatch(Box::new(resolved));
         }
         _ => {}
     }
@@ -1693,9 +1684,7 @@ fn decide(
         Action::AddHeartbeat { .. } | Action::RemoveHeartbeat { .. } => {
             schedule::decide(env, fx, prepared, action)?
         }
-        Action::ProposeWatch { .. }
-        | Action::ReviseWatch { .. }
-        | Action::ConfirmWatch { .. }
+        Action::AddWatch { .. }
         | Action::PauseWatch { .. }
         | Action::ResumeWatch { .. }
         | Action::StopWatch { .. } => watch::decide(env, fx, prepared, action)?,

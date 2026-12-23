@@ -2,8 +2,8 @@
 //! shim.
 //!
 //! [`prepare`] resolves what a check runs with from the watch's spec and its
-//! profile. [`check`] runs the spec's reviewed lookups, each its pinned
-//! program with literal arguments, no implicit shell, no stdin and a clean
+//! profile. [`check`] runs the spec's lookups, each its program as found
+//! now ([`program`]) with literal arguments, no implicit shell, no stdin and a clean
 //! environment, in a process group of its own. It reads their records
 //! ([`observations`]) and, unless the scan is empty or the watch has no
 //! model, asks one model to judge them; without one, every record is a
@@ -18,7 +18,6 @@
 //! [`WATCH_BIN_ENV`] names a program to run in its place ([`watch_bin`]).
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -27,10 +26,10 @@ use std::time::{Duration, Instant};
 
 use chasm_catalog::proc::Run;
 use chasm_model::Harness;
-use chasm_protocol::{WatchExecutable, WatchModel, WatchPause, WatchSource, WatchSpec, WatchStage};
-use sha2::{Digest as _, Sha256};
+use chasm_protocol::{WatchModel, WatchPause, WatchSource, WatchSpec, WatchStage};
 
 use super::observations::{self, Record, Reply};
+use super::program;
 use super::store::{Found, Outcome};
 use crate::profile::Profile;
 use crate::titles::AskError;
@@ -39,8 +38,8 @@ use crate::titles::AskError;
 /// debug build only ([`watch_bin`]).
 pub const WATCH_BIN_ENV: &str = "CHASM_WATCH_BIN";
 
-/// The program [`WATCH_BIN_ENV`] names, honoured only in a debug build: it
-/// pins nothing, so a release build always runs the chosen harness.
+/// The program [`WATCH_BIN_ENV`] names, honoured only in a debug build:
+/// a release build always runs the chosen harness.
 pub(crate) fn watch_bin() -> Option<std::ffi::OsString> {
     honoured(cfg!(debug_assertions), std::env::var_os(WATCH_BIN_ENV))
 }
@@ -107,11 +106,19 @@ pub(crate) struct Check {
 /// when it was cancelled.
 type Stop = Option<Outcome>;
 
-/// A transient failure at `stage`.
+/// A fault at `stage`.
 fn failed(stage: WatchStage, reason: impl AsRef<str>) -> Outcome {
     Outcome::Failed {
         stage,
         reason: bounded(reason.as_ref()),
+    }
+}
+
+/// A failure at `stage` that passes by itself.
+fn unreachable(stage: WatchStage, reason: &str) -> Outcome {
+    Outcome::Unreachable {
+        stage,
+        reason: bounded(reason),
     }
 }
 
@@ -126,26 +133,13 @@ fn halt(stage: WatchStage, reason: &str, pause: WatchPause) -> Outcome {
 }
 
 /// What a check of `spec` runs with, in profile `profile` of `config`,
-/// under `data_dir`. Fails, pausing, when its profile, sources or model
-/// can't be used.
+/// under `data_dir`. Fails, pausing, when its profile or model can't be
+/// used.
 pub(crate) fn prepare(
     config: &chasm_config::Config,
     spec: &Arc<WatchSpec>,
     data_dir: &Path,
 ) -> Result<Check, Outcome> {
-    let unsupported = |e: &str| {
-        halt(
-            WatchStage::Lookup {},
-            e,
-            WatchPause::Unsupported { detail: bounded(e) },
-        )
-    };
-    if let Some(problem) = spec.problems.first() {
-        return Err(unsupported(problem));
-    }
-    if spec.proposal.sources.is_empty() {
-        return Err(unsupported("it has no sources"));
-    }
     let other = |e: String| {
         halt(
             WatchStage::Lookup {},
@@ -161,12 +155,16 @@ pub(crate) fn prepare(
         true => {
             let model =
                 (spec.proposal.model.as_ref()).ok_or_else(|| unavailable("no model is chosen"))?;
-            Some(judge(&profile, model, watch_bin()).map_err(|e| unavailable(&e))?)
+            Some(judge(&profile, model, watch_bin()).map_err(|e| match e {
+                NoJudge::Unusable(e) => unavailable(&e),
+                NoJudge::Missing(e) => failed(WatchStage::Model {}, e),
+            })?)
         }
         false => None,
     };
     let dir = data_dir.join(DIR);
-    std::fs::create_dir_all(&dir).map_err(|e| other(format!("{}: {e}", dir.display())))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| failed(WatchStage::Lookup {}, format!("{}: {e}", dir.display())))?;
     Ok(Check {
         spec: Arc::clone(spec),
         env,
@@ -184,6 +182,23 @@ pub(crate) fn lookup_env(profile: &Profile) -> Result<BTreeMap<String, String>, 
     Ok(env)
 }
 
+/// Why there is no checking model to run.
+#[derive(Debug)]
+pub(crate) enum NoJudge {
+    /// Its harness can't check, or not in this profile.
+    Unusable(String),
+    /// Its harness's program isn't there now, as while it is upgraded.
+    Missing(String),
+}
+
+impl NoJudge {
+    pub(crate) fn reason(self) -> String {
+        match self {
+            NoJudge::Unusable(e) | NoJudge::Missing(e) => e,
+        }
+    }
+}
+
 /// The checking model `model` in `profile`: `bin` if set, else its
 /// harness's program. It runs with its harness's login and no `CHASM_*`
 /// variable.
@@ -191,27 +206,34 @@ pub(crate) fn judge(
     profile: &Profile,
     model: &WatchModel,
     bin: Option<std::ffi::OsString>,
-) -> Result<Judge, String> {
+) -> Result<Judge, NoJudge> {
     let harness = model.harness;
-    if !matches!(harness, Harness::Claude | Harness::Codex | Harness::Pi) {
-        return Err(format!(
+    if !can_judge(harness) {
+        return Err(NoJudge::Unusable(format!(
             "{} can't check watches; choose a Claude Code, Codex or Pi model",
             harness.display_name()
-        ));
+        )));
     }
     if let Some(reason) = profile.unavailable(harness) {
-        return Err(reason);
+        return Err(NoJudge::Unusable(reason));
     }
     let bin = bin.filter(|b| !b.is_empty());
-    let mut env = crate::launch::agent_env(profile, crate::harness::driver(harness), None)?;
+    let mut env = crate::launch::agent_env(profile, crate::harness::driver(harness), None)
+        .map_err(NoJudge::Unusable)?;
     env.retain(|k, _| !k.starts_with("CHASM_"));
-    let program = crate::harness::find_bin(harness.as_str(), bin.as_deref(), &env)?;
+    let program = crate::harness::find_bin(harness.as_str(), bin.as_deref(), &env)
+        .map_err(NoJudge::Missing)?;
     Ok(Judge {
         harness,
         model: model.model.clone(),
         program,
         env,
     })
+}
+
+/// Whether a model of `harness` can check watches.
+pub(crate) fn can_judge(harness: Harness) -> bool {
+    matches!(harness, Harness::Claude | Harness::Codex | Harness::Pi)
 }
 
 /// The arguments of the checking model's one-shot call with `message`:
@@ -286,11 +308,9 @@ fn scan(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Result<Vec<Fou
     let proposal = &check.spec.proposal;
     let mut records = Vec::new();
     let mut budget = limits.output_bytes;
-    for (i, source) in proposal.sources.iter().enumerate() {
-        let exe = check.spec.executables.get(i).and_then(Option::as_ref);
+    for source in &proposal.sources {
         let output = lookup(
             source,
-            exe,
             check,
             dir.path(),
             &limits,
@@ -342,9 +362,12 @@ fn scan(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Result<Vec<Fou
     .map_err(|e| match e {
         AskError::Stopped => None,
         AskError::TimedOut => Some(Outcome::TimedOut(WatchStage::Model {})),
-        AskError::Start(e) => Some(unavailable(&e)),
-        AskError::Failed(e) if signs_in(&e) => Some(unavailable(&e)),
-        AskError::Failed(e) => Some(failed(WatchStage::Model {}, e)),
+        AskError::Start(e) => Some(failed(WatchStage::Model {}, e)),
+        AskError::Failed(e) => Some(match Kind::of(&e, &e) {
+            Kind::SignIn => unavailable(&e),
+            Kind::RateLimited | Kind::Network => unreachable(WatchStage::Model {}, &e),
+            Kind::Other => failed(WatchStage::Model {}, e),
+        }),
     })?;
     let invalid = |e: &str| Err(Some(failed(WatchStage::Validate {}, e)));
     if answer.truncated {
@@ -425,14 +448,13 @@ fn remaining(deadline: Instant, stage: WatchStage, cancel: &AtomicBool) -> Resul
     Ok(left)
 }
 
-/// Runs `source`'s pinned program `exe` in `dir`: its whole stdout, which
-/// takes from `budget`. Fails on a changed program, a failed run, output
+/// Runs `source`'s program in `dir`: its whole stdout, which takes from
+/// `budget`. Fails on a missing program, a failed run, output
 /// past `budget` and output a descendant left unfinished. Whatever is left
 /// of its process group is killed when it ends.
 #[allow(clippy::too_many_arguments)]
 fn lookup(
     source: &WatchSource,
-    exe: Option<&WatchExecutable>,
     check: &Check,
     dir: &Path,
     limits: &Limits,
@@ -441,30 +463,10 @@ fn lookup(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, Stop> {
     let name = &source.source;
-    let Some(exe) = exe.filter(|e| Path::new(&e.path).is_absolute()) else {
-        let e = format!("{name}: its program isn't resolved");
-        return Err(Some(halt(
-            WatchStage::Lookup {},
-            &e,
-            WatchPause::Unsupported {
-                detail: bounded(&e),
-            },
-        )));
-    };
     remaining(deadline, WatchStage::Lookup {}, cancel)?;
-    let path = Path::new(&exe.path);
-    let pinned = path.metadata().is_ok_and(|m| m.is_file())
-        && sha256_file(path).is_ok_and(|sha| sha.eq_ignore_ascii_case(&exe.sha256));
-    if !pinned {
-        return Err(Some(halt(
-            WatchStage::Lookup {},
-            &format!("{name}: {} changed since it was reviewed", exe.path),
-            WatchPause::ExecutableChanged {
-                path: exe.path.clone(),
-            },
-        )));
-    }
-    let mut command = Command::new(path);
+    let path = program::find(&source.argv[0], &check.env)
+        .map_err(|e| Some(failed(WatchStage::Lookup {}, format!("{name}: {e}"))))?;
+    let mut command = Command::new(&path);
     command
         .args(source.argv.iter().skip(1))
         .env_clear()
@@ -500,18 +502,17 @@ fn lookup(
         );
     };
     if !status.success() {
-        // Its stderr only: its stdout is the source's data. A rate limit
-        // anywhere in it wins, as a hint to sign in may follow one.
+        // Its stderr only: its stdout is the source's data.
         let stderr = &run.log().text;
-        let kind = match rate_limited(stderr) {
-            true => LookupError::RateLimited,
-            false => LookupError::of(&crate::titles::reason(stderr, "")),
-        };
+        let mut kind = Kind::of(&crate::titles::reason(stderr, ""), stderr);
+        if kind == Kind::Other && curl_offline(&path, status.code()) {
+            kind = Kind::Network;
+        }
         let reason = format!("{name}: {status}: {}", kind.message());
-        return Err(Some(if kind == LookupError::SignIn {
-            Outcome::Blocked(bounded(&reason))
-        } else {
-            failed(WatchStage::Lookup {}, reason)
+        return Err(Some(match kind {
+            Kind::SignIn => Outcome::Blocked(bounded(&reason)),
+            Kind::RateLimited | Kind::Network => unreachable(WatchStage::Lookup {}, &reason),
+            Kind::Other => failed(WatchStage::Lookup {}, reason),
         }));
     }
     if !run.stdout_eof {
@@ -524,78 +525,136 @@ fn lookup(
     Ok(std::mem::take(&mut run.stdout))
 }
 
-/// Hex SHA-256 of the file at `path`.
-pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut buf = vec![0; 64 << 10];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buf[..n]);
-    }
-    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+/// Whether `code` is one curl exits with when it can't reach a server or
+/// loses it, which with `-s` it says nothing else about.
+fn curl_offline(program: &str, code: Option<i32>) -> bool {
+    Path::new(program).file_stem().is_some_and(|n| n == "curl")
+        && matches!(code, Some(5 | 6 | 7 | 28 | 35 | 52 | 55 | 56))
 }
 
-/// What a failed lookup's last line of output says went wrong, as one of
-/// a few kinds with a fixed message: its output is the source's, so none
-/// of it is kept.
+/// What a failed program's output says went wrong, as one of a few kinds.
+/// A lookup's failure keeps only the kind's fixed message: its output is
+/// the source's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LookupError {
+enum Kind {
     SignIn,
     RateLimited,
     Network,
     Other,
 }
 
-impl LookupError {
-    fn of(line: &str) -> Self {
-        let lower = line.to_lowercase();
-        let has = |phrases: &[&str]| phrases.iter().any(|p| lower.contains(p));
-        if rate_limited(line) {
-            LookupError::RateLimited
-        } else if signs_in(line) {
-            LookupError::SignIn
-        } else if has(&[
-            "could not resolve",
-            "couldn't resolve",
-            "name resolution",
-            "connection refused",
-            "connection reset",
-            "network is unreachable",
-            "network error",
-            "timed out",
-            "timeout",
-        ]) {
-            LookupError::Network
+impl Kind {
+    /// The kind of a failure whose output is `all`, its last line `last`.
+    /// A rate limit anywhere in it wins, as a hint to sign in may follow
+    /// one. A sign-in is only read in the last line, unless that says the
+    /// network failed: the server's name may be `login.example.com`. The
+    /// command to sign in with counts in any line, as `gh` gives another
+    /// way after it.
+    fn of(last: &str, all: &str) -> Self {
+        if rate_limited(all) {
+            Kind::RateLimited
+        } else if unconnected(last) {
+            Kind::Network
+        } else if signs_in(last) || all.to_lowercase().contains(" auth login") {
+            Kind::SignIn
+        } else if unconnected(all) || unserved(all) {
+            Kind::Network
         } else {
-            LookupError::Other
+            Kind::Other
         }
     }
 
     fn message(self) -> &'static str {
         match self {
-            LookupError::SignIn => "it needs a sign-in or was refused",
-            LookupError::RateLimited => "it was rate limited",
-            LookupError::Network => "it couldn't reach its service",
-            LookupError::Other => "it failed",
+            Kind::SignIn => "it needs a sign-in or was refused",
+            Kind::RateLimited => "it was rate limited",
+            Kind::Network => "it couldn't reach its service",
+            Kind::Other => "it failed",
         }
     }
 }
 
-/// Whether `line`, a failed program's last line of output, says it was
-/// rate limited. A rate limit may come as a refusal (`HTTP 403: API rate
-/// limit exceeded`), so it is checked before [`signs_in`].
-fn rate_limited(line: &str) -> bool {
-    let line = line.to_lowercase();
-    ["rate limit", "rate-limit", "ratelimit", "too many requests"]
-        .iter()
-        .any(|p| line.contains(p))
-        || line
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| w == "429")
+/// The lowercase words of `text`: runs of letters and digits.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+}
+
+/// Whether `text` says no connection could be made or kept.
+fn unconnected(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "could not resolve",
+        "couldn't resolve",
+        "failed to resolve",
+        "name resolution",
+        "no such host",
+        "enotfound",
+        "eai_again",
+        "nodename nor servname",
+        "name or service not known",
+        "error connecting to",
+        "could not connect",
+        "couldn't connect",
+        "failed to connect",
+        "unable to connect",
+        "connection error",
+        "connection refused",
+        "connection reset",
+        "connection timed out",
+        "econnrefused",
+        "econnreset",
+        "etimedout",
+        "network is unreachable",
+        "network is down",
+        "no route to host",
+        "network error",
+        "internet connection",
+        "dial tcp",
+        "tls handshake",
+        "i/o timeout",
+        "socket hang up",
+        "fetch failed",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+}
+
+/// Whether `text` says the service timed out or is down for now.
+fn unserved(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "timed out",
+        "timeout",
+        "bad gateway",
+        "service unavailable",
+        "temporarily unavailable",
+        "internal server error",
+        "overloaded",
+        "http 500",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+        || words(&text).any(|w| matches!(w, "502" | "503" | "504" | "529"))
+}
+
+/// Whether `text`, a failed program's output, says it was rate limited or
+/// is out of its allowance for now. A rate limit may come as a refusal
+/// (`HTTP 403: API rate limit exceeded`), so it is checked before
+/// [`signs_in`].
+fn rate_limited(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "rate limit",
+        "rate-limit",
+        "ratelimit",
+        "too many requests",
+        "usage limit",
+        "limit reached",
+        "hit your limit",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+        || words(&text).any(|w| w == "429")
 }
 
 /// Whether `line`, a failed program's last line of output, says it needs
@@ -617,7 +676,7 @@ fn signs_in(line: &str) -> bool {
         "authentication required",
         "please run /login",
     ];
-    let words = [
+    let named = [
         "login",
         "signin",
         "unauthorized",
@@ -625,10 +684,7 @@ fn signs_in(line: &str) -> bool {
         "captcha",
         "401",
     ];
-    phrases.iter().any(|p| line.contains(p))
-        || line
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| words.contains(&w))
+    phrases.iter().any(|p| line.contains(p)) || words(&line).any(|w| named.contains(&w))
 }
 
 /// `text` as a bounded reason: one line of plain text.
@@ -639,9 +695,7 @@ fn bounded(text: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use chasm_protocol::{
-        WatchKeyRule, WatchLifetime, WatchLimits, WatchProposal, WatchRev, WatchTrigger,
-    };
+    use chasm_protocol::{WatchKeyRule, WatchLifetime, WatchLimits, WatchProposal, WatchTrigger};
     use std::os::unix::fs::PermissionsExt as _;
 
     /// A directory of fake programs, the check's directory and logs.
@@ -663,19 +717,16 @@ mod tests {
             self.dir.path().join(name)
         }
 
-        /// Writes an executable `sh` script `name` and pins it.
-        fn script(&self, name: &str, body: &str) -> WatchExecutable {
+        /// Writes an executable `sh` script `name`; its path.
+        fn script(&self, name: &str, body: &str) -> String {
             let path = self.path(name);
             std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            WatchExecutable {
-                path: path.to_str().unwrap().into(),
-                sha256: sha256_file(&path).unwrap(),
-            }
+            path.to_str().unwrap().into()
         }
 
         /// A fake source that prints `json`.
-        fn feed(&self, name: &str, json: &serde_json::Value) -> WatchExecutable {
+        fn feed(&self, name: &str, json: &serde_json::Value) -> String {
             std::fs::write(self.path(&format!("{name}.json")), json.to_string()).unwrap();
             self.script(
                 name,
@@ -698,7 +749,7 @@ mod tests {
             Judge {
                 harness: Harness::Claude,
                 model: "haiku".into(),
-                program: exe.path,
+                program: exe,
                 env: BTreeMap::from([
                     ("PATH".into(), "/usr/bin:/bin".into()),
                     ("HOME".into(), self.path("home").to_str().unwrap().into()),
@@ -706,12 +757,16 @@ mod tests {
             }
         }
 
-        fn check(&self, sources: Vec<(WatchSource, WatchExecutable)>, judge: Judge) -> Check {
-            let (sources, executables): (Vec<_>, Vec<_>) =
-                sources.into_iter().map(|(s, e)| (s, Some(e))).unzip();
+        /// A check of `sources`, each running the program given with it.
+        fn check(&self, sources: Vec<(WatchSource, String)>, judge: Judge) -> Check {
+            let sources = (sources.into_iter())
+                .map(|(mut s, program)| {
+                    s.argv[0] = program;
+                    s
+                })
+                .collect();
             Check {
                 spec: Arc::new(WatchSpec {
-                    rev: WatchRev(1),
                     profile: "default".into(),
                     proposal: WatchProposal {
                         title: "Crash".into(),
@@ -730,9 +785,6 @@ mod tests {
                         limits: WatchLimits::default(),
                         caveats: vec![],
                     },
-                    executables,
-                    problems: vec![],
-                    replaces: None,
                 }),
                 env: BTreeMap::from([
                     ("PATH".into(), "/usr/bin:/bin".into()),
@@ -779,6 +831,14 @@ mod tests {
     fn failure(out: Option<Outcome>) -> (WatchStage, String) {
         match out {
             Some(Outcome::Failed { stage, reason }) => (stage, reason),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The reason of a check that failed in a way that passes by itself.
+    fn passing(out: Option<Outcome>) -> String {
+        match out {
+            Some(Outcome::Unreachable { reason, .. }) => reason,
             other => panic!("{other:?}"),
         }
     }
@@ -1034,30 +1094,31 @@ mod tests {
     #[test]
     fn a_failed_lookup_keeps_a_kind_of_error_not_its_output() {
         for (line, kind) in [
-            (
-                "Error: not logged in for jane@example.com",
-                LookupError::SignIn,
-            ),
-            ("HTTP 429 Too Many Requests", LookupError::RateLimited),
+            ("Error: not logged in for jane@example.com", Kind::SignIn),
+            ("HTTP 429 Too Many Requests", Kind::RateLimited),
             (
                 "HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/search/issues)",
-                LookupError::RateLimited,
+                Kind::RateLimited,
             ),
             (
                 "HTTP 403: You have exceeded a secondary rate limit",
-                LookupError::RateLimited,
+                Kind::RateLimited,
             ),
-            ("HTTP 401: Bad credentials", LookupError::SignIn),
-            ("HTTP 403 Forbidden", LookupError::Other),
-            ("Error: Forbidden", LookupError::Other),
+            ("HTTP 401: Bad credentials", Kind::SignIn),
+            ("HTTP 403 Forbidden", Kind::Other),
+            ("Error: Forbidden", Kind::Other),
+            ("curl: (6) Could not resolve host: x.example", Kind::Network),
+            ("error connecting to api.github.com", Kind::Network),
             (
-                "curl: (6) Could not resolve host: x.example",
-                LookupError::Network,
+                "Get \"https://login.example.com/\": dial tcp: lookup login.example.com: no such host",
+                Kind::Network,
             ),
-            ("secret issue text", LookupError::Other),
-            ("invalid issue 14293", LookupError::Other),
+            ("HTTP 503 Service Unavailable", Kind::Network),
+            ("Error: request timed out", Kind::Network),
+            ("secret issue text", Kind::Other),
+            ("invalid issue 14293", Kind::Other),
         ] {
-            assert_eq!(LookupError::of(line), kind, "{line}");
+            assert_eq!(Kind::of(line, line), kind, "{line}");
         }
         let f = Fixture::new();
         let exe = f.script(
@@ -1069,6 +1130,19 @@ mod tests {
             panic!("{out:?}")
         };
         assert!(!reason.contains("jane"), "{reason}");
+    }
+
+    #[test]
+    fn gh_without_a_login_blocks_the_watch() {
+        let f = Fixture::new();
+        let exe = f.script(
+            "gh",
+            "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; \
+             echo 'Alternatively, populate the GH_TOKEN environment variable with a GitHub API \
+             authentication token.' >&2; exit 4",
+        );
+        let out = run(&f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN)));
+        assert!(matches!(out, Some(Outcome::Blocked(_))), "{out:?}");
     }
 
     #[test]
@@ -1106,10 +1180,37 @@ mod tests {
             let f = Fixture::new();
             let exe = f.script("issues", &format!("{stderr}; exit 1"));
             let check = f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN));
-            let (stage, reason) = failure(run(&check));
-            assert_eq!(stage, WatchStage::Lookup {});
+            let reason = passing(run(&check));
             assert!(reason.ends_with("it was rate limited"), "{reason}");
         }
+    }
+
+    #[test]
+    fn being_offline_is_a_failure_that_passes() {
+        // `gh`, which says so over two lines, and `curl -s`, which doesn't.
+        for (name, body) in [
+            (
+                "gh",
+                "echo 'error connecting to api.github.com' >&2; \
+                 echo 'check your internet connection or https://githubstatus.com' >&2; exit 1",
+            ),
+            ("curl", "exit 6"),
+        ] {
+            let f = Fixture::new();
+            let exe = f.script(name, body);
+            let check = f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN));
+            let reason = passing(run(&check));
+            assert!(
+                reason.ends_with("it couldn't reach its service"),
+                "{reason}"
+            );
+        }
+        // The checking model may be the one that can't connect.
+        let f = Fixture::new();
+        let exe = f.feed("issues", &feed2());
+        let judge = f.judge("echo 'API Error: Connection error.'; exit 1");
+        let check = f.check(vec![(source("issues"), exe)], judge);
+        assert!(passing(run(&check)).contains("Connection error"));
     }
 
     #[test]
@@ -1247,24 +1348,30 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_program_pauses_the_watch() {
+    fn a_program_is_looked_up_at_each_check() {
         let f = Fixture::new();
-        let mut exe = f.feed("issues", &feed2());
-        exe.sha256 = "0".repeat(64);
-        let check = f.check(vec![(source("issues"), exe.clone())], f.judge(YES_UNKNOWN));
-        assert_eq!(
-            pause(run(&check)),
-            WatchPause::ExecutableChanged { path: exe.path }
+        let empty = serde_json::json!({ "results": [] });
+        f.feed("issues", &empty);
+        let mut check = f.check(vec![(source("issues"), "issues".into())], f.judge(""));
+        check
+            .env
+            .insert("PATH".into(), format!("{}:/bin", f.dir.path().display()));
+        let check = unjudged(check);
+        assert!(scanned(run(&check)).is_empty());
+        // Replaced, as by an upgrade, the new one runs.
+        f.feed("issues", &feed2());
+        f.script(
+            "issues",
+            &format!("# 2.0\ncat '{}'", f.path("issues.json").display()),
         );
-    }
-
-    #[test]
-    fn an_unresolved_program_pauses_the_watch() {
-        let f = Fixture::new();
-        let exe = f.feed("issues", &feed2());
-        let mut check = f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN));
-        Arc::make_mut(&mut check.spec).executables = vec![None];
-        assert!(matches!(pause(run(&check)), WatchPause::Unsupported { .. }));
+        assert_eq!(scanned(run(&check)).len(), 2);
+        // Gone, as during one, the check fails and no more.
+        std::fs::remove_file(f.path("issues")).unwrap();
+        let (stage, reason) = failure(run(&check));
+        assert_eq!(stage, WatchStage::Lookup {});
+        assert_eq!(reason, "issues: no issues on the profile's PATH");
+        f.feed("issues", &feed2());
+        assert_eq!(scanned(run(&check)).len(), 2);
     }
 
     #[test]
@@ -1384,7 +1491,7 @@ mod tests {
         let exe = f.feed("issues", &feed2());
         let out = run(&f.check(
             vec![(source("issues"), exe)],
-            f.judge("echo overloaded >&2; exit 1"),
+            f.judge("echo 'no such model' >&2; exit 1"),
         ));
         failure(out);
     }
@@ -1429,7 +1536,9 @@ mod tests {
                 assert!(!args.iter().any(|a| a == flag), "{flag}: {args:?}");
             }
         }
-        let err = judge(&profile, &model(Harness::Agy), Some("/bin/echo".into())).unwrap_err();
+        let err = judge(&profile, &model(Harness::Agy), Some("/bin/echo".into()))
+            .unwrap_err()
+            .reason();
         assert!(err.contains("Claude Code, Codex or Pi"), "{err}");
     }
 
@@ -1447,11 +1556,8 @@ mod tests {
             model: "m".into(),
         });
         assert!(matches!(paused(&spec), WatchPause::ModelUnavailable { .. }));
-        Arc::make_mut(&mut spec).problems = vec!["feed isn't installed".into()];
-        assert!(matches!(paused(&spec), WatchPause::Unsupported { .. }));
-        Arc::make_mut(&mut spec).problems.clear();
-        Arc::make_mut(&mut spec).proposal.sources.clear();
-        assert!(matches!(paused(&spec), WatchPause::Unsupported { .. }));
+        Arc::make_mut(&mut spec).profile = "gone".into();
+        assert!(matches!(paused(&spec), WatchPause::Other { .. }));
         if watch_bin().is_none() {
             assert!(!f.path(DIR).exists());
         }

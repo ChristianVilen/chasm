@@ -50,6 +50,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0032_git_ops.sql"),
     include_str!("../migrations/0033_plan_usage.sql"),
     include_str!("../migrations/0034_snooze_until_woken.sql"),
+    include_str!("../migrations/0035_watches_run_at_once.sql"),
 ];
 
 #[derive(Debug)]
@@ -904,5 +905,94 @@ mod tests {
         };
         assert_eq!(count("github_seen"), 1);
         assert_eq!(count("github_issue_worktrees"), 0);
+    }
+
+    /// Watches from when the user started each: those never started go,
+    /// those paused for a changed program run on, the others stay.
+    #[test]
+    fn a_v34_database_upgrades_without_drafts_or_pauses_for_a_changed_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..34] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 34).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, created_at) \
+             VALUES ('01JEB6Q8Z3M4N5P6Q7R8S9T001', 'default', '/w', 0)",
+            [],
+        )
+        .unwrap();
+        let spec = serde_json::json!({
+            "rev": 2, "profile": "default", "problems": [],
+            "executables": [{ "path": "/bin/gh", "sha256": "0" }],
+            "proposal": {
+                "title": "Crash", "trigger": { "Changed": {} }, "lifetime": { "Ongoing": {} },
+                "every_ms": 60_000, "sources": [],
+            },
+        })
+        .to_string();
+        for (id, state, reason) in [
+            ("active", "active", None),
+            ("blocked", "paused", Some(r#"{"Blocked":{"detail":"x"}}"#)),
+            (
+                "changed",
+                "paused",
+                Some(r#"{"ExecutableChanged":{"path":"/bin/gh"}}"#),
+            ),
+            ("discarded", "ended", Some(r#"{"Discarded":{}}"#)),
+            ("draft", "draft", None),
+            ("stopped", "ended", Some(r#"{"Stopped":{}}"#)),
+            (
+                "unsupported",
+                "paused",
+                Some(r#"{"Unsupported":{"detail":"x"}}"#),
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO watches (id, session, spec, state, created_ms, state_ms, reason) \
+                 VALUES (?1, '01JEB6Q8Z3M4N5P6Q7R8S9T001', ?2, ?3, 1, 1, ?4)",
+                rusqlite::params![id, spec, state, reason],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let mut conn = open(&path).unwrap();
+        let session = chasm_protocol::WatchScope::Profile {
+            profile: "default".into(),
+        };
+        let states: Vec<(String, chasm_protocol::WatchState)> =
+            crate::watches::view::summaries(&conn, &session)
+                .unwrap()
+                .into_iter()
+                .map(|w| (w.id.0, w.state))
+                .collect();
+        let state = |id: &str| states.iter().find(|(w, _)| w == id).map(|(_, s)| s);
+        use chasm_protocol::{WatchPause, WatchState};
+        assert_eq!(state("active"), Some(&WatchState::Active {}));
+        assert_eq!(state("changed"), Some(&WatchState::Active {}));
+        assert!(matches!(
+            state("blocked"),
+            Some(WatchState::Paused {
+                reason: WatchPause::Blocked { .. },
+                ..
+            })
+        ));
+        assert!(matches!(
+            state("unsupported"),
+            Some(WatchState::Paused { reason: WatchPause::Other { detail }, .. }) if detail == "x"
+        ));
+        let ended: Vec<String> = conn
+            .prepare("SELECT id FROM watches WHERE state NOT IN ('active', 'paused')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(ended, ["stopped"]);
+        // Only the one that was paused is due.
+        let due = crate::watches::store::claim(&mut conn, 1, &[], &|_, _| {}).unwrap();
+        assert_eq!(due.claim.expect("due").watch, "changed");
     }
 }

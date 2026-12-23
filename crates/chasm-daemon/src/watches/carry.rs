@@ -106,6 +106,7 @@ pub(crate) fn owed(db: &Connection, session: &str, cutoff: i64) -> rusqlite::Res
                     items: vec![],
                     changed: false,
                     ended: false,
+                    paused: None,
                 }
             });
             Ok(Finding {
@@ -244,12 +245,20 @@ fn heading(f: &Finding) -> String {
         .unwrap_or_default();
     let changed = if f.card.changed { " · changed" } else { "" };
     let ended = if f.card.ended { " · watch ended" } else { "" };
-    format!(
-        "\nBatch {} · {} · {at} · watch {}{changed}{ended}\n",
+    let watch = clean(&f.watch);
+    let mut text = format!(
+        "\nBatch {} · {} · {at} · watch {watch}{changed}{ended}\n",
         f.id,
         clean(&f.card.title),
-        clean(&f.watch)
-    )
+    );
+    if let Some(why) = &f.card.paused {
+        text.push_str(&format!(
+            "{}. It checks nothing until resumed: \
+             `chasm agent watch resume {watch}` once that is fixed.\n",
+            clean(&why.text())
+        ));
+    }
+    text
 }
 
 fn item_text(item: &chasm_protocol::FindingItem) -> String {
@@ -372,6 +381,7 @@ mod tests {
             items,
             changed: false,
             ended: false,
+            paused: None,
         };
         db.execute(
             "INSERT INTO watch_findings (watch, run_id, at_ms, body) \
@@ -555,6 +565,7 @@ mod tests {
                 items,
                 changed: false,
                 ended: false,
+                paused: None,
             },
         }
     }

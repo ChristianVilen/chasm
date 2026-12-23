@@ -13,8 +13,6 @@
               "state": {
                 "Active": {}
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "New": {}
               },
@@ -38,27 +36,6 @@
               "baselined": true
             },
             {
-              "id": "w8d1aa",
-              "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
-              "profile": "default",
-              "title": "Crash reports · cli",
-              "state": {
-                "Draft": {}
-              },
-              "rev": 1,
-              "trigger": {
-                "FirstQualifying": {}
-              },
-              "lifetime": {
-                "Once": {}
-              },
-              "cron": "0 17 * * 5",
-              "created_ms": 1764840000000,
-              "attempts": 0,
-              "failures": 0,
-              "findings": 0
-            },
-            {
               "id": "wp0",
               "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
               "profile": "default",
@@ -71,10 +48,8 @@
                   "since_ms": 1764850000000
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
-                "Crossing": {}
+                "FirstQualifying": {}
               },
               "lifetime": {
                 "Ongoing": {}
@@ -101,8 +76,6 @@
                   "since_ms": 1764850000001
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "Crossing": {}
               },
@@ -130,8 +103,6 @@
                   "since_ms": 1764850000002
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "Crossing": {}
               },
@@ -159,66 +130,6 @@
                   "since_ms": 1764850000003
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
-              "trigger": {
-                "Crossing": {}
-              },
-              "lifetime": {
-                "Ongoing": {}
-              },
-              "every_ms": 900000,
-              "created_ms": 1764840000000,
-              "attempts": 5,
-              "failures": 0,
-              "findings": 0
-            },
-            {
-              "id": "wp4",
-              "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
-              "profile": "default",
-              "title": "Crash reports · cli",
-              "state": {
-                "Paused": {
-                  "reason": {
-                    "Unsupported": {
-                      "detail": "the output has no records array"
-                    }
-                  },
-                  "since_ms": 1764850000004
-                }
-              },
-              "rev": 1,
-              "confirmed": 1,
-              "trigger": {
-                "Crossing": {}
-              },
-              "lifetime": {
-                "Ongoing": {}
-              },
-              "every_ms": 900000,
-              "created_ms": 1764840000000,
-              "attempts": 5,
-              "failures": 0,
-              "findings": 0
-            },
-            {
-              "id": "wp5",
-              "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
-              "profile": "default",
-              "title": "Crash reports · cli",
-              "state": {
-                "Paused": {
-                  "reason": {
-                    "ExecutableChanged": {
-                      "path": "/usr/local/bin/gh"
-                    }
-                  },
-                  "since_ms": 1764850000005
-                }
-              },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "Crossing": {}
               },
@@ -246,8 +157,6 @@
                   "since_ms": 1764850000007
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "Crossing": {}
               },
@@ -273,8 +182,6 @@
                   "since_ms": 1764850000008
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "Changed": {}
               },
@@ -302,8 +209,6 @@
                   "since_ms": 1764850000009
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "Crossing": {}
               },
@@ -329,35 +234,6 @@
                   "at_ms": 1764850000000
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
-              "trigger": {
-                "New": {}
-              },
-              "lifetime": {
-                "Ongoing": {}
-              },
-              "every_ms": 900000,
-              "created_ms": 1764840000000,
-              "attempts": 4,
-              "failures": 0,
-              "findings": 0
-            },
-            {
-              "id": "we1",
-              "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
-              "profile": "default",
-              "title": "Crash reports · cli",
-              "state": {
-                "Ended": {
-                  "reason": {
-                    "Discarded": {}
-                  },
-                  "at_ms": 1764850000001
-                }
-              },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "New": {}
               },
@@ -385,8 +261,6 @@
                   "at_ms": 1764850000002
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "New": {}
               },
@@ -412,8 +286,6 @@
                   "at_ms": 1764850000003
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "New": {}
               },
@@ -439,8 +311,6 @@
                   "at_ms": 1764850000004
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "New": {}
               },
@@ -466,8 +336,6 @@
                   "at_ms": 1764850000005
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "New": {}
               },
@@ -495,8 +363,6 @@
                   "at_ms": 1764850000006
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "New": {}
               },
@@ -524,8 +390,6 @@
                   "at_ms": 1764850000007
                 }
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "New": {}
               },

@@ -1184,19 +1184,12 @@ impl ChatView {
             fn cards(l: &LiveSnapshot) -> (&[chasm_protocol::WatchFinding], bool) {
                 (&l.findings, l.findings_older)
             }
-            // Drafts show as setup cards, and a running watch offers Stop
-            // on its cards: what a check changes, its times and counts,
-            // changes no row.
+            // A running watch has a card, and its finding cards offer Stop:
+            // what a check changes, its times and counts, changes no row.
             fn watch_states(
                 l: &LiveSnapshot,
-            ) -> Vec<(
-                &chasm_protocol::WatchId,
-                &chasm_protocol::WatchState,
-                chasm_protocol::WatchRev,
-            )> {
-                (l.watches.iter())
-                    .map(|w| (&w.id, &w.state, w.rev))
-                    .collect()
+            ) -> Vec<(&chasm_protocol::WatchId, &chasm_protocol::WatchState)> {
+                l.watches.iter().map(|w| (&w.id, &w.state)).collect()
             }
             let new_cards = self.live_shown.as_ref().map(cards) != live.as_ref().map(cards);
             let new_watches =
@@ -1950,18 +1943,20 @@ impl ChatView {
             (notices.iter()).map(|(id, at, text)| (*at, model::ci_notice(*id, text.clone())));
         let watches = live.map_or(&[][..], |l| &l.watches[..]);
         let cards = self.findings.shown(floor).into_iter().map(|card| {
-            let stop = findings::stoppable(card, watches);
+            let offers = findings::offers(card, watches);
             let expanded = self.findings.is_expanded(card.id);
-            (card.at_ms, model::finding_card(card, stop, expanded))
+            (card.at_ms, model::finding_card(card, offers, expanded))
         });
-        // A draft's card shows while it waits for review, however far up
-        // the transcript it was proposed.
-        let drafts = watches::drafts(watches).map(|w| {
-            let rechecking = self.actions.read(cx).rechecking(self.session, &w.id);
-            let (shown, menu, recheck) = self.watches.card_state(w, rechecking);
-            (w.created_ms, model::watch_setup(w, shown, menu, recheck))
+        // A watch's card stays where it was added while it runs.
+        let running = watches::running(watches).into_iter().map(|w| {
+            let paused = match &w.state {
+                chasm_protocol::WatchState::Paused { reason, .. } => Some(reason.text()),
+                _ => None,
+            };
+            let loaded = self.watches.loaded(&w.id);
+            (w.created_ms, model::watch_card(w, loaded, paused))
         });
-        let extra = notices.chain(cards).chain(drafts);
+        let extra = notices.chain(cards).chain(running);
         findings::place(&mut rows, extra, main_at, footer_at);
         self.findings_floor = floor;
         let rows = self.with_subagents(rows, cx);

@@ -216,10 +216,10 @@ pub struct LiveSnapshot {
     /// Recent passive CI notices in transcript order (row, timestamp, text).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ci_notices: Vec<(i64, i64, String)>,
-    /// The session's watches: drafts, active and paused ones, then a few
-    /// of the latest ended ones. Republished when a watch's state,
-    /// revision or findings change, not with each check, so the times and
-    /// counts of its checks may be behind: `FetchReq::Watch` reads them.
+    /// The session's watches: active and paused ones, then a few
+    /// of the latest ended ones. Republished when a watch's state or
+    /// findings change, not with each check, so the times and counts of
+    /// its checks may be behind: `FetchReq::Watch` reads them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watches: Vec<crate::WatchSummary>,
     /// The session's latest findings, oldest first, bounded, each with

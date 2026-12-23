@@ -5,7 +5,7 @@
 //! follows to merge its own branch, which a coordinator tells it to read
 //! with `chasm skill merge`. The guide keeps what an agent must know before
 //! it would look further, and points to [`BROWSER`] and [`TERMINAL`] for
-//! the rest on those; [`WATCH`] is how to propose a background
+//! the rest on those; [`WATCH`] is how to add a background
 //! watch, which the guide points to as `chasm skill watch`. [`MERGE`],
 //! [`REBASE`], [`PR`], [`WORKTREE`] and [`COORDINATOR_ROLE`] are also what
 //! chasmd puts ahead of a typed `/merge`, `/rebase`, `/pr`, `/worktree` or
@@ -26,7 +26,9 @@ covers running work across several agents.\n\
 `chasm agent ci watch --success` (add `--head <full-sha>` after pushing), handle the result, \
 then yield if waiting. Unwatch when done with `chasm agent ci unwatch`.
 - To come back to something later (a deploy, a job), don't sleep in your turn: \
-`chasm agent heartbeat add \"<what to check>\" --in 10m` (or --every).\n\
+`chasm agent heartbeat add \"<what to check>\" --in 10m` (or --every). \
+If a cheap lookup can tell whether there is work, add a watch, which wakes you only \
+then: `chasm skill watch`.\n\
 - To show the user an image you made or found (a screenshot, a chart), embed it with \
 its absolute path, `![what it shows](/abs/path.png)`; the chat draws it.\n\
 - Chasm shows a question tool's card in the chat right below what you wrote, so your \
@@ -48,8 +50,8 @@ pub const SKILL_MD: &str = concat!(
      Use when the user wants a preview or a project icon, \
      mentions other agents, worktrees or terminal tabs, asks what an \
      agent did or said, wants work handed to another agent, or a process \
-     should outlive your turn; when a source should be checked periodically \
-     for matches; or when you must wait on CI, a deploy or a \
+     should outlive your turn; when a source should be checked periodically, \
+     to report or act on what changed; or when you must wait on CI, a deploy or a \
      long job and want chasm to wake you later instead of polling.\n",
     "---\n\n",
     include_str!("skill.md"),
@@ -64,7 +66,7 @@ pub const BROWSER: &str = include_str!("skill_browser.md");
 /// How to run commands in terminals, and list, read and close them.
 pub const TERMINAL: &str = include_str!("skill_terminal.md");
 
-/// How to propose and manage a background watch.
+/// How to add and manage a background watch.
 pub const WATCH: &str = include_str!("skill_watch.md");
 
 /// The steps a worker follows to merge its own branch.

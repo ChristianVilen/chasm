@@ -34,8 +34,8 @@ pub enum RowKey {
     Ci(i64, String),
     /// A watch's finding card.
     Finding(chasm_protocol::FindingId),
-    /// A draft watch's setup card.
-    WatchSetup(chasm_protocol::WatchId),
+    /// The card of a watch that runs.
+    Watch(chasm_protocol::WatchId),
     /// Where a scope's older items load, above its first shown row.
     Older(ScopeId),
     /// An item on its own row, or the first part of its text.
@@ -1025,26 +1025,32 @@ pub(super) fn ci_notice(id: i64, text: String) -> Row {
 
 /// The row of a watch's finding card, drawn again when what it lists
 /// changes, as when its full copy comes or it is opened (`expanded`), or
-/// whether it offers to stop its watch (`stop`).
-pub(super) fn finding_card(card: &chasm_protocol::WatchFinding, stop: bool, expanded: bool) -> Row {
+/// what it offers to do with its watch (`offers`).
+pub(super) fn finding_card(
+    card: &chasm_protocol::WatchFinding,
+    offers: super::findings::Offers,
+    expanded: bool,
+) -> Row {
     let shown = super::findings::shown_items(card, expanded);
-    let ver = rehash(0, (super::findings::found(card), shown, stop));
+    let ver = rehash(0, (super::findings::found(card), shown, offers));
     let mut row = row(RowKey::Finding(card.id), 0, ver);
     row.gap = Gap::Normal;
     row
 }
 
-/// The row of a draft watch's setup card, drawn again for each revision,
-/// once its spec is in (`shown`) and as its model menu opens or closes
-/// (`menu`).
-pub(super) fn watch_setup(
+/// The row of a running watch's card, drawn again once its spec is in
+/// (`loaded`), and as it pauses, for a reason that takes its own lines
+/// (`paused`), or resumes.
+pub(super) fn watch_card(
     watch: &chasm_protocol::WatchSummary,
-    shown: u8,
-    menu: bool,
-    recheck: super::watches::Recheck,
+    loaded: super::watches::Loaded,
+    paused: Option<String>,
 ) -> Row {
-    let ver = rehash(0, (watch.rev, shown, menu, recheck));
-    let mut row = row(RowKey::WatchSetup(watch.id.clone()), 0, ver);
+    let mut row = row(
+        RowKey::Watch(watch.id.clone()),
+        0,
+        rehash(0, (loaded, paused)),
+    );
     row.gap = Gap::Normal;
     row
 }

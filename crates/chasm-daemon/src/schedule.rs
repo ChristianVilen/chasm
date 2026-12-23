@@ -1146,7 +1146,6 @@ mod tests {
             now + 5,
         );
         let spec = serde_json::json!({
-            "rev": 1,
             "profile": "default",
             "proposal": {
                 "title": "Crash reports",
@@ -1157,16 +1156,14 @@ mod tests {
                 "cron": "0 9 * * *",
                 "sources": [],
             },
-            "executables": [],
-        })
-        .to_string();
+        });
+        let spec = serde_json::from_value(spec).unwrap();
         for (id, failures, at) in [
             ("w", 0, new_york),
             ("retrying", 1, now + MIN_EVERY_MS as i64),
             ("failed", 1, new_york),
         ] {
-            crate::watches::store::insert_draft(&db, id, session, &spec, 0).unwrap();
-            assert!(crate::watches::store::activate(&db, id, 0).unwrap());
+            crate::watches::store::add(&db, id, session, &spec, 0).unwrap();
             db.execute(
                 "UPDATE watches SET next_ms = ?2, failures = ?3 WHERE id = ?1",
                 params![id, at, failures],

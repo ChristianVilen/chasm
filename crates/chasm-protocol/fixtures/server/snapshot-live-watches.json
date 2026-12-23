@@ -30,8 +30,6 @@
               "state": {
                 "Active": {}
               },
-              "rev": 1,
-              "confirmed": 1,
               "trigger": {
                 "New": {}
               },

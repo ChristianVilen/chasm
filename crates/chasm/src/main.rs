@@ -75,7 +75,7 @@ enum Commands {
     /// on agents, history and the rest; `browser` for reading and using a
     /// page beside a chat, `terminal` for running commands in terminals,
     /// `coordinator` for running work across agents,
-    /// `watch` for proposing a background watch,
+    /// `watch` for adding a background watch,
     /// `merge`, `rebase` or `pr` for working on the current branch,
     /// `worktree` for starting tasks in new worktrees
     Skill {

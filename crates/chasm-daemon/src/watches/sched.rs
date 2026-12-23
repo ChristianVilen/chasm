@@ -45,8 +45,8 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn changed(&self, sessions: &[String]);
     /// Publishes what `claim` committed, read through `db`.
     fn committed(&self, db: &Connection, claim: &Claim, finished: &Finished);
-    /// Prompts the agent of `session` about the finding batch `tx` is
-    /// committing for its watch.
+    /// Prompts the agent of `session` about the finding batch, or the
+    /// pause, `tx` is committing for its watch.
     fn found(&self, tx: &Connection, session: &str);
     /// Wakes the deadline thread: a check ended, so another may start.
     fn wake(&self);
@@ -233,7 +233,8 @@ fn look<H: Host>(host: &Arc<H>, now: Now) -> Result<Look, String> {
             {
                 break;
             }
-            store::claim(&mut db, at, &busy).map_err(sql)?
+            let found = |tx: &Connection, session: &str| host.found(tx, session);
+            store::claim(&mut db, at, &busy, &found).map_err(sql)?
         };
         host.changed(&claimed.changed);
         let Some(claim) = claimed.claim else {
@@ -529,7 +530,6 @@ mod tests {
 
     fn start(fake: &Fake, id: &str, now: i64) {
         let spec = json!({
-            "rev": 1,
             "profile": "default",
             "proposal": {
                 "title": "Crash reports",
@@ -540,12 +540,9 @@ mod tests {
                 "every_ms": MIN,
                 "sources": [],
             },
-            "executables": [],
-        })
-        .to_string();
-        let db = fake.db();
-        store::insert_draft(&db, id, S, &spec, now).unwrap();
-        assert!(store::activate(&db, id, now).unwrap());
+        });
+        let spec = serde_json::from_value(spec).unwrap();
+        store::add(&fake.db(), id, S, &spec, now).unwrap();
     }
 
     fn next_ms(fake: &Fake, id: &str) -> Option<i64> {
@@ -618,7 +615,10 @@ mod tests {
         // chasmd stops with the check open; the next one recovers it.
         let after = Fake::new(&dir);
         let later = T0 + 5 * MIN + 1_000;
-        assert_eq!(store::recover(&mut after.db(), later).unwrap(), 1);
+        assert_eq!(
+            store::recover(&mut after.db(), later, &|_, _| {}).unwrap(),
+            1
+        );
         // A crash counts as a failed check, and uses up no run.
         let counts: (i64, i64) = after
             .db()
@@ -662,7 +662,10 @@ mod tests {
             assert_eq!(*fake.committed.lock().unwrap(), [Finished::Stale]);
 
             fake = Fake::new(&dir);
-            assert_eq!(store::recover(&mut fake.db(), later).unwrap(), 0);
+            assert_eq!(
+                store::recover(&mut fake.db(), later, &|_, _| {}).unwrap(),
+                0
+            );
             later += 5 * MIN + 1_000;
         }
         let state: String = fake.query("SELECT state FROM watches");

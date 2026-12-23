@@ -49,7 +49,6 @@ pub fn rejection(reason: &Rejection) -> String {
         | Rejection::BadProjectRoot { reason }
         | Rejection::CannotChangeProfile { reason } => reason.clone(),
         Rejection::CannotHandOver { reason } => format!("can't hand it over: {reason}"),
-        Rejection::WatchChanged { reason, .. } => format!("the watch changed: {reason}"),
         Rejection::ProfileRequired { path } => format!("choose a profile for {path} first"),
         Rejection::HarnessUnavailable { harness, reason } => {
             format!("chasm can't run {}: {reason}", harness.as_str())

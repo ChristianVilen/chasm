@@ -17,10 +17,11 @@ const ENDED_LISTED: i64 = 5;
 
 /// The columns [`summary`] reads, of `watches w`.
 const COLUMNS: &str = "w.id, w.session, w.spec, w.state, w.reason, w.created_ms, w.state_ms, \
-     w.anchor_ms, w.next_ms, w.expires_ms, w.baseline_done, w.attempts, w.failures, \
+     w.next_ms, w.expires_ms, w.baseline_done, w.attempts, w.failures, \
      w.last_ok_ms, \
      (SELECT max(started_ms) FROM watch_runs r WHERE r.watch = w.id), \
-     (SELECT count(*) FROM watch_findings f WHERE f.watch = w.id)";
+     (SELECT count(*) FROM watch_findings f WHERE f.watch = w.id AND NOT \
+        CASE WHEN json_valid(body) THEN json_extract(body, '$.paused') IS NOT NULL ELSE 0 END)";
 
 /// A watch's summary and spec; `None` for one whose spec can't be read,
 /// which its next claim pauses.
@@ -46,7 +47,7 @@ fn summary(r: &Row<'_>) -> rusqlite::Result<Option<(WatchSummary, chasm_protocol
                 }),
             since_ms: since,
         },
-        "ended" => WatchState::Ended {
+        _ => WatchState::Ended {
             reason: reason
                 .as_deref()
                 .and_then(|r| serde_json::from_str(r).ok())
@@ -55,11 +56,7 @@ fn summary(r: &Row<'_>) -> rusqlite::Result<Option<(WatchSummary, chasm_protocol
                 }),
             at_ms: since,
         },
-        _ => WatchState::Draft {},
     };
-    // Only a started watch has an anchor, and a started watch's proposal
-    // is the revision the user confirmed.
-    let started = r.get::<_, Option<i64>>(7)?.is_some();
     let active = matches!(state, WatchState::Active {});
     let p = &spec.proposal;
     let summary = WatchSummary {
@@ -68,29 +65,27 @@ fn summary(r: &Row<'_>) -> rusqlite::Result<Option<(WatchSummary, chasm_protocol
         profile: spec.profile.clone(),
         title: p.title.clone(),
         state,
-        rev: spec.rev,
-        confirmed: started.then_some(spec.rev),
         trigger: p.trigger,
         lifetime: p.lifetime,
         repeat: p.repeat.clone(),
         model: p.model.clone(),
         created_ms: r.get(5)?,
-        next_ms: r.get::<_, Option<i64>>(8)?.filter(|_| active),
-        last_attempt_ms: r.get(14)?,
-        last_ok_ms: r.get(13)?,
-        attempts: r.get(11)?,
-        failures: r.get(12)?,
+        next_ms: r.get::<_, Option<i64>>(7)?.filter(|_| active),
+        last_attempt_ms: r.get(13)?,
+        last_ok_ms: r.get(12)?,
+        attempts: r.get(10)?,
+        failures: r.get(11)?,
         max_runs: p.max_runs,
-        expires_ms: r.get(9)?,
-        findings: r.get(15)?,
-        baselined: r.get(10)?,
+        expires_ms: r.get(8)?,
+        findings: r.get(14)?,
+        baselined: r.get(9)?,
     };
     Ok(Some((summary, spec)))
 }
 
-/// The watches of `scope`. A session's: drafts, active and paused ones by
+/// The watches of `scope`. A session's: active and paused ones by
 /// age, then its [`ENDED_LISTED`] latest ended ones, latest first. A
-/// profile's: the drafts, active and paused watches of its sessions, by age.
+/// profile's: the active and paused watches of its sessions, by age.
 pub(crate) fn summaries(
     db: &Connection,
     scope: &WatchScope,
@@ -210,6 +205,7 @@ pub(crate) fn findings(
                 more: 0,
                 changed: card.changed,
                 ended: card.ended,
+                paused: card.paused,
             }))
         },
     )?

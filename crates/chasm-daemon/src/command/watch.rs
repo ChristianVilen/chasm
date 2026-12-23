@@ -1,32 +1,28 @@
-//! Watch actions: proposing, revising, confirming, pausing, resuming and
-//! stopping a session's watches.
+//! Watch actions: adding, pausing, resuming and stopping a session's
+//! watches.
 //!
-//! An agent, or anyone, proposes a draft, and chasmd resolves it into a
-//! revision: the session's profile, each source's program pinned by path
-//! and contents ([`crate::watches::pin`]), and the problems that keep it
-//! from starting. Only the app starts a draft, at the revision it showed
-//! the user, and only while its programs still match their pins and its
-//! session is still in the revision's profile. A started watch's proposal
-//! is never revised: resuming runs the revision the user confirmed. An
-//! agent resumes it only while its programs match their pins; the user
-//! resuming it in the app takes its programs as they are now and pins them
-//! again, at the same revision. A changed recipe is a new draft that
-//! replaces it. A watch is reached only through its own session, so
-//! another session's watch ID is `NotFound`.
+//! An agent, or anyone, adds a watch, which runs from then on. Everything
+//! that would keep it from running is looked up first ([`resolve`]), so a
+//! watch that can't run is refused with why and nothing is stored. What a
+//! watch checks never changes: a new one replaces it. A watch is reached
+//! only through its own session, so another session's watch ID is
+//! `NotFound`.
 //!
 //! Each action that finds its watch already as asked (pausing a paused
-//! one, stopping an ended one, confirming or resuming one already running
-//! its revision) is done and changes nothing.
+//! one, resuming a running one, stopping an ended one) is done and changes
+//! nothing.
 
 use std::sync::MutexGuard;
 
+use chasm_model::ModelOption;
 use chasm_protocol::{
-    Repeat, WatchEnd, WatchExecutable, WatchId, WatchKey, WatchKeyRule, WatchOutput, WatchPause,
-    WatchProposal, WatchRev, WatchSource, WatchSpec, WatchTrigger,
+    Repeat, WatchEnd, WatchId, WatchKey, WatchKeyRule, WatchModel, WatchOutput, WatchPause,
+    WatchProposal, WatchSource, WatchSpec, WatchTrigger,
 };
 
 use super::*;
-use crate::watches::{pin, store};
+use crate::profile::Profile;
+use crate::watches::{program, runner, store};
 
 /// The longest title, in characters: every live snapshot lists it.
 const TITLE_MAX: usize = 200;
@@ -45,187 +41,137 @@ const _: () = assert!(PROPOSAL_BYTES_MAX / 23 < store::MAX_KEYS as usize);
 /// The longest interval between checks.
 const EVERY_MAX_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
-/// What a watch action looked up before its transaction.
-#[derive(Debug)]
-pub(super) enum Checked {
-    /// A proposal resolved in its session's profile.
-    Resolved {
-        profile: String,
-        executables: Vec<Option<WatchExecutable>>,
-        problems: Vec<String>,
-    },
-    /// A draft's stored spec, its proposal resolved again in its profile
-    /// and stored as a new revision if that found other programs or
-    /// problems; why, if so.
-    Draft {
-        spec: String,
-        revised: Option<String>,
-    },
-    /// The stored spec and generation as they were checked, and its
-    /// programs pinned as they are now ([`pin::repin`]), or why they can't
-    /// be.
-    Pins {
-        spec: String,
-        generation: i64,
-        pins: Result<Vec<Option<WatchExecutable>>, String>,
-    },
-    /// Its session or watch wasn't there; deciding reads again.
-    Nothing,
-}
+/// Lists a harness's models in a directory and profile, waiting for the
+/// agent if it hasn't listed them yet; none if it can't.
+type Models<'a> = &'a dyn Fn(Harness, &str, Profile) -> Vec<ModelOption>;
 
-/// Resolves a proposal's programs, or checks a stored revision's pins,
-/// outside the transaction: `db` is locked only to read, or to store a
-/// draft's new revision ([`recheck`]). `judge_bin` is
-/// the program run as every checking model, if one is set
-/// ([`crate::watches::runner::watch_bin`]). Pins are checked only for
-/// what deciding may start: an app's draft or a paused watch.
-pub(super) fn prepare<'a>(
+/// The spec `session` would run `proposal` as: in its profile, with its
+/// checking model, and with every program there now. A refusal says all
+/// that keeps it from running. Run outside the transaction: `db` is locked
+/// only to read. `judge_bin` is the program run as every checking model,
+/// if one is set ([`runner::watch_bin`]).
+pub(super) fn resolve<'a>(
     db: impl Fn() -> MutexGuard<'a, Connection>,
     config: &chasm_config::Config,
     judge_bin: Option<std::ffi::OsString>,
-    from_app: bool,
-    action: &Action,
-) -> rusqlite::Result<Result<Checked, Rejection>> {
-    Ok(Ok(match action {
-        Action::ProposeWatch {
-            session, proposal, ..
+    models: Models<'_>,
+    session: SessionId,
+    proposal: &WatchProposal,
+) -> rusqlite::Result<Result<WatchSpec, Rejection>> {
+    if let Err(reason) = validate(proposal) {
+        return Ok(Err(bad(reason)));
+    }
+    let row: Option<(String, String, String)> = db()
+        .query_row(
+            "SELECT profile_id, cwd, harness FROM sessions WHERE session_id = ?1",
+            [session.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((profile_id, cwd, harness)) = row else {
+        return Ok(Err(Rejection::NotFound {}));
+    };
+    let profile = match Profile::resolve(config, &profile_id) {
+        Ok(profile) => profile,
+        Err(reason) => return Ok(Err(bad(reason))),
+    };
+    let mut proposal = proposal.clone();
+    let mut problems = Vec::new();
+    match runner::lookup_env(&profile) {
+        Ok(env) => {
+            // Sources often share a program: each is named once.
+            let programs: std::collections::BTreeSet<&str> = (proposal.sources.iter())
+                .map(|s| s.argv[0].as_str())
+                .collect();
+            problems.extend((programs.into_iter()).filter_map(|p| program::find(p, &env).err()));
         }
-        | Action::ReviseWatch {
-            session, proposal, ..
-        } => {
-            if let Err(reason) = validate(proposal) {
-                return Ok(Err(Rejection::BadWatch { reason }));
-            }
-            let profile = profile_of(&db(), &session.to_string())?;
-            match profile {
-                Some(profile) => {
-                    let (executables, problems) = resolve(config, judge_bin, &profile, proposal);
-                    Checked::Resolved {
-                        profile,
-                        executables,
-                        problems,
-                    }
-                }
-                None => Checked::Nothing,
-            }
+        Err(reason) => problems.push(reason),
+    }
+    if proposal.judged() {
+        let models = |harness| models(harness, &cwd, profile.clone());
+        let usable = |model: &WatchModel| {
+            runner::judge(&profile, model, judge_bin.clone())
+                .map(drop)
+                .map_err(runner::NoJudge::reason)
+        };
+        let found = match &proposal.model {
+            Some(model) => usable(model)
+                .and_then(|()| model.harness.check_model(&model.model))
+                .and_then(|()| {
+                    let listed = models(model.harness);
+                    (model.harness).check_listed(&listed, Some(&model.model), None, None)
+                })
+                .map(|()| model.clone()),
+            None => default_model(harness.parse().ok(), &models, &usable),
+        };
+        match found {
+            Ok(model) => proposal.model = Some(model),
+            Err(reason) => problems.push(reason),
         }
-        Action::ConfirmWatch { session, watch, .. } | Action::ResumeWatch { session, watch } => {
-            let row = owned(&db(), &session.to_string(), watch)?;
-            let startable = match action {
-                Action::ConfirmWatch { .. } => from_app.then_some("draft"),
-                _ => Some("paused"),
-            };
-            match row {
-                Some(row) if Some(row.state.as_str()) == startable => {
-                    match store::parse_spec(&row.spec) {
-                        Ok(spec) if row.state == "draft" => {
-                            recheck(&db, watch, row.spec, spec, config, judge_bin)?
-                        }
-                        parsed => Checked::Pins {
-                            pins: parsed.and_then(|spec| pin::repin(&spec)),
-                            spec: row.spec,
-                            generation: row.generation,
-                        },
-                    }
-                }
-                _ => Checked::Nothing,
-            }
-        }
-        _ => Checked::Nothing,
+    }
+    if !problems.is_empty() {
+        return Ok(Err(bad(problems.join("; "))));
+    }
+    Ok(Ok(WatchSpec {
+        profile: profile_id,
+        proposal,
     }))
 }
 
-/// Draft `watch`, stored as `text`, resolved again as confirming it would
-/// run. Problems fixed or programs changed since its revision was made are
-/// stored as a new revision, unless it changed meanwhile, so the user sees
-/// and starts what would run, not what was found when it was proposed.
-/// Written outside the action's transaction: confirming is then rejected
-/// for the new revision, and a rejection keeps nothing it wrote.
-fn recheck<'a>(
-    db: impl Fn() -> MutexGuard<'a, Connection>,
-    watch: &WatchId,
-    text: String,
-    spec: WatchSpec,
-    config: &chasm_config::Config,
-    judge_bin: Option<std::ffi::OsString>,
-) -> rusqlite::Result<Checked> {
-    // Resolved without the database: it reads and hashes programs.
-    let (executables, problems) = resolve(config, judge_bin, &spec.profile, &spec.proposal);
-    if executables == spec.executables && problems == spec.problems {
-        return Ok(Checked::Draft {
-            spec: text,
-            revised: None,
-        });
+/// Words in the names of the small models a provider sells for cheap,
+/// frequent calls.
+const CHEAP: [&str; 7] = ["haiku", "mini", "nano", "flash", "lite", "small", "luna"];
+
+/// The checking model of a watch that names none: a cheap one of the
+/// session's own `harness`, whose login the user has, or where that can't
+/// check, of the first harness that can here.
+fn default_model(
+    harness: Option<Harness>,
+    models: &dyn Fn(Harness) -> Vec<ModelOption>,
+    usable: &dyn Fn(&WatchModel) -> Result<(), String>,
+) -> Result<WatchModel, String> {
+    let own = harness.filter(|h| runner::can_judge(*h));
+    let tried: &[Harness] = match &own {
+        Some(own) => std::slice::from_ref(own),
+        None => &[Harness::Claude, Harness::Codex, Harness::Pi],
+    };
+    let mut why = Vec::new();
+    for &harness in tried {
+        // Whether it can check here doesn't depend on the model.
+        let named = |model: String| WatchModel { harness, model };
+        if let Err(reason) = usable(&named(String::new())) {
+            why.push(reason);
+            continue;
+        }
+        match cheapest(harness, &models(harness)) {
+            Some(model) => return Ok(named(model)),
+            None => why.push(format!("{harness} listed no model")),
+        }
     }
-    let Some(rev) = spec.rev.0.checked_add(1).map(WatchRev) else {
-        return Ok(Checked::Draft {
-            spec: text,
-            revised: Some("it changed and has too many revisions to show it".into()),
-        });
-    };
-    let found = if problems.is_empty() {
-        "its programs changed".to_owned()
-    } else {
-        problems.join("; ")
-    };
-    let reason = format!("it was checked again as revision {}: {found}", rev.0);
-    let new = json(&WatchSpec {
-        rev,
-        executables,
-        problems,
-        ..spec
-    });
-    let wrote = db().execute(
-        "UPDATE watches SET spec = ?3 WHERE id = ?1 AND state = 'draft' AND spec = ?2",
-        params![watch.0, text, new],
-    )? > 0;
-    Ok(Checked::Draft {
-        spec: if wrote { new } else { text },
-        revised: wrote.then_some(reason),
-    })
+    Err(format!(
+        "no model to check with was found ({}); name one in \"model\"",
+        why.join("; ")
+    ))
 }
 
-/// `proposal`'s programs resolved in `profile`, with what keeps it from
-/// starting.
-fn resolve(
-    config: &chasm_config::Config,
-    judge_bin: Option<std::ffi::OsString>,
-    profile: &str,
-    proposal: &WatchProposal,
-) -> (Vec<Option<WatchExecutable>>, Vec<String>) {
-    let mut problems = Vec::new();
-    if proposal.judged() && proposal.model.is_none() {
-        problems.push("choose the model its checks run with".to_owned());
-    }
-    let env = crate::profile::Profile::resolve(config, profile).and_then(|p| {
-        // As a check would find it.
-        if let Some(model) = &proposal.model
-            && let Err(reason) = crate::watches::runner::judge(&p, model, judge_bin)
-        {
-            problems.push(reason);
-        }
-        crate::watches::runner::lookup_env(&p)
-    });
-    if let Err(reason) = &env {
-        problems.push(reason.clone());
-    }
-    // Sources often share a program: each is read once.
-    let mut pinned = std::collections::HashMap::new();
-    let executables = proposal
-        .sources
-        .iter()
-        .map(|source| {
-            let env = env.as_ref().ok()?;
-            let program = &source.argv[0];
-            pinned
-                .entry(program)
-                .or_insert_with(|| pin::resolve(program, env))
-                .clone()
-                .inspect_err(|reason| problems.push(format!("{}: {reason}", source.source)))
-                .ok()
-        })
-        .collect();
-    (executables, problems)
+/// The model of `listed` to check with: one named as cheap, of the
+/// default's provider if it has one, else the default. Claude Code takes
+/// `haiku` without listing it.
+fn cheapest(harness: Harness, listed: &[ModelOption]) -> Option<String> {
+    let default = listed.iter().find(|m| m.default);
+    let cheap = |m: &&ModelOption| {
+        format!("{} {}", m.id, m.name)
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| CHEAP.contains(&word))
+    };
+    let provider = default.and_then(|d| d.provider.as_ref());
+    (listed.iter().filter(cheap))
+        .find(|m| provider.is_none() || m.provider.as_ref() == provider)
+        .or_else(|| listed.iter().find(cheap))
+        .map(|m| m.id.clone())
+        .or_else(|| (harness == Harness::Claude).then(|| "haiku".to_owned()))
+        .or_else(|| default.map(|m| m.id.clone()))
 }
 
 pub(super) fn decide(
@@ -237,71 +183,50 @@ pub(super) fn decide(
     let Env {
         tx, now, action_id, ..
     } = env;
-    let from_app = prepared.from_app;
-    let checked = match prepared.kind {
-        Prep::Watch(checked) => *checked,
-        _ => Ok(Checked::Nothing),
-    };
-    let checked = match checked {
-        Ok(checked) => checked,
-        Err(reason) => return Ok(rejected(reason)),
-    };
     let result = match action {
-        Action::ProposeWatch {
+        Action::AddWatch {
             session,
-            proposal,
             replaces,
             from,
-        } => propose(
-            tx,
-            *session,
-            proposal,
-            replaces.as_ref(),
-            *from,
-            checked,
-            action_id,
-            now,
-        )?,
-        Action::ReviseWatch {
-            session,
-            watch,
-            base,
-            proposal,
-            from,
-        } => revise(tx, *session, watch, *base, proposal, *from, checked)?,
-        Action::ConfirmWatch {
-            session,
-            watch,
-            rev,
-        } => confirm(tx, *session, watch, *rev, from_app, checked, now)?,
-        Action::PauseWatch { session, watch } => pause(tx, *session, watch, now)?,
-        Action::ResumeWatch { session, watch } => {
-            resume(tx, *session, watch, from_app, checked, now)?
+            ..
+        } => {
+            let Prep::AddWatch(spec) = prepared.kind else {
+                unreachable!("prepared before deciding")
+            };
+            match *spec {
+                Ok(spec) => add(
+                    tx,
+                    *session,
+                    &spec,
+                    replaces.as_ref(),
+                    *from,
+                    action_id,
+                    now,
+                )?,
+                Err(reason) => Err(reason),
+            }
         }
+        Action::PauseWatch { session, watch } => pause(tx, *session, watch, now)?,
+        Action::ResumeWatch { session, watch } => resume(tx, *session, watch, now)?,
         Action::StopWatch { session, watch } => stop(tx, *session, watch, now)?,
         _ => unreachable!("routed to its own domain"),
     };
     // The session's live snapshot lists its watches, and the clock looks
     // again for the next check.
-    if let Ok(Change::Changed) = result {
-        fx.schedule = true;
-    }
+    fx.schedule |= matches!(result, Ok(Change::Created(_) | Change::Changed));
     Ok(match result {
         Ok(Change::Changed | Change::Unchanged) => done(),
-        Ok(Change::Created(id, rev)) => {
-            fx.schedule = true;
-            ActResult::Done {
-                created: Some(Created::Watch { id, rev }),
-                draft_rev: None,
-            }
-        }
+        Ok(Change::Created(id)) => ActResult::Done {
+            created: Some(Created::Watch { id }),
+            draft_rev: None,
+        },
         Err(reason) => rejected(reason),
     })
 }
 
 /// What a watch action did.
 enum Change {
-    Created(WatchId, WatchRev),
+    Created(WatchId),
     Changed,
     Unchanged,
 }
@@ -314,32 +239,17 @@ fn bad(reason: impl Into<String>) -> Rejection {
     }
 }
 
-fn changed(rev: WatchRev, reason: impl Into<String>) -> Rejection {
-    Rejection::WatchChanged {
-        rev,
-        reason: reason.into(),
-    }
-}
-
-/// An agent proposes and revises only its own session's watches.
-fn foreign(session: SessionId, from: Option<SessionId>) -> Option<Rejection> {
-    from.filter(|from| *from != session)
-        .map(|_| bad("an agent proposes watches only for its own session"))
-}
-
-#[allow(clippy::too_many_arguments, reason = "one action's fields")]
-fn propose(
+fn add(
     tx: &Connection,
     session: SessionId,
-    proposal: &WatchProposal,
+    spec: &WatchSpec,
     replaces: Option<&WatchId>,
     from: Option<SessionId>,
-    checked: Checked,
     action_id: ActionId,
     now: i64,
 ) -> Decided {
-    if let Some(reason) = foreign(session, from) {
-        return Ok(Err(reason));
+    if from.is_some_and(|from| from != session) {
+        return Ok(Err(bad("an agent adds watches only to its own session")));
     }
     let id = session.to_string();
     let Some(profile) = profile_of(tx, &id)? else {
@@ -348,166 +258,31 @@ fn propose(
     if disposition::is_archived(tx, &id)? {
         return Ok(Err(Rejection::Archived {}));
     }
-    let Some((executables, problems)) = resolved(checked, &profile) else {
-        return Ok(Err(profile_moved()));
-    };
+    if profile != spec.profile {
+        // Not stored, so sending it again resolves it anew.
+        return Ok(Err(Rejection::Internal {
+            message: "the session's profile changed while its watch was added; try again".into(),
+        }));
+    }
     if let Some(old) = replaces {
-        match owned(tx, &id, old)?.map(|row| row.state) {
-            None => return Ok(Err(Rejection::NotFound {})),
-            Some(state) if state == "ended" => {
-                return Ok(Err(bad(format!("watch {} has ended", old.0))));
-            }
-            Some(state) if state == "draft" => {
+        match owned(tx, &id, old)? {
+            None => return Ok(Err(bad(format!("there is no watch {} to replace", old.0)))),
+            Some(row) if row.state == "ended" => {
                 return Ok(Err(bad(format!(
-                    "watch {} hasn't started: stop it, or revise it instead",
+                    "watch {} has ended: add this one without replacing it",
                     old.0
                 ))));
             }
             Some(_) => {}
         }
     }
-    let spec = WatchSpec {
-        rev: WatchRev(1),
-        profile,
-        proposal: proposal.clone(),
-        executables,
-        problems,
-        replaces: replaces.cloned(),
-    };
     let watch = new_id(tx, action_id)?;
-    store::insert_draft(tx, &watch, &id, &json(&spec), now)?;
-    Ok(Ok(Change::Created(WatchId(watch), spec.rev)))
-}
-
-fn revise(
-    tx: &Connection,
-    session: SessionId,
-    watch: &WatchId,
-    base: WatchRev,
-    proposal: &WatchProposal,
-    from: Option<SessionId>,
-    checked: Checked,
-) -> Decided {
-    if let Some(reason) = foreign(session, from) {
-        return Ok(Err(reason));
+    store::add(tx, &watch, &id, spec, now)?;
+    let watch = WatchId(watch);
+    if let Some(old) = replaces {
+        store::end(tx, &old.0, &WatchEnd::Replaced { by: watch.clone() }, now)?;
     }
-    let id = session.to_string();
-    if disposition::is_archived(tx, &id)? {
-        return Ok(Err(Rejection::Archived {}));
-    }
-    let Some(row) = owned(tx, &id, watch)? else {
-        return Ok(Err(Rejection::NotFound {}));
-    };
-    let current = spec_of(&row)?;
-    match row.state.as_str() {
-        "draft" => {}
-        "ended" => return Ok(Err(bad("it has ended"))),
-        _ => return Ok(Err(bad("it has started: propose a watch to replace it"))),
-    }
-    if base != current.rev {
-        return Ok(Err(changed(current.rev, "it was revised since")));
-    }
-    let Some(profile) = profile_of(tx, &id)? else {
-        return Ok(Err(Rejection::NotFound {}));
-    };
-    let Some((executables, problems)) = resolved(checked, &profile) else {
-        return Ok(Err(profile_moved()));
-    };
-    let Some(rev) = current.rev.0.checked_add(1).map(WatchRev) else {
-        return Ok(Err(bad("it has too many revisions")));
-    };
-    let spec = WatchSpec {
-        rev,
-        profile,
-        proposal: proposal.clone(),
-        executables,
-        problems,
-        replaces: current.replaces,
-    };
-    tx.execute(
-        "UPDATE watches SET spec = ?2 WHERE id = ?1 AND state = 'draft'",
-        params![watch.0, json(&spec)],
-    )?;
-    Ok(Ok(Change::Created(watch.clone(), rev)))
-}
-
-fn confirm(
-    tx: &Connection,
-    session: SessionId,
-    watch: &WatchId,
-    rev: WatchRev,
-    from_app: bool,
-    checked: Checked,
-    now: i64,
-) -> Decided {
-    if !from_app {
-        return Ok(Err(bad("only the user starts a watch, in the app")));
-    }
-    let id = session.to_string();
-    if disposition::is_archived(tx, &id)? {
-        return Ok(Err(Rejection::Archived {}));
-    }
-    let Some(row) = owned(tx, &id, watch)? else {
-        return Ok(Err(Rejection::NotFound {}));
-    };
-    let spec = spec_of(&row)?;
-    match row.state.as_str() {
-        "draft" => {}
-        "ended" => return Ok(Err(bad("it has ended"))),
-        "paused" if spec.rev == rev => return Ok(Err(bad("it is paused: resume it"))),
-        _ if spec.rev == rev => return Ok(Ok(Change::Unchanged)),
-        _ => return Ok(Err(changed(spec.rev, "it started at another revision"))),
-    }
-    // Its programs and problems as of now ([`recheck`]): what they were
-    // when it was proposed may be fixed since, or no longer hold.
-    let revised = match checked {
-        Checked::Draft {
-            spec: seen,
-            revised,
-        } if seen == row.spec => revised,
-        _ => {
-            return Ok(Err(changed(
-                spec.rev,
-                "it changed while its programs were checked",
-            )));
-        }
-    };
-    // Never started at a revision made as it was confirmed, even the one
-    // named: the user hasn't seen it.
-    if let Some(reason) = revised {
-        return Ok(Err(changed(spec.rev, reason)));
-    }
-    if rev != spec.rev {
-        return Ok(Err(changed(spec.rev, "it was revised since")));
-    }
-    if let Some(reason) = moved(tx, &id, &spec)? {
-        return Ok(Err(reason));
-    }
-    if !spec.problems.is_empty() {
-        return Ok(Err(bad(spec.problems.join("; "))));
-    }
-    if let Some(old) = &spec.replaces {
-        match owned(tx, &id, old)? {
-            Some(old_row) if old_row.state == "ended" => {
-                if let Some(WatchEnd::Replaced { by }) = old_row.end()
-                    && by != *watch
-                {
-                    return Ok(Err(bad(format!(
-                        "watch {} was already replaced by {}",
-                        old.0, by.0
-                    ))));
-                }
-            }
-            Some(_) => {
-                store::end(tx, &old.0, &WatchEnd::Replaced { by: watch.clone() }, now)?;
-            }
-            None => {}
-        }
-    }
-    if !store::activate(tx, &watch.0, now)? {
-        return Ok(Err(bad("it isn't a draft")));
-    }
-    Ok(Ok(Change::Changed))
+    Ok(Ok(Change::Created(watch)))
 }
 
 fn pause(tx: &Connection, session: SessionId, watch: &WatchId, now: i64) -> Decided {
@@ -521,19 +296,11 @@ fn pause(tx: &Connection, session: SessionId, watch: &WatchId, now: i64) -> Deci
         }
         // Its own reason, which says more than the user's, stands.
         "paused" => Ok(Change::Unchanged),
-        "draft" => Err(bad("it hasn't started")),
         _ => Err(bad("it has ended")),
     })
 }
 
-fn resume(
-    tx: &Connection,
-    session: SessionId,
-    watch: &WatchId,
-    from_app: bool,
-    checked: Checked,
-    now: i64,
-) -> Decided {
+fn resume(tx: &Connection, session: SessionId, watch: &WatchId, now: i64) -> Decided {
     let id = session.to_string();
     if disposition::is_archived(tx, &id)? {
         return Ok(Err(Rejection::Archived {}));
@@ -544,36 +311,25 @@ fn resume(
     match row.state.as_str() {
         "paused" => {}
         "active" => return Ok(Ok(Change::Unchanged)),
-        "draft" => return Ok(Err(bad("it hasn't started: the user starts it in the app"))),
         _ => return Ok(Err(bad("it has ended"))),
     }
-    let spec = spec_of(&row)?;
+    let spec = store::parse_spec(&row.spec)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
     if row.expires_ms.is_some_and(|at| at <= now) {
         return Ok(Err(bad("it has expired")));
     }
-    if spec
-        .proposal
-        .max_runs
-        .is_some_and(|max| row.attempts >= max)
-    {
+    if (spec.proposal.max_runs).is_some_and(|max| row.attempts >= max) {
         return Ok(Err(bad("it has run all its checks")));
     }
-    if let Some(reason) = moved(tx, &id, &spec)? {
-        return Ok(Err(reason));
-    }
-    let executables = match pins(checked, &row, &spec, from_app) {
-        Ok(executables) => executables,
-        Err(reason) => return Ok(Err(reason)),
-    };
-    if executables != spec.executables {
-        let spec = WatchSpec {
-            executables,
-            ..spec
-        };
-        tx.execute(
-            "UPDATE watches SET spec = ?2 WHERE id = ?1",
-            params![watch.0, json(&spec)],
-        )?;
+    match profile_of(tx, &id)? {
+        Some(profile) if profile == spec.profile => {}
+        Some(profile) => {
+            return Ok(Err(bad(format!(
+                "its session moved from the {} profile to {profile}: add it again there",
+                spec.profile
+            ))));
+        }
+        None => return Ok(Err(Rejection::NotFound {})),
     }
     store::resume(tx, &watch.0, now)?;
     Ok(Ok(Change::Changed))
@@ -583,12 +339,10 @@ fn stop(tx: &Connection, session: SessionId, watch: &WatchId, now: i64) -> Decid
     let Some(row) = owned(tx, &session.to_string(), watch)? else {
         return Ok(Err(Rejection::NotFound {}));
     };
-    let why = match row.state.as_str() {
-        "ended" => return Ok(Ok(Change::Unchanged)),
-        "draft" => WatchEnd::Discarded {},
-        _ => WatchEnd::Stopped {},
-    };
-    store::end(tx, &watch.0, &why, now)?;
+    if row.state == "ended" {
+        return Ok(Ok(Change::Unchanged));
+    }
+    store::end(tx, &watch.0, &WatchEnd::Stopped {}, now)?;
     Ok(Ok(Change::Changed))
 }
 
@@ -596,40 +350,25 @@ fn stop(tx: &Connection, session: SessionId, watch: &WatchId, now: i64) -> Decid
 struct Owned {
     state: String,
     spec: String,
-    generation: i64,
-    reason: Option<String>,
     expires_ms: Option<i64>,
     attempts: u32,
-}
-
-impl Owned {
-    fn end(&self) -> Option<WatchEnd> {
-        serde_json::from_str(self.reason.as_deref()?).ok()
-    }
 }
 
 /// `session`'s watch `watch`, if it is the session's.
 fn owned(db: &Connection, session: &str, watch: &WatchId) -> rusqlite::Result<Option<Owned>> {
     db.query_row(
-        "SELECT state, spec, reason, expires_ms, attempts, generation FROM watches \
-         WHERE id = ?1 AND session = ?2",
+        "SELECT state, spec, expires_ms, attempts FROM watches WHERE id = ?1 AND session = ?2",
         [watch.0.as_str(), session],
         |r| {
             Ok(Owned {
                 state: r.get(0)?,
                 spec: r.get(1)?,
-                reason: r.get(2)?,
-                expires_ms: r.get(3)?,
-                attempts: r.get(4)?,
-                generation: r.get(5)?,
+                expires_ms: r.get(2)?,
+                attempts: r.get(3)?,
             })
         },
     )
     .optional()
-}
-
-fn spec_of(row: &Owned) -> rusqlite::Result<WatchSpec> {
-    store::parse_spec(&row.spec).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
 }
 
 /// The profile `session` is in, if it exists.
@@ -640,95 +379,6 @@ fn profile_of(db: &Connection, session: &str) -> rusqlite::Result<Option<String>
         |r| r.get(0),
     )
     .optional()
-}
-
-/// The programs and problems `checked` resolved, if in `profile`.
-fn resolved(
-    checked: Checked,
-    profile: &str,
-) -> Option<(Vec<Option<WatchExecutable>>, Vec<String>)> {
-    match checked {
-        Checked::Resolved {
-            profile: p,
-            executables,
-            problems,
-        } if p == profile => Some((executables, problems)),
-        _ => None,
-    }
-}
-
-/// The session moved to another profile while its proposal was resolved.
-/// Not stored, so sending it again resolves it anew.
-fn profile_moved() -> Rejection {
-    Rejection::Internal {
-        message: "the session's profile changed while its watch was resolved; try again".into(),
-    }
-}
-
-/// Why `spec` can't run for `session` now that the session is in another
-/// profile, if it is.
-fn moved(tx: &Connection, session: &str, spec: &WatchSpec) -> rusqlite::Result<Option<Rejection>> {
-    Ok(match profile_of(tx, session)? {
-        Some(profile) if profile == spec.profile => None,
-        Some(profile) => Some(changed(
-            spec.rev,
-            format!(
-                "its session moved from the {} profile to {profile}",
-                spec.profile
-            ),
-        )),
-        None => Some(Rejection::NotFound {}),
-    })
-}
-
-/// The programs `spec`, stored as `row`, resumes with on what `checked`
-/// found of them: as pinned, or for the user, as they are now.
-fn pins(
-    checked: Checked,
-    row: &Owned,
-    spec: &WatchSpec,
-    from_app: bool,
-) -> Result<Vec<Option<WatchExecutable>>, Rejection> {
-    let now = match checked {
-        Checked::Pins {
-            spec: seen,
-            generation,
-            pins,
-        } if seen == row.spec && generation == row.generation => {
-            pins.map_err(|reason| changed(spec.rev, reason))?
-        }
-        // A pause or resume since, even one that left the spec as it was,
-        // makes what was checked stale.
-        Checked::Pins { spec: seen, .. } if seen == row.spec => {
-            return Err(changed(
-                spec.rev,
-                "it was paused or resumed meanwhile; try again",
-            ));
-        }
-        _ => {
-            return Err(changed(
-                spec.rev,
-                "it changed while its programs were checked",
-            ));
-        }
-    };
-    let moved = spec
-        .executables
-        .iter()
-        .zip(&now)
-        .find(|(was, is)| was != is);
-    if let Some((Some(exe), _)) = moved
-        && !from_app
-    {
-        return Err(changed(
-            spec.rev,
-            format!(
-                "{} changed since it was reviewed: the user resumes it in the app",
-                exe.path
-            ),
-        ));
-    }
-    Ok(now)
 }
 
 /// A new watch ID: short enough to type, from the random end of a ULID,
@@ -744,10 +394,6 @@ fn new_id(tx: &Connection, action_id: ActionId) -> rusqlite::Result<String> {
         id = short(ulid::Ulid::generate());
     }
     Ok(id)
-}
-
-fn json<T: serde::Serialize>(value: &T) -> String {
-    serde_json::to_string(value).expect("a watch spec encodes")
 }
 
 /// Whether `pointer` is a JSON pointer: empty, or `/`-separated tokens
@@ -779,8 +425,7 @@ fn text(what: &str, value: &str, max_chars: usize) -> Result<(), String> {
     })
 }
 
-/// Why chasmd can't take `p` at all, as opposed to the problems a review
-/// can fix.
+/// Why no session could run `p`, whatever is installed.
 fn validate(p: &WatchProposal) -> Result<(), String> {
     check(
         chasm_protocol::wire::json_len(p).is_ok_and(|n| n <= PROPOSAL_BYTES_MAX),
@@ -829,7 +474,7 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
             format!("{name}'s arguments contain a NUL")
         })?;
         check(
-            pin::is_bare(program) || std::path::Path::new(program).is_absolute(),
+            program::is_bare(program) || std::path::Path::new(program).is_absolute(),
             || format!("{name}'s program {program:?} is neither a name nor an absolute path"),
         )?;
         if s.output == (WatchOutput::Text {}) {
@@ -1005,7 +650,7 @@ fn validate(p: &WatchProposal) -> Result<(), String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::watches::pin::tests::program;
+    use crate::watches::program::tests::program;
     use chasm_protocol::{
         WatchKey, WatchKeyRule, WatchLifetime, WatchLimits, WatchModel, WatchSeed, WatchSource,
         WatchTrigger,
@@ -1075,37 +720,32 @@ mod tests {
             self.bin.join("feed").display().to_string()
         }
 
-        /// Prepares and decides `action` as chasmd does, from the app or
-        /// not.
-        fn act(&self, action: Action, from_app: bool) -> ActResult {
-            let checked = self.prepare(&action, from_app);
-            self.decide(action, from_app, checked)
-        }
-
-        /// What chasmd looks up for `action` before deciding it.
-        fn prepare(&self, action: &Action, from_app: bool) -> Result<Checked, Rejection> {
-            // The fixture's lookup program stands in for the checking model.
-            let judge = Some(self.feed().into());
-            prepare(
+        /// What chasmd looks up for `action` before deciding it, its agents
+        /// listing `models`.
+        fn prepare(&self, action: &Action, models: &[ModelOption]) -> Prep {
+            let Action::AddWatch {
+                session, proposal, ..
+            } = action
+            else {
+                return Prep::default();
+            };
+            let resolved = resolve(
                 || self.db.lock().unwrap(),
                 &self.config,
-                judge,
-                from_app,
-                action,
-            )
-            .unwrap()
+                // The fixture's lookup program stands in for the checking
+                // model.
+                Some(self.feed().into()),
+                &|_, _, _| models.to_vec(),
+                *session,
+                proposal,
+            );
+            Prep::AddWatch(Box::new(resolved.unwrap()))
         }
 
         /// Decides `action` on what was looked up for it.
-        fn decide(
-            &self,
-            action: Action,
-            from_app: bool,
-            checked: Result<Checked, Rejection>,
-        ) -> ActResult {
+        fn decide(&self, action: Action, kind: Prep) -> ActResult {
             let prepared = Prepared {
-                from_app,
-                kind: Prep::Watch(Box::new(checked)),
+                kind,
                 ..Prepared::default()
             };
             let db = self.db.lock().unwrap();
@@ -1126,33 +766,69 @@ mod tests {
             .unwrap()
         }
 
-        fn propose(&self, proposal: WatchProposal) -> (WatchId, WatchRev) {
-            match self.act(
-                Action::ProposeWatch {
-                    session: self.session,
-                    proposal: Box::new(proposal),
-                    replaces: None,
-                    from: Some(self.session),
-                },
-                false,
-            ) {
-                ActResult::Done {
-                    created: Some(Created::Watch { id, rev }),
-                    ..
-                } => (id, rev),
-                other => panic!("{other:?}"),
+        /// Prepares and decides `action` as chasmd does.
+        fn act(&self, action: Action) -> ActResult {
+            let prep = self.prepare(&action, &[]);
+            self.decide(action, prep)
+        }
+
+        fn try_add(&self, proposal: WatchProposal, replaces: Option<&WatchId>) -> ActResult {
+            self.act(self.adding(proposal, replaces, None))
+        }
+
+        fn adding(
+            &self,
+            proposal: WatchProposal,
+            replaces: Option<&WatchId>,
+            from: Option<SessionId>,
+        ) -> Action {
+            Action::AddWatch {
+                session: self.session,
+                proposal: Box::new(proposal),
+                replaces: replaces.cloned(),
+                from,
             }
         }
 
-        fn confirm(&self, watch: &WatchId, rev: WatchRev, from_app: bool) -> ActResult {
-            self.act(
-                Action::ConfirmWatch {
-                    session: self.session,
-                    watch: watch.clone(),
-                    rev,
-                },
-                from_app,
-            )
+        fn add(&self, proposal: WatchProposal) -> WatchId {
+            created(self.try_add(proposal, None))
+        }
+
+        /// Why `proposal` is refused, which stores nothing.
+        fn refused(&self, proposal: WatchProposal) -> String {
+            let count = || -> i64 {
+                (self.db.lock().unwrap())
+                    .query_row("SELECT count(*) FROM watches", [], |r| r.get(0))
+                    .unwrap()
+            };
+            let before = count();
+            let reason = match rejection(self.try_add(proposal, None)) {
+                Rejection::BadWatch { reason } => reason,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(count(), before);
+            reason
+        }
+
+        /// The model picked for a proposal that names none, `models` being
+        /// what the agent lists.
+        fn picked(&self, models: &[ModelOption]) -> Result<WatchModel, String> {
+            let mut p = proposal(&self.feed());
+            p.model = None;
+            let Prep::AddWatch(spec) = self.prepare(&self.adding(p, None, None), models) else {
+                unreachable!()
+            };
+            match *spec {
+                Ok(spec) => Ok(spec.proposal.model.unwrap()),
+                Err(Rejection::BadWatch { reason }) => Err(reason),
+                Err(other) => panic!("{other:?}"),
+            }
+        }
+
+        fn run_as(&self, harness: Harness) {
+            (self.db.lock().unwrap())
+                .execute("UPDATE sessions SET harness = ?1", [harness.as_str()])
+                .unwrap();
         }
 
         fn state(&self, watch: &WatchId) -> String {
@@ -1177,14 +853,27 @@ mod tests {
             store::parse_spec(&text).unwrap()
         }
 
-        /// `action` on `watch` from an agent.
         fn simple(&self, action: fn(SessionId, WatchId) -> Action, watch: &WatchId) -> ActResult {
-            self.act(action(self.session, watch.clone()), false)
+            self.act(action(self.session, watch.clone()))
         }
+    }
 
-        /// `action` on `watch` from the app.
-        fn by_user(&self, action: fn(SessionId, WatchId) -> Action, watch: &WatchId) -> ActResult {
-            self.act(action(self.session, watch.clone()), true)
+    fn created(result: ActResult) -> WatchId {
+        match result {
+            ActResult::Done {
+                created: Some(Created::Watch { id }),
+                ..
+            } => id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn listed(id: &str, default: bool) -> ModelOption {
+        ModelOption {
+            id: id.into(),
+            name: id.into(),
+            default,
+            ..ModelOption::default()
         }
     }
 
@@ -1206,239 +895,96 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_pins_its_program_in_the_sessions_profile() {
+    fn an_added_watch_is_active_and_due_at_once() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.feed()));
-        assert_eq!(rev, WatchRev(1));
-        assert_eq!(f.state(&watch), "draft");
+        let watch = f.add(proposal(&f.feed()));
+        assert_eq!(f.state(&watch), "active");
         let spec = f.spec(&watch);
         assert_eq!(spec.profile, "default");
-        assert!(spec.problems.is_empty(), "{:?}", spec.problems);
-        let exe = spec.executables[0].as_ref().unwrap();
-        assert_eq!(exe.path, f.feed());
-        assert_eq!(exe.sha256, pin::hash(&f.bin.join("feed")).unwrap());
         // The proposal is kept as written.
-        assert_eq!(spec.proposal.sources[0].argv[0], f.feed());
+        assert_eq!(spec.proposal, proposal(&f.feed()));
+        let due = store::next_due(&f.db.lock().unwrap(), &[]).unwrap();
+        assert!(due.is_some());
     }
 
     #[test]
-    fn an_agent_cannot_start_its_own_draft() {
-        let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.feed()));
-        assert!(matches!(
-            rejection(f.confirm(&watch, rev, false)),
-            Rejection::BadWatch { .. }
-        ));
-        assert!(matches!(
-            rejection(f.simple(resume_of, &watch)),
-            Rejection::BadWatch { .. }
-        ));
-        assert_eq!(f.state(&watch), "draft");
-        assert_eq!(f.confirm(&watch, rev, true), done());
-        assert_eq!(f.state(&watch), "active");
-        // Confirming it again changes nothing.
-        assert_eq!(f.confirm(&watch, rev, true), done());
-    }
-
-    #[test]
-    fn a_changed_program_needs_review_again() {
-        let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.feed()));
-        program(&f.bin, "feed", "#!/bin/sh\necho changed\n");
-        // Confirming pins the program as it is now, as a new revision for
-        // review, and doesn't start it.
-        let reason = rejection(f.confirm(&watch, rev, true));
-        assert!(
-            matches!(&reason, Rejection::WatchChanged { rev: WatchRev(2), reason } if reason.contains("checked again as revision 2")),
-            "{reason:?}"
-        );
-        assert_eq!(f.state(&watch), "draft");
-        let spec = f.spec(&watch);
-        assert_eq!(spec.rev, WatchRev(2));
-        assert_eq!(
-            spec.executables[0].as_ref().unwrap().sha256,
-            pin::hash(&f.bin.join("feed")).unwrap()
-        );
-        // The old revision is no longer the one to confirm.
-        assert!(matches!(
-            rejection(f.confirm(&watch, rev, true)),
-            Rejection::WatchChanged {
-                rev: WatchRev(2),
-                ..
-            }
-        ));
-        assert_eq!(f.spec(&watch).rev, WatchRev(2));
-        let rev2 = WatchRev(2);
-        assert_eq!(f.confirm(&watch, rev2, true), done());
-
-        // A program that changes while the watch is paused keeps it paused
-        // for an agent; the user resuming it pins it again, at the same
-        // revision.
-        assert_eq!(f.simple(pause_of, &watch), done());
-        program(&f.bin, "feed", "#!/bin/sh\necho again\n");
-        let reason = rejection(f.simple(resume_of, &watch));
-        assert!(
-            matches!(&reason, Rejection::WatchChanged { reason, .. } if reason.contains("the user resumes it")),
-            "{reason:?}"
-        );
-        assert_eq!(f.state(&watch), "paused");
-        assert_eq!(f.by_user(resume_of, &watch), done());
-        assert_eq!(f.state(&watch), "active");
-        let spec = f.spec(&watch);
-        assert_eq!(spec.rev, rev2);
-        assert_eq!(
-            spec.executables[0].as_ref().unwrap().sha256,
-            pin::hash(&f.bin.join("feed")).unwrap()
-        );
-        assert_eq!(pin::repin(&spec), Ok(spec.executables.clone()));
-        // A program gone can't be pinned again.
-        assert_eq!(f.simple(pause_of, &watch), done());
-        std::fs::remove_file(f.bin.join("feed")).unwrap();
-        assert!(matches!(
-            rejection(f.by_user(resume_of, &watch)),
-            Rejection::WatchChanged { .. }
-        ));
-        assert_eq!(f.state(&watch), "paused");
-        program(&f.bin, "feed", "#!/bin/sh\necho again\n");
-        // A started watch isn't revised.
-        let revised = f.act(
-            Action::ReviseWatch {
-                session: f.session,
-                watch: watch.clone(),
-                base: rev2,
-                proposal: Box::new(proposal(&f.feed())),
-                from: None,
-            },
-            false,
-        );
-        assert!(matches!(rejection(revised), Rejection::BadWatch { .. }));
-    }
-
-    /// A resume looked up before another resume and a pause doesn't start
-    /// the watch the user paused since, even with the same pins.
-    #[test]
-    fn a_resume_overtaken_by_a_pause_is_refused() {
-        let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.feed()));
-        assert_eq!(f.confirm(&watch, rev, true), done());
-        assert_eq!(f.simple(pause_of, &watch), done());
-        let stale = resume_of(f.session, watch.clone());
-        let checked = f.prepare(&stale, true);
-        assert_eq!(f.by_user(resume_of, &watch), done());
-        assert_eq!(f.by_user(pause_of, &watch), done());
-        let spec = f.spec(&watch);
-        let reason = rejection(f.decide(stale, true, checked));
-        assert!(
-            matches!(&reason, Rejection::WatchChanged { reason, .. } if reason.contains("paused or resumed")),
-            "{reason:?}"
-        );
-        assert_eq!(f.state(&watch), "paused");
-        assert_eq!(f.spec(&watch), spec);
-        // Looked up again, it resumes.
-        assert_eq!(f.by_user(resume_of, &watch), done());
-        assert_eq!(f.state(&watch), "active");
-    }
-
-    #[test]
-    fn a_draft_with_problems_waits_for_review() {
+    fn a_watch_that_cannot_run_is_refused_with_all_that_is_wrong() {
         let f = fixture();
         let mut p = proposal("no-such-lookup");
-        p.model = None;
-        let (watch, rev) = f.propose(p);
-        let spec = f.spec(&watch);
-        assert_eq!(spec.executables, vec![None]);
-        assert_eq!(spec.problems.len(), 2, "{:?}", spec.problems);
-        assert!(matches!(
-            rejection(f.confirm(&watch, rev, true)),
-            Rejection::BadWatch { .. }
-        ));
-        assert_eq!(f.state(&watch), "draft");
-        // Problems that still hold make no new revision.
-        assert_eq!(f.spec(&watch).rev, rev);
+        p.model.as_mut().unwrap().harness = Harness::Agy;
+        let reason = f.refused(p);
+        assert!(
+            reason.contains("no no-such-lookup on the profile's PATH"),
+            "{reason}"
+        );
+        assert!(reason.contains("can't check watches"), "{reason}");
+        let later = f.bin.join("later").display().to_string();
+        assert!(f.refused(proposal(&later)).contains("not an executable"));
+        program(&f.bin, "later", "#!/bin/sh\necho '{}'\n");
+        f.add(proposal(&later));
     }
 
     #[test]
-    fn a_codex_or_pi_model_checks_too() {
+    fn a_named_model_is_one_its_agent_lists() {
         let f = fixture();
-        for harness in [Harness::Codex, Harness::Pi] {
+        for (harness, model) in [(Harness::Codex, "gpt-6.3-astra"), (Harness::Pi, "a/b")] {
             let mut p = proposal(&f.feed());
             p.model = Some(WatchModel {
                 harness,
-                model: "gpt-6.3-astra".into(),
+                model: model.into(),
             });
-            let (watch, _) = f.propose(p);
-            assert_eq!(f.spec(&watch).problems, [] as [String; 0], "{harness:?}");
+            f.add(p);
         }
-        let mut p = proposal(&f.feed());
-        p.model = Some(WatchModel {
-            harness: Harness::Agy,
-            model: "gemini-4-neon".into(),
-        });
-        let (watch, _) = f.propose(p);
-        assert_eq!(f.spec(&watch).problems.len(), 1);
-    }
-
-    /// Naming the revision a confirm is about to make doesn't start it
-    /// unseen.
-    #[test]
-    fn a_revision_made_while_confirming_is_never_started_by_it() {
-        let f = fixture();
-        let (watch, _) = f.propose(proposal(&f.feed()));
-        program(&f.bin, "feed", "#!/bin/sh\necho changed\n");
-        assert!(matches!(
-            rejection(f.confirm(&watch, WatchRev(2), true)),
-            Rejection::WatchChanged {
-                rev: WatchRev(2),
-                ..
-            }
-        ));
-        assert_eq!(f.state(&watch), "draft");
-        assert_eq!(f.confirm(&watch, WatchRev(2), true), done());
-    }
-
-    #[test]
-    fn a_problem_fixed_since_the_proposal_shows_as_a_new_revision() {
-        let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.bin.join("later").display().to_string()));
-        let spec = f.spec(&watch);
-        assert_eq!(spec.problems.len(), 1, "{:?}", spec.problems);
-        // The program is installed after the draft was proposed.
-        program(&f.bin, "later", "#!/bin/sh\necho '{}'\n");
-        let reason = rejection(f.confirm(&watch, rev, true));
+        let action = f.adding(proposal(&f.feed()), None, None);
+        let prep = f.prepare(&action, &[listed("sonnet", true), listed("opus", false)]);
+        let reason = rejection(f.decide(action, prep));
         assert!(
-            matches!(
-                reason,
-                Rejection::WatchChanged {
-                    rev: WatchRev(2),
-                    ..
-                }
-            ),
+            matches!(&reason, Rejection::BadWatch { reason } if reason.contains("unknown model \"haiku\"")),
             "{reason:?}"
         );
-        let spec = f.spec(&watch);
-        assert!(spec.problems.is_empty(), "{:?}", spec.problems);
-        assert!(spec.executables[0].is_some());
-        assert_eq!(f.state(&watch), "draft");
-        assert_eq!(f.confirm(&watch, WatchRev(2), true), done());
-        assert_eq!(f.state(&watch), "active");
     }
 
     #[test]
-    fn a_problem_found_since_the_proposal_shows_as_a_new_revision() {
+    fn a_watch_that_names_no_model_gets_a_cheap_one() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.feed()));
-        std::fs::remove_file(f.bin.join("feed")).unwrap();
-        let reason = rejection(f.confirm(&watch, rev, true));
-        assert!(
-            matches!(&reason, Rejection::WatchChanged { rev: WatchRev(2), reason } if reason.contains("not an executable")),
-            "{reason:?}"
+        let model = |harness, model: &str| {
+            Ok(WatchModel {
+                harness,
+                model: model.into(),
+            })
+        };
+        assert_eq!(f.picked(&[]), model(Harness::Claude, "haiku"));
+        let claude = [listed("opus", true), listed("haiku", false)];
+        assert_eq!(f.picked(&claude), model(Harness::Claude, "haiku"));
+
+        f.run_as(Harness::Codex);
+        let codex = [listed("gpt-6.3-astra", true), listed("gpt-6.3-mini", false)];
+        assert_eq!(f.picked(&codex), model(Harness::Codex, "gpt-6.3-mini"));
+        // Nothing named as cheap: what its sessions start on.
+        assert_eq!(
+            f.picked(&codex[..1]),
+            model(Harness::Codex, "gpt-6.3-astra")
         );
-        assert!(!f.spec(&watch).problems.is_empty());
-        assert!(matches!(
-            rejection(f.confirm(&watch, WatchRev(2), true)),
-            Rejection::BadWatch { .. }
-        ));
-        assert_eq!(f.state(&watch), "draft");
+        assert!(f.picked(&[]).unwrap_err().contains("name one"));
+
+        // `gemini` isn't `mini`, and the default's provider, which the
+        // user has a login for, goes first.
+        f.run_as(Harness::Pi);
+        let of = |id: &str, provider: &str, default| ModelOption {
+            provider: Some(provider.into()),
+            ..listed(id, default)
+        };
+        let pi = [
+            of("google/gemini-4-pro", "google", false),
+            of("google/gemini-4-flash", "google", false),
+            of("openai/gpt-6.3-astra", "openai", true),
+            of("openai/gpt-6.3-mini", "openai", false),
+        ];
+        assert_eq!(f.picked(&pi), model(Harness::Pi, "openai/gpt-6.3-mini"));
+
+        // An agent that can't check has another do it.
+        f.run_as(Harness::Agy);
+        assert_eq!(f.picked(&[]), model(Harness::Claude, "haiku"));
     }
 
     #[test]
@@ -1449,32 +995,21 @@ mod tests {
             let db = f.db.lock().unwrap();
             insert_session(&db, other, "default", "/", Harness::Claude, false, 0).unwrap();
         }
-        let foreign = f.act(
-            Action::ProposeWatch {
-                session: f.session,
-                proposal: Box::new(proposal(&f.feed())),
-                replaces: None,
-                from: Some(other),
-            },
-            false,
-        );
+        let foreign = f.act(f.adding(proposal(&f.feed()), None, Some(other)));
         assert!(matches!(rejection(foreign), Rejection::BadWatch { .. }));
-        let (watch, rev) = f.propose(proposal(&f.feed()));
+        let watch = f.add(proposal(&f.feed()));
         // Through another session, it isn't there.
-        for action in [
-            Action::ConfirmWatch {
-                session: other,
-                watch: watch.clone(),
-                rev,
-            },
-            pause_of(other, watch.clone()),
-            resume_of(other, watch.clone()),
-            stop_of(other, watch.clone()),
-        ] {
-            assert_eq!(rejection(f.act(action, true)), Rejection::NotFound {});
+        for action in [pause_of, resume_of, stop_of] {
+            let result = f.act(action(other, watch.clone()));
+            assert_eq!(rejection(result), Rejection::NotFound {});
         }
-        assert_eq!(f.state(&watch), "draft");
-        // Its session moved to another profile since it was resolved.
+        assert_eq!(f.state(&watch), "active");
+        assert_eq!(f.simple(pause_of, &watch), done());
+
+        // Its session moves to another profile, before a resume and while a
+        // watch is added.
+        let adding = f.adding(proposal(&f.feed()), None, None);
+        let prep = f.prepare(&adding, &[]);
         f.db.lock()
             .unwrap()
             .execute(
@@ -1482,126 +1017,71 @@ mod tests {
                 [f.session.to_string()],
             )
             .unwrap();
-        let reason = rejection(f.confirm(&watch, rev, true));
+        assert!(matches!(
+            rejection(f.decide(adding, prep)),
+            Rejection::Internal { .. }
+        ));
+        let reason = rejection(f.simple(resume_of, &watch));
         assert!(
-            matches!(&reason, Rejection::WatchChanged { reason, .. } if reason.contains("profile")),
+            matches!(&reason, Rejection::BadWatch { reason } if reason.contains("profile")),
             "{reason:?}"
         );
-        assert_eq!(f.state(&watch), "draft");
+        assert_eq!(f.state(&watch), "paused");
     }
 
     #[test]
     fn lifecycle_actions_are_idempotent() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.feed()));
-        assert!(matches!(
-            rejection(f.simple(pause_of, &watch)),
-            Rejection::BadWatch { .. }
-        ));
-        f.confirm(&watch, rev, true);
-        assert_eq!(f.simple(pause_of, &watch), done());
-        assert_eq!(f.simple(pause_of, &watch), done());
-        assert_eq!(f.state(&watch), "paused");
-        // Confirming a paused watch doesn't pass for starting it.
-        assert!(matches!(
-            rejection(f.confirm(&watch, rev, true)),
-            Rejection::BadWatch { .. }
-        ));
-        // An agent resumes a watch the user paused too.
+        let watch = f.add(proposal(&f.feed()));
         assert_eq!(f.simple(resume_of, &watch), done());
-        assert_eq!(f.state(&watch), "active");
-        assert_eq!(f.simple(pause_of, &watch), done());
-        assert_eq!(f.by_user(resume_of, &watch), done());
-        assert_eq!(f.by_user(resume_of, &watch), done());
-        assert_eq!(f.simple(resume_of, &watch), done());
-        assert_eq!(f.state(&watch), "active");
-        assert_eq!(f.simple(stop_of, &watch), done());
-        assert_eq!(f.simple(stop_of, &watch), done());
-        assert_eq!(f.state(&watch), "ended");
-        assert!(matches!(
-            rejection(f.simple(resume_of, &watch)),
-            Rejection::BadWatch { .. }
-        ));
-        // A stopped draft is discarded.
-        let (draft, _) = f.propose(proposal(&f.feed()));
-        f.simple(stop_of, &draft);
-        let reason: String =
-            f.db.lock()
-                .unwrap()
-                .query_row(
-                    "SELECT reason FROM watches WHERE id = ?1",
-                    [&draft.0],
-                    |r| r.get(0),
-                )
-                .unwrap();
-        assert_eq!(
-            serde_json::from_str::<WatchEnd>(&reason).unwrap(),
-            WatchEnd::Discarded {}
-        );
+        for _ in 0..2 {
+            assert_eq!(f.simple(pause_of, &watch), done());
+            assert_eq!(f.state(&watch), "paused");
+        }
+        for _ in 0..2 {
+            assert_eq!(f.simple(resume_of, &watch), done());
+            assert_eq!(f.state(&watch), "active");
+        }
+        for _ in 0..2 {
+            assert_eq!(f.simple(stop_of, &watch), done());
+            assert_eq!(f.state(&watch), "ended");
+        }
+        for action in [pause_of, resume_of] {
+            assert_eq!(rejection(f.simple(action, &watch)), bad("it has ended"));
+        }
     }
 
     #[test]
-    fn confirming_a_replacement_ends_the_watch_it_replaces() {
+    fn a_replacement_ends_the_watch_it_replaces_at_once() {
         let f = fixture();
-        let (old, rev) = f.propose(proposal(&f.feed()));
-        f.confirm(&old, rev, true);
-        let created = f.act(
-            Action::ProposeWatch {
-                session: f.session,
-                proposal: Box::new(proposal(&f.feed())),
-                replaces: Some(old.clone()),
-                from: None,
-            },
-            false,
-        );
-        let ActResult::Done {
-            created: Some(Created::Watch { id: new, rev }),
-            ..
-        } = created
-        else {
-            panic!("{created:?}")
-        };
-        assert_eq!(f.spec(&new).replaces, Some(old.clone()));
+        let old = f.add(proposal(&f.feed()));
+        // One that is refused replaces nothing.
+        let refused = f.try_add(proposal("no-such-lookup"), Some(&old));
+        assert!(matches!(rejection(refused), Rejection::BadWatch { .. }));
         assert_eq!(f.state(&old), "active");
-        assert_eq!(f.confirm(&new, rev, true), done());
+        let new = created(f.try_add(proposal(&f.feed()), Some(&old)));
         assert_eq!(f.state(&old), "ended");
         assert_eq!(f.state(&new), "active");
-        // A second replacement of the same watch can't start as well.
-        let other = f.act(
-            Action::ProposeWatch {
-                session: f.session,
-                proposal: Box::new(proposal(&f.feed())),
-                replaces: Some(old.clone()),
-                from: None,
-            },
-            false,
-        );
-        assert!(matches!(rejection(other), Rejection::BadWatch { .. }));
-        // Nor is a draft replaced: it would leave what it replaces running.
-        let (draft, _) = f.propose(proposal(&f.feed()));
-        let chained = f.act(
-            Action::ProposeWatch {
-                session: f.session,
-                proposal: Box::new(proposal(&f.feed())),
-                replaces: Some(draft),
-                from: None,
-            },
-            false,
-        );
-        assert!(matches!(rejection(chained), Rejection::BadWatch { .. }));
+        for gone in [old, WatchId("nope".into())] {
+            let again = f.try_add(proposal(&f.feed()), Some(&gone));
+            assert!(matches!(rejection(again), Rejection::BadWatch { .. }));
+        }
+        // A paused watch is replaced by a running one.
+        assert_eq!(f.simple(pause_of, &new), done());
+        let newer = created(f.try_add(proposal(&f.feed()), Some(&new)));
+        assert_eq!(f.state(&new), "ended");
+        assert_eq!(f.state(&newer), "active");
     }
 
     #[test]
     fn a_watch_failing_or_out_of_time_resumes_only_if_it_can_run() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.feed()));
-        f.confirm(&watch, rev, true);
+        let watch = f.add(proposal(&f.feed()));
         let fail = WatchPause::Failures {
             count: 3,
             last: "exit 1".into(),
         };
         store::pause(&f.db.lock().unwrap(), &watch.0, &fail, 1).unwrap();
-        // An agent may retry a watch chasmd paused.
         assert_eq!(f.simple(resume_of, &watch), done());
         store::pause(&f.db.lock().unwrap(), &watch.0, &fail, 1).unwrap();
         f.db.lock()
@@ -1611,7 +1091,7 @@ mod tests {
                 [&watch.0],
             )
             .unwrap();
-        let reason = rejection(f.by_user(resume_of, &watch));
+        let reason = rejection(f.simple(resume_of, &watch));
         assert_eq!(reason, bad("it has expired"));
         assert_eq!(f.state(&watch), "paused");
     }
@@ -1619,7 +1099,6 @@ mod tests {
     #[test]
     fn an_archived_session_takes_no_new_watch() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.feed()));
         {
             let db = f.db.lock().unwrap();
             disposition::archive(
@@ -1630,20 +1109,8 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(
-            rejection(f.confirm(&watch, rev, true)),
-            Rejection::Archived {}
-        );
-        let again = f.act(
-            Action::ProposeWatch {
-                session: f.session,
-                proposal: Box::new(proposal(&f.feed())),
-                replaces: None,
-                from: None,
-            },
-            false,
-        );
-        assert_eq!(rejection(again), Rejection::Archived {});
+        let result = f.try_add(proposal(&f.feed()), None);
+        assert_eq!(rejection(result), Rejection::Archived {});
     }
 
     #[test]
@@ -1769,19 +1236,7 @@ mod tests {
         for (name, edit) in cases {
             let mut p = proposal(&f.feed());
             edit(&mut p);
-            let result = f.act(
-                Action::ProposeWatch {
-                    session: f.session,
-                    proposal: Box::new(p),
-                    replaces: None,
-                    from: None,
-                },
-                false,
-            );
-            assert!(
-                matches!(rejection(result), Rejection::BadWatch { .. }),
-                "{name}"
-            );
+            assert!(!f.refused(p).is_empty(), "{name}");
         }
         assert!(is_pointer("") && is_pointer("/a~0b~1c") && !is_pointer("/a~"));
     }
@@ -1789,25 +1244,8 @@ mod tests {
     #[test]
     fn a_watch_that_can_never_alert_is_refused() {
         let f = fixture();
-        let refused = |p: WatchProposal| {
-            let result = f.act(
-                Action::ProposeWatch {
-                    session: f.session,
-                    proposal: Box::new(p),
-                    replaces: None,
-                    from: None,
-                },
-                false,
-            );
-            match rejection(result) {
-                Rejection::BadWatch { reason } => reason,
-                other => panic!("{other:?}"),
-            }
-        };
-        let accepted = |p: WatchProposal| {
-            let (watch, _) = f.propose(p);
-            assert!(f.spec(&watch).problems.is_empty());
-        };
+        let refused = |p: WatchProposal| f.refused(p);
+        let accepted = |p: WatchProposal| drop(f.add(p));
         let unjudged = |trigger| {
             let mut p = proposal(&f.feed());
             p.matches.clear();
@@ -1952,48 +1390,23 @@ mod tests {
         p.model = None;
         p.trigger = WatchTrigger::Changed {};
         p.sources = vec![text_source(&f.feed())];
-        let (watch, _) = f.propose(p);
-        let spec = f.spec(&watch);
-        assert!(spec.problems.is_empty(), "{:?}", spec.problems);
-        // With matches, a model is still to choose.
-        let mut p = proposal(&f.feed());
-        p.model = None;
-        let (watch, _) = f.propose(p);
-        assert_eq!(
-            f.spec(&watch).problems,
-            ["choose the model its checks run with"]
-        );
+        let watch = f.add(p);
+        assert_eq!(f.spec(&watch).proposal.model, None);
         // With matches, a brief is required.
         let mut p = proposal(&f.feed());
         p.brief.clear();
-        let result = f.act(
-            Action::ProposeWatch {
-                session: f.session,
-                proposal: Box::new(p),
-                replaces: None,
-                from: None,
-            },
-            false,
-        );
-        assert!(matches!(rejection(result), Rejection::BadWatch { .. }));
+        assert!(f.refused(p).contains("the brief is empty"));
     }
 
     #[test]
     fn the_views_show_a_sessions_watches_only() {
         let f = fixture();
-        let (watch, rev) = f.propose(proposal(&f.feed()));
-        f.confirm(&watch, rev, true);
-        let (draft, _) = f.propose(proposal(&f.feed()));
+        let watch = f.add(proposal(&f.feed()));
         let db = f.db.lock().unwrap();
         let scope = chasm_protocol::WatchScope::Session { session: f.session };
         let list = crate::watches::view::summaries(&db, &scope).unwrap();
-        assert_eq!(
-            list.iter().map(|s| &s.id).collect::<Vec<_>>(),
-            [&watch, &draft]
-        );
-        assert_eq!(list[0].confirmed, Some(rev));
+        assert_eq!(list.iter().map(|s| &s.id).collect::<Vec<_>>(), [&watch]);
         assert!(list[0].next_ms.is_some());
-        assert_eq!(list[1].confirmed, None);
         let by_profile = crate::watches::view::summaries(
             &db,
             &chasm_protocol::WatchScope::Profile {
@@ -2001,11 +1414,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(by_profile.len(), 2);
+        assert_eq!(by_profile, list);
         let detail = crate::watches::view::detail(&db, f.session, &watch)
             .unwrap()
             .unwrap();
-        assert_eq!(detail.spec.rev, rev);
+        assert_eq!(detail.spec.proposal, proposal(&f.feed()));
         let other = SessionId(ulid::Ulid::generate());
         assert!(
             crate::watches::view::detail(&db, other, &watch)

@@ -184,27 +184,24 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
     }
 }
 
-/// Proposes and confirms `fakes`' watch on `session`; it checks at once.
+/// Adds `fakes`' watch to `session`; it checks at once.
 fn start(live: &Live, app: &mut App, fakes: &Fakes, session: SessionId) -> WatchId {
-    let (watch, rev) = match app.act(Action::ProposeWatch {
+    match add(app, session, fakes.proposal()) {
+        ActResult::Done {
+            created: Some(Created::Watch { id }),
+            ..
+        } => id,
+        other => panic!("{other:?}\n{}", live.log()),
+    }
+}
+
+fn add(app: &mut App, session: SessionId, proposal: WatchProposal) -> ActResult {
+    app.act(Action::AddWatch {
         session,
-        proposal: Box::new(fakes.proposal()),
+        proposal: Box::new(proposal),
         replaces: None,
         from: None,
-    }) {
-        ActResult::Done {
-            created: Some(Created::Watch { id, rev }),
-            ..
-        } => (id, rev),
-        other => panic!("{other:?}\n{}", live.log()),
-    };
-    let confirmed = app.act(Action::ConfirmWatch {
-        session,
-        watch: watch.clone(),
-        rev,
-    });
-    assert!(matches!(confirmed, ActResult::Done { .. }), "{confirmed:?}");
-    watch
+    })
 }
 
 fn summary(app: &mut App, session: SessionId) -> WatchSummary {
@@ -539,85 +536,137 @@ fn watches_rerun_a_check_a_restart_interrupted_once() {
     assert_eq!(fakes.calls(), 3);
 }
 
+/// A pause the user didn't make wakes the agent once with its reason; one
+/// they made doesn't.
 #[test]
-fn watches_pause_when_a_source_needs_a_sign_in() {
+fn a_watch_that_needs_a_sign_in_pauses_and_tells_its_agent_once() {
     let fakes = Fakes::new();
-    let live = Live::with_vars(&[], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
+    let live = Live::with_vars(&["### respond"], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = start(&live, &mut app, &fakes, session);
+    wait_until("the first check", || {
+        summary(&mut app, session).last_ok_ms.is_some()
+    });
+    let act = |app: &mut App, action| {
+        let done = app.act(action);
+        assert!(matches!(done, ActResult::Done { .. }), "{done:?}");
+    };
+    let watch = id.clone();
+    act(&mut app, Action::PauseWatch { session, watch });
+    assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 0);
+    let watch = id.clone();
+    act(&mut app, Action::ResumeWatch { session, watch });
+    wait_until("the check it resumes with", || {
+        summary(&mut app, session).attempts == 2
+    });
+
+    fakes.flag("signed-out", true);
+    next_check(&live, &mut app, session);
+    let watch = summary(&mut app, session);
+    let WatchState::Paused { reason, .. } = &watch.state else {
+        panic!("{watch:?}")
+    };
+    match reason {
+        WatchPause::Blocked { detail } => assert!(detail.contains("needs a sign-in"), "{detail}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(watch.next_ms, None, "{watch:?}");
+    assert_eq!(watch.findings, 0, "a pause is no finding");
+    let told = findings(&mut app, session);
+    let [notice] = told.as_slice() else {
+        panic!("one notice: {told:?}")
+    };
+    assert_eq!(notice.paused.as_ref(), Some(reason));
+    assert!(notice.items.is_empty());
+    wait_until("the agent hears of it", || {
+        received(&live).contains(BLOCK_END)
+    });
+    let heard = received(&live);
+    assert!(heard.contains("needs a sign-in"), "{heard}");
+    assert!(
+        heard.contains(&format!("chasm agent watch resume {}", id.0)),
+        "{heard}"
+    );
+
+    // Paused, it doesn't run, nor is its agent told again.
+    let far = watch.last_attempt_ms.unwrap() + 10 * EVERY_MS as i64;
+    pass(&live, far);
+    // Only the complete checks used up runs.
+    assert_eq!(summary(&mut app, session).attempts, 2);
+    assert_eq!(fakes.calls(), 2);
+    assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 1);
+    assert_eq!(wakes(&live, "dispatched"), 1);
+}
+
+/// Offline for hours, with its program replaced meanwhile, a watch goes on
+/// by itself and reports what it missed.
+#[test]
+fn a_watch_outlasts_being_offline_and_its_program_being_replaced() {
+    let fakes = Fakes::new();
+    let live = Live::with_vars(&["### respond"], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app);
     start(&live, &mut app, &fakes, session);
     wait_until("the first check", || {
         summary(&mut app, session).last_ok_ms.is_some()
     });
-
-    fakes.flag("signed-out", true);
-    next_check(&live, &mut app, session);
-    let watch = summary(&mut app, session);
-    match &watch.state {
-        WatchState::Paused {
-            reason: WatchPause::Blocked { detail },
-            ..
-        } => assert!(detail.contains("needs a sign-in"), "{detail}"),
-        other => panic!("{other:?}"),
+    script(
+        &fakes.path("feed"),
+        "echo 'error connecting to api.github.com' >&2; exit 1",
+    );
+    for n in 1..=12 {
+        next_check(&live, &mut app, session);
+        let watch = summary(&mut app, session);
+        assert_eq!(watch.failures, n, "{watch:?}");
+        assert!(matches!(watch.state, WatchState::Active {}), "{watch:?}");
     }
-    assert_eq!(watch.next_ms, None, "{watch:?}");
-    // Paused, it doesn't run, and the session gets no prompt.
-    let far = watch.last_attempt_ms.unwrap() + 10 * EVERY_MS as i64;
-    pass(&live, far);
-    // Only the first, complete check used up a run.
-    assert_eq!(summary(&mut app, session).attempts, 1);
-    assert_eq!(fakes.calls(), 1);
     assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 0);
-    assert!(findings(&mut app, session).is_empty());
+
+    fakes.set(&[("a", true)]);
+    let feed = fakes.path("feed.json");
+    script(
+        &fakes.path("feed"),
+        &format!("# 2.0\ncat '{}'", feed.display()),
+    );
+    next_check(&live, &mut app, session);
+    assert_eq!(summary(&mut app, session).failures, 0);
+    let found = findings(&mut app, session);
+    assert_eq!(found.len(), 1, "{found:?}");
+    wait_until("the agent hears of the batch", || {
+        received(&live).contains("[issues:a] issue a")
+    });
 }
 
-/// A draft proposed before its program was installed starts once it is:
-/// confirming finds the fix and shows it as a new revision, which then
-/// starts.
+/// What keeps a watch from running fails adding it, which then adds
+/// nothing.
 #[test]
-fn a_draft_whose_program_was_installed_since_starts_at_its_new_revision() {
+fn a_watch_that_cannot_run_is_not_added() {
     let fakes = Fakes::new();
     let live = Live::with_vars(&[], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app);
-    let mut proposal = fakes.proposal();
-    let later = fakes.path("later");
-    proposal.sources[0].argv = vec![later.to_str().unwrap().into()];
-    let (watch, rev) = match app.act(Action::ProposeWatch {
-        session,
-        proposal: Box::new(proposal),
-        replaces: None,
-        from: None,
-    }) {
-        ActResult::Done {
-            created: Some(Created::Watch { id, rev }),
-            ..
-        } => (id, rev),
-        other => panic!("{other:?}\n{}", live.log()),
-    };
-    fs::copy(fakes.path("feed"), &later).unwrap();
-    let confirmed = app.act(Action::ConfirmWatch {
-        session,
-        watch: watch.clone(),
-        rev,
-    });
-    let ActResult::Rejected {
-        reason: chasm_protocol::Rejection::WatchChanged { rev: new, .. },
-    } = confirmed
-    else {
-        panic!("{confirmed:?}")
-    };
-    assert_eq!(new.0, rev.0 + 1);
-    let draft = summary(&mut app, session);
-    assert_eq!(draft.rev, new, "{draft:?}");
-    assert!(matches!(draft.state, WatchState::Draft { .. }), "{draft:?}");
-    let confirmed = app.act(Action::ConfirmWatch {
-        session,
-        watch,
-        rev: new,
-    });
-    assert!(matches!(confirmed, ActResult::Done { .. }), "{confirmed:?}");
-    wait_until("the first check", || {
-        summary(&mut app, session).last_ok_ms.is_some()
-    });
+    let mut missing = fakes.proposal();
+    missing.sources[0].argv = vec!["no-such-lookup".into()];
+    let mut unknown = fakes.proposal();
+    unknown.model.as_mut().unwrap().model = "no-such-model".into();
+    for (proposal, why) in [(missing, "no-such-lookup"), (unknown, "no-such-model")] {
+        match add(&mut app, session, proposal) {
+            ActResult::Rejected {
+                reason: chasm_protocol::Rejection::BadWatch { reason },
+            } => assert!(reason.contains(why), "{reason}"),
+            other => panic!("{other:?}\n{}", live.log()),
+        }
+    }
+    assert_eq!(count(&live, "SELECT count(*) FROM watches"), 0);
+    // Without a model named, a cheap one its agent lists is picked.
+    let mut open = fakes.proposal();
+    open.model = None;
+    let added = add(&mut app, session, open);
+    assert!(matches!(added, ActResult::Done { .. }), "{added:?}");
+    let model = summary(&mut app, session).model.expect("a model");
+    assert_eq!(
+        (model.harness, model.model.as_str()),
+        (Harness::Claude, "haiku")
+    );
 }

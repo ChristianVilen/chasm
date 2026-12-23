@@ -1161,23 +1161,18 @@ fn deleting_a_side_chat_stops_its_watch_check_at_once() {
         limits: chasm_protocol::WatchLimits::default(),
         caveats: vec![],
     };
-    let (watch, rev) = match app.act(Action::ProposeWatch {
+    match app.act(Action::AddWatch {
         session: side,
         proposal: Box::new(proposal),
         replaces: None,
         from: None,
     }) {
         ActResult::Done {
-            created: Some(Created::Watch { id, rev }),
+            created: Some(Created::Watch { .. }),
             ..
-        } => (id, rev),
+        } => {}
         other => panic!("{other:?}\n{}", live.log()),
-    };
-    done(app.act(Action::ConfirmWatch {
-        session: side,
-        watch,
-        rev,
-    }));
+    }
     wait_until("the check's model call", || {
         fs::read_to_string(&pid).is_ok_and(|p| p.trim().parse::<i32>().is_ok())
     });

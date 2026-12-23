@@ -163,7 +163,7 @@ impl ChatView {
                 }
                 self.finding_card(*id, cx)
             }
-            RowKey::WatchSetup(id) => self.watch_setup_card(id, cx),
+            RowKey::Watch(id) => self.watch_card(id, cx),
             RowKey::Status => match self.status {
                 // The question's card says it waits on the user.
                 Some(super::model::Status::Waiting) if !self.asked_rows(cx).is_empty() => {

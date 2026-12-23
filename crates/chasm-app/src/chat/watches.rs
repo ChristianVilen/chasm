@@ -1,24 +1,22 @@
-//! Watches in the chat: a draft's setup card, where the user reviews the
-//! lookups it runs and starts it, and the header's count of the watches
-//! that run, with the popover that shows how each is doing and pauses,
-//! resumes or stops it.
+//! Watches in the chat: the card of each that runs, which says what it
+//! checks and how often, and the header's count of them, with the popover
+//! that shows how each is doing. Both pause, resume or stop it.
 //!
 //! `Live` lists the session's watches but not their specs, and isn't
-//! republished for each check: a card or the popover fetches a watch's
-//! detail ([`FetchReq::Watch`]) when it shows, so routine checks change
-//! nothing else.
+//! republished for each check: a card fetches its watch's detail
+//! ([`FetchReq::Watch`]) once, as what a watch checks never changes, and
+//! the popover each time it shows, so routine checks change nothing else.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use chasm_model::{Harness, ModelOption, file_name, short_paths};
+use chasm_model::{Harness, ModelOption, short_paths};
 use chasm_protocol::{
-    ActResult, Action, FetchBody, FetchReq, LiveSnapshot, Rejection, Repeat, WatchDetail, WatchEnd,
-    WatchId, WatchKeyRule, WatchLifetime, WatchModel, WatchOutput, WatchPause, WatchProposal,
-    WatchRev, WatchRun, WatchRunOutcome, WatchSource, WatchSpec, WatchStage, WatchState,
-    WatchSummary, WatchTrigger,
+    Action, FetchBody, FetchReq, LiveSnapshot, Repeat, WatchDetail, WatchEnd, WatchId,
+    WatchLifetime, WatchModel, WatchPause, WatchProposal, WatchRun, WatchRunOutcome, WatchSource,
+    WatchSpec, WatchStage, WatchState, WatchSummary, WatchTrigger,
 };
-use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
+use chasm_ui::menu::anchored_menu;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, SharedString, Task, WeakEntity, div,
@@ -46,9 +44,9 @@ const MENU_TICK: Duration = Duration::from_secs(5);
 pub(super) struct Watches {
     /// The latest detail fetched of each watch.
     details: HashMap<WatchId, WatchDetail>,
-    /// The watches whose detail is on its way, with the revision `Live`
-    /// listed when it was asked.
-    asking: HashMap<WatchId, WatchRev>,
+    /// The watches whose detail is on its way, and whether it is to be
+    /// asked for again then, as the watch changed since.
+    asking: HashMap<WatchId, bool>,
     /// The watches whose latest fetch failed.
     failed: HashSet<WatchId>,
     /// The popover is open.
@@ -57,43 +55,20 @@ pub(super) struct Watches {
     pub(super) mark_hovered: bool,
     /// The watch the popover opens for once the chat lists it running.
     menu_wanted: Option<WatchId>,
-    /// The draft whose card's model menu is open.
-    model_menu: Option<WatchId>,
     /// While the popover is open, keeps its times current.
     ticking: Option<Task<()>>,
-    /// The drafts Check again found unchanged and still blocked, with the
-    /// revision it checked.
-    still_blocked: HashMap<WatchId, WatchRev>,
 }
 
 impl Watches {
-    /// What a draft's setup card shows, which its row's version follows:
-    /// its revision's spec (1), its loading (0) or a failure (2), whether
-    /// its model menu shows, and how Check again stands.
-    pub(super) fn card_state(&self, watch: &WatchSummary, rechecking: bool) -> (u8, bool, Recheck) {
-        let shown = if self.spec_of(watch).is_some() {
-            1
-        } else if self.failed.contains(&watch.id) {
-            2
+    /// How far the spec a card shows of `watch` is, which its row's version
+    /// follows.
+    pub(super) fn loaded(&self, watch: &WatchId) -> Loaded {
+        if self.details.contains_key(watch) {
+            Loaded::Yes
+        } else if self.failed.contains(watch) {
+            Loaded::Failed
         } else {
-            0
-        };
-        (
-            shown,
-            self.model_menu.as_ref() == Some(&watch.id),
-            self.recheck(watch, rechecking),
-        )
-    }
-
-    /// How Check again stands on `watch`'s card, `pending` while it is on
-    /// its way.
-    fn recheck(&self, watch: &WatchSummary, pending: bool) -> Recheck {
-        if pending {
-            Recheck::Pending
-        } else if self.still_blocked.get(&watch.id) == Some(&watch.rev) {
-            Recheck::StillBlocked
-        } else {
-            Recheck::None
+            Loaded::Not
         }
     }
 
@@ -111,38 +86,18 @@ impl Watches {
                 && times.next_ms.is_some_and(|next| next <= now)
     }
 
-    /// The spec of `watch`'s latest revision, once fetched.
-    fn spec_of(&self, watch: &WatchSummary) -> Option<&WatchSpec> {
-        (self.details.get(&watch.id))
-            .filter(|_| !self.resumed_since(watch))
-            .map(|d| &d.spec)
-            .filter(|s| s.rev == watch.rev)
-    }
-
-    /// Whether `watch` was resumed since its detail was fetched paused.
-    /// The user resuming it may pin its programs again at the same
-    /// revision, so the spec held may show them as they were.
-    fn resumed_since(&self, watch: &WatchSummary) -> bool {
-        (self.details.get(&watch.id)).is_some_and(|d| {
-            matches!(d.summary.state, WatchState::Paused { .. })
-                && matches!(watch.state, WatchState::Active {})
-        })
+    /// The spec of `watch`, once fetched.
+    fn spec_of(&self, watch: &WatchId) -> Option<&WatchSpec> {
+        self.details.get(watch).map(|d| &d.spec)
     }
 }
 
-/// How a draft card's Check again stands.
+/// How far a watch's spec is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum Recheck {
-    None,
-    /// Sent, without chasmd's reply yet.
-    Pending,
-    /// chasmd found nothing changed, and the revision shown still blocked.
-    StillBlocked,
-}
-
-/// The session's drafts, for their setup cards.
-pub(super) fn drafts(watches: &[WatchSummary]) -> impl Iterator<Item = &WatchSummary> {
-    (watches.iter()).filter(|w| matches!(w.state, WatchState::Draft {}))
+pub(super) enum Loaded {
+    Not,
+    Yes,
+    Failed,
 }
 
 /// The session's watches that run, active or paused, by when they were
@@ -151,29 +106,6 @@ pub(super) fn running(watches: &[WatchSummary]) -> Vec<&WatchSummary> {
     let mut running: Vec<_> = watches.iter().filter(|w| runs(w)).collect();
     running.sort_by_key(|w| w.created_ms);
     running
-}
-
-/// Why Start can't confirm `spec` as it is, if it can't: its first
-/// problem. chasmd lists a missing program or model among them.
-pub(super) fn start_blocked(spec: &WatchSpec) -> Option<String> {
-    spec.problems.first().cloned()
-}
-
-/// Whether the card of `spec` offers a choice of model: it judges its
-/// records and has no model, or a problem not about one of its sources,
-/// which may be its model's.
-pub(super) fn wants_model(spec: &WatchSpec) -> bool {
-    if !spec.proposal.judged() {
-        return false;
-    }
-    let of_source = |problem: &str| {
-        (spec.proposal.sources.iter()).any(|s| {
-            problem
-                .strip_prefix(s.source.as_str())
-                .is_some_and(|r| r.starts_with(": "))
-        })
-    };
-    spec.proposal.model.is_none() || spec.problems.iter().any(|p| !of_source(p))
 }
 
 /// "1 day", "15 minutes", "90 seconds", "1.5 seconds".
@@ -191,20 +123,6 @@ fn duration_words(ms: u64) -> String {
         1 => format!("1 {unit}"),
         n => format!("{n} {unit}s"),
     }
-}
-
-/// When a watch checks, for its setup card: "Every 15 minutes", or a
-/// cron expression in words with its first clock time after the check it
-/// makes when started, which a draft can only tell from now.
-pub(crate) fn checks_text(repeat: &Repeat, now: i64) -> (String, Option<String>) {
-    let next = match repeat {
-        Repeat::Every { .. } => None,
-        Repeat::Cron { .. } => repeat.next_after(now, now, &chrono::Local),
-    };
-    (
-        repeat.words(),
-        next.map(|at| format!("first on start, then {}", clock(at, now))),
-    )
 }
 
 /// `model` as the composer names it: "Haiku 5.5" for Claude's `haiku`,
@@ -227,9 +145,9 @@ pub(crate) fn reports_text(trigger: WatchTrigger, judged: bool) -> &'static str 
     }
 }
 
-/// When a watch of `proposal` ends by itself: "After its first report, 20
-/// checks or 7 days".
-pub(crate) fn ends_text(proposal: &WatchProposal) -> String {
+/// When a watch of `proposal` ends by itself, if it does: "After its first
+/// report, 20 checks or 7 days".
+pub(crate) fn ends_text(proposal: &WatchProposal) -> Option<String> {
     let mut after: Vec<String> = Vec::new();
     if proposal.lifetime == (WatchLifetime::Once {}) {
         after.push("its first report".into());
@@ -240,84 +158,11 @@ pub(crate) fn ends_text(proposal: &WatchProposal) -> String {
     if let Some(ms) = proposal.expires_in_ms {
         after.push(duration_words(ms));
     }
-    match after.split_last() {
-        None => "When you stop it".into(),
-        Some((only, [])) => format!("After {only}"),
-        Some((last, rest)) => format!("After {} or {last}", rest.join(", ")),
-    }
-}
-
-/// A JSON pointer as the field it names: "/title" is "title",
-/// "/author/name" is "author.name".
-fn field_name(pointer: &str) -> String {
-    (pointer.strip_prefix('/').unwrap_or(pointer).split('/'))
-        .map(|part| part.replace("~1", "/").replace("~0", "~"))
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
-/// What of each record of `source` reaches the checking model, or with
-/// `skip_link` what a [`WatchTrigger::Changed`] compares, which leaves out
-/// a named link: `None` when that leaves nothing.
-fn record_part(source: &WatchSource, skip_link: bool) -> Option<String> {
-    let link = source.link.as_deref().filter(|_| skip_link);
-    let fields = &source.fields;
-    match source.output {
-        WatchOutput::Text {} => Some("its whole output".into()),
-        WatchOutput::Json {} if fields.is_empty() => Some(match link {
-            Some(_) => "each whole record except its link".into(),
-            None => "each whole record".into(),
-        }),
-        // An empty pointer is the whole record, its link included.
-        WatchOutput::Json {} if fields.iter().any(String::is_empty) => {
-            Some("each whole record".into())
-        }
-        WatchOutput::Json {} => {
-            let kept: Vec<String> = (fields.iter())
-                .filter(|f| Some(f.as_str()) != link)
-                .map(|f| field_name(f))
-                .collect();
-            (!kept.is_empty()).then(|| kept.join(", "))
-        }
-    }
-}
-
-/// What a watch without a model tracks of `source` under `trigger`:
-/// [`WatchTrigger::Changed`] compares each item's content; the others go
-/// by which items appear, told apart by their key. A source of one item
-/// reports only where it is first seen.
-fn tracks(trigger: WatchTrigger, source: &WatchSource) -> String {
-    if trigger == (WatchTrigger::Changed {}) {
-        return match record_part(source, true) {
-            Some(part) => format!("Compares {part}"),
-            None => "Compares nothing: its only field is the link".into(),
-        };
-    }
-    match (source.output, &source.key) {
-        (WatchOutput::Text {}, _) | (WatchOutput::Json {}, WatchKeyRule::Constant { .. }) => {
-            "Counts as one item, so it reports at most once".into()
-        }
-        (WatchOutput::Json {}, WatchKeyRule::Pointer { pointer }) if pointer.is_empty() => {
-            "Tells items apart by their whole value".into()
-        }
-        (WatchOutput::Json {}, WatchKeyRule::Pointer { pointer }) => {
-            format!("Tells items apart by {}", field_name(pointer))
-        }
-    }
-}
-
-/// The items `proposal` already knows: those it ignores and those an
-/// earlier scan found, or `None` when there are neither.
-fn known_text(proposal: &WatchProposal) -> Option<String> {
-    let counts = [
-        (proposal.ignore.len(), "ignored"),
-        (proposal.seeds.len(), "already seen"),
-    ];
-    let parts: Vec<String> = (counts.into_iter())
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, what)| format!("{} {what}", crate::fmt::plural(n, "item", "items")))
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(", "))
+    let (last, rest) = after.split_last()?;
+    Some(match rest {
+        [] => format!("After {last}"),
+        rest => format!("After {} or {last}", rest.join(", ")),
+    })
 }
 
 fn stage_text(stage: WatchStage) -> &'static str {
@@ -330,43 +175,15 @@ fn stage_text(stage: WatchStage) -> &'static str {
     }
 }
 
-/// Why a watch is paused, as a sentence.
-pub(crate) fn pause_text(reason: &WatchPause) -> String {
-    match reason {
-        WatchPause::User {} => "Paused".into(),
-        WatchPause::Failures { count, last } => {
-            format!("Paused after {count} failed checks: {last}")
-        }
-        WatchPause::Inconclusive { count } => {
-            format!("Paused after {count} checks found only uncertain results")
-        }
-        WatchPause::Blocked { detail } => format!("Paused: a source is blocked ({detail})"),
-        WatchPause::Unsupported { detail } => {
-            format!("Paused: a source isn't supported ({detail})")
-        }
-        WatchPause::ExecutableChanged { path } => {
-            format!("Paused: {path} changed since it was reviewed")
-        }
-        WatchPause::ModelUnavailable { detail } => {
-            format!("Paused: the checking model isn't available ({detail})")
-        }
-        WatchPause::Other { detail } => format!("Paused: {detail}"),
-    }
-}
-
-/// Why a watch is paused, short enough for a row: the reason first, a
-/// program by its file name and without the details [`pause_text`] adds.
+/// Why a watch is paused, short enough for a row: the reason first,
+/// without the details [`WatchPause::text`] adds.
 pub(crate) fn pause_brief(reason: &WatchPause) -> String {
     match reason {
         WatchPause::Failures { count, .. } => format!("Paused after {count} failed checks"),
         WatchPause::Blocked { .. } => "Paused: a source is blocked".into(),
-        WatchPause::Unsupported { .. } => "Paused: a source isn't supported".into(),
-        WatchPause::ExecutableChanged { path } => {
-            format!("Paused: {} changed since it was reviewed", file_name(path))
-        }
         WatchPause::ModelUnavailable { .. } => "Paused: the checking model isn't available".into(),
         WatchPause::Other { detail } => format!("Paused: {}", short_paths(detail)),
-        WatchPause::User {} | WatchPause::Inconclusive { .. } => pause_text(reason),
+        WatchPause::User {} | WatchPause::Inconclusive { .. } => reason.text(),
     }
 }
 
@@ -376,13 +193,12 @@ pub(crate) fn pause_warns(reason: &WatchPause) -> bool {
 }
 
 /// What to do instead of Resume when chasmd would refuse it for `watch`:
-/// Resume takes a changed program as it is now, but an expired watch or
-/// one out of checks can't run.
+/// one that expired or is out of checks can't run.
 pub(crate) fn resume_blocked(watch: &WatchSummary, now: i64) -> Option<&'static str> {
     if watch.expires_ms.is_some_and(|at| at <= now) {
-        Some("It has expired. Ask the agent to propose it again to keep watching.")
+        Some("It has expired. Ask the agent to add it again to keep watching.")
     } else if watch.max_runs.is_some_and(|max| watch.attempts >= max) {
-        Some("It has run all its checks. Ask the agent to propose it again to keep watching.")
+        Some("It has run all its checks. Ask the agent to add it again to keep watching.")
     } else {
         None
     }
@@ -408,7 +224,6 @@ fn next_text(next: i64, now: i64, checking: bool) -> (String, Option<String>) {
 pub(crate) fn end_text(reason: &WatchEnd) -> &'static str {
     match reason {
         WatchEnd::Stopped {} => "Stopped",
-        WatchEnd::Discarded {} => "Cancelled",
         WatchEnd::Matched { .. } => "Ended with its finding",
         WatchEnd::Expired {} => "Expired",
         WatchEnd::MaxRuns {} => "Ran all its checks",
@@ -442,7 +257,7 @@ pub(crate) fn palette_state(watch: &WatchSummary, now: i64) -> (String, String, 
             (every, detail, false)
         }
         WatchState::Paused { reason, .. } => {
-            (pause_brief(reason), pause_text(reason), pause_warns(reason))
+            (pause_brief(reason), reason.text(), pause_warns(reason))
         }
         state => (state_brief(state), state_text(state), false),
     }
@@ -452,9 +267,8 @@ pub(crate) fn palette_state(watch: &WatchSummary, now: i64) -> (String, String, 
 /// palette's details say of it.
 pub(crate) fn state_text(state: &WatchState) -> String {
     match state {
-        WatchState::Draft {} => "Waiting for review".into(),
         WatchState::Active {} => "Active".into(),
-        WatchState::Paused { reason, .. } => pause_text(reason),
+        WatchState::Paused { reason, .. } => reason.text(),
         WatchState::Ended { reason, .. } => end_text(reason).into(),
     }
 }
@@ -503,17 +317,10 @@ fn outcome_failed(run: &WatchRun) -> bool {
     )
 }
 
-/// A source's command as it runs: its pinned program, or the name
-/// proposed while none is found, then its arguments.
-pub(crate) fn command_line(spec: &WatchSpec, at: usize) -> String {
-    let source = &spec.proposal.sources[at];
-    let program = match spec.executables.get(at) {
-        Some(Some(exe)) => exe.path.as_str(),
-        _ => source.argv.first().map_or("", String::as_str),
-    };
-    std::iter::once(program)
-        .chain(source.argv.iter().skip(1).map(String::as_str))
-        .map(shell_word)
+/// `source`'s command, as a shell would take it.
+pub(crate) fn command_line(source: &WatchSource) -> String {
+    (source.argv.iter())
+        .map(|arg| shell_word(arg))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -558,7 +365,7 @@ fn line(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn warning(text: impl Into<SharedString>, tone: gpui::Rgba) -> Div {
+pub(super) fn warning(text: impl Into<SharedString>, tone: gpui::Rgba) -> Div {
     marked(Icon::Warn, text, tone)
 }
 
@@ -579,8 +386,8 @@ fn marked(mark: Icon, text: impl Into<SharedString>, tone: gpui::Rgba) -> Div {
         .child(div().min_w_0().child(text.into()))
 }
 
-/// The text role of a setup card's body.
-const SETUP: style::ty::Type = style::ty::LABEL;
+/// The text role of a watch card's body.
+const CARD: style::ty::Type = style::ty::LABEL;
 
 /// The text role of a watch's facts in its popover.
 const POPOVER: style::ty::Type = style::ty::CAPTION;
@@ -636,6 +443,28 @@ fn heading(text: &'static str) -> Div {
         .child(text.to_uppercase())
 }
 
+/// Source `at` of the card of the watch `key`: its command, and what a scan
+/// of it covers.
+fn source_block(key: &str, at: usize, source: &WatchSource) -> Div {
+    let selector = format!("watch-card-{key}-command-{at}");
+    div()
+        .flex()
+        .flex_col()
+        .gap(style::r(3.))
+        .child(
+            div()
+                .px(style::space::S8)
+                .py(style::space::S4)
+                .rounded(style::radius::R5)
+                .bg(style::panel2())
+                .ty(style::ty::CODE)
+                .text_color(style::strong())
+                .debug_selector(move || selector.clone())
+                .child(command_line(source)),
+        )
+        .child(line(format!("Covers {}", source.coverage.trim())))
+}
+
 impl ChatView {
     /// The models a watch of `harness` names by their listed names: this
     /// chat's agent's, when it is of that harness.
@@ -650,17 +479,20 @@ impl ChatView {
         self.live_ref(cx).map_or(&[], |l| l.watches.as_slice())
     }
 
-    /// Asks for `watch`'s detail unless it is on its way. With `fresh`
-    /// it is asked again even if held, for the popover's times and
-    /// checks; otherwise only while the latest revision's isn't held.
-    pub(super) fn want_watch(&mut self, watch: &WatchSummary, fresh: bool, cx: &mut Context<Self>) {
-        if (self.watches.asking.get(&watch.id)).is_some_and(|asked| *asked >= watch.rev)
-            || (!fresh && self.watches.spec_of(watch).is_some())
-        {
+    /// Asks for `watch`'s detail unless it is held. With `fresh` it is
+    /// asked for again even then, for the popover's times and checks, and
+    /// once more after a reply on its way, which may be from before what
+    /// changed.
+    pub(super) fn want_watch(&mut self, watch: &WatchId, fresh: bool, cx: &mut Context<Self>) {
+        if let Some(again) = self.watches.asking.get_mut(watch) {
+            *again |= fresh;
             return;
         }
-        self.watches.asking.insert(watch.id.clone(), watch.rev);
-        let id = watch.id.clone();
+        if !fresh && self.watches.details.contains_key(watch) {
+            return;
+        }
+        self.watches.asking.insert(watch.clone(), false);
+        let id = watch.clone();
         let what = FetchReq::Watch {
             session: self.session,
             watch: id.clone(),
@@ -668,75 +500,42 @@ impl ChatView {
         let me = cx.entity().downgrade();
         self.hub.update(cx, |hub, _| {
             hub.fetch_then(what, me, move |chat, _, body, cx| {
-                let asked = chat.watches.asking.remove(&id);
+                let again = chat.watches.asking.remove(&id).unwrap_or(false);
                 match body {
                     Ok(FetchBody::Watch { watch }) if watch.summary.id == id => {
                         chat.watches.failed.remove(&id);
-                        // A reply older than the revision held, as when a
-                        // fetch crossed a revision, is dropped.
-                        let held = chat.watches.details.get(&id).map(|h| h.spec.rev);
-                        if held.is_none_or(|held| held <= watch.spec.rev) {
-                            chat.watches.details.insert(id.clone(), *watch);
-                        }
+                        chat.watches.details.insert(id.clone(), *watch);
                     }
                     _ => {
                         chat.watches.failed.insert(id.clone());
                     }
                 }
-                // A revision listed since it was asked is asked for next, as
-                // is one resumed since.
-                let now = (chat.watch_list(cx).iter()).find(|w| w.id == id).cloned();
-                if let Some(now) = now {
-                    if asked.is_some_and(|asked| now.rev > asked) {
-                        chat.want_watch(&now, false, cx);
-                    } else if chat.watches.resumed_since(&now) {
-                        chat.want_watch(&now, true, cx);
-                    }
+                if again && (chat.watch_list(cx).iter()).any(|w| w.id == id && runs(w)) {
+                    chat.want_watch(&id, true, cx);
                 }
                 chat.invalidate(cx);
             })
         });
     }
 
-    /// Follows a change to the session's watches: forgets those gone,
-    /// asks for each draft's spec, and for the popover, while open, how
-    /// each watch that runs is doing now, closing it once none runs.
+    /// Follows a change to the session's watches: forgets those gone, asks
+    /// for the spec of each that runs, and for the popover, while open, how
+    /// each is doing now, closing it once none runs.
     pub(super) fn watches_changed(&mut self, cx: &mut Context<Self>) {
-        let listed: Vec<WatchSummary> = self.watch_list(cx).to_vec();
+        let listed = self.watch_list(cx).to_vec();
         (self.watches.details).retain(|id, _| listed.iter().any(|w| &w.id == id));
-        (self.watches.still_blocked)
-            .retain(|id, rev| drafts(&listed).any(|w| &w.id == id && w.rev == *rev));
-        if (self.watches.model_menu.as_ref())
-            .is_some_and(|id| !drafts(&listed).any(|w| &w.id == id))
-        {
-            self.watches.model_menu = None;
-        }
-        for draft in drafts(&listed) {
-            self.want_watch(draft, false, cx);
-        }
-        let resumed: Vec<_> = (listed.iter())
-            .filter(|w| self.watches.resumed_since(w))
-            .collect();
-        for watch in resumed {
-            self.want_watch(watch, true, cx);
-        }
-        // Listed, the watch wanted opens the popover if it runs; a draft
-        // shows its card instead.
+        let running = running(&listed);
+        // Listed, the watch wanted opens the popover if it runs.
         if let Some(wanted) = self.watches.menu_wanted.take()
-            && (listed.iter()).any(|w| w.id == wanted && runs(w))
+            && running.iter().any(|w| w.id == wanted)
         {
             self.watches.menu = true;
             self.heartbeat_menu = false;
             self.tick_watch_menu(cx);
         }
-        if self.watches.menu {
-            let running = running(&listed);
-            if running.is_empty() {
-                self.watches.menu = false;
-            }
-            for watch in running {
-                self.want_watch(watch, true, cx);
-            }
+        self.watches.menu &= !running.is_empty();
+        for watch in running {
+            self.want_watch(&watch.id, self.watches.menu, cx);
         }
     }
 
@@ -746,68 +545,31 @@ impl ChatView {
         self.actions.update(cx, |a, cx| a.act(busy, action, cx));
     }
 
-    /// The programs of `watch` as the detail held of it pins them.
-    #[cfg(test)]
-    pub(crate) fn held_executables(
-        &self,
-        watch: &WatchId,
-    ) -> Option<&[Option<chasm_protocol::WatchExecutable>]> {
-        (self.watches.details.get(watch)).map(|d| d.spec.executables.as_slice())
-    }
-
     /// Whether the chat can act on `watch` now.
     fn can_act_on(&self, watch: &WatchId, cx: &App) -> bool {
         self.mode == crate::chat::Mode::Active
             && self.hub.read(cx).state().can_act()
             && !(self.actions.read(cx)).is_busy(&Busy::Watch(self.session, watch.clone()))
-            && !(self.actions.read(cx)).rechecking(self.session, watch)
     }
 
-    /// Asks chasmd to confirm the draft `watch` at `rev`, the revision its
-    /// card shows, after resolving its programs and problems again. A
-    /// change comes back as a new revision for the card to show; nothing
-    /// changed and still blocked, the card says so.
-    fn check_watch_again(&mut self, watch: &WatchId, rev: WatchRev, cx: &mut Context<Self>) {
-        if !self.can_act_on(watch, cx) {
-            return;
-        }
-        self.watches.still_blocked.remove(watch);
-        let action = Action::ConfirmWatch {
-            session: self.session,
-            watch: watch.clone(),
-            rev,
-        };
-        let busy = Busy::WatchRecheck(self.session, watch.clone(), rev);
-        let Some(sent) = self.actions.update(cx, |a, cx| a.act(busy, action, cx)) else {
-            return;
-        };
-        let (me, id) = (cx.entity().downgrade(), watch.clone());
-        self.hub.update(cx, |hub, _| {
-            hub.on_acked(sent, me, move |chat, _, result, cx| {
-                if let ActResult::Rejected {
-                    reason: Rejection::BadWatch { .. },
-                } = result
-                {
-                    chat.watches.still_blocked.insert(id, rev);
-                }
-                chat.invalidate(cx);
-            })
-        });
-        self.invalidate(cx);
-    }
-
-    /// The setup card of the draft `id`: what it checks, how often and
-    /// with which model, the sources it runs and what they send that
-    /// model, with Start for the revision shown.
-    pub(super) fn watch_setup_card(&self, id: &WatchId, cx: &mut Context<Self>) -> AnyElement {
+    /// The card of the watch `id`, which runs: what it checks, how often and
+    /// with which model, why it is paused if it is, and Pause or Resume and
+    /// Stop.
+    pub(super) fn watch_card(&self, id: &WatchId, cx: &mut Context<Self>) -> AnyElement {
         let Some(watch) = (self.watch_list(cx).iter()).find(|w| &w.id == id) else {
             return div().into_any_element();
         };
         let key = id.0.clone();
-        let spec = self.watches.spec_of(watch);
-        let pending = (self.actions.read(cx)).rechecking(self.session, id);
-        let recheck = self.watches.recheck(watch, pending);
-        let tone = style::accent();
+        let paused = match &watch.state {
+            WatchState::Paused { reason, .. } => Some(reason),
+            _ => None,
+        };
+        // As the header's mark for it.
+        let tone = match paused {
+            Some(reason) if pause_warns(reason) => style::wait(),
+            Some(_) => style::muted(),
+            None => style::accent(),
+        };
         let head = ui::card_head(Icon::Search, tone)
             .child(ui::card_title().child(watch.title.clone()))
             .child(
@@ -815,403 +577,96 @@ impl ChatView {
                     .flex_none()
                     .ty(style::ty::CAPTION)
                     .text_color(style::faint())
-                    .child("New watch"),
+                    .child(match paused {
+                        Some(_) => "Watch paused",
+                        None => "Watching",
+                    }),
             );
+        let spec = self.watches.spec_of(id);
+        let mut facts = div()
+            .flex()
+            .flex_col()
+            .gap(style::space::S4)
+            .child(fact("Checks", watch.repeat.words()))
+            .child(fact(
+                "Reports",
+                reports_text(watch.trigger, watch.model.is_some()),
+            ));
+        if let Some(proposal) = spec.map(|s| &s.proposal) {
+            if proposal.judged() {
+                facts = facts.child(fact("Match", proposal.matches.trim().to_owned()));
+            }
+            facts = facts.children(ends_text(proposal).map(|ends| fact("Ends", ends)));
+        }
+        facts = facts.children(watch.model.as_ref().map(|m| {
+            let name = model_name(m, self.watch_models(m.harness, cx));
+            fact("Model", name)
+        }));
         let mut body = div()
             .flex()
             .flex_col()
             .gap(style::space::S10)
             .px(style::space::S14)
             .pb(style::space::S10)
-            .ty(SETUP)
-            .text_color(style::text());
-        let model = watch.model.as_ref();
-        let options = model.map_or(&[][..], |m| self.watch_models(m.harness, cx));
-        let (every, next) = checks_text(&watch.repeat, crate::sidebar::now_ms());
-        let checks = fact("Checks", noted(every, next, SETUP, cx));
-        let can = self.can_act_on(id, cx);
+            .ty(CARD)
+            .text_color(style::text())
+            .child(facts);
+        match spec {
+            Some(spec) => {
+                body = body.children(
+                    (spec.proposal.sources.iter().enumerate())
+                        .map(|(at, source)| source_block(&key, at, source)),
+                );
+                let caveats = spec.proposal.caveats.iter();
+                body =
+                    body.children(caveats.map(|c| marked(Icon::Info, c.clone(), style::muted())));
+            }
+            None => {
+                let text = match self.watches.failed.contains(id) {
+                    true => "Couldn't load what it runs",
+                    false => "Loading what it runs…",
+                };
+                body = body.child(line(text).text_color(style::faint()));
+            }
+        }
+        let no_resume = paused.and_then(|_| resume_blocked(watch, crate::sidebar::now_ms()));
+        if let Some(reason) = paused.filter(|r| pause_warns(r)) {
+            body = body.child(warning(reason.text(), style::wait()));
+        }
+        body = body.children(no_resume.map(line));
+        let enabled = self.can_act_on(id, cx);
         let session = self.session;
-        let cancel = {
+        let control = |label: &'static str, action: Action| {
             let watch = id.clone();
-            ui::button(
-                format!("watch-cancel-{key}"),
-                "Cancel",
-                Tone::Secondary,
-                can,
-            )
-            .debug_selector({
-                let key = key.clone();
-                move || format!("watch-cancel-{key}")
-            })
-            .when(can, |b| {
-                b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let action = Action::StopWatch {
-                        session,
-                        watch: watch.clone(),
-                    };
-                    this.act_on_watch(&watch, action, cx);
-                }))
-            })
-        };
-        let Some(spec) = spec else {
-            let (text, note) = if self.watches.failed.contains(id) {
-                (
-                    "Couldn't load its sources.",
-                    "It loads again when the watch changes",
-                )
-            } else {
-                ("Loading its sources…", "")
-            };
-            body = body
-                .child(checks)
-                .child(line(text).text_color(style::faint()));
-            let foot = ui::card_foot(true)
-                .child(div().flex_1().min_w_0().truncate().child(note))
-                .child(cancel);
-            let card = ui::card(tone)
-                .debug_selector(move || format!("watch-setup-{key}"))
-                .child(head)
-                .child(body)
-                .child(foot);
-            return centered(column().child(card)).into_any_element();
-        };
-        let proposal = &spec.proposal;
-        let judged = proposal.judged();
-        if !proposal.brief.trim().is_empty() {
-            body = body.child(
-                div()
-                    .text_color(style::muted())
-                    .child(proposal.brief.trim().to_owned()),
-            );
-        }
-        // What it does, a fact a row: what the user starts.
-        let mut facts = div().flex().flex_col().gap(style::space::S4).child(
-            fact("Reports", reports_text(proposal.trigger, judged)).debug_selector({
-                let key = key.clone();
-                move || format!("watch-setup-{key}-matches")
-            }),
-        );
-        if judged {
-            facts = facts.child(fact("Match", proposal.matches.trim().to_owned()));
-        }
-        facts = facts.child(checks).child(fact("Ends", ends_text(proposal)));
-        let named = model.map(|m| {
-            noted(
-                model_name(m, options),
-                Some(m.harness.display_name().to_owned()),
-                SETUP,
-                cx,
-            )
-        });
-        let to_model = model.map_or_else(
-            || "the model you choose".to_owned(),
-            |m| model_name(m, options),
-        );
-        if judged {
-            let wants = wants_model(spec);
-            let picker = wants.then(|| self.watch_model_picker(id, spec, can, cx));
-            let value = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(style::space::S8)
-                .children(named)
-                .children(picker);
-            // A button is taller than the label beside it.
-            let row = fact("Model", value);
-            facts = facts.child(match wants {
-                true => row.items_center(),
-                false => row,
-            });
-        } else {
-            let note = Some("Sends nothing to a model".to_owned());
-            facts = facts.child(fact("Model", noted("None", note, SETUP, cx)));
-        }
-        if let Some(known) = known_text(proposal) {
-            facts = facts.child(fact("Known", known).debug_selector({
-                let key = key.clone();
-                move || format!("watch-setup-{key}-known")
-            }));
-        }
-        if let Some(replaced) = &spec.replaces {
-            let title = (self.watch_list(cx).iter())
-                .find(|w| &w.id == replaced)
-                .map_or_else(|| "An earlier watch".to_owned(), |w| w.title.clone());
-            facts = facts.child(fact("Replaces", title));
-        }
-        body = body.child(facts);
-        for caveat in &proposal.caveats {
-            body = body.child(warning(caveat.clone(), style::wait()));
-        }
-        // Every source: its command as it runs, what a scan of it covers
-        // and what it sends the model. Names tell several apart.
-        let named_sources = proposal.sources.len() > 1;
-        let mut sources = div()
-            .flex()
-            .flex_col()
-            .gap(style::space::S10)
-            .child(heading("Sources"));
-        for (at, source) in proposal.sources.iter().enumerate() {
-            let note = match judged {
-                true => format!(
-                    "Sends {} to {to_model}",
-                    record_part(source, false).unwrap_or_default()
-                ),
-                false => tracks(proposal.trigger, source),
-            };
-            let block = div()
-                .flex()
-                .flex_col()
-                .gap(style::r(3.))
-                .when(named_sources, |b| {
-                    b.child(
-                        div()
-                            .ty(style::ty::CAPTION)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(style::text())
-                            .child(source.source.clone()),
-                    )
+            let selector = format!("watch-card-{key}-{}", label.to_lowercase());
+            let target = selector.clone();
+            ui::button(selector.clone(), label, Tone::Secondary, enabled)
+                .relative()
+                .children(crate::dev_control::maybe_target(move || target.clone()))
+                .debug_selector(move || selector.clone())
+                .when(enabled, |b| {
+                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.act_on_watch(&watch, action.clone(), cx);
+                    }))
                 })
-                .child(
-                    div()
-                        .px(style::space::S8)
-                        .py(style::space::S4)
-                        .rounded(style::radius::R5)
-                        .bg(style::panel2())
-                        .ty(style::ty::CODE)
-                        .text_color(style::strong())
-                        .debug_selector({
-                            let key = key.clone();
-                            move || format!("watch-setup-{key}-command-{at}")
-                        })
-                        .child(command_line(spec, at)),
-                )
-                .child(line(format!("Covers {}", source.coverage.trim())))
-                .child(line(note));
-            sources = sources.child(block);
-        }
-        body = body.child(sources);
-        for problem in &spec.problems {
-            body = body.child(warning(problem.clone(), style::fail()));
-        }
-        let blocked = start_blocked(spec);
-        let rev = spec.rev;
-        let again = blocked.is_some().then(|| {
-            let enabled = can;
-            let watch = id.clone();
-            let label = if recheck == Recheck::Pending {
-                "Checking…"
-            } else {
-                "Check again"
-            };
-            ui::button(
-                format!("watch-again-{key}"),
-                label,
-                Tone::Secondary,
-                enabled,
-            )
-            .relative()
-            .children(crate::dev_control::maybe_target({
-                let key = key.clone();
-                move || format!("watch-again-{key}")
-            }))
-            .debug_selector({
-                let key = key.clone();
-                move || format!("watch-again-{key}")
-            })
-            .tooltip_beside(|_, cx| {
-                crate::tooltip::text("Looks at its programs and problems again", cx)
-            })
-            .when(enabled, |b| {
-                b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.check_watch_again(&watch, rev, cx);
-                }))
-            })
-        });
-        let start = {
-            let enabled = can && blocked.is_none();
-            let watch = id.clone();
-            ui::button(
-                format!("watch-start-{key}"),
-                "Start watch",
-                Tone::Primary,
-                enabled,
-            )
-            .relative()
-            .children(crate::dev_control::maybe_target({
-                let key = key.clone();
-                move || format!("watch-start-{key}")
-            }))
-            .debug_selector({
-                let key = key.clone();
-                move || format!("watch-start-{key}")
-            })
-            .when_some(blocked.clone(), |b, why| {
-                b.tooltip_beside(move |_, cx| crate::tooltip::text(why.clone(), cx))
-            })
-            .when(enabled, |b| {
-                b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let action = Action::ConfirmWatch {
-                        session,
-                        watch: watch.clone(),
-                        rev,
-                    };
-                    this.act_on_watch(&watch, action, cx);
-                }))
-            })
         };
-        let note = match (&blocked, recheck) {
-            (Some(_), Recheck::StillBlocked) => "Still blocked: nothing changed",
-            (Some(_), _) => "Fix the problems above to start it",
-            (None, _) => "",
+        let watch = id.clone();
+        let toggle = match paused {
+            None => Some(control("Pause", Action::PauseWatch { session, watch })),
+            Some(_) if no_resume.is_some() => None,
+            Some(_) => Some(control("Resume", Action::ResumeWatch { session, watch })),
         };
+        let watch = id.clone();
         let foot = ui::card_foot(true)
-            .child(div().flex_1().min_w_0().truncate().child(note))
-            .child(cancel)
-            .children(again)
-            .child(start);
+            .child(div().flex_1())
+            .children(toggle)
+            .child(control("Stop", Action::StopWatch { session, watch }));
         let card = ui::card(tone)
-            .debug_selector(move || format!("watch-setup-{key}"))
+            .debug_selector(move || format!("watch-card-{key}"))
             .child(head)
             .child(body)
             .child(foot);
         centered(column().child(card)).into_any_element()
-    }
-
-    /// The models a check of this chat's watches can run with: those this
-    /// chat's Claude, Codex or Pi agent lists, else Claude's aliases.
-    /// `current` is checked.
-    fn watch_model_choices(
-        &self,
-        current: Option<&WatchModel>,
-        cx: &App,
-    ) -> Vec<MenuItem<WatchModel>> {
-        let choice = |harness: Harness, id: &str, name: &str, subtitle: Option<&str>| {
-            let model = WatchModel {
-                harness,
-                model: id.to_owned(),
-            };
-            MenuItem::action(name.to_owned(), model.clone())
-                .checked(current == Some(&model))
-                .when_some(subtitle.map(str::to_owned), MenuItem::subtitle)
-        };
-        // Not another harness's, while a change of harness is on its way.
-        let harness = self.harness();
-        let listed = (self.live_ref(cx))
-            .filter(|_| {
-                matches!(harness, Harness::Claude | Harness::Codex | Harness::Pi)
-                    && !self.harness_pending()
-            })
-            .map_or(&[][..], LiveSnapshot::models);
-        if !listed.is_empty() {
-            let mut items = vec![MenuItem::heading(harness.display_name())];
-            items.extend(listed.iter().map(|m| {
-                let about = m.description.as_deref().or(m.provider.as_deref());
-                choice(harness, &m.id, &m.name, about)
-            }));
-            return items;
-        }
-        let mut items = vec![
-            MenuItem::heading(Harness::Claude.display_name())
-                .icon(Icon::Claude.path(), 13.)
-                .icon_color(style::claude()),
-        ];
-        items.extend(
-            [("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")]
-                .into_iter()
-                .map(|(id, name)| choice(Harness::Claude, id, name, None)),
-        );
-        items
-    }
-
-    /// The draft `id`'s choice of model, which sends its revision `spec`
-    /// again with the model picked. Nothing is picked for the user.
-    fn watch_model_picker(
-        &self,
-        id: &WatchId,
-        spec: &WatchSpec,
-        can: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let key = id.0.clone();
-        let open = can && self.watches.model_menu.as_ref() == Some(id);
-        let label = match spec.proposal.model {
-            Some(_) => "Change model",
-            None => "Choose model",
-        };
-        // The button and its menu share it, so the button closes the menu.
-        let owner = (cx.entity_id(), "watch-model-menu", key.clone());
-        let toggle = {
-            let watch = id.clone();
-            let owner = owner.clone();
-            ui::button(format!("watch-model-{key}"), label, Tone::Secondary, can)
-                .relative()
-                .children(crate::dev_control::maybe_target({
-                    let key = key.clone();
-                    move || format!("watch-model-{key}")
-                }))
-                .debug_selector({
-                    let key = key.clone();
-                    move || format!("watch-model-{key}")
-                })
-                .when(can, |b| {
-                    b.on_menu_click(
-                        owner,
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.watches.model_menu = Some(watch.clone());
-                            this.invalidate(cx);
-                        }),
-                    )
-                })
-        };
-        let menu = open.then(|| {
-            let items = self.watch_model_choices(spec.proposal.model.as_ref(), cx);
-            let this = cx.entity().downgrade();
-            let dismiss = this.clone();
-            let (session, watch, base) = (self.session, id.clone(), spec.rev);
-            let proposal = spec.proposal.clone();
-            anchored_menu(
-                menu_panel(
-                    &items,
-                    move |model: WatchModel, _, cx| {
-                        let mut proposal = proposal.clone();
-                        proposal.model = Some(model);
-                        let action = Action::ReviseWatch {
-                            session,
-                            watch: watch.clone(),
-                            base,
-                            proposal: Box::new(proposal),
-                            from: None,
-                        };
-                        this.update(cx, |this, cx| {
-                            this.watches.model_menu = None;
-                            this.act_on_watch(&watch, action, cx);
-                            this.invalidate(cx);
-                        })
-                        .ok();
-                    },
-                    move |_, cx| {
-                        dismiss
-                            .update(cx, |this, cx| {
-                                this.watches.model_menu = None;
-                                this.invalidate(cx);
-                            })
-                            .ok();
-                    },
-                )
-                .filterable("Filter models")
-                .owner(owner)
-                .described(96.),
-            )
-            .id("watch-model-menu")
-            .anchor(gpui::Anchor::TopLeft)
-            .offset_y(style::r(4.))
-        });
-        div()
-            .relative()
-            .child(toggle)
-            .children(menu.map(|m| div().absolute().bottom_0().left_0().child(m)))
-            .into_any_element()
     }
 
     /// The header's mark: how many watches run for this chat, which
@@ -1306,7 +761,9 @@ impl ChatView {
         self.watches.menu = open;
         if open {
             self.heartbeat_menu = false;
-            let running: Vec<_> = running(self.watch_list(cx)).into_iter().cloned().collect();
+            let running: Vec<_> = (running(self.watch_list(cx)).into_iter())
+                .map(|w| w.id.clone())
+                .collect();
             for watch in &running {
                 self.want_watch(watch, true, cx);
             }
@@ -1334,7 +791,7 @@ impl ChatView {
                     let now = crate::sidebar::now_ms();
                     let pending: Vec<_> = (running(chat.watch_list(cx)).into_iter())
                         .filter(|w| chat.watches.pending(w, now))
-                        .cloned()
+                        .map(|w| w.id.clone())
                         .collect();
                     for watch in &pending {
                         chat.want_watch(watch, true, cx);
@@ -1463,7 +920,7 @@ impl ChatView {
         } else if paused {
             Some(control(
                 "Resume",
-                "Checks again now with its programs as they are, keeping what it remembers",
+                "Checks again now, keeping what it remembers",
                 Action::ResumeWatch {
                     session,
                     watch: id.clone(),
@@ -1503,8 +960,8 @@ impl ChatView {
         let mut rest = Vec::new();
         if let WatchState::Paused { reason, since_ms } = &watch.state {
             let mark = match pause_warns(reason) {
-                true => warning(pause_text(reason), style::wait()),
-                false => marked(Icon::Pause, pause_text(reason), style::text2()),
+                true => warning(reason.text(), style::wait()),
+                false => marked(Icon::Pause, reason.text(), style::text2()),
             };
             rest.push(
                 div()
@@ -1620,7 +1077,7 @@ impl ChatView {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use chasm_protocol::{WatchExecutable, WatchLimits, WatchProposal};
+    use chasm_protocol::{WatchKeyRule, WatchLimits, WatchProposal};
 
     use super::*;
 
@@ -1631,8 +1088,6 @@ pub(crate) mod tests {
             profile: "default".into(),
             title: format!("Crash reports {id}"),
             state,
-            rev: WatchRev(1),
-            confirmed: None,
             trigger: WatchTrigger::New {},
             lifetime: WatchLifetime::Ongoing {},
             repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },
@@ -1653,11 +1108,10 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn detail(summary: &WatchSummary, problems: Vec<String>) -> WatchDetail {
+    pub(crate) fn detail(summary: &WatchSummary) -> WatchDetail {
         WatchDetail {
             summary: summary.clone(),
             spec: WatchSpec {
-                rev: summary.rev,
                 profile: "default".into(),
                 proposal: WatchProposal {
                     title: summary.title.clone(),
@@ -1687,57 +1141,9 @@ pub(crate) mod tests {
                     limits: WatchLimits::default(),
                     caveats: vec![],
                 },
-                executables: vec![Some(WatchExecutable {
-                    path: "/usr/local/bin/feed".into(),
-                    sha256: "ab".repeat(32),
-                })],
-                problems,
-                replaces: None,
             },
             runs: vec![],
         }
-    }
-
-    #[test]
-    fn a_watch_without_a_model_says_what_it_tracks_for_its_trigger() {
-        let s = summary("w1", WatchState::Draft {});
-        let mut source = detail(&s, vec![]).spec.proposal.sources.remove(0);
-        let new = WatchTrigger::New {};
-        let changed = WatchTrigger::Changed {};
-        assert_eq!(tracks(new, &source), "Tells items apart by number");
-        assert_eq!(tracks(changed, &source), "Compares title, state");
-        // Its link isn't compared.
-        source.fields.push("/url".into());
-        assert_eq!(tracks(changed, &source), "Compares title, state");
-        source.fields = vec!["/url".into()];
-        assert_eq!(
-            tracks(changed, &source),
-            "Compares nothing: its only field is the link"
-        );
-        // The whole record by an empty pointer keeps its link.
-        source.fields = vec!["".into(), "/title".into()];
-        assert_eq!(tracks(changed, &source), "Compares each whole record");
-        source.fields.clear();
-        assert_eq!(
-            tracks(changed, &source),
-            "Compares each whole record except its link"
-        );
-        assert_eq!(
-            record_part(&source, false).as_deref(),
-            Some("each whole record")
-        );
-        source.key = WatchKeyRule::Constant { key: "page".into() };
-        assert_eq!(
-            tracks(new, &source),
-            "Counts as one item, so it reports at most once"
-        );
-        source.output = WatchOutput::Text {};
-        source.link = None;
-        assert_eq!(tracks(changed, &source), "Compares its whole output");
-        assert_eq!(
-            tracks(WatchTrigger::FirstQualifying {}, &source),
-            "Counts as one item, so it reports at most once"
-        );
     }
 
     #[test]
@@ -1746,12 +1152,6 @@ pub(crate) mod tests {
             cron: "0 9 * * 1-5".into(),
         };
         let now = crate::sidebar::now_ms();
-        let (words, next) = checks_text(&cron, now);
-        assert_eq!(words, "Weekdays at 9:00");
-        assert!(next.is_some_and(|n| n.starts_with("first on start, then ")));
-        let every = Repeat::Every { every_ms: 900_000 };
-        assert_eq!(checks_text(&every, now), ("Every 15 minutes".into(), None));
-
         let mut s = summary("w1", WatchState::Active {});
         s.repeat = cron;
         s.next_ms = Some(now + 3_600_000);
@@ -1768,88 +1168,43 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_command_shows_its_pinned_program_and_quoted_arguments() {
-        let s = summary("w1", WatchState::Draft {});
-        let d = detail(&s, vec![]);
-        assert_eq!(
-            command_line(&d.spec, 0),
-            "/usr/local/bin/feed search 'crash on start'"
-        );
-        // Without a program found, the name proposed.
-        let mut spec = d.spec;
-        spec.executables = vec![None];
-        assert_eq!(command_line(&spec, 0), "feed search 'crash on start'");
+    fn a_command_shows_its_arguments_quoted() {
+        let s = summary("w1", WatchState::Active {});
+        let mut source = detail(&s).spec.proposal.sources.remove(0);
+        assert_eq!(command_line(&source), "feed search 'crash on start'");
         // A path with a space reads as one word; what would hide shows.
-        spec.executables = d_exe("/opt/My Tools/feed");
-        spec.proposal.sources[0].argv = vec!["feed".into(), "a\nb".into(), "x\u{202E}y".into()];
+        source.argv = vec![
+            "/opt/My Tools/feed".into(),
+            "a\nb".into(),
+            "x\u{202E}y".into(),
+        ];
         assert_eq!(
-            command_line(&spec, 0),
+            command_line(&source),
             r"'/opt/My Tools/feed' $'a\u000ab' $'x\u202ey'"
         );
     }
 
-    fn d_exe(path: &str) -> Vec<Option<chasm_protocol::WatchExecutable>> {
-        vec![Some(WatchExecutable {
-            path: path.into(),
-            sha256: "0".repeat(64),
-        })]
-    }
-
-    #[test]
-    fn the_known_line_counts_ignored_and_known_items() {
-        let s = summary("w1", WatchState::Draft {});
-        let mut p = detail(&s, vec![]).spec.proposal;
-        assert_eq!(known_text(&p), None);
-        let key = chasm_protocol::WatchKey {
-            source: "issues".into(),
-            id: "1".into(),
-        };
-        p.ignore = vec![key.clone()];
-        assert_eq!(known_text(&p).as_deref(), Some("1 item ignored"));
-        let seed = chasm_protocol::WatchSeed { key, last: None };
-        p.seeds = vec![seed.clone(), seed];
-        assert_eq!(
-            known_text(&p).as_deref(),
-            Some("1 item ignored, 2 items already seen")
-        );
-        p.ignore.clear();
-        assert_eq!(known_text(&p).as_deref(), Some("2 items already seen"));
-    }
-
     #[test]
     fn a_watch_ends_at_its_first_report_or_a_limit_or_when_stopped() {
-        let s = summary("w1", WatchState::Draft {});
-        let mut p = detail(&s, vec![]).spec.proposal;
-        assert_eq!(ends_text(&p), "When you stop it");
+        let s = summary("w1", WatchState::Active {});
+        let mut p = detail(&s).spec.proposal;
+        assert_eq!(ends_text(&p), None);
         p.max_runs = Some(20);
-        assert_eq!(ends_text(&p), "After 20 checks");
+        assert_eq!(ends_text(&p).as_deref(), Some("After 20 checks"));
         p.expires_in_ms = Some(7 * 86_400_000);
-        assert_eq!(ends_text(&p), "After 20 checks or 7 days");
+        assert_eq!(ends_text(&p).as_deref(), Some("After 20 checks or 7 days"));
         p.lifetime = WatchLifetime::Once {};
-        assert_eq!(ends_text(&p), "After its first report, 20 checks or 7 days");
+        assert_eq!(
+            ends_text(&p).as_deref(),
+            Some("After its first report, 20 checks or 7 days")
+        );
         p.max_runs = None;
         p.expires_in_ms = None;
-        assert_eq!(ends_text(&p), "After its first report");
-    }
-
-    #[test]
-    fn a_pointer_reads_as_the_field_it_names() {
-        assert_eq!(field_name("/title"), "title");
-        assert_eq!(field_name("/author/name"), "author.name");
-        assert_eq!(field_name("/a~1b/c~0d"), "a/b.c~d");
-        assert_eq!(field_name("title"), "title");
+        assert_eq!(ends_text(&p).as_deref(), Some("After its first report"));
     }
 
     #[test]
     fn pauses_read_short_with_the_reason_first() {
-        let changed = WatchPause::ExecutableChanged {
-            path: "/tmp/chasm-routed-4248cda123d55af5/fixture/feed".into(),
-        };
-        assert_eq!(
-            pause_brief(&changed),
-            "Paused: feed changed since it was reviewed"
-        );
-        assert!(pause_text(&changed).contains("/tmp/chasm-routed-4248cda123d55af5/fixture/feed"));
         let other = WatchPause::Other {
             detail: "cannot read /opt/tools/bin/feed: denied".into(),
         };
@@ -1869,16 +1224,9 @@ pub(crate) mod tests {
                 reason: reason.clone(),
                 since_ms: 0,
             };
-            let mut watch = summary("w1", state);
-            watch.confirmed = Some(watch.rev);
-            (watch, reason)
+            (summary("w1", state), reason)
         };
         let blocked = |(w, _): &(WatchSummary, WatchPause)| resume_blocked(w, 1_000);
-        // Resume pins a changed program again.
-        let changed = paused(WatchPause::ExecutableChanged {
-            path: "/x/feed".into(),
-        });
-        assert!(blocked(&changed).is_none());
         let by_hand = paused(WatchPause::User {});
         assert!(blocked(&by_hand).is_none());
         let failures = paused(WatchPause::Failures {
@@ -1910,26 +1258,6 @@ pub(crate) mod tests {
             Some("in under a minute")
         );
         assert_eq!(text(now + 5 * 60_000, false).1.as_deref(), Some("in 5m"));
-    }
-
-    #[test]
-    fn a_missing_model_or_a_problem_not_a_source_s_wants_a_model() {
-        let s = summary("w1", WatchState::Draft {});
-        assert!(!wants_model(&detail(&s, vec![]).spec));
-        // A source's own problem is no reason to change the model.
-        let missing = "issues: feed not found".to_owned();
-        assert!(!wants_model(&detail(&s, vec![missing]).spec));
-        let judge =
-            "Antigravity can't check watches; choose a Claude Code, Codex or Pi model".to_owned();
-        assert!(wants_model(&detail(&s, vec![judge]).spec));
-        let mut none = s.clone();
-        none.model = None;
-        assert!(wants_model(&detail(&none, vec![]).spec));
-        // Without matches it runs no model: there is none to choose.
-        let mut unjudged = detail(&none, vec![]).spec;
-        unjudged.proposal.matches.clear();
-        unjudged.proposal.model = None;
-        assert!(!wants_model(&unjudged));
     }
 
     #[test]

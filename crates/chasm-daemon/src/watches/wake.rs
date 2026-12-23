@@ -1,5 +1,5 @@
 //! Wakes the agent of the session that owns a watch when a check finds
-//! something, with the findings.
+//! something, with the findings, or pauses the watch, with why.
 //!
 //! In the transaction that commits a finding batch ([`found`]), chasm
 //! queues a prompt of its own ([`ChasmSource::Watch`]) to the session: it starts a turn of an idle
@@ -40,13 +40,22 @@ pub(crate) fn source() -> &'static str {
 /// commits is never left without its prompt and one the prompt goes out
 /// without. A failure here leaves the batch to the user's next message.
 pub(crate) fn found(shared: &Shared, tx: &Connection, session: &str) {
+    found_in(tx, &shared.settings.config(), &shared.paths, session);
+}
+
+/// [`found`], before chasmd has its `Shared`.
+pub(crate) fn found_in(
+    tx: &Connection,
+    config: &chasm_config::Config,
+    paths: &chasm_core::channel::ChannelPaths,
+    session: &str,
+) {
     let Ok(id) = session.parse::<SessionId>() else {
         return;
     };
-    let config = shared.settings.config();
     // Undone alone on failure, so the batch still commits.
     let queued = tx.execute_batch("SAVEPOINT wake").and_then(|()| {
-        match queue_in(tx, &config, &shared.paths, id, crate::now_ms()) {
+        match queue_in(tx, config, paths, id, crate::now_ms()) {
             Ok(_) => tx.execute_batch("RELEASE wake"),
             Err(e) => tx
                 .execute_batch("ROLLBACK TO wake; RELEASE wake")
@@ -216,6 +225,7 @@ mod tests {
                 }],
                 changed: false,
                 ended: false,
+                paused: None,
             };
             self.db
                 .execute(

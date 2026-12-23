@@ -11,9 +11,8 @@
               "profile": "default",
               "title": "Crash reports · cli",
               "state": {
-                "Draft": {}
+                "Active": {}
               },
-              "rev": 2,
               "trigger": {
                 "Crossing": {}
               },
@@ -21,13 +20,16 @@
                 "Once": {}
               },
               "every_ms": 3600000,
+              "model": {
+                "harness": "Claude",
+                "model": "haiku"
+              },
               "created_ms": 1764840000000,
               "attempts": 0,
               "failures": 0,
               "findings": 0
             },
             "spec": {
-              "rev": 2,
               "profile": "default",
               "proposal": {
                 "title": "Release 2.0 of cli",
@@ -60,18 +62,22 @@
                     "coverage": "one release"
                   },
                   {
-                    "source": "cli-issues",
+                    "source": "cli-status",
                     "argv": [
-                      "glab",
-                      "search"
+                      "curl",
+                      "-fsS",
+                      "https://status.example.com"
                     ],
+                    "output": {
+                      "Text": {}
+                    },
                     "records": "",
                     "key": {
-                      "Pointer": {
-                        "pointer": "/number"
+                      "Constant": {
+                        "key": "page"
                       }
                     },
-                    "coverage": "newest 30 issues"
+                    "coverage": "the status page"
                   }
                 ],
                 "seeds": [
@@ -82,19 +88,12 @@
                     },
                     "last": false
                   }
-                ]
-              },
-              "executables": [
-                {
-                  "path": "/usr/local/bin/gh",
-                  "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-                },
-                null
-              ],
-              "problems": [
-                "no model is chosen",
-                "glab isn't on PATH"
-              ]
+                ],
+                "model": {
+                  "harness": "Claude",
+                  "model": "haiku"
+                }
+              }
             },
             "runs": [
               {

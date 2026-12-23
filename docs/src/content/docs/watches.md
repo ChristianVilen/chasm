@@ -3,34 +3,33 @@ title: Background watches
 description: Ask an agent to check for new issues, page changes, or failed CI runs and tell you in the same chat.
 ---
 
-A background watch checks something on a schedule and tells you in the same chat when it finds a match. If there's nothing to report, the chat stays quiet.
+A background watch checks something on a schedule. When it finds a match, it tells you in the same chat and wakes the agent, which can act on it right away. If there's nothing to report, the chat stays quiet and the agent isn't used.
 
-Ask your agent for a watch in plain words. Say how often to check and what you want to hear about.
+Ask your agent for a watch in plain words. Say how often to check, what you want to hear about, and what the agent should do then.
 
 - "Every 15 minutes, tell me about new issues in this repo that mention a startup crash."
+- "Check my open issues every 10 minutes. When one gets an answer, rebuild and test again."
 - "Check this status page at 9 each weekday morning and tell me if it changes."
 - "Check this CI run every minute. If it fails, tell me and stop watching."
 
 ## Starting a watch
 
-The agent proposes a watch on a card in the chat. Only you can start it.
+The agent starts the watch. It checks right away, then follows the schedule. A card in the chat shows how often it checks, what it reports, and the command Chasm runs. The command runs as you, with access to your files and the tools you're signed in to.
 
-Look over the command Chasm will run on each check. It runs as you, with access to your files and the tools you're signed in to.
-
-Check how often the watch will run and what it will report. Ask the agent to adjust the proposal if needed.
-
-![Setup card showing the GitHub CLI command, a 15-minute schedule, and Haiku 5.5](../../assets/screenshots/watch-setup.png)
-![Setup card showing the GitHub CLI command, a 15-minute schedule, and Haiku 5.5](../../assets/screenshots/watch-setup-light.png)
+![Watch card showing a 15-minute schedule, Haiku 5.5, and the GitHub CLI command](../../assets/screenshots/watch-card.png)
+![Watch card showing a 15-minute schedule, Haiku 5.5, and the GitHub CLI command](../../assets/screenshots/watch-card-light.png)
 
 <p class="media-caption">This watch skips existing issues and reports new ones that describe a startup crash.</p>
 
-If the card asks you to choose a model, pick one from the menu. When the proposal looks right, click **Start watch**. Chasm checks right away, then follows the schedule.
+Click **Pause** or **Stop** on the card at any time. To change what a watch checks or how often, ask the agent. It replaces the watch with a new one.
+
+Some watches use a model to decide what matches. Name one if you have a preference. Otherwise Chasm picks a small, cheap one that your agent offers.
 
 Checks run only while Chasm is running and your computer is awake.
 
 ## When a watch finds something
 
-Chasm posts a card in the chat and wakes the agent to tell you what it found. Matches from the same check appear together on one card.
+Chasm posts a card in the chat and wakes the agent to tell you what it found or act on it. Matches from the same check appear together on one card.
 
 ![Finding card for issue #482, a crash on first launch after upgrading to 2.4](../../assets/screenshots/watch-finding.png)
 ![Finding card for issue #482, a crash on first launch after upgrading to 2.4](../../assets/screenshots/watch-finding-light.png)
@@ -51,6 +50,17 @@ Click the magnifying glass next to the watch count in the chat header to see rec
 - **Pause** suspends checks until you click **Resume**.
 - **Stop** ends the watch.
 
-If Chasm pauses a watch, the popover explains why. Fix the problem and click **Resume** to check again right away. If the program changed, make sure you trust the new version before resuming.
+To find a watch in another chat, open the command palette and choose **Watches…**. You'll see running and paused watches across your current [profile](/profiles-and-history/). Select one to open its chat.
 
-To find a watch in another chat, open the command palette and choose **Watches…**. You'll see drafts, running watches, and paused watches across your current [profile](/profiles-and-history/). Select one to open its chat.
+## When a check fails
+
+A watch keeps going when you're offline, a service limits requests, or a check takes too long. It tries again after a minute, then after five, then at its usual times. Updating a program that a watch runs doesn't interrupt it.
+
+Chasm pauses a watch when it needs you or the agent:
+
+- A command or the checking model needs you to sign in.
+- The checking model isn't available.
+- Checks keep failing for another reason, such as an error in the command or output Chasm can't read. A new watch pauses after three failures. One that has worked before pauses only after failing for a day.
+- The model stays unsure about everything it finds for as long.
+
+The chat shows a card with the reason, and Chasm wakes the agent once so it can fix the problem or tell you what to do. Click **Resume** to check again right away.

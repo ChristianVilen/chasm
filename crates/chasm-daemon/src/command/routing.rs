@@ -40,9 +40,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::DeleteSideChat { session } => ActionTarget::SessionLive(*session),
         Action::AddHeartbeat { session, .. }
         | Action::RemoveHeartbeat { session, .. }
-        | Action::ProposeWatch { session, .. }
-        | Action::ReviseWatch { session, .. }
-        | Action::ConfirmWatch { session, .. }
+        | Action::AddWatch { session, .. }
         | Action::PauseWatch { session, .. }
         | Action::ResumeWatch { session, .. }
         | Action::StopWatch { session, .. }
@@ -202,9 +200,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         Action::Send { .. }
         | Action::AddHeartbeat { .. }
         | Action::RemoveHeartbeat { .. }
-        | Action::ProposeWatch { .. }
-        | Action::ReviseWatch { .. }
-        | Action::ConfirmWatch { .. }
+        | Action::AddWatch { .. }
         | Action::PauseWatch { .. }
         | Action::ResumeWatch { .. }
         | Action::StopWatch { .. }

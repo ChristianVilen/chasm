@@ -2,8 +2,8 @@
 //! a count of the paused beside the entry, each opening its chat.
 
 use chasm_protocol::{
-    FetchBody, FetchReq, WatchId, WatchLifetime, WatchPause, WatchRev, WatchScope, WatchState,
-    WatchSummary, WatchTrigger,
+    FetchBody, FetchReq, WatchId, WatchLifetime, WatchPause, WatchScope, WatchState, WatchSummary,
+    WatchTrigger,
 };
 use gpui::{TestAppContext, VisualTestContext};
 
@@ -20,8 +20,6 @@ fn watch(n: u8, watch: &str, state: WatchState) -> WatchSummary {
         profile: "work".into(),
         title: format!("Watch {watch}"),
         state,
-        rev: WatchRev(1),
-        confirmed: Some(WatchRev(1)),
         trigger: WatchTrigger::New {},
         lifetime: WatchLifetime::Ongoing {},
         repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },
@@ -196,19 +194,29 @@ fn the_header_counts_watches_and_its_popover_controls_them(cx: &mut TestAppConte
         },
     );
     let mut live = crate::chat::tests::live(2, "");
-    live.watches = vec![active.clone(), paused];
+    live.watches = vec![active.clone(), paused.clone()];
     serve_live(cx, 0, live, 1);
     let mark = format!("header-watches-{}", id::<chasm_model::SessionId>(0));
     assert!(drawn(cx, &mark).is_some());
-    // Nothing is fetched until the popover opens.
-    assert!(watch_fetches(cx).is_empty());
-    click(cx, &mark);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    // Their cards ask what each runs, once.
     let asked = watch_fetches(cx);
+    assert_eq!(asked.len(), 2);
+    for ((fetch, _), watch) in asked.into_iter().zip([&active, &paused]) {
+        let body = FetchBody::Watch {
+            watch: Box::new(detail(watch)),
+        };
+        hub.update(cx, |hub, cx| hub.answer(fetch, Ok(body), cx));
+    }
+    cx.run_until_parked();
+    // The popover asks how each is doing now.
+    click(cx, &mark);
+    let asked = watch_fetches(cx)[2..].to_vec();
     assert_eq!(
         asked.iter().map(|(_, w)| w.as_str()).collect::<Vec<_>>(),
         ["w1", "w2"]
     );
-    let mut checked = detail(&active, vec![]);
+    let mut checked = detail(&active);
     checked.runs = vec![chasm_protocol::WatchRun {
         id: chasm_protocol::WatchRunId(1),
         started_ms: 0,
@@ -218,7 +226,6 @@ fn the_header_counts_watches_and_its_popover_controls_them(cx: &mut TestAppConte
             reason: "exit 1".into(),
         }),
     }];
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| {
         let body = FetchBody::Watch {
             watch: Box::new(checked),
@@ -250,110 +257,46 @@ fn stop_in_the_popover_stops_the_watch(cx: &mut TestAppContext) {
     assert_eq!(watch_actions(cx), ["stop w1"]);
 }
 
+/// A watch's change while its detail is on its way has it asked for again:
+/// the reply may be from before it.
 #[gpui::test]
-fn a_changed_program_resumes_like_one_paused_by_hand(cx: &mut TestAppContext) {
+fn a_change_during_a_fetch_is_fetched_too(cx: &mut TestAppContext) {
+    use crate::chat::watches::tests::detail;
     let (_, cx) = shown(cx);
-    let changed = watch(
+    let paused = watch(
         0,
         "w1",
-        WatchState::Paused {
-            reason: WatchPause::ExecutableChanged {
-                path: "/opt/tools/feed".into(),
-            },
-            since_ms: 0,
-        },
-    );
-    let by_hand = watch(
-        0,
-        "w2",
         WatchState::Paused {
             reason: WatchPause::User {},
             since_ms: 0,
         },
     );
-    let mut live = crate::chat::tests::live(2, "");
-    live.watches = vec![changed, by_hand];
-    serve_live(cx, 0, live, 1);
-    click(
-        cx,
-        &format!("header-watches-{}", id::<chasm_model::SessionId>(0)),
-    );
-    // Resume takes the program as it is now.
-    assert!(drawn(cx, "watch-no-resume-w1").is_none());
-    assert!(drawn(cx, "watch-stop-w1").is_some());
-    assert!(drawn(cx, "watch-no-resume-w2").is_none());
-    click(cx, "watch-resume-w1");
-    click(cx, "watch-resume-w2");
-    assert_eq!(watch_actions(cx), ["resume w1", "resume w2"]);
-}
-
-/// Resuming may pin a watch's programs again at the same revision: a
-/// detail held from while it was paused, or arriving from then, is asked
-/// for again once the chat lists it running, whichever view resumed it.
-#[gpui::test]
-fn a_resumed_watch_s_detail_is_asked_for_again(cx: &mut TestAppContext) {
-    use crate::chat::watches::tests::detail;
-    let (shell, cx) = shown(cx);
-    let paused = watch(
-        0,
-        "w1",
-        WatchState::Paused {
-            reason: WatchPause::ExecutableChanged {
-                path: "/usr/local/bin/feed".into(),
-            },
-            since_ms: 0,
-        },
-    );
-    let active = watch(0, "w1", WatchState::Active {});
     let list = |w: &WatchSummary, sub, cx: &mut VisualTestContext| {
         let mut live = crate::chat::tests::live(2, "");
         live.watches = vec![w.clone()];
         serve_live(cx, 0, live, sub);
     };
     let hub = cx.update(|_, cx| SyncHub::global(cx));
-    let answer = |fetch, of: &WatchSummary, sha: &str, cx: &mut VisualTestContext| {
-        let mut d = detail(of, vec![]);
-        d.spec.executables[0].as_mut().unwrap().sha256 = sha.into();
-        hub.update(cx, |hub, cx| {
-            let body = FetchBody::Watch { watch: Box::new(d) };
-            hub.answer(fetch, Ok(body), cx)
-        });
+    let answer = |n: usize, cx: &mut VisualTestContext| {
+        let fetch = watch_fetches(cx)[n].0;
+        let body = FetchBody::Watch {
+            watch: Box::new(detail(&paused)),
+        };
+        hub.update(cx, |hub, cx| hub.answer(fetch, Ok(body), cx));
         cx.run_until_parked();
     };
-    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
-    let held = |cx: &mut VisualTestContext| {
-        chat.read_with(cx, |chat, _| {
-            (chat.held_executables(&WatchId("w1".into())))
-                .map(|e| e[0].as_ref().unwrap().sha256.clone())
-        })
-    };
-    let mark = format!("header-watches-{}", id::<chasm_model::SessionId>(0));
-
-    // Held from while it was paused, with the popover since closed.
     list(&paused, 1, cx);
-    click(cx, &mark);
-    let asked = watch_fetches(cx);
-    assert_eq!(asked.len(), 1);
-    answer(asked[0].0, &paused, "old", cx);
-    assert_eq!(held(cx).as_deref(), Some("old"));
-    chat.update(cx, |chat, cx| chat.set_watch_menu(false, cx));
-    list(&active, 2, cx);
-    let asked = watch_fetches(cx);
-    assert_eq!(asked.len(), 2, "{asked:?}");
-    answer(asked[1].0, &active, "new", cx);
-    assert_eq!(held(cx).as_deref(), Some("new"));
-
-    // On its way while it was paused, and answered as paused once it runs.
-    list(&paused, 3, cx);
-    click(cx, &mark);
-    let asked = watch_fetches(cx);
-    assert_eq!(asked.len(), 3, "{asked:?}");
-    list(&active, 4, cx);
+    answer(0, cx);
+    click(
+        cx,
+        &format!("header-watches-{}", id::<chasm_model::SessionId>(0)),
+    );
+    assert_eq!(watch_fetches(cx).len(), 2);
+    // Resumed before the reply: none is asked beside it, one after it.
+    list(&watch(0, "w1", WatchState::Active {}), 2, cx);
+    assert_eq!(watch_fetches(cx).len(), 2);
+    answer(1, cx);
     assert_eq!(watch_fetches(cx).len(), 3);
-    answer(asked[2].0, &paused, "old", cx);
-    let asked = watch_fetches(cx);
-    assert_eq!(asked.len(), 4, "{asked:?}");
-    answer(asked[3].0, &active, "newer", cx);
-    assert_eq!(held(cx).as_deref(), Some("newer"));
-    assert_eq!(watch_fetches(cx).len(), 4);
+    answer(2, cx);
+    assert_eq!(watch_fetches(cx).len(), 3);
 }
