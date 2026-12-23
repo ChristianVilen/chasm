@@ -5,7 +5,8 @@
 //! it receives goes to the actor of the line's session, which feeds it to
 //! the session's [`Projector`] with its time from `out.idx` and commits
 //! items to `cache.sqlite` ([`crate::cache`]) at the reducer's watermarks,
-//! together with a checkpoint of where it stands.
+//! together with a checkpoint of where it stands: what comes between turns
+//! at once, a running turn's work every [`COMMIT_EVERY`].
 //!
 //! # Position
 //!
@@ -102,6 +103,9 @@ const IDLE: Duration = Duration::from_secs(30);
 const LEASES: usize = 8;
 /// Lines decoded between checkpoints while catching up from disk.
 const CATCH_UP_LINES: usize = 1000;
+/// How often a running turn is committed. chasmd started again decodes
+/// again what came since.
+const COMMIT_EVERY: Duration = Duration::from_secs(1);
 /// How long a line's `out.idx` record may lag the line in `out.bin`: the
 /// shim writes the record just after the bytes.
 const IDX_LAG: Duration = Duration::from_millis(500);
@@ -963,6 +967,8 @@ struct Actor {
     uncommitted: usize,
     /// The state changed since the last commit.
     dirty: bool,
+    /// When it last committed.
+    committed_at: Option<Instant>,
     /// The lease's connections, while the actor holds one: from when it
     /// first reads until it waits for work.
     leased: bool,
@@ -1025,6 +1031,7 @@ impl Actor {
             in_flight: VecDeque::new(),
             uncommitted: 0,
             dirty: false,
+            committed_at: None,
             leased: false,
             db: None,
             cache: None,
@@ -1055,7 +1062,9 @@ impl Actor {
                 IDLE
             };
             let facts_due = self.publish.facts_due();
-            let timeout = facts_due.map_or(timeout, |due| {
+            let commit_due = self.commit_due();
+            let due = facts_due.into_iter().chain(commit_due).min();
+            let timeout = due.map_or(timeout, |due| {
                 timeout.min(due.saturating_duration_since(Instant::now()))
             });
             let received = match next.take() {
@@ -1068,9 +1077,7 @@ impl Actor {
             let msg = match received {
                 Ok(msg) => Some(msg),
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout)
-                    if facts_due.is_some_and(|due| Instant::now() >= due) =>
-                {
+                Err(RecvTimeoutError::Timeout) if due.is_some_and(|due| Instant::now() >= due) => {
                     None
                 }
                 Err(RecvTimeoutError::Timeout) if self.waiting => {
@@ -1114,7 +1121,9 @@ impl Actor {
             {
                 eprintln!("chasmd: session {}: {e}", self.session);
             }
-            self.commit();
+            if self.commit_due().is_none_or(|due| Instant::now() >= due) {
+                self.commit();
+            }
             if self.decoding() {
                 let changed = (self.observation()).is_some_and(|(observer, provider)| {
                     observer.refresh_streaming(provider, Instant::now())
@@ -2438,6 +2447,17 @@ impl Actor {
         }
     }
 
+    /// When to commit what a running turn did since the last commit, if
+    /// there is anything and no item is streaming. Between turns it is
+    /// committed as it comes.
+    fn commit_due(&self) -> Option<Instant> {
+        let p = self.projector.as_ref()?;
+        let held = (self.dirty || self.uncommitted > 0 || !self.pending.is_empty())
+            && p.at_watermark()
+            && matches!(p.live().turn, TurnState::Running { .. });
+        held.then_some(self.committed_at? + COMMIT_EVERY)
+    }
+
     /// Commits the items since the last commit with a checkpoint, if no
     /// item is streaming.
     fn commit(&mut self) {
@@ -2465,6 +2485,7 @@ impl Actor {
         self.in_flight.push_back(InFlight { answer, rows });
         self.uncommitted = 0;
         self.dirty = false;
+        self.committed_at = Some(Instant::now());
     }
 
     /// Takes the answers to commits. A failed commit's rows, and those of
@@ -2831,6 +2852,62 @@ mod tests {
         a.backlog.behind.store(true, Ordering::Relaxed);
         a.current_secret_turn();
         assert_eq!(a.projector().cursor().offset, 6);
+    }
+
+    /// A running turn's work waits up to [`COMMIT_EVERY`] for its commit,
+    /// and its end doesn't.
+    #[test]
+    fn a_running_turn_is_committed_now_and_then_and_its_end_at_once() {
+        use chasm_run::session_dir::{OUT, OUT_IDX};
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let mut a = actor(&engine);
+        let run = RunSeq(1);
+        let dir = engine.source.dir(SESSION, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut out, mut idx, mut lines) = (String::new(), Vec::new(), 0);
+        let mut say = |a: &mut Actor, line: &str| {
+            out += &format!("{line}\n");
+            lines += 1;
+            idx.extend(index_frame(out.len() as u64, lines));
+            std::fs::write(dir.join(OUT), &out).unwrap();
+            std::fs::write(dir.join(OUT_IDX), &idx).unwrap();
+            a.read(run, None, false).unwrap();
+            assert_eq!(a.projector().cursor().offset, out.len() as u64);
+        };
+        let prompt = r#"{"type":"user","message":{"role":"user","content":"go"},"session_id":"p","parent_tool_use_id":null,"uuid":"00000001-0000-4000-8000-000000000001","isReplay":true}"#;
+        let reply = |n: u32| {
+            format!(
+                r#"{{"type":"assistant","message":{{"id":"m{n}","type":"message","role":"assistant","content":[{{"type":"text","text":"{n}"}}]}},"parent_tool_use_id":null,"session_id":"p","uuid":"u{n}"}}"#
+            )
+        };
+        a.reach(run, false).unwrap();
+        say(
+            &mut a,
+            r#"{"type":"system","subtype":"init","session_id":"p"}"#,
+        );
+        say(&mut a, prompt);
+        say(&mut a, &reply(1));
+        assert!(matches!(
+            a.projector().live().turn,
+            TurnState::Running { .. }
+        ));
+        a.commit();
+        assert_eq!(a.commit_due(), None);
+        let before = Instant::now();
+        say(&mut a, &reply(2));
+        let due = a.commit_due().expect("work to commit");
+        assert!(due <= before + COMMIT_EVERY);
+        a.commit();
+        say(&mut a, &reply(3));
+        assert!(a.commit_due().is_some());
+        say(
+            &mut a,
+            r#"{"type":"result","subtype":"success","is_error":false}"#,
+        );
+        assert!(matches!(a.projector().live().turn, TurnState::Idle {}));
+        assert_eq!(a.commit_due(), None);
+        assert!(a.uncommitted > 0);
     }
 
     #[test]
