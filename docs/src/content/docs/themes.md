@@ -47,7 +47,7 @@ Chasm comes with 101 themes. Each takes its colours from the original theme for 
 
 ## Theme file format
 
-Use one UTF-8 YAML file per theme, up to 256 KiB. Chasm reads files directly in `themes/` with the extension `.yaml` or `.yml`. It ignores filenames starting with a dot.
+Use one UTF-8 YAML file per theme, up to 256 KiB. Chasm reads up to 200 files directly in `themes/` with the extension `.yaml` or `.yml`. It ignores filenames starting with a dot.
 
 Start the filename with an ASCII letter or digit. The rest of the name before the extension can also contain hyphens and underscores. Names must be unique even if you ignore case and the extension. The [built-in names](#built-in-names), `system` and `null` are reserved in any case.
 
@@ -63,7 +63,7 @@ When adapting another terminal theme, copy its background, foreground, red, gree
 
 | Optional key | Purpose | Default |
 | --- | --- | --- |
-| `name` | Display name, nonempty after trimming spaces and free of control characters | Filename without the extension |
+| `name` | Display name, 1 to 60 characters after trimming spaces and free of control characters | Filename without the extension |
 | `panel` | Sidebar and other panels | A shade derived from the app colours |
 | `raised` | Menus, popovers and your prompts | A shade derived from the app colours |
 | `hover` | Row under the pointer | A shade derived from the app colours |

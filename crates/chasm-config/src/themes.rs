@@ -25,6 +25,15 @@ pub const DIR: &str = "themes";
 /// be taken as meant: below what is readable, as the app raises it.
 const MIN_CONTRAST: f64 = 1.5;
 
+/// The most theme files read, the longest name one gives and the most
+/// problems told of one: every app is sent them all.
+const MAX_FILES: usize = 200;
+const MAX_NAME: usize = 60;
+const MAX_PROBLEMS: usize = 20;
+
+/// The longest a key or a message about a file is told, in characters.
+const MAX_TOLD: usize = 300;
+
 /// The theme files as read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Themes {
@@ -53,11 +62,17 @@ pub fn read(config: &Path, last: &[ThemeId]) -> Themes {
         watch: vec![dir],
         ..Themes::default()
     };
-    for path in files {
+    for (n, path) in files.into_iter().enumerate() {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let file = format!("{DIR}/{name}");
         let slug = path.file_stem().unwrap_or_default().to_string_lossy();
         let mut reader = Reader::default();
+        if n == MAX_FILES {
+            let why = format!("not read, nor those after it: only {MAX_FILES} theme files are");
+            reader.error(None, None, why);
+            out.diagnostics.extend(reader.told(&file));
+            break;
+        }
         let theme = match check_slug(&slug, &out.themes) {
             Ok(()) => reader.theme(&path, &slug).or_else(|| {
                 let kept = last.iter().find(|t| t.as_str() == slug);
@@ -69,11 +84,7 @@ pub fn read(config: &Path, last: &[ThemeId]) -> Themes {
             }
         };
         out.themes.extend(theme);
-        out.diagnostics
-            .extend(reader.diagnostics.into_iter().map(|d| Diagnostic {
-                file: Some(file.clone()),
-                ..d
-            }));
+        out.diagnostics.extend(reader.told(&file));
         out.watch.push(path);
     }
     out
@@ -107,6 +118,26 @@ struct Reader {
 }
 
 impl Reader {
+    /// The problems to tell of `file`, errors before warnings where there
+    /// are too many.
+    fn told(mut self, file: &str) -> impl Iterator<Item = Diagnostic> + use<> {
+        let more = self.diagnostics.len().saturating_sub(MAX_PROBLEMS);
+        if more > 0 {
+            self.diagnostics
+                .sort_by_key(|d| d.severity != Severity::Error);
+            self.diagnostics.truncate(MAX_PROBLEMS);
+            let last = &mut self.diagnostics[MAX_PROBLEMS - 1];
+            last.message = format!("{} (and {more} more problems)", cut(&last.message));
+        }
+        let file = file.to_owned();
+        self.diagnostics.into_iter().map(move |d| Diagnostic {
+            file: Some(file.clone()),
+            key: d.key.as_deref().map(cut),
+            message: cut(&d.message),
+            ..d
+        })
+    }
+
     fn error(&mut self, line: Option<u32>, key: Option<&str>, message: impl Into<String>) {
         self.diagnostics
             .push(Diagnostic::error(line, key.map(str::to_owned), message));
@@ -147,6 +178,10 @@ impl Reader {
             let key = format!("{prefix}{}", entry.key);
             match key.as_str() {
                 "name" => match crate::scalar(&entry.value, "a name") {
+                    Ok(name) if name.trim().chars().count() > MAX_NAME => {
+                        let why = format!("expected a name of up to {MAX_NAME} characters");
+                        self.error(Some(entry.line), Some(&key), why);
+                    }
                     Ok(name) if !name.trim().is_empty() && !name.contains(char::is_control) => {
                         raw.name = Some(name.trim().to_owned());
                     }
@@ -207,7 +242,16 @@ impl Reader {
             ),
         ] {
             let Some((on, line)) = on else { continue };
-            if (luminance(on) < luminance(text.0)) != dark || contrast(on, text.0) < MIN_CONTRAST {
+            // The background decides which way round the theme is.
+            if (luminance(on) < luminance(text.0)) != dark && contrast(on, text.0) >= MIN_CONTRAST {
+                let (kind, than) = if dark {
+                    ("dark", "darker")
+                } else {
+                    ("light", "lighter")
+                };
+                let message = format!("must be {than} than the text on it, as the theme is {kind}");
+                self.error(Some(line), Some(key), message);
+            } else if contrast(on, text.0) < MIN_CONTRAST {
                 let than = if dark { "darker" } else { "lighter" };
                 let text = if key == "terminal.background" && text != foreground {
                     "terminal.foreground"
@@ -264,6 +308,14 @@ impl Reader {
 
     fn failed(&self) -> bool {
         (self.diagnostics.iter()).any(|d| d.severity == Severity::Error)
+    }
+}
+
+/// `text`, cut to [`MAX_TOLD`] characters.
+fn cut(text: &str) -> String {
+    match text.char_indices().nth(MAX_TOLD) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
     }
 }
 
@@ -565,10 +617,80 @@ mod tests {
             "themes/mine.yaml:10: panel: too close to foreground to read: make it darker",
         );
         refused(
+            &format!("{EVERFOREST}panel: \"#ffffff\"\n"),
+            "themes/mine.yaml:10: panel: must be darker than the text on it, as the theme is dark",
+        );
+        refused(
             &format!(
                 "{EVERFOREST}terminal:\n  background: \"#222222\"\n  foreground: \"#333333\"\n"
             ),
             "themes/mine.yaml:11: terminal.background: too close to terminal.foreground to read: make it darker",
+        );
+    }
+
+    #[test]
+    fn what_is_told_of_the_files_is_bounded() {
+        // Every app is sent it in one message.
+        let long = "x".repeat(200_000);
+        let named = EVERFOREST.replace("Everforest", &long);
+        let themes = Home::new(&[("mine.yaml", &named)]).read();
+        assert_eq!(themes.themes, []);
+        assert_eq!(
+            messages(&themes),
+            ["themes/mine.yaml:1: name: expected a name of up to 60 characters"]
+        );
+
+        let long = &long[..50_000];
+        let unknown: String = (0..500).map(|n| format!("k{n}: 1\n")).collect();
+        let text = format!("{EVERFOREST}{}: 1\n{unknown}", &long[..1000]).replace("7fbbb3", long);
+        let themes = Home::new(&[("mine.yaml", &text)]).read();
+        assert_eq!(themes.diagnostics.len(), MAX_PROBLEMS);
+        assert_eq!(themes.diagnostics[0].severity, Severity::Error);
+        let told: usize = messages(&themes).iter().map(String::len).sum();
+        assert!(told < 10_000, "{told}");
+        let last = &themes.diagnostics[MAX_PROBLEMS - 1].message;
+        assert!(last.ends_with("(and 482 more problems)"), "{last}");
+
+        let files: Vec<String> = (0..MAX_FILES + 5)
+            .map(|n| format!("t{n:03}.yaml"))
+            .collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), EVERFOREST)).collect();
+        let themes = Home::new(&files).read();
+        assert_eq!(themes.themes.len(), MAX_FILES);
+        assert_eq!(
+            messages(&themes),
+            ["themes/t200.yaml: not read, nor those after it: only 200 theme files are"]
+        );
+    }
+
+    #[test]
+    fn what_is_no_theme_is_refused() {
+        let refused = |text: &str, expected: &str| {
+            let themes = Home::new(&[("mine.yaml", text)]).read();
+            assert_eq!(themes.themes, [], "{expected}");
+            assert_eq!(messages(&themes), [expected]);
+        };
+        refused(
+            &EVERFOREST.replace("Everforest", "\" \""),
+            "themes/mine.yaml:1: name: expected a name",
+        );
+        refused(
+            &EVERFOREST.replace("Everforest", "\"a\\tb\""),
+            "themes/mine.yaml:1: name: expected a name",
+        );
+        refused(
+            &format!("{EVERFOREST}syntax: \"#ffffff\"\n"),
+            "themes/mine.yaml:10: syntax: expected a mapping of colours, not a scalar",
+        );
+        refused(
+            &format!("{EVERFOREST}#{}", " ".repeat(256 << 10)),
+            "themes/mine.yaml: cannot read: expected a text file up to 256 KiB",
+        );
+        let home = Home::new(&[]);
+        fs::create_dir(home.0.path().join(DIR).join("mine.yaml")).unwrap();
+        assert_eq!(
+            messages(&home.read()),
+            ["themes/mine.yaml: cannot read: expected a text file up to 256 KiB"]
         );
     }
 

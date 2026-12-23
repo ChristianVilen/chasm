@@ -1899,7 +1899,7 @@ impl SettingsPage {
                 let follows = value == system;
                 // The one theme starts as what shows now.
                 let one = match follows {
-                    true => chasm_ui::theme::configured(cx).as_str(),
+                    true => chasm_ui::theme::chosen(cx).as_str(),
                     false => value,
                 };
                 let modes = [

@@ -6,9 +6,10 @@
 //! `previous-theme` step through the same order and keep where they stop
 //! once the steps pause for [`SAVE_AFTER`].
 //!
-//! While a theme is tried it is a [`chasm_ui::theme::Preview`], which
-//! the config's updates leave alone, so ending the trial shows the
-//! configured theme as it is, `system` included.
+//! While a theme is tried it is [`chasm_ui::theme::preview`], which the
+//! config's updates leave alone, so ending the trial shows the chosen
+//! theme as it is, `system` included. One kept counts as chosen, as
+//! [`chasm_ui::theme::Saving`], until chasmd has written or refused it.
 
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use chasm_config::ThemeId;
 pub const SAVE_AFTER: Duration = Duration::from_millis(1500);
 
 /// The setting a theme is chosen for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     /// The one shown, whatever the system's appearance.
     Theme,

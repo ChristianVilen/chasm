@@ -37,6 +37,9 @@ const POLL: Duration = Duration::from_millis(250);
 /// How long the metadata must stay the same before the file is read, so a
 /// save in several writes is read once.
 const SETTLE: Duration = Duration::from_millis(50);
+/// How many times in a row the config is read again because the reading
+/// before it named other files. More changes wait for the next look.
+const REREADS: usize = 3;
 
 /// The config in force and the file's problems as last read.
 pub struct Settings {
@@ -525,11 +528,17 @@ pub(crate) fn watch(shared: Weak<Shared>) {
                     continue;
                 }
                 applied(&shared, shared.settings.reload());
-                // The reading may depend on other files now.
-                let next = watched(&shared.settings);
-                if next != paths {
+                // The reading may depend on other files now. Those may have
+                // changed since it read them, so it is read again with their
+                // stamps taken first.
+                for _ in 0..REREADS {
+                    let next = watched(&shared.settings);
+                    if next == paths {
+                        break;
+                    }
                     seen = stamps(&next);
                     paths = next;
+                    applied(&shared, shared.settings.reload());
                 }
             }
         });

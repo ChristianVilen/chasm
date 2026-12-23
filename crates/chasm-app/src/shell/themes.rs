@@ -1,10 +1,12 @@
 //! Trying and keeping themes: [`crate::themes`]' steps, and the picker and
 //! its choice, written to the config as the settings page writes a setting.
 
+use std::collections::HashMap;
+
 use chasm_config::{ThemeId, ThemeSetting};
-use chasm_protocol::{ActResult, Action};
-use chasm_ui::theme::{self, Preview};
-use gpui::{Context, Modifiers, Task, Window, prelude::*};
+use chasm_protocol::{ActResult, Action, ActionId};
+use chasm_ui::theme;
+use gpui::{App, Context, Modifiers, Task, Window, prelude::*};
 
 use super::Shell;
 use crate::prefix::Held;
@@ -17,6 +19,8 @@ use crate::themes::{self, Target};
 pub(super) struct ThemeSteps {
     toast: Option<u64>,
     unsaved: Option<(ThemeId, Task<()>)>,
+    /// The latest write of each target chasmd hasn't answered.
+    saving: HashMap<Target, ActionId>,
 }
 
 impl Shell {
@@ -24,7 +28,7 @@ impl Shell {
     /// writes it once the steps pause for [`themes::SAVE_AFTER`].
     pub(super) fn step_theme(&mut self, forward: bool, cx: &mut Context<Self>) {
         let id = themes::step(theme::resolved(cx), forward, theme::custom_themes(cx));
-        theme::set_preview(Some(Preview { id, saving: false }), cx);
+        theme::set_preview(Some(id), cx);
         let toast = self.theme_steps.toast;
         let says = themes::announce(id, theme::custom_themes(cx));
         self.theme_steps.toast = Some(self.toast_in_place(toast, says, cx));
@@ -100,49 +104,65 @@ impl Shell {
         cx.notify();
     }
 
-    /// Writes `id` as `target`'s theme. If that makes it the theme in
-    /// force, it stays shown until the config says so, or shows no longer
-    /// if chasmd won't write it.
+    /// Writes `id` as `target`'s theme, which counts as chosen until chasmd
+    /// answers: from then on the config says what is.
     pub(super) fn keep_theme(&mut self, id: ThemeId, target: Target, cx: &mut Context<Self>) {
         self.theme_steps.unsaved = None;
-        let same = move |t: ThemeId| t.same_name(id);
-        let set = theme::get(cx);
-        let follows = set.setting == ThemeSetting::System;
-        let (in_force, written) = match target {
-            Target::Theme => (
-                true,
-                matches!(set.setting, ThemeSetting::Fixed(t) if same(t)),
-            ),
-            Target::Light => (follows && !set.system_dark, same(set.light_theme)),
-            Target::Dark => (follows && set.system_dark, same(set.dark_theme)),
+        let (setting, light, dark) = theme::get(cx).chosen();
+        let chosen = match target {
+            Target::Theme => match setting {
+                ThemeSetting::Fixed(theme) => Some(theme),
+                ThemeSetting::System => None,
+            },
+            Target::Light => Some(light),
+            Target::Dark => Some(dark),
         };
-        let kept = in_force.then_some(Preview { id, saving: true });
-        theme::set_preview(kept, cx);
-        if written {
-            return;
+        if !chosen.is_some_and(|theme| theme.same_name(id)) {
+            self.save_theme(id, target, cx);
         }
+        // Last, so that what it covered doesn't show in between.
+        theme::set_preview(None, cx);
+    }
+
+    fn save_theme(&mut self, id: ThemeId, target: Target, cx: &mut Context<Self>) {
+        set_saving(target, Some(id), cx);
         let action = Action::SetConfig {
             key: target.key().to_owned(),
             value: Some(id.as_str().to_owned()),
         };
         let this = cx.weak_entity();
-        self.hub.update(cx, |hub, _| {
-            hub.act_then(action, this, move |this, _, result, cx| {
+        let sent = self.hub.update(cx, |hub, _| {
+            hub.act_then(action, this, move |this, sent, result, cx| {
+                // One sent since has yet to be answered.
+                if this.theme_steps.saving.get(&target) == Some(&sent) {
+                    this.theme_steps.saving.remove(&target);
+                    set_saving(target, None, cx);
+                }
                 if let ActResult::Rejected { reason } = result {
-                    if theme::preview(cx).is_some_and(|p| p.saving && same(p.id)) {
-                        theme::set_preview(None, cx);
-                    }
                     let why = crate::actions::draft::describe(&reason);
                     this.toast(format!("Theme not saved: {why}"), None, cx);
                 }
             })
         });
+        self.theme_steps.saving.insert(target, sent);
     }
+}
+
+/// Has `id` count as chosen for `target`, or what the config says.
+fn set_saving(target: Target, id: Option<ThemeId>, cx: &mut App) {
+    let mut saving = theme::saving(cx);
+    match target {
+        Target::Theme => saving.setting = id.map(ThemeSetting::Fixed),
+        Target::Light => saving.light_theme = id,
+        Target::Dark => saving.dark_theme = id,
+    }
+    theme::set_saving(saving, cx);
 }
 
 #[cfg(test)]
 mod tests {
-    use chasm_protocol::Action;
+    use chasm_client::Event;
+    use chasm_protocol::{Action, Rejection};
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
@@ -215,13 +235,7 @@ mod tests {
         let tried = themes::step(LIGHT, true, &[]);
         cx.update(|_, cx| {
             assert_eq!(theme::resolved(cx), tried);
-            assert_eq!(
-                theme::preview(cx),
-                Some(Preview {
-                    id: tried,
-                    saving: false
-                })
-            );
+            assert_eq!(theme::preview(cx), Some(tried));
         });
 
         cx.dispatch_action(Dismiss);
@@ -257,15 +271,165 @@ mod tests {
         cx.run_until_parked();
         assert!(!open(&shell, cx), "the picker stayed");
         assert_eq!(theme_writes(&shell, cx), [kept.as_str()]);
-        // It stays shown over the old config until the new one names it.
-        cx.update(|_, cx| {
-            assert_eq!(theme::resolved(cx), kept);
-            theme::set_theme_config(ThemeSetting::System, LIGHT, DARK, cx);
-            assert_eq!(theme::resolved(cx), kept);
-            theme::set_theme_config(ThemeSetting::Fixed(kept), LIGHT, DARK, cx);
-            assert_eq!(theme::preview(cx), None);
-            assert_eq!(theme::resolved(cx), kept);
+        // It stays shown over the old config until chasmd has written it.
+        config(ThemeSetting::System, cx);
+        assert_eq!(shown(cx), kept);
+        config(ThemeSetting::Fixed(kept), cx);
+        answer(&shell, written(), cx);
+        assert_eq!(shown(cx), kept);
+        config(ThemeSetting::System, cx);
+        assert_eq!(shown(cx), LIGHT, "the config says what shows again");
+    }
+
+    fn config(setting: ThemeSetting, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| theme::set_theme_config(setting, LIGHT, DARK, cx));
+        cx.run_until_parked();
+    }
+
+    /// Has chasmd answer the oldest write it hasn't.
+    fn answer(shell: &Entity<Shell>, result: ActResult, cx: &mut VisualTestContext) {
+        let hub = shell.read_with(cx, |shell, _| shell.hub.clone());
+        hub.update(cx, |hub, cx| {
+            let (action_id, _) = (hub.pending().into_iter())
+                .find(|(_, action)| matches!(action, Action::SetConfig { .. }))
+                .expect("a write to answer");
+            hub.apply_events(vec![Event::Ack { action_id, result }], cx);
         });
+        cx.run_until_parked();
+    }
+
+    fn refused() -> ActResult {
+        let reason = Rejection::NotReady {};
+        ActResult::Rejected { reason }
+    }
+
+    fn written() -> ActResult {
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        }
+    }
+
+    #[gpui::test]
+    fn a_refused_theme_shows_no_longer_even_after_the_picker_that_was_open(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx) = following_the_system(cx);
+        run(&shell, Cmd::StepTheme { forward: true }, cx);
+        // The picker writes the step, and tries another theme over it.
+        run(&shell, Cmd::SelectTheme, cx);
+        cx.dispatch_action(Next);
+        cx.run_until_parked();
+        let tried = shown(cx);
+        answer(&shell, refused(), cx);
+        assert_eq!(shown(cx), tried, "the one tried shows on");
+        assert!(
+            (toasts(&shell, cx).iter()).any(|t| t.starts_with("Theme not saved")),
+            "{:?}",
+            toasts(&shell, cx)
+        );
+        cx.dispatch_action(Dismiss);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), LIGHT);
+    }
+
+    #[gpui::test]
+    fn the_theme_chosen_last_wins_over_one_still_being_written(cx: &mut TestAppContext) {
+        let (shell, cx) = following_the_system(cx);
+        let (a, b) = (ThemeId::Nord, ThemeId::Dracula);
+        config(ThemeSetting::Fixed(a), cx);
+        let keep = |id, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| shell.keep_theme(id, Target::Theme, cx));
+            cx.run_until_parked();
+        };
+        // The theme the config has needs no writing, unless another is on
+        // its way there.
+        keep(a, cx);
+        assert!(theme_writes(&shell, cx).is_empty());
+        keep(b, cx);
+        keep(a, cx);
+        assert_eq!(theme_writes(&shell, cx), [b.as_str(), a.as_str()]);
+        config(ThemeSetting::Fixed(b), cx);
+        answer(&shell, written(), cx);
+        assert_eq!(shown(cx), a);
+        config(ThemeSetting::Fixed(a), cx);
+        answer(&shell, written(), cx);
+        assert_eq!(shown(cx), a);
+    }
+
+    #[gpui::test]
+    fn the_light_modes_theme_goes_with_light_mode_while_it_is_written(cx: &mut TestAppContext) {
+        let (shell, cx) = following_the_system(cx);
+        let light = ThemeId::GitHubLight;
+        shell.update(cx, |shell, cx| shell.keep_theme(light, Target::Light, cx));
+        assert_eq!(shown(cx), light);
+        cx.update(|_, cx| theme::set_system_dark(true, cx));
+        assert_eq!(shown(cx), DARK);
+        cx.update(|_, cx| theme::set_theme_config(ThemeSetting::System, light, DARK, cx));
+        answer(&shell, written(), cx);
+        assert_eq!(shown(cx), DARK);
+        cx.update(|_, cx| theme::set_system_dark(false, cx));
+        assert_eq!(shown(cx), light);
+    }
+
+    #[gpui::test]
+    fn the_open_picker_follows_the_theme_files(cx: &mut TestAppContext) {
+        use chasm_config::{CustomColors, CustomTheme};
+        let mine = |accent| {
+            let theme = CustomTheme {
+                slug: "mine".to_owned(),
+                name: "Mine".to_owned(),
+                dark: true,
+                colors: CustomColors {
+                    foreground: [0xdd; 3],
+                    accent,
+                    ..CustomColors::default()
+                },
+            };
+            ThemeId::Custom(theme.intern())
+        };
+        let publish = |themes, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| theme::set_custom_themes(themes, cx));
+            cx.run_until_parked();
+        };
+        let (shell, cx) = following_the_system(cx);
+        run(&shell, Cmd::SelectTheme, cx);
+        assert!(cx.debug_bounds("theme-mine").is_none());
+        let (first, edited) = (mine([0x66, 0xaa, 0xff]), mine([0xff, 0xaa, 0x66]));
+        publish(vec![first], cx);
+        assert_eq!(shown(cx), LIGHT, "the highlight stays");
+        cx.simulate_input("mine");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), first);
+        publish(vec![edited], cx);
+        assert_eq!(shown(cx), edited);
+        publish(Vec::new(), cx);
+        assert!(cx.debug_bounds("theme-mine").is_none());
+        cx.dispatch_action(Dismiss);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), LIGHT);
+    }
+
+    #[gpui::test]
+    fn the_sample_leaves_out_what_the_window_has_no_room_for(cx: &mut TestAppContext) {
+        let (shell, cx) = following_the_system(cx);
+        run(&shell, Cmd::SelectTheme, cx);
+        for ((width, height), shows) in [
+            (
+                (1280., 900.),
+                ["theme-sample", "sample-sidebar", "sample-composer"].as_slice(),
+            ),
+            ((1280., 700.), &["theme-sample", "sample-sidebar"]),
+            ((900., 900.), &["theme-sample", "sample-composer"]),
+            ((600., 900.), &[]),
+        ] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+            cx.run_until_parked();
+            for part in ["theme-sample", "sample-sidebar", "sample-composer"] {
+                let drawn = cx.debug_bounds(part).is_some();
+                assert_eq!(drawn, shows.contains(&part), "{part} at {width}x{height}");
+            }
+        }
     }
 
     #[gpui::test]
@@ -309,13 +473,8 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(theme_writes(&shell, cx).len(), 1);
         cx.update(|_, cx| {
-            assert_eq!(
-                theme::preview(cx),
-                Some(Preview {
-                    id: order[1],
-                    saving: true
-                })
-            );
+            assert_eq!(theme::preview(cx), None);
+            assert_eq!(theme::chosen(cx), order[1]);
         });
     }
 
@@ -393,7 +552,6 @@ mod tests {
         cx.update(|_, cx| {
             assert_eq!(theme::resolved(cx), light);
             theme::set_theme_config(ThemeSetting::System, light, dark, cx);
-            assert_eq!(theme::preview(cx), None);
             assert_eq!(theme::resolved(cx), light);
         });
         assert!(theme_writes(&shell, cx).is_empty());

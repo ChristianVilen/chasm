@@ -190,6 +190,52 @@ fn a_custom_theme_draws_what_its_file_gives() {
 }
 
 #[test]
+fn a_role_left_out_follows_the_nearest_one_given() {
+    let ThemeId::Custom(plain) = custom_themes()[0] else {
+        unreachable!()
+    };
+    const GIVEN: [u8; 3] = [0xa7, 0xc0, 0x80];
+    // Each role given, and one that follows it.
+    let role = |s: &super::SyntaxScheme, name: &str| match name {
+        "import" => s.import,
+        "return" => s.return_,
+        "function_keyword" => s.function_keyword,
+        "tag_punctuation" => s.tag_punctuation,
+        "regexp" => s.regexp,
+        "boolean" => s.boolean,
+        "builtin_type" => s.builtin_type,
+        "macro" => s.macro_,
+        "annotation" => s.annotation,
+        "key" => s.key,
+        _ => unreachable!("{name}"),
+    };
+    for (given, follows) in [
+        ("keyword", "import"),
+        ("keyword", "return"),
+        ("keyword", "function_keyword"),
+        ("declaration", "function_keyword"),
+        ("punctuation", "tag_punctuation"),
+        ("escape", "regexp"),
+        ("number", "boolean"),
+        ("constant", "boolean"),
+        ("type", "builtin_type"),
+        ("function", "macro"),
+        ("builtin_function", "macro"),
+        ("attribute", "annotation"),
+        ("property", "key"),
+    ] {
+        let mut theme = plain.clone();
+        theme.colors.syntax = [(given.to_owned(), GIVEN)].into();
+        let drawn = role(&get(ThemeId::Custom(theme.intern())).syntax, follows);
+        assert_eq!(rgba_to_bytes(drawn), GIVEN, "{follows} after {given}");
+    }
+    let mut theme = plain.clone();
+    theme.colors.muted = Some(GIVEN);
+    let drawn = get(ThemeId::Custom(theme.intern())).syntax.punctuation;
+    assert_eq!(rgba_to_bytes(drawn), GIVEN, "punctuation after muted");
+}
+
+#[test]
 fn every_theme_resolves_to_its_static_scheme() {
     assert_eq!(ThemeId::ALL.len(), 101);
     for &id in ThemeId::ALL {

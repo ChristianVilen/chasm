@@ -12,7 +12,7 @@ use std::ops::Range;
 use chasm_config::ThemeId;
 use chasm_editor::{Editor, EditorEvent};
 use chasm_ui::scheme::{self, ColorScheme};
-use chasm_ui::theme::{self, Preview};
+use chasm_ui::theme;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     FontWeight, KeyBinding, MouseButton, Pixels, ScrollStrategy, SharedString, Subscription,
@@ -125,14 +125,13 @@ pub struct ThemePicker {
     /// The theme chosen for the target when it opened, which is marked.
     chosen: ThemeId,
     kinds: Kinds,
+    /// How many themes of each of [`Kinds::EACH`] the query finds.
+    counts: [usize; Kinds::EACH.len()],
     query: Entity<Editor>,
     /// The themes listed, under their headings.
     rows: Vec<Row>,
     /// The highlighted theme's row; `None` while no theme is listed.
     selected: Option<usize>,
-    /// What was previewed before: leaving puts it back, unless a theme is
-    /// kept.
-    before: Option<Option<Preview>>,
     sample: Document,
     edit: Prepared,
     scroll: UniformListScrollHandle,
@@ -164,14 +163,14 @@ impl ThemePicker {
             }
             cx.notify();
         });
-        // However it goes, a theme tried and not kept goes with it.
-        let release = cx.on_release(|this, cx| this.end_trial(cx));
+        // However it goes, a theme tried goes with it.
+        let release = cx.on_release(|_, cx| theme::set_preview(None, cx));
         window.focus(&query.read(cx).focus_handle(cx), cx);
-        let set = theme::get(cx);
+        let (_, light, dark) = theme::get(cx).chosen();
         let chosen = match target {
-            Target::Theme => set.resolved,
-            Target::Light => set.light_theme,
-            Target::Dark => set.dark_theme,
+            Target::Theme => theme::chosen(cx),
+            Target::Light => light,
+            Target::Dark => dark,
         };
         // The chosen theme is always listed at first.
         let kinds = match target.kinds() {
@@ -184,10 +183,10 @@ impl ThemePicker {
             themes: themes::order(theme::custom_themes(cx)),
             chosen,
             kinds,
+            counts: Default::default(),
             query,
             rows: Vec::new(),
             selected: None,
-            before: Some(theme::preview(cx)),
             sample: markup::github::parse(SAMPLE),
             edit: sample_edit(),
             scroll: UniformListScrollHandle::new(),
@@ -231,7 +230,9 @@ impl ThemePicker {
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let was = self.highlighted();
         self.rows.clear();
-        for id in self.found(cx) {
+        let found = self.found(cx);
+        self.counts = Kinds::EACH.map(|kinds| found.iter().filter(|t| kinds.has(**t)).count());
+        for id in found {
             if !self.kinds.has(id) {
                 continue;
             }
@@ -268,7 +269,7 @@ impl ThemePicker {
             let first = matches!(self.rows[above], Row::Heading(_));
             self.scroll
                 .scroll_to_item(if first { above } else { at }, scroll);
-            theme::set_preview(Some(Preview { id, saving: false }), cx);
+            theme::set_preview(Some(id), cx);
         }
         cx.notify();
     }
@@ -292,62 +293,56 @@ impl ThemePicker {
 
     fn keep(&mut self, key: Option<&'static str>, cx: &mut Context<Self>) {
         if let Some(id) = self.highlighted() {
-            // Kept: it stays shown.
-            self.before = None;
             cx.emit(ThemePickerEvent::Keep(id, key));
         }
     }
 
     fn dismiss(&mut self, key: Option<&'static str>, cx: &mut Context<Self>) {
-        self.end_trial(cx);
+        theme::set_preview(None, cx);
         cx.emit(ThemePickerEvent::Dismissed(key));
-    }
-
-    /// Puts back what showed before, unless a theme was kept.
-    fn end_trial(&mut self, cx: &mut App) {
-        if let Some(before) = self.before.take() {
-            theme::set_preview(before, cx);
-        }
     }
 
     /// All, Dark and Light, each with how many themes the query finds.
     fn kinds_control(&self, cx: &Context<Self>) -> AnyElement {
-        let found = self.found(cx);
         div()
             .flex_none()
             .flex()
             .items_center()
             .gap(style::r(2.))
-            .children(Kinds::EACH.map(|kinds| {
-                let on = kinds == self.kinds;
-                let count = found.iter().filter(|t| kinds.has(**t)).count();
-                div()
-                    .id(kinds.label())
-                    .debug_selector(move || format!("themes-{}", kinds.label()))
-                    .h(style::r(24.))
-                    .px(style::r(9.))
-                    .flex()
-                    .items_center()
-                    .gap(style::r(6.))
-                    .rounded(style::radius::R6)
-                    .ty(style::ty::LABEL)
-                    .text_color(if on { style::text() } else { style::muted() })
-                    .when(on, |d| d.bg(style::sel()))
-                    .when(!on, |d| {
-                        d.cursor_pointer()
-                            .tinted_with(style::hover(), style::sel())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.show_kinds(kinds, cx)
-                            }))
-                    })
-                    .child(kinds.label())
-                    .child(
+            .children(
+                Kinds::EACH
+                    .into_iter()
+                    .zip(self.counts)
+                    .map(|(kinds, count)| {
+                        let on = kinds == self.kinds;
                         div()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::faint())
-                            .child(SharedString::from(count.to_string())),
-                    )
-            }))
+                            .id(kinds.label())
+                            .debug_selector(move || format!("themes-{}", kinds.label()))
+                            .h(style::r(24.))
+                            .px(style::r(9.))
+                            .flex()
+                            .items_center()
+                            .gap(style::r(6.))
+                            .rounded(style::radius::R6)
+                            .ty(style::ty::LABEL)
+                            .text_color(if on { style::text() } else { style::muted() })
+                            .when(on, |d| d.bg(style::sel()))
+                            .when(!on, |d| {
+                                d.cursor_pointer()
+                                    .tinted_with(style::hover(), style::sel())
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.show_kinds(kinds, cx)
+                                    }))
+                            })
+                            .child(kinds.label())
+                            .child(
+                                div()
+                                    .ty(style::ty::CAPTION)
+                                    .text_color(style::faint())
+                                    .child(SharedString::from(count.to_string())),
+                            )
+                    }),
+            )
             .into_any_element()
     }
 
@@ -462,7 +457,7 @@ impl ThemePicker {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let origin = match id {
-            ThemeId::Custom(theme) => format!("themes/{}.yaml", theme.slug),
+            ThemeId::Custom(theme) => format!("themes/{}", theme.slug),
             _ => "built in".to_owned(),
         };
         let about = format!("{} · {origin}", themes::polarity(id));
@@ -524,6 +519,7 @@ impl ThemePicker {
             )
             .child(app_sample(
                 &self.sample,
+                theme::zoom(cx),
                 edit_sample(rows),
                 sidebar,
                 composer,
@@ -602,12 +598,16 @@ pub fn swatch(id: ThemeId) -> gpui::Div {
 /// and a terminal. What doesn't fit is cut off at the terminal's top.
 fn app_sample(
     reply: &Document,
+    zoom: f32,
     edit: gpui::Div,
     sidebar: Option<f32>,
     composer: Option<gpui::Div>,
 ) -> gpui::Div {
-    let sidebar = sidebar.map(|width| crate::sidebar::sample::sidebar(style::r(width)));
-    let mut markup = style::chat_markup(true, 1.);
+    let sidebar = sidebar.map(|width| {
+        crate::sidebar::sample::sidebar(style::r(width))
+            .debug_selector(|| "sample-sidebar".to_owned())
+    });
+    let mut markup = style::chat_markup(true, zoom);
     markup.code_copy = None;
     markup.code_wraps = false;
     let chat = div()
@@ -639,6 +639,7 @@ fn app_sample(
         )))
         .child(edit);
     div()
+        .debug_selector(|| "theme-sample".to_owned())
         .relative()
         .flex_1()
         .min_h_0()
@@ -661,6 +662,7 @@ fn app_sample(
                         .flex_none()
                         .px(style::r(14.))
                         .py(style::r(12.))
+                        .debug_selector(|| "sample-composer".to_owned())
                         .child(composer)
                 }))
                 .child(terminal_sample()),

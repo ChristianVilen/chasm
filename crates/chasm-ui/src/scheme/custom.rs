@@ -111,13 +111,14 @@ pub(super) fn derive(theme: &'static CustomTheme) -> ColorScheme {
         ensure_readable(fg, &on, theme.dark, MIN_PRIMARY_TEXT_CONTRAST)
     };
     let orange = given(c.orange, mix(red, 0.5, yellow));
+    let muted = given(c.muted, up(muted));
     let palette = PresetPalette {
         surfaces,
         text: TextRamp {
             text,
             strong: mix(text, 0.80, pole),
             text2: up(text2),
-            muted: given(c.muted, up(muted)),
+            muted,
             faint: up(faint),
         },
         accents: AccentSet {
@@ -130,7 +131,7 @@ pub(super) fn derive(theme: &'static CustomTheme) -> ColorScheme {
             cyan,
             ask: c.question.map_or(mix(accent, 0.5, purple), opaque),
         },
-        syntax: syntax(theme, orange, up(text2), up(muted), up(faint)),
+        syntax: syntax(theme, orange, up(text2), muted, up(faint)),
         terminal: terminal(theme, pole),
     };
     let scheme = build_preset(ThemeId::Custom(theme), &palette);
