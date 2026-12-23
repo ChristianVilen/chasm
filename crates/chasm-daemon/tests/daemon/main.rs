@@ -30,6 +30,7 @@ mod retention;
 mod side_chat;
 mod slash;
 mod snooze;
+mod status_bar;
 mod stop;
 mod survival;
 mod sync;

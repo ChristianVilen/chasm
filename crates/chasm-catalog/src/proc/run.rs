@@ -25,8 +25,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const FIRST_EXIT_POLL: Duration = Duration::from_micros(100);
 /// How long a timed-out child's process group has after SIGTERM, to clean
 /// up what it left half done, before it gets SIGKILL.
-#[cfg(unix)]
-const TERM_GRACE: Duration = Duration::from_secs(2);
+pub const TERM_GRACE: Duration = Duration::from_secs(2);
 /// How long [`Run`] waits for the pipes' end of file once the child has
 /// exited, before closing them unfinished: a grandchild may hold them for
 /// as long as it runs, as may a child this process starts other than
@@ -454,18 +453,15 @@ impl Run {
         }
     }
 
-    /// The child's live descendants outside its process group, when reading
-    /// lines: a hook may be a runner that gives each check a group of its
-    /// own. What a stopped git left running, it left on purpose.
+    /// The child's [`strays`], when reading lines: a hook may be a runner
+    /// that gives each check a group of its own. What a stopped git left
+    /// running, it left on purpose.
     #[cfg(unix)]
     fn strays(&self) -> Vec<chasm_run::sample::Proc> {
-        if self.lines.is_none() {
-            return Vec::new();
+        match self.lines {
+            Some(_) => strays(self.child.id() as i32),
+            None => Vec::new(),
         }
-        let pid = self.child.id() as i32;
-        let mut strays = chasm_run::procs::descendants(pid).unwrap_or_default();
-        strays.retain(|p| p.pgid != pid);
-        strays
     }
 
     /// Sends the child's process group, and its [`Run::strays`], SIGTERM
@@ -492,7 +488,10 @@ impl Run {
                 break;
             }
             match waitid(WaitId::Pid(pid), exited) {
-                Ok(Some(_)) if group_empty(pid) && !strays.iter().any(|p| signal_stray(p, 0)) => {
+                Ok(Some(_))
+                    if group_empty(self.child.id() as i32)
+                        && !strays.iter().any(|p| signal_stray(p, 0)) =>
+                {
                     break;
                 }
                 Ok(_) | Err(rustix::io::Errno::INTR) => {}
@@ -624,19 +623,27 @@ impl Run {
     }
 }
 
+/// The live descendants of `leader`, which leads a process group, outside
+/// that group. Found by their parents, so ask while those live.
+#[cfg(unix)]
+pub fn strays(leader: i32) -> Vec<chasm_run::sample::Proc> {
+    let mut strays = chasm_run::procs::descendants(leader).unwrap_or_default();
+    strays.retain(|p| p.pgid != leader);
+    strays
+}
+
 /// Whether no live process is left in process group `pgid`. macOS leaves
 /// zombies out of a group's signals.
 #[cfg(all(unix, not(target_os = "linux")))]
-fn group_empty(pgid: Pid) -> bool {
-    rustix::process::test_kill_process_group(pgid).is_err()
+pub fn group_empty(pgid: i32) -> bool {
+    Pid::from_raw(pgid).is_none_or(|pgid| rustix::process::test_kill_process_group(pgid).is_err())
 }
 
 /// Whether no live process is left in process group `pgid`. Linux signals
 /// a group's zombies too, so its unreaped leader would keep it from ever
 /// being empty; the process table tells them apart.
 #[cfg(target_os = "linux")]
-fn group_empty(pgid: Pid) -> bool {
-    let pgid = pgid.as_raw_nonzero().get();
+pub fn group_empty(pgid: i32) -> bool {
     chasm_run::sample::processes()
         .is_ok_and(|table| !table.iter().any(|p| p.pgid == pgid && !p.zombie))
 }

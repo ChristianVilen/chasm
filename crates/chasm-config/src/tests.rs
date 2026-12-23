@@ -707,6 +707,23 @@ fn show_writes_the_editor_as_set() {
 }
 
 #[test]
+fn status_bar_items_switched_off_are_listed_by_file_name() {
+    assert!(config("").status_bar.off.is_empty());
+    let parsed = parse("status_bar: { off: [disk.sh, 'my disk.py'] }\n");
+    assert_eq!(parsed.diagnostics, []);
+    let config = parsed.config.as_ref().unwrap();
+    assert_eq!(config.status_bar.off, ["disk.sh", "my disk.py"]);
+    let shown = show(config, &parsed);
+    let row = shown.iter().find(|s| s.key == "status_bar.off").unwrap();
+    assert_eq!(row.value, "[disk.sh, \"my disk.py\"]");
+    for bad in ["disk.sh", "[a/b]", "[{}]"] {
+        let parsed = parse(&format!("status_bar: {{ off: {bad} }}\n"));
+        assert_eq!(parsed.diagnostics.len(), 1, "{bad}");
+        assert!(parsed.config.unwrap().status_bar.off.is_empty());
+    }
+}
+
+#[test]
 fn show_lists_every_key_with_its_source() {
     let parsed = parse("retention: { keep: 1h }\nchannels: { dev-x: { editor: zed } }\n");
     let shown = show(parsed.config.as_ref().unwrap(), &parsed);

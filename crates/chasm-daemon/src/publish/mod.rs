@@ -62,6 +62,7 @@ use crate::Shared;
 use crate::command::{Control, Worker};
 use crate::jobs::JobsMsg;
 use crate::pool::Pool;
+use crate::status_bar::Msg as StatusBarMsg;
 
 /// The lock an app holds for as long as it is connected.
 pub const UI_LOCK: &str = "ui.lock";
@@ -703,6 +704,7 @@ pub struct Publisher {
     pub catalog: Sender<catalog::Load>,
     pub prs: Sender<pr::PrMsg>,
     pub jobs: Sender<crate::jobs::JobsMsg>,
+    pub(crate) status_bar: crate::status_bar::StatusBar,
     pub meta: Arc<global::MetaInbox>,
     /// Where `gh` can't answer, as the pull request poller found.
     pub gh: Arc<pr::Gh>,
@@ -722,6 +724,7 @@ impl Drop for Publisher {
     /// Gone with chasmd: the global actor, woken, sees that and ends.
     fn drop(&mut self) {
         let _ = self.global.send(GlobalMsg::Phase);
+        self.status_bar.stop();
     }
 }
 
@@ -732,6 +735,7 @@ pub struct Inboxes {
     catalog: Receiver<catalog::Load>,
     prs: Receiver<pr::PrMsg>,
     jobs: Receiver<crate::jobs::JobsMsg>,
+    status_bar: Receiver<StatusBarMsg>,
     inbox: Receiver<inbox::InboxMsg>,
 }
 
@@ -742,6 +746,7 @@ impl Publisher {
         let (catalog, catalog_rx) = mpsc::channel();
         let (prs, prs_rx) = mpsc::channel();
         let (jobs, jobs_rx) = mpsc::channel();
+        let (status_bar, status_bar_rx) = crate::status_bar::StatusBar::channel();
         let (inbox, inbox_rx) = mpsc::channel();
         (
             Self {
@@ -749,6 +754,7 @@ impl Publisher {
                 catalog,
                 prs,
                 jobs,
+                status_bar,
                 meta: Arc::default(),
                 gh: Arc::default(),
                 inbox,
@@ -759,6 +765,7 @@ impl Publisher {
                 catalog: catalog_rx,
                 prs: prs_rx,
                 jobs: jobs_rx,
+                status_bar: status_bar_rx,
                 inbox: inbox_rx,
             },
         )
@@ -766,8 +773,8 @@ impl Publisher {
 }
 
 impl Inboxes {
-    /// Starts the global actor, the catalog, pull request and jobs threads
-    /// on the queues of `shared`'s publisher.
+    /// Starts the global actor, the catalog, pull request, jobs and status
+    /// bar threads on the queues of `shared`'s publisher.
     pub fn start(self, shared: &Arc<Shared>) -> Result<(), String> {
         let publisher = &shared.publisher;
         let db_path = shared.paths.data_dir.join(crate::db::DB_FILE);
@@ -825,6 +832,9 @@ impl Inboxes {
             publisher.jobs.clone(),
             self.jobs,
         );
+        publisher
+            .status_bar
+            .spawn(shared.settings.clone(), self.status_bar);
         Ok(())
     }
 }
@@ -916,6 +926,7 @@ enum Route {
     Global,
     Session(String),
     Jobs,
+    StatusBar,
     /// Unsubscribed. The owning actor drops the subscription from the
     /// connection's queue later, so the ID stays taken: a new subscription
     /// under it could be dropped by that late unsubscribe.
@@ -1018,12 +1029,15 @@ fn serve_conn(shared: &Arc<Shared>, stream: IpcStream, slot: Arc<ConnSlot>, shut
     crate::report::connection_closed(shared, conn.id);
     shared.publish(GlobalMsg::Closed(conn.id));
     shared.jobs(JobsMsg::Closed(conn.id));
+    if routes.values().any(|r| matches!(r, Route::StatusBar)) {
+        shared.status_bar().tell(StatusBarMsg::Closed(conn.id));
+    }
     crate::merge_removal::closed(shared, conn.id);
     let sessions: std::collections::HashSet<String> = routes
         .into_values()
         .filter_map(|r| match r {
             Route::Session(session) => Some(session),
-            Route::Global | Route::Jobs | Route::Gone => None,
+            Route::Global | Route::Jobs | Route::StatusBar | Route::Gone => None,
         })
         .collect();
     for session in sessions {
@@ -1067,11 +1081,11 @@ fn handle(
                 });
             }
             Topic::StatusBar {} => {
-                routes.insert(sub, Route::Gone);
-                conn.subscribe(
+                routes.insert(sub, Route::StatusBar);
+                shared.status_bar().tell(StatusBarMsg::Subscribe {
+                    conn: conn.clone(),
                     sub,
-                    chasm_protocol::TopicSnapshot::StatusBar { rows: Vec::new() },
-                );
+                });
             }
             Topic::Live { session } | Topic::Timeline { session, .. } => {
                 let session = session.to_string();
@@ -1085,6 +1099,10 @@ fn handle(
             Some(Route::Global) => shared.publish(GlobalMsg::Unsubscribe { conn: conn.id, sub }),
             Some(Route::Session(session)) => shared.engine().unsubscribe(&session, conn, sub),
             Some(Route::Jobs) => shared.jobs(JobsMsg::Unsubscribe { conn: conn.id, sub }),
+            Some(Route::StatusBar) => {
+                let conn = conn.id;
+                (shared.status_bar()).tell(StatusBarMsg::Unsubscribe { conn, sub });
+            }
             Some(Route::Gone) => {}
             None => {
                 routes.remove(&sub);

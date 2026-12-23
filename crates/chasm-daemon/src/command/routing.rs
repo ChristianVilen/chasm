@@ -195,7 +195,9 @@ pub(super) fn route(action: &Action) -> Route<'_> {
                 crate::config::project_root(shared, id, action).map(|()| None)
             })
         }
-        Action::StatusItem { .. } => Route::Detached(|_, _, _| Err(Rejection::Unsupported {})),
+        Action::StatusItem { .. } => Route::Detached(|shared, _, action| {
+            crate::status_bar::act(shared, action).map(|()| None)
+        }),
         Action::RecheckHarnesses {} => Route::Detached(|shared, _, _| {
             crate::harness::recheck_logins(shared);
             shared.publish(GlobalMsg::Harnesses);

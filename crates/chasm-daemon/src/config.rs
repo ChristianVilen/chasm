@@ -33,10 +33,10 @@ use crate::Shared;
 use crate::publish::global::GlobalMsg;
 
 /// How often the file's metadata is looked at.
-const POLL: Duration = Duration::from_millis(250);
+pub(crate) const POLL: Duration = Duration::from_millis(250);
 /// How long the metadata must stay the same before the file is read, so a
 /// save in several writes is read once.
-const SETTLE: Duration = Duration::from_millis(50);
+pub(crate) const SETTLE: Duration = Duration::from_millis(50);
 /// How many times in a row the config is read again because the reading
 /// before it named other files. More changes wait for the next look.
 const REREADS: usize = 3;
@@ -127,9 +127,33 @@ impl Settings {
         settings
     }
 
+    /// Reads the file at `path`.
+    #[cfg(all(test, unix))]
+    pub(crate) fn at(path: PathBuf, channel: &str) -> Self {
+        let settings = Self {
+            path: Some(path),
+            channel: channel.to_owned(),
+            ..Self::default()
+        };
+        settings.reload();
+        settings
+    }
+
     /// The GitHub hosts this daemon has learned.
     pub fn hosts(&self) -> &chasm_catalog::github::Hosts {
         &self.hosts
+    }
+
+    /// The folder of the user's status bar items ([`crate::status_bar`]),
+    /// beside the config file.
+    pub(crate) fn status_bar_dir(&self) -> Option<PathBuf> {
+        let dir = self.path.as_deref()?.parent()?.join("statusbar");
+        std::path::absolute(dir).ok()
+    }
+
+    /// The channel the config is read for.
+    pub(crate) fn channel(&self) -> &str {
+        &self.channel
     }
 
     /// The config in force.
@@ -202,6 +226,14 @@ impl Settings {
     fn project_root(&self, root: &Path, add: bool) -> Result<Change, String> {
         self.edit(|text, channel, home| {
             chasm_config::with_project_root(text, channel, home, root, add)
+        })
+    }
+
+    /// Switches the status bar item of `file` on or off in the file, and
+    /// reads the file again.
+    fn status_item(&self, file: &str, on: bool) -> Result<Change, String> {
+        self.edit(|text, channel, home| {
+            chasm_config::with_status_item(text, channel, home, file, on)
         })
     }
 
@@ -415,6 +447,19 @@ pub(crate) fn project_root(
     Ok(())
 }
 
+/// Switches the status bar item of `file` on or off in the file, and
+/// publishes the file as read again.
+pub(crate) fn switch_status_item(
+    shared: &Arc<Shared>,
+    file: &str,
+    on: bool,
+) -> Result<(), Rejection> {
+    let changed = (shared.settings.status_item(file, on))
+        .map_err(|reason| Rejection::CannotWriteConfig { reason })?;
+    applied(shared, changed);
+    Ok(())
+}
+
 /// Tells what follows the config what a reading changed.
 fn applied(shared: &Arc<Shared>, changed: Change) {
     if changed == Change::Nothing {
@@ -429,6 +474,7 @@ fn applied(shared: &Arc<Shared>, changed: Change) {
     shared.publish(GlobalMsg::Rearm);
     // A profile or root added may own what had none.
     shared.profiles_changed();
+    shared.status_bar().look();
 }
 
 /// Where `path` leads through symlinks, the last one's target even if it
@@ -464,16 +510,20 @@ fn file_name(path: &Path) -> &str {
 }
 
 /// What tells one state of the file from another without reading it.
-#[derive(Clone, PartialEq)]
-struct Stamp(Option<(u64, u64, u64, Option<SystemTime>)>);
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Stamp(Option<(u64, u64, u64, Option<SystemTime>)>);
 
 impl Stamp {
-    fn of(path: &Path) -> Self {
-        Self(
-            fs::metadata(path)
-                .ok()
-                .map(|m| (m.dev(), m.ino(), m.len(), m.modified().ok())),
-        )
+    pub(crate) fn of(path: &Path) -> Self {
+        Self(fs::metadata(path).ok().as_ref().map(Self::fields))
+    }
+
+    pub(crate) fn from(meta: &fs::Metadata) -> Self {
+        Self(Some(Self::fields(meta)))
+    }
+
+    fn fields(m: &fs::Metadata) -> (u64, u64, u64, Option<SystemTime>) {
+        (m.dev(), m.ino(), m.len(), m.modified().ok())
     }
 }
 
@@ -505,6 +555,7 @@ pub(crate) fn watch(shared: Weak<Shared>) {
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
+                shared.status_bar().look_for_folder(&shared.settings);
                 let now_paths = watched(&shared.settings);
                 let mut now = stamps(&now_paths);
                 if now_paths == paths && now == seen {

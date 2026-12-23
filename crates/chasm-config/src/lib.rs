@@ -60,7 +60,7 @@ use std::time::Duration;
 
 use chasm_model::{AgentMode, Harness};
 
-pub use crate::edit::{with_project_root, with_setting};
+pub use crate::edit::{with_project_root, with_setting, with_status_item};
 pub use crate::editor::{Editor, Fill, Place, Template};
 pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::hidden::{HarnessOf, HiddenSource};
@@ -108,6 +108,7 @@ pub struct Config {
     pub worktree: Worktree,
     pub ui: Ui,
     pub sidebar: Sidebar,
+    pub status_bar: StatusBar,
     pub github: Github,
     pub notification_sounds: NotificationSounds,
     pub agents: Agents,
@@ -367,6 +368,22 @@ pub struct Sidebar {
     /// effect while `ui.project_icons` is off.
     /// Default `false`.
     pub hide_project_chevrons: bool,
+}
+
+/// `status_bar`: the user's own items in the app's status bar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusBar {
+    /// `status_bar.off`: the file names of programs in the `statusbar`
+    /// folder beside the config file whose items are switched off: they
+    /// don't run and the bar doesn't show them. A name no file there has
+    /// does nothing. Switching an item off in the app writes it. Default
+    /// none.
+    ///
+    /// ```yaml
+    /// status_bar:
+    ///   off: [disk.sh]
+    /// ```
+    pub off: Vec<String>,
 }
 
 /// `github`: each project's new issues and pull requests in the sidebar, and
@@ -727,6 +744,7 @@ impl Default for Config {
                 window_decorations: WindowDecorations::default(),
             },
             sidebar: Sidebar::default(),
+            status_bar: StatusBar::default(),
             github: Github::default(),
             notification_sounds: NotificationSounds::default(),
             agents: Agents::default(),
@@ -1653,6 +1671,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.sidebar.hide_project_chevrons.to_string()),
+        default: "",
+    },
+    Key {
+        path: "status_bar.off",
+        set: |c, n, _| {
+            c.status_bar.off = names(n)?;
+            Ok(())
+        },
+        get: |c| Some(edit::flow(&c.status_bar.off)),
         default: "",
     },
     Key {

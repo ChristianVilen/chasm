@@ -28,6 +28,63 @@ pub fn with_setting(
     key: &str,
     value: Option<&str>,
 ) -> Result<String, String> {
+    let value = match value {
+        Some(value) => Some(
+            (scalar_value(value).or_else(|| flow_list(value)))
+                .ok_or_else(|| format!("{key} can't be written as {value:?}"))?,
+        ),
+        None => None,
+    };
+    with_value(text, channel, home, themes, key, value)
+}
+
+const STATUS_ITEMS_OFF: &str = "status_bar.off";
+
+/// `text` with the status bar item whose program is `file` switched off, or
+/// on again: added to `status_bar.off` or taken out of it, the list's other
+/// names kept. The key goes with its last name. Checked as [`with_setting`]
+/// checks its edit.
+pub fn with_status_item(
+    text: &str,
+    channel: &str,
+    home: &Path,
+    file: &str,
+    on: bool,
+) -> Result<String, String> {
+    let Some(config) = crate::parse(text, channel, home).config else {
+        return Err(format!(
+            "{STATUS_ITEMS_OFF} can't be written: the file doesn't read"
+        ));
+    };
+    let mut off = config.status_bar.off;
+    if off.iter().any(|name| name == file) != on {
+        return Ok(text.to_owned());
+    }
+    match on {
+        true => off.retain(|name| name != file),
+        false => off.push(file.to_owned()),
+    }
+    let value = (!off.is_empty()).then(|| {
+        let items = off.iter().map(|name| list_item(name).1).collect();
+        let node = Node {
+            line: 0,
+            kind: Kind::Seq(items),
+        };
+        (flow(&off), node)
+    });
+    with_value(text, channel, home, &[], STATUS_ITEMS_OFF, value)
+}
+
+/// [`with_setting`] for a value as the file writes it and the node that
+/// reads as.
+fn with_value(
+    text: &str,
+    channel: &str,
+    home: &Path,
+    themes: &[ThemeId],
+    key: &str,
+    value: Option<(String, Node)>,
+) -> Result<String, String> {
     let Some(spec) = crate::KEYS.iter().find(|k| k.path == key) else {
         return Err(format!("{key} isn't a setting chasm writes"));
     };
@@ -52,9 +109,7 @@ pub fn with_setting(
         return Err(refused());
     }
     let (edited, expected_node) = match value {
-        Some(value) => {
-            let (written, node) = (scalar_value(value).or_else(|| flow_list(value)))
-                .ok_or_else(|| format!("{key} can't be written as {value:?}"))?;
+        Some((written, node)) => {
             (spec.set)(&mut config.clone(), &node, home).map_err(|e| format!("{key}: {e}"))?;
             (set_scalar(text, &path, &written)?, Some(node))
         }
@@ -880,20 +935,31 @@ fn root_item(path: &Path, home: &Path) -> Result<(String, Node), String> {
     let Some(text) = text else {
         return Err(format!("{ROOTS} can't be written with {}", path.display()));
     };
+    Ok(list_item(&text))
+}
+
+/// `text` as a list writes it, and the node that reads as.
+fn list_item(text: &str) -> (String, Node) {
     let specials = [',', '[', ']', '{', '}', '#'];
     let quote = text.contains(char::is_whitespace) || text.contains(specials);
-    let written = match plain(&text).is_some() && !quote {
-        true => text.clone(),
-        false => double_quoted(&text),
+    let written = match plain(text).is_some() && !quote {
+        true => text.to_owned(),
+        false => double_quoted(text),
     };
     let node = Node {
         line: 0,
         kind: Kind::Scalar {
             plain: written == text,
-            text,
+            text: text.to_owned(),
         },
     };
-    Ok((written, node))
+    (written, node)
+}
+
+/// `items` as a list on one line: `[a, "b c"]`.
+pub(crate) fn flow(items: &[String]) -> String {
+    let written: Vec<String> = items.iter().map(|item| list_item(item).0).collect();
+    format!("[{}]", written.join(", "))
 }
 
 /// `text` as a double-quoted YAML scalar.
@@ -1086,6 +1152,45 @@ mod tests {
         assert!(with("agents:\n  order: [claude,\n    pi]\n", Some("[pi]")).is_err());
         // A list isn't a scalar setting's value.
         assert!(with_setting("", "stable", home, &[], "ui.text_size", Some("[14]")).is_err());
+    }
+
+    #[test]
+    fn a_status_bar_item_is_switched_off_and_on() {
+        let home = Path::new("/home/u");
+        let with = |text: &str, file, on| with_status_item(text, "stable", home, file, on);
+        let off = with("editor: zed\n", "disk.sh", false).unwrap();
+        assert_eq!(off, "editor: zed\nstatus_bar:\n  off: [disk.sh]\n");
+        // Names stay, whether or not a file has them, and so does a comment.
+        let two = with("status_bar:\n  off: [gone.py]  # mine\n", "disk.sh", false);
+        assert_eq!(
+            two.unwrap(),
+            "status_bar:\n  off: [gone.py, disk.sh]  # mine\n"
+        );
+        let text = "status_bar:\n  off: [a.py, b.py, a.py]\n";
+        assert_eq!(
+            with(text, "a.py", true).unwrap(),
+            "status_bar:\n  off: [b.py]\n"
+        );
+        // The key goes with its last name, and its section with it.
+        assert_eq!(with(&off, "disk.sh", true).unwrap(), "editor: zed\n");
+        // Nothing to change changes nothing, in any form.
+        let block = "status_bar:\n  off:\n    - a.py\n";
+        assert_eq!(with(block, "a.py", false).unwrap(), block);
+        assert_eq!(with(block, "b.py", true).unwrap(), block);
+        assert!(with(block, "b.py", false).is_err());
+        let channel = "channels:\n  stable:\n    status_bar: { off: [a.py] }\n";
+        assert!(with(channel, "a.py", true).is_err());
+        // Names YAML would read as something else are quoted.
+        for name in ["my disk.sh", "a,b", "#1", "yes: no", "[x]", "~", "12"] {
+            let text = with("", name, false).unwrap();
+            let config = crate::parse(&text, "stable", home).config.unwrap();
+            assert_eq!(config.status_bar.off, [name], "{text}");
+            let text = with(&text, "disk.sh", false).unwrap();
+            assert_eq!(
+                with(&text, name, true).unwrap().trim_end(),
+                "status_bar:\n  off: [disk.sh]"
+            );
+        }
     }
 
     #[test]

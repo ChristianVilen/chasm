@@ -107,6 +107,7 @@ mod script;
 pub(crate) mod slash;
 pub mod source;
 pub mod spool;
+mod status_bar;
 pub mod stop;
 pub(crate) mod stop_job;
 pub mod terminal;
@@ -612,6 +613,8 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        // Ends beside the rest, and is waited for last.
+        let items_ended = self.shared.status_bar().stop();
         self.shared.stop_jobs();
         watches::sched::stop(&*self.shared);
         self.shared.pools.shutdown();
@@ -626,6 +629,7 @@ impl Drop for Daemon {
             link.shutdown();
         }
         self.shared.retries.shutdown();
+        items_ended.wait();
     }
 }
 
@@ -699,6 +703,11 @@ impl Shared {
     /// Tells the [`jobs`] thread `msg`.
     pub(crate) fn jobs(&self, msg: jobs::JobsMsg) {
         let _ = self.publisher.jobs.send(msg);
+    }
+
+    /// The [`status_bar`] thread.
+    pub(crate) fn status_bar(&self) -> &status_bar::StatusBar {
+        &self.publisher.status_bar
     }
 
     /// `project` moved to another profile: its row says so, and its pull
@@ -780,6 +789,8 @@ impl Shared {
 
     /// Finishes the stop side effects after [`Self::begin_stop`].
     pub(crate) fn finish_stop(&self) {
+        // The daemon's drop waits for them.
+        self.status_bar().stop();
         self.stop_jobs();
         watches::sched::stop(self);
         self.engine.secrets.shutdown();
