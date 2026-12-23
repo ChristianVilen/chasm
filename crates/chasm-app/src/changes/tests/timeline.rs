@@ -327,6 +327,58 @@ fn files_back_before_the_history_is_read_stay(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| assert_eq!(view.files()[0].path, "b.txt"));
 }
 
+/// Uncommitted lines read before the last edit are not taken for the
+/// commit's.
+#[gpui::test]
+fn a_commit_made_of_what_was_up_has_its_diff_read(cx: &mut TestAppContext) {
+    let (view, cx) = panel(history(2, 1), cx);
+    view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
+    listed_files(&view, &["a.txt"], cx);
+    patched_a(&view, &["+one"], cx);
+    reread(&view, history(3, 0), cx);
+    assert_eq!(picked(&view, cx), one(102));
+    listed_files(&view, &["a.txt"], cx);
+    // What was read stays up until the commit's own is.
+    let rows = |view: &ChangesView| match view.patches.get("a.txt") {
+        Some(Patch::Ready { prepared, .. }) => prepared.rows.len(),
+        _ => panic!("no diff"),
+    };
+    let before = view.read_with(cx, |view, _| rows(view));
+    patched_a(&view, &["+one", "+two"], cx);
+    view.read_with(cx, |view, _| assert_eq!(rows(view), before + 1));
+}
+
+/// A file committed since it was listed has no uncommitted lines left: its
+/// diff stays up until the list is read again.
+#[gpui::test]
+fn a_diff_stays_up_when_its_file_was_committed_since(cx: &mut TestAppContext) {
+    let (view, cx) = panel(history(2, 1), cx);
+    view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
+    listed_files(&view, &["a.txt"], cx);
+    patched_a(&view, &["+one", "+two"], cx);
+    view.update(cx, |view, cx| view.refresh_files(cx));
+    state_told(&view, cx);
+    listed_files(&view, &["a.txt"], cx);
+    cx.run_until_parked();
+    let req = view.read_with(cx, |view, _| {
+        let want = view.patch_want(0);
+        let asked = view.asked.iter().find(|a| Some(&a.what) == want.as_ref());
+        asked.expect("its patch asked for again").id
+    });
+    let patch = FilePatch::Unchanged {};
+    answer(&view, req, Ok(FetchBody::ChangedFile { patch }), cx);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.patches.get("a.txt"),
+            Some(Patch::Ready { .. })
+        ));
+        // It is not asked for over and over.
+        let want = view.patch_want(0);
+        assert!(!view.asked.iter().any(|a| Some(&a.what) == want.as_ref()));
+    });
+}
+
 #[gpui::test]
 fn a_rewritten_commit_is_followed_and_a_dropped_one_left(cx: &mut TestAppContext) {
     let (view, cx) = panel(history(3, 0), cx);

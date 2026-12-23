@@ -1540,6 +1540,20 @@ impl ChangesView {
         if self.patch_want(index).as_ref() != Some(&asked.what) {
             return;
         }
+        // Its lines changed as it was listed and no longer do: it was
+        // committed or put back since. Its diff stays until the list, about
+        // to be read again, tells which.
+        let changed = self.files()[index].lines.is_some_and(|(a, d)| a + d > 0);
+        let stale = asked.generation != self.generation && !settled(&self.scope);
+        if let Ok(FetchBody::ChangedFile {
+            patch: FilePatch::Unchanged {},
+        }) = body
+            && changed
+            && let Some(Patch::Ready { stale: was, .. }) = self.patches.get_mut(path)
+        {
+            *was = stale;
+            return;
+        }
         let mut from = None;
         let patch = match body {
             Ok(FetchBody::ChangedFile { patch }) => {
@@ -1557,7 +1571,7 @@ impl ChangesView {
             } => Patch::Ready {
                 prepared,
                 widest,
-                stale: asked.generation != self.generation && !settled(&self.scope),
+                stale,
                 source: from,
             },
             note => note,

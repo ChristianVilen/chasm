@@ -337,12 +337,18 @@ impl ChangesView {
     }
 
     /// The scope shown is now called `scope`: the same changes, or nearly,
-    /// so what is up stays up while they are read.
+    /// so what is up stays up while they are read. A commit's patches are
+    /// read once, and these may be from before the last edit in it.
     fn rename_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
         if self.next.is_some() {
             return self.set_scope(scope, cx);
         }
         self.scope = scope;
+        for patch in self.patches.values_mut() {
+            if let Patch::Ready { stale, .. } = patch {
+                *stale = true;
+            }
+        }
         self.timeline.emptied = None;
         self.refresh_files(cx);
     }
