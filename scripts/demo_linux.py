@@ -326,8 +326,8 @@ def verify(state, name, *, missing=False, root=None):
 
 
 def prepare(state, persistent, pid):
-    # fd 9 is held through staging and setup, including by the seeder if
-    # the launcher is killed. Python closes it when spawning the daemon.
+    # fd 9 is held through staging and setup by the launcher. The daemon
+    # and agents it starts never have it, or teardown couldn't lock.
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
     require(os.path.samestat(os.fstat(9), state.stat()), "fixture changed")
     private(state)

@@ -17,6 +17,11 @@ test.each(Object.entries(STORIES))("the steps of %s are in order and reach its m
   }
 });
 
+test("an action is a step of its own, also in a second with others", () => {
+  const steps = timeline(STORIES.three!, "/x", "x").filter(({ at }) => at === 150);
+  expect(steps.map(({ action }) => action?.kind)).toEqual([undefined, "allow"]);
+});
+
 test.each(Object.entries(STORIES))("the script of %s is well formed", (_, story) => {
   const script = scriptOf(timeline(story, "/x", "x"));
   expect(script).toEndWith("### hang\n");

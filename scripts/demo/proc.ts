@@ -32,8 +32,8 @@ const LOCK = 9;
 let locked = false;
 
 /** Opens directory `dir` as descriptor 9, which demo_linux.py locks as the
- * fixture's. Children and an exec'd process keep it too, so the lock
- * outlives a script that is killed. */
+ * fixture's. An exec'd process keeps it, and so do children that aren't
+ * started `unlocked`. */
 export function holdLock(dir: string): void {
   moveDescriptor(openSync(dir, "r"), LOCK);
   locked = true;
