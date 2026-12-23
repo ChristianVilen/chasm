@@ -109,26 +109,28 @@ There, write the `## Unreleased` section of `CHANGELOG.md` from the commits
 since the last tag (`git log vX.Y.Z..HEAD`), reading their `Changelog:`
 trailers, and commit it. Feature commits don't touch the changelog (see
 `AGENTS.md`). Push it to a branch of its own,
-`git push origin HEAD:refs/heads/release-vX.Y.Z`, and wait for CI on it
-(see [Checks before tagging](#checks-before-tagging)). Fixes for failures
-in tests go on top, in the same checkout, pushed to the same branch. Then:
+`git push origin HEAD:refs/heads/release-vX.Y.Z`, and follow CI with
+`scripts/release-checks start "$(git rev-parse HEAD)"` (see
+[Checks before tagging](#checks-before-tagging)). Fixes for failures in tests
+go on top, in the same checkout, pushed to the same branch. Once it passes:
 
 ```sh
 just release X.Y.Z
 ```
 
 This checks that the checkout is on `main` or detached and clean, that
-`X.Y.Z` is newer than the latest `vX.Y.Z` tag and that Unreleased has
-entries. It sets the workspace version, renames `## Unreleased` to
-`## vX.Y.Z (YYYY-MM-DD)` under a new empty Unreleased, commits "release
-vX.Y.Z" and tags `vX.Y.Z`. It builds and pushes nothing. Publishing is
-pushing the tag, the command it prints:
+`X.Y.Z` is newer than the latest `vX.Y.Z` tag, that Unreleased has entries
+and that `scripts/release-checks status` passes the checked-out commit.
+Otherwise it changes nothing. It sets the workspace version, renames
+`## Unreleased` to `## vX.Y.Z (YYYY-MM-DD)` under a new empty Unreleased,
+commits "release vX.Y.Z" and tags `vX.Y.Z`. It builds and pushes nothing.
+Publishing is pushing the tag, the command it prints:
 
 ```sh
 git push origin vX.Y.Z
 ```
 
-The tag starts the release workflow, which builds whatever commit the tag
+The tag starts a run for each platform, which builds whatever commit the tag
 points at, so what moves `main` meanwhile can't change the release. Once
 it is pushed, merge the release into `main` in the main checkout and push
 that, then delete the release branch and remove the release checkout:
@@ -142,12 +144,17 @@ git worktree remove ../chasm__worktrees/release-vX.Y.Z
 On a `main` checkout nothing else is merging into, `just release` prints
 `git push --atomic origin main vX.Y.Z` instead.
 
-The tag starts three runs, `release-macos.yml`, `release-linux.yml` and
-`release-windows.yml`. When one fails for a transient reason (no runner,
-notarization timing out), retry it at once, whatever the others are doing:
+To be woken when one of `release-macos.yml`, `release-linux.yml` and
+`release-windows.yml` fails, or all have passed:
 
 ```sh
-gh run list --commit "$(git rev-parse 'vX.Y.Z^{commit}')"
+chasm agent ci watch --tag vX.Y.Z --success
+```
+
+When one fails for a transient reason (a job never got a runner, notarization
+timed out), retry it at once, whatever the others are doing:
+
+```sh
 gh run rerun RUN --failed
 ```
 
@@ -333,8 +340,9 @@ What happens otherwise:
 | The published release lacks assets or has others | Fails. A published release is never changed |
 | The tag moved or a platform has no run for this tag and commit | Fails |
 
-`just check` runs `scripts/test-release-publication`, which tests all this
-against a stand-in `gh`.
+`scripts/test-release-publication` tests all this against a stand-in `gh`. CI
+runs it and `scripts/test-release-checks`, but `just check` and the merge gate
+don't: run them by hand after changing the release scripts or workflows.
 
 ### macOS signing
 

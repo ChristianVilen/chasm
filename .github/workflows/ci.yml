@@ -2,8 +2,8 @@ name: CI
 
 on:
   pull_request:
-  # Branches only: a release tag points at a commit main's push already
-  # checks, and release.yml builds and verifies the tag itself.
+  # Branches only: a release tag adds just the version bump to a commit that
+  # passed here, and the release-*.yml workflows build and verify the tag.
   push:
     branches: ['**']
   workflow_dispatch:

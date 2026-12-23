@@ -110,8 +110,8 @@ install-lean *args:
 uninstall *args:
     scripts/install --uninstall "$@"
 
-# Commit and tag release X.Y.Z on main: set the version and date the
-# changelog; builds nothing and pushes nothing (see dev/releasing.md)
+# Commit and tag release X.Y.Z once CI has passed: set the version and date
+# the changelog; builds nothing and pushes nothing (see dev/releasing.md)
 release version:
     scripts/release "$1"
 

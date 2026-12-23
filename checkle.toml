@@ -76,7 +76,8 @@ command = ["scripts/test-route-check"]
 name = "merge-gate"
 command = ["scripts/test-merge-gate"]
 
-# The release workflows' scripts against a stand-in gh.
+# The release workflows' scripts against a stand-in gh. Only `ci` runs this
+# and release-checks: they are slow, and few changes concern them.
 [[check]]
 name = "release-publication"
 command = ["python3", "-I", "scripts/test-release-publication"]
@@ -144,8 +145,6 @@ checks = [
   "prepare-check",
   "local-check-route",
   "merge-gate",
-  "release-publication",
-  "release-checks",
   "flaky-tests",
   "cargo-machete",
 ]
@@ -175,7 +174,7 @@ checks = ["readonly", "clippy", "clippy-darwin", "test-all"]
 # GitHub Actions' Linux checks; the macOS and app jobs run the rest.
 [[group]]
 name = "ci"
-checks = ["format-check", "readonly", "clippy", "test-all"]
+checks = ["format-check", "readonly", "release-publication", "release-checks", "clippy", "test-all"]
 
 [[group]]
 name = "fast-readonly"

@@ -10,15 +10,19 @@ Prepares release X.Y.Z on a clean main, or on a clean detached checkout
 of the commit to release, without building or pushing anything:
 
 1. checks that X.Y.Z is newer than the latest vX.Y.Z tag and that
-   CHANGELOG.md's `## Unreleased` section has entries;
+   CHANGELOG.md's `## Unreleased` section has entries, and that CI has
+   passed on the checked-out commit (`scripts/release-checks status`). If
+   that isn't a pass, it shows why, changes nothing and exits with that
+   command's status: 1 fail, 75 wait, 2 can't tell;
 2. sets the workspace version in Cargo.toml (and Cargo.lock) to X.Y.Z;
 3. renames `## Unreleased` to `## vX.Y.Z (<today>)` and starts a new empty
    `## Unreleased` above it;
 4. commits that as "release vX.Y.Z" and tags it vX.Y.Z.
 
-Then it prints the push that publishes the release: the tag starts
-.github/workflows/release.yml, which builds, signs and publishes it. See
-dev/releasing.md.
+Then it prints the push that publishes the release: the tag starts a run
+for each platform, and once all three have succeeded, publication follows
+by itself. It also prints the command that wakes an agent about those runs.
+See dev/releasing.md.
 USAGE
 }
 
@@ -62,6 +66,14 @@ entries="$(awk 'NR > 3 && /^## / { exit } NR > 3 && /^- / { n++ } END { print n 
 ((entries > 0)) || die "$changelog has nothing under \`## Unreleased\`"
 ! grep -q "^## $tag " "$changelog" || die "$changelog already has a $tag section"
 
+# The release commit adds only the version bump to the commit CI ran on.
+commit="$(git rev-parse HEAD)"
+scripts/release-checks status "$commit" || {
+  status=$?
+  echo "release: CI hasn't passed on $commit; nothing was changed" >&2
+  exit "$status"
+}
+
 date="$(date +%Y-%m-%d)"
 awk -v heading="## $tag ($date)" '
   NR == 3 { print "## Unreleased"; print ""; print heading; next }
@@ -93,3 +105,6 @@ else
   echo "then, in the main checkout, merge it into main and push that:"
   echo "  git merge --no-edit $tag && git push origin main"
 fi
+echo "The tag starts the three platform runs; publication follows by itself."
+echo "To be woken when they fail or have all passed, once the tag is pushed:"
+echo "  chasm agent ci watch --tag $tag --success"
