@@ -48,7 +48,7 @@ impl ChangesView {
                 .id("changes-by-turn")
                 .relative()
                 .flex_none()
-                .h(style::height::H24)
+                .h(style::height::H22)
                 .px(style::space::S8)
                 .mr(style::space::S4)
                 .flex()
@@ -70,7 +70,7 @@ impl ChangesView {
             .flex_none()
             .h(style::r(43.))
             .pl(style::space::S12)
-            .pr(style::space::S8)
+            .pr(style::space::S6)
             .flex()
             .items_center()
             .gap(style::space::S2)
@@ -173,6 +173,7 @@ impl ChangesView {
             true => div()
                 .flex_1()
                 .min_w_0()
+                .pl(style::space::S6)
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -180,7 +181,7 @@ impl ChangesView {
                 .text_color(style::text())
                 .child(self.scope_place())
                 .into_any_element(),
-            false => self.opener(cx).ml(-style::space::S6).into_any_element(),
+            false => self.opener(cx).into_any_element(),
         };
         Some(
             bar()
@@ -226,9 +227,9 @@ impl ChangesView {
             .relative()
             .flex_1()
             .min_w_0()
-            .h(style::height::H26)
-            .ml(-style::space::S6)
-            .px(style::space::S6)
+            .h(style::height::H22)
+            .pl(style::r(timeline::ARROW - 6.))
+            .pr(style::space::S6)
             .flex()
             .items_center()
             .gap(style::space::S6)
@@ -273,12 +274,12 @@ impl ChangesView {
             div()
                 .id(id)
                 .relative()
-                .w(style::r(24.))
-                .h(style::height::H20)
+                .w(style::height::H26)
+                .h_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(style::radius::R5)
+                .rounded(style::radius::R4)
                 .when(on, |d| d.bg(style::sel()))
                 .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(style::hover())))
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
@@ -289,16 +290,9 @@ impl ChangesView {
                 }))
                 .children(crate::dev_control::maybe_target(|| id))
         };
-        let segmented = div()
-            .flex()
-            .flex_none()
-            .p(style::space::S2)
-            .gap(style::space::S2)
-            .mr(style::space::S4)
-            .rounded(style::radius::R7)
-            .bg(style::bg())
-            .border_1()
-            .border_color(style::border())
+        let segmented = switch()
+            // As far from the next icon as the icons are from each other.
+            .mr(style::space::S6)
             .child(
                 seg("changes-one", Icon::File, !all, "One file at a time")
                     .on_click(cx.listener(|this, _, _, cx| this.set_all_files(false, cx))),
@@ -393,6 +387,21 @@ impl ChangesView {
     }
 }
 
+/// The frame of a switch between views, as high as the buttons beside it.
+/// Its segments fill it, as far from its line on every side.
+pub(super) fn switch() -> gpui::Div {
+    div()
+        .flex_none()
+        .h(style::height::H22)
+        .flex()
+        .p(px(1.))
+        .gap(px(1.))
+        .rounded(style::radius::R6)
+        .bg(style::bg())
+        .border_1()
+        .border_color(style::border())
+}
+
 /// A bar over the files or the diff.
 fn bar() -> gpui::Div {
     div()
@@ -401,8 +410,7 @@ fn bar() -> gpui::Div {
         .flex()
         .items_center()
         .gap(style::space::S2)
-        .pl(style::space::S14)
-        .pr(style::space::S8)
+        .px(style::space::S6)
         .border_b_1()
         .border_color(style::border())
 }

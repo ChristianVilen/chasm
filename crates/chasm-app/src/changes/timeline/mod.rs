@@ -24,7 +24,7 @@ use super::*;
 use chasm_protocol::{HistoryCommit, WorktreeHistory};
 
 pub(super) use self::card::Card;
-pub(super) use self::draw::{bar_button, files_named, key_ring};
+pub(super) use self::draw::{ARROW, bar_button, files_named, key_ring};
 pub(super) use self::keys::Area;
 pub(super) use self::keys::bindings;
 pub use self::menu::CommitMenu;

@@ -2046,7 +2046,8 @@ fn beside(right: bool, card: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-/// A 26px icon button of the controls row, lit while `on`.
+/// An icon button of the controls row, as [`timeline::bar_button`], lit
+/// while `on`.
 fn control(
     id: &'static str,
     glyph: crate::icons::Icon,
@@ -2064,7 +2065,8 @@ fn control(
         .id(id)
         .relative()
         .flex_none()
-        .size(style::height::H26)
+        .w(style::height::H26)
+        .h(style::height::H22)
         .flex()
         .items_center()
         .justify_center()

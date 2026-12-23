@@ -14,6 +14,9 @@ use crate::style::Pressable;
 
 /// The rail's middle, from the row's left.
 const RAIL: f32 = 18.;
+/// Where the arrow that folds a list starts, its middle on the rail, in
+/// every row that has one.
+pub(in crate::changes) const ARROW: f32 = RAIL - 5.5;
 /// Where a row's text starts, and under a turn's heading.
 const TEXT: f32 = 34.;
 const TEXT_IN_TURN: f32 = 56.;
@@ -138,7 +141,8 @@ pub(in crate::changes) fn files_named(paths: &[String], total: usize) -> String 
     }
 }
 
-/// An icon button of a bar, 26 square.
+/// An icon button of a bar. Its box is as far from the bar's lines as
+/// from the panel's edge, in a bar padded by 6.
 pub(in crate::changes) fn bar_button(
     id: &'static str,
     glyph: Icon,
@@ -148,7 +152,8 @@ pub(in crate::changes) fn bar_button(
         .id(id)
         .relative()
         .flex_none()
-        .size(style::height::H26)
+        .w(style::height::H26)
+        .h(style::height::H22)
         .flex()
         .items_center()
         .justify_center()
@@ -683,6 +688,9 @@ impl ChangesView {
         text_row("history-all", TOP)
             .pl_0()
             .gap_0()
+            // The closed list's row has a line there: with it, what both
+            // show is as high in each.
+            .pb(px(1.))
             .cursor_pointer()
             .text_color(style::text2())
             .when(is, |d| d.bg(style::sel()).text_color(style::strong()))
@@ -883,12 +891,13 @@ impl ChangesView {
             .relative()
             .min_w_0()
             .mr_auto()
-            .h(style::height::H26)
-            .pl(style::space::S5)
+            .h(style::height::H22)
+            .pl(style::r(ARROW - 6.))
             .pr(style::space::S6)
             .flex()
             .items_center()
-            .gap(style::space::S9)
+            // Its text starts where the open list's does.
+            .gap(style::r(TEXT - ARROW - 11.))
             .rounded(style::radius::R6)
             .ty(style::ty::UI)
             .text_color(style::strong())
@@ -929,7 +938,7 @@ impl ChangesView {
                 .id(id)
                 .relative()
                 .flex_none()
-                .h(style::height::H24)
+                .h(style::height::H22)
                 .px(style::space::S7)
                 .flex()
                 .items_center()
@@ -993,7 +1002,7 @@ impl ChangesView {
         div()
             .flex_none()
             .h(style::r(TOP))
-            .px(style::space::S8)
+            .px(style::space::S6)
             .flex()
             .items_center()
             .gap(style::space::S2)

@@ -163,7 +163,6 @@ impl ChangesView {
                     .max_h(style::r(content + 1.))
                     .min_h(style::r(content.min(tree_split::least_height()))),
             })
-            .py(style::space::S4)
             .when(!wide, |d| d.border_b_1())
             .border_color(style::border())
             .child(

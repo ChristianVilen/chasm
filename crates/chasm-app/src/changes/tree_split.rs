@@ -19,8 +19,6 @@ use crate::display_blob;
 
 /// A row of the tree, in design pixels.
 pub(super) const ROW: f32 = 22.;
-/// The tree's padding above and below its rows, in design pixels.
-const PAD: f32 = 4.;
 /// The line of hidden test files under the rows, in design pixels.
 const HIDDEN_LINE: f32 = 24.;
 /// The rows the tree keeps however far up the line is dragged.
@@ -95,13 +93,13 @@ struct LaidOut {
 /// The tree's height in design pixels with `rows` rows, and the line of
 /// hidden test files if `hidden`: what it needs to show them all.
 pub(super) fn content_height(rows: usize, hidden: bool) -> f32 {
-    ROW * rows as f32 + PAD * 2. + if hidden { HIDDEN_LINE } else { 0. }
+    ROW * rows as f32 + if hidden { HIDDEN_LINE } else { 0. }
 }
 
 /// The least height of a tree with more rows than [`LEAST_ROWS`], in
 /// design pixels.
 pub(super) fn least_height() -> f32 {
-    ROW * LEAST_ROWS + PAD * 2.
+    ROW * LEAST_ROWS
 }
 
 /// The tree `height` tall kept to its least and its rows' `content`,
