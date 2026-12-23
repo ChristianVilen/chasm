@@ -286,3 +286,61 @@ fn an_index_locked_by_another_git_is_waited_for() {
     locked(&|| put(&tools(), dir, kept, Side::Before).unwrap());
     assert_eq!(git(dir, &["status", "--porcelain"]), status);
 }
+
+/// Every commit of a rebase locks the index, so a `git status` can meet any
+/// of them. The rebase goes on, and comes to what it would have.
+#[test]
+fn a_rebase_goes_on_where_another_git_locked_the_index() {
+    let rebased = |disturbed: bool| {
+        let tmp = repo(&[("a.txt", LINES), ("b.txt", "b\n")]);
+        let dir = tmp.path();
+        git(dir, &["switch", "-q", "-c", "topic"]);
+        for n in 0..6 {
+            write(dir, &format!("t{n}.txt"), "t\n");
+            if n == 3 {
+                write(dir, "a.txt", LINES.replace('1', "uno"));
+            }
+            git(dir, &["add", "-A"]);
+            let (author, date) = (
+                format!("--author=A{n} <a{n}@x>"),
+                format!("--date=@{n}00000000 +0100"),
+            );
+            let message = format!("commit {n}\n\nits body");
+            git(dir, &["commit", "-q", &author, &date, "-m", &message]);
+        }
+        git(dir, &["switch", "-q", "main"]);
+        write(dir, "a.txt", LINES.replace('1', "one"));
+        commit(dir, "main moves");
+        git(dir, &["switch", "-q", "topic"]);
+        let onto = git(dir, &["rev-parse", "main"]);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let order = std::sync::atomic::Ordering::Relaxed;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let lock = dir.join(".git/index.lock");
+                while disturbed && !done.load(order) {
+                    if fs::File::create_new(&lock).is_ok() {
+                        std::thread::sleep(std::time::Duration::from_millis(3));
+                        fs::remove_file(&lock).unwrap();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(4));
+                }
+            });
+            let ends = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                start(&tools(), dir, onto.trim()).unwrap_err();
+                assert_eq!(left(dir), ["a.txt"]);
+                write(dir, "a.txt", LINES.replace('1', "both"));
+                go_on(&tools(), dir, &scan(&tools(), dir).unwrap()).unwrap();
+            }));
+            done.store(true, order);
+            ends.unwrap_or_else(|e| std::panic::resume_unwind(e));
+        });
+        assert_eq!(under_way(&tools(), dir).unwrap(), None);
+        assert_eq!(git(dir, &["status", "--porcelain"]), "");
+        git(dir, &["log", "--format=%T %an %ae %ad %B", "main..topic"])
+    };
+    let expected = rebased(false);
+    for _ in 0..5 {
+        assert_eq!(rebased(true), expected);
+    }
+}

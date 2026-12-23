@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
+use std::time::Instant;
 
 use chasm_catalog::Tools;
 
@@ -307,10 +308,42 @@ pub fn go_on(tools: &Tools, top: &Path, scan: &Scan) -> Result<(), git::Error> {
         let args = ["update-index", "--add", "--remove", "-z", "--stdin"];
         git::unlocked(|| git::run_fed(git::leased(tools, top), args, &changed))?;
     }
+    through(tools, top, go_on_once(tools, top))
+}
+
+fn go_on_once(tools: &Tools, top: &Path) -> Result<(), git::Error> {
     let mut cmd = git::leased(tools, top);
     // Each commit keeps its message: git opens no editor for `:`.
     cmd.env("GIT_EDITOR", ":").env("GIT_SEQUENCE_EDITOR", ":");
     git::run_with(cmd, ["rebase", "--continue"]).map(drop)
+}
+
+/// Takes a rebase that `ended` further where all that stopped it is another
+/// process that had the index locked, as each of its commits locks it. git
+/// then stops with nothing in conflict, and continues with that commit.
+fn through(tools: &Tools, top: &Path, mut ended: Result<(), git::Error>) -> Result<(), git::Error> {
+    let mut at = None;
+    let mut by = Instant::now() + git::INDEX_WAIT;
+    while let Err(e) = &ended {
+        if !e.index_locked() || under_way(tools, top)?.is_none() {
+            break;
+        }
+        let scan = changeset::scan(tools, top)?;
+        if scan.files.iter().any(|f| f.kind == Kind::Unmerged) {
+            break;
+        }
+        // The wait is for one commit: a long rebase may meet many.
+        if at != scan.head {
+            by = Instant::now() + git::INDEX_WAIT;
+            at = scan.head;
+        }
+        if Instant::now() >= by {
+            break;
+        }
+        std::thread::sleep(git::INDEX_POLL);
+        ended = go_on_once(tools, top);
+    }
+    ended
 }
 
 /// Puts the branch and the files back to before the rebase stopped at
@@ -329,11 +362,11 @@ pub fn start(tools: &Tools, top: &Path, onto: &str) -> Result<(), git::Error> {
         "--end-of-options",
         onto,
     ];
-    git::unlocked_while(
-        || git::run_leased(tools, top, args),
+    let ended = git::unlocked_while(
+        || git::run_leased(tools, top, args).map(drop),
         || matches!(under_way(tools, top), Ok(None)),
-    )
-    .map(drop)
+    );
+    through(tools, top, ended)
 }
 
 /// Refuses checking out `commit` at `top` if that would write over files
