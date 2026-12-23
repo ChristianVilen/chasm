@@ -210,7 +210,7 @@ pub enum SidebarEvent {
     /// A tab's line let go on its worktree's card: the tab lands where
     /// the drag was last over, else at the place given, if any.
     DropTab(WorktreeRef, WindowId, Option<folds::TabDropAt>),
-    /// Shows or hides a project's quiet worktrees past the first few.
+    /// Shows or hides a project's quiet worktrees.
     ToggleQuiet(ProjectId),
     /// Shows or hides the snoozed sessions.
     ToggleSnoozed,
@@ -912,20 +912,17 @@ pub fn items(focus: &FocusModel) -> Vec<(ItemKey, Item)> {
             .map(|(k, c)| (ItemKey::Card(c.worktree.clone()), Part::Card(k)))
             .collect();
         let quiet = project.cards.partition_point(|c| !c.quiet());
+        let elsewhere = (!project.elsewhere.is_empty())
+            .then(|| (ItemKey::Elsewhere(id.clone()), Part::Elsewhere));
+        // Over the quiet worktrees it shows, after all else.
+        let fold = (project.quiet > 0).then(|| (ItemKey::Quiet(id.clone()), Part::Quiet));
         parts.splice(
             quiet..quiet,
-            project
-                .former
-                .iter()
-                .enumerate()
-                .map(|(k, c)| (ItemKey::Former(c.worktree.clone()), Part::Former(k))),
+            (project.former.iter().enumerate())
+                .map(|(k, c)| (ItemKey::Former(c.worktree.clone()), Part::Former(k)))
+                .chain(elsewhere)
+                .chain(fold),
         );
-        if project.quiet_open || project.quiet_hidden > 0 {
-            parts.push((ItemKey::Quiet(id.clone()), Part::Quiet));
-        }
-        if !project.elsewhere.is_empty() {
-            parts.push((ItemKey::Elsewhere(id.clone()), Part::Elsewhere));
-        }
         let n = parts.len();
         for ((key, part), edge) in parts.into_iter().zip(edges(n)) {
             items.push((
@@ -962,8 +959,7 @@ fn items_after_heading(focus: &FocusModel, p: usize) -> Option<bool> {
     Some(
         !project.folded
             && (!project.cards.is_empty()
-                || project.quiet_open
-                || project.quiet_hidden > 0
+                || project.quiet > 0
                 || !project.former.is_empty()
                 || !project.elsewhere.is_empty()),
     )

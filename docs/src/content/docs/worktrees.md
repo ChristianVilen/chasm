@@ -14,6 +14,8 @@ Chasm organizes your workspace as a two-level hierarchy:
 
 Each worktree holds its own tabs, agents, and terminals, and displays its branch name, live agent status, and pull request status when a GitHub PR is open for that branch. You can drag projects and worktrees into any order you prefer, or switch the sidebar to sort worktrees by recent activity so branches that need your attention float to the top. Opening a new session leaves its worktree where it is; sending the first prompt moves it up.
 
+Linked worktrees with no agent, terminal or tab open are folded under a line such as **4 quiet worktrees** at the end of their project. Click it to show or hide them. Worktrees whose agents are all archived or snoozed go there too. The line also says how many of them have uncommitted changes. A quiet worktree shows while you have it open, and moves back out when you start an agent or terminal in it. The main checkout always shows.
+
 ![Focused project in the sidebar showing worktrees, branches, PR status, and active sessions](../../assets/screenshots/sidebar-worktrees-narrow.png)
 
 <p class="media-caption">Focused project sidebar with worktrees, PR badges, diff stats, and live sessions.</p>

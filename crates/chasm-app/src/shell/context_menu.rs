@@ -1037,6 +1037,11 @@ mod tests {
             hub.apply_events(workspace, cx);
         });
         cx.run_until_parked();
+        // It shows once the line over the quiet worktrees is clicked.
+        assert!(cx.debug_bounds("worktree-/topic").is_none());
+        let at = cx.debug_bounds("quiet-p").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
         (shell, cx)
     }
 

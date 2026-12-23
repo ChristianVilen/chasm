@@ -35,9 +35,11 @@
 //!
 //! A snoozed agent leaves its card for the channel's Snoozed group, and an
 //! archived one leaves the list, kept apart to be restored. A
-//! project's quiet worktrees, with no tab and no line, come after the
-//! others, past the [`QUIET_SHOWN`] most recent behind a disclosure. A folded
-//! project keeps its cards, for its summary, but shows none.
+//! project's quiet worktrees, with nothing open in them but tabs of such
+//! agents ([`Card::quiet`]), go under a disclosure after everything else,
+//! where only the one in view shows while it is closed. The main worktree
+//! always shows. A folded project keeps its cards, for its summary, but
+//! shows none.
 //!
 //! An agent's direct workers go under its line, a compact row each, when
 //! it works in a linked worktree and each worker is the only line of
@@ -73,9 +75,6 @@ use crate::workspace::{self, Selection};
 /// The lines with a shortcut number, from 1.
 pub const SHORTCUTS: usize = 9;
 
-/// The quiet worktrees a project shows until asked for all of them.
-pub const QUIET_SHOWN: usize = 3;
-
 /// The sessions being archived and the terminals being closed whose lines
 /// are gone, though a topic may still tell of them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -88,7 +87,7 @@ pub struct Gone {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Presentation<'a> {
     pub folds: Option<&'a Folds>,
-    /// The worktree in view: shown even when quiet past the first few.
+    /// The worktree in view: shown even when quiet.
     pub selected: Option<&'a WorktreeRef>,
     /// The agent or shell in view: a snoozed session's row shows under
     /// the Snoozed group's heading even while the group is closed.
@@ -96,6 +95,9 @@ pub struct Presentation<'a> {
     /// The worktrees processes Chasm didn't start run in, whose lines
     /// show them: never quiet.
     pub strays: &'a [WorktreeRef],
+    /// The worktrees whose lines tell of a setup, merge or removal: never
+    /// quiet.
+    pub busy: &'a [WorktreeRef],
     /// The removed worktrees such processes still run in, a card each.
     pub removed: &'a [GoneWorktree],
     /// The projects kept listed without live work, in the user's order.
@@ -273,12 +275,14 @@ pub struct FocusProject<'a> {
     pub group: &'a ProjectGroup,
     /// Shown as one line: its cards are kept but not shown.
     pub folded: bool,
-    /// Its worktrees with tabs or lines, then the quiet ones it shows.
+    /// Its worktrees that aren't quiet, then the quiet ones it shows.
     pub cards: Vec<Card<'a>>,
-    /// Quiet worktrees past those shown.
-    pub quiet_hidden: usize,
-    /// It shows every quiet worktree, more than [`QUIET_SHOWN`].
+    /// How many quiet worktrees it has, shown or not.
+    pub quiet: usize,
+    /// It has quiet worktrees and shows them all.
     pub quiet_open: bool,
+    /// How many of its quiet worktrees have uncommitted changes.
+    pub quiet_uncommitted: usize,
     /// Checkouts no longer listed, ordered by their paths.
     pub former: Vec<FormerCard<'a>>,
     /// Lines with no known checkout.
@@ -418,19 +422,23 @@ pub struct Card<'a> {
     pub worktree: WorktreeRef,
     pub group: &'a WorktreeGroup,
     pub lines: Vec<Line<'a>>,
-    /// It has a tab, even one whose agents are all snoozed.
-    pub tabs: bool,
+    /// It has a tab with more in it than agents set aside.
+    pub open: bool,
     /// Processes Chasm didn't start run in it.
     pub strays: bool,
+    /// Its line tells of a setup, merge or removal.
+    pub busy: bool,
     /// The workers of the agents of its lines that lead some, in line
     /// order.
     pub workers: Vec<Workers<'a>>,
 }
 
 impl<'a> Card<'a> {
-    /// Nothing to show: no tab, no line and no process Chasm didn't start.
+    /// A linked worktree with nothing going on: no line, no tab but of
+    /// agents set aside, no process Chasm didn't start, and no setup, merge
+    /// or removal.
     pub(super) fn quiet(&self) -> bool {
-        !self.tabs && self.lines.is_empty() && !self.strays
+        !(self.group.main || self.open || self.strays || self.busy) && self.lines.is_empty()
     }
 
     /// Its activity while none of its lines gives it any: what else
@@ -777,6 +785,23 @@ impl<'a> Join<'a, '_> {
         })));
     }
 
+    /// Whether `window` holds more than agents set aside: snoozed ones,
+    /// archived ones and their side chats.
+    fn open(&self, window: &Window) -> bool {
+        let aside = |id: SessionId| {
+            self.gone.sessions.contains(&id)
+                || self.model.archived.get(id).is_some()
+                || (self.model.agent(id)).is_some_and(|a| a.disposition.is_some())
+        };
+        window.root.leaves().iter().any(|(_, b)| match b {
+            Binding::Terminal { terminal } => !self.gone.terminals.contains(terminal),
+            Binding::Agent { session } => {
+                let parent = self.model.agent(*session).and_then(|a| a.side_chat_of);
+                !aside(*session) && !parent.is_some_and(aside)
+            }
+        })
+    }
+
     fn layout(&self, layout: Option<&WorktreeLayout>, out: &mut Vec<Line<'a>>) {
         for window in layout.into_iter().flat_map(|l| &l.windows) {
             self.window(window, out);
@@ -950,8 +975,9 @@ impl<'a> FocusModel<'a> {
                             sort_lines(&mut lines, activity);
                         }
                         Card {
-                            tabs: layout.is_some_and(|l| !l.windows.is_empty()),
+                            open: layout.is_some_and(|l| l.windows.iter().any(|w| join.open(w))),
                             strays: shown.strays.contains(&worktree),
+                            busy: shown.busy.contains(&worktree),
                             worktree,
                             group: w,
                             lines,
@@ -971,12 +997,13 @@ impl<'a> FocusModel<'a> {
                 if let Some(activity) = by_activity {
                     sort_cards(&mut cards, activity);
                 }
-                let quiet_open = shown
-                    .folds
-                    .is_some_and(|f| f.quiet_open.contains(&group.id));
                 let quiet_total = quiet.len();
-                let quiet = shown_quiet(quiet, quiet_open, shown.selected);
-                let quiet_hidden = quiet_total - quiet.len();
+                let quiet_open = quiet_total > 0
+                    && (shown.folds).is_some_and(|f| f.quiet_open.contains(&group.id));
+                let quiet_uncommitted = (quiet.iter())
+                    .filter(|c| c.group.uncommitted.is_some_and(|d| d.files > 0))
+                    .count();
+                quiet.retain(|c| quiet_open || Some(&c.worktree) == shown.selected);
                 cards.extend(quiet);
                 let elsewhere = unbound
                     .remove(&Bucket::Elsewhere(group.id.clone()))
@@ -999,8 +1026,9 @@ impl<'a> FocusModel<'a> {
                     group,
                     folded: shown.folds.is_some_and(|f| f.folded.contains(&group.id)),
                     cards,
-                    quiet_hidden,
-                    quiet_open: quiet_open && quiet_total > QUIET_SHOWN,
+                    quiet: quiet_total,
+                    quiet_open,
+                    quiet_uncommitted,
                     elsewhere,
                     former,
                     attention: Summary::default(),
@@ -1293,33 +1321,6 @@ fn tails(labels: &[&str]) -> Vec<usize> {
         return vec![0; labels.len()];
     }
     cuts
-}
-
-/// The quiet worktrees shown, from `quiet` in order, the most recent
-/// first: every one when `open` or few, else the first [`QUIET_SHOWN`],
-/// the last of them giving way to the `selected` one when it is further
-/// down.
-fn shown_quiet<'a>(
-    mut quiet: Vec<Card<'a>>,
-    open: bool,
-    selected: Option<&WorktreeRef>,
-) -> Vec<Card<'a>> {
-    if open || quiet.len() <= QUIET_SHOWN {
-        return quiet;
-    }
-    let pinned = quiet
-        .iter()
-        .position(|c| Some(&c.worktree) == selected)
-        .filter(|i| *i >= QUIET_SHOWN);
-    match pinned {
-        Some(i) => {
-            let card = quiet.swap_remove(i);
-            quiet.truncate(QUIET_SHOWN - 1);
-            quiet.push(card);
-        }
-        None => quiet.truncate(QUIET_SHOWN),
-    }
-    quiet
 }
 
 #[cfg(test)]
@@ -1617,7 +1618,8 @@ mod tests {
                 L::D(3)
             ]
         );
-        assert!(cards[1].lines.is_empty());
+        // Nothing runs in /b.
+        assert_eq!((cards.len(), f.projects[0].quiet), (1, 1));
         // A two-terminal tab is one line, and selects its selected pane.
         let LineKind::Window(w) = &cards[0].lines[2].kind else {
             panic!()
@@ -1764,7 +1766,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(keys[index], crate::sidebar::ItemKey::Former(wt("/old")));
-        assert_eq!(keys[index + 1], crate::sidebar::ItemKey::Card(wt("/b")));
+        assert_eq!(
+            keys[index + 1],
+            crate::sidebar::ItemKey::Quiet(ProjectId("p".into()))
+        );
     }
 
     #[test]
@@ -1930,9 +1935,9 @@ mod tests {
         };
         let f = FocusModel::build(&m, None, shown);
         let p = &f.projects[0];
-        // /b isn't quiet: it shows first, its strays at its end.
-        assert_eq!(paths(p)[0], "/b");
-        assert!(p.cards[0].strays && !p.cards[0].quiet());
+        // /b isn't quiet, its strays at its end.
+        assert_eq!((paths(p), p.quiet), (vec!["/a".into(), "/b".into()], 0));
+        assert!(p.cards[1].strays && !p.cards[1].quiet());
         assert_eq!(p.former[0].removed.as_ref(), Some(&gone));
         let keys: Vec<_> = crate::sidebar::items(&f)
             .into_iter()
@@ -1941,146 +1946,183 @@ mod tests {
         assert!(keys.contains(&crate::sidebar::ItemKey::Former(wt("/old"))));
     }
 
-    #[test]
-    fn shows_three_quiet_worktrees_pinning_the_selected_one() {
-        let mut rows = project();
-        rows.extend(
-            ["c", "d", "e", "f", "g", "h"].map(|b| worktree(&format!("/{b}"), Some(b), false)),
-        );
-        rows.extend([
-            // Not quiet: an agent in no tab, a tab of snoozed agents only.
-            session(1, "/c", SessionStatus::Idle {}),
-            snooze(2, "/e", 1),
-        ]);
-        let m = model(&rows);
-        let v = view(vec![
-            ("/a", vec![window(1, &[term(1)])]),
-            ("/e", vec![window(2, &[agent(2)])]),
-        ]);
-        let build = |folds: &Folds, selected: Option<&str>| {
-            let selected = selected.map(wt);
-            let p = FocusModel::build(
-                &m,
-                Some(&v),
-                Presentation {
-                    folds: Some(folds),
-                    selected: selected.as_ref(),
-                    ..Presentation::default()
-                },
-            )
-            .projects
-            .remove(0);
-            (paths(&p), p.quiet_hidden, p.quiet_open)
-        };
-        let folds = Folds::default();
-        // Cards with tabs or lines first, then quiet ones in their order
-        // (/b is on "feat").
-        let (cards, hidden, open) = build(&folds, None);
-        assert_eq!(cards, ["/a", "/c", "/e", "/d", "/f", "/b"]);
-        assert_eq!((hidden, open), (2, false));
-        // A selected one further down takes the third place.
-        let (cards, hidden, _) = build(&folds, Some("/h"));
-        assert_eq!(cards, ["/a", "/c", "/e", "/d", "/f", "/h"]);
-        assert_eq!(hidden, 2);
-        // One of the first three keeps its place.
-        assert_eq!(build(&folds, Some("/b")).0, build(&folds, None).0);
-        // Opened, the project shows them all.
+    /// The first project of `rows` as listed with `shown`: its cards'
+    /// paths, how many quiet worktrees it has, and whether they all show.
+    fn quiets(rows: &[Row], v: &WorkspaceView, shown: Presentation) -> (Vec<String>, usize, bool) {
+        let m = model(rows);
+        let p = FocusModel::build(&m, Some(v), shown).projects.remove(0);
+        (paths(&p), p.quiet, p.quiet_open)
+    }
+
+    fn quiet_open() -> Folds {
         let mut folds = Folds::default();
         folds.toggle_quiet(&ProjectId("p".into()));
-        let (cards, hidden, open) = build(&folds, None);
-        assert_eq!(cards, ["/a", "/c", "/e", "/d", "/f", "/b", "/g", "/h"]);
-        assert_eq!((hidden, open), (0, true));
-        // Arranged, the main worktree stays first, those arranged follow
-        // in their order within cards with lines and quiet ones, and the
-        // rest keep theirs after them.
-        let mut folds = Folds::default();
-        let order = ["/e", "/a", "/c", "/h", "/f"].map(String::from).to_vec();
-        folds.worktrees.insert(ProjectId("p".into()), order);
-        let (cards, hidden, _) = build(&folds, None);
-        assert_eq!(cards, ["/a", "/e", "/c", "/h", "/f", "/d"]);
-        assert_eq!(hidden, 2);
-        // So do what acts on projects whatever the sidebar shows.
-        let all = FocusModel::build(
-            &m,
-            Some(&v),
-            Presentation {
-                worktrees: Some(&folds.worktrees),
+        folds
+    }
+
+    #[test]
+    fn quiet_worktrees_show_only_in_view_or_with_their_fold_open() {
+        let mut rows = project();
+        rows.extend(["c", "d", "e"].map(|b| worktree(&format!("/{b}"), Some(b), false)));
+        rows.push(session(1, "/c", SessionStatus::Idle {}));
+        let v = view(vec![]);
+        let folds = Folds::default();
+        let shown = Presentation {
+            folds: Some(&folds),
+            ..Presentation::default()
+        };
+        // The main worktree has nothing open either, and keeps its row.
+        let (cards, quiet, open) = quiets(&rows, &v, shown);
+        assert_eq!(cards, ["/a", "/c"]);
+        assert_eq!((quiet, open), (3, false));
+        // The one in view shows until left, and still counts.
+        let d = wt("/d");
+        let in_view = Presentation {
+            selected: Some(&d),
+            ..shown
+        };
+        let (cards, quiet, _) = quiets(&rows, &v, in_view);
+        assert_eq!(cards, ["/a", "/c", "/d"]);
+        assert_eq!(quiet, 3);
+        // One being set up, merged or removed isn't quiet.
+        let busy = [wt("/e")];
+        let working = Presentation {
+            busy: &busy,
+            ..shown
+        };
+        let (cards, quiet, _) = quiets(&rows, &v, working);
+        assert_eq!(cards, ["/a", "/c", "/e"]);
+        assert_eq!(quiet, 2);
+        // Open, all of them show, after the rest.
+        let folds = quiet_open();
+        let shown = Presentation {
+            folds: Some(&folds),
+            ..Presentation::default()
+        };
+        let (cards, quiet, open) = quiets(&rows, &v, shown);
+        assert_eq!(cards[..2], ["/a", "/c"]);
+        assert_eq!((cards.len(), quiet, open), (5, 3, true));
+        // An agent started in one takes it out for good.
+        rows.push(session(2, "/d", SessionStatus::Idle {}));
+        let folds = Folds::default();
+        let shown = Presentation {
+            folds: Some(&folds),
+            ..Presentation::default()
+        };
+        assert_eq!(quiets(&rows, &v, shown).0, ["/a", "/c", "/d"]);
+    }
+
+    #[test]
+    fn a_worktree_with_tabs_of_snoozed_agents_alone_is_quiet() {
+        let quiet = |disposed: Row, leaves: &[Binding]| {
+            let mut rows = project();
+            rows.extend([session(1, "/a", SessionStatus::Idle {}), disposed]);
+            if leaves.contains(&term(1)) {
+                rows.push(terminal(1, "/b"));
+            }
+            let v = view(vec![("/b", vec![window(1, leaves)])]);
+            quiets(&rows, &v, Presentation::default()).1 == 1
+        };
+        assert!(quiet(snooze(2, "/b", 1), &[agent(2)]));
+        // A terminal beside it is still open.
+        assert!(!quiet(snooze(2, "/b", 1), &[agent(2), term(1)]));
+        // So is an agent only idle or stopped.
+        assert!(!quiet(
+            session(2, "/b", SessionStatus::Idle {}),
+            &[agent(2)]
+        ));
+        let stopped = Row::Session(stopped(2));
+        assert!(!quiet(stopped, &[agent(2)]));
+    }
+
+    #[test]
+    fn the_fold_line_comes_after_the_rest_and_over_the_quiet_worktrees() {
+        use crate::sidebar::{ItemKey, items};
+        let mut rows = project();
+        rows.extend(["c", "d"].map(|b| worktree(&format!("/{b}"), Some(b), false)));
+        rows.push(session(1, "/c", SessionStatus::Idle {}));
+        let m = model(&rows);
+        let removed = [chasm_protocol::GoneWorktree {
+            worktree: wt("/old"),
+            branch: None,
+        }];
+        let keys = |folds: &Folds| -> Vec<ItemKey> {
+            let shown = Presentation {
+                folds: Some(folds),
+                removed: &removed,
                 ..Presentation::default()
-            },
+            };
+            let f = FocusModel::build(&m, None, shown);
+            items(&f).into_iter().map(|(k, _)| k).skip(1).collect()
+        };
+        let mut listed = vec![
+            ItemKey::Card(wt("/a")),
+            ItemKey::Card(wt("/c")),
+            ItemKey::Former(wt("/old")),
+            ItemKey::Quiet(ProjectId("p".into())),
+        ];
+        assert_eq!(keys(&Folds::default()), listed);
+        listed.extend(["/d", "/b"].map(|p| ItemKey::Card(wt(p))));
+        assert_eq!(keys(&quiet_open()), listed);
+        // Without a quiet one there is no line.
+        let rows = [project(), vec![session(1, "/b", SessionStatus::Idle {})]].concat();
+        let m = model(&rows);
+        let f = FocusModel::build(&m, None, Presentation::default());
+        assert!(
+            !items(&f)
+                .iter()
+                .any(|(k, _)| matches!(k, ItemKey::Quiet(_)))
         );
-        assert_eq!(paths(&all.projects[0])[..3], ["/a", "/e", "/c"]);
     }
 
     #[test]
     fn quiet_worktrees_go_the_most_recent_first() {
-        let committed = |path: &str, branch: &str, ms: Option<i64>| {
+        let with = |path: &str, branch: &str, ms: Option<i64>, uncommitted: u64| {
             let Row::Worktree(w) = worktree(path, Some(branch), false) else {
                 unreachable!()
             };
             Row::Worktree(WorktreeRow {
                 committed_ms: ms,
+                uncommitted: Some(chasm_protocol::DiffStat {
+                    files: uncommitted,
+                    added: 0,
+                    deleted: 0,
+                }),
                 ..w
             })
         };
         let mut rows = vec![project().remove(0), worktree("/a", Some("main"), true)];
         rows.extend([
-            committed("/b", "feat", None),
-            committed("/c", "c", Some(10_000)),
-            committed("/d", "d", Some(50_000)),
-            committed("/e", "e", None),
+            with("/b", "feat", None, 0),
+            with("/c", "c", Some(10_000), 2),
+            with("/d", "d", Some(50_000), 0),
             // Committed long ago, worked in by a session since.
-            committed("/f", "f", Some(20_000)),
-            committed("/g", "g", Some(40_000)),
+            with("/f", "f", Some(20_000), 0),
             Row::Session(SessionSummary {
                 disposition: Some(Disposition::Archived { since_ms: 90_000 }),
                 last_activity_ms: 90_000,
                 ..summary(1, "/f", SessionStatus::Idle {})
             }),
         ]);
-        let m = model(&rows);
         let v = view(vec![("/a", vec![window(1, &[term(1)])])]);
-        let build = |folds: &Folds, selected: Option<&str>, sorting: Sorting| {
-            let selected = selected.map(wt);
-            let p = FocusModel::build(
-                &m,
-                Some(&v),
-                Presentation {
-                    folds: Some(folds),
-                    selected: selected.as_ref(),
-                    sorting,
-                    ..Presentation::default()
-                },
-            )
-            .projects
-            .remove(0);
-            (paths(&p), p.quiet_hidden)
-        };
-        // The three most recent show; those with no known activity go
-        // last, in their order.
-        let folds = Folds::default();
-        let (cards, hidden) = build(&folds, None, Sorting::Manual);
-        assert_eq!(cards, ["/a", "/f", "/d", "/g"]);
-        assert_eq!(hidden, 3);
-        // An arranged order doesn't move quiet ones, nor does sorting by
-        // activity.
-        let mut arranged = Folds::default();
-        let order = ["/b", "/e", "/c"].map(String::from).to_vec();
-        arranged.worktrees.insert(ProjectId("p".into()), order);
-        assert_eq!(build(&arranged, None, Sorting::Manual).0, cards);
-        assert_eq!(build(&folds, None, Sorting::Activity(None)).0, cards);
-        // The selected one takes the last place shown, though the least
-        // recent.
-        let (cards, hidden) = build(&folds, Some("/b"), Sorting::Manual);
-        assert_eq!(cards, ["/a", "/f", "/d", "/b"]);
-        assert_eq!(hidden, 3);
-        // Opened, all of them, the most recent first.
-        let mut open = Folds::default();
-        open.toggle_quiet(&ProjectId("p".into()));
-        let (cards, _) = build(&open, None, Sorting::Manual);
-        assert_eq!(cards, ["/a", "/f", "/d", "/g", "/c", "/e", "/b"]);
+        // Neither an arranged order nor sorting by activity moves them.
+        let mut folds = quiet_open();
+        let order = ["/b", "/c"].map(String::from).to_vec();
+        folds.worktrees.insert(ProjectId("p".into()), order);
+        for sorting in [Sorting::Manual, Sorting::Activity(None)] {
+            let shown = Presentation {
+                folds: Some(&folds),
+                sorting,
+                ..Presentation::default()
+            };
+            let (cards, ..) = quiets(&rows, &v, shown);
+            assert_eq!(cards, ["/a", "/f", "/d", "/c", "/b"]);
+        }
+        let m = model(&rows);
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
+        assert_eq!(f.projects[0].quiet_uncommitted, 1);
     }
 
-    /// A second project, "zeta" at /z, with its main worktree.
     fn zeta() -> Vec<Row> {
         vec![
             Row::Project(ProjectRow {
@@ -2221,7 +2263,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_project_without_live_work_lists_its_worktrees() {
+    fn a_kept_project_without_live_work_lists_its_main_worktree() {
         let rows = project();
         let m = model(&rows);
         let order = [ProjectId("p".into())];
@@ -2237,10 +2279,10 @@ mod tests {
             );
             (f.projects.first()).map(|p| {
                 let paths: Vec<_> = p.cards.iter().map(|c| c.worktree.path.clone()).collect();
-                (p.empty, p.bare(), p.folded, paths)
+                (p.empty, p.bare(), p.folded, paths, p.quiet)
             })
         };
-        let listed = |folded| Some((true, false, folded, vec!["/a".to_owned(), "/b".to_owned()]));
+        let listed = |folded| Some((true, false, folded, vec!["/a".to_owned()], 1));
         assert_eq!(shown(None, &order), listed(false));
         let focus = Folds {
             focused: true,
@@ -2504,7 +2546,8 @@ mod tests {
         let f = FocusModel::build(&m, Some(&v), Presentation::default());
         let cards = &f.projects[0].cards;
         assert_eq!(ls(&cards[0].lines), [L::A(1)]);
-        assert!(cards[1].lines.is_empty());
+        // Nothing runs in /b.
+        assert_eq!((cards.len(), f.projects[0].quiet), (1, 1));
         let snoozed: Vec<_> = f.snoozed.iter().map(|a| a.id).collect();
         assert_eq!(snoozed, [sid(3), sid(4), sid(2)]);
         assert_eq!(f.projects[0].agents().len(), 1);
@@ -3030,7 +3073,9 @@ mod tests {
 
     /// The worktrees of the workers under the card at `path`.
     fn worker_paths(f: &FocusModel, path: &str) -> Vec<String> {
-        (card(f, path).workers.iter())
+        (f.projects[0].cards.iter())
+            .filter(|c| c.worktree.path == path)
+            .flat_map(|c| &c.workers)
             .flat_map(|w| &w.rows)
             .map(|r| r.worktree.path.clone())
             .collect()
@@ -3485,7 +3530,7 @@ mod tests {
             ..Presentation::default()
         };
         let f = FocusModel::build(&m, Some(&v), shown);
-        assert_eq!(paths(&f.projects[0])[..2], ["/b", "/c"]);
+        assert_eq!(paths(&f.projects[0]), ["/a", "/b", "/c"]);
         let f = FocusModel::build(
             &m,
             Some(&v),
@@ -3494,9 +3539,8 @@ mod tests {
                 ..shown
             },
         );
-        assert_eq!(paths(&f.projects[0])[..2], ["/c", "/b"]);
-        // The quiet main worktree stays after those with lines.
-        assert_eq!(paths(&f.projects[0])[2], "/a");
+        // The main worktree, without lines, goes after those with some.
+        assert_eq!(paths(&f.projects[0]), ["/c", "/b", "/a"]);
     }
 
     /// [`active`], never sent a prompt, made at `at`.

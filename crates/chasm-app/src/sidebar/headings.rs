@@ -1092,14 +1092,15 @@ pub(super) fn wait_pill(id: SharedString, text: String) -> Stateful<Div> {
 }
 
 /// The line under a project's cards that shows or hides its quiet
-/// worktrees past the first few.
+/// worktrees. Closed, it says how many of them have uncommitted changes.
 pub(super) fn quiet_toggle(project: &FocusProject, cx: &Ctx) -> Option<Stateful<Div>> {
-    let label = match (project.quiet_open, project.quiet_hidden) {
-        (true, _) => "Fewer".to_owned(),
-        (false, 0) => return None,
-        (false, 1) => "1 more quiet worktree".to_owned(),
-        (false, n) => format!("{n} more quiet worktrees"),
-    };
+    if project.quiet == 0 {
+        return None;
+    }
+    let mut label = crate::fmt::plural(project.quiet, "quiet worktree", "quiet worktrees");
+    if project.quiet_uncommitted > 0 && !project.quiet_open {
+        label += &format!(" · {} uncommitted", project.quiet_uncommitted);
+    }
     let on_toggle = cx.on_event.clone();
     let toggle = project.group.id.clone();
     let chevron = if project.quiet_open {
@@ -1114,6 +1115,14 @@ pub(super) fn quiet_toggle(project: &FocusProject, cx: &Ctx) -> Option<Stateful<
         )
         // Six from the card above, with the body's gap.
         .mt(style::r(2.))
+        .debug_selector({
+            let id = project.group.id.0.clone();
+            move || format!("quiet-{id}")
+        })
+        .relative()
+        .children(crate::dev_control::maybe_target(|| {
+            format!("quiet-{}", project.group.id.0)
+        }))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(SidebarEvent::ToggleQuiet(toggle.clone()), window, cx)
         })

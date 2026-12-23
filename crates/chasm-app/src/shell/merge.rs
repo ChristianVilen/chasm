@@ -661,6 +661,50 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// A worktree with nothing open leaves its project's closed fold while
+    /// a merge of it runs, as the sidebar draws it.
+    #[gpui::test]
+    fn a_merge_keeps_a_quiet_worktree_out_of_its_fold(cx: &mut TestAppContext) {
+        use crate::sidebar::model::tests::worktree;
+        use chasm_protocol::{Op, ServerMsg, SubId};
+        let (_shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |h, _| h.handle(&Topic::Index {}).unwrap());
+        let mut listed = rows(1, 0);
+        listed.push(worktree("p", "/quiet", Some("quiet"), false));
+        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
+        hub.update(cx, |h, cx| {
+            h.apply_events(index_events(handle, true, 0, listed), cx);
+            h.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("quiet-p").is_some());
+        assert!(cx.debug_bounds("worktree-/quiet").is_none());
+        let merge = WorktreeMergeRow {
+            worktree: WorktreeRef {
+                project: ProjectId("p".into()),
+                path: "/quiet".into(),
+            },
+            ..running()
+        };
+        let row = Row::WorktreeMerge(merge);
+        let ends = Op::Remove(row.key());
+        let steps = [(Op::Upsert(Box::new(row)), true), (ends, false)];
+        for (seq, (op, shows)) in (1..).zip(steps) {
+            let msg = ServerMsg::Delta {
+                sub: SubId(1),
+                seq,
+                ops: vec![op],
+            };
+            hub.update(cx, |h, cx| {
+                h.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("worktree-/quiet").is_some(), shows);
+            assert_eq!(cx.debug_bounds("quiet-p").is_none(), shows);
+        }
+    }
+
     #[gpui::test]
     fn workspace_shows_local_and_external_merges_until_they_end(cx: &mut TestAppContext) {
         use chasm_protocol::layout::WorkspaceSelection;

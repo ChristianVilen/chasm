@@ -45,7 +45,7 @@ fn unread(mut row: Row) -> Row {
 
 /// Agent 1 leads workers 2 and 3, in `/w` and `/x`. Agents 4 and 5 share
 /// `/shared`, 6 is in the main checkout and 7 works in `/busy`. `/quiet`
-/// has no agent. The lead's worktree is in view, and the lead is shown.
+/// has no agent and shows, its project's fold open. The lead's worktree is in view, and the lead is shown.
 fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     let (shell, cx) = mount(cx);
     cx.update(|_, cx| {
@@ -81,6 +81,7 @@ fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     cx.run_until_parked();
     shell.update(cx, |s, cx| {
         s.worktree = Some(at("/lead"));
+        s.folds.toggle_quiet(&ProjectId("p".into()));
         cx.notify();
     });
     cx.run_until_parked();

@@ -2520,7 +2520,7 @@ impl Shell {
             let busy = (self.all_projects(cx).projects.iter())
                 .find(|p| p.group.id == project)
                 .and_then(|p| {
-                    (p.cards.iter().find(|c| c.tabs))
+                    (p.cards.iter().find(|c| c.open))
                         .or_else(|| p.cards.iter().find(|c| !c.lines.is_empty()))
                 })
                 .map(|c| c.worktree.clone());

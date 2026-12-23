@@ -21,7 +21,7 @@ const KEY: &str = "focus";
 pub struct Folds {
     /// Projects shown as one line.
     pub folded: BTreeSet<ProjectId>,
-    /// Projects that show every quiet worktree.
+    /// Projects that show their quiet worktrees.
     pub quiet_open: BTreeSet<ProjectId>,
     /// The Snoozed group shows its sessions.
     pub snoozed_open: bool,

@@ -206,6 +206,7 @@ struct Sources {
     strays: crate::resources::StrayShape,
     order: SidebarOrder,
     snoozed_showing: Option<SessionId>,
+    busy: Vec<WorktreeRef>,
     gone: Gone,
 }
 
@@ -220,8 +221,9 @@ self_cell::self_cell!(
 );
 
 /// The `Index` and `Workspace` revision, folds, worktree in view,
-/// worktrees with processes Chasm didn't start, order, and snoozed
-/// session in view that what the sidebar lists is found from.
+/// worktrees with processes Chasm didn't start, order, snoozed session in
+/// view, and worktrees being set up, merged or removed that what the
+/// sidebar lists is found from.
 type ListKey = (
     u64,
     Folds,
@@ -229,6 +231,7 @@ type ListKey = (
     crate::resources::StrayShape,
     SidebarOrder,
     Option<SessionId>,
+    Vec<WorktreeRef>,
 );
 
 /// What the sidebar lists, and the list's rows for it.
@@ -519,6 +522,7 @@ impl SidebarView {
             strays: key.3.clone(),
             order: key.4.clone(),
             snoozed_showing: key.5,
+            busy: key.6.clone(),
             gone: shell.gone.clone(),
         };
         let listing = Listing::new(sources, |s| {
@@ -527,6 +531,7 @@ impl SidebarView {
                 selected: s.worktree.as_ref(),
                 showing: s.snoozed_showing.map(Selection::Agent),
                 strays: &s.strays.0,
+                busy: &s.busy,
                 removed: &s.strays.1,
                 order: s.view.as_ref().map_or(&[], |v| &v.sidebar_projects),
                 worktrees: None,
@@ -615,6 +620,7 @@ impl Shell {
 
     /// The sidebar's projects, cards and lines as the window shows them.
     pub(super) fn focus_model<'a>(&'a self, cx: &'a App) -> FocusModel<'a> {
+        let busy = self.busy_worktrees(cx);
         let view = match self.hub.read(cx).view(&self.workspace) {
             Some((View::Workspace(view), _)) => Some(view),
             _ => None,
@@ -624,6 +630,7 @@ impl Shell {
             selected: self.shown_worktree(),
             showing: self.selected(),
             strays: &self.stray_shape.0,
+            busy: &busy,
             removed: &self.stray_shape.1,
             order: view.map_or(&[], |v| &v.sidebar_projects),
             worktrees: None,
@@ -701,7 +708,7 @@ impl Shell {
     /// hover card. What it lists is found again only when it changes, not
     /// on each frame a pointer rests on a line.
     pub(super) fn peekable(&mut self, session: SessionId, cx: &App) -> bool {
-        let key = self.list_key();
+        let key = self.list_key(cx);
         if self.peekable.key.as_ref() != Some(&key) {
             let focus = self.focus_model(cx);
             let sessions = peek::listed(&focus)
@@ -729,8 +736,16 @@ impl Shell {
         self.peekable.nested.contains(&session)
     }
 
+    /// The worktrees whose lines tell of a setup, merge or removal, in
+    /// order.
+    fn busy_worktrees(&self, cx: &App) -> Vec<WorktreeRef> {
+        let mut busy: Vec<_> = self.worktree_ops(cx).into_keys().collect();
+        busy.sort_unstable_by(|a, b| (&a.project, &a.path).cmp(&(&b.project, &b.path)));
+        busy
+    }
+
     /// What the sidebar's listing is found from, as it is now.
-    fn list_key(&self) -> ListKey {
+    fn list_key(&self, cx: &App) -> ListKey {
         (
             self.sidebar_rev,
             self.folds.clone(),
@@ -738,6 +753,7 @@ impl Shell {
             self.stray_shape.clone(),
             self.sidebar_order(),
             self.snoozed_showing(),
+            self.busy_worktrees(cx),
         )
     }
 
@@ -861,7 +877,7 @@ impl Render for SidebarView {
         };
         let shell = shell.read(cx);
         let inputs = shell.sidebar_inputs(cx);
-        let key = shell.list_key();
+        let key = shell.list_key(cx);
         if self.listed.as_ref().is_none_or(|l| l.key != key) {
             // A snoozed session coming into view shows its row under the
             // closed group's heading, at the list's end: scroll to it.
@@ -2465,6 +2481,11 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_card_pads_its_header_and_lines_alike_however_many_follow(cx: &mut TestAppContext) {
         let (shell, cx, _) = mount_listing(cx, rows_of(2, 3, 0));
+        // Without agents its worktree is quiet: drawn in the open fold.
+        shell.update(cx, |shell, _| {
+            let id = shell.model.projects[0].id.clone();
+            shell.folds.toggle_quiet(&id);
+        });
         let (card, header, _) = card_drawn(&shell, cx, 0);
         let above = header.top() - card.top();
         // Alone, the header sits in the middle of its card.
