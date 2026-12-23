@@ -6,7 +6,8 @@
 //! with `chasm skill merge`. The guide keeps what an agent must know before
 //! it would look further, and points to [`BROWSER`] and [`TERMINAL`] for
 //! the rest on those; [`WATCH`] is how to add a background
-//! watch, which the guide points to as `chasm skill watch`. [`MERGE`],
+//! watch, which the guide points to as `chasm skill watch`, and
+//! [`STATUSBAR`] how to make a status bar item. [`MERGE`],
 //! [`REBASE`], [`PR`], [`WORKTREE`] and [`COORDINATOR_ROLE`] are also what
 //! chasmd puts ahead of a typed `/merge`, `/rebase`, `/pr`, `/worktree` or
 //! `/coordinator`.
@@ -51,9 +52,10 @@ pub const SKILL_MD: &str = concat!(
      running terminals' screen and scrollback. Open local web \
      previews beside your chat, and read, click through and script them \
      to check your work. Set a project's icon in the sidebar. Move this \
-     conversation to another worktree. \
+     conversation to another worktree. Make a status bar item. \
      Use when the user wants to continue in a worktree, \
-     or when the user wants a preview or a project icon, \
+     or when the user wants a preview, a project icon or something shown \
+     in the status bar, \
      mentions other agents, worktrees or terminal tabs, asks what an \
      agent did or said, wants work handed to another agent, or a process \
      should outlive your turn; when a source should be checked periodically, \
@@ -74,6 +76,9 @@ pub const TERMINAL: &str = include_str!("skill_terminal.md");
 
 /// How to add and manage a background watch.
 pub const WATCH: &str = include_str!("skill_watch.md");
+
+/// How to write a program that puts an item in the user's status bar.
+pub const STATUSBAR: &str = include_str!("skill_statusbar.md");
 
 /// The steps a worker follows to merge its own branch.
 pub const MERGE: &str = include_str!("skill_merge.md");

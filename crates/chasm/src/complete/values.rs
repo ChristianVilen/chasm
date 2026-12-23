@@ -188,6 +188,24 @@ impl Ask<'_> {
                     .map(|r| (r.version.to_string(), r.date.unwrap_or_default()))
                     .collect()
             }
+            // From the folder: asking chasmd would start the programs.
+            Values::StatusItem => (crate::statusbar::files(&crate::statusbar::folder().ok()?))
+                .into_iter()
+                .filter(|file| !file.ends_with(".svg"))
+                .map(|file| (file, String::new()))
+                .collect(),
+            Values::StatusPiece => {
+                let name = self.line.value("item")?;
+                let TopicSnapshot::StatusBar { rows } = snapshot(Topic::StatusBar {})? else {
+                    return None;
+                };
+                let picture = rows.into_iter().find_map(|row| match row {
+                    Row::StatusItem(i) if i.file == name || i.name() == name => i.picture,
+                    _ => None,
+                })?;
+                let ids = crate::statusbar::drawn::ids(&picture).into_iter();
+                ids.map(|id| (id.to_owned(), String::new())).collect()
+            }
             Values::DevServer => {
                 let mut found = Vec::new();
                 for job in jobs()? {

@@ -67,6 +67,10 @@ pub enum Values {
     Release,
     DevServer,
     Topic,
+    /// A status bar item by its program's file.
+    StatusItem,
+    /// What can be clicked in the status bar item named.
+    StatusPiece,
     /// For `chasm ctl act`: what a session's live state names.
     Run,
     Turn,
@@ -151,6 +155,9 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
         (["ctl", "session", "info"], "session") => SessionOrCurrent,
         (["ctl", ..], "session") => Session,
         (["ctl", "watch"], "topic") => Topic,
+
+        (["statusbar", _], "item") => StatusItem,
+        (["statusbar", "click"], "id") => StatusPiece,
 
         (["docs"], "page") => DocsPage,
         (["changelog"], "since") => Release,

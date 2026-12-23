@@ -4,6 +4,6 @@
 - group: Getting started
   pages: [getting-started, keyboard-shortcuts]
 - group: Guides
-  pages: [agents, watches, worktrees, terminals, profiles-and-history]
+  pages: [agents, watches, worktrees, terminals, status-bar, profiles-and-history]
 - group: Reference
   pages: [configuration, themes, shell-completion, changelog]

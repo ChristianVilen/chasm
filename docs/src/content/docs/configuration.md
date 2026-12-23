@@ -69,6 +69,13 @@ sidebar:
   hide_project_chevrons: false # true hides the chevrons; click a project's icon to fold it (no effect without project icons)
 ```
 
+Your own [status bar items](/status-bar/) are programs in the `statusbar` folder beside `config.yaml`. List the file names of those that shouldn't run:
+
+```yaml
+status_bar:
+  off: [buildbox.py]         # default: none; `chasm statusbar on|off` edits this
+```
+
 On Linux, Chasm draws its own title bar buttons, border, rounded corners and shadow by default. Set `ui.window_decorations: server` to use your desktop's title bar and frame instead, as on KDE Plasma with Breeze. On Windows, Chasm hides the system title bar by default and draws minimize, maximize and close buttons in its top row. Windows still handles dragging, double-click to maximize, the window menu and snap layouts there. Set `ui.window_decorations: server` to keep the Windows title bar. The `CHASM_WINDOW_DECORATIONS` environment variable (`client` or `server`) overrides the setting. Chasm reads both when it starts, so restart it after changing either. Desktops that only support one kind, such as GNOME, which has no server-side decorations, use that kind whatever you set.
 
 Set `ui.theme` to a theme name or use `system` to switch between `ui.light_theme` and `ui.dark_theme` with the OS. All three settings accept built-in and custom themes. See [Themes](/themes/) for the built-in names and how to make your own.

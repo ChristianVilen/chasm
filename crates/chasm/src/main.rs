@@ -25,6 +25,7 @@ mod pane;
 mod peek;
 mod search;
 mod secret;
+mod statusbar;
 mod terminal;
 mod update;
 mod watch;
@@ -62,6 +63,9 @@ enum Commands {
     /// Show a local web page in a chat split
     #[command(subcommand)]
     Browser(browser::Command),
+    /// List, check and control your own status bar items, the programs in
+    /// the `statusbar` folder
+    Statusbar(statusbar::Statusbar),
     /// Create, list, rebase, merge and remove worktrees, and restore removed
     /// ones
     #[command(subcommand)]
@@ -76,6 +80,7 @@ enum Commands {
     /// page beside a chat, `terminal` for running commands in terminals,
     /// `coordinator` for running work across agents,
     /// `watch` for adding a background watch,
+    /// `statusbar` for making a status bar item,
     /// `merge`, `rebase` or `pr` for working on the current branch,
     /// `worktree` for starting tasks in new worktrees
     Skill {
@@ -136,6 +141,7 @@ enum SkillTopic {
     Terminal,
     Coordinator,
     Watch,
+    Statusbar,
     Merge,
     Rebase,
     Pr,
@@ -216,6 +222,7 @@ fn run() -> Result<ExitCode> {
                 Some(SkillTopic::Terminal) => chasm_core::skill::TERMINAL,
                 Some(SkillTopic::Coordinator) => chasm_core::skill::COORDINATOR,
                 Some(SkillTopic::Watch) => chasm_core::skill::WATCH,
+                Some(SkillTopic::Statusbar) => chasm_core::skill::STATUSBAR,
                 Some(SkillTopic::Merge) => chasm_core::skill::MERGE,
                 Some(SkillTopic::Rebase) => chasm_core::skill::REBASE,
                 Some(SkillTopic::Pr) => chasm_core::skill::PR,
@@ -265,6 +272,7 @@ fn run() -> Result<ExitCode> {
             browser::run(&paths, cmd)?;
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Statusbar(args) => statusbar::run(&paths, args),
         Commands::Worktree(w) => Ok(exit_code(worktree::run_user(&paths, w)?)),
         Commands::Config(c) => Ok(exit_code(config::run(&paths, c)?)),
     }
@@ -294,6 +302,7 @@ mod tests {
             chasm_core::skill::TERMINAL,
             chasm_core::skill::COORDINATOR,
             chasm_core::skill::WATCH,
+            chasm_core::skill::STATUSBAR,
             chasm_core::skill::MERGE,
             chasm_core::skill::REBASE,
             chasm_core::skill::PR,

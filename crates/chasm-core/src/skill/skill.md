@@ -152,6 +152,11 @@ simple, bold shape on a filled, rounded background, without text, as it is
 drawn 18 px wide on light and dark. Chasm keeps a copy, so run the command
 again after editing the file.
 
+### Status bar item
+
+To show something in the user's status bar when they ask for it (a server's
+state, disk space, a job's progress), run `chasm skill statusbar` first.
+
 ### Colour theme
 
 To make or convert a colour theme when the user asks for one, run
