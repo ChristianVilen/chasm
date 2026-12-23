@@ -30,7 +30,7 @@ mod edit;
 mod link_diff;
 #[cfg(target_os = "linux")]
 pub(crate) use desktop::open_url;
-pub(crate) use relaunch::typed_in;
+pub(crate) use relaunch::{leave_answers, typed_in};
 mod former;
 mod github;
 #[cfg(test)]

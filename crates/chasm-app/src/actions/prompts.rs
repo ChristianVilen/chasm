@@ -50,6 +50,9 @@ pub struct Pending {
     /// arrive before `Live` reports the turn it starts, which this waits
     /// for.
     before: Option<Option<TurnId>>,
+    /// A steer that went out while a turn ran: it joins that turn and
+    /// starts none.
+    joins: bool,
 }
 
 /// What decides, besides `Live`, whether a prompt goes out now.
@@ -151,6 +154,7 @@ impl Prompts {
             recovering: false,
             out: None,
             before: None,
+            joins: false,
         });
     }
 
@@ -200,6 +204,7 @@ impl Prompts {
                 recovering: false,
                 out: None,
                 before: Some(live.state.last_turn),
+                joins: !matches!(live.state.turn, TurnState::Idle {}),
             });
         }
         let idle = matches!(live.state.turn, TurnState::Idle {});
@@ -210,9 +215,12 @@ impl Prompts {
         // A run that ended before a prompt was sent is resumed to take it.
         let run_ended = |p: &Pending| ended_at.is_some_and(|at| at >= p.sent_ms);
         list.retain_mut(|p| {
+            if p.before.is_none() {
+                p.joins = !idle && p.mode == SendMode::Steer;
+            }
             let before = *p.before.get_or_insert(live.state.last_turn);
             if echoed(p.id) {
-                return idle && live.state.last_turn == before && !run_ended(p);
+                return idle && !p.joins && live.state.last_turn == before && !run_ended(p);
             }
             let row = p.row(live);
             if p.queued(live).is_some() || row.is_some() {
@@ -405,6 +413,22 @@ mod tests {
         running(&mut l, 1);
         p.reconcile(session(), &l, GATE, |a| a == id);
         assert!(p.sessions.is_empty(), "its turn runs");
+    }
+
+    /// A steer's echo can arrive together with the end of the turn it went
+    /// into, as when the turn waited on the user.
+    #[test]
+    fn a_steer_echoed_as_its_turn_ends_is_dropped() {
+        let mut p = Prompts::default();
+        let mut l = live();
+        running(&mut l, 1);
+        l.state.last_turn = Some(turn(1));
+        let id = add(&mut p, SendMode::Steer);
+        p.taken(id);
+        assert_eq!(step(&mut p, &l), [id]);
+        ended(&mut l, 1);
+        p.reconcile(session(), &l, GATE, |a| a == id);
+        assert!(p.sessions.is_empty());
     }
 
     /// The turn it went into ended, or its run did, without the agent

@@ -8,7 +8,7 @@ use gpui::{App, Context};
 use serde::{Deserialize, Serialize};
 
 use super::ChatView;
-use super::dock::{Form, Picks};
+use super::dock::{Form, Picks, Reply};
 
 /// Answers to a session's open requests and questions, none of them sent.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -18,6 +18,8 @@ pub struct KeptAnswers {
     forms: Vec<(RequestId, Form)>,
     /// The feedback a denial is to carry.
     feedback: Vec<(RequestId, String)>,
+    /// What was sent to requests still open.
+    replied: Vec<(RequestId, Reply)>,
     /// By question, the answers to the ones asked inline.
     inline: HashMap<String, String>,
     /// The blank session was to start in a new worktree.
@@ -36,7 +38,10 @@ impl ChatView {
             .filter(|(_, picks)| picks.iter().any(|p| !p.is_empty()))
             .map(|(id, picks)| (id.clone(), picks.clone()));
         let forms = (self.forms.iter())
-            .filter(|(_, form)| form.open.is_some() || form.own.iter().any(|a| !a.is_blank()))
+            .filter(|(_, form)| {
+                let mut typed = form.own.iter().chain(&form.aside);
+                form.open.is_some() || typed.any(|a| !a.is_blank())
+            })
             .map(|(id, form)| (id.clone(), form.clone()));
         let kept = KeptAnswers {
             picks: picks.collect(),
@@ -44,18 +49,35 @@ impl ChatView {
             feedback: (self.denial_feedback.iter())
                 .map(|(id, editor)| (id.clone(), editor.read(cx).text().to_owned()))
                 .collect(),
+            replied: (self.replied.iter())
+                .map(|(id, reply)| (id.clone(), reply.clone()))
+                .collect(),
             inline,
             worktree: self.kept_worktree_form(cx),
         };
         (kept != KeptAnswers::default()).then_some(kept)
     }
 
-    /// Takes up what [`Self::kept_answers`] gave in an earlier process.
-    /// Answers to requests no longer open go once the session's state is
-    /// known, as they do in a chat that stays.
+    /// Leaves the answers being written for the session's next chat, as
+    /// this one closes. The form of a new worktree goes with the chat.
+    pub(crate) fn leave_answers(&self, cx: &mut App) {
+        let answers = self.kept_answers(cx).map(|kept| KeptAnswers {
+            worktree: None,
+            ..kept
+        });
+        if let Some(answers) = answers.filter(|a| *a != KeptAnswers::default()) {
+            crate::kept::leave_answers(self.session, answers, cx);
+        }
+    }
+
+    /// Takes up what [`Self::kept_answers`] gave in an earlier process, or
+    /// [`Self::leave_answers`] in an earlier chat. Text typed for requests
+    /// no longer open is given back once the session's state is known, as
+    /// it is in a chat that stays.
     pub(super) fn restore_answers(&mut self, kept: KeptAnswers, cx: &mut Context<Self>) {
         self.picks.extend(kept.picks);
         self.forms.extend(kept.forms);
+        self.replied.extend(kept.replied);
         for (id, text) in kept.feedback {
             let editor = super::approval::card_editor(&text, cx);
             self.denial_feedback.insert(id, editor);

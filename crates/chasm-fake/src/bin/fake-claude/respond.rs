@@ -333,6 +333,8 @@ struct Agent<'a, W: Write> {
     /// Numbers ids, so each turn's are new.
     n: u64,
     open: Option<Open>,
+    /// Prompts read while a request is open.
+    steers: Vec<Value>,
     /// The `uuid` of the prompt that started the last turn.
     prompt: Option<Value>,
     /// Whether the last rate limit status was `rejected`.
@@ -522,6 +524,7 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
         process: n,
         n: n as u64 * 1_000_000,
         open: None,
+        steers: Vec::new(),
         prompt: None,
         rejected: false,
         mcp_fixture: false,
@@ -638,6 +641,30 @@ impl<W: Write> Agent<'_, W> {
         writeln!(file, "{frame}").unwrap();
     }
 
+    /// The echo of prompt `frame`, with `content` as claude records it.
+    fn replay(&self, frame: &Value, content: Value) -> Value {
+        let mut replay = json!({
+            "type": "user",
+            "message": {"role": "user", "content": content},
+            "session_id": self.sid,
+            "parent_tool_use_id": null,
+            "isReplay": true,
+        });
+        if let Some(uuid) = frame.get("uuid") {
+            replay["uuid"] = uuid.clone();
+        }
+        replay
+    }
+
+    /// Takes the steers that waited on a request into its turn.
+    fn take_steers(&mut self) {
+        for frame in std::mem::take(&mut self.steers) {
+            self.record(&frame);
+            let replay = self.replay(&frame, frame["message"]["content"].clone());
+            self.emit(replay);
+        }
+    }
+
     fn prompt(&mut self, frame: &Value) {
         let content = &frame["message"]["content"];
         let text = match content {
@@ -668,6 +695,11 @@ impl<W: Write> Agent<'_, W> {
                 _ => {}
             }
         }
+        // Claude takes up a steer once the tool call it waits on is over.
+        if matches!(self.open, Some(Open::Request { .. })) {
+            self.steers.push(frame.clone());
+            return;
+        }
         self.mcp_fixture |= text == "MCP fixture";
         self.record(frame);
         // A typed skill echoes as claude records it.
@@ -680,16 +712,7 @@ impl<W: Write> Agent<'_, W> {
             )),
             None => content.clone(),
         };
-        let mut replay = json!({
-            "type": "user",
-            "message": {"role": "user", "content": echoed},
-            "session_id": self.sid,
-            "parent_tool_use_id": null,
-            "isReplay": true,
-        });
-        if let Some(uuid) = frame.get("uuid") {
-            replay["uuid"] = uuid.clone();
-        }
+        let replay = self.replay(frame, echoed);
         // A steer joins the open turn.
         if let Some(open) = &self.open {
             let working = matches!(open, Open::Work { .. });
@@ -1323,6 +1346,10 @@ impl<W: Write> Agent<'_, W> {
             json!({"subtype": "error_during_execution", "is_error": true,
             "terminal_reason": "aborted_tools"}),
         );
+        // Those that waited on the request start turns of their own.
+        for frame in std::mem::take(&mut self.steers) {
+            self.prompt(&frame);
+        }
     }
 
     /// A `get_context_usage` answer, in claude's shape: a fixed system
@@ -1426,6 +1453,7 @@ impl<W: Write> Agent<'_, W> {
                 answers => format!("The user answered: {answers}"),
             };
             self.tool_result(&tool, &output, false);
+            self.take_steers();
             if let Some(work) = then {
                 self.open = Some(Open::Work { tool: work });
                 return;
@@ -1434,6 +1462,7 @@ impl<W: Write> Agent<'_, W> {
         } else {
             let message = answer["message"].as_str().unwrap_or("Denied");
             self.tool_result(&tool, message, true);
+            self.take_steers();
             // Feedback on a plan: claude stays in plan mode, revises the
             // plan by it and asks again, in the same turn.
             if name == "ExitPlanMode" && message != chasm_model::DENIED_WITHOUT_MESSAGE {

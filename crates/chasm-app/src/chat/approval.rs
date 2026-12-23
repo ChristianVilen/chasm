@@ -66,6 +66,7 @@ impl ChatView {
     ) -> bool {
         self.pick_timer = None;
         let session = self.session;
+        let reply = super::dock::Reply::Denial(message.clone());
         let action = Action::Deny {
             session,
             request: request.clone(),
@@ -79,6 +80,7 @@ impl ChatView {
             })
             .is_some();
         if sent {
+            self.replied.insert(request.clone(), reply);
             self.note_answer(request, super::dock::Outcome::Denied, cx);
         }
         sent

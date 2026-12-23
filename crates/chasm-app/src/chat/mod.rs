@@ -169,6 +169,9 @@ pub struct ChatView {
     picks: HashMap<RequestId, dock::Picks>,
     /// Optional feedback for each open Claude approval, separate from the composer.
     denial_feedback: HashMap<RequestId, Entity<Editor>>,
+    /// What was sent to open requests, to give its text back if chasmd
+    /// refuses it.
+    replied: HashMap<RequestId, dock::Reply>,
     /// Approvals whose answer was sent, until their requests close.
     answered: HashMap<RequestId, (chasm_model::OpenRequest, dock::Outcome)>,
     /// The approval card that has just closed and is on its way out.
@@ -619,6 +622,10 @@ impl ChatView {
                 this.dirty = true;
                 this.unreconciled = true;
             }
+            // A reply's result settles the text typed for its request.
+            if shown.busy != this.actions_shown.busy {
+                this.unreconciled = true;
+            }
             this.actions_shown = shown;
             // A read-only chat shows no editor; it catches up once shown.
             if this.mode != Mode::ReadOnly {
@@ -750,6 +757,7 @@ impl ChatView {
             kept_inline: HashMap::new(),
             kept_form: None,
             denial_feedback: HashMap::new(),
+            replied: HashMap::new(),
             answered: HashMap::new(),
             leaving: None,
             approval_keys: Default::default(),

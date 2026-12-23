@@ -15,6 +15,19 @@ pub(crate) fn typed_in(window: &Window, cx: &App) -> Unsaved {
         .unwrap_or_default()
 }
 
+/// Leaves the answers being written in `window`, which closes, for the
+/// next window's chats.
+pub(crate) fn leave_answers(window: &Window, cx: &mut App) {
+    let Some(root) = window.root::<Root>().flatten() else {
+        return;
+    };
+    let shell = root.read(cx).shell().clone();
+    let chats: Vec<_> = shell.read(cx).mounted_chats().cloned().collect();
+    for chat in chats {
+        chat.update(cx, |chat, cx| chat.leave_answers(cx));
+    }
+}
+
 impl Shell {
     pub(super) fn mounted_chats(&self) -> impl Iterator<Item = &Entity<ChatView>> {
         (self.slots.values().filter_map(|slot| slot.chat.as_ref())).chain(self.loose_chat.as_ref())

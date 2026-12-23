@@ -1,5 +1,6 @@
 //! What is typed in the app and not with chasmd, kept on disk while the
-//! app starts itself again ([`crate::relaunch`]): the composers' unsaved
+//! app starts itself again ([`crate::relaunch`]), and the answers of a
+//! chat that closes until its session's next one: the composers' unsaved
 //! drafts, actions chasmd hasn't acknowledged, answers being written to an
 //! agent's questions, and comments on a worktree's changes.
 //!
@@ -139,6 +140,19 @@ pub fn take_answers(session: SessionId, cx: &mut App) -> Option<KeptAnswers> {
         this.rewrite();
         Some(answers)
     })
+}
+
+/// Leaves `answers` for the next chat of `session`, in this process or
+/// another.
+pub fn leave_answers(session: SessionId, answers: KeptAnswers, cx: &mut App) {
+    let Some(kept) = global(cx) else {
+        return;
+    };
+    kept.update(cx, |this, _| {
+        this.left.answers.retain(|(s, _)| *s != session);
+        this.left.answers.push((session, answers));
+        this.rewrite();
+    });
 }
 
 /// The comments left for the changes panel, which has them from now on.

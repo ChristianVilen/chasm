@@ -98,7 +98,7 @@ pub struct ChatShown {
     error: Option<String>,
     notice: Option<String>,
     /// In order, without marking the session seen, which no chat shows.
-    busy: Vec<Busy>,
+    pub busy: Vec<Busy>,
     pub prompts: Vec<prompts::Pending>,
 }
 
@@ -111,6 +111,8 @@ pub struct Actions {
     /// sessions' `Live` closes them: answered, they are not answered
     /// again.
     answered: HashSet<(SessionId, RequestId)>,
+    /// Requests whose latest reply chasmd refused.
+    refused: HashSet<(SessionId, RequestId)>,
     /// Why the session's last action failed, until its next one.
     notices: HashMap<SessionId, String>,
     /// The latest turn marked seen, being marked or refused.
@@ -168,6 +170,7 @@ impl Actions {
                 prompts: Prompts::default(),
                 busy: HashMap::new(),
                 answered: HashSet::new(),
+                refused: HashSet::new(),
                 notices: HashMap::new(),
                 seen: HashMap::new(),
                 timer: None,
@@ -273,6 +276,42 @@ impl Actions {
     pub fn request_busy(&self, session: SessionId, request: &RequestId) -> bool {
         self.is_busy(&Busy::Request(session, request.clone()))
             || self.answered.contains(&(session, request.clone()))
+    }
+
+    /// Whether chasmd refused the latest reply to `request`.
+    pub fn reply_refused(&self, session: SessionId, request: &RequestId) -> bool {
+        self.refused.contains(&(session, request.clone()))
+    }
+
+    /// Keeps `text` and `attachments` that were typed for something other
+    /// than a prompt and not sent: as the session's draft if `compose` and
+    /// it has none, else as a stashed draft.
+    pub fn give_back(
+        &mut self,
+        session: SessionId,
+        text: String,
+        attachments: Vec<Attachment>,
+        compose: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if text.trim().is_empty() && attachments.is_empty() {
+            return;
+        }
+        let blank = self.draft(session).is_none_or(DraftMachine::is_blank);
+        if compose && blank && !self.importing(session) {
+            self.edited(session, &text, cx);
+            self.set_attachments(session, attachments, cx);
+            self.flush(session, cx);
+            return;
+        }
+        let action = Action::StashDraft {
+            session,
+            text,
+            attachments,
+            consumes_draft_rev: None,
+        };
+        self.hub.update(cx, |hub, _| hub.act(action));
+        cx.notify();
     }
 
     /// Forgets the answers taken to requests of `session` not in `open`.
@@ -672,6 +711,9 @@ impl Actions {
         {
             self.prompts.remove(*session, *prompt);
         }
+        if let Busy::Request(session, request) = &what {
+            self.refused.remove(&(*session, request.clone()));
+        }
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.busy.insert(id, what);
         cx.notify();
@@ -883,6 +925,9 @@ impl Actions {
                 Busy::Seen(_) => {}
                 what => {
                     self.prompts.remove(what.session(), acked.id);
+                    if let Busy::Request(session, request) = &what {
+                        self.refused.insert((*session, request.clone()));
+                    }
                     self.notices
                         .insert(what.session(), capitalized(&describe(reason)));
                 }
@@ -1102,7 +1147,7 @@ impl Actions {
             }
         }
         let handle = window.window_handle();
-        actions.update(cx, |this, cx| {
+        let close = actions.update(cx, |this, cx| {
             if this.closing {
                 return false;
             }
@@ -1133,12 +1178,19 @@ impl Actions {
                     })
                     .unwrap_or(true);
                 if close {
-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    let _ = handle.update(cx, |_, window, cx| {
+                        crate::shell::leave_answers(window, cx);
+                        window.remove_window();
+                    });
                 }
             })
             .detach();
             false
-        })
+        });
+        if close {
+            crate::shell::leave_answers(window, cx);
+        }
+        close
     }
 }
 

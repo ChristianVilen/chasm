@@ -9358,6 +9358,70 @@ fn asked(live: &Live, session: SessionId) -> RequestId {
         .clone()
 }
 
+/// A message sent while Claude waits on several questions is stored at
+/// once and reaches Claude in the same turn, after the answers or the
+/// refusal, neither of which it changes.
+#[test]
+fn a_message_sent_beside_open_questions_follows_their_answers() {
+    for answered in [true, false] {
+        let live = Live::new(&["### respond"]);
+        let (session_id, _) = live.new_session();
+        let session: SessionId = session_id.parse().unwrap();
+        let mut app = App::new(&live);
+        assert_eq!(app.act(send(session, "form", SendMode::Queue)), done(None));
+        let request = asked(&live, session);
+        let text = "> each version\n\nNot sure about this";
+        assert_eq!(app.act(send(session, text, SendMode::Steer)), done(None));
+        let stored: i64 = (live.env.db())
+            .query_row(
+                "SELECT count(*) FROM prompts WHERE session_id = ?1 AND text = ?2",
+                [&session_id, text],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, 1);
+        let open = &live.live_state(&session_id).open_requests[0];
+        let chasm_model::Request::Question { questions } = &open.req else {
+            panic!("{open:?}");
+        };
+        let reply = match answered {
+            true => Action::Answer {
+                session,
+                request,
+                answers: (questions.iter())
+                    .map(|q| chasm_protocol::QuestionAnswer {
+                        question: q.question.clone(),
+                        labels: vec![q.options[0].label.clone()],
+                        text: None,
+                    })
+                    .collect(),
+                from: None,
+            },
+            false => Action::Deny {
+                session,
+                request,
+                message: None,
+                from: None,
+            },
+        };
+        assert_eq!(app.act(reply), done(None));
+        wait_until("the turn to end", || {
+            live.live_state(&session_id).turn == TurnState::Idle {}
+        });
+        let state = live.live_state(&session_id);
+        assert_eq!(state.last_turn.map(|t| t.n), Some(1), "one turn");
+        let timeline = live.timeline(&session_id);
+        assert_eq!(user_texts(&timeline), ["form", text]);
+        let request = timeline.iter().find_map(|(_, i)| match &i.body {
+            ItemBody::Request { resolution, .. } => resolution.clone(),
+            _ => None,
+        });
+        let request = format!("{request:?}");
+        assert_eq!(request.contains("ubuntu-latest"), answered, "{request}");
+        assert!(!request.contains("Not sure"), "{request}");
+    }
+}
+
 /// A delete Claude's safety check flags while Claude bypasses permissions
 /// goes back to Claude, which writes it another way in the same turn. The
 /// user is never asked.

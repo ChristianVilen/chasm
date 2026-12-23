@@ -188,8 +188,11 @@ impl ChatView {
                 false => line.mt(style::r(6.)),
             }
         };
-        let waiting = matches!(key, RowKey::Item(ScopeId::Main {}, id) if self.steer_clocks.get(id).is_some_and(Option::is_none));
-        let clock = || {
+        let waiting = match key {
+            RowKey::Item(ScopeId::Main {}, id) => self.waits_on(id, cx),
+            _ => None,
+        };
+        let clock = |why: &'static str| {
             div()
                 .id("steer-clock")
                 .debug_selector(|| "steer-clock".to_owned())
@@ -198,12 +201,12 @@ impl ChatView {
                 .bottom(style::r(11.))
                 .size(style::icon::I14)
                 .child(icon(Icon::Clock, style::icon::I14).text_color(style::muted()))
-                .tooltip_beside(|_, cx| crate::tooltip::text("Waiting for Codex", cx))
+                .tooltip_beside(move |_, cx| crate::tooltip::text(why, cx))
         };
         let bubble = prompt_bubble(kind)
             .debug_selector(|| "prompt-bubble".to_owned())
             .relative()
-            .children(waiting.then(clock))
+            .children(waiting.map(clock))
             .children(head.map(|head| aside(head, true)))
             .children(body)
             .children(foot.map(|foot| aside(foot, false)))
@@ -347,11 +350,11 @@ impl ChatView {
             .gap(style::space::S6)
             .children(sender)
             .children(thumbnails.map(|chips| {
-                if waiting && full.is_empty() {
+                if let Some(why) = waiting.filter(|_| full.is_empty()) {
                     div()
                         .relative()
                         .child(chips)
-                        .child(clock())
+                        .child(clock(why))
                         .into_any_element()
                 } else {
                     chips
@@ -662,11 +665,22 @@ impl ChatView {
             .child(copy)
             .children(edit)
             // The clock occupies the timestamp's space without moving the actions.
-            .child(action_time(item.at_ms).when(
-                self.steer_clocks.get(&item.id).is_some_and(Option::is_none),
-                |d| d.invisible(),
-            ))
+            .child(
+                action_time(item.at_ms)
+                    .when(self.waits_on(&item.id, cx).is_some(), |d| d.invisible()),
+            )
             .into_any_element()
+    }
+
+    /// What prompt `id`, sent into the running turn, waits for before the
+    /// agent takes it up, if it does.
+    fn waits_on(&self, id: &chasm_model::ItemId, cx: &App) -> Option<&'static str> {
+        if self.steer_clocks.get(id).is_some_and(Option::is_none) {
+            return Some("Waiting for Codex");
+        }
+        let sent =
+            |p: &crate::actions::prompts::Pending| chasm_model::ItemId::for_action(p.id) == *id;
+        (self.asking(cx) && self.sent.iter().any(sent)).then_some("Waiting for your answer")
     }
 
     /// Whether the rewind `notice` shows can be undone: nothing was sent

@@ -289,6 +289,7 @@ impl Shell {
                 self.departures.insert(chat.session(), at);
             }
         });
+        chat.update(cx, |chat, cx| chat.leave_answers(cx));
     }
 
     /// A chat of `session`, whose requests for a terminal open one in a

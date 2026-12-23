@@ -102,6 +102,48 @@ pub(super) struct Form {
     /// Each question's answer in the user's own words: what the composer
     /// holds while it answers that question.
     pub own: Vec<OwnAnswer>,
+    /// By question, own answers an option was picked over. "Something
+    /// else" takes one up again.
+    #[serde(default)]
+    pub aside: Vec<OwnAnswer>,
+}
+
+impl Form {
+    fn aside_mut(&mut self, qi: usize) -> &mut OwnAnswer {
+        if self.aside.len() <= qi {
+            self.aside.resize(qi + 1, OwnAnswer::default());
+        }
+        &mut self.aside[qi]
+    }
+
+    /// Puts question `qi`'s own answer aside.
+    fn put_aside(&mut self, qi: usize) {
+        if let Some(own) = self.own.get_mut(qi) {
+            let own = std::mem::take(own);
+            self.aside_mut(qi).add(own);
+        }
+    }
+
+    /// The own answer to question `qi` put aside, to take up again, if the
+    /// question has no other.
+    fn take_aside(&mut self, qi: usize) -> Option<OwnAnswer> {
+        if self.own.get(qi).is_some_and(|o| !o.is_blank()) {
+            return None;
+        }
+        (self.aside.get_mut(qi))
+            .filter(|a| !a.is_blank())
+            .map(std::mem::take)
+    }
+}
+
+/// What was sent to a request, until the request closes or chasmd refuses
+/// it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) enum Reply {
+    /// The form's answers.
+    Answers,
+    /// A denial, with the feedback it carried.
+    Denial(Option<String>),
 }
 
 /// A form question's answer in the user's own words, as typed and
@@ -117,6 +159,16 @@ pub(super) struct OwnAnswer {
 }
 
 impl OwnAnswer {
+    /// Adds `other` after this answer.
+    fn add(&mut self, other: OwnAnswer) {
+        if self.text.trim().is_empty() {
+            self.text = other.text;
+        } else if !other.text.trim().is_empty() {
+            self.text = format!("{}\n\n{}", self.text.trim_end(), other.text);
+        }
+        self.attachments.extend(other.attachments);
+    }
+
     pub(super) fn is_blank(&self) -> bool {
         self.text.trim().is_empty() && self.attachments.is_empty()
     }
@@ -1344,14 +1396,19 @@ impl ChatView {
     }
 
     /// Has the composer write the own answer to question `qi`.
-    fn write_own(
+    pub(super) fn write_own(
         &mut self,
         request: &RequestId,
         qi: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.forms.entry(request.clone()).or_default().open = Some(qi);
+        let form = self.forms.entry(request.clone()).or_default();
+        form.open = Some(qi);
+        if let Some(own) = form.take_aside(qi) {
+            *self.own_mut(request, qi) = own;
+            self.own_replaces_pick(request, qi, cx);
+        }
         let focus = self.editor.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -1361,7 +1418,7 @@ impl ChatView {
     /// single-choice question answers it, at once from a click, or from a
     /// key once the pick has shown; otherwise a single choice replaces the
     /// question's pick and a multiple choice is toggled.
-    fn pick(
+    pub(super) fn pick(
         &mut self,
         request: &RequestId,
         questions: &[Question],
@@ -1374,6 +1431,9 @@ impl ChatView {
         self.pick_timer = None;
         let single = questions.len() == 1 && !questions[0].multi_select;
         if single && !from_key {
+            if let Some(form) = self.forms.get_mut(request) {
+                form.put_aside(qi);
+            }
             self.answer(request, questions, vec![vec![label]], cx);
             return;
         }
@@ -1398,9 +1458,7 @@ impl ChatView {
                 form.open = Some(qi);
             } else {
                 // A pick replaces the question's own answer, and moves on.
-                if let Some(own) = form.own.get_mut(qi) {
-                    *own = OwnAnswer::default();
-                }
+                form.put_aside(qi);
                 form.open = None;
             }
         } else if !questions[qi].multi_select
@@ -1408,9 +1466,7 @@ impl ChatView {
         {
             // On a card, a pick replaces the question's own answer, and
             // the composer goes back to the follow-up.
-            if let Some(own) = form.own.get_mut(qi) {
-                *own = OwnAnswer::default();
-            }
+            form.put_aside(qi);
             if form.open == Some(qi) {
                 form.open = None;
             }
@@ -1587,6 +1643,7 @@ impl ChatView {
             })
             .is_some()
         {
+            self.replied.insert(request.clone(), Reply::Answers);
             self.dismiss_new();
         }
     }
@@ -1909,7 +1966,8 @@ impl ChatView {
         }
     }
 
-    /// Forgets drafts and picks of requests no longer open.
+    /// Forgets the picks of requests no longer open, and gives back what
+    /// was typed for them and not sent.
     pub(super) fn prune_requests(
         &mut self,
         open: &[OpenRequest],
@@ -1917,6 +1975,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.picks.retain(|id, _| open.iter().any(|r| r.id == *id));
+        self.settle_replies(open, window, cx);
         let session = self.session;
         (self.actions).update(cx, |a, _| a.closed_requests(session, open));
         let closed: Vec<RequestId> = (self.answered.keys())
@@ -1932,14 +1991,84 @@ impl ChatView {
                 });
             }
         }
-        self.forms.retain(|id, _| open.iter().any(|r| r.id == *id));
-        self.denial_feedback.retain(|id, editor| {
-            let keep = open.iter().any(|r| r.id == *id);
-            if !keep && editor.focus_handle(cx).is_focused(window) {
+    }
+
+    /// Gives back the text typed for requests that closed without taking
+    /// it: answered elsewhere, cancelled, or denied. What chasmd refused
+    /// counts as not sent, so a request with a reply on its way waits for
+    /// the result.
+    fn settle_replies(
+        &mut self,
+        open: &[OpenRequest],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut ids: Vec<RequestId> = (self.forms.keys())
+            .chain(self.denial_feedback.keys())
+            .chain(self.replied.keys())
+            .cloned()
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let closed = !open.iter().any(|r| r.id == id);
+            if closed
+                && let Some(editor) = self.denial_feedback.get(&id)
+                && editor.focus_handle(cx).is_focused(window)
+            {
                 window.focus(&self.editor.focus_handle(cx), cx);
             }
-            keep
+            let actions = self.actions.read(cx);
+            if actions.is_busy(&Busy::Request(self.session, id.clone())) {
+                continue;
+            }
+            let refused = actions.reply_refused(self.session, &id);
+            if !closed && !refused {
+                continue;
+            }
+            let reply = self.replied.remove(&id);
+            let taken = reply.as_ref().filter(|_| !refused);
+            // Feedback typed in the approval's card is still there.
+            if refused
+                && !self.denial_feedback.contains_key(&id)
+                && let Some(Reply::Denial(Some(text))) = &reply
+            {
+                self.give_back(text.clone(), Vec::new(), true, cx);
+            }
+            if !closed {
+                continue;
+            }
+            if let Some(form) = self.forms.remove(&id) {
+                let answered = taken == Some(&Reply::Answers);
+                let mut unsent = OwnAnswer::default();
+                let own = form.own.into_iter().filter(|_| !answered);
+                own.chain(form.aside).for_each(|o| unsent.add(o));
+                self.give_back(unsent.text, unsent.attachments, !answered, cx);
+            }
+            if let Some(editor) = self.denial_feedback.remove(&id) {
+                let text = editor.read(cx).text().to_owned();
+                let sent = matches!(taken, Some(Reply::Denial(Some(t))) if t == text.trim());
+                if !sent {
+                    self.give_back(text, Vec::new(), true, cx);
+                }
+            }
+        }
+    }
+
+    /// Puts typed text no request took where the user finds it: in the
+    /// composer if `compose` and it is empty, else with the stashed drafts.
+    fn give_back(
+        &mut self,
+        text: String,
+        attachments: Vec<chasm_model::Attachment>,
+        compose: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.session;
+        (self.actions).update(cx, |a, cx| {
+            a.give_back(session, text, attachments, compose, cx)
         });
+        self.sync_editor(cx);
     }
 
     /// The form keys answer now, and its questions.
@@ -2071,15 +2200,21 @@ impl ChatView {
             let made = made.await;
             this.update(cx, |this, cx| {
                 if this.open_question(&request, qi, cx).is_none() {
+                    // Its text went back to the composer, if it had any.
+                    let session = this.session;
+                    this.actions.update(cx, |a, cx| {
+                        a.queue_import(session, gpui::Task::ready(made), cx)
+                    });
                     return;
                 }
                 let mut failed = Vec::new();
-                let own = this.own_mut(&request, qi);
-                // A pick since replaced the answer the files were for.
+                let mut own = this.own_mut(&request, qi);
                 if own.importing == 0 {
-                    return;
+                    // A pick since replaced the answer the files were for.
+                    own = this.forms.entry(request.clone()).or_default().aside_mut(qi);
+                } else {
+                    own.importing -= 1;
                 }
-                own.importing -= 1;
                 for result in made {
                     match result {
                         Ok(a) => own.attachments.push(a),
@@ -2116,11 +2251,16 @@ impl ChatView {
     }
 
     /// A follow-up sent while the agent waits on a request goes to that
-    /// request first. It answers an open question in the user's own
-    /// words, or declines one that takes only its options. It denies an
+    /// request first. It answers a question asked alone in the user's own
+    /// words, or declines one that takes only its options. Beside several
+    /// questions it is none's answer and goes as a prompt. It denies an
     /// open approval; for Claude its text is the denial's feedback.
     /// Whether that took the follow-up; if not, it still goes as a prompt.
     pub(super) fn follow_up_to_request(&mut self, cx: &mut Context<Self>) -> bool {
+        // It stays in the composer while nothing can be sent.
+        if !self.hub.read(cx).state().can_act() {
+            return false;
+        }
         let Some(live) = self.live_ref(cx) else {
             return false;
         };
@@ -2144,6 +2284,7 @@ impl ChatView {
             return false;
         }
         match &open.req {
+            Request::Question { questions } if questions.len() > 1 => false,
             Request::Question { questions } => {
                 let picks = self.picks.get(&open.id);
                 let qi = pick_target(questions, picks, self.forms.get(&open.id));
@@ -2151,6 +2292,10 @@ impl ChatView {
                 if !own {
                     self.deny(&open.id, None, cx);
                     return false;
+                }
+                // One chasmd refused is still there.
+                if let Some(form) = self.forms.get_mut(&open.id) {
+                    form.put_aside(qi);
                 }
                 *self.own_mut(&open.id, qi) = OwnAnswer {
                     text,
@@ -2193,7 +2338,12 @@ impl ChatView {
 
     /// Moves on from the open question to the next one without an answer,
     /// or submits the form once each has one.
-    fn advance(&mut self, request: &RequestId, questions: &[Question], cx: &mut Context<Self>) {
+    pub(super) fn advance(
+        &mut self,
+        request: &RequestId,
+        questions: &[Question],
+        cx: &mut Context<Self>,
+    ) {
         let n = questions.len();
         if (0..n).all(|qi| self.answered(request, qi)) {
             self.submit(request, questions, cx);
