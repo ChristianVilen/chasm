@@ -9,9 +9,10 @@
 //! Its pane closes once it exits, as other command panes do, unless
 //! `editor.keep` keeps it.
 //!
-//! Only regular files that aren't executable open in the editor from a
-//! link or a view of them ([`Shell::edit_file`]): anything else, such as a
-//! directory, an app bundle or a script, is revealed in the file manager.
+//! Only regular files open in the editor from a link or a view of them
+//! ([`Shell::edit_file`]), executable scripts included: anything else, such
+//! as a directory or an app bundle, is revealed in the file manager. So is
+//! a file the command to open it could run ([`open_in::may_run`]).
 
 use std::path::{Path, PathBuf};
 
@@ -37,7 +38,7 @@ pub(super) enum Opens {
     /// In the editor.
     Edit,
     /// Revealed in the file manager, never run or opened: a directory,
-    /// an app bundle, an executable or anything but a regular file.
+    /// an app bundle or anything but a regular file.
     Reveal,
     Missing,
 }
@@ -55,7 +56,7 @@ pub(super) fn opens(path: &Path) -> Opens {
     };
     // A link into a bundle is the bundle's too.
     let bundle = in_bundle(path) || std::fs::canonicalize(path).is_ok_and(|p| in_bundle(&p));
-    match crate::open_in::plain_file(path, &meta) && !bundle {
+    match open_in::viewable_file(path, &meta) && !bundle {
         true => Opens::Edit,
         false => Opens::Reveal,
     }
@@ -212,8 +213,20 @@ impl Shell {
         planned: open_in::Planned,
         cx: &mut Context<Self>,
     ) {
-        let argv = match planned.terminal {
-            true => match in_worktree.or_else(|| self.selected_worktree()) {
+        let terminal_in = (planned.terminal)
+            .then(|| in_worktree.or_else(|| self.selected_worktree()))
+            .flatten();
+        // A terminal is a worktree's. With none, a file outside them,
+        // Chasm's config say, opens as the system opens text.
+        let argv = match planned.terminal && terminal_in.is_none() && !dir {
+            true => system_text_editor(&path),
+            false => planned.argv,
+        };
+        if !dir && open_in::may_run(&argv, &path) {
+            return super::reveal(&path, cx);
+        }
+        if planned.terminal {
+            match terminal_in {
                 Some(worktree) => {
                     if self.diagnostics.is_some() && !self.hub.read(cx).state().can_act() {
                         return self
@@ -221,19 +234,16 @@ impl Shell {
                     }
                     // A page would cover the terminal the editor opens in.
                     self.close_page(cx);
-                    return self.edit_in_terminal(&planned.argv, &editor, worktree, cx);
+                    return self.edit_in_terminal(&argv, &editor, worktree, cx);
                 }
-                // A terminal is a worktree's. With none, a file outside
-                // them, Chasm's config say, opens as the system opens text.
                 None if dir => {
                     return self.hint("No worktree to open a terminal editor in.", cx);
                 }
                 // Tests never start the user's apps.
                 None if cx.is_test() => return,
-                None => system_text_editor(&path),
-            },
-            false => planned.argv,
-        };
+                None => {}
+            }
+        }
         // A demo never starts the user's apps.
         if crate::dev_control::enabled() {
             return;
@@ -354,7 +364,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_plain_files_open_in_the_editor() {
+    fn only_regular_files_open_in_the_editor() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes; $(id).txt");
         std::fs::write(&file, "x").unwrap();
@@ -363,7 +373,7 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(opens(&script), Opens::Reveal);
+        assert_eq!(opens(&script), Opens::Edit);
         assert_eq!(opens(dir.path()), Opens::Reveal);
         let bundle = dir.path().join("Tool.app/Contents");
         std::fs::create_dir_all(&bundle).unwrap();

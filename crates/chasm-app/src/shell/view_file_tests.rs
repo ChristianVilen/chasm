@@ -207,6 +207,64 @@ fn the_viewed_or_linked_file_opens_in_the_editor_at_its_line(cx: &mut TestAppCon
     );
 }
 
+/// An executable script opens in the viewer and the editor, and is only
+/// revealed when the editor's command could run it, as is an executable
+/// video, which the system's default app would open.
+#[cfg(unix)]
+#[gpui::test]
+fn an_executable_is_viewed_and_edited_and_never_run(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    cx.update(crate::changes::init);
+    let (shell, cx) = super::subagent_tests::shown(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let made = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let (script, page, video) = (made("run.py"), made("page.html"), made("run.mp4"));
+    let viewed = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| {
+            shell.file_in_view(cx).map(|(path, ..)| path)
+        })
+    };
+    let mention = |path: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        let open = crate::chat::OpenMentioned {
+            path: path.to_owned(),
+            edit: false,
+        };
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open_mentioned(&open, window, cx)
+        });
+    };
+    for path in [&script, &page] {
+        mention(path, cx);
+        assert_eq!(viewed(cx).as_ref(), Some(path));
+    }
+    assert!(REVEALED.take().is_empty());
+    mention(&video, cx);
+    assert_eq!(viewed(cx).as_ref(), Some(&page));
+    assert_eq!(REVEALED.take(), [video]);
+
+    for (editor, revealed) in [("/usr/bin/xdg-open", true), ("/nonexistent/zed", false)] {
+        shell.update(cx, |shell, cx| {
+            shell.test_editor = Some(crate::open_in::Planned {
+                argv: vec![editor.into(), script.clone().into()],
+                terminal: false,
+            });
+            shell.edit_file(script.clone(), Some(3), None, cx);
+        });
+        cx.run_until_parked();
+        let edited = shell.update(cx, |shell, _| std::mem::take(&mut shell.edited));
+        assert_eq!(edited, [(script.clone(), Some(3))], "{editor}");
+        assert_eq!(!REVEALED.take().is_empty(), revealed, "{editor}");
+    }
+    assert_eq!(cx.opened_url(), None);
+}
+
 /// A denial's feedback field keeps the keys when the shell next gives
 /// them to the selected pane, as it does the transcript's.
 #[gpui::test]

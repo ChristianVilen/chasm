@@ -1213,7 +1213,8 @@ impl Shell {
 
     /// Shows the local file a chat links to in the changes panel's
     /// viewer, over the changes until the panel closes, and gives the
-    /// panel the keys. A video plays in the system's default app instead.
+    /// panel the keys. A video plays in the system's default app instead,
+    /// or is revealed if it is marked executable.
     pub(super) fn view_file(
         &mut self,
         view: &crate::chat::ViewFile,
@@ -1221,7 +1222,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use crate::chat::attachments::video;
-        if video::is_video_path(&view.path) && video::is_plain_file(&view.path) {
+        if video::is_video_path(&view.path) && view.path.is_file() {
             video::open(&view.path, cx);
             return;
         }
@@ -1704,7 +1705,8 @@ impl Shell {
     /// it opens: in the editor if asked, else a document or file in the
     /// changes panel's viewer, HTML in the browser, an image in the
     /// default app, and a folder or anything else in the file manager;
-    /// saying so if it doesn't exist.
+    /// saying so if it doesn't exist. HTML and images marked executable
+    /// open in the viewer, as the system could run them.
     pub(super) fn open_mentioned(
         &mut self,
         open: &crate::chat::OpenMentioned,
@@ -1718,9 +1720,9 @@ impl Shell {
             return self.hint(format!("{shown} doesn't exist"), cx);
         };
         match () {
-            _ if !crate::open_in::plain_file(path, &meta) => crate::shell::reveal(path, cx),
+            _ if !crate::open_in::viewable_file(path, &meta) => crate::shell::reveal(path, cx),
             _ if open.edit => self.edit_file(path.clone(), None, None, cx),
-            _ if is_html(path) || is_image(path) => {
+            _ if (is_html(path) || is_image(path)) && crate::open_in::plain_file(path, &meta) => {
                 crate::chat::file_links::open_externally(path, cx)
             }
             _ => {

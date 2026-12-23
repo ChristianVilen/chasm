@@ -486,9 +486,54 @@ impl System {
     }
 }
 
+/// Whether the file at `path` may be handed to the system's default app: a
+/// regular file that isn't executable, which the system could run.
 pub(crate) fn plain_file(path: &Path, meta: &std::fs::Metadata) -> bool {
     meta.is_file() && !executable(path, meta)
 }
+
+/// Whether the file at `path` may be read in the viewer or edited, neither
+/// of which runs it: any regular file, a script included. On Windows,
+/// programs and shortcuts, never text, are left out.
+pub(crate) fn viewable_file(path: &Path, meta: &std::fs::Metadata) -> bool {
+    let program = cfg!(windows)
+        && path.extension().is_some_and(|ext| {
+            ["exe", "com", "lnk"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        });
+    meta.is_file() && !program
+}
+
+/// Whether `argv`, opening the file at `path`, could run it: its program
+/// picks an app by the file's type, as `xdg-open` does and `open` without
+/// an app named, and the file is an executable or a desktop entry.
+pub(crate) fn may_run(argv: &[OsString], path: &Path) -> bool {
+    let Some((program, args)) = argv.split_first() else {
+        return false;
+    };
+    let by_type = match Path::new(program).file_stem().and_then(OsStr::to_str) {
+        Some("open") => {
+            !(args.iter()).any(|a| ["-t", "-e", "-a", "-b"].iter().any(|flag| a == flag))
+        }
+        Some(name) => [
+            "xdg-open",
+            "gio",
+            "kde-open",
+            "kde-open5",
+            "exo-open",
+            "explorer",
+            "cmd",
+        ]
+        .iter()
+        .any(|opener| name.eq_ignore_ascii_case(opener)),
+        None => false,
+    };
+    let desktop_entry =
+        || (path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("desktop"));
+    by_type && (desktop_entry() || path.metadata().is_ok_and(|meta| !plain_file(path, &meta)))
+}
+
 #[cfg(windows)]
 fn executable(path: &Path, _: &std::fs::Metadata) -> bool {
     path.extension().is_some_and(|ext| {
@@ -908,6 +953,70 @@ mod tests {
                 .unwrap()
                 .terminal
         );
+    }
+
+    /// An opener that goes by a file's type could run a script or a
+    /// desktop entry; an editor only edits them.
+    #[cfg(unix)]
+    #[test]
+    fn only_openers_by_type_may_run_a_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let made = |name: &str, mode| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        let script = made("run.sh", 0o755);
+        let entry = made("tool.desktop", 0o644);
+        let notes = made("notes.txt", 0o644);
+        let argv = |line: &str, path: &Path| -> Vec<OsString> {
+            (line.split(' ').map(OsString::from))
+                .chain([path.as_os_str().to_owned()])
+                .collect()
+        };
+        for opener in [
+            "xdg-open",
+            "/usr/bin/xdg-open",
+            "gio open",
+            "open",
+            "open -n",
+        ] {
+            assert!(may_run(&argv(opener, &script), &script), "{opener}");
+            assert!(may_run(&argv(opener, &entry), &entry), "{opener}");
+            assert!(!may_run(&argv(opener, &notes), &notes), "{opener}");
+        }
+        for editor in [
+            "open -t",
+            "/usr/bin/open -a Zed.app",
+            "zed",
+            "/bin/vim",
+            "code -g",
+        ] {
+            assert!(!may_run(&argv(editor, &script), &script), "{editor}");
+            assert!(!may_run(&argv(editor, &entry), &entry), "{editor}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scripts_are_viewable_and_programs_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, viewable) in [
+            ("a.ps1", true),
+            ("a.bat", true),
+            ("a.CMD", true),
+            ("a.txt", true),
+            ("a.exe", false),
+            ("a.COM", false),
+            ("a.lnk", false),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "x").unwrap();
+            let meta = path.metadata().unwrap();
+            assert_eq!(viewable_file(&path, &meta), viewable, "{name}");
+        }
     }
 
     /// Hostile file names, as a terminal's shell runs them: each reaches

@@ -18,7 +18,8 @@
 //! citation and a mention of a video play it in the system's default app.
 //! An explicit link to any other existing local file, optionally with a
 //! line, opens it in the changes panel's file viewer, wherever it is
-//! ([`ViewFile`]); directories, bundles and executables are revealed.
+//! ([`ViewFile`]), a script too, as viewing only reads it; directories and
+//! app bundles are revealed.
 //! A right-click on a link to a local file opens the file's menu
 //! ([`FileMenuRequested`]), which copies its path or opens it.
 //! A sent prompt's mention of a file or folder opens as a link to it
@@ -386,7 +387,8 @@ pub(crate) fn is_html(path: &Path) -> bool {
 /// Opens a document: Markdown in the viewer of `chat`'s host, HTML or
 /// without a chat in the system's default app at `fragment`, which for
 /// HTML is the browser; or with [`EDIT_CLICK`] in the editor of `chat`'s
-/// host.
+/// host. The default app never gets an executable: it shows in the viewer,
+/// or without a chat is revealed.
 fn document_link(
     target: SharedString,
     path: PathBuf,
@@ -423,8 +425,9 @@ fn document_link(
                     })
                     .ok();
                 }
-                // Markdown shows rendered in the viewer.
-                Some(chat) if !is_html(path) => {
+                // Markdown shows rendered in the viewer, and HTML marked
+                // executable as its source.
+                Some(chat) if !is_html(path) || !video::is_plain_file(path) => {
                     let path = path.clone();
                     chat.update(cx, |chat, cx| {
                         cx.emit(ViewFile {
@@ -435,6 +438,7 @@ fn document_link(
                     })
                     .ok();
                 }
+                _ if !video::is_plain_file(path) => crate::shell::reveal(path, cx),
                 _ => {
                     if let Ok(mut url) = url::Url::from_file_path(path) {
                         url.set_fragment(fragment.as_deref());
@@ -516,11 +520,11 @@ const DOCUMENT_EXTENSIONS: [&str; 41] = [
     "key", "pages", "numbers", "psd",
 ];
 
-/// Opens any other local file at `path`: a regular file that isn't
-/// executable in `chat`'s host's viewer at `line`, anything else revealed.
-/// Without a chat, plain text opens in the system's default app, which
-/// can't be asked to go to the line. It never launches an executable or
-/// an app bundle.
+/// Opens any other local file at `path`: a regular file, executable or
+/// not, in `chat`'s host's viewer at `line`, anything else revealed.
+/// Without a chat, plain text that isn't executable opens in the system's
+/// default app, which can't be asked to go to the line. It never launches
+/// an executable or an app bundle.
 fn file_link(
     target: SharedString,
     path: PathBuf,
@@ -577,16 +581,15 @@ fn file_link(
     }))
 }
 
-/// Whether the file at `path` may be read for the viewer, if it exists:
-/// a regular file that isn't executable.
+/// Whether the file at `path` may be read for the viewer, if it exists.
 fn viewable(path: &Path) -> Option<bool> {
     let meta = std::fs::metadata(path).ok()?;
-    Some(crate::open_in::plain_file(path, &meta))
+    Some(crate::open_in::viewable_file(path, &meta))
 }
 
 /// What opens the file at `path` outside chasm, as a menu names it, if
 /// anything may: the browser for an HTML document, the system's default
-/// app for plain text, a document or media. Only a viewable file opens.
+/// app for plain text, a document or media. An executable never opens.
 pub(crate) fn opens_externally(path: &Path) -> Option<&'static str> {
     let has = |exts: &[&str]| {
         path.extension()
@@ -599,7 +602,7 @@ pub(crate) fn opens_externally(path: &Path) -> Option<&'static str> {
     } else {
         return None;
     };
-    (viewable(path) == Some(true)).then_some(label)
+    video::is_plain_file(path).then_some(label)
 }
 
 /// Opens the file at `path` as [`opens_externally`] says, if it may.
@@ -1628,6 +1631,9 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<p>page</p>\n").unwrap();
+        std::fs::set_permissions(&page, std::fs::Permissions::from_mode(0o755)).unwrap();
         let bundle = dir.path().join("Tool.app");
         std::fs::create_dir(&bundle).unwrap();
         let style = || Rc::new(style::chat_markup(true, 1.));
@@ -1636,6 +1642,7 @@ mod tests {
 
         for (path, target) in [
             (&script, format!("{}:3", script.display())),
+            (&page, page.display().to_string()),
             (&bundle, bundle.display().to_string()),
         ] {
             click_first(&format!("[Build](<{target}>)"), style(), cx);
@@ -1658,8 +1665,8 @@ mod tests {
     }
 
     /// In a chat, a link to a file outside the worktree asks the chat's
-    /// host to view it at its line, launching nothing; executables,
-    /// bundles and directories are only revealed, and never run.
+    /// host to view it at its line, an executable too, launching nothing;
+    /// bundles and directories are only revealed.
     #[cfg(unix)]
     #[gpui::test]
     fn explicit_links_in_a_chat_view_files_and_run_nothing(cx: &mut TestAppContext) {
@@ -1669,10 +1676,13 @@ mod tests {
         let data = dir.path().join("dump.bin");
         std::fs::write(&data, [0u8, 1, 2]).unwrap();
         let ran = dir.path().join("ran");
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<p>page</p>\n").unwrap();
         let script = dir.path().join("build.log");
         std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&page, std::fs::Permissions::from_mode(0o755)).unwrap();
         let bundle = dir.path().join("Tool.app");
         std::fs::create_dir(&bundle).unwrap();
 
@@ -1701,12 +1711,23 @@ mod tests {
             cx,
         );
         click_first(&format!("[Dump]({})", data.display()), markup.clone(), cx);
+        click_first(
+            &format!("[Script](<{}:3>)", script.display()),
+            markup.clone(),
+            cx,
+        );
+        click_first(&format!("[Page]({})", page.display()), markup.clone(), cx);
         assert_eq!(
             viewed.take(),
-            [(log.clone(), Some(11)), (data.clone(), None)]
+            [
+                (log.clone(), Some(11)),
+                (data.clone(), None),
+                (script.clone(), Some(3)),
+                (page.clone(), None)
+            ]
         );
+        assert!(crate::shell::REVEALED.take().is_empty());
         for (path, target) in [
-            (&script, format!("{}:3", script.display())),
             (&bundle, bundle.display().to_string()),
             (&dir.path().to_path_buf(), dir.path().display().to_string()),
         ] {

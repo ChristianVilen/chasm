@@ -297,13 +297,12 @@ fn link(target: &str, dir: &Path, panel: &WeakEntity<ChangesView>) -> Option<Lin
             let Ok(meta) = std::fs::metadata(&path) else {
                 return;
             };
-            let viewable = crate::open_in::plain_file(&path, &meta);
             let html = (path.extension())
                 .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
-            if html && line.is_none() && viewable {
+            if html && line.is_none() && crate::open_in::plain_file(&path, &meta) {
                 return crate::chat::open_externally(&path, cx);
             }
-            if !viewable {
+            if !crate::open_in::viewable_file(&path, &meta) {
                 return crate::shell::reveal(&path, cx);
             }
             let path = path.clone();
