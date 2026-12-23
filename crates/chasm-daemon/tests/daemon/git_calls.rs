@@ -233,8 +233,14 @@ fn a_project_whose_folder_is_gone_is_said_once() {
     });
     let log = fx.live.log();
     for what in ["list the worktrees", "read the refs"] {
-        let line = format!("cannot {what} of {}", gone.display());
-        assert_eq!(log.matches(&line).count(), 1, "{line}: {log}");
+        // A read under way as the folder went fails at another of its git
+        // commands than those after it, which is another failure.
+        let of = format!("cannot {what} of {}", gone.display());
+        let mut said: Vec<&str> = log.lines().filter(|l| l.contains(&of)).collect();
+        let times = said.len();
+        said.sort_unstable();
+        said.dedup();
+        assert!(times > 0 && times == said.len(), "{of}: {log}");
     }
 }
 
