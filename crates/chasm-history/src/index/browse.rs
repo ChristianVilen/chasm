@@ -6,13 +6,15 @@
 //! enough sessions, a browse lists every match: a page holds the sessions
 //! after the last one of the page before in one total order (`last_ms`,
 //! then the session's row ID, both descending), so paging never skips or
-//! repeats one that didn't change meanwhile.
+//! repeats one that didn't change meanwhile. Sessions listed only because
+//! they mention a directory ([`Filter::mentions`]) come after the rest, in
+//! that same order.
 
 use std::path::PathBuf;
 
 use rusqlite::OptionalExtension;
 
-use super::{COUNTS_SQL, Counts, Hit, Result, Searcher, Snippet, TIME_SHIFT};
+use super::{COUNTS_SQL, Counts, Hit, Result, SCAN_CAP, Searcher, Snippet, TIME_SHIFT};
 use crate::snippet::{self, Term};
 use crate::{Harness, Role};
 
@@ -26,6 +28,9 @@ pub struct Filter {
     pub until_ms: Option<i64>,
     /// Where they ran; `None` lists sessions wherever they ran.
     pub scope: Option<Scope>,
+    /// A directory whose mention in a prompt or reply lists a session that
+    /// ran outside `scope` too, after those inside; see [`Mention`].
+    pub mentions: Option<String>,
     /// Sessions other tools started are listed too ([`super::hidden`]);
     /// side chats' never are.
     pub hidden: bool,
@@ -71,6 +76,53 @@ impl Scope {
     }
 }
 
+/// How prompts and replies name a directory: by the end of its path, since
+/// they shorten what is before it.
+///
+/// That is its last two components, or more while the first of them is a
+/// directory every repository's worktrees may be in, as in
+/// `acme/.worktrees/fix`: `.worktrees/fix` alone names another's as well.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Mention(String);
+
+impl Mention {
+    fn of(path: &str) -> Self {
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let mut from = parts.len().saturating_sub(2);
+        while from > 0 && (parts[from].starts_with('.') || parts[from] == "worktrees") {
+            from -= 1;
+        }
+        Self(parts[from..].join("/"))
+    }
+
+    /// The FTS5 phrase of its words, which every mention matches; none
+    /// without a word to find.
+    fn phrase(&self) -> Option<String> {
+        let words: Vec<&str> = (self.0.split(|c: char| !c.is_alphanumeric()))
+            .filter(|w| !w.is_empty())
+            .collect();
+        (!words.is_empty()).then(|| format!("\"{}\"", words.join(" ")))
+    }
+
+    /// Whether `text` names the directory or something in it, not one
+    /// whose name only starts or ends the same, as `fix-2` for `fix`.
+    fn is_in(&self, text: &str) -> bool {
+        let in_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+        text.match_indices(&self.0).any(|(at, found)| {
+            let before = text[..at].chars().next_back();
+            let mut after = text[at + found.len()..].chars();
+            let starts = before.is_none_or(|c| !in_name(c) && c != '.');
+            let ends = match after.next() {
+                // A sentence's end, not an extension.
+                Some('.') => after.next().is_none_or(|c| !in_name(c)),
+                Some(c) => !in_name(c),
+                None => true,
+            };
+            starts && ends
+        })
+    }
+}
+
 /// Where a page ends: the next page starts after this session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position {
@@ -78,6 +130,9 @@ pub struct Position {
     /// The session's row ID, which orders sessions active at the same
     /// time.
     pub id: i64,
+    /// It is listed for [`Filter::mentions`], after every session of the
+    /// scope.
+    pub mentioning: bool,
 }
 
 /// One page of a browse.
@@ -113,10 +168,18 @@ const SNIPPET_SCAN: i64 = 400;
 const COLUMNS: &str =
     "s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, s.id, s.profile_id";
 
+/// Session `s` ran in the scope.
+const INSIDE: &str = "s.cwd IN (SELECT value FROM json_each(:cwds))";
+const INSIDE_OR_MENTIONING: &str = "(s.cwd IN (SELECT value FROM json_each(:cwds)) \
+     OR s.id IN (SELECT value FROM json_each(:mentioning)))";
+/// Session `s` is after the last page's, with those in the scope first.
+const AFTER_WITH_MENTIONING: &str = "(s.cwd IN (SELECT value FROM json_each(:cwds)), \
+     s.last_ms, s.id) < (:after_inside, :after_ms, :after_id)";
+
 impl Searcher {
     /// Up to `limit` sessions after `after` that match `query` and
-    /// `filter`, most recently active first. A session matches when its
-    /// title, directory and messages together contain every word of the
+    /// `filter`, most recently active first, those only mentioning
+    /// [`Filter::mentions`] last. A session matches when its title, directory and messages together contain every word of the
     /// query, the last as a prefix while it is being typed; an empty query
     /// matches every session.
     pub fn browse(
@@ -148,6 +211,10 @@ impl Searcher {
             .as_ref()
             .map(|scope| self.admitted(scope))
             .transpose()?;
+        let mentioning = match (&cwds, &filter.mentions) {
+            (Some(_), Some(path)) => Some(self.mentioning(&Mention::of(path))?),
+            _ => None,
+        };
         let only = filter.only.as_ref().map(|only| {
             let ids: Vec<_> = only.iter().map(|(h, id)| (h.as_str(), id)).collect();
             serde_json::to_string(&ids).expect("strings encode")
@@ -157,6 +224,7 @@ impl Searcher {
         let harness = filter.harness.map(Harness::as_str);
         let after_ms = after.map(|a| a.last_ms);
         let after_id = after.map(|a| a.id);
+        let after_inside = after.map(|a| !a.mentioning);
         let limit_param = limit as i64 + 1;
         let mut conds = vec!["1"];
         conds.push(match filter.hidden {
@@ -187,8 +255,14 @@ impl Searcher {
             params.push((":until", until));
         }
         if let Some(cwds) = &cwds {
-            conds.push("s.cwd IN (SELECT value FROM json_each(:cwds))");
+            conds.push(match mentioning {
+                None => INSIDE,
+                Some(_) => INSIDE_OR_MENTIONING,
+            });
             params.push((":cwds", cwds));
+        }
+        if let Some(mentioning) = &mentioning {
+            params.push((":mentioning", mentioning));
         }
         if let Some(only) = &only {
             conds.push(
@@ -198,31 +272,43 @@ impl Searcher {
             params.push((":only", only));
         }
         if let (Some(ms), Some(id)) = (&after_ms, &after_id) {
-            conds.push("(s.last_ms, s.id) < (:after_ms, :after_id)");
+            conds.push(match mentioning {
+                None => "(s.last_ms, s.id) < (:after_ms, :after_id)",
+                Some(_) => AFTER_WITH_MENTIONING,
+            });
+            if mentioning.is_some() {
+                params.push((":after_inside", &after_inside));
+            }
             params.push((":after_ms", ms));
             params.push((":after_id", id));
         }
         // One more than asked tells whether there is another page.
         params.push((":limit", &limit_param));
         let conds = conds.join(" AND ");
+        // Without mentions every session is inside, and SQLite reads them
+        // in `sessions_recent`'s order.
+        let (inside, order) = match mentioning {
+            None => ("1", "s.last_ms DESC, s.id DESC"),
+            Some(_) => (INSIDE, "inside DESC, s.last_ms DESC, s.id DESC"),
+        };
         let sql = match expr {
             None => format!(
-                "SELECT {COLUMNS}, NULL, {COUNTS_SQL} FROM sessions s WHERE {conds} \
-                 ORDER BY s.last_ms DESC, s.id DESC LIMIT :limit"
+                "SELECT {COLUMNS}, {inside} AS inside, {COUNTS_SQL} FROM sessions s \
+                 WHERE {conds} ORDER BY {order} LIMIT :limit"
             ),
             // One document per session, so a word in most messages
             // matches each session once.
             Some(_) => format!(
-                "SELECT {COLUMNS}, NULL, {COUNTS_SQL} FROM sessions s WHERE s.id IN (\
+                "SELECT {COLUMNS}, {inside} AS inside, {COUNTS_SQL} FROM sessions s WHERE s.id IN (\
                      SELECT rowid FROM sessions_text WHERE sessions_text MATCH :expr \
                      UNION ALL {}) AND {conds} \
-                 ORDER BY s.last_ms DESC, s.id DESC LIMIT :limit",
+                 ORDER BY {order} LIMIT :limit",
                 super::title_matches("sessions_text")
             ),
         };
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let params = params.as_slice();
-        let mut rows: Vec<(Hit, i64)> = stmt
+        let mut rows: Vec<(Hit, i64, bool)> = stmt
             .query_map(params, |r| {
                 let harness: String = r.get(0)?;
                 let hit = Hit {
@@ -239,22 +325,23 @@ impl Searcher {
                     snippet: None,
                     counts: Counts::read(r, 9)?,
                 };
-                Ok((hit, r.get(6)?))
+                Ok((hit, r.get(6)?, r.get(8)?))
             })?
             .collect::<Result<_>>()?;
         drop(stmt);
         let next = match rows.len() > limit {
             true => {
                 rows.truncate(limit);
-                rows.last().map(|(hit, id)| Position {
+                rows.last().map(|(hit, id, inside)| Position {
                     last_ms: hit.last_ms,
                     id: *id,
+                    mentioning: !inside,
                 })
             }
             false => None,
         };
         let mut hits = Vec::with_capacity(rows.len());
-        for (mut hit, id) in rows {
+        for (mut hit, id, _) in rows {
             if !terms.is_empty() {
                 hit.title_matches = snippet::matches(&hit.title, &terms);
                 hit.snippet = self.newest_match(id, &terms)?;
@@ -326,6 +413,27 @@ impl Searcher {
             })
             .collect::<Result<_>>()?;
         Ok(serde_json::to_string(&cwds).expect("strings encode"))
+    }
+
+    /// The sessions with a prompt or reply that holds `mention`, as a JSON
+    /// array of row IDs; of the messages with its words, only the newest
+    /// [`SCAN_CAP`] are read.
+    fn mentioning(&self, mention: &Mention) -> Result<String> {
+        let mut found = std::collections::BTreeSet::new();
+        if let Some(phrase) = mention.phrase() {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT i.session_id, i.text FROM items_fts f JOIN items i ON i.id = f.rowid \
+                 WHERE items_fts MATCH ?1 ORDER BY f.rowid DESC LIMIT ?2",
+            )?;
+            let mut rows = stmt.query(rusqlite::params![phrase, SCAN_CAP as i64])?;
+            while let Some(r) = rows.next()? {
+                let session: i64 = r.get(0)?;
+                if !found.contains(&session) && mention.is_in(r.get_ref(1)?.as_str()?) {
+                    found.insert(session);
+                }
+            }
+        }
+        Ok(serde_json::to_string(&found).expect("numbers encode"))
     }
 
     /// Up to `limit` messages of `harness`'s session `native_id` before

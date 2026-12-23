@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::actions::focus::{Undo, UndoOffer};
+use crate::history::filter::Place;
 use crate::prefix::Cmd;
 
 fn session_command(pick: &menu::Pick) -> Option<Cmd> {
@@ -348,6 +349,9 @@ impl Shell {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
                         menu::Pick::ActAll(sessions, op) => this.focus_act_all(sessions, op, cx),
                         menu::Pick::BrowseArchived => this.open_archived_history(window, cx),
+                        menu::Pick::PastSessions(worktree) => {
+                            this.open_history_of(Place::Worktree(worktree), window, cx)
+                        }
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
                         menu::Pick::Sort(sort) => this.set_sidebar_sort(sort, cx),
                         menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),
@@ -905,12 +909,15 @@ mod tests {
         });
     }
 
-    /// The view of a worktree without tabs reads its log, and its Remove
-    /// button opens the removal sheet, which inspects the worktree first;
-    /// a merged branch with nothing uncommitted makes it the main action.
-    #[gpui::test]
-    fn quiet_worktree_shows_its_log_and_offers_removal(cx: &mut TestAppContext) {
-        use chasm_protocol::{FetchBody, FetchReq};
+    /// The quiet worktree shown without tabs.
+    fn show_quiet(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Shell>,
+        Entity<SyncHub>,
+        WorktreeRef,
+        &mut VisualTestContext,
+    ) {
         let (shell, cx) = mount_quiet(cx);
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let topic = WorktreeRef {
@@ -940,15 +947,184 @@ mod tests {
         });
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
         cx.run_until_parked();
+        (shell, hub, topic, cx)
+    }
 
-        let asked = hub.read_with(cx, |hub, _| {
-            (hub.asked().iter())
-                .find(|(_, what)| {
-                    matches!(what, FetchReq::WorktreeLog { worktree, .. } if *worktree == topic)
-                })
-                .map(|(id, _)| *id)
+    /// The latest request chasmd was sent that `is` one of a kind.
+    fn asked_for(
+        hub: &Entity<SyncHub>,
+        cx: &VisualTestContext,
+        is: impl Fn(&chasm_protocol::FetchReq) -> bool,
+    ) -> (chasm_protocol::FetchId, chasm_protocol::FetchReq) {
+        hub.read_with(cx, |hub, _| {
+            let asked = hub.asked().iter().rev().find(|(_, what)| is(what));
+            asked.cloned().expect("it is asked for")
+        })
+    }
+
+    fn is_log(what: &chasm_protocol::FetchReq) -> bool {
+        matches!(what, chasm_protocol::FetchReq::WorktreeLog { .. })
+    }
+
+    fn is_browse(what: &chasm_protocol::FetchReq) -> bool {
+        matches!(what, chasm_protocol::FetchReq::BrowseHistory { .. })
+    }
+
+    /// Answers the log of the worktree shown: one commit, 3 behind.
+    fn answer_log(hub: &Entity<SyncHub>, cx: &mut VisualTestContext) {
+        let commit = chasm_protocol::LogCommit {
+            oid: "abcdef0123".into(),
+            subject: "one".into(),
+            committed_ms: 0,
+        };
+        let log = chasm_protocol::WorktreeLog {
+            base: Some("main".into()),
+            ahead: Some(1),
+            behind: Some(3),
+            moved: true,
+            changed: Some(0),
+            untracked: Some(0),
+            commits: vec![commit.clone()],
+            head: Some(commit),
+        };
+        let (asked, _) = asked_for(hub, cx, is_log);
+        hub.update(cx, |hub, cx| {
+            hub.answer(
+                asked,
+                Ok(chasm_protocol::FetchBody::WorktreeLog { log }),
+                cx,
+            )
         });
-        let asked = asked.expect("the worktree's log is asked for");
+        cx.run_until_parked();
+    }
+
+    /// Answers what past sessions there are with `n`, run in `cwd`.
+    fn answer_sessions(hub: &Entity<SyncHub>, n: i64, cwd: &str, cx: &mut VisualTestContext) {
+        let hit = |n: i64| chasm_protocol::HistoryHit {
+            profile: None,
+            counts: None,
+            harness: Harness::Claude,
+            native_id: format!("s{n}"),
+            title: format!("session {n}"),
+            title_matches: Vec::new(),
+            cwd: Some(cwd.to_owned()),
+            last_ms: 1_000 - n,
+            snippet: None,
+            session: None,
+            path: String::new(),
+            resume_command: String::new(),
+            no_fork: None,
+            archived: None,
+        };
+        let body = chasm_protocol::FetchBody::BrowseHistory {
+            hits: (0..n).map(hit).collect(),
+            next: None,
+            indexing: false,
+        };
+        let (asked, _) = asked_for(hub, cx, is_browse);
+        hub.update(cx, |hub, cx| hub.answer(asked, Ok(body), cx));
+        cx.run_until_parked();
+    }
+
+    /// The directories and the path mentioned that the latest list of past
+    /// sessions asks for.
+    fn browsed(hub: &Entity<SyncHub>, cx: &VisualTestContext) -> (Vec<String>, Option<String>) {
+        match asked_for(hub, cx, is_browse).1 {
+            chasm_protocol::FetchReq::BrowseHistory { query, filter, .. } => {
+                assert_eq!(query, "");
+                (filter.scope.unwrap().include, filter.mentions)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A worktree without tabs lists its latest past sessions over its
+    /// commits, which wait for them, and leads to the rest in History.
+    #[gpui::test]
+    fn quiet_worktree_lists_its_past_sessions_over_its_commits(cx: &mut TestAppContext) {
+        let (shell, hub, topic, cx) = show_quiet(cx);
+        let own = (vec![topic.path.clone()], Some(topic.path.clone()));
+        assert_eq!(browsed(&hub, cx), own);
+        answer_log(&hub, cx);
+        assert!(cx.debug_bounds("worktree-status").is_some());
+        assert!(cx.debug_bounds("worktree-log").is_none(), "they would move");
+        answer_sessions(&hub, 6, "/topic", cx);
+        let sessions = cx.debug_bounds("recent-sessions").unwrap();
+        let log = cx.debug_bounds("worktree-log").unwrap();
+        assert!(sessions.bottom() <= log.top());
+        assert!(cx.debug_bounds("recent-session-4").is_some());
+        assert!(cx.debug_bounds("recent-session-5").is_none());
+        let all = cx.debug_bounds("recent-sessions-all").unwrap().center();
+        cx.simulate_click(all, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.history.is_some()));
+        assert_eq!(browsed(&hub, cx), own);
+    }
+
+    #[gpui::test]
+    fn quiet_worktree_without_past_sessions_says_nothing_of_them(cx: &mut TestAppContext) {
+        let (_shell, hub, _, cx) = show_quiet(cx);
+        answer_sessions(&hub, 0, "/topic", cx);
+        answer_log(&hub, cx);
+        assert!(cx.debug_bounds("recent-sessions").is_none());
+        assert!(cx.debug_bounds("worktree-log").is_some());
+        // As many as fit leave nothing to show in History.
+        let (shell, hub, _, cx) = show_quiet(cx);
+        answer_sessions(&hub, 5, "/topic", cx);
+        assert!(cx.debug_bounds("recent-session-4").is_some());
+        assert!(cx.debug_bounds("recent-sessions-all").is_none());
+        drop(shell);
+    }
+
+    /// Past sessions that take long go under the commits shown meanwhile.
+    #[gpui::test]
+    fn late_past_sessions_leave_the_commits_in_place(cx: &mut TestAppContext) {
+        let (_shell, hub, _, cx) = show_quiet(cx);
+        answer_log(&hub, cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        let before = cx
+            .debug_bounds("worktree-log")
+            .expect("they wait no longer");
+        answer_sessions(&hub, 2, "/w/0", cx);
+        assert_eq!(cx.debug_bounds("worktree-log"), Some(before));
+        let sessions = cx.debug_bounds("recent-sessions").unwrap();
+        assert!(sessions.top() >= before.bottom());
+    }
+
+    #[gpui::test]
+    fn past_sessions_in_a_worktree_s_menu_open_history_on_them(cx: &mut TestAppContext) {
+        let (shell, cx) = mount_quiet(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let at = cx.debug_bounds("worktree-/topic").unwrap().center();
+        cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let above = shell.update(cx, |s, cx| {
+            let items = s.menu_items(s.menu.as_ref().unwrap(), cx).unwrap();
+            (items.iter().filter(|i| i.enabled && i.action.is_some()))
+                .position(|i| i.label.as_ref() == "Past sessions")
+                .expect("a linked worktree's menu has it")
+        });
+        for _ in 0..=above {
+            cx.simulate_keystrokes("down");
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.menu.is_none() && s.history.is_some()));
+        let topic = "/topic".to_owned();
+        assert_eq!(browsed(&hub, cx), (vec![topic.clone()], Some(topic)));
+    }
+
+    /// The view of a worktree without tabs reads its log, and its Remove
+    /// button opens the removal sheet, which inspects the worktree first;
+    /// a merged branch with nothing uncommitted makes it the main action.
+    #[gpui::test]
+    fn quiet_worktree_shows_its_log_and_offers_removal(cx: &mut TestAppContext) {
+        use chasm_protocol::{FetchBody, FetchReq};
+        let (shell, hub, topic, cx) = show_quiet(cx);
+        answer_sessions(&hub, 0, "/topic", cx);
+        let (asked, _) = asked_for(&hub, cx, is_log);
         assert!(
             cx.debug_bounds("empty-new-shell").is_some(),
             "the view shows"

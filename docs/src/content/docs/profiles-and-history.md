@@ -117,6 +117,8 @@ The History view pairs a filterable session list with a side-by-side conversatio
 - **Worktree state** (on a branch, or has a pull request)
 - **Status** (archived sessions only, including those whose worktree or project is gone)
 
+To see the sessions of one worktree, right-click it in the sidebar and choose **Past sessions**. History lists the sessions that ran in it, newest first, then those that ran elsewhere but mention its path in a prompt or reply, such as the one that created it. The project filter shows the worktree's name; pick another project or click **Clear** to list everything again.
+
 Right-click any session, or use the actions in the preview, to **Continue**, **Fork** into a fresh branch of the conversation (see [Agents](/agents/)), **Open worktree**, copy its session link, ID, or CLI resume command, **Reveal** its transcript file, or **Delete** it (moving the transcript files to the Trash after confirmation; `⌘⌫` on macOS or `Ctrl+Shift+Backspace` on Linux and Windows).
 
 ![History browser showing filterable past sessions and a side-by-side conversation preview](../../assets/screenshots/history.png)

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use chasm_protocol::{Harness, HistoryFilter, HistoryHit, HistoryScope, ProjectId};
+use chasm_protocol::{Harness, HistoryFilter, HistoryHit, HistoryScope, ProjectId, WorktreeRef};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 
 use crate::search;
@@ -42,6 +42,9 @@ pub enum Place {
     #[default]
     Any,
     Project(ProjectId),
+    /// In that worktree, listed or gone since; then the sessions elsewhere
+    /// that mention its path.
+    Worktree(WorktreeRef),
     /// Outside every listed worktree, or nowhere known.
     Other,
 }
@@ -133,6 +136,12 @@ impl Filters {
             since_ms,
             until_ms: None,
             scope: self.scope(model),
+            // Where a session that only mentions it ran, the filter on
+            // what that worktree has now can't tell.
+            mentions: match &self.place {
+                Place::Worktree(w) if self.kind == Kind::Any => Some(w.path.clone()),
+                _ => None,
+            },
             hidden: self.tools,
             archived: self.status == Status::Archived,
         }
@@ -151,6 +160,7 @@ impl Filters {
                 let here = match &self.place {
                     Place::Any => true,
                     Place::Project(id) => *id == p.id,
+                    Place::Worktree(of) => of.project == p.id && of.path == w.path,
                     Place::Other => false,
                 };
                 let kind = match self.kind {
@@ -166,6 +176,14 @@ impl Filters {
                     scope.exact.push(w.path.clone());
                 }
             }
+        }
+        // One removed since still has the sessions that ran there.
+        if let Place::Worktree(w) = &self.place
+            && self.kind == Kind::Any
+            && !scope.include.contains(&w.path)
+        {
+            scope.include.push(w.path.clone());
+            scope.exclude.retain(|path| *path != w.path);
         }
         Some(scope)
     }
@@ -213,15 +231,48 @@ pub fn project_of(model: &SidebarModel, hit: &HistoryHit) -> Option<(ProjectId, 
     Some((worktree.project, name))
 }
 
+/// The name of `worktree`: its label in `model`, else its directory's.
+pub fn worktree_name(model: &SidebarModel, worktree: &WorktreeRef) -> String {
+    match model.worktree(worktree) {
+        Some((_, w)) => w.label.clone(),
+        None => {
+            let path = worktree.path.trim_end_matches('/');
+            path.rsplit('/').next().unwrap_or(path).to_owned()
+        }
+    }
+}
+
+/// Whether `hit` ran in the worktree at `path` or below it, rather than in
+/// one nested there or elsewhere.
+pub fn ran_in(model: &SidebarModel, path: &str, hit: &HistoryHit) -> bool {
+    let Some(cwd) = hit.cwd.as_deref() else {
+        return false;
+    };
+    match search::worktree_holding(model, cwd) {
+        Some((w, ..)) if w.path.len() >= path.len() => w.path == path,
+        _ => cwd
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
+    }
+}
+
 /// The rows in the order shown, each under its group's heading: by day,
-/// as `hits` are; by project, each project's rows together, in the order
+/// as `hits` are, with those that only mention the worktree `place` names
+/// after its own under one heading; by project, each project's rows together, in the order
 /// projects first appear, sessions elsewhere last.
 pub fn arrange(
     hits: &[HistoryHit],
     group: Group,
+    place: &Place,
     model: &SidebarModel,
     now: DateTime<Local>,
 ) -> Vec<(String, Vec<usize>)> {
+    let elsewhere = |hit: &HistoryHit| match place {
+        Place::Worktree(w) if !ran_in(model, &w.path, hit) => {
+            Some(format!("Elsewhere, mentions {}", worktree_name(model, w)))
+        }
+        _ => None,
+    };
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     // Where each project's group is, by the project: two may share a name.
     let mut projects: HashMap<ProjectId, usize> = HashMap::new();
@@ -230,7 +281,7 @@ pub fn arrange(
         match group {
             // Days come in order: only the last can grow.
             Group::Day => {
-                let label = day_label(hit.last_ms, now);
+                let label = elsewhere(hit).unwrap_or_else(|| day_label(hit.last_ms, now));
                 match groups.last_mut() {
                     Some((last, rows)) if *last == label => rows.push(at),
                     _ => groups.push((label, vec![at])),
@@ -381,6 +432,60 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_s_own_sessions_come_first_then_those_that_mention_it() {
+        let feat = |path: &str| {
+            Place::Worktree(WorktreeRef {
+                project: ProjectId("acme".into()),
+                path: path.into(),
+            })
+        };
+        let path = "/code/acme/.worktrees/feat";
+        let asked = filters(feat(path), Kind::Any).request(&model(), Local::now());
+        let s = asked.scope.unwrap();
+        assert_eq!(s.include, [path]);
+        assert_eq!(s.exclude.len(), 3);
+        assert_eq!(asked.mentions.as_deref(), Some(path));
+        // Narrowed to worktrees with a PR, only what ran in one.
+        let asked = filters(feat(path), Kind::Pr).request(&model(), Local::now());
+        assert_eq!(asked.scope.unwrap().include, [path]);
+        assert_eq!(asked.mentions, None);
+        // Removed since, it still has the sessions that ran there.
+        let gone = "/code/acme/.worktrees/gone";
+        let asked = filters(feat(gone), Kind::Any).request(&model(), Local::now());
+        assert_eq!(asked.scope.unwrap().include, [gone]);
+        assert_eq!(
+            worktree_name(
+                &model(),
+                &WorktreeRef {
+                    project: ProjectId("acme".into()),
+                    path: gone.into(),
+                }
+            ),
+            "gone"
+        );
+
+        let now = Local.with_ymd_and_hms(2026, 3, 10, 9, 0, 0).unwrap();
+        let at = |d| {
+            let day = Local.with_ymd_and_hms(2026, 3, d, 1, 0, 0);
+            day.unwrap().timestamp_millis()
+        };
+        let hits = [
+            hit("in", Some(path), at(10)),
+            hit("below", Some("/code/acme/.worktrees/feat/src"), at(9)),
+            hit("main", Some("/code/acme"), at(10)),
+            hit("nowhere", None, at(8)),
+        ];
+        assert_eq!(
+            arrange(&hits, Group::Day, &feat(path), &model(), now),
+            [
+                ("Today".to_owned(), vec![0]),
+                ("Yesterday".to_owned(), vec![1]),
+                ("Elsewhere, mentions feat".to_owned(), vec![2, 3]),
+            ]
+        );
+    }
+
+    #[test]
     fn time_windows_start_at_local_midnight() {
         let now = Local.with_ymd_and_hms(2026, 3, 10, 15, 30, 0).unwrap();
         let since = |when| {
@@ -434,7 +539,7 @@ mod tests {
         ];
         let model = model();
         assert_eq!(
-            arrange(&hits, Group::Day, &model, now),
+            arrange(&hits, Group::Day, &Place::Any, &model, now),
             [
                 ("Today".to_owned(), vec![0]),
                 ("Yesterday".to_owned(), vec![1, 2]),
@@ -443,7 +548,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            arrange(&hits, Group::Project, &model, now),
+            arrange(&hits, Group::Project, &Place::Any, &model, now),
             [
                 ("acme".to_owned(), vec![0, 3]),
                 ("beacon".to_owned(), vec![1]),

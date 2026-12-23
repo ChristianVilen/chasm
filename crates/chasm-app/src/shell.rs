@@ -4568,6 +4568,11 @@ impl Shell {
                 }))
                 .child(div().flex_1())
                 .children(self.remove_button(worktree, can_act, cx));
+        // The past sessions go over the commits, which wait a moment for
+        // them rather than move once shown.
+        let mut sessions = self.recent_sessions(worktree, cx);
+        let late = self.recent.as_ref().is_some_and(projects::Recent::late);
+        let settled = (self.recent.as_ref()).is_none_or(projects::Recent::settled);
         // Anchored to the top, so the name stays put from one worktree to
         // the next whatever each has to list.
         let content = div()
@@ -4582,8 +4587,9 @@ impl Shell {
             .children(self.worktree_status(worktree).map(|s| s.pt(style::r(18.))))
             .debug_selector(|| "empty-worktree-body".into())
             .child(actions)
-            .children(self.worktree_commits(worktree))
-            .children(self.recent_sessions(worktree, cx));
+            .children(sessions.take_if(|_| !late))
+            .children(settled.then(|| self.worktree_commits(worktree)).flatten())
+            .children(sessions);
         div()
             .id("empty-worktree")
             .flex_1()
@@ -4768,9 +4774,8 @@ struct PaneStamp {
     /// The window's controls the main area's top row holds, while the
     /// sidebar is hidden.
     lead: Option<titlebar::Controls>,
-    /// The past sessions a worktree without tabs lists: whose, and how
-    /// many.
-    recent: Option<(ProjectId, Option<String>, usize)>,
+    /// The past sessions a worktree without tabs lists.
+    recent: Option<projects::RecentStamp>,
     /// Whose log a worktree without tabs shows, and whether it is read.
     worktree_log: Option<(WorktreeRef, bool)>,
 }

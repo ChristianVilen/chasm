@@ -235,7 +235,7 @@ pub(super) fn summary(log: &WorktreeLog, pr: Option<&PullRequest>, now_ms: i64) 
 }
 
 /// How long ago `ms` was, briefly: 5m, 3h, 6d, 3w, 4mo, 2y.
-fn age(ms: i64, now_ms: i64) -> String {
+pub(super) fn age(ms: i64, now_ms: i64) -> String {
     let days = (now_ms - ms).max(0) / 86_400_000;
     match days {
         0..14 => crate::sidebar::ago(ms, now_ms),
@@ -309,6 +309,11 @@ impl Shell {
             merge: false,
         });
         cx.notify();
+    }
+
+    /// Whether the log of the worktree shown is read, so its commits show.
+    pub(super) fn worktree_log_read(&self) -> bool {
+        self.worktree_log.as_ref().is_some_and(|s| s.log.is_some())
     }
 
     /// The summary of the log shown for `worktree`, once read.
@@ -472,7 +477,7 @@ impl Shell {
 }
 
 /// The height of a line in one of the view's cards.
-const ROW: gpui::Rems = style::height::H28;
+pub(super) const ROW: gpui::Rems = style::height::H28;
 
 /// A fact of the status: its label over its value.
 fn stat(part: Part) -> Div {

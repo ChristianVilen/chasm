@@ -65,6 +65,8 @@ pub enum Pick {
     ReopenSideChat(SessionId),
     /// Opens the menu's worktree elsewhere.
     OpenIn(OpenIn),
+    /// Opens History on the sessions of this worktree.
+    PastSessions(WorktreeRef),
     /// Asks to remove the menu's worktree.
     RemoveWorktree,
     /// Asks to remove these worktrees, chosen together.
@@ -1038,8 +1040,13 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         None => item(label, None, pick),
         Some(why) => disabled(label, Some(why.into()), pick),
     };
+    items.push(copy);
+    // The main worktree's are the project's, not those of a task.
+    if kind == WorktreeKind::Linked {
+        let past = Pick::PastSessions(worktree.clone());
+        items.push(item("Past sessions", None, past));
+    }
     items.extend([
-        copy,
         processes,
         separator(),
         landing(
@@ -2652,6 +2659,7 @@ pub(crate) mod tests {
                 "Copy path",
                 "Copy worktree link",
                 "Copy branch name",
+                "Past sessions",
                 "Processes…",
                 "Rebase onto main",
                 "Merge into main",

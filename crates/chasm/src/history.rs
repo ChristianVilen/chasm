@@ -194,7 +194,11 @@ fn parse_cursor(s: &str) -> Result<HistoryCursor> {
         .split_once(':')
         .and_then(|(m, i)| Some((m.parse().ok()?, i.parse().ok()?)))
         .ok_or_else(|| anyhow!("--after takes the `next` a page printed, not {s:?}"))?;
-    Ok(HistoryCursor { last_ms, id })
+    Ok(HistoryCursor {
+        last_ms,
+        id,
+        mentioning: false,
+    })
 }
 
 fn list(

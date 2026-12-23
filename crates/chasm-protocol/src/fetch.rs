@@ -1782,6 +1782,11 @@ pub struct HistoryFilter {
     /// Where they ran; none lists sessions wherever they ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<HistoryScope>,
+    /// A worktree's directory: sessions that ran outside `scope` with a
+    /// prompt or reply that mentions it are listed too, after every one
+    /// inside. Without a scope it adds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<String>,
     /// Sessions other tools started, which `history.hidden_sources` names,
     /// are listed too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1827,6 +1832,9 @@ pub struct HistoryScope {
 pub struct HistoryCursor {
     pub last_ms: i64,
     pub id: i64,
+    /// It is among the sessions listed for [`HistoryFilter::mentions`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mentioning: bool,
 }
 
 /// One indexed prompt, reply, tool call or context notice of a past

@@ -620,6 +620,7 @@ fn browse_filter(
             exact: scope.exact,
             others: scope.others,
         }),
+        mentions: filter.mentions,
         hidden: filter.hidden,
         profile: filter.profile,
         only: archived,
@@ -957,6 +958,7 @@ impl SearchWorker {
                     after.map(|a| index::Position {
                         last_ms: a.last_ms,
                         id: a.id,
+                        mentioning: a.mentioning,
                     }),
                     limit.clamp(1, MAX_LIMIT) as usize,
                     &titles,
@@ -965,6 +967,7 @@ impl SearchWorker {
                     let next = page.next.map(|n| HistoryCursor {
                         last_ms: n.last_ms,
                         id: n.id,
+                        mentioning: n.mentioning,
                     });
                     Answer::Search(page.hits, Some(next))
                 }),

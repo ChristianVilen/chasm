@@ -14,7 +14,7 @@
 //! asks first ([`delete`]).
 
 pub mod delete;
-mod filter;
+pub mod filter;
 
 use crate::style::Pressable;
 use chasm_ui::tip::Beside as _;
@@ -488,14 +488,33 @@ impl HistoryBrowser {
     /// Lists the archived sessions of the profile shown, and nothing else:
     /// what was typed and the other filters go.
     pub fn show_archived(&mut self, cx: &mut Context<Self>) {
+        self.show_only(
+            Filters {
+                status: Status::Archived,
+                ..Filters::default()
+            },
+            cx,
+        );
+    }
+
+    /// Lists the sessions of `place` in the profile shown, and nothing
+    /// else, as [`Self::show_archived`] does.
+    pub fn show_place(&mut self, place: Place, cx: &mut Context<Self>) {
+        self.show_only(
+            Filters {
+                place,
+                ..Filters::default()
+            },
+            cx,
+        );
+    }
+
+    fn show_only(&mut self, filters: Filters, cx: &mut Context<Self>) {
         self.menu = None;
         self.row_menu = None;
         self.confirm_pending = false;
         self.everywhere = false;
-        self.filters = Filters {
-            status: Status::Archived,
-            ..Filters::default()
-        };
+        self.filters = filters;
         self.query.update(cx, |q, cx| q.set_text("", cx));
         self.ask(cx);
         cx.notify();
@@ -504,7 +523,9 @@ impl HistoryBrowser {
     /// Drops the project filter if its project is of a profile not listed,
     /// as one moved; `true` if it did.
     fn drop_unlisted_place(&mut self) -> bool {
-        let Place::Project(id) = &self.filters.place else {
+        let (Place::Project(id) | Place::Worktree(WorktreeRef { project: id, .. })) =
+            &self.filters.place
+        else {
             return false;
         };
         let owner = (self.model.projects.iter())
@@ -758,6 +779,7 @@ impl HistoryBrowser {
         filter::arrange(
             &self.hits,
             self.group,
+            &self.filters.place,
             &self.model,
             crate::sidebar::local_now(),
         )
@@ -1346,6 +1368,7 @@ impl HistoryBrowser {
 
     fn chip(&self, which: Menu, label: String, on: bool, cx: &Context<Self>) -> AnyElement {
         let open = self.menu == Some(which);
+        let place = &self.filters.place;
         let items = match which {
             Menu::Harness => std::iter::once((Pick::Harness(None), "Every agent".to_owned()))
                 .chain(
@@ -1374,6 +1397,8 @@ impl HistoryBrowser {
                         .map(|p| Place::Project(p.id.clone())),
                 )
                 .chain([Place::Other])
+                // A worktree is chosen from the worktree itself.
+                .chain(matches!(place, Place::Worktree(_)).then(|| place.clone()))
                 .map(|p| {
                     let label = self.place_label(&p);
                     item(label, self.filters.place == p, Pick::Place(p))
@@ -1485,6 +1510,7 @@ impl HistoryBrowser {
         match place {
             Place::Any => "Every project".into(),
             Place::Other => "Elsewhere".into(),
+            Place::Worktree(w) => filter::worktree_name(&self.model, w),
             Place::Project(id) => (self.model.projects.iter())
                 .find(|p| p.id == *id)
                 .map_or_else(|| id.0.clone(), |p| p.name.clone()),
@@ -2352,6 +2378,7 @@ mod tests {
             next: more.then_some(HistoryCursor {
                 last_ms: 1_000_000 - range.end as i64 + 1,
                 id: range.end as i64,
+                mentioning: false,
             }),
             hits: range.map(hit).collect(),
             indexing: false,

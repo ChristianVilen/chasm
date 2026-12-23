@@ -938,6 +938,93 @@ fn a_browse_filters_by_harness_time_and_place() {
     );
 }
 
+/// The sessions of a worktree: those that ran in it or below it, then
+/// those elsewhere whose messages mention its path, each newest first.
+#[test]
+fn a_worktrees_sessions_come_before_those_that_mention_it() {
+    let mut f = Fixture::new();
+    let fix = "/code/acme__worktrees/fix";
+    let main = "/code/acme";
+    claude_session(&f, "in-old", fix, 1, "one", "ok");
+    // It names the worktree it ran in, and is listed once.
+    let own = format!("tidy {fix}");
+    claude_session(&f, "in-new", &format!("{fix}/src"), 2, &own, "ok");
+    claude_session(&f, "asked", main, 3, &format!("Look at `{fix}`."), "ok");
+    let short = "It is in acme__worktrees/fix/src now.";
+    claude_session(&f, "told", main, 4, "make a worktree", short);
+    // The bare name, and worktrees whose names only begin or end so.
+    claude_session(&f, "bare", main, 5, "fix the acme worktrees", "ok");
+    let longer = "see acme__worktrees/fix-2, acme__worktrees/fix.old";
+    claude_session(&f, "longer", main, 6, longer, "ok");
+    let other = "see /code/big-acme__worktrees/fix";
+    claude_session(&f, "other", main, 7, other, "ok");
+    claude_session(&f, "side", main, 8, &format!("aside {fix}"), "ok");
+    f.sync();
+    let side: HashSet<_> = [(Harness::Claude, "side".to_owned())].into();
+    f.index.set_side_chats(&side).unwrap();
+
+    let filter = Filter {
+        scope: Some(Scope {
+            roots: vec![(main.into(), false), (fix.into(), true)],
+            ..Scope::default()
+        }),
+        mentions: Some(fix.into()),
+        ..Filter::default()
+    };
+    let want = ["in-new", "in-old", "told", "asked"];
+    for per_page in 1..=5 {
+        let pages = browse_all(&f, "", &filter, per_page);
+        assert_eq!(pages.concat(), want, "{per_page} per page");
+    }
+    // A query narrows both groups, and so do the other filters.
+    assert_eq!(browse_all(&f, "tidy", &filter, 1).concat(), ["in-new"]);
+    assert_eq!(browse_all(&f, "make", &filter, 1).concat(), ["told"]);
+    let only = Filter {
+        only: Some(vec![
+            (Harness::Claude, "asked".into()),
+            (Harness::Claude, "in-old".into()),
+        ]),
+        ..filter.clone()
+    };
+    assert_eq!(browse_all(&f, "", &only, 1).concat(), ["in-old", "asked"]);
+    // A worktree nothing ran in or mentions has none.
+    let none = Filter {
+        scope: Some(Scope {
+            roots: vec![("/code/acme__worktrees/idle".into(), true)],
+            ..Scope::default()
+        }),
+        mentions: Some("/code/acme__worktrees/idle".into()),
+        ..Filter::default()
+    };
+    assert_eq!(browse_all(&f, "", &none, 5), [Vec::<String>::new()]);
+}
+
+/// A worktree in a directory every repository may have is named with the
+/// repository.
+#[test]
+fn a_mention_of_a_nested_worktree_names_its_repository() {
+    let mut f = Fixture::new();
+    let see = |path: &str| format!("see {path} for it");
+    claude_session(&f, "acme", "/x", 1, &see("~/acme/.worktrees/fix"), "ok");
+    claude_session(&f, "beta", "/x", 2, &see("~/beta/.worktrees/fix"), "ok");
+    let nested = "~/acme/.claude/worktrees/fix";
+    claude_session(&f, "nested", "/x", 3, &see(nested), "ok");
+    f.sync();
+    let mentions = |path: &str| {
+        let filter = Filter {
+            scope: Some(Scope {
+                roots: vec![(path.into(), true)],
+                ..Scope::default()
+            }),
+            mentions: Some(path.into()),
+            ..Filter::default()
+        };
+        browse_all(&f, "", &filter, 5).concat()
+    };
+    assert_eq!(mentions("/code/acme/.worktrees/fix"), ["acme"]);
+    assert_eq!(mentions("/code/acme/.claude/worktrees/fix"), ["nested"]);
+}
+
 #[test]
 #[cfg(unix)]
 fn a_session_run_through_a_symlink_belongs_to_the_worktree_it_points_at() {

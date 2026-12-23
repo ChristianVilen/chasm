@@ -955,6 +955,19 @@ impl Shell {
         }
     }
 
+    /// Shows History listing the sessions of `place`, whatever it listed.
+    pub(super) fn open_history_of(
+        &mut self,
+        place: crate::history::filter::Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_history(None, window, cx);
+        if let Some(open) = &self.history {
+            open.view.update(cx, |view, cx| view.show_place(place, cx));
+        }
+    }
+
     fn show_history(
         &mut self,
         results: Option<search::SearchResults>,
