@@ -305,6 +305,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             session("Fork", "fork-session"),
             session("Rewind…", "edit-last-prompt"),
             session("Hand Over…", "hand-over"),
+            session("Move to Worktree…", "move-to-worktree"),
             SEP,
             session("Choose Model…", "choose-model"),
             session("Choose Mode…", "choose-mode"),

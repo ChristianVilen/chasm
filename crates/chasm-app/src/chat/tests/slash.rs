@@ -122,6 +122,7 @@ fn a_queued_goal_has_no_prompt_bubble(cx: &mut TestAppContext) {
     });
     let mut snapshot = live(1, "");
     snapshot.queued.push(chasm_protocol::QueuedPrompt {
+        source: None,
         action: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
         text: "/goal Verify the build".into(),
         attachments: vec![],

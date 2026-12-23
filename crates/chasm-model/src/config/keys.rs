@@ -338,6 +338,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "fork-session",
     "edit-last-prompt",
     "hand-over",
+    "move-to-worktree",
     "choose-model",
     "choose-mode",
     "choose-agent",

@@ -157,6 +157,16 @@ impl Shell {
                 Ok(row) => self.unavailable(row, cx),
                 Err(e) => why(Err(e)),
             },
+            Cmd::MoveToWorktree => match self.live_agent() {
+                Ok(row) if row.side_chat_of.is_some() => {
+                    why(Err("A side chat moves with its chat."))
+                }
+                Ok(row) => self.unavailable(row, cx).or_else(|| {
+                    let blocked = self.move_blocked(row)?;
+                    Some(format!("The session can't move now: {blocked}."))
+                }),
+                Err(e) => why(Err(e)),
+            },
             Cmd::StopTurn => match self.shown_chat(cx) {
                 Ok(chat) => chat.read(cx).stop_blocked(cx).map(str::to_owned),
                 Err(e) => why(Err(e)),
@@ -271,6 +281,11 @@ impl Shell {
                     self.open_menu_here(MenuTarget::Harness(session), window, cx);
                 }
             }
+            Cmd::MoveToWorktree => match session {
+                Ok(session) if self.move_waits(session) => self.cancel_move(session, cx),
+                Ok(session) => self.open_move(session, window, cx),
+                Err(_) => {}
+            },
             Cmd::StopTurn => {
                 if let Some(chat) = chat {
                     chat.update(cx, |chat, cx| chat.stop_turn(cx));
@@ -356,6 +371,9 @@ impl Shell {
             self.menu = None;
             cx.notify();
             return;
+        }
+        if let MenuTarget::Session(id) = target {
+            self.ask_move_options(id, cx);
         }
         let size = window.viewport_size();
         let half = match target {

@@ -692,6 +692,7 @@ impl Cmd {
             "fork-session" => ForkSession,
             "edit-last-prompt" => EditLastPrompt,
             "hand-over" => HandOver,
+            "move-to-worktree" => MoveToWorktree,
             "choose-model" => ChooseModel,
             "choose-mode" => ChooseMode,
             "choose-agent" => ChooseAgent,

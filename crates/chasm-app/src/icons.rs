@@ -35,6 +35,7 @@ icons! {
     OpenCode => "opencode.svg",
     Alarm => "alarm.svg",
     Archive => "archive.svg",
+    ArrowRight => "arrow-right.svg",
     ArrowUpRight => "arrow-up-right.svg",
     Bell => "bell.svg",
     Book => "book.svg",

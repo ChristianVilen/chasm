@@ -267,7 +267,7 @@ impl Control {
 pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
     let draft = draft(db, session)?.map(editable);
     let mut stmt = db.prepare_cached(
-        "SELECT action_id, text, mode, queued_at, attachments FROM prompts \
+        "SELECT action_id, text, mode, queued_at, attachments, source FROM prompts \
          WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
     )?;
     let queued = stmt
@@ -327,8 +327,8 @@ const UNWRITTEN: &str = "SELECT o.session_id, p.text FROM outbox o \
      JOIN prompts p ON p.intent_id = o.intent_id \
      WHERE o.retired_by IS NULL AND o.status <> 'written'";
 
-/// A queued prompt from `action_id`, `text`, `mode`, `queued_at` and
-/// `attachments` of `row`, from column `at` on; none if its action ID
+/// A queued prompt from `action_id`, `text`, `mode`, `queued_at`,
+/// `attachments` and `source` of `row`, from column `at` on; none if its action ID
 /// can't be read.
 pub(super) fn queued_at(
     row: &rusqlite::Row<'_>,
@@ -339,12 +339,14 @@ pub(super) fn queued_at(
     let mode: String = row.get(at + 2)?;
     let queued_ms = row.get(at + 3)?;
     let attachments: String = row.get(at + 4)?;
+    let source: Option<String> = row.get(at + 5)?;
     Ok(action.parse().ok().map(|action| QueuedPrompt {
         action,
         text,
         attachments: attach::from_json(&attachments),
         mode: parse_mode(&mode),
         queued_ms,
+        source: source.as_deref().and_then(crate::prompts::source),
     }))
 }
 
@@ -401,11 +403,11 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
         },
     )?;
     each(
-        "SELECT session_id, action_id, text, mode, queued_at, attachments, resume_from \
+        "SELECT session_id, action_id, text, mode, queued_at, attachments, source, resume_from \
          FROM prompts WHERE status = 'queued' ORDER BY seq",
         &mut |c, r| {
             c.queued.extend(queued_at(r, 1)?);
-            let from: Option<String> = r.get(6)?;
+            let from: Option<String> = r.get(7)?;
             if let Some(run) = from.as_deref().and_then(crate::source::parse_run)
                 && !c.resuming.contains(&run)
             {

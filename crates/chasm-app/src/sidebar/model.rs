@@ -415,6 +415,16 @@ impl Setup {
     }
 }
 
+/// Whether `op` is a session's move and the session is still where it was.
+pub fn still_to_move(op: &WorktreeOpRow) -> bool {
+    op.moves.as_ref().is_some_and(|m| !m.moved)
+}
+
+/// Whether `op` is a move that has yet to do anything in its worktree.
+pub fn only_moves(op: &WorktreeOpRow) -> bool {
+    still_to_move(op) && !op.placed
+}
+
 /// What the setup `op` is at, in as few words as a sidebar line has room
 /// for.
 pub fn setup_tag(op: &WorktreeOpRow) -> String {
@@ -423,7 +433,9 @@ pub fn setup_tag(op: &WorktreeOpRow) -> String {
         (Setup::Running, Some(Stage::Fetch { .. }), _) => "fetching…",
         (Setup::Running, Some(Stage::Checkout {}), Some(p)) => return format!("{}%", p.percent()),
         (Setup::Running, Some(Stage::Checkout {}), None) => "checking out…",
+        (Setup::Running, Some(Stage::Move {}), _) => "moving…",
         (Setup::Running, ..) => "setting up…",
+        (Setup::Failed, Some(Stage::Move {}), _) => "couldn't move",
         (Setup::Failed, Some(Stage::Fetch { .. }), _) => "couldn't fetch",
         (Setup::Failed, Some(Stage::Checkout {}), _) => "couldn't check out",
         (Setup::Failed, ..) => "setup failed",
@@ -631,9 +643,19 @@ impl SidebarModel {
     }
 
     /// The setup of `worktree`, while that runs or once it stopped short.
+    /// A session on its way to a worktree that is there changes nothing in
+    /// it.
     pub fn setup_in(&self, worktree: &WorktreeRef) -> Option<&WorktreeOpRow> {
         let mut setups = self.setups.iter().rev();
-        setups.find(|op| op.project == worktree.project && op.path == worktree.path)
+        setups.find(|op| {
+            op.project == worktree.project && op.path == worktree.path && !only_moves(op)
+        })
+    }
+
+    /// The move `session` hasn't made yet: it waits for a turn to end, makes
+    /// its worktree, or stopped short.
+    pub fn move_of(&self, session: SessionId) -> Option<&WorktreeOpRow> {
+        self.setup_of(session).filter(|op| still_to_move(op))
     }
 
     /// Builds the model from `Index` rows.
@@ -767,8 +789,10 @@ impl SidebarModel {
             .collect();
         for s in sessions {
             let mut row = AgentRow::new(s);
+            // One that waits for the turn to end leaves the agent at work.
             row.setup = (setups.iter().rev())
                 .find(|op| op.session == Some(s.id))
+                .filter(|op| op.state != chasm_protocol::WorktreeOpState::Waiting {})
                 .map(Setup::of);
             let Some(project) = s
                 .project

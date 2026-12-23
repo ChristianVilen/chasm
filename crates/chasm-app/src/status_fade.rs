@@ -1,7 +1,8 @@
 //! Easing an agent's status change in: its glyph crossfades into the next
 //! over [`motion::GLYPH`], and the sidebar row of one that was working and
 //! now is done, waits on the user or has failed takes a soft tint in that
-//! status's colour, which decays over [`motion::TINT`].
+//! status's colour, which decays over [`motion::TINT`]. So does the row of
+//! one that moved to another worktree, for the eye to find it there.
 //!
 //! The shell notes a change when a model it already showed is replaced by
 //! one that differs ([`note_changes`]); a row that is first drawn, or one
@@ -28,8 +29,8 @@ struct Change {
     from: Glyph,
     to: Glyph,
     at: Instant,
-    /// The tint, noted when a working agent reached a status worth a look,
-    /// and when.
+    /// The tint, noted when a working agent reached a status worth a look
+    /// or an agent moved to another worktree, and when.
     tint: Option<(GlyphTone, Instant)>,
 }
 
@@ -48,14 +49,14 @@ fn tints(from: Glyph, to: Glyph) -> bool {
         )
 }
 
-fn record(id: SessionId, from: Glyph, to: Glyph, now: Instant) {
+fn record(id: SessionId, from: Glyph, to: Glyph, moved: bool, now: Instant) {
     CHANGES.with_borrow_mut(|changes| {
         changes.retain(|_, c| now.saturating_duration_since(c.at) < motion::TINT);
         let kept = changes
             .get(&id)
             .and_then(|c| c.tint)
             .filter(|(_, at)| now.saturating_duration_since(*at) < motion::TINT);
-        let tint = tints(from, to).then_some((to.1, now)).or(kept);
+        let tint = (moved || tints(from, to)).then_some((to.1, now)).or(kept);
         changes.insert(
             id,
             Change {
@@ -68,8 +69,8 @@ fn record(id: SessionId, from: Glyph, to: Glyph, now: Instant) {
     });
 }
 
-/// Notes the agents whose glyph differs between `old`, which the app
-/// showed, and `new`.
+/// Notes the agents whose glyph or worktree differs between `old`, which
+/// the app showed, and `new`.
 pub(crate) fn note_changes(old: &SidebarModel, new: &SidebarModel) {
     let now = Instant::now();
     for row in new.agents() {
@@ -77,8 +78,9 @@ pub(crate) fn note_changes(old: &SidebarModel, new: &SidebarModel) {
             continue;
         };
         let (from, to) = (agent_glyph_tone(Some(was)), agent_glyph_tone(Some(row)));
-        if from != to {
-            record(row.id, from, to, now);
+        let moved = was.worktree.is_some() && was.worktree != row.worktree;
+        if from != to || moved {
+            record(row.id, from, to, moved, now);
         }
     }
 }
@@ -107,7 +109,8 @@ pub(crate) fn status_glyph(
     let live = CHANGES.with_borrow(|c| {
         c.get(&id)
             .copied()
-            .filter(|c| c.to.0 == glyph && now.saturating_duration_since(c.at) < motion::GLYPH)
+            .filter(|c| c.to.0 == glyph && c.from != c.to)
+            .filter(|c| now.saturating_duration_since(c.at) < motion::GLYPH)
     });
     let Some(change) = live else {
         return status_icon(glyph, size, color);
@@ -208,11 +211,11 @@ mod tests {
         clear();
         let id = crate::sidebar::model::tests::id(1);
         let now = Instant::now();
-        record(id, run(), done(), now);
+        record(id, run(), done(), false, now);
         let tinted = CHANGES.with_borrow(|c| c[&id].tint);
         assert_eq!(tinted, Some((GlyphTone::Done, now)));
         // The glyph changes again while the tint is live: it stays.
-        record(id, done(), (Icon::StatusIdle, GlyphTone::Muted), now);
+        record(id, done(), (Icon::StatusIdle, GlyphTone::Muted), false, now);
         assert_eq!(CHANGES.with_borrow(|c| c[&id].tint), tinted);
         clear();
         assert!(tint(id).is_none());
@@ -220,7 +223,7 @@ mod tests {
 
     #[test]
     fn a_model_that_replaces_another_notes_only_what_changed() {
-        use crate::sidebar::model::tests::{id, session};
+        use crate::sidebar::model::tests::{id, project, session, worktree};
         use chasm_protocol::SessionStatus::{Idle, Working};
         clear();
         let model = |a, b| {
@@ -243,6 +246,26 @@ mod tests {
         assert!(CHANGES.with_borrow(|c| c.contains_key(&id(1))));
         assert!(!CHANGES.with_borrow(|c| c.contains_key(&id(2))));
         assert!(!CHANGES.with_borrow(|c| c.contains_key(&id(3))));
+        // One that moved to another worktree is noted as it is.
+        let at = |path: &str| {
+            let mut row = session(2, path, Some("p"), Working {});
+            if let chasm_protocol::Row::Session(s) = &mut row {
+                s.worktree = Some(chasm_protocol::WorktreeRef {
+                    project: chasm_protocol::ProjectId("p".into()),
+                    path: path.into(),
+                });
+            }
+            SidebarModel::build_placed(&[
+                project("p", "p", "/a"),
+                worktree("p", "/a", Some("main"), true),
+                worktree("p", "/b", Some("b"), false),
+                row,
+                session(1, "/a", Some("p"), Idle {}),
+            ])
+        };
+        clear();
+        note_changes(&at("/a"), &at("/b"));
+        assert!(CHANGES.with_borrow(|c| c[&id(2)].tint.is_some() && !c.contains_key(&id(1))));
         // The same model again changes nothing.
         clear();
         note_changes(&after, &after);

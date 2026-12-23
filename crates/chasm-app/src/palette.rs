@@ -100,6 +100,9 @@ pub struct State {
     /// The finished turn of the session `toggle-read` acts on is unread,
     /// so it marks it read.
     pub unread: bool,
+    /// The shown session's move waits for its turn to end, so
+    /// `move-to-worktree` calls it off.
+    pub move_waits: bool,
     /// The titles of commands that act on rows chosen together in the
     /// sidebar, by their names.
     pub chosen: Vec<(&'static str, String)>,
@@ -500,6 +503,13 @@ const SPECS: &[Spec] = &[
         "Continue in another agent…",
         Group::Agents,
         "hand over handover switch harness claude codex pi agy opencode session",
+    ),
+    toggle(
+        "move-to-worktree",
+        "Move to worktree…",
+        "Don't move to worktree",
+        Group::Agents,
+        "continue chat session branch checkout main cancel",
     ),
     spec(
         "choose-model",
@@ -948,6 +958,7 @@ pub fn items(
             "toggle-sidebar" => state.sidebar_hidden,
             "open-in-editor" => state.folder,
             "toggle-read" => state.unread,
+            "move-to-worktree" => state.move_waits,
             _ => false,
         };
         let chosen = state.chosen.iter().find(|(name, _)| *name == spec.name);

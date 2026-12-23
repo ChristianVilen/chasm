@@ -90,6 +90,20 @@ impl Shell {
         let restore = window.focused(cx);
         let (hub, model) = (self.hub.clone(), self.model.clone());
         let view = cx.new(|cx| BranchPicker::new(hub, mode, model, projects, query, window, cx));
+        self.host_picker(view, form, restore, window, cx);
+    }
+
+    /// Shows `view` over the window and does what is picked in it, for the
+    /// form of the chat `form` if it was opened for one. Dismissed, it gives
+    /// the keys back to `restore`.
+    pub(super) fn host_picker(
+        &mut self,
+        view: Entity<BranchPicker>,
+        form: Option<gpui::WeakEntity<ChatView>>,
+        restore: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let events = cx.subscribe_in(
             &view,
             window,
@@ -97,7 +111,9 @@ impl Shell {
                 let Some(open) = this.chooser.take() else {
                     return;
                 };
-                let (PickerEvent::Picked { key, .. } | PickerEvent::Dismissed(key)) = event;
+                let (PickerEvent::Picked { key, .. }
+                | PickerEvent::Move { key, .. }
+                | PickerEvent::Dismissed(key)) = event;
                 // The key that ended it is still down: its repeats aren't
                 // for what gets focus next.
                 if let Some(key) = key {
@@ -127,6 +143,21 @@ impl Shell {
                             !other,
                             cx,
                         );
+                    }
+                    (
+                        PickerEvent::Move {
+                            session,
+                            to,
+                            with_changes,
+                            ..
+                        },
+                        _,
+                    ) => {
+                        match back {
+                            Some(handle) => this.refocus = Some(handle),
+                            None => this.focus_selected = true,
+                        }
+                        this.move_session(*session, to.clone(), *with_changes, cx);
                     }
                     (PickerEvent::Dismissed(_), _) => match back {
                         Some(handle) => this.refocus = Some(handle),

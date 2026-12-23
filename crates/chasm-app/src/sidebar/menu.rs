@@ -120,6 +120,10 @@ pub enum Pick {
     StopTurn(SessionId),
     /// Lists the harnesses the session can be handed over to.
     HandOverMenu(SessionId),
+    /// Asks which worktree the session moves to.
+    MoveToWorktree(SessionId),
+    /// Calls off the session's move, which waits for its turn to end.
+    CancelMove(SessionId),
     /// Shows the session in a split to the right of its worktree's
     /// selected pane.
     OpenInSplit(SessionId),
@@ -442,13 +446,17 @@ pub struct SessionPlace {
     pub split_blocked: Option<&'static str>,
     /// A fork is on its way.
     pub forking: bool,
+    /// Its move to another worktree waits for its turn to end.
+    pub move_waits: bool,
+    /// Why it can't move to another worktree now, if it can't.
+    pub move_blocked: Option<String>,
     /// It is a worker's row under its lead, which stands for its worktree
     /// too: no branch row's menu removes that.
     pub worker: bool,
 }
 
 /// An agent's menu: mark its finished turn read or unread, open it in a
-/// split, fork or hand it over, rename, snoozes, wake while snoozed, stop
+/// split, fork it, hand it over or move it to another worktree, rename, snoozes, wake while snoozed, stop
 /// its turn or its process, archive, and for a worker's row under its lead
 /// remove its worktree.
 pub fn session_menu<Tz: TimeZone>(
@@ -501,6 +509,18 @@ pub fn session_menu<Tz: TimeZone>(
         None => item("Hand over to…", None, hand),
         Some(why) => disabled("Hand over to…", Some(why.into()), hand),
     });
+    let (label, pick) = match place.move_waits {
+        true => ("Don't move to worktree", Pick::CancelMove(id)),
+        false => ("Move to worktree…", Pick::MoveToWorktree(id)),
+    };
+    let why = (unavailable.map(str::to_owned)).or_else(|| place.move_blocked.clone());
+    items.push(marked(
+        match why {
+            None => item(label, None, pick),
+            Some(why) => disabled(label, Some(why), pick),
+        },
+        Icon::Branch,
+    ));
     items.push(separator());
     items.push(match unavailable {
         None => item("Rename", None, Pick::Rename(id)),
@@ -2877,8 +2897,8 @@ pub(crate) mod tests {
         };
         let place = SessionPlace {
             split_blocked: Some("selected in its tab"),
-            forking: false,
             worker: true,
+            ..SessionPlace::default()
         };
         let items = shown(&session_menu(
             &blank,
@@ -2977,6 +2997,7 @@ pub(crate) mod tests {
                 "Open in split right",
                 "Fork",
                 "Hand over to…",
+                "Move to worktree…",
                 "Rename",
                 "Copy session link",
                 "Copy debug info",
@@ -3291,7 +3312,7 @@ pub(crate) mod tests {
             assert!(link.enabled);
             assert_eq!(link.action, Some(Pick::CopySessionLink(idle.id)));
             // Disabled items stay items, not separators.
-            assert_eq!(shown(&items).len(), 15);
+            assert_eq!(shown(&items).len(), 16);
         }
     }
 

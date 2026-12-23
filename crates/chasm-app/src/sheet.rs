@@ -191,7 +191,7 @@ pub(crate) fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -
 /// A checkbox with its label and, if it has one, the key that toggles it.
 pub(crate) fn checkbox(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     key: Option<&'static str>,
     checked: bool,
 ) -> gpui::Stateful<gpui::Div> {
@@ -222,7 +222,7 @@ pub(crate) fn checkbox(
                     }
                 }),
         )
-        .child(label)
+        .child(label.into())
         .children(key.map(|k| kbd(k, Look::Quiet)))
 }
 

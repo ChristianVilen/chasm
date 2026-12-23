@@ -318,6 +318,9 @@ pub struct QueuedPrompt {
     pub attachments: Vec<Attachment>,
     pub mode: SendMode,
     pub queued_ms: i64,
+    /// Who sent it, when not the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<chasm_model::PromptSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

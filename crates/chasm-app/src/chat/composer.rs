@@ -2051,7 +2051,8 @@ impl ChatView {
                 .debug_selector(|| "composer-action".to_owned())
                 .into_any_element()
         };
-        let held = self.setup_row().is_some();
+        // An agent that moves has a chat already, and takes a follow-up.
+        let opening = self.setup_row().is_some_and(|row| row.moves.is_none());
         // While it runs, the button says when the prompt goes.
         let setup_stopped = self.setup_row().is_some_and(|row| row.stopped());
         let hint: Option<AnyElement> = if turn.unsupported {
@@ -2102,7 +2103,7 @@ impl ChatView {
         } else {
             match &answering {
                 Some(_) => SharedString::from("Type your own answer"),
-                _ if held => {
+                _ if opening => {
                     let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
                     SharedString::from(if waiting {
                         "Add more while you wait"

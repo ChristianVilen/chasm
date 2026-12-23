@@ -482,6 +482,7 @@ fn try_again_resends_a_failed_turn_s_prompt_once(cx: &mut TestAppContext) {
     });
     let mut queued = l.clone();
     queued.queued.push(chasm_protocol::QueuedPrompt {
+        source: None,
         action: id,
         text: "fix the lexer".into(),
         attachments: Vec::new(),
@@ -591,6 +592,7 @@ fn a_prompt_sent_to_an_idle_session_keeps_its_row(cx: &mut TestAppContext) {
 
     let mut l = live(1, "");
     l.queued.push(QueuedPrompt {
+        source: None,
         action: id,
         text: "hello".into(),
         attachments: Vec::new(),
@@ -1080,6 +1082,7 @@ fn a_steer_whose_turn_ended_out_of_view_leaves_the_chat_idle(cx: &mut TestAppCon
     let next = pending(cx)[0];
     let at = sent_frame(&chat, next, cx);
     l.queued.push(QueuedPrompt {
+        source: None,
         action: next,
         text: "and rounder".into(),
         attachments: Vec::new(),

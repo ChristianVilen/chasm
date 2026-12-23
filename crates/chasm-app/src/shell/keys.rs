@@ -421,6 +421,7 @@ impl Shell {
             | Cmd::ForkSession
             | Cmd::EditLastPrompt
             | Cmd::HandOver
+            | Cmd::MoveToWorktree
             | Cmd::ChooseModel
             | Cmd::ChooseMode
             | Cmd::ChooseAgent

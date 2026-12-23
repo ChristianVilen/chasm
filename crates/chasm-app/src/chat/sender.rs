@@ -33,6 +33,17 @@ pub(crate) fn reason(reason: &ChasmSource, name: impl FnOnce(SessionId) -> Strin
     }
 }
 
+/// Whether the prompt only has the agent go on where its session moved to:
+/// the note of the move says that, so the prompt isn't shown.
+pub(crate) fn goes_on(source: Option<&PromptSource>) -> bool {
+    matches!(
+        source,
+        Some(PromptSource::Chasm {
+            reason: ChasmSource::Moved { .. }
+        })
+    )
+}
+
 /// The sender of the prompt a card shows the start of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Sender {

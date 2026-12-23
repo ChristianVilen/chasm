@@ -746,6 +746,7 @@ mod tests {
         let idle = summary(SessionStatus::Idle {});
         let mut quiet = live(TurnState::Idle {}, None);
         quiet.queued.push(QueuedPrompt {
+            source: None,
             action: ACTION.parse().unwrap(),
             text: "hi".into(),
             attachments: Vec::new(),

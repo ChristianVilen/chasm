@@ -344,6 +344,18 @@ impl ChatModel {
             let mut h = DefaultHasher::new();
             shape.hash(&mut h);
             let mut foot = row(RowKey::Status, 0, h.finish());
+            // After a move the turn before it is over and done with: its
+            // reply offers its own actions, above the note of the move.
+            let left = matches!(
+                status,
+                Status::Ended {
+                    outcome: Outcome::Completed,
+                    ..
+                }
+            ) && main.is_some_and(|view| {
+                matches!(out.last(), Some((Row { key: RowKey::Item(_, id), .. }, _))
+                    if view.get(id).is_some_and(is_move))
+            });
             if let Status::Ended { turn, outcome, ms } = status {
                 // The latest turn's rows, after its prompt.
                 let start = out
@@ -355,8 +367,9 @@ impl ChatModel {
                 // offers, where it said what the turn was doing, so the
                 // turn's end moves nothing; the reply gains its own room
                 // for them once the next prompt is sent.
-                if let Some((r, _)) =
-                    (turn_rows.iter_mut()).rfind(|(r, _)| r.depth == 0 && r.ends_turn)
+                if !left
+                    && let Some((r, _)) =
+                        (turn_rows.iter_mut()).rfind(|(r, _)| r.depth == 0 && r.ends_turn)
                     && let RowKey::Item(_, id) = &r.key
                 {
                     r.ends_turn = false;
@@ -378,7 +391,9 @@ impl ChatModel {
                 }
                 foot.ver = rehash(foot.ver, (&foot.members, foot.worked));
             }
-            out.push((foot, Kind::Other));
+            if !left {
+                out.push((foot, Kind::Other));
+            }
         }
         spaced(out)
     }
@@ -503,6 +518,7 @@ impl ChatModel {
             // one run.
             if is_blank(item)
                 || is_plain_approval(item)
+                || is_go_on(item)
                 || answers_plan(&plans, item)
                 || repeats_compaction_error(view, item)
             {
@@ -602,9 +618,12 @@ impl ChatModel {
                 row.members.push(request.item.id.clone());
                 row.ver = rehash(row.ver, (&request.item.id, request.rev));
             }
-            if main && is_rewind(item) {
+            if main && (is_rewind(item) || is_move(item)) {
                 // Rules accumulate across runs. Show the latest set once.
-                let continued = items.next_if(|(_, next)| restart_rules(next).is_some());
+                // A move's note has no room for them.
+                let continued = items.next_if(|(_, next)| {
+                    restart_rules(next).is_some_and(|rules| is_rewind(item) || rules.is_empty())
+                });
                 if let Some(start) = continued.map(|(_, next)| next).or(before)
                     && restart_rules(start).is_some_and(|rules| !rules.is_empty())
                 {
@@ -851,6 +870,15 @@ fn is_rewind(row: &TimelineRow) -> bool {
     )
 }
 
+fn is_move(row: &TimelineRow) -> bool {
+    matches!(
+        row.item.body,
+        ItemBody::Notice {
+            notice: Notice::Moved { .. }
+        }
+    )
+}
+
 pub(super) fn restart_rules(row: &TimelineRow) -> Option<&[chasm_model::PermissionRule]> {
     match &row.item.body {
         ItemBody::Notice {
@@ -893,6 +921,12 @@ fn is_answered_question(row: &TimelineRow) -> bool {
             ..
         }
     )
+}
+
+/// Whether `row` is chasm's prompt to go on after a move.
+fn is_go_on(row: &TimelineRow) -> bool {
+    matches!(&row.item.body, ItemBody::UserMessage { source, .. }
+        if super::sender::goes_on(source.as_ref()))
 }
 
 /// Whether `row` is a request the user allowed once: the call it let run
@@ -978,7 +1012,7 @@ fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Optio
         let Some(turn) = row.item.turn.filter(|t| Some(*t) != running) else {
             continue;
         };
-        if is_blank(row) || is_plain_approval(row) {
+        if is_blank(row) || is_plain_approval(row) || is_go_on(row) {
             continue;
         }
         let call = matches!(
@@ -1451,6 +1485,45 @@ mod tests {
         timeline.extend(more);
         let replayed = Feed::new(timeline, 7, None);
         assert_eq!(replayed.project(&mut ChatModel::default()), sent);
+    }
+
+    #[test]
+    fn a_move_takes_in_the_restart_after_it() {
+        let moved = Notice::Moved {
+            from: "main".into(),
+            to: "x".into(),
+            path: "/x".into(),
+            changes: 0,
+        };
+        let moved = item(2, ItemBody::Notice { notice: moved });
+        let key = |pos| RowKey::Item(ScopeId::Main {}, ItemId::user(&format!("i{pos}")));
+        let shown = |rules| {
+            let rows = vec![prompt(1), moved.clone(), restart(3, rules), prompt(4)];
+            keys(&Feed::new(rows, 4, None).project(&mut ChatModel::default()))
+        };
+        assert_eq!(shown(vec![]), [key(1), key(2), key(4)]);
+        // Rules the agent goes on with are still said.
+        let rule = chasm_model::PermissionRule {
+            tool: "Read".into(),
+            content: None,
+        };
+        assert_eq!(shown(vec![rule]), [key(1), key(2), key(3), key(4)]);
+    }
+
+    #[test]
+    fn chasms_prompt_to_go_on_after_a_move_takes_no_row() {
+        let mut go_on = prompt(1);
+        let ItemBody::UserMessage { source, .. } = &mut go_on.item.body else {
+            unreachable!()
+        };
+        *source = Some(chasm_model::PromptSource::Chasm {
+            reason: chasm_model::ChasmSource::Moved { reports: vec![] },
+        });
+        let rows = vec![in_turn(1, go_on), in_turn(1, text(2))];
+        let rows = Feed::new(rows, 2, None).project(&mut ChatModel::default());
+        let key = RowKey::Item(ScopeId::Main {}, ItemId::user("i2"));
+        assert_eq!(keys(&rows), [key]);
+        assert!(rows[0].ends_turn);
     }
 
     #[test]
@@ -2641,6 +2714,45 @@ mod tests {
         assert_eq!(failed.len(), 4);
         assert_eq!(failed[1].worked, None);
         assert_eq!(failed[3].key, RowKey::Status);
+    }
+
+    /// What a finished turn offers stays above the note of a move after it.
+    #[test]
+    fn a_reply_before_a_move_keeps_its_actions() {
+        let moved = item(
+            3,
+            ItemBody::Notice {
+                notice: Notice::Moved {
+                    from: "main".into(),
+                    to: "x".into(),
+                    path: "/x".into(),
+                    changes: 0,
+                },
+            },
+        );
+        let rows = vec![
+            in_turn(1, prompt(0)),
+            in_turn(1, tool(1)),
+            in_turn(1, text(2)),
+            moved,
+        ];
+        let feed = Feed::new(rows, 4, None);
+        let mut model = ChatModel::default();
+        let ended = |outcome| Tail {
+            prompts: Vec::new(),
+            status: Some(Status::Ended {
+                turn: turn(1),
+                outcome,
+                ms: Some(4000),
+            }),
+        };
+        let done = feed.project_with(&mut model, &ended(Outcome::Completed));
+        assert_eq!(done.len(), 4);
+        assert_eq!(done[1].worked, Some(4000));
+        assert!(done[2].ends_turn);
+        // How a turn failed is still said.
+        let failed = feed.project_with(&mut model, &ended(Outcome::Failed));
+        assert_eq!(failed.last().unwrap().key, RowKey::Status);
     }
 
     /// A turn that ran no tools has no fold: the status row says how long

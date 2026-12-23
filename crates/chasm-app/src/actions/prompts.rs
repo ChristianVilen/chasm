@@ -19,13 +19,16 @@
 //! An echoed one is kept only until `Live` has the turn its echo names: the
 //! one it started, or the running one it steered.
 //! A prompt the user takes out of the queue, or whose uncertain write is
-//! discarded or resent, is dropped then.
+//! discarded or resent, is dropped then. So is one that waited for a
+//! worktree and went back into the draft, as a move called off leaves it.
 //!
 //! [`ItemId::for_action`]: chasm_model::ItemId::for_action
 
 use std::collections::HashMap;
 
-use chasm_model::{ActionId, Attachment, Request, RunState, SessionId, TurnId, TurnState};
+use chasm_model::{
+    ActionId, Attachment, PromptSource, Request, RunState, SessionId, TurnId, TurnState,
+};
 use chasm_protocol::{LiveSnapshot, OutboxRow, OutboxStatus, QueuedPrompt, SendMode};
 
 use crate::sidebar::now_ms;
@@ -36,6 +39,8 @@ pub struct Pending {
     pub text: String,
     pub attachments: Vec<Attachment>,
     pub mode: SendMode,
+    /// Who sent it, when not the user.
+    pub source: Option<PromptSource>,
     /// When this client sent it, or took it up from the queue, in
     /// milliseconds since the Unix epoch.
     pub sent_ms: i64,
@@ -44,6 +49,9 @@ pub struct Pending {
     /// `Live` last showed its write as one to resend or discard: once
     /// that row goes, it was discarded or sent again as a new prompt.
     recovering: bool,
+    /// `Live` last showed it queued while the session's worktree was being
+    /// set up.
+    held: bool,
     /// Written: `Live` showed it and no longer does. Holds the latest turn
     /// to start then, and whether it ran: once a turn started since, or
     /// the one running then, has ended, no echo is coming.
@@ -131,6 +139,14 @@ impl Pending {
         live.outbox.iter().find(|r| r.action == Some(self.id))
     }
 
+    /// Whether it waited for a worktree and is in the draft again instead.
+    fn back_in_draft(&self, live: &LiveSnapshot) -> bool {
+        self.held
+            && self.queued(live).is_none()
+            && live.draft.text.contains(&self.text)
+            && (self.attachments.iter()).all(|a| live.draft.attachments.contains(a))
+    }
+
     /// On its way to the agent, or with it: being written, or written.
     fn going(&self, live: &LiveSnapshot) -> bool {
         match self.row(live) {
@@ -156,9 +172,11 @@ impl Prompts {
             text,
             attachments,
             mode,
+            source: None,
             sent_ms: now_ms(),
             seen: false,
             recovering: false,
+            held: false,
             out: None,
         });
     }
@@ -206,9 +224,11 @@ impl Prompts {
                 text: head.text.clone(),
                 attachments: head.attachments.clone(),
                 mode: head.mode,
+                source: head.source.clone(),
                 sent_ms: now_ms(),
                 seen: true,
                 recovering: false,
+                held: gate.held,
                 out: None,
             });
         }
@@ -230,13 +250,14 @@ impl Prompts {
             if p.queued(live).is_some() || row.is_some() {
                 p.seen = true;
                 p.recovering = row.is_some_and(needs_recovery);
+                p.held = gate.held && row.is_none();
                 p.out = None;
                 return true;
             }
             if !p.seen {
                 return true;
             }
-            if p.recovering {
+            if p.recovering || p.back_in_draft(live) {
                 return false;
             }
             let (last, ran) = *p.out.get_or_insert((live.state.last_turn, !idle));
@@ -342,6 +363,7 @@ mod tests {
 
     fn queued(id: ActionId) -> QueuedPrompt {
         QueuedPrompt {
+            source: None,
             attachments: Vec::new(),
             action: id,
             text: "t".into(),
@@ -388,6 +410,27 @@ mod tests {
             .iter()
             .map(|p| p.id)
             .collect()
+    }
+
+    /// A prompt held for a worktree that is in the draft again was never
+    /// sent; one that goes out once the worktree is ready was.
+    #[test]
+    fn a_held_prompt_put_back_in_the_draft_is_not_on_its_way() {
+        let held = Gate { held: true, ..GATE };
+        for back in [true, false] {
+            let mut p = Prompts::default();
+            let id = add(&mut p, SendMode::Queue);
+            let mut l = live();
+            l.queued.push(queued(id));
+            p.reconcile(session(), &l, held, |_, _| Echo::Missing);
+            assert!(p.transcript(session(), &l, held).is_empty());
+            l.queued.clear();
+            if back {
+                l.draft.text = "t\n\nwritten since".into();
+            }
+            let shown: &[ActionId] = if back { &[] } else { &[id] };
+            assert_eq!(step(&mut p, &l), shown);
+        }
     }
 
     /// A prompt sent to an idle session shows in the transcript at every
@@ -473,6 +516,7 @@ mod tests {
         l.state.last_turn = Some(turn(1));
         let steer = add(&mut p, SendMode::Steer);
         l.queued.push(QueuedPrompt {
+            source: None,
             mode: SendMode::Steer,
             ..queued(steer)
         });
@@ -587,6 +631,7 @@ mod tests {
         l.queued.push(queued(waits));
         assert_eq!(step(&mut p, &l), [steer], "sent past the queued one");
         l.queued.push(QueuedPrompt {
+            source: None,
             mode: SendMode::Steer,
             ..queued(steer)
         });

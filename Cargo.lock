@@ -1002,6 +1002,7 @@ dependencies = [
  "chasm-terminal-view",
  "chasm-ui",
  "chasm-update",
+ "chasm-worktree",
  "chrono",
  "emojis",
  "futures-lite",

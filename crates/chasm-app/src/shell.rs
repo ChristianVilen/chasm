@@ -44,6 +44,7 @@ mod menu_bar_tests;
 mod menu_command_tests;
 mod menu_commands;
 pub(crate) mod merge;
+mod moving;
 mod navigation;
 mod open_branch;
 mod open_close;
@@ -59,6 +60,7 @@ mod rename;
 mod replay;
 mod session_commands;
 mod setup;
+pub(crate) use setup::moves_to;
 mod side_chat;
 mod sidebar_toggle;
 mod sidebar_view;
@@ -702,6 +704,7 @@ pub struct Shell {
     peekable: Peekable,
     /// What it keeps of the setups of new worktrees; see [`setup`].
     setups: setup::Setups,
+    moves: moving::Moves,
     /// What was typed for shells that wait for their worktree's files,
     /// given to each once it runs.
     typed: HashMap<TerminalId, String>,
@@ -715,6 +718,9 @@ pub struct Shell {
     controls: titlebar::Controls,
     /// The sidebar's width as last drawn, in design px: 0 while hidden.
     sidebar_width: f32,
+    /// The main area as last drawn is too narrow for a header's buttons
+    /// beside those of a setup that stopped.
+    main_narrow: bool,
     /// The sidebar is hidden, its width given to the main area; kept in
     /// the `display` beside the sizes.
     sidebar_hidden: bool,
@@ -1137,6 +1143,7 @@ impl Shell {
             refocus: None,
             sidebar: None,
             setups: setup::Setups::default(),
+            moves: moving::Moves::default(),
             typed: HashMap::new(),
             about: HashMap::new(),
             peekable: Peekable::default(),
@@ -1144,6 +1151,7 @@ impl Shell {
             pane_replay: replay::ReplayGuard::default(),
             controls: titlebar::Controls::default(),
             sidebar_width: sidebar::WIDTH,
+            main_narrow: false,
             sidebar_hidden: false,
             main_edge: Rc::default(),
             sidebar_rev: 0,
@@ -1252,6 +1260,7 @@ impl Shell {
         let before = self.model.setups.clone();
         self.model = self.scoped(reuse.then_some(&self.model));
         self.setups_changed(&before, cx);
+        self.moves_model_changed(cx);
         self.jobs_model_changed(cx);
         self.refresh_switcher(cx);
         self.loaded = true;
@@ -2395,6 +2404,9 @@ impl Shell {
                     return;
                 }
                 self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
+                if let MenuTarget::Session(id) = target {
+                    self.ask_move_options(id, cx);
+                }
                 self.menus_opened += 1;
                 self.menu = Some(OpenMenu {
                     target,
@@ -4870,6 +4882,10 @@ impl Shell {
                 f32::from(window.viewport_size().width),
             )
         };
+        let rem = window.rem_size();
+        self.main_narrow = window.viewport_size().width
+            - style::r(self.sidebar_width).to_pixels(rem)
+            < style::r(setup::ROOMY).to_pixels(rem);
         let now = peek::Surroundings {
             selected,
             connection,

@@ -209,6 +209,7 @@ impl Shell {
             | Cmd::ForkSession
             | Cmd::EditLastPrompt
             | Cmd::HandOver
+            | Cmd::MoveToWorktree
             | Cmd::ChooseModel
             | Cmd::ChooseMode
             | Cmd::ChooseAgent
@@ -470,6 +471,8 @@ impl Shell {
             unread: (self.acted_agents(cx).ok())
                 .and_then(|rows| crate::sidebar::menu::read_op(rows.first()?))
                 == Some(crate::actions::focus::FocusOp::MarkRead),
+            move_waits: (self.selected().and_then(crate::workspace::Selection::agent))
+                .is_some_and(|id| self.move_waits(id)),
             chosen: self.chosen_titles(cx),
         };
         let popups: Vec<String> = self.interaction.popups.keys().cloned().collect();

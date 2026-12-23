@@ -266,6 +266,9 @@ pub enum Cmd {
     /// Lists the harnesses to hand the shown session over to, as its
     /// header's harness does.
     HandOver,
+    /// Asks which worktree the shown session moves to, or calls off its
+    /// move while that waits for its turn to end.
+    MoveToWorktree,
     /// Opens the shown session's model menu in its composer.
     ChooseModel,
     /// Opens the shown session's mode menu in its composer.

@@ -2063,7 +2063,8 @@ impl ChatView {
         let harness = self.harness();
         let sent: Vec<Pending> = (sent.into_iter())
             .filter(|p| {
-                harness.context_command(&p.text).is_none()
+                !sender::goes_on(p.source.as_ref())
+                    && harness.context_command(&p.text).is_none()
                     && !(harness.caps().goals && goal::send_label(&p.text).is_some())
             })
             .collect();

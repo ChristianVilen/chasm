@@ -1975,6 +1975,7 @@ mod tests {
             let control = Control {
                 queued: (queued.iter())
                     .map(|text| chasm_protocol::QueuedPrompt {
+                        source: None,
                         action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
                         text: (*text).into(),
                         attachments: Vec::new(),
@@ -2355,6 +2356,7 @@ mod tests {
             SessionFacts::from_live(&session(), live, 300).with_control(&session(), live, control)
         };
         let queued = chasm_protocol::QueuedPrompt {
+            source: None,
             action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
             text: "go on".into(),
             attachments: Vec::new(),
@@ -2464,6 +2466,7 @@ mod tests {
         assert_eq!(last(&Control::default()), 100);
         let queued = Control {
             queued: vec![chasm_protocol::QueuedPrompt {
+                source: None,
                 action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
                 text: "go".into(),
                 attachments: Vec::new(),
@@ -2517,6 +2520,7 @@ mod tests {
             }
         ));
         let queued = vec![chasm_protocol::QueuedPrompt {
+            source: None,
             action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
             text: "go on".into(),
             attachments: Vec::new(),
@@ -2614,6 +2618,7 @@ mod tests {
             ..LiveState::default()
         };
         let queued = vec![chasm_protocol::QueuedPrompt {
+            source: None,
             action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
             text: "go on".into(),
             attachments: Vec::new(),

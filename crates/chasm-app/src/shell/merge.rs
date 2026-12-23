@@ -136,6 +136,7 @@ impl Shell {
         };
         // Oldest first: a worktree says its latest.
         let mut ops: HashMap<_, _> = (self.model.setups.iter())
+            .filter(|row| !crate::sidebar::model::only_moves(row))
             .map(|row| {
                 let op = WorktreeOp {
                     state: WorktreeOpState::Setup(Setup::of(row)),

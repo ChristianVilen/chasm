@@ -37,6 +37,7 @@ chasm-run = { path = "../chasm-run" }
 chasm-terminal-view = { path = "../chasm-terminal-view" }
 chasm-ui = { path = "../chasm-ui" }
 chasm-update = { path = "../chasm-update" }
+chasm-worktree = { path = "../chasm-worktree" }
 markup = { package = "chasm-markup", path = "../chasm-markup" }
 emojis.workspace = true
 gpui.workspace = true

@@ -12,6 +12,8 @@
 //! A name that matches nothing highlights nothing, so Enter alone never
 //! makes a branch; making one is a row to move to or click.
 //!
+//! Move to worktree… shows it too, over a session's project; see [`moving`].
+//!
 //! The picker only says what was picked. The shell opens it.
 
 use std::collections::HashMap;
@@ -20,14 +22,20 @@ use std::time::{Duration, Instant};
 
 use chasm_core::fuzzy::{self, Fit};
 use chasm_editor::{Editor, EditorEvent};
+use chasm_model::SessionId;
 use chasm_protocol::{
-    CheckoutBranch, Checks, FetchBody, FetchId, FetchReq, OpenPullRequest, ProjectId, WorktreeRef,
+    CheckoutBranch, Checks, FetchBody, FetchId, FetchReq, MoveTarget, OpenPullRequest, ProjectId,
+    WorktreeRef,
 };
 use chasm_ui::reveal::Reveal;
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Global,
     MouseButton, MouseDownEvent, SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
+
+mod moving;
+
+pub use moving::Wanted;
 
 use crate::chooser::{
     Complete, Confirm, ConfirmOther, Dismiss, KEY_CONTEXT, Next, Previous, key_hint, list_max_h,
@@ -57,6 +65,8 @@ pub enum Mode {
     Open,
     /// Filling in a new worktree's form.
     Form,
+    /// Moving a session to what is picked.
+    Move,
 }
 
 /// What was picked.
@@ -110,6 +120,13 @@ pub enum PickerEvent {
         what: Picked,
         about: Option<Box<About>>,
         other: bool,
+        key: Option<&'static str>,
+    },
+    /// Move `session` there.
+    Move {
+        session: SessionId,
+        to: MoveTarget,
+        with_changes: bool,
         key: Option<&'static str>,
     },
     Dismissed(Option<&'static str>),
@@ -400,6 +417,8 @@ struct Shown {
     more: usize,
     /// Said in place of rows that match.
     none: Option<String>,
+    /// What was typed, listed first though it can't be picked.
+    refused: Option<moving::Refused>,
 }
 
 pub struct BranchPicker {
@@ -419,6 +438,8 @@ pub struct BranchPicker {
     asked: HashMap<FetchId, (ProjectId, Asked)>,
     /// Why the listed project's branches couldn't be read.
     error: Option<String>,
+    /// What moves, in [`Mode::Move`].
+    moving: Option<moving::Moving>,
     _edits: Subscription,
 }
 
@@ -456,6 +477,7 @@ impl BranchPicker {
         });
         let edits = cx.subscribe(&editor, |this, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
+                this.typed(cx);
                 this.refilter(cx);
             }
         });
@@ -473,6 +495,7 @@ impl BranchPicker {
             focus: cx.focus_handle(),
             asked: HashMap::new(),
             error: None,
+            moving: None,
             _edits: edits,
         };
         this.ask(cx);
@@ -500,6 +523,10 @@ impl BranchPicker {
         let remotes = stale(known.and_then(|k| k.asked));
         let pulls = known.is_some_and(|k| k.github && stale(k.pulls_asked));
         self.send(Asked::Local, cx);
+        // A move is to a new branch or a worktree, which are all here.
+        if self.mode == Mode::Move {
+            return;
+        }
         if remotes {
             self.send(Asked::Remotes, cx);
         }
@@ -554,8 +581,10 @@ impl BranchPicker {
                 } else {
                     known.take_local(branches.clone());
                 }
-                wants_pulls =
-                    *github && known.pulls_asked.is_none_or(|at| at.elapsed() >= STALE) && listed;
+                wants_pulls = self.mode != Mode::Move
+                    && *github
+                    && known.pulls_asked.is_none_or(|at| at.elapsed() >= STALE)
+                    && listed;
                 if listed {
                     self.error = None;
                 }
@@ -595,6 +624,7 @@ impl BranchPicker {
             self.send(Asked::Pulls, cx);
         }
         if listed {
+            self.suggest(cx);
             self.rebuild(true, cx);
         }
     }
@@ -614,10 +644,18 @@ impl BranchPicker {
             (self.shown.rows.iter()).position(|r| (r.id.as_str(), r.is_new()) == (&*was.0, was.1))
         });
         // Never the row that makes a branch, which the user moves to.
-        let first = (self.shown.rows.first()).and_then(|r| (!r.is_new()).then_some(0));
+        // In a move that row is what was typed for; nothing stands in for a
+        // name that can't be one.
+        let first = (self.shown.rows.first()).and_then(|r| {
+            let lit = match self.mode {
+                Mode::Move => self.shown.refused.is_none(),
+                Mode::Open | Mode::Form => !r.is_new(),
+            };
+            lit.then_some(0)
+        });
         self.selected = kept.or(first);
         if let Some(at) = self.selected {
-            self.scroll.scroll_to_item(at);
+            self.scroll.scroll_to_item(self.child_of(at, cx));
         }
         cx.notify();
     }
@@ -626,6 +664,9 @@ impl BranchPicker {
         let unread = Known::default();
         let known = self.known(cx).unwrap_or(&unread);
         let query = self.query.read(cx).text().trim().to_owned();
+        if let Some(moving) = &self.moving {
+            return self.list_moves(moving, known, &query);
+        }
         let all = rows(self.project(), known, &self.model);
         if let Some(typed) = typed_pull(&query) {
             return self.list_pull(&typed, known, all);
@@ -647,7 +688,12 @@ impl BranchPicker {
         if !named && !invalid_name(&query) && known.branches.is_some() {
             rows.push(Row::new_branch(&query));
         }
-        Shown { rows, more, none }
+        Shown {
+            rows,
+            more,
+            none,
+            refused: None,
+        }
     }
 
     /// The pull request typed, and no branch in its place.
@@ -708,8 +754,8 @@ impl BranchPicker {
         });
         Shown {
             rows,
-            more: 0,
             none,
+            ..Shown::default()
         }
     }
 
@@ -774,7 +820,7 @@ impl BranchPicker {
             None => n - 1,
         } as usize;
         self.selected = Some(to);
-        self.scroll.scroll_to_item(to);
+        self.scroll.scroll_to_item(self.child_of(to, cx));
         cx.notify();
     }
 
@@ -788,6 +834,12 @@ impl BranchPicker {
         let Some(row) = at.and_then(|at| self.shown.rows.get(at)) else {
             return;
         };
+        if self.mode == Mode::Move {
+            if let Some(event) = self.move_to(row, key) {
+                cx.emit(event);
+            }
+            return;
+        }
         cx.emit(PickerEvent::Picked {
             project: self.project().clone(),
             what: row.what.clone(),
@@ -808,9 +860,10 @@ impl BranchPicker {
         self.refilter(cx);
     }
 
-    fn row(&self, at: usize, row: &Row, now_ms: i64, cx: &Context<Self>) -> Stateful<Div> {
+    /// The row `at`, without what it says.
+    fn line(&self, at: usize, cx: &Context<Self>) -> Stateful<Div> {
         let selected = self.selected == Some(at);
-        let line = div()
+        div()
             .id(("branch-row", at))
             .debug_selector(move || format!("branch-row-{at}"))
             .children(crate::dev_control::maybe_target(|| {
@@ -838,7 +891,11 @@ impl BranchPicker {
                     cx.stop_propagation();
                     this.pick(Some(at), e.modifiers.secondary(cx), None, cx);
                 }),
-            );
+            )
+    }
+
+    fn row(&self, at: usize, row: &Row, now_ms: i64, cx: &Context<Self>) -> Stateful<Div> {
+        let line = self.line(at, cx);
         let faint = |text: String| {
             div()
                 .flex_none()
@@ -956,10 +1013,37 @@ impl BranchPicker {
         )
     }
 
+    /// `dialog`, taking the picker's keys and closed by a press outside it.
+    fn keyed(dialog: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        dialog
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| {
+                this.pick(this.selected, false, Some("enter"), cx)
+            }))
+            .on_action(cx.listener(|this, _: &ConfirmOther, _, cx| {
+                this.pick(this.selected, true, Some("enter"), cx)
+            }))
+            .on_action(
+                cx.listener(|_, _: &Dismiss, _, cx| {
+                    cx.emit(PickerEvent::Dismissed(Some("escape")))
+                }),
+            )
+            .on_action(cx.listener(|this, _: &Complete, _, cx| match this.mode {
+                Mode::Move => this.toggle_bring(cx),
+                Mode::Open | Mode::Form => this.next_project(cx),
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Dismissed(None))),
+            )
+    }
+
     /// What Enter and ⌘Enter do to the highlighted row.
     fn actions(&self) -> Option<(&'static str, Option<&'static str>)> {
         let row = self.shown.rows.get(self.selected?)?;
         Some(match (self.mode, &row.what) {
+            (Mode::Move, _) => ("move", None),
             (Mode::Form, Picked::Worktree(_)) => ("start an agent there", None),
             (Mode::Form, _) => ("use", None),
             (Mode::Open, Picked::Worktree(_)) => ("go to it", Some("new shell there")),
@@ -1011,6 +1095,10 @@ impl BranchPicker {
 
 impl Render for BranchPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.mode == Mode::Move {
+            let dialog = self.render_move(window, cx);
+            return Self::keyed(dialog, cx);
+        }
         let now_ms = sidebar::now_ms();
         let unread = Known::default();
         let known = self.known(cx).unwrap_or(&unread);
@@ -1022,7 +1110,7 @@ impl Render for BranchPicker {
         };
         let placeholder = match self.mode {
             Mode::Open => "Open branch or PR…  name, author, title, #123 or a link",
-            Mode::Form => "From branch or PR…  name, author, title, #123 or a link",
+            Mode::Form | Mode::Move => "From branch or PR…  name, author, title, #123 or a link",
         };
         self.query
             .update(cx, |e, _| e.sync_placeholder(placeholder));
@@ -1065,150 +1153,133 @@ impl Render for BranchPicker {
         self.scroll.retry(window);
         let settling = self.scroll.settling();
         let actions = self.actions();
-        crate::sheet::modal_shell(
-            crate::sheet::ModalShell {
-                backdrop_id: "branches-backdrop".into(),
-                panel_id: "branches".into(),
-                key_context: KEY_CONTEXT,
-                focus: &self.focus,
-                width: style::r(760.),
-                align: crate::sheet::ModalAlign::Top(0.13),
-                clip: true,
-                stop_panel_click: true,
-            },
-            window,
-            |panel| {
-                panel
-                    .child(crate::sheet::picker_header(
-                        Icon::Branch,
-                        self.query.clone().into_any_element(),
-                        Some(project.into_any_element()),
-                    ))
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(style::r(16.))
-                            .pt(style::r(8.))
-                            .flex()
-                            .items_center()
-                            .border_t_1()
-                            .border_color(style::border())
-                            .ty(style::ty::CAPTION)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(style::muted())
-                            .child("Newest first")
-                            .child(div().flex_1())
-                            .children(reach.map(|text| {
-                                div()
-                                    .debug_selector(|| "branch-reach".to_owned())
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(match unreachable {
-                                        true => style::wait(),
-                                        false => style::faint(),
-                                    })
-                                    .child(SharedString::from(text))
-                            })),
-                    )
-                    .children(self.error.as_ref().map(|e| {
-                        div()
-                            .px(style::r(16.))
-                            .py(style::r(10.))
-                            .child(crate::sheet::inline_error(e))
-                    }))
-                    .children(none.map(|text| {
-                        div()
-                            .debug_selector(|| "branch-none".to_owned())
-                            .flex_none()
-                            .px(style::r(16.))
-                            .pt(style::r(10.))
-                            .pb(style::r(6.))
-                            .ty(style::ty::LABEL)
-                            .text_color(style::muted())
-                            .child(SharedString::from(text))
-                    }))
-                    .child(
-                        div()
-                            .id("branch-list")
-                            .track_scroll(&self.scroll)
-                            .max_h(max_h)
-                            .overflow_y_scroll()
-                            .p(style::r(6.))
-                            .flex()
-                            .flex_col()
-                            .gap(style::r(2.))
-                            .children(rows)
-                            .children((self.shown.more > 0).then(|| {
-                                line(format!("{} more: type to narrow them", self.shown.more))
-                            }))
-                            .children(no_pulls.map(|text| {
-                                line(text).debug_selector(|| "branch-no-pulls".to_owned())
-                            }))
-                            .child(chasm_ui::scroll_edges::scroll_edges(
-                                "branch-edges",
-                                &self.scroll,
-                            )),
-                    )
-                    .child(
-                        crate::sheet::picker_footer()
-                            .children(actions.map(|(enter, _)| {
-                                hint("branch-open", &["↵"], enter).on_click(cx.listener(
-                                    |this, _, _, cx| this.pick(this.selected, false, None, cx),
-                                ))
-                            }))
-                            .children(actions.and_then(|(_, other)| other).map(|other| {
-                                hint(
-                                    "branch-shell",
-                                    chasm_editor::by_platform!(&["⌘↵"], &["Ctrl+↵"]),
-                                    other,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.pick(this.selected, true, None, cx),
-                                ))
-                            }))
-                            .child(div().flex_1())
-                            .when(several, |d| {
-                                d.child(
-                                    hint("branch-next-project", &["⇥"], "project").on_click(
-                                        cx.listener(|this, _, _, cx| this.next_project(cx)),
-                                    ),
-                                )
-                            })
-                            .child(
-                                hint(
-                                    "branch-close",
-                                    &["esc"],
-                                    match self.mode {
-                                        Mode::Open => "close",
-                                        Mode::Form => "back",
-                                    },
-                                )
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| {
-                                        cx.emit(PickerEvent::Dismissed(None))
-                                    }),
+        let list =
+            crate::sheet::modal_shell(
+                crate::sheet::ModalShell {
+                    backdrop_id: "branches-backdrop".into(),
+                    panel_id: "branches".into(),
+                    key_context: KEY_CONTEXT,
+                    focus: &self.focus,
+                    width: style::r(760.),
+                    align: crate::sheet::ModalAlign::Top(0.13),
+                    clip: true,
+                    stop_panel_click: true,
+                },
+                window,
+                |panel| {
+                    panel
+                        .child(crate::sheet::picker_header(
+                            Icon::Branch,
+                            self.query.clone().into_any_element(),
+                            Some(project.into_any_element()),
+                        ))
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(style::r(16.))
+                                .pt(style::r(8.))
+                                .flex()
+                                .items_center()
+                                .border_t_1()
+                                .border_color(style::border())
+                                .ty(style::ty::CAPTION)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(style::muted())
+                                .child("Newest first")
+                                .child(div().flex_1())
+                                .children(reach.map(|text| {
+                                    div()
+                                        .debug_selector(|| "branch-reach".to_owned())
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(match unreachable {
+                                            true => style::wait(),
+                                            false => style::faint(),
+                                        })
+                                        .child(SharedString::from(text))
+                                })),
+                        )
+                        .children(self.error.as_ref().map(|e| {
+                            div()
+                                .px(style::r(16.))
+                                .py(style::r(10.))
+                                .child(crate::sheet::inline_error(e))
+                        }))
+                        .children(none.map(|text| {
+                            div()
+                                .debug_selector(|| "branch-none".to_owned())
+                                .flex_none()
+                                .px(style::r(16.))
+                                .pt(style::r(10.))
+                                .pb(style::r(6.))
+                                .ty(style::ty::LABEL)
+                                .text_color(style::muted())
+                                .child(SharedString::from(text))
+                        }))
+                        .child(
+                            div()
+                                .id("branch-list")
+                                .track_scroll(&self.scroll)
+                                .max_h(max_h)
+                                .overflow_y_scroll()
+                                .p(style::r(6.))
+                                .flex()
+                                .flex_col()
+                                .gap(style::r(2.))
+                                .children(rows)
+                                .children((self.shown.more > 0).then(|| {
+                                    line(format!("{} more: type to narrow them", self.shown.more))
+                                }))
+                                .children(no_pulls.map(|text| {
+                                    line(text).debug_selector(|| "branch-no-pulls".to_owned())
+                                }))
+                                .child(chasm_ui::scroll_edges::scroll_edges(
+                                    "branch-edges",
+                                    &self.scroll,
+                                )),
+                        )
+                        .child(
+                            crate::sheet::picker_footer()
+                                .children(actions.map(|(enter, _)| {
+                                    hint("branch-open", &["↵"], enter).on_click(cx.listener(
+                                        |this, _, _, cx| this.pick(this.selected, false, None, cx),
+                                    ))
+                                }))
+                                .children(actions.and_then(|(_, other)| other).map(|other| {
+                                    hint(
+                                        "branch-shell",
+                                        chasm_editor::by_platform!(&["⌘↵"], &["Ctrl+↵"]),
+                                        other,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| this.pick(this.selected, true, None, cx),
+                                    ))
+                                }))
+                                .child(div().flex_1())
+                                .when(several, |d| {
+                                    d.child(
+                                        hint("branch-next-project", &["⇥"], "project").on_click(
+                                            cx.listener(|this, _, _, cx| this.next_project(cx)),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    hint(
+                                        "branch-close",
+                                        &["esc"],
+                                        match self.mode {
+                                            Mode::Open | Mode::Move => "close",
+                                            Mode::Form => "back",
+                                        },
+                                    )
+                                    .on_click(cx.listener(
+                                        |_, _, _, cx| cx.emit(PickerEvent::Dismissed(None)),
+                                    )),
                                 ),
-                            ),
-                    )
-                    .into_any_element()
-            },
-        )
-        .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
-        .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-        .on_action(cx.listener(|this, _: &Confirm, _, cx| {
-            this.pick(this.selected, false, Some("enter"), cx)
-        }))
-        .on_action(cx.listener(|this, _: &ConfirmOther, _, cx| {
-            this.pick(this.selected, true, Some("enter"), cx)
-        }))
-        .on_action(
-            cx.listener(|_, _: &Dismiss, _, cx| cx.emit(PickerEvent::Dismissed(Some("escape")))),
-        )
-        .on_action(cx.listener(|this, _: &Complete, _, cx| this.next_project(cx)))
-        .when(settling, |d| d.opacity(0.))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Dismissed(None))),
-        )
+                        )
+                        .into_any_element()
+                },
+            );
+        Self::keyed(list.when(settling, |d| d.opacity(0.)), cx)
     }
 }
 

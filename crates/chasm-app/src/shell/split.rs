@@ -17,7 +17,7 @@ use chasm_protocol::layout::{
     Axis, Binding, LayoutAction, LayoutRev, Node, PlaceResource, Placement, Ratio, Side,
     Window as LayoutWindow,
 };
-use chasm_protocol::{Action, Rejection, TerminalLifecycle, WorktreeRef};
+use chasm_protocol::{Action, Rejection, TerminalLifecycle, WorktreeOpState, WorktreeRef};
 use gpui::{
     AnimationExt, AnyElement, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent,
     EmptyView, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
@@ -1651,6 +1651,8 @@ impl Shell {
         // The place gives way first in a narrow pane, then the harness. In a
         // worktree, it opens the worktree's menu.
         let worktree = agent.and_then(|a| a.worktree.clone());
+        // Where a move takes it, until it is there or has stopped short.
+        let moving = (self.model.move_of(id)).filter(|op| !op.stopped());
         // The project is in the row's LABEL, the branch in mono: the
         // branch shares the project's baseline, the chevron centres on its
         // lowercase letters.
@@ -1677,6 +1679,8 @@ impl Shell {
         let place = agent
             .and_then(|a| self.model.place(a))
             .map(|(project, base, at)| {
+                // Where it is going is what matters beside where it is.
+                let base = base.filter(|_| moving.is_none());
                 div()
                     .id(SharedString::from(format!("header-place-{id}")))
                     .min_w_0()
@@ -1715,7 +1719,21 @@ impl Shell {
                             .child(prefix)
                             .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                     })
-                    .child(name(at).text_color(style::soft()))
+                    .child(name(at).when(moving.is_none(), |d| d.text_color(style::soft())))
+                    .when_some(moving, |place, op| {
+                        let waits = op.state == WorktreeOpState::Waiting {};
+                        place
+                            .child(crate::icons::beside_text(
+                                icon(Icon::ArrowRight, style::icon::I12)
+                                    .text_color(style::accent()),
+                                row,
+                                cx,
+                            ))
+                            .child(name(super::setup::moves_to(op)).text_color(style::soft()))
+                            .when(waits, |d| {
+                                d.child(div().flex_none().child("when this turn ends"))
+                            })
+                    })
                     .when_some(worktree, |place, worktree| {
                         place
                             .px(style::space::S4)

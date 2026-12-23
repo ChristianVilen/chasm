@@ -9,7 +9,8 @@ use chasm_model::{
     SessionId, TurnState,
 };
 use chasm_protocol::{
-    Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode, WorktreeOpState,
+    Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode, WorktreeOpKind,
+    WorktreeOpRow, WorktreeOpState,
 };
 use chasm_ui::float::Floats as _;
 use chasm_ui::tip::Beside as _;
@@ -31,6 +32,7 @@ use super::{ChatView, Mode, attachments};
 use crate::actions::prompts::needs_recovery;
 use crate::actions::{Actions, Busy};
 use crate::icons::{Icon, icon};
+use crate::sidebar::model::still_to_move;
 use crate::style;
 use crate::style::Typed as _;
 
@@ -1730,26 +1732,14 @@ impl ChatView {
             .queued
             .iter()
             .filter(|q| !self.sent.iter().any(|p| p.id == q.action))
+            // One that waits for nothing but its worktree has the header
+            // to say so; one that can't go out needs its Send now.
+            .filter(|q| live.resume_blocked.is_some() || !super::sender::goes_on(q.source.as_ref()))
             .collect();
         let queued = (!waiting.is_empty()).then(|| {
             let running = matches!(live.state.turn, TurnState::Running { .. });
-            let filled = self.setup_row().is_none_or(|row| !row.placed);
-            let setup = self.setup_row().map(|row| &row.state);
-            let held = setup.is_some();
-            // A setup that stopped short holds the queue until the user
-            // retries or continues it.
-            let stopped = match setup {
-                Some(WorktreeOpState::Failed { .. }) if filled => {
-                    Some(("held: setup failed", style::fail()))
-                }
-                Some(WorktreeOpState::Failed { .. }) => {
-                    Some(("held: the branch didn't open", style::fail()))
-                }
-                Some(WorktreeOpState::Interrupted {}) => {
-                    Some(("held: setup interrupted", style::wait()))
-                }
-                _ => None,
-            };
+            let held = self.setup_row().is_some();
+            let (why, tone) = queue_waits(self.setup_row(), running);
             // The follow-up a queued prompt is edited in is set aside.
             let answering = self.answering.is_some();
             let n = waiting.len();
@@ -1761,21 +1751,21 @@ impl ChatView {
                         .flex()
                         .items_center()
                         .text_color(style::muted())
-                        .child(SharedString::from(format!(
-                            "{n} queued{}",
-                            if stopped.is_some() {
-                                " · "
-                            } else if held {
-                                " · sends when the branch is ready"
-                            } else if running {
-                                " · runs after this turn"
-                            } else {
-                                ""
-                            }
-                        )))
-                        .when_some(stopped, |d, (why, tone)| {
-                            d.child(div().text_color(tone).child(why))
-                        }),
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(SharedString::from(match why.is_empty() {
+                                    true => format!("{n} queued"),
+                                    false => format!("{n} queued ·\u{a0}"),
+                                })),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(tone)
+                                .child(SharedString::from(why)),
+                        ),
                 )
                 .when_some(live.resume_blocked.as_deref(), |d, why| {
                     d.child(
@@ -3672,5 +3662,95 @@ mod asked_tests {
         // The pill back to the end stays, plain.
         assert!(cx.debug_bounds("jump-to-bottom").is_some());
         assert!(!docked(&chat, cx));
+    }
+}
+
+/// What the queued prompts wait for: what `setup`, the worktree operation
+/// that holds them, is at, else the running turn.
+fn queue_waits(setup: Option<&WorktreeOpRow>, running: bool) -> (String, gpui::Rgba) {
+    let Some(row) = setup else {
+        let why = if running { "runs after this turn" } else { "" };
+        return (why.into(), style::muted());
+    };
+    let to_move = still_to_move(row);
+    let only_moves = row.kind == WorktreeOpKind::Move;
+    let (why, tone) = match &row.state {
+        WorktreeOpState::Waiting {} => {
+            let to = crate::shell::moves_to(row);
+            return (format!("runs in {to} after this turn"), style::muted());
+        }
+        // One that stopped short holds the queue until the user retries it,
+        // continues it or gives it up.
+        WorktreeOpState::Failed { .. } => {
+            let why = match (to_move, only_moves) {
+                (true, true) => "held: the session didn't move",
+                (true, false) => "held: the worktree wasn't created",
+                (false, _) if row.placed => "held: the branch didn't open",
+                (false, _) => "held: setup failed",
+            };
+            (why, style::fail())
+        }
+        WorktreeOpState::Interrupted {} if to_move => {
+            ("held: the move was interrupted", style::wait())
+        }
+        WorktreeOpState::Interrupted {} => ("held: setup interrupted", style::wait()),
+        _ if to_move && only_moves => ("sends once the session has moved", style::muted()),
+        _ => ("sends when the branch is ready", style::muted()),
+    };
+    (why.into(), tone)
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::{SessionMove, WorktreeFailure, WorktreeStage};
+
+    use super::*;
+
+    #[test]
+    fn the_queue_says_what_it_waits_for() {
+        let says = |state, kind, moved: Option<bool>| {
+            let id = "01JEB6Q8Z3M4N5P6Q7R8S9T0VX".parse().unwrap();
+            let row = WorktreeOpRow {
+                kind,
+                moves: moved.map(|moved| SessionMove {
+                    from: "main".into(),
+                    from_path: "/repo".into(),
+                    moved,
+                    with_changes: false,
+                }),
+                ..crate::sidebar::model::tests::setup_row(id, "/new", state)
+            };
+            queue_waits(Some(&row), true).0
+        };
+        let failed = || WorktreeOpState::Failed {
+            failure: WorktreeFailure {
+                stage: WorktreeStage::Create,
+                message: "No space left on device".into(),
+                exit_code: None,
+                output: String::new(),
+                truncated: false,
+            },
+        };
+        use WorktreeOpKind::{Create, Move};
+        let waiting = WorktreeOpState::Waiting {};
+        assert_eq!(
+            says(waiting, Create, Some(false)),
+            "runs in new after this turn"
+        );
+        let ready = "sends when the branch is ready";
+        for moved in [None, Some(false), Some(true)] {
+            assert_eq!(says(WorktreeOpState::Running {}, Create, moved), ready);
+        }
+        assert_eq!(
+            says(failed(), Create, Some(false)),
+            "held: the worktree wasn't created"
+        );
+        assert_eq!(
+            says(failed(), Move, Some(false)),
+            "held: the session didn't move"
+        );
+        assert_eq!(says(failed(), Create, Some(true)), "held: setup failed");
+        assert_eq!(queue_waits(None, true).0, "runs after this turn");
+        assert_eq!(queue_waits(None, false).0, "");
     }
 }

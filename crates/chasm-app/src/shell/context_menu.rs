@@ -14,6 +14,7 @@ fn session_command(pick: &menu::Pick) -> Option<Cmd> {
         Pick::CopyDebugInfo(_) => Cmd::CopyDebugInfo,
         Pick::Fork(_) => Cmd::ForkSession,
         Pick::HandOverMenu(_) => Cmd::HandOver,
+        Pick::MoveToWorktree(_) | Pick::CancelMove(_) => Cmd::MoveToWorktree,
         Pick::StopTurn(_) => Cmd::StopTurn,
         Pick::Act(_, FocusOp::Archive) => Cmd::ArchiveSession,
         Pick::Act(_, FocusOp::Wake) => Cmd::WakeSession,
@@ -50,6 +51,8 @@ impl Shell {
                 let place = menu::SessionPlace {
                     split_blocked: self.split_blocked(*id, cx),
                     forking: self.forking.is_some(),
+                    move_waits: self.move_waits(*id),
+                    move_blocked: self.move_blocked(row),
                     worker: focus().workers().any(|w| w == *id),
                 };
                 let mut items = menu::session_menu(row, ctx(*id), &process, &place, &menu.opened);
@@ -451,6 +454,8 @@ impl Shell {
                                 this.open_menu_at(MenuTarget::Harness(session), at, cx);
                             }
                         }
+                        menu::Pick::MoveToWorktree(session) => this.open_move(session, window, cx),
+                        menu::Pick::CancelMove(session) => this.cancel_move(session, cx),
                         menu::Pick::OpenInSplit(session) => this.open_in_split(session, cx),
                         menu::Pick::RecentlyRemoved(project) => {
                             this.pending_sheet = Some(PendingSheet::RecentlyRemoved(project));

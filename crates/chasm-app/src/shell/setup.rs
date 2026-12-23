@@ -14,8 +14,8 @@ use std::time::Duration;
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::layout::Binding;
 use chasm_protocol::{
-    ActResult, Action, Rejection, SetupStage, WorktreeOpRow, WorktreeOpState, WorktreeRef,
-    WorktreeStage,
+    ActResult, Action, Rejection, SetupStage, WorktreeOpKind, WorktreeOpRow, WorktreeOpState,
+    WorktreeRef, WorktreeStage,
 };
 use gpui::{
     AnyElement, App, Context, Div, Rgba, SharedString, Stateful, Task, div, prelude::*, relative,
@@ -27,6 +27,7 @@ use crate::chat::ui::{self, Tone};
 use crate::fmt::{capitalised, thousands};
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar;
+use crate::sidebar::model::still_to_move;
 use crate::style;
 use crate::style::Typed as _;
 use crate::workspace::Selection;
@@ -73,6 +74,10 @@ struct Acted {
     why: Option<String>,
 }
 
+/// A main area narrower than this has no room for a chat header's own
+/// buttons beside those of a setup that stopped.
+pub(super) const ROOMY: f32 = 460.;
+
 /// What a header shows of a worktree's setup.
 pub(super) struct Head {
     /// The step, with its glyph, which opens the panel.
@@ -109,6 +114,20 @@ impl Head {
             .child(bar)
             .children(self.over)
     }
+}
+
+/// What a move goes to: the branch, or the directory without one.
+pub(crate) fn moves_to(row: &WorktreeOpRow) -> String {
+    (row.branch.clone()).unwrap_or_else(|| crate::paths::basename(&row.path).to_owned())
+}
+
+/// Whether `row` is a move to a worktree that is there which only just
+/// began: most end before there is anything to say of them.
+fn brief_move(row: &WorktreeOpRow) -> bool {
+    still_to_move(row)
+        && row.state == WorktreeOpState::Running {}
+        && row.stage == Some(SetupStage::Move {})
+        && sidebar::now_ms() - row.step_started_ms < BRIEF_MS
 }
 
 /// The step `row` is at, or stopped at, in words, with its glyph.
@@ -148,15 +167,31 @@ fn status(row: &WorktreeOpRow) -> (Icon, Rgba, String, Rgba) {
         WorktreeOpState::Interrupted {} => (
             Icon::StatusStopped,
             style::wait(),
-            "Setup interrupted".into(),
+            if still_to_move(row) {
+                "Move interrupted".into()
+            } else {
+                "Setup interrupted".into()
+            },
             style::wait(),
         ),
         WorktreeOpState::Failed { failure } if failure.stage == WorktreeStage::Stopped => (
             Icon::StatusStopped,
             style::wait(),
-            "Setup stopped".into(),
+            if still_to_move(row) {
+                "Move stopped".into()
+            } else {
+                "Setup stopped".into()
+            },
             style::wait(),
         ),
+        WorktreeOpState::Failed { .. } if still_to_move(row) => {
+            let verb = match row.kind {
+                WorktreeOpKind::Move => "move to",
+                _ => "create",
+            };
+            let text = format!("Couldn't {verb} {}", moves_to(row));
+            (Icon::StatusFailed, style::fail(), text, style::fail())
+        }
         WorktreeOpState::Failed { .. } => {
             let text = match &row.stage {
                 Some(SetupStage::Fetch { remote }) if remote.is_empty() => "Couldn't fetch".into(),
@@ -174,7 +209,9 @@ fn status(row: &WorktreeOpRow) -> (Icon, Rgba, String, Rgba) {
 fn detail(row: &WorktreeOpRow, now_ms: i64) -> String {
     match &row.state {
         WorktreeOpState::Running {} => {}
-        WorktreeOpState::Failed { failure } if failure.stage == WorktreeStage::Create => {
+        WorktreeOpState::Failed { failure }
+            if failure.stage == WorktreeStage::Create || still_to_move(row) =>
+        {
             return failure.message.clone();
         }
         _ => return String::new(),
@@ -362,7 +399,8 @@ impl Shell {
             ActResult::Rejected { reason } => Some(crate::actions::draft::describe(reason)),
         };
         // The panel is what says it.
-        if acted.why.is_some() && self.model.setup_in(worktree).is_some() {
+        let op = acted.op;
+        if acted.why.is_some() && self.model.setups.iter().any(|row| row.id == op) {
             self.setups.open = Some(worktree.clone());
         }
         cx.notify();
@@ -384,14 +422,17 @@ impl Shell {
     pub(super) fn undo_create(&mut self, row: &WorktreeOpRow, cx: &mut Context<Self>) {
         let (op, attempt) = (row.id, row.attempt);
         let action = match row.state {
-            WorktreeOpState::Running {} => Action::StopWorktreeOp { op, attempt },
+            WorktreeOpState::Waiting {} | WorktreeOpState::Running {} => {
+                Action::StopWorktreeOp { op, attempt }
+            }
             WorktreeOpState::Stopping {} => return,
             _ => Action::DismissWorktreeOp { op, attempt },
         };
-        let name = row.branch.clone().unwrap_or_else(|| {
-            let name = crate::paths::basename(&row.path);
-            name.to_owned()
-        });
+        // A session that hasn't moved is where the user is already.
+        if still_to_move(row) {
+            return self.act_on_setup(row, action, cx, |_, _, _| {});
+        }
+        let name = moves_to(row);
         // What was written for its agent stays in the archived session.
         let prompted = row.session.is_some_and(|id| {
             let kept = (self.model.agent(id)).is_some_and(|a| a.queued > 0 || a.draft);
@@ -465,6 +506,11 @@ impl Shell {
         at: Option<&At>,
         cx: &Context<Self>,
     ) -> Option<Head> {
+        // A session still to move says so itself, in the worktree it is in.
+        if let Some(row) = shows.agent().and_then(|id| self.model.move_of(id)) {
+            let head = || self.head_of(&row.worktree(), Some(row), Some(shows), at, cx);
+            return (!brief_move(row)).then(head).flatten();
+        }
         let worktree = self.says_setup(shows, at)?;
         self.setup_head_of(&worktree, Some(shows), at, cx)
     }
@@ -477,6 +523,17 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<Head> {
         let row = self.model.setup_in(worktree);
+        self.head_of(worktree, row, shows, at, cx)
+    }
+
+    fn head_of(
+        &self,
+        worktree: &WorktreeRef,
+        row: Option<&WorktreeOpRow>,
+        shows: Option<Selection>,
+        at: Option<&At>,
+        cx: &Context<Self>,
+    ) -> Option<Head> {
         let warning = self.setups.warnings.get(worktree);
         if row.is_none() && warning.is_none() {
             return None;
@@ -511,11 +568,15 @@ impl Shell {
                 .child(self.setup_panel(worktree, row, warning, cx))
                 .into_any_element()
         });
+        // While a move waits the agent is at work, which the header goes on
+        // to say; where it goes shows beside where it is.
+        let row = row.filter(|row| row.state != WorktreeOpState::Waiting {});
         Some(Head {
             status: row.map(|row| self.setup_status(worktree, row, cx)),
             end: end.into_any_element(),
             over: row.map(line).into_iter().chain(panel).collect(),
-            terse: at.is_some_and(|at| at.multi) && row.is_some_and(|row| row.stopped()),
+            terse: (self.main_narrow || at.is_some_and(|at| at.multi))
+                && row.is_some_and(|row| row.stopped()),
         })
     }
 
@@ -530,8 +591,7 @@ impl Shell {
         let key = &event.keystroke;
         if key.key != "escape"
             || key.modifiers.modified()
-            || self.setups.open.is_none()
-            || self.setups.open != self.worktree
+            || !self.setup_open_here()
             || self.holds_focus()
         {
             return;
@@ -539,6 +599,18 @@ impl Shell {
         self.setups.open = None;
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Whether the panel of steps is open in the tab in view: its
+    /// worktree's, or that of the selected session's move.
+    fn setup_open_here(&self) -> bool {
+        let Some(open) = &self.setups.open else {
+            return false;
+        };
+        let moving = (self.selected().and_then(Selection::agent))
+            .and_then(|id| self.model.move_of(id))
+            .is_some_and(|row| row.worktree() == *open);
+        moving || self.worktree.as_ref() == Some(open)
     }
 
     /// An element that opens the panel of `worktree`, or closes it.
@@ -648,7 +720,7 @@ impl Shell {
                 }))
             })
         };
-        let undo = |id: &'static str, label: &'static str| {
+        let undo = |id: &'static str, label: String| {
             let row = row.clone();
             named(ui::text_button(id, label, can_act), id).when(can_act, |b| {
                 b.on_click(cx.listener(move |this, _, _, cx| this.undo_create(&row, cx)))
@@ -658,8 +730,9 @@ impl Shell {
             ui::button(id, label, tone, can_act).h(style::r(24.))
         };
         match &row.state {
-            WorktreeOpState::Running {} if row.placed => {
-                buttons.child(undo("setup-cancel", "Cancel"))
+            WorktreeOpState::Waiting {} => buttons.child(undo("setup-cancel", "Cancel".into())),
+            WorktreeOpState::Running {} if row.placed || still_to_move(row) => {
+                buttons.child(undo("setup-cancel", "Cancel".into()))
             }
             WorktreeOpState::Running {}
                 if matches!(row.stage, Some(SetupStage::Hook {} | SetupStage::Setup {})) =>
@@ -673,11 +746,17 @@ impl Shell {
             // A snapshot's changes going back into files that are there
             // can be neither undone nor left out.
             WorktreeOpState::Running {} | WorktreeOpState::Stopping {} => buttons,
-            _ if row.placed => buttons.child(undo("setup-remove", "Remove")).child(act(
-                small("setup-retry", "Try again", Tone::Primary),
-                "setup-retry",
-                Action::RetryWorktreeOp { op, attempt },
-            )),
+            _ if row.placed || still_to_move(row) => {
+                let undo = match row.moves.as_ref().filter(|m| !m.moved) {
+                    Some(moves) => undo("setup-stay", format!("Stay in {}", moves.from)),
+                    None => undo("setup-remove", "Remove".into()),
+                };
+                buttons.child(undo).child(act(
+                    small("setup-retry", "Try again", Tone::Primary),
+                    "setup-retry",
+                    Action::RetryWorktreeOp { op, attempt },
+                ))
+            }
             _ => {
                 let worktree = row.worktree();
                 let shown = self.setups.open.as_ref() == Some(&worktree);
@@ -824,7 +903,7 @@ impl Shell {
                 .into_any_element()
         }));
         let can_act = self.hub.read(cx).state().can_act();
-        if stopped && !row.placed {
+        if stopped && !row.placed && !still_to_move(row) {
             let worktree = row.worktree();
             // Where its session and its hooks run.
             let cwd = (row.session)

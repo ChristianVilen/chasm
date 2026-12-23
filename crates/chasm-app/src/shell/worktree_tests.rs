@@ -153,7 +153,7 @@ pub(super) fn workspace(cx: &mut VisualTestContext, layout: WorktreeLayout) {
     let rev = layout.rev;
     let selected = WorkspaceSelection {
         rev,
-        worktree: Some(repo()),
+        worktree: Some(layout.worktree.clone()),
     };
     let rows = vec![
         Row::WorktreeLayout(layout),
