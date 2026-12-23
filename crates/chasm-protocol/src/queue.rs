@@ -16,7 +16,11 @@
 //! makes an `Ack` arrive after the state it caused, on every subscription
 //! that existed when the ops were queued. (A subscription started later
 //! gets a snapshot behind the `Ack`.) Ops of different subscriptions may
-//! overtake each other.
+//! overtake each other, except those of the `Index` and the `Workspace`: a
+//! client joins the two, a shell's row with the layout showing it, so a
+//! slot of one also closes when something of the other is queued after it.
+//! A reset or a further snapshot still takes the place of its
+//! subscription's first pending slot, whatever the other queued since.
 //!
 //! Within a slot, ops are keyed by the row they touch:
 //!
@@ -137,9 +141,27 @@ pub struct OutQueue {
 #[derive(Debug, Default)]
 struct SubState {
     next_seq: u64,
+    joined: Option<Joined>,
     dirty_bytes: usize,
     /// A reset's snapshot is queued and not yet sent.
     resetting: bool,
+}
+
+/// The topics a client joins, whose ops keep their order across the two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Joined {
+    Index,
+    Workspace,
+}
+
+impl Joined {
+    fn of(snapshot: &TopicSnapshot) -> Option<Self> {
+        match snapshot {
+            TopicSnapshot::Index { .. } => Some(Self::Index),
+            TopicSnapshot::Workspace { .. } => Some(Self::Workspace),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -236,7 +258,13 @@ impl OutQueue {
     pub fn subscribe(&mut self, sub: SubId, snapshot: TopicSnapshot) -> Result<(), Overflow> {
         self.check()?;
         self.remove_slots(sub);
-        self.subs.insert(sub, SubState::default());
+        self.subs.insert(
+            sub,
+            SubState {
+                joined: Joined::of(&snapshot),
+                ..SubState::default()
+            },
+        );
         self.push_back(Slot::Sub {
             sub,
             bytes: json_len(&snapshot),
@@ -477,12 +505,19 @@ impl OutQueue {
 
     /// The index of `sub`'s open dirty slot, if it has one.
     fn open_slot(&self, sub: SubId) -> Option<usize> {
+        let joined = |sub: &SubId| self.subs.get(sub).and_then(|s| s.joined);
+        let own = joined(&sub);
+        // Whether `other` is of the topic a client joins with `sub`'s.
+        let ordered =
+            |other: &SubId| own.is_some() && joined(other).is_some_and(|o| Some(o) != own);
         for (ix, slot) in self.slots.iter().enumerate().rev() {
             match slot {
                 Slot::Dirty(d) if d.sub == sub => return Some(ix),
-                Slot::Dirty(_) => {}
                 Slot::Sub { sub: s, .. } if *s == sub => return None,
-                Slot::Sub { .. } => {}
+                Slot::Dirty(Dirty { sub: s, .. }) | Slot::Sub { sub: s, .. } if ordered(s) => {
+                    return None;
+                }
+                Slot::Dirty(_) | Slot::Sub { .. } => {}
                 Slot::Global { .. } => return None,
             }
         }
@@ -1010,6 +1045,52 @@ mod tests {
         let d = deltas(&drain(&mut q, now));
         assert_eq!(d.len(), 2);
         assert_eq!(d[0], (S, 1, vec![upsert(daemon(true))]));
+    }
+
+    /// A client joins the Index and the Workspace, so ops of one never
+    /// overtake the other's, such as a new shell's row the layout showing
+    /// it, though an earlier op of the same topic is still pending.
+    #[test]
+    fn index_and_workspace_ops_keep_their_order() {
+        let workspace = TopicSnapshot::Workspace {
+            ui_state: None,
+            display: None,
+            config: None,
+            profile: None,
+            sidebar_projects: Vec::new(),
+            rows: Vec::new(),
+        };
+        for (index, other) in [(S, T), (T, S)] {
+            let mut q = OutQueue::new(Limits::default());
+            q.subscribe(index, empty()).unwrap();
+            q.subscribe(other, workspace.clone()).unwrap();
+            let now = Instant::now();
+            drain(&mut q, now);
+            let removed = || Op::Remove(Key::WorkspaceSelection {});
+            for (sub, op) in [
+                (index, upsert(daemon(false))),
+                (other, removed()),
+                (index, upsert(daemon(true))),
+                (index, upsert(daemon(false))),
+                (other, removed()),
+            ] {
+                q.push_ops(sub, vec![op], now, || unreachable!()).unwrap();
+            }
+            let order: Vec<_> = deltas(&drain(&mut q, now))
+                .into_iter()
+                .map(|(sub, _, ops)| (sub, ops))
+                .collect();
+            assert_eq!(
+                order,
+                [
+                    (index, vec![upsert(daemon(false))]),
+                    (other, vec![removed()]),
+                    // Those with nothing of the other between them merge.
+                    (index, vec![upsert(daemon(false))]),
+                    (other, vec![removed()]),
+                ]
+            );
+        }
     }
 
     #[test]
