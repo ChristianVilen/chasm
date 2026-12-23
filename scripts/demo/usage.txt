@@ -19,6 +19,7 @@ Usage:
   scripts/demo-app scroll --state DIR X Y [--] DX DY
   scripts/demo-app wait-id|click-id --state DIR ID
   scripts/demo-app opened|port-menus|revealed|edited|clipboard --state DIR
+  scripts/demo-app refer --state DIR REFERENCE...
   scripts/demo-app close|reopen|windows --state DIR
   scripts/demo-app update --state DIR ARG...
   scripts/demo-app relaunch --state DIR state|fake PHASE
@@ -321,6 +322,9 @@ permission:
                starts no editor.
   revealed     Print the paths the app was asked to reveal in the file
                manager, space separated. A controlled app reveals none.
+  refer        Refer to changes in git in the selected chat, as the
+               changes panel does. REFERENCE is one as a prompt has it:
+               '@commit:{"hash":"6c15e8d","subject":"fix typo"}'.
   clipboard    Print the clipboard's text as a JSON string, or null.
   update       Read or drive the app's updater, and print its state
                after: `update state`; `check`, `open`, `whats-new` and

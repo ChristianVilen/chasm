@@ -7,7 +7,7 @@ import { NUMBER } from "./text";
 /** Commands that ask the app of a running demo for something. */
 const DRIVING = [
   "front", "keys", "move", "click", "scroll", "wait-id", "click-id", "opened", "port-menus", "revealed", "edited",
-  "clipboard", "close", "reopen", "windows", "update", "relaunch", "drag", "release", "paste", "drop", "pick",
+  "clipboard", "refer", "close", "reopen", "windows", "update", "relaunch", "drag", "release", "paste", "drop", "pick",
   "shot", "frames", "back",
 ] as const;
 const OTHERS = [
