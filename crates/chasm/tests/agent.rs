@@ -2102,12 +2102,12 @@ fn a_worker_question_waits_for_one_explicit_response() {
         "{before}"
     );
 
-    // Wait for the coordinator to receive and finish processing the needs-you
+    // Wait for the coordinator to receive and finish processing the waiting
     // report, then confirm the exact same request is still open.
-    wait_for("coordinator needs-you report", || {
+    wait_for("coordinator waiting report", || {
         prompt_count(
             &read_agent(&chasm, "proj"),
-            "needs you, sent through chasm.",
+            "is waiting for the user, sent through chasm.",
         ) == 1
     });
     wait_agent(&chasm, "proj", 0);
@@ -2149,7 +2149,7 @@ fn a_worker_question_waits_for_one_explicit_response() {
     wait_agent(&chasm, "proj", 0);
     let boss_read = read_agent(&chasm, "proj");
     assert_eq!(
-        prompt_count(&boss_read, "needs you, sent through chasm."),
+        prompt_count(&boss_read, "is waiting for the user, sent through chasm."),
         1,
         "{boss_read}"
     );

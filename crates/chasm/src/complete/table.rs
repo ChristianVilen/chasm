@@ -172,6 +172,24 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
         (_, "preset") => Preset,
         (_, "model") => Model,
         (_, "effort") => Effort,
+        // The app fills these in over SSH.
+        (
+            ["bridge"],
+            "channel"
+            | "store_id"
+            | "run"
+            | "transfer_upload"
+            | "transfer_download"
+            | "transfer_kind"
+            | "expected_bytes"
+            | "expected_sha256"
+            | "max_bytes"
+            | "offset"
+            | "heartbeat_ms"
+            | "heartbeat_timeout_ms"
+            | "write_timeout_ms",
+        ) => Free,
+
         (["open"] | ["ctl", "profile", _], "path") => ProjectPath,
         (["ctl", "project", "rename"], "path") => ProjectPath,
         (["ctl", "act", "set-project-icon"] | ["browser", "screenshot"], "path") => File,
