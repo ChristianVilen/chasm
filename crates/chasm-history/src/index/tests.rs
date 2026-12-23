@@ -828,6 +828,130 @@ fn a_browse_finds_every_matching_session_with_its_newest_match() {
     );
 }
 
+/// The native IDs `q` lists by best match, `per_page` at a time.
+fn best(f: &Fixture, q: &str, filter: &Filter, per_page: usize) -> Vec<String> {
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let (mut found, mut after) = (Vec::new(), None);
+    loop {
+        let page = searcher
+            .browse_with_titles(q, filter, Order::Best, after, per_page, &[])
+            .unwrap();
+        found.extend(page.hits.into_iter().map(|h| h.native_id));
+        after = page.next;
+        if after.is_none() {
+            return found;
+        }
+    }
+}
+
+/// Sessions about nothing in particular, so that a word is rare.
+fn filler(f: &Fixture) {
+    for i in 0..12 {
+        claude_session(f, &format!("f{i}"), "/code/z", 40, "hello there", "hi");
+    }
+}
+
+#[test]
+fn a_browse_lists_the_best_match_first() {
+    let mut f = Fixture::new();
+    filler(&f);
+    let passing = format!("{} the parser {}", "word ".repeat(400), "word ".repeat(400));
+    claude_session(&f, "topic", "/code/a", 1, "fix the parser", "parser fixed");
+    claude_session(
+        &f,
+        "reply",
+        "/code/a",
+        2,
+        "look around",
+        "the parser is odd",
+    );
+    claude_session(&f, "passing", "/code/a", 3, "look around", &passing);
+    f.sync();
+    let every = Filter::default();
+    let ranked = ["topic", "reply", "passing"];
+    for per_page in [1, 2, 10] {
+        assert_eq!(best(&f, "parser", &every, per_page), ranked);
+    }
+    // The same sessions by time.
+    let newest = browse_all(&f, "parser", &every, 1).concat();
+    assert_eq!(newest, ["passing", "reply", "topic"]);
+    // Another query between two pages leaves them as they were.
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let page =
+        |q, after| (searcher.browse_with_titles(q, &every, Order::Best, after, 1, &[])).unwrap();
+    let first = page("parser", None);
+    page("hello", None);
+    let second = page("parser", first.next);
+    assert_eq!(ids(&second.hits), ["reply"]);
+}
+
+#[test]
+fn a_session_missing_a_word_comes_after_those_as_good_that_have_it() {
+    let mut f = Fixture::new();
+    filler(&f);
+    claude_session(
+        &f,
+        "review",
+        "/code/a",
+        9,
+        "review the parser security",
+        "ok",
+    );
+    claude_session(&f, "audit", "/code/a", 1, "audit the parser security", "ok");
+    // Holds one word of it, in passing.
+    let passing = format!("{} security {}", "word ".repeat(400), "word ".repeat(400));
+    claude_session(&f, "weak", "/code/a", 10, "look around", &passing);
+    f.sync();
+    let every = Filter::default();
+    let query = "parser security audit ";
+    assert_eq!(best(&f, query, &every, 1), ["audit", "review"]);
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let page = searcher
+        .browse_with_titles(query, &every, Order::Best, None, 10, &[])
+        .unwrap();
+    assert!(page.hits[0].missing.is_empty());
+    assert_eq!(page.hits[1].missing, ["audit"]);
+    assert_eq!(
+        page.hits[1].snippet.as_ref().unwrap().text,
+        "review the parser security"
+    );
+}
+
+#[test]
+fn words_are_found_written_together_or_apart() {
+    let mut f = Fixture::new();
+    filler(&f);
+    claude_session(&f, "together", "/code/a", 1, "check browsermcp now", "ok");
+    claude_session(&f, "apart", "/code/a", 2, "check browser mcp now", "ok");
+    claude_session(&f, "far", "/code/a", 3, "mcp is on, a browser is not", "ok");
+    f.sync();
+    let every = Filter::default();
+    let found = |q: &str| {
+        let mut found = best(&f, q, &every, 10);
+        found.sort();
+        found
+    };
+    assert_eq!(found("browser mcp"), ["apart", "far", "together"]);
+    assert_eq!(found("browser mc"), ["apart", "far", "together"]);
+    // Split, the parts have to be next to each other.
+    assert_eq!(found("browsermcp"), ["apart", "together"]);
+    assert_eq!(found("browsermc"), ["apart", "together"]);
+    let mut hits = f.search("browser mcp");
+    hits.sort_by(|a, b| a.native_id.cmp(&b.native_id));
+    assert_eq!(ids(&hits), ["apart", "far", "together"]);
+    let marked = |hit: &Hit| {
+        let s = hit.snippet.as_ref().unwrap();
+        let marked: Vec<_> = s
+            .matches
+            .iter()
+            .map(|&(a, b)| s.text[a..b].to_owned())
+            .collect();
+        marked
+    };
+    assert_eq!(marked(&hits[2]), ["browsermcp"]);
+    assert_eq!(marked(&hits[0]), ["browser", "mcp"]);
+}
+
 #[test]
 fn a_browse_of_only_some_sessions_pages_through_them_all() {
     let mut f = Fixture::new();
@@ -979,6 +1103,10 @@ fn a_worktrees_sessions_come_before_those_that_mention_it() {
     // A query narrows both groups, and so do the other filters.
     assert_eq!(browse_all(&f, "tidy", &filter, 1).concat(), ["in-new"]);
     assert_eq!(browse_all(&f, "make", &filter, 1).concat(), ["told"]);
+    // By best match too, each group in its own order.
+    let mut found = best(&f, "ok", &filter, 1);
+    found[..2].sort();
+    assert_eq!(found, ["in-new", "in-old", "asked"]);
     let only = Filter {
         only: Some(vec![
             (Harness::Claude, "asked".into()),
@@ -1567,6 +1695,7 @@ fn search_ranks_the_visible_name_and_checks_ownership_once_per_candidate() {
         harness: "claude".into(),
         native_id: "a".into(),
         profile: "work".into(),
+        matched: 1,
         remaining: String::new(),
     }];
     let calls = std::cell::Cell::new(0);
@@ -1606,6 +1735,7 @@ fn displayed_name_beats_newer_names_and_messages_before_the_cutoff() {
         harness: "claude".into(),
         native_id: "a".into(),
         profile: "work".into(),
+        matched: 1,
         remaining: String::new(),
     }];
     let hits = searcher
@@ -1658,6 +1788,7 @@ fn chasm_title_matches_obey_profiles_limits_and_history_paging() {
         harness: "claude".into(),
         native_id: native_id.into(),
         profile: profile.into(),
+        matched: 1,
         remaining: String::new(),
     });
     let search = |q, profile, limit| {
@@ -1673,7 +1804,7 @@ fn chasm_title_matches_obey_profiles_limits_and_history_paging() {
     assert_eq!(search("second", None, 1)[0].native_id, "b");
     let page = |after| {
         searcher
-            .browse_with_titles("second", &Filter::default(), after, 1, &names)
+            .browse_with_titles("second", &Filter::default(), Order::Best, after, 1, &names)
             .unwrap()
     };
     let first = page(None);

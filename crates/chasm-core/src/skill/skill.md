@@ -226,8 +226,10 @@ chasm history show feature-x --turns 5 --from 1
 chasm agent resume codex:019a…                  # continue a past session
 ```
 
-`search` covers every harness's sessions, also those Chasm didn't run. Each
-hit starts with the ref `show` takes.
+`search` covers every harness's sessions, also those Chasm didn't run, best
+match first. Each hit starts with the ref `show` takes. Half-remembered words
+are fine: a session missing one is still listed when the rest match well,
+ending in `without: <words>`, and `browser mcp` also finds `browsermcp`.
 
 To summarise several agents, start small: `chasm agent read <agent>
 --turns 3`, or `chasm history show <agent> --index` for one line per turn.

@@ -1491,6 +1491,7 @@ fn past_sessions_browse_in_pages_and_preview_their_messages() {
         filter,
         after,
         limit: 1,
+        order: Default::default(),
     };
     let page = |body| match body {
         Ok(FetchBody::BrowseHistory { hits, next, .. }) => (hits, next),
@@ -8680,6 +8681,7 @@ fn a_session_is_titled_by_its_prompt_then_a_generated_title_then_its_name() {
         filter: Default::default(),
         after: None,
         limit: 10,
+        order: Default::default(),
     }) else {
         panic!("browse failed");
     };
@@ -8689,6 +8691,7 @@ fn a_session_is_titled_by_its_prompt_then_a_generated_title_then_its_name() {
         filter: Default::default(),
         after: None,
         limit: 10,
+        order: Default::default(),
     }) else {
         panic!("browse failed");
     };
@@ -9173,6 +9176,7 @@ fn history_leaves_out_what_side_chats_ran() {
             },
             after: None,
             limit: 10,
+            order: Default::default(),
         }) {
             Ok(FetchBody::BrowseHistory { hits, .. }) => hits,
             other => panic!("{other:?}"),

@@ -89,6 +89,21 @@ pub(crate) fn open_in_chasm() -> Div {
         .child("open in Chasm")
 }
 
+/// `no audit`: the words of the query the session holds nowhere, but for
+/// those its row shows in `ran`, as a branch's name isn't searched; `None`
+/// without any.
+pub(crate) fn missing(hit: &HistoryHit, ran: Option<&Ran>) -> Option<String> {
+    let shown = match ran {
+        Some(Ran::Worktree(text) | Ran::Path(text)) => text.to_lowercase(),
+        None => String::new(),
+    };
+    let missing: Vec<&str> = (hit.missing.iter())
+        .map(String::as_str)
+        .filter(|word| !shown.contains(&word.to_lowercase()))
+        .collect();
+    (!missing.is_empty()).then(|| format!("no {}", missing.join(", ")))
+}
+
 /// A row's right-hand column: its age, with the session's prompt count
 /// beneath. It never shrinks.
 pub(crate) fn age_column(hit: &HistoryHit, ago: String) -> Div {

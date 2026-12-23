@@ -1007,6 +1007,7 @@ mod tests {
             native_id: format!("s{n}"),
             title: format!("session {n}"),
             title_matches: Vec::new(),
+            missing: Vec::new(),
             cwd: Some(cwd.to_owned()),
             last_ms: 1_000 - n,
             snippet: None,

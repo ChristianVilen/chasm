@@ -200,9 +200,10 @@ fn local_midnight(date: NaiveDate) -> DateTime<Local> {
 }
 
 /// How rows group.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
-    #[default]
+    /// Not at all: a query's matches, the best first.
+    Best,
     Day,
     Project,
 }
@@ -256,8 +257,8 @@ pub fn ran_in(model: &SidebarModel, path: &str, hit: &HistoryHit) -> bool {
     }
 }
 
-/// The rows in the order shown, each under its group's heading: by day,
-/// as `hits` are, with those that only mention the worktree `place` names
+/// The rows in the order shown, each under its group's heading, `None`
+/// for none: by day or best match, as `hits` are, with those that only mention the worktree `place` names
 /// after its own under one heading; by project, each project's rows together, in the order
 /// projects first appear, sessions elsewhere last.
 pub fn arrange(
@@ -266,22 +267,24 @@ pub fn arrange(
     place: &Place,
     model: &SidebarModel,
     now: DateTime<Local>,
-) -> Vec<(String, Vec<usize>)> {
+) -> Vec<(Option<String>, Vec<usize>)> {
     let elsewhere = |hit: &HistoryHit| match place {
         Place::Worktree(w) if !ran_in(model, &w.path, hit) => {
             Some(format!("Elsewhere, mentions {}", worktree_name(model, w)))
         }
         _ => None,
     };
-    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut groups: Vec<(Option<String>, Vec<usize>)> = Vec::new();
     // Where each project's group is, by the project: two may share a name.
     let mut projects: HashMap<ProjectId, usize> = HashMap::new();
     let mut other = Vec::new();
     for (at, hit) in hits.iter().enumerate() {
         match group {
-            // Days come in order: only the last can grow.
-            Group::Day => {
-                let label = elsewhere(hit).unwrap_or_else(|| day_label(hit.last_ms, now));
+            // Days come in order, and what is elsewhere last: only the last
+            // group can grow.
+            Group::Best | Group::Day => {
+                let day = || (group == Group::Day).then(|| day_label(hit.last_ms, now));
+                let label = elsewhere(hit).or_else(day);
                 match groups.last_mut() {
                     Some((last, rows)) if *last == label => rows.push(at),
                     _ => groups.push((label, vec![at])),
@@ -290,7 +293,7 @@ pub fn arrange(
             Group::Project => match project_of(model, hit) {
                 Some((id, name)) => {
                     let ix = *projects.entry(id).or_insert_with(|| {
-                        groups.push((name, Vec::new()));
+                        groups.push((Some(name), Vec::new()));
                         groups.len() - 1
                     });
                     groups[ix].1.push(at);
@@ -300,7 +303,7 @@ pub fn arrange(
         }
     }
     if !other.is_empty() {
-        groups.push(("Elsewhere".to_owned(), other));
+        groups.push((Some("Elsewhere".to_owned()), other));
     }
     groups
 }
@@ -478,9 +481,16 @@ mod tests {
         assert_eq!(
             arrange(&hits, Group::Day, &feat(path), &model(), now),
             [
-                ("Today".to_owned(), vec![0]),
-                ("Yesterday".to_owned(), vec![1]),
-                ("Elsewhere, mentions feat".to_owned(), vec![2, 3]),
+                (Some("Today".to_owned()), vec![0]),
+                (Some("Yesterday".to_owned()), vec![1]),
+                (Some("Elsewhere, mentions feat".to_owned()), vec![2, 3]),
+            ]
+        );
+        assert_eq!(
+            arrange(&hits, Group::Best, &feat(path), &model(), now),
+            [
+                (None, vec![0, 1]),
+                (Some("Elsewhere, mentions feat".to_owned()), vec![2, 3]),
             ]
         );
     }
@@ -510,6 +520,7 @@ mod tests {
             native_id: id.into(),
             title: id.into(),
             title_matches: Vec::new(),
+            missing: Vec::new(),
             cwd: cwd.map(str::to_owned),
             last_ms,
             snippet: None,
@@ -541,18 +552,18 @@ mod tests {
         assert_eq!(
             arrange(&hits, Group::Day, &Place::Any, &model, now),
             [
-                ("Today".to_owned(), vec![0]),
-                ("Yesterday".to_owned(), vec![1, 2]),
-                ("Thursday".to_owned(), vec![3]),
-                ("March 1".to_owned(), vec![4]),
+                (Some("Today".to_owned()), vec![0]),
+                (Some("Yesterday".to_owned()), vec![1, 2]),
+                (Some("Thursday".to_owned()), vec![3]),
+                (Some("March 1".to_owned()), vec![4]),
             ]
         );
         assert_eq!(
             arrange(&hits, Group::Project, &Place::Any, &model, now),
             [
-                ("acme".to_owned(), vec![0, 3]),
-                ("beacon".to_owned(), vec![1]),
-                ("Elsewhere".to_owned(), vec![2, 4]),
+                (Some("acme".to_owned()), vec![0, 3]),
+                (Some("beacon".to_owned()), vec![1]),
+                (Some("Elsewhere".to_owned()), vec![2, 4]),
             ]
         );
         let last_year = Local.with_ymd_and_hms(2025, 12, 24, 9, 0, 0).unwrap();

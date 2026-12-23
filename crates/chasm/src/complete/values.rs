@@ -289,6 +289,7 @@ impl Ask<'_> {
             },
             after: None,
             limit: PAST,
+            order: Default::default(),
         };
         let FetchBody::BrowseHistory { hits, .. } = fetch(what)? else {
             return None;

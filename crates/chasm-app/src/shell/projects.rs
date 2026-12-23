@@ -313,6 +313,7 @@ impl Shell {
             filter,
             after: None,
             limit: RECENT as u32 + 1,
+            order: Default::default(),
         };
         self.recent = Some(recent);
         let this = cx.weak_entity();

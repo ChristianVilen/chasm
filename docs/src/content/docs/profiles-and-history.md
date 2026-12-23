@@ -117,6 +117,13 @@ The History view pairs a filterable session list with a side-by-side conversatio
 - **Worktree state** (on a branch, or has a pull request)
 - **Status** (archived sessions only, including those whose worktree or project is gone)
 
+Type to search titles, folders and messages. The best matches come first: rare words count for more than common ones, and a word in the title or a prompt for more than one in passing. You don't need to remember the exact words:
+
+- **A wrong word doesn't hide a session.** One that matches the rest well is still listed, marked with what it lacks, such as `no audit`.
+- **Spacing doesn't matter.** `browser mcp` finds `browsermcp`, and the other way round.
+
+Choose **Day** to see the same matches by when they were last active, or **Project** to group them. Without a search, History lists every session, newest first.
+
 To see the sessions of one worktree, right-click it in the sidebar and choose **Past sessions**. History lists the sessions that ran in it, newest first, then those that ran elsewhere but mention its path in a prompt or reply, such as the one that created it. The project filter shows the worktree's name; pick another project or click **Clear** to list everything again.
 
 Right-click any session, or use the actions in the preview, to **Continue**, **Fork** into a fresh branch of the conversation (see [Agents](/agents/)), **Open worktree**, copy its session link, ID, or CLI resume command, **Reveal** its transcript file, or **Delete** it (moving the transcript files to the Trash after confirmation; `⌘⌫` on macOS or `Ctrl+Shift+Backspace` on Linux and Windows).

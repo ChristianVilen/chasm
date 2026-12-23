@@ -3,7 +3,8 @@
 //!
 //! The list asks chasmd for a page ([`FetchReq::BrowseHistory`]) as the
 //! query or a filter changes and for the next as it scrolls near its end;
-//! only the latest request's answer is shown. The preview asks for the
+//! only the latest request's answer is shown. A query's matches come best
+//! first, without headings, unless grouped by day. The preview asks for the
 //! selected session's newest messages ([`FetchReq::HistoryMessages`]) and
 //! for earlier ones on request, and shows each run of tool calls between
 //! them folded into one line, as the chat does; its prompts and replies
@@ -28,7 +29,7 @@ use chasm_markup_view::SelectBody;
 use chasm_model::ItemStatus;
 use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
-    HistoryMessage, ProjectId, SessionId, WorktreeRef,
+    HistoryMessage, HistoryOrder, ProjectId, SessionId, WorktreeRef,
 };
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
@@ -90,6 +91,19 @@ type Key = (Harness, String);
 
 fn key(hit: &HistoryHit) -> Key {
     (hit.harness, hit.native_id.clone())
+}
+
+/// What a listing was asked with.
+#[derive(Clone, Debug, PartialEq)]
+struct Asked {
+    query: String,
+    filter: HistoryFilter,
+    order: HistoryOrder,
+}
+
+/// Whether `query` has a word to find.
+fn searches(query: &str) -> bool {
+    query.contains(char::is_alphanumeric)
 }
 
 /// A line of the list.
@@ -258,7 +272,12 @@ pub struct HistoryBrowser {
     model: Rc<SidebarModel>,
     query: Entity<Editor>,
     filters: Filters,
+    /// How the rows are arranged without a query.
     group: Group,
+    /// How they are with one.
+    query_group: Group,
+    /// The rows are a query's.
+    searched: bool,
     menu: Option<Menu>,
     row_menu: Option<RowMenu>,
     /// Row menus opened so far.
@@ -282,13 +301,13 @@ pub struct HistoryBrowser {
     more_failed: Option<String>,
     /// The query and filter the first page asked for, which every page
     /// after it asks for too.
-    asked: Option<(String, HistoryFilter)>,
-    /// The query and filter of the rows shown.
+    asked: Option<Asked>,
     /// The profile whose sessions it lists; `None` without profiles.
     profile: Option<String>,
     /// It lists every profile's sessions.
     everywhere: bool,
-    shown: Option<(String, HistoryFilter)>,
+    /// What the rows shown were asked with.
+    shown: Option<Asked>,
     indexing: bool,
     error: Option<String>,
     answered: bool,
@@ -401,7 +420,9 @@ impl HistoryBrowser {
             model,
             query,
             filters: Filters::default(),
-            group: Group::default(),
+            group: Group::Day,
+            query_group: Group::Best,
+            searched: false,
             menu: None,
             row_menu: None,
             row_menus: 0,
@@ -440,6 +461,7 @@ impl HistoryBrowser {
         };
         if let Some(results) = results {
             this.everywhere = results.everywhere;
+            this.searched = searches(&results.query);
             this.hits = results.hits;
             this.answered = true;
             this.missing(&results.selected, cx);
@@ -567,7 +589,7 @@ impl HistoryBrowser {
         self.model = model;
         if self.drop_unlisted_place() || rescoped || rearchived {
             self.ask(cx);
-        } else if self.group == Group::Project {
+        } else if self.grouped() == Group::Project {
             self.arrange();
         }
         cx.notify();
@@ -583,14 +605,23 @@ impl HistoryBrowser {
             .filters
             .request(&self.model, crate::sidebar::local_now());
         filter.profile = self.profile.clone().filter(|_| !self.everywhere);
-        let asked = (self.query.read(cx).text().to_owned(), filter);
-        self.asked = Some(asked.clone());
+        let query = self.query.read(cx).text().to_owned();
+        let order = match searches(&query) && self.query_group != Group::Day {
+            true => HistoryOrder::Best,
+            false => HistoryOrder::Newest,
+        };
         let req = FetchReq::BrowseHistory {
-            query: asked.0,
-            filter: asked.1,
+            query: query.clone(),
+            filter: filter.clone(),
             after: None,
             limit: PAGE,
+            order,
         };
+        self.asked = Some(Asked {
+            query,
+            filter,
+            order,
+        });
         self.req = Some((self.fetch)(req, cx));
     }
 
@@ -600,15 +631,16 @@ impl HistoryBrowser {
         if self.more.is_some() || self.req.is_some() || self.debounce.is_some() {
             return;
         }
-        let (Some(after), Some((query, filter))) = (self.next, self.shown.clone()) else {
+        let (Some(after), Some(shown)) = (self.next, self.shown.clone()) else {
             return;
         };
         self.more_failed = None;
         let req = FetchReq::BrowseHistory {
-            query,
-            filter,
+            query: shown.query,
+            filter: shown.filter,
             after: Some(after),
             limit: PAGE,
+            order: shown.order,
         };
         self.more = Some((self.fetch)(req, cx));
     }
@@ -626,12 +658,12 @@ impl HistoryBrowser {
                     next,
                     indexing,
                 }) => {
-                    let forgotten = &self.forgotten;
-                    (self.hits).extend(
-                        hits.iter()
-                            .filter(|h| !forgotten.contains(&key(h)))
-                            .cloned(),
-                    );
+                    // Scores change as the index does, which may list a
+                    // session again.
+                    let listed: HashSet<Key> = self.hits.iter().map(key).collect();
+                    let new = |k: Key| !self.forgotten.contains(&k) && !listed.contains(&k);
+                    let hits: Vec<_> = hits.iter().filter(|h| new(key(h))).cloned().collect();
+                    self.hits.extend(hits);
                     self.next = *next;
                     self.indexing = *indexing;
                     self.arrange();
@@ -739,7 +771,10 @@ impl HistoryBrowser {
         }
         // The same rows asked again while the index reads keep their place.
         let fresh = self.shown != self.asked;
+        let query = |asked: &Option<Asked>| asked.as_ref().map(|a| a.query.clone());
+        let retyped = query(&self.shown) != query(&self.asked);
         self.shown = self.asked.clone();
+        self.searched = (self.shown.as_ref()).is_some_and(|s| searches(&s.query));
         if fresh {
             self.lines = self.lines();
             self.drawn = self.drawn(&self.lines);
@@ -748,7 +783,11 @@ impl HistoryBrowser {
         } else {
             self.arrange();
         }
-        let kept = (self.selected.as_ref()).filter(|k| self.hits.iter().any(|h| key(h) == **k));
+        // Another query's best match is chosen, not wherever the last
+        // one's is now.
+        let kept = (self.selected.as_ref())
+            .filter(|_| !(retyped && self.searched))
+            .filter(|k| self.hits.iter().any(|h| key(h) == **k));
         match kept.cloned() {
             Some(k) if fresh => self.reveal(&k),
             Some(_) => {}
@@ -772,24 +811,51 @@ impl HistoryBrowser {
         cx.notify();
     }
 
+    /// How the rows shown are arranged.
+    fn grouped(&self) -> Group {
+        match self.searched {
+            true => self.query_group,
+            false => self.group,
+        }
+    }
+
+    /// Arranges the rows by `group`, asking for them in its order if they
+    /// came in another.
+    fn group_by(&mut self, group: Group, cx: &mut Context<Self>) {
+        if self.grouped() == group {
+            return;
+        }
+        let was = match self.searched {
+            true => std::mem::replace(&mut self.query_group, group),
+            false => std::mem::replace(&mut self.group, group),
+        };
+        if self.searched && (was == Group::Day || group == Group::Day) {
+            self.ask(cx);
+        } else {
+            self.regroup();
+        }
+        cx.notify();
+    }
+
     /// The rows in their groups. A project's heading counts its sessions
     /// loaded, `+` while later pages may add to it.
     fn lines(&self) -> Vec<Line> {
         let more = if self.next.is_some() { "+" } else { "" };
         filter::arrange(
             &self.hits,
-            self.group,
+            self.grouped(),
             &self.filters.place,
             &self.model,
             crate::sidebar::local_now(),
         )
         .into_iter()
         .flat_map(|(label, rows)| {
-            let label = match self.group {
+            let label = label.map(|label| match self.grouped() {
                 Group::Project => format!("{label} · {}{more}", rows.len()),
-                Group::Day => label,
-            };
-            std::iter::once(Line::Heading(label.into())).chain(rows.into_iter().map(Line::Hit))
+                Group::Best | Group::Day => label,
+            });
+            (label.into_iter().map(|l| Line::Heading(l.into())))
+                .chain(rows.into_iter().map(Line::Hit))
         })
         .collect()
     }
@@ -1276,6 +1342,8 @@ impl HistoryBrowser {
                 div()
                     .w_full()
                     .px(style::r(6.))
+                    // No heading keeps it off the toolbar.
+                    .when(ix == 0, |d| d.pt(style::r(6.)))
                     .child(self.row(at, cx))
                     .into_any_element()
             }
@@ -1288,6 +1356,7 @@ impl HistoryBrowser {
         let k = key(hit);
         let selected = self.selected.as_ref() == Some(&k);
         let place = search::ran(&self.model, hit.cwd.as_deref());
+        let missing = history_hit::missing(hit, place.as_ref());
         div()
             .id(ElementId::Name(
                 format!("history-{}-{}", hit.harness.as_str(), hit.native_id).into(),
@@ -1348,6 +1417,9 @@ impl HistoryBrowser {
                             })
                             .when(hit.session.is_some(), |d| {
                                 d.child("·").child(history_hit::open_in_chasm())
+                            })
+                            .when_some(missing, |d, missing| {
+                                d.child("·").child(div().flex_none().child(missing))
                             })
                             .when_some(
                                 crate::switcher::mark(
@@ -1520,7 +1592,7 @@ impl HistoryBrowser {
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let f = &self.filters;
         let group = |g: Group, label: &'static str| {
-            let on = self.group == g;
+            let on = self.grouped() == g;
             div()
                 .id(label)
                 .h(style::r(22.))
@@ -1534,11 +1606,7 @@ impl HistoryBrowser {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.keep_keys(window, cx);
-                    if this.group != g {
-                        this.group = g;
-                        this.regroup();
-                        cx.notify();
-                    }
+                    this.group_by(g, cx);
                 }))
                 .child(label)
         };
@@ -1678,12 +1746,14 @@ impl HistoryBrowser {
                             .flex()
                             .items_center()
                             .gap(style::r(6.))
-                            .child(
-                                div()
-                                    .ty(style::ty::CAPTION)
-                                    .text_color(style::faint())
-                                    .child("Group by"),
-                            )
+                            .when(!self.searched, |d| {
+                                d.child(
+                                    div()
+                                        .ty(style::ty::CAPTION)
+                                        .text_color(style::faint())
+                                        .child("Group by"),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -1691,6 +1761,9 @@ impl HistoryBrowser {
                                     .rounded(style::radius::R6)
                                     .border_1()
                                     .border_color(style::border())
+                                    .when(self.searched, |d| {
+                                        d.child(group(Group::Best, "Best match"))
+                                    })
                                     .child(group(Group::Day, "Day"))
                                     .child(group(Group::Project, "Project")),
                             ),
@@ -2273,7 +2346,7 @@ impl Render for HistoryBrowser {
                                 ))
                             })
                             .when(
-                                self.group == Group::Project
+                                self.grouped() == Group::Project
                                     && self.next.is_some()
                                     && status.is_none(),
                                 |d| {
@@ -2358,6 +2431,7 @@ mod tests {
             native_id: format!("s{n}"),
             title: format!("session {n}"),
             title_matches: Vec::new(),
+            missing: Vec::new(),
             cwd: None,
             last_ms: 1_000_000 - n as i64,
             snippet: Some(HistorySnippet {
@@ -2379,6 +2453,7 @@ mod tests {
                 last_ms: 1_000_000 - range.end as i64 + 1,
                 id: range.end as i64,
                 mentioning: false,
+                score: None,
             }),
             hits: range.map(hit).collect(),
             indexing: false,
@@ -2500,6 +2575,81 @@ mod tests {
         view.update(cx, |view, cx| view.step(30, cx));
         cx.run_until_parked();
         assert_eq!(browses(), before);
+    }
+
+    #[test]
+    fn a_row_names_the_words_it_lacks_and_does_not_show() {
+        let hit = HistoryHit {
+            missing: vec!["Audit".into(), "feature".into()],
+            ..hit(0)
+        };
+        let missing = |ran: Option<search::Ran>| history_hit::missing(&hit, ran.as_ref());
+        assert_eq!(missing(None).unwrap(), "no Audit, feature");
+        let ran = |branch: &str| Some(search::Ran::Worktree(format!("acme › {branch}")));
+        assert_eq!(missing(ran("feature/x")).unwrap(), "no Audit");
+        assert_eq!(missing(ran("feature/audit")), None);
+    }
+
+    /// Typing lists the best match first, without headings, and selects
+    /// it; Day asks for the same matches by time, Project for them in the
+    /// best match's order.
+    #[gpui::test]
+    fn a_query_lists_its_best_match_first(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        let order = |sent: &Sent| {
+            let sent = sent.borrow();
+            let browse = sent.iter().rev().find_map(|(id, r)| match r {
+                FetchReq::BrowseHistory { order, .. } => Some((*id, *order)),
+                _ => None,
+            });
+            browse.expect("a browse")
+        };
+        let headings = |view: &HistoryBrowser| {
+            (view.lines.iter())
+                .filter(|l| matches!(l, Line::Heading(_)))
+                .count()
+        };
+        let selected = |view: &HistoryBrowser| view.selected.clone().unwrap().1;
+        assert_eq!(order(&sent).1, HistoryOrder::Newest);
+        answer(&view, order(&sent).0, page(0..3, false), cx);
+        view.read_with(cx, |view, _| assert_eq!(headings(view), 1));
+
+        view.update(cx, |view, cx| {
+            view.query.update(cx, |q, cx| q.set_text("yak", cx));
+            view.ask(cx);
+        });
+        assert_eq!(order(&sent).1, HistoryOrder::Best);
+        let best = FetchBody::BrowseHistory {
+            hits: vec![hit(7), hit(0), hit(9)],
+            next: None,
+            indexing: false,
+        };
+        answer(&view, order(&sent).0, best, cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(headings(view), 0);
+            // Not the row selected before, though it matches too.
+            assert_eq!(selected(view), "s7");
+        });
+
+        let asked = sent.borrow().len();
+        view.update(cx, |view, cx| view.group_by(Group::Project, cx));
+        assert_eq!(sent.borrow().len(), asked);
+        view.update(cx, |view, cx| view.group_by(Group::Day, cx));
+        assert_eq!(order(&sent).1, HistoryOrder::Newest);
+        answer(&view, order(&sent).0, page(0..9, false), cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(headings(view), 1);
+            assert_eq!(selected(view), "s7");
+        });
+
+        // Without a query it is as it was.
+        view.update(cx, |view, cx| {
+            view.query.update(cx, |q, cx| q.set_text("", cx));
+            view.ask(cx);
+        });
+        assert_eq!(order(&sent).1, HistoryOrder::Newest);
+        answer(&view, order(&sent).0, page(0..9, false), cx);
+        view.read_with(cx, |view, _| assert_eq!(view.grouped(), Group::Day));
     }
 
     #[gpui::test]

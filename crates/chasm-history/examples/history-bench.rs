@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use chasm_history::index::{Index, Searcher, SyncOptions};
+use chasm_history::index::{Index, Order, Searcher, SyncOptions};
 
 const DEFAULT_QUERIES: &[&str] = &[
     "fix the bug",
@@ -97,7 +97,7 @@ fn main() {
     let filter = chasm_history::index::Filter::default();
     latency("browse, first page of 50", &keystrokes(&queries), |q| {
         searcher
-            .browse(q, &filter, None, 50)
+            .browse_with_titles(q, &filter, Order::Best, None, 50, &[])
             .expect("browse")
             .hits
             .len()
@@ -106,7 +106,7 @@ fn main() {
     let letters: Vec<String> = (0..5).flat_map(|_| ('a'..='z').map(String::from)).collect();
     latency("browse, one letter, first page of 50", &letters, |q| {
         searcher
-            .browse(q, &filter, None, 50)
+            .browse_with_titles(q, &filter, Order::Best, None, 50, &[])
             .expect("browse")
             .hits
             .len()

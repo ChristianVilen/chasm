@@ -763,6 +763,7 @@ mod tests {
             native_id: "n".into(),
             title: "t".into(),
             title_matches: Vec::new(),
+            missing: Vec::new(),
             cwd: cwd.map(Into::into),
             last_ms: 0,
             snippet: Some(HistorySnippet {

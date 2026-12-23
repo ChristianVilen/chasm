@@ -38,7 +38,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::adapters::{Adapter, Changes};
 use crate::cursor::{self, Cursor, Plan, Stat};
-use crate::snippet::{self, Term};
+use crate::snippet::{self, Term, Word};
 use crate::{Harness, Parsed, Role, Source};
 
 pub const INDEX_FILE: &str = "history.sqlite";
@@ -1075,6 +1075,8 @@ pub struct Hit {
     /// The newest message that matched, when one did rather than only the
     /// title or directory.
     pub snippet: Option<Snippet>,
+    /// The words of the query it holds nowhere, as typed.
+    pub missing: Vec<String>,
     /// How many items of each kind it holds.
     pub counts: Counts,
 }
@@ -1180,34 +1182,32 @@ fn name_rank(title: &str, terms: &[Term]) -> Rank {
     Rank::Place
 }
 
-/// A session whose displayed name matched at least one query phrase.
+/// A session whose displayed name matched at least one word of the query.
 #[derive(serde::Serialize)]
 pub struct TitleMatch {
     pub harness: String,
     pub native_id: String,
     pub profile: String,
-    /// The FTS phrases the transcript must still match.
+    /// The words the name matched, a bit for each by its place in
+    /// [`title_phrases`].
+    pub matched: u32,
+    /// The FTS expression of the others, which the session must still
+    /// match in a search; empty for none.
     pub remaining: String,
 }
 
-/// Restrict names to their own profile even when searching all profiles.
-/// Search can complete a partial name match with the directory, while a
-/// History browse can also use messages.
-fn title_matches(table: &str) -> String {
-    format!(
-        "SELECT t.id FROM json_each(:names) n JOIN sessions t \
-        ON t.harness = n.value ->> 'harness' AND t.native_id = n.value ->> 'native_id' \
-        AND t.profile_id = n.value ->> 'profile' \
-        WHERE n.value ->> 'remaining' = '' OR EXISTS (SELECT 1 FROM {table} \
-        WHERE rowid = t.id AND {table} MATCH (n.value ->> 'remaining'))"
-    )
-}
+/// Restrict names to their own profile even when searching all profiles. A
+/// partial name match can be completed with the directory.
+const TITLE_MATCHES: &str = "SELECT t.id FROM json_each(?2) n JOIN sessions t \
+     ON t.harness = n.value ->> 'harness' AND t.native_id = n.value ->> 'native_id' \
+     AND t.profile_id = n.value ->> 'profile' \
+     WHERE n.value ->> 'remaining' = '' OR EXISTS (SELECT 1 FROM sessions_fts \
+     WHERE rowid = t.id AND sessions_fts MATCH (n.value ->> 'remaining'))";
 
-/// Each whitespace-separated word is one FTS phrase, including its prefix marker.
+/// The FTS expression of each word of `query`, in every spacing.
 pub fn title_phrases(query: &str) -> Vec<String> {
-    snippet::words(query)
-        .iter()
-        .filter_map(|word| snippet::fts_expr(std::slice::from_ref(word)))
+    (snippet::words(query, |_| true).iter())
+        .map(|word| snippet::word_expr(word, false))
         .collect()
 }
 
@@ -1215,17 +1215,15 @@ impl Hit {
     /// Use the displayed session title and highlight the query in that text.
     pub fn set_title(&mut self, title: &str, query: &str) {
         self.title = title.to_owned();
-        let terms = snippet::words(query)
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        self.title_matches = snippet::matches(title, &terms);
+        self.title_matches = snippet::matches(title, &snippet::words(query, |_| true));
     }
 }
 
 /// Reads the index on its own connection.
 pub struct Searcher {
     conn: Connection,
+    /// The last ranking a page was read from, for the pages after it.
+    ranking: std::cell::RefCell<Option<rank::Ranking>>,
 }
 
 impl Searcher {
@@ -1235,7 +1233,24 @@ impl Searcher {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(Duration::from_secs(1))?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            ranking: Default::default(),
+        })
+    }
+
+    /// The words of `query`, each split where both parts are words of the
+    /// index.
+    fn words(&self, query: &str) -> Result<Vec<Word>> {
+        let mut known = self
+            .conn
+            .prepare_cached("SELECT 1 FROM sessions_text WHERE sessions_text MATCH ?1 LIMIT 1")?;
+        let known = std::cell::RefCell::new(&mut *known);
+        Ok(snippet::words(query, |term| {
+            let star = if term.prefix { "*" } else { "" };
+            let phrase = format!("\"{}\"{star}", term.text);
+            known.borrow_mut().exists([phrase]).unwrap_or(false)
+        }))
     }
 
     /// The names `harness` gave its sessions, by native session ID:
@@ -1269,11 +1284,11 @@ impl Searcher {
         titles: &[TitleMatch],
         owner: impl Fn(Harness, &str, Option<&str>) -> Option<SearchOwner<'a>>,
     ) -> Result<Vec<Hit>> {
-        let mut words = snippet::words(query);
-        let Some(expr) = snippet::fts_expr(&words) else {
+        let words = self.words(query)?;
+        let Some(expr) = snippet::fts_expr(&words, false) else {
             return self.recent(profile, limit);
         };
-        let terms: Vec<Term> = words.iter().flatten().cloned().collect();
+        let terms: Vec<Term> = words.iter().flat_map(Word::terms).cloned().collect();
         let _snapshot = self.conn.unchecked_transaction()?;
         let mut found = HashMap::<i64, (Rank, i64)>::new();
 
@@ -1302,11 +1317,8 @@ impl Searcher {
             }
             Ok(())
         };
-        if let Some(last) = words.iter_mut().flatten().next_back()
-            && last.prefix
-        {
-            last.prefix = false;
-            scan(&snippet::fts_expr(&words).unwrap(), false)?;
+        if terms.last().is_some_and(|t| t.prefix) {
+            scan(&snippet::fts_expr(&words, true).unwrap(), false)?;
             scan(&expr, true)?;
         } else {
             scan(&expr, false)?;
@@ -1316,12 +1328,11 @@ impl Searcher {
         // name matches before limiting, even if a common prefix fills the scan.
         let mut candidate = self.conn.prepare_cached(&format!(
             "WITH metadata(id) AS (SELECT rowid FROM sessions_fts WHERE sessions_fts MATCH ?1 \
-             UNION ALL {}), candidates(id, named) AS (\
+             UNION ALL {TITLE_MATCHES}), candidates(id, named) AS (\
              SELECT id, 1 FROM metadata UNION ALL SELECT value, 0 FROM json_each(?4)) \
              SELECT s.id,s.harness,s.native_id,s.title,s.profile_id,s.last_ms,s.place,MAX(c.named) \
              FROM candidates c JOIN sessions s ON s.id=c.id \
-             WHERE {VISIBLE} AND {IN_PROFILE} GROUP BY s.id",
-            title_matches("sessions_fts")
+             WHERE {VISIBLE} AND {IN_PROFILE} GROUP BY s.id"
         ))?;
         let mut rows = candidate.query(params![
             expr,
@@ -1334,6 +1345,8 @@ impl Searcher {
         for t in &mut normalized {
             t.text = folded(&t.text);
         }
+        let folded_words: Vec<Word> = words.iter().map(|w| w.map(folded)).collect();
+        let every = (1 << words.len()) - 1;
         while let Some(row) = rows.next()? {
             let id = row.get::<_, i64>(0)?;
             let Some(harness) = Harness::parse(&row.get::<_, String>(1)?) else {
@@ -1348,14 +1361,16 @@ impl Searcher {
                 let displayed = info.as_ref().and_then(|i| i.title);
                 let indexed = row.get::<_, String>(3)?;
                 let title = displayed.unwrap_or(&indexed);
-                let name = name_rank(title, &normalized);
+                let mut name = name_rank(title, &normalized);
+                let held = snippet::held(&folded(title), &folded_words);
+                // Its words in another spacing.
+                if name == Rank::Place && held == every {
+                    name = Rank::Words;
+                }
                 // The transcript index can still match the old title after a rename.
                 if name != Rank::Place || displayed.is_none() || {
                     let place = folded(&row.get::<_, String>(6)?);
-                    let title = folded(title);
-                    normalized
-                        .iter()
-                        .all(|term| snippet::holds(&title, term) || snippet::holds(&place, term))
+                    held | snippet::held(&place, &folded_words) == every
                 } {
                     rank = Some(rank.map_or(name, |r| r.min(name)));
                 }
@@ -1385,7 +1400,7 @@ impl Searcher {
         let mut out = Vec::new();
         for ((_, _, _, _, id), _, item) in hits {
             let mut hit = session.query_row([id], row_hit)?;
-            hit.title_matches = snippet::matches(&hit.title, &terms);
+            hit.title_matches = snippet::matches(&hit.title, &words);
             if let Some(item) = item
                 && let Some((role, body)) = text
                     .query_row([item], |r| {
@@ -1393,7 +1408,7 @@ impl Searcher {
                     })
                     .optional()?
             {
-                let (text, matches) = snippet::snippet(&body, &terms);
+                let (text, matches) = snippet::snippet(&body, &words);
                 hit.snippet = Some(Snippet {
                     role: Role::from_i64(role),
                     text,
@@ -1514,6 +1529,7 @@ fn row_hit(r: &rusqlite::Row<'_>) -> Result<Hit> {
         last_ms: r.get(5)?,
         profile: r.get(6)?,
         snippet: None,
+        missing: Vec::new(),
         counts: Counts::read(r, 7)?,
     })
 }
@@ -1524,8 +1540,9 @@ const IN_PROFILE: &str = "(?3 IS NULL OR s.profile_id = ?3)";
 mod browse;
 pub mod hidden;
 mod opencode;
+mod rank;
 
-pub use browse::{Filter, Message, Messages, Page, Position, Scope};
+pub use browse::{Filter, Message, Messages, Order, Page, Position, Scope};
 pub use hidden::HiddenStats;
 use hidden::{NOT_SIDE_CHAT, VISIBLE};
 

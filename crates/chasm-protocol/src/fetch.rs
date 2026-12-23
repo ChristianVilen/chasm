@@ -112,9 +112,11 @@ pub enum FetchReq {
         profile: Option<String>,
     },
     /// A page of up to `limit` past sessions matching `query` and
-    /// `filter`, most recently active first, after `after`: every match,
-    /// unlike [`FetchReq::SearchHistory`], so paging lists each session
-    /// once. chasmd answers only a connection's latest browse; one it skips
+    /// `filter`, in `order`, after `after`. A session matches with every
+    /// word of the query in its title, directory and messages together, in
+    /// any spacing (`browser mcp` and `browsermcp`), the last word as a
+    /// prefix; one missing a word ([`HistoryHit::missing`]) is listed only
+    /// when it matches nearly as well as the best. chasmd answers only a connection's latest browse; one it skips
     /// fails as [`FetchError::Superseded`].
     BrowseHistory {
         query: String,
@@ -124,6 +126,8 @@ pub enum FetchReq {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<HistoryCursor>,
         limit: u32,
+        #[serde(default, skip_serializing_if = "HistoryOrder::is_newest")]
+        order: HistoryOrder,
     },
     /// A past session as a search lists it, without a snippet;
     /// `NotFound` when the history doesn't hold it.
@@ -1735,6 +1739,9 @@ pub struct HistoryHit {
     /// title or directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<HistorySnippet>,
+    /// The words of the query it holds nowhere, as typed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
     /// The chasm session that runs it, if one does: continuing it means
     /// showing that session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1766,6 +1773,23 @@ pub struct HistoryHit {
     /// [`Action::NewSession`]: crate::Action::NewSession
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_fork: Option<String>,
+}
+
+/// The order of a [`FetchReq::BrowseHistory`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryOrder {
+    /// Most recently active first.
+    #[default]
+    Newest,
+    /// Best match first; without a query, as `Newest`.
+    Best,
+}
+
+impl HistoryOrder {
+    fn is_newest(&self) -> bool {
+        *self == Self::Newest
+    }
 }
 
 /// Which past sessions a [`FetchReq::BrowseHistory`] lists.
@@ -1835,6 +1859,9 @@ pub struct HistoryCursor {
     /// It is among the sessions listed for [`HistoryFilter::mentions`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub mentioning: bool,
+    /// What it scored, in a listing by [`HistoryOrder::Best`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<i64>,
 }
 
 /// One indexed prompt, reply, tool call or context notice of a past

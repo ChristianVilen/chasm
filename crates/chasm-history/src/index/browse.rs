@@ -1,21 +1,26 @@
-//! Browsing the index a page at a time: every session that matches a
-//! query and a [`Filter`], most recently active first, and a session's
-//! messages a page at a time from the newest.
+//! Browsing the index a page at a time: every session a [`Filter`] lists,
+//! most recently active first, or those that match a query, best match
+//! first or by activity ([`Order`]), and a session's messages a page at a
+//! time from the newest.
 //!
-//! Unlike [`Searcher::search`], which stops reading matches once it has
-//! enough sessions, a browse lists every match: a page holds the sessions
-//! after the last one of the page before in one total order (`last_ms`,
-//! then the session's row ID, both descending), so paging never skips or
-//! repeats one that didn't change meanwhile. Sessions listed only because
-//! they mention a directory ([`Filter::mentions`]) come after the rest, in
-//! that same order.
+//! A page holds the sessions after the last one of the page before in one
+//! total order: the score of a query's best match first, `last_ms`, then
+//! the session's row ID, all descending. Without a query, paging never
+//! skips or repeats a session that didn't change meanwhile; nor does it
+//! with one, while the pages are read one after another: they are cut from
+//! one ranking ([`super::rank`]). Sessions listed only because they mention
+//! a directory ([`Filter::mentions`]) come after the rest, in that same
+//! order.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
 
 use rusqlite::OptionalExtension;
 
-use super::{COUNTS_SQL, Counts, Hit, Result, SCAN_CAP, Searcher, Snippet, TIME_SHIFT};
-use crate::snippet::{self, Term};
+use super::rank::{Candidate, Ranked, Ranking};
+use super::{
+    COUNTS_SQL, Hit, Result, SCAN_CAP, Searcher, Snippet, TIME_SHIFT, TitleMatch, row_hit,
+};
+use crate::snippet::{self, Word};
 use crate::{Harness, Role};
 
 /// Which sessions a browse lists.
@@ -39,6 +44,17 @@ pub struct Filter {
     pub profile: Option<String>,
     /// Only these sessions, by harness and native ID; `None` lists any.
     pub only: Option<Vec<(Harness, String)>>,
+}
+
+/// The order a browse lists the sessions a query matches in. Without a
+/// query it is always [`Order::Newest`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    /// Most recently active first.
+    #[default]
+    Newest,
+    /// Best match first.
+    Best,
 }
 
 /// Which directories' sessions are listed, by the directories that hold
@@ -133,6 +149,8 @@ pub struct Position {
     /// It is listed for [`Filter::mentions`], after every session of the
     /// scope.
     pub mentioning: bool,
+    /// What it scored, in a listing by [`Order::Best`].
+    pub score: Option<i64>,
 }
 
 /// One page of a browse.
@@ -165,8 +183,8 @@ pub struct Messages {
 /// Messages of a session read at most for its snippet, newest first.
 const SNIPPET_SCAN: i64 = 400;
 
-const COLUMNS: &str =
-    "s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, s.id, s.profile_id";
+/// The columns [`row_hit`] reads, before [`COUNTS_SQL`]'s.
+const COLUMNS: &str = "s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, s.profile_id";
 
 /// Session `s` ran in the scope.
 const INSIDE: &str = "s.cwd IN (SELECT value FROM json_each(:cwds))";
@@ -176,12 +194,23 @@ const INSIDE_OR_MENTIONING: &str = "(s.cwd IN (SELECT value FROM json_each(:cwds
 const AFTER_WITH_MENTIONING: &str = "(s.cwd IN (SELECT value FROM json_each(:cwds)), \
      s.last_ms, s.id) < (:after_inside, :after_ms, :after_id)";
 
+/// Where `row` is in a listing by `order`: the greatest first.
+fn place(row: &Ranked, order: Order) -> (bool, i64, i64, i64) {
+    let score = match order {
+        Order::Best => row.score,
+        Order::Newest => 0,
+    };
+    (row.inside, score, row.last_ms, row.id)
+}
+
 impl Searcher {
     /// Up to `limit` sessions after `after` that match `query` and
     /// `filter`, most recently active first, those only mentioning
-    /// [`Filter::mentions`] last. A session matches when its title, directory and messages together contain every word of the
-    /// query, the last as a prefix while it is being typed; an empty query
-    /// matches every session.
+    /// [`Filter::mentions`] last. A session matches when its title,
+    /// directory and messages together contain the words of the query, in
+    /// any spacing, the last as a prefix while it is being typed; one
+    /// missing a word only when it matches nearly as well as the best. An
+    /// empty query matches every session.
     pub fn browse(
         &self,
         query: &str,
@@ -189,23 +218,29 @@ impl Searcher {
         after: Option<Position>,
         limit: usize,
     ) -> Result<Page> {
-        self.browse_with_titles(query, filter, after, limit, &[])
+        self.browse_with_titles(query, filter, Order::Newest, after, limit, &[])
     }
 
-    /// Like [`Self::browse`], including matches on Chasm's session names.
+    /// Like [`Self::browse`], in `order` and including matches on Chasm's
+    /// session names.
     pub fn browse_with_titles(
         &self,
         query: &str,
         filter: &Filter,
+        order: Order,
         after: Option<Position>,
         limit: usize,
-        titles: &[super::TitleMatch],
+        titles: &[TitleMatch],
     ) -> Result<Page> {
-        let words = snippet::words(query);
-        let terms: Vec<Term> = words.iter().flatten().cloned().collect();
-        let expr = snippet::fts_expr(&words);
         // Every read below sees one commit of the indexer.
         let _snapshot = self.conn.unchecked_transaction()?;
+        if after.is_some()
+            && let Some(ranking) = &*self.ranking.borrow()
+            && (ranking.query.as_str(), &ranking.filter, ranking.order) == (query, filter, order)
+        {
+            return self.ranked_page(ranking, after, limit);
+        }
+        let words = self.words(query)?;
         let cwds = filter
             .scope
             .as_ref()
@@ -232,12 +267,6 @@ impl Searcher {
             false => super::VISIBLE,
         });
         let mut params: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
-        let names;
-        if let Some(expr) = &expr {
-            names = serde_json::to_string(titles).unwrap();
-            params.push((":names", &names));
-            params.push((":expr", expr));
-        }
         if let Some(harness) = &harness {
             conds.push("s.harness = :harness");
             params.push((":harness", harness));
@@ -271,6 +300,36 @@ impl Searcher {
             );
             params.push((":only", only));
         }
+        // Without mentions every session is inside, and SQLite reads them
+        // in `sessions_recent`'s order.
+        let (inside, order_by) = match mentioning {
+            None => ("1", "s.last_ms DESC, s.id DESC"),
+            Some(_) => (INSIDE, "inside DESC, s.last_ms DESC, s.id DESC"),
+        };
+        if !words.is_empty() {
+            let mut stmt = self.conn.prepare_cached(&format!(
+                "SELECT s.id, s.last_ms, {inside} FROM sessions s WHERE {}",
+                conds.join(" AND ")
+            ))?;
+            let candidates: HashMap<i64, Candidate> = stmt
+                .query_map(params.as_slice(), |r| {
+                    Ok((r.get(0)?, Candidate::new(r.get(1)?, r.get(2)?)))
+                })?
+                .collect::<Result<_>>()?;
+            let (mut rows, weights) = self.score(&words, titles, candidates)?;
+            rows.sort_unstable_by_key(|r| std::cmp::Reverse(place(r, order)));
+            let ranking = Ranking {
+                query: query.to_owned(),
+                filter: filter.clone(),
+                order,
+                words,
+                weights,
+                rows,
+            };
+            let page = self.ranked_page(&ranking, after, limit);
+            *self.ranking.borrow_mut() = Some(ranking);
+            return page;
+        }
         if let (Some(ms), Some(id)) = (&after_ms, &after_id) {
             conds.push(match mentioning {
                 None => "(s.last_ms, s.id) < (:after_ms, :after_id)",
@@ -285,118 +344,126 @@ impl Searcher {
         // One more than asked tells whether there is another page.
         params.push((":limit", &limit_param));
         let conds = conds.join(" AND ");
-        // Without mentions every session is inside, and SQLite reads them
-        // in `sessions_recent`'s order.
-        let (inside, order) = match mentioning {
-            None => ("1", "s.last_ms DESC, s.id DESC"),
-            Some(_) => (INSIDE, "inside DESC, s.last_ms DESC, s.id DESC"),
-        };
-        let sql = match expr {
-            None => format!(
-                "SELECT {COLUMNS}, {inside} AS inside, {COUNTS_SQL} FROM sessions s \
-                 WHERE {conds} ORDER BY {order} LIMIT :limit"
-            ),
-            // One document per session, so a word in most messages
-            // matches each session once.
-            Some(_) => format!(
-                "SELECT {COLUMNS}, {inside} AS inside, {COUNTS_SQL} FROM sessions s WHERE s.id IN (\
-                     SELECT rowid FROM sessions_text WHERE sessions_text MATCH :expr \
-                     UNION ALL {}) AND {conds} \
-                 ORDER BY {order} LIMIT :limit",
-                super::title_matches("sessions_text")
-            ),
-        };
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let params = params.as_slice();
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {COLUMNS}, {COUNTS_SQL}, s.id, {inside} AS inside FROM sessions s \
+             WHERE {conds} ORDER BY {order_by} LIMIT :limit"
+        ))?;
         let mut rows: Vec<(Hit, i64, bool)> = stmt
-            .query_map(params, |r| {
-                let harness: String = r.get(0)?;
-                let hit = Hit {
-                    harness: Harness::parse(&harness).ok_or_else(|| {
-                        rusqlite::Error::InvalidColumnType(0, harness, rusqlite::types::Type::Text)
-                    })?,
-                    native_id: r.get(1)?,
-                    title: r.get(2)?,
-                    title_matches: Vec::new(),
-                    cwd: r.get(3)?,
-                    path: PathBuf::from(r.get::<_, String>(4)?),
-                    last_ms: r.get(5)?,
-                    profile: r.get(7)?,
-                    snippet: None,
-                    counts: Counts::read(r, 9)?,
-                };
-                Ok((hit, r.get(6)?, r.get(8)?))
+            .query_map(params.as_slice(), |r| {
+                Ok((row_hit(r)?, r.get(10)?, r.get(11)?))
             })?
             .collect::<Result<_>>()?;
-        drop(stmt);
-        let next = match rows.len() > limit {
-            true => {
-                rows.truncate(limit);
-                rows.last().map(|(hit, id, inside)| Position {
-                    last_ms: hit.last_ms,
-                    id: *id,
-                    mentioning: !inside,
-                })
-            }
-            false => None,
-        };
-        let mut hits = Vec::with_capacity(rows.len());
-        for (mut hit, id, _) in rows {
-            if !terms.is_empty() {
-                hit.title_matches = snippet::matches(&hit.title, &terms);
-                hit.snippet = self.newest_match(id, &terms)?;
-            }
+        let mut next = None;
+        if rows.len() > limit {
+            rows.truncate(limit);
+            next = rows.last().map(|(hit, id, inside)| Position {
+                last_ms: hit.last_ms,
+                id: *id,
+                mentioning: !inside,
+                score: None,
+            });
+        }
+        let hits = rows.into_iter().map(|(hit, ..)| hit).collect();
+        Ok(Page { hits, next })
+    }
+
+    /// The page of `ranking` after `after`.
+    fn ranked_page(
+        &self,
+        ranking: &Ranking,
+        after: Option<Position>,
+        limit: usize,
+    ) -> Result<Page> {
+        let order = ranking.order;
+        let from = after.map_or(0, |a| {
+            let after = (!a.mentioning, a.score.unwrap_or(0), a.last_ms, a.id);
+            (ranking.rows).partition_point(|row| place(row, order) >= after)
+        });
+        let rows = &ranking.rows[from..];
+        let page = &rows[..rows.len().min(limit)];
+        let next = (page.last().filter(|_| rows.len() > limit)).map(|row| Position {
+            last_ms: row.last_ms,
+            id: row.id,
+            mentioning: !row.inside,
+            score: (order == Order::Best).then_some(row.score),
+        });
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {COLUMNS}, {COUNTS_SQL} FROM sessions s WHERE s.id = ?1"
+        ))?;
+        let words = &ranking.words;
+        let mut hits = Vec::with_capacity(page.len());
+        for row in page {
+            // Gone since it was ranked.
+            let Some(mut hit) = stmt.query_row([row.id], row_hit).optional()? else {
+                continue;
+            };
+            hit.title_matches = snippet::matches(&hit.title, words);
+            hit.snippet = self.best_message(row, words, &ranking.weights)?;
+            hit.missing = (words.iter().enumerate())
+                .filter(|(k, _)| row.held & (1 << k) == 0)
+                .map(|(_, w)| w.typed.clone())
+                .collect();
             hits.push(hit);
         }
         Ok(Page { hits, next })
     }
 
-    /// The newest of the session's messages that holds every term, else
-    /// the newest that holds any, among the last [`SNIPPET_SCAN`] holding
-    /// the longest; none when only its title or directory does.
-    fn newest_match(&self, session: i64, terms: &[Term]) -> Result<Option<Snippet>> {
-        // SQLite skips the messages without the longest term anywhere in
-        // them, ignoring ASCII case; the words are checked below.
-        let needle = terms
-            .iter()
-            .filter(|t| t.text.is_ascii())
-            .max_by_key(|t| t.text.len())
-            .map_or_else(|| "%".to_owned(), |t| format!("%{}%", t.text));
+    /// The newest of the session's messages that holds every word the
+    /// session does, else the newest of those that hold the most, among the
+    /// last [`SNIPPET_SCAN`] holding the rarest; none when only its title or
+    /// directory does.
+    fn best_message(
+        &self,
+        row: &Ranked,
+        words: &[Word],
+        weights: &[f64],
+    ) -> Result<Option<Snippet>> {
+        let mut rarest: Vec<usize> = (0..words.len())
+            .filter(|k| row.held & (1 << k) != 0)
+            .collect();
+        rarest.sort_by(|&a, &b| weights[b].total_cmp(&weights[a]));
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, role, text FROM items INDEXED BY items_timeline \
-             WHERE session_id = ?1 AND role IN (?2, ?3) AND text LIKE ?5 \
+             WHERE session_id = ?1 AND role IN (?2, ?3) \
+             AND EXISTS (SELECT 1 FROM json_each(?5) WHERE items.text LIKE value) \
              ORDER BY id DESC LIMIT ?4",
         )?;
-        let mut rows = stmt.query(rusqlite::params![
-            session,
-            Role::User.as_i64(),
-            Role::Assistant.as_i64(),
-            SNIPPET_SCAN,
-            needle
-        ])?;
-        let mut any: Option<(i64, i64, String)> = None;
-        while let Some(r) = rows.next()? {
-            let text: String = r.get(2)?;
-            let found = terms.iter().filter(|t| snippet::holds(&text, t)).count();
-            if found == 0 {
-                continue;
+        for k in rarest {
+            // SQLite skips the messages without the word anywhere in them,
+            // ignoring ASCII case; the words are checked below.
+            let needles: Vec<String> = match words[k].is_ascii() {
+                true => words[k].needles().map(|n| format!("%{n}%")).collect(),
+                false => vec!["%".to_owned()],
+            };
+            let mut rows = stmt.query(rusqlite::params![
+                row.id,
+                Role::User.as_i64(),
+                Role::Assistant.as_i64(),
+                SNIPPET_SCAN,
+                serde_json::to_string(&needles).expect("strings encode")
+            ])?;
+            let mut best: Option<(u32, i64, i64, String)> = None;
+            while let Some(r) = rows.next()? {
+                let text = r.get_ref(2)?.as_str()?;
+                let held = snippet::held(text, words);
+                if held.count_ones() > best.as_ref().map_or(0, |b| b.0) {
+                    best = Some((held.count_ones(), r.get(0)?, r.get(1)?, text.to_owned()));
+                }
+                if held == row.held {
+                    break;
+                }
             }
-            let row = (r.get(0)?, r.get(1)?, text);
-            if found == terms.len() {
-                any = Some(row);
-                break;
+            if let Some((_, id, role, body)) = best {
+                let (text, matches) = snippet::snippet(&body, words);
+                return Ok(Some(Snippet {
+                    role: Role::from_i64(role),
+                    text,
+                    matches,
+                    at_ms: id >> TIME_SHIFT,
+                }));
             }
-            any.get_or_insert(row);
         }
-        Ok(any.map(|(id, role, body)| {
-            let (text, matches) = snippet::snippet(&body, terms);
-            Snippet {
-                role: Role::from_i64(role),
-                text,
-                matches,
-                at_ms: id >> TIME_SHIFT,
-            }
-        }))
+        Ok(None)
     }
 
     /// The directories sessions ran in that `scope` admits, as a JSON

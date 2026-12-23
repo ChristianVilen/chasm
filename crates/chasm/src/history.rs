@@ -1,5 +1,5 @@
-//! `chasm history`: searches every harness's past sessions, as the app's ⌘K
-//! does, lists them a page at a time, as its History does, and shows one's
+//! `chasm history`: searches every harness's past sessions and lists them a
+//! page at a time, both as the app's History does, and shows one's
 //! conversation, paged by turns.
 //!
 //! A session chasm runs is named by its agent address; any other by
@@ -14,7 +14,7 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::{Harness, envelope};
 use chasm_protocol::{
     Action, Created, FetchBody, FetchError, FetchReq, HistoryCursor, HistoryFilter, HistoryHit,
-    HistoryMessage,
+    HistoryMessage, HistoryOrder,
 };
 use clap::{Args, Subcommand};
 use serde_json::json;
@@ -33,11 +33,18 @@ pub struct HistoryCmd {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Find past sessions of every harness whose title, directory or
-    /// messages contain every word; one per line: its ref, age, place,
-    /// title and the matching message
+    /// Find past sessions of every harness by the words in their titles,
+    /// directories and messages, best match first; one per line: its ref,
+    /// age, place, title and the matching message.
+    ///
+    /// Rare words count for more than common ones, and words in the title,
+    /// in a prompt or near each other for more than words in passing. A
+    /// session missing a word is still listed when the rest match well,
+    /// with the words it lacks, so half-remembered words are fine. Words
+    /// match written together or apart: `browser mcp` finds `browsermcp`
+    /// and the other way round.
     Search {
-        /// Words to find; the last matches as a prefix
+        /// Words to find, in any order; the last matches as a prefix
         #[arg(required = true)]
         words: Vec<String>,
         #[arg(long, default_value_t = 10)]
@@ -46,11 +53,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// List past sessions of every harness a page at a time, most
-    /// recently active first, as the app's History does: every session,
-    /// or those whose title, directory or messages contain every word
+    /// List past sessions of every harness a page at a time, as the app's
+    /// History does: every session, most recently active first, or those
+    /// that match the words as in `search`, best match first
     List {
-        /// Words to find; the last matches as a prefix
+        /// Words to find, in any order; the last matches as a prefix
         words: Vec<String>,
         /// Only sessions of this harness (claude, pi, agy, codex)
         #[arg(long, value_parser = parse_harness)]
@@ -188,16 +195,28 @@ fn parse_harness(s: &str) -> Result<Harness, String> {
     Harness::parse(&s.to_lowercase()).ok_or_else(|| format!("no harness {s:?}"))
 }
 
-/// A cursor as `list` prints it: `<last_ms>:<id>`.
+/// `cursor` as `list` prints it: `<last_ms>:<id>`, and `:<score>` in a
+/// listing by best match.
+fn cursor_text(cursor: &HistoryCursor) -> String {
+    let score = cursor.score.map(|s| format!(":{s}")).unwrap_or_default();
+    format!("{}:{}{score}", cursor.last_ms, cursor.id)
+}
+
+/// A cursor from its [`cursor_text`].
 fn parse_cursor(s: &str) -> Result<HistoryCursor> {
-    let (last_ms, id) = s
-        .split_once(':')
-        .and_then(|(m, i)| Some((m.parse().ok()?, i.parse().ok()?)))
+    let parts: Option<Vec<i64>> = s.split(':').map(|n| n.parse().ok()).collect();
+    let (last_ms, id, score) = parts
+        .and_then(|parts| match parts[..] {
+            [last_ms, id] => Some((last_ms, id, None)),
+            [last_ms, id, score] => Some((last_ms, id, Some(score))),
+            _ => None,
+        })
         .ok_or_else(|| anyhow!("--after takes the `next` a page printed, not {s:?}"))?;
     Ok(HistoryCursor {
         last_ms,
         id,
         mentioning: false,
+        score,
     })
 }
 
@@ -209,23 +228,9 @@ fn list(
     limit: u32,
     json: bool,
 ) -> Result<()> {
-    let (hits, next, indexing) = match ctx.chasmd.fetch(FetchReq::BrowseHistory {
-        query: query.to_owned(),
-        filter,
-        after,
-        limit,
-    })? {
-        Ok(FetchBody::BrowseHistory {
-            hits,
-            next,
-            indexing,
-        }) => (hits, next, indexing),
-        Ok(other) => bail!(crate::unexpected("fetch result", other)),
-        Err(FetchError::Internal { message }) => bail!("listing failed: {message}"),
-        Err(e) => bail!("listing failed: {e:?}"),
-    };
+    let (hits, next, indexing) = browse(ctx, query, filter, after, limit)?;
     print_hits(ctx, &hits, json)?;
-    let next = next.map(|n| format!("{}:{}", n.last_ms, n.id));
+    let next = next.as_ref().map(cursor_text);
     match (json, &next) {
         (true, _) => println!("{}", json!({ "next": next })),
         (false, Some(next)) => eprintln!("chasm: more with --after {next}"),
@@ -240,17 +245,34 @@ fn list(
     Ok(())
 }
 
-fn search(ctx: &mut Ctx<'_>, query: &str, limit: u32, json: bool) -> Result<()> {
-    let (hits, indexing) = match ctx.chasmd.fetch(FetchReq::SearchHistory {
+/// A page of what the app's History lists, best match first.
+fn browse(
+    ctx: &mut Ctx<'_>,
+    query: &str,
+    filter: HistoryFilter,
+    after: Option<HistoryCursor>,
+    limit: u32,
+) -> Result<(Vec<HistoryHit>, Option<HistoryCursor>, bool)> {
+    match ctx.chasmd.fetch(FetchReq::BrowseHistory {
         query: query.to_owned(),
+        filter,
+        after,
         limit,
-        profile: None,
+        order: HistoryOrder::Best,
     })? {
-        Ok(FetchBody::SearchHistory { hits, indexing }) => (hits, indexing),
+        Ok(FetchBody::BrowseHistory {
+            hits,
+            next,
+            indexing,
+        }) => Ok((hits, next, indexing)),
         Ok(other) => bail!(crate::unexpected("fetch result", other)),
-        Err(FetchError::Internal { message }) => bail!("search failed: {message}"),
-        Err(e) => bail!("search failed: {e:?}"),
-    };
+        Err(FetchError::Internal { message }) => bail!("listing failed: {message}"),
+        Err(e) => bail!("listing failed: {e:?}"),
+    }
+}
+
+fn search(ctx: &mut Ctx<'_>, query: &str, limit: u32, json: bool) -> Result<()> {
+    let (hits, _, indexing) = browse(ctx, query, HistoryFilter::default(), None, limit)?;
     print_hits(ctx, &hits, json)?;
     if hits.is_empty() {
         eprintln!("chasm: no past session matches");
@@ -286,6 +308,9 @@ fn print_hits(ctx: &Ctx<'_>, hits: &[HistoryHit], json: bool) -> Result<()> {
         if let Some(snippet) = &hit.snippet {
             let who = if snippet.user { "you" } else { "agent" };
             let _ = write!(line, "  · {who}: {}", one_line(&snippet.text, 120));
+        }
+        if !hit.missing.is_empty() {
+            let _ = write!(line, "  · without: {}", hit.missing.join(", "));
         }
         println!("{line}");
     }

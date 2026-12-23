@@ -42,8 +42,8 @@ use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions, SyncS
 use chasm_history::{Adapter, Changes, Harness, Role, SessionRef, Stores};
 use chasm_model::SessionId;
 use chasm_protocol::{
-    FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistorySnippet,
-    HistoryTool,
+    FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistoryOrder,
+    HistorySnippet, HistoryTool,
 };
 use rusqlite::{Connection, OpenFlags};
 
@@ -760,13 +760,17 @@ impl SearchWorker {
         Ok(matched
             .into_iter()
             .map(|((harness, native_id, profile), found)| {
+                let matched = (found.iter().enumerate())
+                    .map(|(i, &found)| u32::from(found) << i)
+                    .sum();
                 let remaining = phrases
                     .iter()
                     .zip(found)
                     .filter_map(|(phrase, found)| (!found).then_some(phrase.as_str()))
                     .collect::<Vec<_>>()
-                    .join(" ");
+                    .join(" AND ");
                 index::TitleMatch {
+                    matched,
                     harness,
                     native_id,
                     profile,
@@ -951,14 +955,20 @@ impl SearchWorker {
                 filter,
                 after,
                 limit,
+                order,
             } => searcher
                 .browse_with_titles(
                     &query,
                     &browse_filter(filter, archived),
+                    match order {
+                        HistoryOrder::Newest => index::Order::Newest,
+                        HistoryOrder::Best => index::Order::Best,
+                    },
                     after.map(|a| index::Position {
                         last_ms: a.last_ms,
                         id: a.id,
                         mentioning: a.mentioning,
+                        score: a.score,
                     }),
                     limit.clamp(1, MAX_LIMIT) as usize,
                     &titles,
@@ -968,6 +978,7 @@ impl SearchWorker {
                         last_ms: n.last_ms,
                         id: n.id,
                         mentioning: n.mentioning,
+                        score: n.score,
                     });
                     Answer::Search(page.hits, Some(next))
                 }),
@@ -1128,6 +1139,7 @@ impl SearchWorker {
                 text: s.text,
                 matches: ranges(s.matches),
             }),
+            missing: hit.missing,
             session,
             archived,
             path: if hit.harness == Harness::OpenCode {
@@ -1345,6 +1357,7 @@ mod tests {
                     },
                     after,
                     limit: 4,
+                    order: HistoryOrder::Best,
                 });
                 let Ok(FetchBody::BrowseHistory { hits, next, .. }) = answer else {
                     panic!("{answer:?}");
