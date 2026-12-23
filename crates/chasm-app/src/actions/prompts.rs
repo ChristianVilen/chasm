@@ -49,8 +49,9 @@ pub struct Pending {
     /// `Live` last showed its write as one to resend or discard: once
     /// that row goes, it was discarded or sent again as a new prompt.
     recovering: bool,
-    /// `Live` last showed it queued while the session's worktree was being
-    /// set up.
+    /// It was in the queue while the session's worktree was being set up,
+    /// and hasn't been written since. The setup leaves `Index` on its own,
+    /// which can be before `Live` tells what became of the prompt.
     held: bool,
     /// Written: `Live` showed it and no longer does. Holds the latest turn
     /// to start then, and whether it ran: once a turn started since, or
@@ -250,7 +251,7 @@ impl Prompts {
             if p.queued(live).is_some() || row.is_some() {
                 p.seen = true;
                 p.recovering = row.is_some_and(needs_recovery);
-                p.held = gate.held && row.is_none();
+                p.held = (p.held || gate.held) && row.is_none();
                 p.out = None;
                 return true;
             }
@@ -417,13 +418,17 @@ mod tests {
     #[test]
     fn a_held_prompt_put_back_in_the_draft_is_not_on_its_way() {
         let held = Gate { held: true, ..GATE };
-        for back in [true, false] {
+        // The setup can be seen to end before the queue changes.
+        for (back, ends_first) in [(true, false), (true, true), (false, false), (false, true)] {
             let mut p = Prompts::default();
             let id = add(&mut p, SendMode::Queue);
             let mut l = live();
             l.queued.push(queued(id));
             p.reconcile(session(), &l, held, |_, _| Echo::Missing);
             assert!(p.transcript(session(), &l, held).is_empty());
+            if ends_first {
+                p.reconcile(session(), &l, GATE, |_, _| Echo::Missing);
+            }
             l.queued.clear();
             if back {
                 l.draft.text = "t\n\nwritten since".into();
