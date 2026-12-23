@@ -1,6 +1,6 @@
 ---
 title: Themes
-description: Make a Chasm colour theme from eight colours or many, adapt a terminal palette, and preview changes as you edit.
+description: Make a Chasm colour theme, adapt a terminal palette, and preview changes as you edit.
 ---
 
 ## Make a theme
