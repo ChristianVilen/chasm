@@ -457,6 +457,41 @@ fn a_create_that_fails_moves_nothing_and_is_tried_again_or_given_up() {
     assert_eq!(note_dir(&fx, &mut app, id), path);
 }
 
+/// git makes the branch before it finds that it can't make the directory.
+#[cfg(unix)]
+#[test]
+fn a_create_that_cannot_make_its_directory_leaves_no_branch_in_the_way() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = session(&fx, &mut app);
+    note_dir(&fx, &mut app, id);
+    let new = fx.path("mobile");
+    let above = new.parent().unwrap();
+    fs::create_dir_all(above).unwrap();
+    let writable = |mode| fs::set_permissions(above, fs::Permissions::from_mode(mode)).unwrap();
+    writable(0o555);
+    let op = chasm_client::new_action_id();
+    failure(app.act_as(op, to_new(id, "mobile")));
+    let row = op_row(&app, index, op).expect("it waits for the user");
+    let branch = || git(&fx.root, &["branch", "--list", "mobile"]);
+    assert_eq!(branch(), "");
+    let again = app.act(Action::RetryWorktreeOp {
+        op,
+        attempt: row.attempt,
+    });
+    writable(0o755);
+    assert!(!failure(again).message.contains("already exists"));
+    let attempt = op_row(&app, index, op).unwrap().attempt;
+    let retried = app.act(Action::RetryWorktreeOp { op, attempt });
+    assert_eq!(
+        created(&retried),
+        (new.to_str().unwrap().to_owned(), Some(id))
+    );
+    assert_ne!(branch(), "");
+}
+
 #[test]
 fn cancelling_the_create_leaves_the_session_and_its_prompts_with_the_user() {
     let fx = Fixture::with_origin("", "topic");

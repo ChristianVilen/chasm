@@ -999,8 +999,15 @@ impl CreatePlan {
             (None, true) => cmd.args([&self.branch, "--"]),
             (None, false) => cmd.arg(&self.path).arg(&self.branch),
         };
+        let makes_branch = !placed
+            && commit.is_some()
+            && !git::branch_exists(tools, root, &self.branch).unwrap_or(true);
         // As long as it takes: a hook's limit isn't a checkout's.
-        hooks::watch_git(cmd, "git checkout", Duration::MAX, ctx)?;
+        let ran = hooks::watch_git(cmd, "git checkout", Duration::MAX, ctx);
+        if ran.is_err() && makes_branch {
+            self.drop_branch(tools);
+        }
+        ran?;
         if let Some((name, behind)) = behind {
             let tracking = format!("refs/remotes/{name}");
             if behind {
@@ -1012,6 +1019,24 @@ impl CreatePlan {
             }
         }
         Ok(self.configure(tools)?)
+    }
+
+    /// Deletes the branch a failed `git worktree add` made, which it does
+    /// before the worktree's directory: it would be in the way of another
+    /// try, and be left if there is none. One a worktree or a commit of its
+    /// own has stays.
+    fn drop_branch(&self, tools: &Tools) {
+        let Some(from) = self.new_commit() else {
+            return;
+        };
+        let root = &self.main_root;
+        let unused = matches!(self.registered(tools), Ok(None));
+        let at = git::commit(tools, root, &format!("refs/heads/{}", self.branch));
+        let start = git::commit(tools, root, &from);
+        if unused && matches!((at, start), (Ok(Some(at)), Ok(Some(start))) if at == start) {
+            // The step's own error is the one to show.
+            let _ = git::run(tools, root, ["branch", "-D", &self.branch]);
+        }
     }
 
     /// Removes the index lock a git stopped while it filled the worktree
