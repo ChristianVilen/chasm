@@ -138,6 +138,8 @@ pub struct Meter {
     pub levels: Vec<Level>,
     /// Who the usage is of, where known.
     pub account: Option<Account>,
+    /// When the usage was observed.
+    pub at_ms: i64,
 }
 
 /// How full a provider's windows of one span are: the fullest across its
@@ -240,7 +242,7 @@ fn meters(usage: &[HarnessUsage], now_ms: i64) -> Vec<Meter> {
         .iter()
         .filter_map(|u| {
             let windows: Vec<PlanWindow> = (u.usage.windows.iter())
-                .filter(|w| w.resets_at_ms.is_none_or(|r| r > now_ms))
+                .filter(|w| ends_ms(w, u.usage.at_ms) > now_ms)
                 .cloned()
                 .collect();
             // The fullest; the shorter of two as full, then the faster pace.
@@ -272,17 +274,24 @@ fn meters(usage: &[HarnessUsage], now_ms: i64) -> Vec<Meter> {
                 levels,
                 windows,
                 account: u.account.clone(),
+                at_ms: u.usage.at_ms,
             })
         })
         .collect()
 }
 
-/// When the next window of `usage` resets after `now_ms`, which changes
+/// When `w`, as reported at `at_ms`, is over and its figure void: at its
+/// reset, or without one, once as long as it lasts has passed.
+fn ends_ms(w: &PlanWindow, at_ms: i64) -> i64 {
+    w.resets_at_ms
+        .unwrap_or_else(|| at_ms.saturating_add(w.span.duration_ms()))
+}
+
+/// When the next window of `usage` is over after `now_ms`, which changes
 /// the meters.
 pub fn next_reset(usage: &[HarnessUsage], now_ms: i64) -> Option<i64> {
     (usage.iter())
-        .flat_map(|u| &u.usage.windows)
-        .filter_map(|w| w.resets_at_ms)
+        .flat_map(|u| u.usage.windows.iter().map(|w| ends_ms(w, u.usage.at_ms)))
         .filter(|&r| r > now_ms)
         .min()
 }
@@ -586,6 +595,7 @@ fn meter_view(m: &Meter, bars: UsageMeters, cx: &App) -> impl IntoElement {
     let name = crate::harness::short_name(m.harness);
     let windows = m.windows.clone();
     let account = m.account.clone();
+    let at_ms = m.at_ms;
     div()
         .id(SharedString::from(format!("usage-{name}")))
         .flex_none()
@@ -598,6 +608,7 @@ fn meter_view(m: &Meter, bars: UsageMeters, cx: &App) -> impl IntoElement {
                 name,
                 windows: windows.clone(),
                 account: account.clone(),
+                at_ms,
                 now: crate::sidebar::local_now(),
             };
             cx.new(|_| tip).into()
@@ -689,13 +700,19 @@ fn share(level: &Level) -> f32 {
     f32::from(level.used_pct.min(100)) / 100.
 }
 
-/// A provider's plan usage (`.utip`): who it is of, each window's use, a
-/// bar whose tick marks how much of the window has passed, and how it ends
-/// at this pace.
+/// How old usage may be for a [`UsageTip`] to say how its windows end at
+/// its pace.
+const PROJECTED_MS: i64 = 10 * 60_000;
+
+/// A provider's plan usage (`.utip`): who it is of, how long ago it was
+/// observed, each window's use, a bar whose tick marks how much of the
+/// window has passed, and how it ends at this pace.
 struct UsageTip {
     name: &'static str,
     windows: Vec<PlanWindow>,
     account: Option<Account>,
+    /// When the usage was observed.
+    at_ms: i64,
     now: chrono::DateTime<chrono::Local>,
 }
 
@@ -732,9 +749,21 @@ impl Render for UsageTip {
                     .gap(style::space::S2)
                     .child(
                         div()
-                            .text_color(style::strong())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.name),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_color(style::strong())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(self.name),
+                            )
+                            .child(
+                                div()
+                                    .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
+                                    .text_color(style::faint())
+                                    .child(updated(self.at_ms, self.now.timestamp_millis())),
+                            ),
                     )
                     .children(self.account.as_ref().map(account_line)),
             );
@@ -765,13 +794,16 @@ impl Render for UsageTip {
                             .text_color(style::text2())
                             .child(SharedString::from(name.to_owned()))
                     }))
-                    .children(list.into_iter().map(|w| window_row(w, self.now, tick, cx)))
+                    .children(
+                        list.into_iter()
+                            .map(|w| window_row(w, self.at_ms, self.now, tick, cx)),
+                    )
             }))
         } else {
             tip.children(
                 self.windows
                     .iter()
-                    .map(|w| window_row(w, self.now, tick, cx)),
+                    .map(|w| window_row(w, self.at_ms, self.now, tick, cx)),
             )
         };
         tip.when(has_ticks, |d| {
@@ -786,6 +818,14 @@ impl Render for UsageTip {
                     .child("time passed in the window"),
             )
         })
+    }
+}
+
+/// How long before `now_ms` usage was observed, in words.
+fn updated(at_ms: i64, now_ms: i64) -> String {
+    match crate::sidebar::ago(at_ms, now_ms).as_str() {
+        "now" => "updated just now".to_owned(),
+        ago => format!("updated {ago} ago"),
     }
 }
 
@@ -813,9 +853,40 @@ fn account_line(account: &Account) -> Div {
         }))
 }
 
-/// One window of a [`UsageTip`] at `now`.
+/// How a window ends if its use goes on at its pace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Projection {
+    /// Its allowance is spent at this time, before its reset.
+    RunsOut(i64),
+    /// This percentage of its allowance is left at its reset.
+    Left(i64),
+}
+
+impl Projection {
+    /// How `w`, as reported at `at_ms`, ends; `None` without a reset time,
+    /// or when by `now_ms` the report is too old to go by.
+    fn of(w: &PlanWindow, at_ms: i64, now_ms: i64) -> Option<Self> {
+        let resets = w.resets_at_ms?;
+        if now_ms - at_ms > PROJECTED_MS {
+            return None;
+        }
+        let used = i64::from(w.used_pct);
+        let span = w.span.duration_ms();
+        let elapsed = (at_ms - (resets - span)).clamp(0, span);
+        if used > elapsed * 100 / span {
+            return Some(Self::RunsOut(resets - span + elapsed * 100 / used));
+        }
+        let at_reset = (used * span + elapsed / 2)
+            .checked_div(elapsed)
+            .unwrap_or(0);
+        Some(Self::Left(100 - at_reset.min(100)))
+    }
+}
+
+/// One window of a [`UsageTip`], as reported at `at_ms`, at `now`.
 fn window_row(
     w: &PlanWindow,
+    at_ms: i64,
     now: chrono::DateTime<chrono::Local>,
     tick: impl Fn() -> Div,
     cx: &App,
@@ -828,39 +899,31 @@ fn window_row(
     let span = w.span.duration_ms();
     let now_ms = now.timestamp_millis();
     let reset = w.resets_at_ms.map(|r| r.max(now_ms));
-    // How long the window has run.
-    let elapsed = reset.map(|r| (span - (r - now_ms)).clamp(0, span));
-    let gone = elapsed.map(|e| (e * 100 / span) as u32);
-    let ahead = gone.is_some_and(|g| used > g);
-    let level = if used >= 90 {
-        style::fail()
-    } else if ahead {
-        style::wait()
-    } else {
-        style::text()
+    // How much of the window has passed.
+    let gone = reset.map(|r| ((span - (r - now_ms)).clamp(0, span) * 100 / span) as u32);
+    let level = match Pace::of(w, at_ms) {
+        Pace::Within => style::text(),
+        off => off.color(),
     };
-    let foot = reset.zip(elapsed).map(|(r, elapsed)| {
+    let foot = reset.map(|r| {
         let when = |ms: i64| at(&(now + chrono::Duration::milliseconds(ms - now_ms)));
         let foot = div()
             .flex()
             .ty(style::ty::CAPTION)
             .text_color(style::faint())
             .whitespace_nowrap();
-        if ahead {
-            // At this pace, the allowance is spent this long into the window.
-            let out = r - span + elapsed * 100 / i64::from(used);
-            foot.child(
-                div()
-                    .text_color(style::wait())
-                    .child(format!("Runs out ~{}", when(out))),
-            )
-            .child(format!("\u{a0}· resets {}", when(r)))
-        } else {
-            let at_reset = (i64::from(used) * span + elapsed / 2)
-                .checked_div(elapsed)
-                .unwrap_or(0);
-            let left = 100 - at_reset.min(100);
-            foot.child(format!("~{left}% left at reset · {}", when(r)))
+        match Projection::of(w, at_ms, now_ms) {
+            Some(Projection::RunsOut(out)) => foot
+                .child(
+                    div()
+                        .text_color(style::wait())
+                        .child(format!("Runs out ~{}", when(out))),
+                )
+                .child(format!("\u{a0}· resets {}", when(r))),
+            Some(Projection::Left(left)) => {
+                foot.child(format!("~{left}% left at reset · {}", when(r)))
+            }
+            None => foot.child(format!("Resets {}", when(r))),
         }
     });
     div()
@@ -1250,5 +1313,50 @@ pub(crate) mod tests {
             account: None,
         }];
         assert_eq!(meters(&tie, now)[0].tone, Pace::Ahead);
+    }
+
+    #[test]
+    fn a_window_without_a_reset_time_is_over_once_its_length_has_passed() {
+        let at = 100 * HOUR;
+        let unused = |span| PlanWindow {
+            span,
+            used_pct: 0,
+            resets_at_ms: None,
+            group: None,
+        };
+        let usage = [claude(
+            at,
+            vec![unused(PlanSpan::FiveHours), unused(PlanSpan::SevenDays)],
+        )];
+        assert_eq!(meters(&usage, at + 4 * HOUR)[0].windows.len(), 2);
+        assert_eq!(next_reset(&usage, at), Some(at + 5 * HOUR));
+        let later = meters(&usage, at + 5 * HOUR);
+        assert_eq!(later[0].windows, [unused(PlanSpan::SevenDays)]);
+        assert_eq!(later[0].at_ms, at);
+        assert!(meters(&usage, at + 7 * 24 * HOUR).is_empty());
+    }
+
+    #[test]
+    fn a_projection_goes_by_the_time_of_the_report_and_not_from_an_old_one() {
+        let at = 100 * HOUR;
+        let minute = HOUR / 60;
+        // 40% used one hour in: spent after two and a half.
+        let ahead = window(PlanSpan::FiveHours, 40, at + 4 * HOUR);
+        let out = Some(Projection::RunsOut(at + 3 * HOUR / 2));
+        assert_eq!(Projection::of(&ahead, at, at), out);
+        assert_eq!(Projection::of(&ahead, at, at + 10 * minute), out);
+        assert_eq!(Projection::of(&ahead, at, at + 11 * minute), None);
+        // 10% used one hour in: half used at its reset.
+        let within = window(PlanSpan::FiveHours, 10, at + 4 * HOUR);
+        assert_eq!(Projection::of(&within, at, at), Some(Projection::Left(50)));
+        // Just begun and unused.
+        let fresh = window(PlanSpan::FiveHours, 0, at + 5 * HOUR);
+        assert_eq!(Projection::of(&fresh, at, at), Some(Projection::Left(100)));
+    }
+
+    #[test]
+    fn a_tooltip_says_how_old_its_usage_is() {
+        assert_eq!(updated(HOUR, HOUR + 59_000), "updated just now");
+        assert_eq!(updated(HOUR, 6 * HOUR), "updated 5h ago");
     }
 }

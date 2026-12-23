@@ -752,7 +752,7 @@ fn the_index_shows_codex_plan_usage_without_claude_usage() {
     assert_eq!(claude_usage(&app, handle), None);
 }
 
-/// Antigravity's plan usage is polled from `agy -p /usage` when the active
+/// Antigravity's plan usage is polled from Cloud Code when the active
 /// profile enables agy and has stored credentials, and hidden when switching
 /// to a profile with `agy: false`.
 #[test]
@@ -859,6 +859,119 @@ fn the_index_shows_antigravity_plan_usage_for_profiles_with_agy_enabled() {
     app.wait("no antigravity usage after live config reload", |app| {
         agy_windows(app).is_none()
     });
+}
+
+/// Antigravity's last reading stands in after a restart while agy's login
+/// has expired, until a fresh one, another account, signing out or turning
+/// agy off.
+#[test]
+fn antigravity_plan_usage_outlives_a_restart_for_its_account_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const FRESH: &str = "2099-01-01T00:00:00Z";
+    const EXPIRED: &str = "2020-01-01T00:00:00Z";
+    let tmp = tempfile::tempdir().unwrap();
+    let agy = tmp.path().join("fake-agy");
+    fs::write(&agy, "#!/bin/sh\necho 1.6.0\n").unwrap();
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let quota = |remaining: &str| {
+        leak(format!(
+            r#"{{"groups":[{{"displayName":"Gemini Models","buckets":[{{"window":"weekly","remainingFraction":{remaining},"resetTime":"2099-12-12T22:28:34Z"}}]}}]}}"#
+        ))
+    };
+    let agy_bin = leak(agy.display().to_string());
+    let vars = |quota| {
+        [
+            (chasm_agy::launch::BIN_ENV, agy_bin),
+            (chasm_daemon::agy_usage::API_ENV, leak(cloud_code(quota))),
+        ]
+    };
+    let config = |agy: bool| {
+        format!(
+            "terminal:\n  shell: /bin/sh\nprofiles:\n  personal:\n    default: true\n    agy: {agy}\n"
+        )
+    };
+    let mut live = Live::with_config(&[], &vars(quota("0.7")), &config(true));
+    let token = (live.env.home.path()).join(".gemini/antigravity-cli/antigravity-oauth-token");
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    let sign_in = |email: &str, expiry: &str| {
+        let login = format!(
+            r#"{{"token":{{"access_token":"tok","expiry":"{expiry}"}},"auth_method":"consumer","id_token_email":"{email}"}}"#
+        );
+        fs::write(&token, login).unwrap();
+    };
+    // The percentage shown, and when it was read.
+    let shown = |app: &App, handle| -> Option<(u16, i64)> {
+        let View::Index(rows) = &app.store.get(handle)?.view else {
+            return None;
+        };
+        let Some(Row::Daemon(daemon)) = rows.get(&Key::Daemon {}) else {
+            return None;
+        };
+        let usage = &(daemon.usage.iter().find(|u| u.harness == Harness::Agy)?).usage;
+        Some((usage.windows.first()?.used_pct, usage.at_ms))
+    };
+    let stored = |live: &Live| -> i64 {
+        rusqlite::Connection::open(live.env.paths.data_dir.join(chasm_daemon::db::DB_FILE))
+            .unwrap()
+            .query_row("SELECT count(*) FROM plan_usage", [], |r| r.get(0))
+            .unwrap()
+    };
+    let read = |live: &mut Live| {
+        sign_in("sam@example.com", FRESH);
+        live.kill9();
+        live.start();
+        let (mut app, handle) = index(live);
+        app.wait("a fresh reading", |app| shown(app, handle).is_some());
+        shown(&app, handle).unwrap()
+    };
+
+    let first = read(&mut live);
+    assert_eq!(first.0, 30);
+    sign_in("sam@example.com", EXPIRED);
+    live.kill9();
+    lose_cache(&live);
+    live.start();
+    let (mut app, handle) = index(&live);
+    app.wait("the kept reading", |app| shown(app, handle).is_some());
+    assert_eq!(shown(&app, handle), Some(first), "as it was read then");
+    drop(app);
+
+    // Renewed: the kept reading, then a fresh one.
+    sign_in("sam@example.com", FRESH);
+    live.kill9();
+    live.start();
+    let (mut app, handle) = index(&live);
+    app.wait("a newer reading", |app| {
+        shown(app, handle).is_some_and(|(_, at)| at > first.1)
+    });
+    drop(app);
+
+    // Another account, and no login, get nothing and drop what was kept.
+    for other in [Some("kim@example.com"), None] {
+        read(&mut live);
+        assert_eq!(stored(&live), 1);
+        match other {
+            Some(email) => sign_in(email, EXPIRED),
+            None => fs::remove_file(&token).unwrap(),
+        }
+        live.kill9();
+        live.start();
+        let (app, handle) = index(&live);
+        support::wait_until("the kept reading to be dropped", || stored(&live) == 0);
+        assert_eq!(shown(&app, handle), None);
+    }
+
+    // Turned off, agy's reading is dropped.
+    read(&mut live);
+    sign_in("sam@example.com", EXPIRED);
+    live.kill9();
+    live.env.write_config(&config(false));
+    live.start();
+    let (app, handle) = index(&live);
+    support::wait_until("the kept reading to be dropped", || stored(&live) == 0);
+    assert_eq!(shown(&app, handle), None);
 }
 
 /// A Cloud Code stand-in on loopback: its base URL. It names a project to

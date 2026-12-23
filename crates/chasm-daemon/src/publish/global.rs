@@ -670,11 +670,28 @@ impl Actor {
                     .ok()
                 })
                 .flatten();
-            if agy_env.is_none() && self.polled.remove(&(id.clone(), Harness::Agy)).is_some() {
-                self.update_usage();
-            }
-            let _ =
-                (self.agy_usage_poll).send(crate::agy_usage::Poll::Profile { id, env: agy_env });
+            let kept = if agy_env.is_some() {
+                super::usage::read(&self.setup.db, &id, Harness::Agy)
+            } else {
+                self.drop_polled(id.clone(), Harness::Agy);
+                None
+            };
+            let _ = (self.agy_usage_poll).send(crate::agy_usage::Poll::Profile {
+                id,
+                env: agy_env,
+                kept,
+            });
+        }
+    }
+
+    /// Forgets the usage a poller read for `harness` in `profile`, the
+    /// stored reading too.
+    fn drop_polled(&mut self, profile: String, harness: Harness) {
+        if let Err(e) = super::usage::delete(&self.setup.db, &profile, harness) {
+            eprintln!("chasmd: cannot delete the stored plan usage: {e}");
+        }
+        if self.polled.remove(&(profile, harness)).is_some() {
+            self.update_usage();
         }
     }
 
@@ -1163,9 +1180,7 @@ impl Actor {
                 usage,
             } => {
                 let Some(usage) = usage else {
-                    if self.polled.remove(&(profile, harness)).is_some() {
-                        self.update_usage();
-                    }
+                    self.drop_polled(profile, harness);
                     return;
                 };
                 let config = self.setup.settings.config();
@@ -1175,7 +1190,20 @@ impl Actor {
                 {
                     return;
                 }
-                self.polled.insert((profile, harness), usage);
+                let key = (profile, harness);
+                if self.polled.get(&key) == Some(&usage) {
+                    return;
+                }
+                // Claude's sessions report usage of their own, which stands
+                // in after a restart; agy's report none.
+                if harness == Harness::Agy
+                    && let Some(account) = self.accounts.get(&key)
+                    && let Err(e) =
+                        super::usage::write(&self.setup.db, &key.0, harness, account, &usage)
+                {
+                    eprintln!("chasmd: cannot store the plan usage: {e}");
+                }
+                self.polled.insert(key, usage);
                 self.update_usage();
             }
             GlobalMsg::Account {

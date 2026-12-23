@@ -30,6 +30,7 @@ pub mod pr;
 mod prompts;
 pub mod session;
 mod trees;
+mod usage;
 mod watches;
 pub(crate) use watches::{publish_changed, publish_committed};
 

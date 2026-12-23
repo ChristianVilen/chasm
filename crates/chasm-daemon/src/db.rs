@@ -48,6 +48,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0030_github_issue_worktrees.sql"),
     include_str!("../migrations/0031_early_worktrees.sql"),
     include_str!("../migrations/0032_git_ops.sql"),
+    include_str!("../migrations/0033_plan_usage.sql"),
 ];
 
 #[derive(Debug)]
@@ -249,6 +250,7 @@ mod tests {
                 "merge_removals",
                 "outbox",
                 "place_profiles",
+                "plan_usage",
                 "projects",
                 "prompt_history",
                 "prompts",

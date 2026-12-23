@@ -12,7 +12,10 @@
 //!   rather than read, so no unlock dialog opens, and a missing login reports
 //!   the account signed out.
 //! - The login is only read, never refreshed. An access token that has
-//!   expired is skipped until agy renews it.
+//!   expired is skipped until agy renews it, and the last reading stands in
+//!   meanwhile. chasmd keeps that reading across its restarts
+//!   (`publish::usage`); [`run_loop`] shows it only once the login, whose
+//!   account can be read after its token expired, names the same account.
 //! - Cloud Code answers with every quota group only to a client naming a
 //!   current agy version, so requests carry the installed agy's version from
 //!   `agy --version`, which opens no session. It is read once per binary.
@@ -31,6 +34,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use chasm_catalog::proc::Run;
 use chasm_model::{Harness, PlanSpan, PlanUsage, PlanWindow};
+use chasm_protocol::Account;
 use serde_json::{Value, json};
 
 use crate::now_ms;
@@ -110,12 +114,22 @@ function run(argv) {
 pub enum Poll {
     /// Read Antigravity's usage for `id`, using `env` as an agy run gets it,
     /// or stop polling when `env` is `None` (agy is off in this profile).
+    /// `kept` is the profile's stored reading.
     Profile {
         id: String,
         env: Option<BTreeMap<String, String>>,
+        kept: Option<Reading>,
     },
     /// An agy turn ended: read now.
     Now,
+}
+
+/// Usage as read for an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub usage: PlanUsage,
+    /// Who the login the usage was read with names as its account.
+    pub account: Option<Account>,
 }
 
 /// Starts the poller, whose results go to `global`.
@@ -164,18 +178,8 @@ struct Target {
     env: BTreeMap<String, String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum FetchOutcome {
-    /// The usage windows, and who the login names as its account.
-    Windows(Vec<PlanWindow>, Option<chasm_protocol::Account>),
-    /// Account is confirmed signed out; any cached reading should be cleared.
-    SignedOut,
-    /// Transient failure, locked keyring, expired token or missing binary.
-    Skip,
-}
-
 /// agy's stored login, as read without prompting.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Stored {
     /// The stored login's JSON.
     Login(String),
@@ -204,27 +208,30 @@ struct Request {
 }
 
 fn run(global: &Sender<GlobalMsg>, rx: &Receiver<Poll>) {
-    run_loop(global, rx, INTERVAL, MIN_GAP, fetch);
+    run_loop(global, rx, INTERVAL, MIN_GAP, stored_login, fetch);
 }
 
+/// Polls as told on `rx`: looks at the login with `read_login`, drops a
+/// reading of any other account, then reads the quota with `do_fetch`.
 fn run_loop(
     global: &Sender<GlobalMsg>,
     rx: &Receiver<Poll>,
     interval: Duration,
     min_gap: Duration,
-    mut do_fetch: impl FnMut(&BTreeMap<String, String>, &mut State) -> FetchOutcome,
+    mut read_login: impl FnMut(&BTreeMap<String, String>) -> Stored,
+    mut do_fetch: impl FnMut(&BTreeMap<String, String>, &mut State, &Value) -> Option<Vec<PlanWindow>>,
 ) {
     let mut target: Option<Target> = None;
     let mut state = State::default();
     let mut last: Option<Instant> = None;
-    let mut last_usage: Option<(
-        BTreeMap<String, String>,
-        PlanUsage,
-        Option<chasm_protocol::Account>,
-    )> = None;
+    // The newest reading for an environment.
+    let mut reading: Option<(BTreeMap<String, String>, Reading)> = None;
+    // Whether `global` has been told what `reading` is for the target.
+    let mut told = false;
     let mut due = Instant::now();
-    // Sends `profile`'s account then its usage; false once chasmd is gone.
+    // Sends `profile`'s usage and account; false once chasmd is gone.
     let send = |profile: &str, usage: Option<PlanUsage>, account| {
+        let cleared = usage.is_none();
         let account = GlobalMsg::Account {
             profile: profile.to_owned(),
             harness: Harness::Agy,
@@ -235,7 +242,13 @@ fn run_loop(
             harness: Harness::Agy,
             usage,
         };
-        global.send(account).is_ok() && global.send(usage).is_ok()
+        // Usage never shows beside an account it isn't of.
+        let msgs = if cleared {
+            [usage, account]
+        } else {
+            [account, usage]
+        };
+        msgs.into_iter().all(|msg| global.send(msg).is_ok())
     };
     loop {
         let msg = if target.is_none() {
@@ -250,106 +263,106 @@ fn run_loop(
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         };
-        if let Some(msg) = msg {
-            match msg {
-                Poll::Profile { id, env } => {
-                    let prev_id = target.as_ref().map(|t| t.profile.as_str());
-                    let switched = prev_id != Some(id.as_str());
-                    target = env.map(|env| Target { profile: id, env });
-                    // Switching to another profile with the same agy env:
-                    // republish a recent reading at once instead of waiting
-                    // out min_gap.
-                    if switched
-                        && let Some(t) = &target
-                        && let Some((prev_env, usage, account)) = &last_usage
-                        && prev_env == &t.env
-                        && last.is_some_and(|at| at.elapsed() < min_gap)
-                    {
-                        if !send(&t.profile, Some(usage.clone()), account.clone()) {
-                            return;
-                        }
-                        continue;
+        match msg {
+            Some(Poll::Profile { id, env, kept }) => {
+                target = env.map(|env| Target { profile: id, env });
+                told = false;
+                if let Some(t) = &target {
+                    let known = reading.as_ref().is_some_and(|(env, _)| *env == t.env);
+                    if !known {
+                        reading = kept.map(|kept| (t.env.clone(), kept));
                     }
-                    due = Instant::now();
+                    // A reading just made with the same environment serves
+                    // this profile too.
+                    if !(known && last.is_some_and(|at| at.elapsed() < min_gap)) {
+                        due = Instant::now();
+                    }
                 }
-                Poll::Now => due = due.min(Instant::now()),
             }
+            Some(Poll::Now) => due = due.min(Instant::now()),
+            None => {}
         }
-        if target.is_none() || Instant::now() < due {
-            continue;
-        }
-        if let Some(at) = last
-            && at.elapsed() < min_gap
-        {
-            due = at + min_gap;
-            continue;
-        }
-        last = Some(Instant::now());
-        due = Instant::now() + interval;
         let Some(t) = &target else {
             continue;
         };
-        match do_fetch(&t.env, &mut state) {
-            FetchOutcome::Windows(windows, account) => {
-                let usage = PlanUsage {
-                    at_ms: now_ms(),
-                    windows,
-                };
-                last_usage = Some((t.env.clone(), usage.clone(), account.clone()));
-                if !send(&t.profile, Some(usage), account) {
-                    return;
-                }
+        let now = Instant::now();
+        let mut fetch_now = now >= due;
+        if fetch_now
+            && let Some(at) = last
+            && now.duration_since(at) < min_gap
+        {
+            due = at + min_gap;
+            fetch_now = false;
+        }
+        if !fetch_now && told {
+            continue;
+        }
+        if fetch_now {
+            last = Some(now);
+            due = now + interval;
+        }
+        let login = match read_login(&t.env) {
+            Stored::Login(stored) => match decode_login(&stored) {
+                Some(login) => Some(login),
+                // Perhaps half written.
+                None => continue,
+            },
+            Stored::Absent => None,
+            Stored::Locked => continue,
+        };
+        let account = login.as_ref().and_then(crate::account::agy_of);
+        if (reading.as_ref()).is_some_and(|(_, r)| login.is_none() || r.account != account) {
+            reading = None;
+            told = false;
+        }
+        if !told {
+            let usage = reading.as_ref().map(|(_, r)| r.usage.clone());
+            if !send(&t.profile, usage, account.clone()) {
+                return;
             }
-            FetchOutcome::SignedOut => {
-                if last_usage.take().is_some() && !send(&t.profile, None, None) {
-                    return;
-                }
+            told = true;
+        }
+        if fetch_now
+            && let Some(login) = &login
+            && let Some(windows) = do_fetch(&t.env, &mut state, login)
+        {
+            let usage = PlanUsage {
+                at_ms: now_ms(),
+                windows,
+            };
+            if !send(&t.profile, Some(usage.clone()), account.clone()) {
+                return;
             }
-            FetchOutcome::Skip => {}
+            reading = Some((t.env.clone(), Reading { usage, account }));
         }
     }
 }
 
-/// Reads Antigravity's plan usage windows for `env`.
-fn fetch(env: &BTreeMap<String, String>, state: &mut State) -> FetchOutcome {
-    let Ok(program) = crate::harness::agy::bin(env) else {
-        return FetchOutcome::Skip;
-    };
+/// Reads Antigravity's plan usage windows for `env` with agy's `login`.
+fn fetch(
+    env: &BTreeMap<String, String>,
+    state: &mut State,
+    login: &Value,
+) -> Option<Vec<PlanWindow>> {
+    let program = crate::harness::agy::bin(env).ok()?;
     let api = std::env::var(API_ENV).unwrap_or_else(|_| API.to_owned());
-    fetch_with(
-        &program,
-        &api,
-        env,
-        state,
-        stored_login(env),
-        now_ms(),
-        post,
-    )
+    fetch_with(&program, &api, env, state, login, now_ms(), post)
 }
 
-/// Reads the quota of the login `stored` from Cloud Code at `api` with
-/// `post`, as the agy at `program` would at `now_ms`.
+/// Reads the quota of agy's `login` from Cloud Code at `api` with `post`,
+/// as the agy at `program` would at `now_ms`; `None` when its access token
+/// has expired or the read fails.
 fn fetch_with(
     program: &str,
     api: &str,
     env: &BTreeMap<String, String>,
     state: &mut State,
-    stored: Stored,
+    login: &Value,
     now_ms: i64,
     mut post: impl FnMut(&Request) -> Option<String>,
-) -> FetchOutcome {
-    let stored = match stored {
-        Stored::Login(stored) => stored,
-        Stored::Absent => return FetchOutcome::SignedOut,
-        Stored::Locked => return FetchOutcome::Skip,
-    };
-    let Some(login) = login_of(&stored, now_ms) else {
-        return FetchOutcome::Skip;
-    };
-    let account = decode_login(&stored).and_then(|v| crate::account::agy_of(&v));
-    let Some(version) = cli_version(program, env, state) else {
-        return FetchOutcome::Skip;
-    };
+) -> Option<Vec<PlanWindow>> {
+    let login = login_of(login, now_ms)?;
+    let version = cli_version(program, env, state)?;
     let user_agent = user_agent(&version, &login.auth_method);
     let request = |method, body: Value| Request {
         api: api.to_owned(),
@@ -365,22 +378,18 @@ fn fetch_with(
                 "loadCodeAssist",
                 json!({"metadata": {"ideType": "ANTIGRAVITY"}}),
             );
-            let Some(project) = post(&load).as_deref().and_then(project_of) else {
-                return FetchOutcome::Skip;
-            };
+            let project = post(&load).as_deref().and_then(project_of)?;
             state.project = Some((login.access_token.clone(), project.clone()));
             project
         }
     };
     let quota = request("retrieveUserQuotaSummary", json!({"project": project}));
-    match post(&quota).as_deref().and_then(parse) {
-        Some(windows) => FetchOutcome::Windows(windows, account),
-        None => {
-            // The project may have changed; ask again next time.
-            state.project = None;
-            FetchOutcome::Skip
-        }
+    let windows = post(&quota).as_deref().and_then(parse);
+    if windows.is_none() {
+        // The project may have changed; ask again next time.
+        state.project = None;
     }
+    windows
 }
 
 /// The installed agy's version, run once per binary.
@@ -465,10 +474,9 @@ fn post(request: &Request) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The login in agy's stored credentials JSON `stored`, which the keyring
-/// may hold base64-encoded, unless its access token expires by `now_ms`.
-fn login_of(stored: &str, now_ms: i64) -> Option<Login> {
-    let v = decode_login(stored)?;
+/// The login in agy's stored credentials `v`, unless its access token
+/// expires by `now_ms`.
+fn login_of(v: &Value, now_ms: i64) -> Option<Login> {
     let token = &v["token"];
     let expiry = token["expiry"]
         .as_str()
@@ -820,8 +828,13 @@ mod tests {
         .to_string()
     }
 
+    fn login(expiry: &str) -> Value {
+        decode_login(&stored("tok", expiry)).unwrap()
+    }
+
     #[test]
     fn a_login_is_read_from_plain_or_keyring_encoded_json_until_it_expires() {
+        let login_of = |stored: &str, now| super::login_of(&decode_login(stored)?, now);
         let plain = stored("tok", "2026-12-10T15:20:00.5+02:00");
         let login = Login {
             access_token: "tok".into(),
@@ -912,23 +925,16 @@ mod tests {
                 _ => QUOTA.to_owned(),
             })
         };
-        let login = || Stored::Login(stored("tok", "2026-12-11T00:00:00Z"));
-        let account = chasm_protocol::Account {
-            email: "sam@example.com".into(),
-            plan: None,
-        };
-        let expected = FetchOutcome::Windows(
-            vec![win(PlanSpan::FiveHours, 10, None, "Gemini Models")],
-            Some(account),
-        );
+        let login = login("2026-12-11T00:00:00Z");
+        let expected = Some(vec![win(PlanSpan::FiveHours, 10, None, "Gemini Models")]);
 
         assert_eq!(
-            fetch_with(&bin, API, &env, &mut state, login(), NOW, &mut post),
+            fetch_with(&bin, API, &env, &mut state, &login, NOW, &mut post),
             expected
         );
         // The version and the project are remembered.
         assert_eq!(
-            fetch_with(&bin, API, &env, &mut state, login(), NOW, &mut post),
+            fetch_with(&bin, API, &env, &mut state, &login, NOW, &mut post),
             expected
         );
         assert_eq!(
@@ -957,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    fn fetch_without_a_usable_login_runs_nothing() {
+    fn fetch_with_an_expired_login_runs_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let calls = tmp.path().join("calls.log");
         let bin = write_script(
@@ -971,18 +977,10 @@ mod tests {
         let env = test_env(tmp.path());
         let mut state = State::default();
         let mut post = |_: &Request| -> Option<String> { panic!("no request without a login") };
+        let expired = login("2026-12-10T13:00:00Z");
         assert_eq!(
-            fetch_with(&bin, API, &env, &mut state, Stored::Absent, NOW, &mut post),
-            FetchOutcome::SignedOut
-        );
-        assert_eq!(
-            fetch_with(&bin, API, &env, &mut state, Stored::Locked, NOW, &mut post),
-            FetchOutcome::Skip
-        );
-        let expired = Stored::Login(stored("tok", "2026-12-10T13:00:00Z"));
-        assert_eq!(
-            fetch_with(&bin, API, &env, &mut state, expired, NOW, &mut post),
-            FetchOutcome::Skip
+            fetch_with(&bin, API, &env, &mut state, &expired, NOW, &mut post),
+            None
         );
         assert!(!calls.exists());
     }
@@ -1002,16 +1000,13 @@ mod tests {
             }
             _ => quota_ok.get().then(|| QUOTA.to_owned()),
         };
-        let login = || Stored::Login(stored("tok", "2026-12-11T00:00:00Z"));
+        let login = login("2026-12-11T00:00:00Z");
         assert_eq!(
-            fetch_with(&bin, API, &env, &mut state, login(), NOW, &mut post),
-            FetchOutcome::Skip
+            fetch_with(&bin, API, &env, &mut state, &login, NOW, &mut post),
+            None
         );
         quota_ok.set(true);
-        assert!(matches!(
-            fetch_with(&bin, API, &env, &mut state, login(), NOW, &mut post),
-            FetchOutcome::Windows(..)
-        ));
+        assert!(fetch_with(&bin, API, &env, &mut state, &login, NOW, &mut post).is_some());
         assert_eq!(loads.get(), 2);
     }
 
@@ -1029,93 +1024,197 @@ mod tests {
         assert_eq!(stored_login(&env), Stored::Login("{\"token\":{}}".into()));
     }
 
+    /// A poller whose login and quota the test sets.
+    struct Poller {
+        poll: Sender<Poll>,
+        global: Receiver<GlobalMsg>,
+        login: std::sync::Arc<std::sync::Mutex<Stored>>,
+        /// The percentage a quota read finds, if it succeeds.
+        quota: std::sync::Arc<std::sync::Mutex<Option<u16>>>,
+        fetches: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    const GAP: Duration = Duration::from_millis(200);
+
+    fn signed_in(email: &str) -> Stored {
+        Stored::Login(json!({"id_token_email": email}).to_string())
+    }
+
+    fn reading(email: &str, used_pct: u16) -> Reading {
+        Reading {
+            usage: PlanUsage {
+                at_ms: 1,
+                windows: vec![win(PlanSpan::FiveHours, used_pct, None, "Gemini Models")],
+            },
+            account: Some(Account {
+                email: email.into(),
+                plan: None,
+            }),
+        }
+    }
+
+    impl Poller {
+        fn new(login: Stored, quota: Option<u16>) -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::sync::{Arc, Mutex};
+            let (global_tx, global) = channel();
+            let (poll, poll_rx) = channel();
+            let login = Arc::new(Mutex::new(login));
+            let quota = Arc::new(Mutex::new(quota));
+            let fetches = Arc::new(AtomicUsize::new(0));
+            let (logins, quotas, fetched) = (login.clone(), quota.clone(), fetches.clone());
+            thread::spawn(move || {
+                run_loop(
+                    &global_tx,
+                    &poll_rx,
+                    Duration::from_secs(60),
+                    GAP,
+                    |_| logins.lock().unwrap().clone(),
+                    |_, _, _| {
+                        fetched.fetch_add(1, Ordering::SeqCst);
+                        let used = (*quotas.lock().unwrap())?;
+                        Some(vec![win(PlanSpan::FiveHours, used, None, "Gemini Models")])
+                    },
+                );
+            });
+            Self {
+                poll,
+                global,
+                login,
+                quota,
+                fetches,
+            }
+        }
+
+        fn profile(&self, id: &str, kept: Option<Reading>) {
+            let env = BTreeMap::from([("HOME".to_owned(), "/tmp/fake".to_owned())]);
+            let msg = Poll::Profile {
+                id: id.into(),
+                env: Some(env),
+                kept,
+            };
+            self.poll.send(msg).unwrap();
+        }
+
+        /// Asks for a read once the shortest gap has passed.
+        fn now(&self) {
+            thread::sleep(GAP + Duration::from_millis(20));
+            self.poll.send(Poll::Now).unwrap();
+        }
+
+        /// The next usage sent: its profile, percentage and account, as
+        /// they stand once both messages are in.
+        fn next(&self) -> (String, Option<u16>, Option<String>) {
+            let recv = || self.global.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (mut used, mut email) = (None, None);
+            let mut of = String::new();
+            for (ix, msg) in [recv(), recv()].into_iter().enumerate() {
+                match msg {
+                    GlobalMsg::PlanUsage { profile, usage, .. } => {
+                        // Cleared before the account changes, set after.
+                        assert_eq!(ix == 0, usage.is_none());
+                        used = usage.map(|u| u.windows[0].used_pct);
+                        of = profile;
+                    }
+                    GlobalMsg::Account { account, .. } => email = account.map(|a| a.email),
+                    _ => panic!("unexpected GlobalMsg"),
+                }
+            }
+            (of, used, email)
+        }
+
+        fn is_quiet(&self) -> bool {
+            self.global
+                .recv_timeout(Duration::from_millis(100))
+                .is_err()
+        }
+
+        fn fetches(&self) -> usize {
+            self.fetches.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn sent(
+        profile: &str,
+        used: Option<u16>,
+        email: Option<&str>,
+    ) -> (String, Option<u16>, Option<String>) {
+        (profile.into(), used, email.map(Into::into))
+    }
+
     #[test]
     fn poller_republishes_on_profile_switch_and_clears_on_sign_out() {
-        use std::collections::VecDeque;
-        use std::sync::{Arc, Mutex};
+        let sam = Some("sam@example.com");
+        let p = Poller::new(signed_in("sam@example.com"), Some(42));
+        p.profile("a", None);
+        assert_eq!(p.next(), sent("a", None, sam));
+        assert_eq!(p.next(), sent("a", Some(42), sam));
 
-        let (global_tx, global_rx) = channel();
-        let (poll_tx, poll_rx) = channel();
-        let w = |pct| vec![win(PlanSpan::FiveHours, pct, None, "Gemini Models")];
-        let outcomes = Arc::new(Mutex::new(VecDeque::from([
-            FetchOutcome::Windows(w(42), None),
-            FetchOutcome::SignedOut,
-            FetchOutcome::Windows(w(55), None),
-        ])));
-        let calls = Arc::new(Mutex::new(0usize));
-        let outcomes_bg = outcomes.clone();
-        let calls_bg = calls.clone();
-        let handle = thread::spawn(move || {
-            run_loop(
-                &global_tx,
-                &poll_rx,
-                Duration::from_secs(60),
-                Duration::from_millis(200),
-                move |_env, _state| {
-                    *calls_bg.lock().unwrap() += 1;
-                    outcomes_bg
-                        .lock()
-                        .unwrap()
-                        .pop_front()
-                        .unwrap_or(FetchOutcome::Skip)
-                },
-            );
-        });
+        // Switching to another profile with the same environment within the
+        // gap publishes the reading again without another fetch.
+        p.profile("b", None);
+        assert_eq!(p.next(), sent("b", Some(42), sam));
+        assert_eq!(p.fetches(), 1);
 
-        let recv_usage = |timeout| match (global_rx.recv_timeout(timeout))
-            .and_then(|msg| match msg {
-                GlobalMsg::Account { .. } => global_rx.recv_timeout(timeout),
-                msg => Ok(msg),
-            })
-            .unwrap()
-        {
-            GlobalMsg::PlanUsage {
-                profile,
-                harness,
-                usage,
-            } => {
-                assert_eq!(harness, Harness::Agy);
-                (profile, usage.map(|u| u.windows.first().unwrap().used_pct))
-            }
-            _ => panic!("unexpected GlobalMsg"),
-        };
+        *p.login.lock().unwrap() = Stored::Absent;
+        p.now();
+        assert_eq!(p.next(), sent("b", None, None));
+        assert_eq!(p.fetches(), 1);
 
-        let env = BTreeMap::from([("HOME".to_owned(), "/tmp/fake".to_owned())]);
-        poll_tx
-            .send(Poll::Profile {
-                id: "a".into(),
-                env: Some(env.clone()),
-            })
-            .unwrap();
-        assert_eq!(recv_usage(Duration::from_secs(2)), ("a".into(), Some(42)));
-        assert_eq!(*calls.lock().unwrap(), 1);
+        *p.login.lock().unwrap() = signed_in("sam@example.com");
+        *p.quota.lock().unwrap() = Some(55);
+        p.now();
+        assert_eq!(p.next(), sent("b", Some(55), sam));
+    }
 
-        // Switching to another profile with the same env within min_gap
-        // republishes immediately without another fetch.
-        poll_tx
-            .send(Poll::Profile {
-                id: "b".into(),
-                env: Some(env),
-            })
-            .unwrap();
-        assert_eq!(recv_usage(Duration::from_secs(2)), ("b".into(), Some(42)));
-        assert_eq!(*calls.lock().unwrap(), 1);
+    #[test]
+    fn a_kept_reading_stands_in_until_a_fresh_one_or_another_account() {
+        let sam = Some("sam@example.com");
+        // The quota can't be read, as with an expired access token.
+        let p = Poller::new(signed_in("sam@example.com"), None);
+        p.profile("a", Some(reading("sam@example.com", 30)));
+        assert_eq!(p.next(), sent("a", Some(30), sam));
+        assert!(p.is_quiet());
 
-        // After min_gap, Poll::Now triggers a fetch that reports SignedOut,
-        // clearing the cached reading.
-        thread::sleep(Duration::from_millis(220));
-        poll_tx.send(Poll::Now).unwrap();
-        assert_eq!(recv_usage(Duration::from_secs(2)), ("b".into(), None));
-        assert_eq!(*calls.lock().unwrap(), 2);
+        *p.quota.lock().unwrap() = Some(42);
+        p.now();
+        assert_eq!(p.next(), sent("a", Some(42), sam));
 
-        // Another Poll::Now reads fresh usage.
-        thread::sleep(Duration::from_millis(220));
-        poll_tx.send(Poll::Now).unwrap();
-        assert_eq!(recv_usage(Duration::from_secs(2)), ("b".into(), Some(55)));
-        assert_eq!(*calls.lock().unwrap(), 3);
+        // Another account signed in, whose quota can't be read yet.
+        *p.login.lock().unwrap() = signed_in("kim@example.com");
+        *p.quota.lock().unwrap() = None;
+        p.now();
+        assert_eq!(p.next(), sent("a", None, Some("kim@example.com")));
+    }
 
-        drop(poll_tx);
-        handle.join().unwrap();
+    #[test]
+    fn a_kept_reading_of_another_account_or_no_login_is_cleared() {
+        let kept = || Some(reading("sam@example.com", 30));
+        let p = Poller::new(signed_in("kim@example.com"), None);
+        p.profile("a", kept());
+        assert_eq!(p.next(), sent("a", None, Some("kim@example.com")));
+
+        let p = Poller::new(Stored::Absent, None);
+        p.profile("a", kept());
+        assert_eq!(p.next(), sent("a", None, None));
+
+        // A login that names no account may be anyone's.
+        let p = Poller::new(Stored::Login("{}".into()), None);
+        p.profile("a", kept());
+        assert_eq!(p.next(), sent("a", None, None));
+    }
+
+    #[test]
+    fn a_kept_reading_waits_for_a_login_that_cannot_be_read() {
+        let p = Poller::new(Stored::Locked, None);
+        p.profile("a", Some(reading("sam@example.com", 30)));
+        assert!(p.is_quiet());
+        *p.login.lock().unwrap() = Stored::Login("{\"id_tok".into());
+        p.now();
+        assert!(p.is_quiet());
+        *p.login.lock().unwrap() = signed_in("sam@example.com");
+        p.now();
+        assert_eq!(p.next(), sent("a", Some(30), Some("sam@example.com")));
     }
 
     #[test]

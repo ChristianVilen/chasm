@@ -1320,7 +1320,7 @@ pub(super) mod tests {
                 usage: vec![HarnessUsage {
                     harness: chasm_model::Harness::Claude,
                     usage: PlanUsage {
-                        at_ms: 0,
+                        at_ms: crate::sidebar::now_ms(),
                         windows: vec![PlanWindow {
                             span: PlanSpan::FiveHours,
                             used_pct,
