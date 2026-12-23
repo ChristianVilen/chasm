@@ -335,6 +335,11 @@ pub struct Updates {
 
 /// A live view of one terminal run. Dropping it closes the connection;
 /// the shim and its child keep running.
+///
+/// Dropping it also drops the `wake` callback, on the dropping thread and
+/// after any call in progress returns: once the drop is done, no other
+/// thread runs or holds it. So `wake` must neither drop the viewer nor wait
+/// for the thread that does.
 pub struct Viewer {
     shared: Arc<Shared>,
 }
@@ -345,7 +350,9 @@ struct Shared {
     consumer: Condvar,
     /// Signalled when there may be something to write, or to stop.
     writer: Condvar,
-    wake: Box<dyn Fn() + Send + Sync>,
+    /// Taken when the viewer closes, so that what the callback owns is
+    /// never dropped on the viewer's own thread. Held while it runs.
+    wake: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// The current socket, shut down to stop the reader when the viewer
     /// closes.
     socket: Mutex<Option<IpcStream>>,
@@ -420,7 +427,7 @@ impl Viewer {
             state: Mutex::new(state),
             consumer: Condvar::new(),
             writer: Condvar::new(),
-            wake: Box::new(wake),
+            wake: Mutex::new(Some(Box::new(wake))),
             socket: Mutex::new(None),
         });
         let run = shared.clone();
@@ -567,6 +574,9 @@ impl Drop for Viewer {
         if let Some(socket) = socket.as_ref() {
             let _ = socket.shutdown(Shutdown::Both);
         }
+        drop(socket);
+        let wake = self.shared.wake().take();
+        drop(wake);
     }
 }
 
@@ -607,6 +617,10 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn wake(&self) -> MutexGuard<'_, Option<Box<dyn Fn() + Send + Sync>>> {
+        self.wake.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Changes the state; `f` returns whether to wake the consumer, which
     /// a closed viewer never is.
     fn update(&self, f: impl FnOnce(&mut State) -> bool) {
@@ -616,8 +630,8 @@ impl Shared {
         };
         self.writer.notify_all();
         self.consumer.notify_all();
-        if wake {
-            (self.wake)();
+        if wake && let Some(wake) = self.wake().as_ref() {
+            wake();
         }
     }
 
