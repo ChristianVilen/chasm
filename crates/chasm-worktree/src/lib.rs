@@ -40,6 +40,7 @@
 pub mod changeset;
 pub mod checkpoint;
 pub mod config;
+mod copy;
 pub mod create;
 mod git;
 pub mod history;

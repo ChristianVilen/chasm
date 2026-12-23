@@ -152,11 +152,36 @@ As Chasm creates the worktree, it runs through your repository's setup steps in 
 The header of the worktree's tab shows the step that is running and, while git fetches or checks out files, how much is done. Click the step to see its output. The worktree's line in the sidebar shows the progress too.
 
 - **Cancel**, until the files are checked out, removes the worktree again and takes you back to where you were. A prompt you've written stays in the archived session.
-- **Skip**, while a hook runs, stops that hook and goes on with the next step.
+- **Skip**, while files are copied or a hook runs, stops that step and goes on with the next. A directory that was only partly copied is removed again.
 
 If the branch can't be fetched or checked out, choose **Try again** or **Remove**. If a later step fails, Chasm keeps what succeeded. You can review the output and retry the failed step. The **Continue anyway** button lets you skip a failed file copy or symlink step, a hook, or automatic branch naming.
 
 Your configured panes are laid out from the start. Plain shells start once the files are checked out, and panes with a command wait for the hooks, so a dev server doesn't start before its dependencies are installed. If a hook fails, **Start anyway** in such a pane runs its command without waiting.
+
+### Reusing installed dependencies and build output
+
+A new worktree starts without the files git ignores, so dependencies are installed and code is built again in each one. To bring them along from the main checkout instead, list their directories under `files.copy`:
+
+```yaml
+worktree:
+  files:
+    copy:
+      - node_modules
+      - target
+  hooks:
+    post_create:
+      - npm install
+```
+
+On macOS (APFS) and on Linux with btrfs or XFS, the copies share their disk space with the originals until either side changes. A large `node_modules` takes a few seconds and almost no space. On other file systems, or if your worktrees are on another disk, the files are copied in full, which can be slow and takes as much space again.
+
+- **JavaScript:** keep the install hook, so a branch with other dependencies gets the right ones. Use `npm install`, not `npm ci`, which deletes `node_modules` and starts over.
+- **Rust:** Cargo reuses the compiled dependencies and rebuilds your own crates.
+- **Python virtual environments and CMake build directories:** don't copy them. They contain the path of the checkout they were made in, so `pip` or `cmake --build` in the new worktree would change the main checkout instead.
+
+If a build or an install is writing to a directory while it's copied, Chasm warns you that the copy may be incomplete.
+
+The sizes that Chasm shows for worktrees count shared space in full, so removing a worktree can free less than its size.
 
 ## Checking out pull requests
 

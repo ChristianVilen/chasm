@@ -78,6 +78,25 @@ pub fn discard(
     Ok(())
 }
 
+/// Moves `path`, a directory of a worktree, into the trash of `git_dir` and
+/// deletes it in the background, or here and now if it can't be moved.
+pub(crate) fn toss(git_dir: &Path, path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    let trash = dir(git_dir);
+    let moved = match fs::symlink_metadata(&trash) {
+        Ok(m) if !m.is_dir() => Err(io::ErrorKind::NotADirectory.into()),
+        _ => fs::create_dir_all(&trash)
+            .and_then(|()| fs::rename(path, trash.join(format!("partial-{}", unique())))),
+    };
+    if moved.is_err() {
+        return remove(path);
+    }
+    sweep(git_dir);
+    Ok(())
+}
+
 /// Deletes what is in the trash of `git_dir` in the background, one entry
 /// after another on one thread of the lowest disk priority. An entry
 /// already queued or being moved in is left alone.

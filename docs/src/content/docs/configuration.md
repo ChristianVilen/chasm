@@ -307,6 +307,8 @@ ci:
   notify_success: false      # notify when watched CI checks succeed
 ```
 
+To start worktrees with `node_modules` or build output from the main checkout, see [Reusing installed dependencies and build output](/worktrees/#reusing-installed-dependencies-and-build-output).
+
 ### Pane layout rules
 
 - At most one pane can have `kind: agent`, at most one can have `focus: true`, and at most one can have `zoom: true`.

@@ -2426,6 +2426,51 @@ fn a_restore_fills_in_ignored_files_of_a_directory_the_snapshot_recreated() {
 }
 
 #[test]
+fn a_directory_whose_copy_is_stopped_is_removed_and_copied_whole_by_a_retry() {
+    let sb = Sandbox::new("files:\n  copy: [node_modules]\n");
+    for pkg in ["a", "b"] {
+        let dir = sb.root.join("node_modules").join(pkg);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("index.js"), pkg).unwrap();
+    }
+    let plan = sb.plan("feat");
+    plan.place(&sb.tools).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut failed = None;
+    for i in 0..plan.steps.len() {
+        let mut ctx = StepCtx {
+            tools: &sb.tools,
+            timeout: Duration::from_secs(30),
+            stop: &stop,
+            on_line: &mut |line| {
+                if line == "copying node_modules" {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            on_progress: &mut |_| {},
+            on_spawn: &mut |_| {},
+        };
+        if let Err(e) = plan.run(i, &mut ctx) {
+            failed = Some((i, e));
+            break;
+        }
+    }
+    let (step, error) = failed.expect("the copy stops");
+    assert_eq!(plan.steps[step], chasm_worktree::Step::Files);
+    assert_eq!(error.kind, FailKind::Stopped);
+    assert!(!plan.path.join("node_modules").exists());
+    assert!(plan.path.join("README").exists(), "the worktree stays");
+
+    let (lines, result) = sb.run_steps(&plan, step);
+    result.unwrap();
+    assert_eq!(lines, ["copying node_modules", "copied node_modules"]);
+    for pkg in ["a", "b"] {
+        let file = plan.path.join("node_modules").join(pkg).join("index.js");
+        assert_eq!(fs::read_to_string(file).unwrap(), pkg);
+    }
+}
+
+#[test]
 fn merging_into_the_base_never_overwrites_an_ignored_file_there() {
     let sb = Sandbox::new("");
     let path = sb.created("feat");

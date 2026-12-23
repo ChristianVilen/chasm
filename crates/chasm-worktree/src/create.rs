@@ -28,6 +28,7 @@ use chasm_catalog::{Project, Tools};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{self, Config, Files};
+use crate::copy::{Copier, CopyError, remove_any};
 use crate::git;
 use crate::hooks::{self, StepCtx, StepError};
 use crate::panes::PaneLayout;
@@ -717,7 +718,7 @@ impl CreatePlan {
             Step::FetchBranch { .. } => return self.fetch_branch(ctx),
             Step::Worktree => self.worktree(ctx),
             Step::Restore => self.restore(ctx).map_err(StepError::failed),
-            Step::Files => self.files(ctx).map_err(StepError::failed),
+            Step::Files => return self.files(ctx),
             Step::Hook { command, .. } => {
                 let vars = [
                     ("CHASM_HANDLE", OsString::from(&self.handle)),
@@ -1308,8 +1309,9 @@ impl CreatePlan {
     /// the same place under the worktree's [`CreatePlan::working_dir`].
     /// A restore fills in only missing paths git ignores, which the
     /// snapshot couldn't have, file by file in a copied directory: the
-    /// rest are as the snapshot left them, deleted ones included.
-    fn files(&self, ctx: &mut StepCtx<'_>) -> Result<(), String> {
+    /// rest are as the snapshot left them, deleted ones included. Returns
+    /// what the user should know of what was copied.
+    fn files(&self, ctx: &mut StepCtx<'_>) -> Result<Option<String>, StepError> {
         let restoring = matches!(self.source, Source::Snapshot { .. });
         #[cfg(unix)]
         let kept = |source: &Path, dest: &Path| -> Result<bool, String> {
@@ -1324,6 +1326,7 @@ impl CreatePlan {
         let src_root = &self.config_dir;
         let dest_root = self.working_dir();
         let fence = chasm_core::os::canonicalize(&self.path).map_err(|e| e.to_string())?;
+        let mut copier = Copier::new(&self.path, &self.git_dir, ctx.stop);
         let copies = self.files.copy.iter();
         #[cfg(windows)]
         let copies = copies.chain(&self.files.symlink);
@@ -1339,15 +1342,13 @@ impl CreatePlan {
                     && real.is_dir()
                     && chasm_core::os::canonicalize(parent).is_ok_and(|p| p.starts_with(&real))
                 {
-                    return Err(format!("{} holds the new worktree", rel.display()));
+                    return Err(format!("{} holds the new worktree", rel.display()).into());
                 }
                 if restoring {
-                    self.fill(ctx, &source, &dest, rel, &fence, true)?;
+                    self.fill(ctx, &mut copier, &source, &dest, rel, &fence, true)?;
                     continue;
                 }
-                copy(&source, &dest, true)
-                    .map_err(|e| format!("cannot copy {}: {e}", source.display()))?;
-                (ctx.on_line)(&format!("copied {}", rel.display()));
+                copy(ctx, &mut copier, &source, &dest, rel, true)?;
             }
         }
         #[cfg(unix)]
@@ -1374,7 +1375,8 @@ impl CreatePlan {
                 ctx.tools,
                 src_root,
                 ["check-ignore", "-q", "CLAUDE.local.md"],
-            )?
+            )
+            .map_err(String::from)?
             .is_some()
         {
             prepare(&dest, &fence)?;
@@ -1384,7 +1386,12 @@ impl CreatePlan {
             #[cfg(windows)]
             (ctx.on_line)("copied CLAUDE.local.md");
         }
-        Ok(())
+        Ok((!copier.changed.is_empty()).then(|| {
+            format!(
+                "{} changed while being copied, so the copy may be incomplete",
+                copier.changed.join(", ")
+            )
+        }))
     }
 }
 
@@ -1433,15 +1440,17 @@ impl CreatePlan {
     /// files back, deleted others, and left out the ignored ones. What
     /// the snapshot holds, or deleted, stays as it is; a submodule is
     /// left alone.
+    #[allow(clippy::too_many_arguments)]
     fn fill(
         &self,
         ctx: &mut StepCtx<'_>,
+        copier: &mut Copier<'_>,
         source: &Path,
         dest: &Path,
         rel: &Path,
         fence: &Path,
         follow: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), StepError> {
         let source_meta = match follow {
             true => source.metadata(),
             false => source.symlink_metadata(),
@@ -1473,7 +1482,7 @@ impl CreatePlan {
             names.sort();
             for name in names {
                 let (source, dest, rel) = (source.join(&name), dest.join(&name), rel.join(&name));
-                self.fill(ctx, &source, &dest, &rel, fence, false)?;
+                self.fill(ctx, copier, &source, &dest, &rel, fence, false)?;
             }
             return Ok(());
         }
@@ -1488,9 +1497,7 @@ impl CreatePlan {
             return Ok(());
         }
         prepare(dest, fence)?;
-        copy(source, dest, follow).map_err(|e| format!("cannot copy {}: {e}", source.display()))?;
-        (ctx.on_line)(&format!("copied {}", rel.display()));
-        Ok(())
+        copy(ctx, copier, source, dest, rel, follow)
     }
 }
 
@@ -1556,63 +1563,32 @@ fn prepare(dest: &Path, fence: &Path) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))
 }
 
-/// Copies a file, or a directory's contents into `dest`, as workmux does:
-/// the source itself is followed if it is a symlink when `follow`, and a
-/// symlink inside a directory stays a symlink on Unix. Windows copies linked files and rejects nested directory links. A file or link copied
-/// replaces whatever is at `dest`, never writing through it; a directory
-/// merges into a directory there and replaces anything else. Sockets,
-/// FIFOs and devices are skipped.
-fn copy(source: &Path, dest: &Path, follow: bool) -> io::Result<()> {
-    let meta = if follow {
-        source.metadata()?
-    } else {
-        source.symlink_metadata()?
-    };
-    let existing = dest.symlink_metadata().ok();
-    let kind = meta.file_type();
-    if kind.is_symlink() {
-        #[cfg(windows)]
-        if source.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "cannot follow nested directory links while copying",
-            ));
-        }
-        remove_any(dest)?;
-        #[cfg(windows)]
-        {
-            fs::copy(source, dest).map(drop)
-        }
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(fs::read_link(source)?, dest)
-        }
-    } else if kind.is_dir() {
-        if existing.is_some_and(|m| !m.is_dir()) {
-            remove_any(dest)?;
-        }
-        fs::create_dir_all(dest)?;
-        for entry in fs::read_dir(source)? {
-            let entry = entry?;
-            copy(&entry.path(), &dest.join(entry.file_name()), false)?;
-        }
-        Ok(())
-    } else if kind.is_file() {
-        if existing.is_some() {
-            remove_any(dest)?;
-        }
-        fs::copy(source, dest).map(drop)
-    } else {
-        Ok(())
+/// Copies `source`, `rel` in the config's directory, to `dest`, telling of
+/// it.
+fn copy(
+    ctx: &mut StepCtx<'_>,
+    copier: &mut Copier<'_>,
+    source: &Path,
+    dest: &Path,
+    rel: &Path,
+    follow: bool,
+) -> Result<(), StepError> {
+    if source.is_dir() {
+        (ctx.on_line)(&format!("copying {}", rel.display()));
     }
-}
-
-fn remove_any(path: &Path) -> io::Result<()> {
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+    match copier.copy(source, dest, rel, follow) {
+        Ok(()) => {
+            (ctx.on_line)(&format!("copied {}", rel.display()));
+            Ok(())
+        }
+        Err(CopyError::Stopped) => {
+            ctx.check_stop()?;
+            Err(StepError::failed("stopped"))
+        }
+        Err(CopyError::Io(e)) => Err(StepError::failed(format!(
+            "cannot copy {}: {e}",
+            source.display()
+        ))),
     }
 }
 
@@ -1681,36 +1657,6 @@ mod tests {
         assert_eq!(
             relative(Path::new("/a/repo/sub/f"), Path::new("/a/wt/x/sub")),
             Path::new("../../../repo/sub/f")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn copying_follows_the_source_and_replaces_what_is_in_the_way() {
-        let dir = tempfile::tempdir().unwrap();
-        let (src, dest) = (dir.path().join("src"), dir.path().join("dest"));
-        fs::create_dir_all(src.join("tree/sub")).unwrap();
-        fs::write(src.join("tree/file"), "f").unwrap();
-        fs::write(src.join("tree/sub/x"), "x").unwrap();
-        std::os::unix::fs::symlink("file", src.join("tree/link")).unwrap();
-        let fifo =
-            std::ffi::CString::new(src.join("tree/fifo").into_os_string().into_encoded_bytes())
-                .unwrap();
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        std::os::unix::fs::symlink("tree", src.join("alias")).unwrap();
-        // What the destination has where the source has another kind.
-        fs::create_dir_all(dest.join("alias/file")).unwrap();
-        fs::write(dest.join("alias/sub"), "in the way").unwrap();
-
-        copy(&src.join("alias"), &dest.join("alias"), true).unwrap();
-        let out = dest.join("alias");
-        assert!(!out.symlink_metadata().unwrap().file_type().is_symlink());
-        assert_eq!(fs::read_to_string(out.join("file")).unwrap(), "f");
-        assert_eq!(fs::read_to_string(out.join("sub/x")).unwrap(), "x");
-        assert_eq!(fs::read_link(out.join("link")).unwrap(), Path::new("file"));
-        assert!(
-            out.join("fifo").symlink_metadata().is_err(),
-            "a FIFO is skipped"
         );
     }
 
