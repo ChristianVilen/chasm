@@ -27,6 +27,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       build_seq: ${{ steps.version.outputs.build_seq }}
+      pinned: ${{ steps.pinned.outputs.pinned }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -34,6 +35,9 @@ jobs:
       - name: Check the version and changelog
         id: version
         run: scripts/release-version
+      - name: Look for a build made before the tag was pushed
+        id: pinned
+        run: scripts/macos-release-build pinned
       # Those release.yml needs too, so a missing one shows before the
       # builds. Only a publishing run uses CHASM_MANIFEST_KEY and
       # RELEASE_TOKEN.
@@ -60,12 +64,15 @@ jobs:
           done
           exit "$missing"
 
+  # Fetches the build whose checksum the tag's message has, which
+  # scripts/macos-release-build prepare made and uploaded. Without one it
+  # compiles here, on a macOS runner.
   build:
     needs: preflight
-    runs-on: macos-15
+    runs-on: ${{ needs.preflight.outputs.pinned && 'ubuntu-latest' || 'macos-15' }}
     timeout-minutes: 90
     env:
-      VERSION: ${{ needs.preflight.outputs.version }}
+      PINNED: ${{ needs.preflight.outputs.pinned }}
       # One name per attempt: an artifact of an earlier attempt stays, and
       # a download by name can pick either.
       ARTIFACT: macos-unsigned-${{ github.run_attempt }}
@@ -75,49 +82,25 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: Fetch the build the tag names
+        if: env.PINNED != ''
+        run: scripts/macos-release-build fetch "$PINNED" dist
       - name: Install Rust
+        if: env.PINNED == ''
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
       # GPUI compiles its shaders with Xcode's Metal compiler, a separate
       # download since Xcode 26.
       - name: Check the Metal toolchain
+        if: env.PINNED == ''
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       # scripts/third-party-licenses generates THIRD_PARTY_LICENSES with it,
       # and a release fails without it.
       - name: Install cargo-about
+        if: env.PINNED == ''
         run: cargo install cargo-about --locked --features cli --version 0.9.3
-      # Without the update-test feature: scripts/verify-macos-release checks
-      # the binaries for it. Signed ad hoc here, for real in sign.
       - name: Build Chasm.app
-        env:
-          CHASM_RELEASE: '1'
-          CHASM_BUILD_ID: ${{ needs.preflight.outputs.version }}
-          CHASM_BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
-          CHASM_SIGNING_IDENTITY: '-'
-        run: scripts/package --no-symbols --out "$RUNNER_TEMP/unsigned"
-      - name: Pack the bundle and its debug symbols
-        run: |
-          mkdir dist
-          COPYFILE_DISABLE=1 /usr/bin/tar -czf dist/unsigned.tar.gz -C "$RUNNER_TEMP/unsigned" Chasm.app
-          dsyms=()
-          while IFS= read -r name; do
-            [[ ! -d "target/release/$name.dSYM" ]] || dsyms+=("$name.dSYM")
-          done < <(scripts/bundle-files --names)
-          # target/release/NAME.dSYM links to deps/; -h packs what it
-          # points at.
-          dsym="dist/chasm-$VERSION-macos-aarch64-dsym.tar.gz"
-          COPYFILE_DISABLE=1 /usr/bin/tar -czhf "$dsym" -C target/release "${dsyms[@]}"
-          for name in "${dsyms[@]}"; do
-            if ! /usr/bin/tar -tzf "$dsym" | grep -q "^$name/Contents/Resources/DWARF/."; then
-              echo "::error::$dsym has no debug symbols for $name"
-              exit 1
-            fi
-          done
-      # For sign, which compiles nothing. A tool, so not a release build.
-      - name: Build chasm-release
-        run: |
-          cargo build --release --locked -p chasm-release
-          cp target/release/chasm-release dist/
-          ls -l dist
+        if: env.PINNED == ''
+        run: scripts/macos-release-build build dist
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT }}
@@ -127,8 +110,8 @@ jobs:
         id: artifact
         run: echo "name=$ARTIFACT" >>"$GITHUB_OUTPUT"
 
-  # Signs and checks in one job, so a release waits for two macOS runners.
-  # It can't join build, which compiles.
+  # Signs and checks in one job, so a release waits for one macOS runner, or
+  # two when build compiles. It can't join build, which has no secrets.
   sign:
     needs: [preflight, build]
     runs-on: macos-15

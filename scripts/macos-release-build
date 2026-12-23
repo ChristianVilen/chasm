@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Builds the unsigned macOS release, on a Mac or a runner; see usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/macos-release-build prepare TAG [--no-upload]
+       scripts/macos-release-build build DIR
+       scripts/macos-release-build pinned
+       scripts/macos-release-build fetch SHA256 DIR
+
+prepare builds the release TAG on this Mac, so that release-macos.yml signs
+that build instead of waiting for a macOS runner to make one. Run it after
+`just release` and before pushing the tag, in the clean checkout of the
+tagged commit. It uploads the build to the `macos-builds` prerelease and
+makes the tag again, at the same commit, with the build's SHA-256 in its
+message. It pushes no tag. A tag without a checksum is built by a runner.
+With --no-upload it stops after the build and changes no tag.
+
+The other commands are what release-macos.yml runs:
+
+  build DIR         build the checkout and put into the new directory DIR
+                    what the signing job needs: unsigned.tar.gz (Chasm.app,
+                    signed ad hoc), the debug symbols and chasm-release
+  pinned            write to GITHUB_OUTPUT (or print, without it) `pinned`,
+                    the checksum in GITHUB_REF's tag, empty if there is none
+  fetch SHA256 DIR  download the build with that checksum, check it and
+                    unpack it into the new directory DIR
+USAGE
+}
+
+die() {
+  echo "macos-release-build: $*" >&2
+  exit 1
+}
+
+# The GitHub release that holds the builds. Not a v* tag, which would start
+# the release workflows.
+store=macos-builds
+trailer=macos-build-sha256
+
+# The checksum in a tag's message, or nothing.
+checksum_in() {
+  local found
+  found="$(git for-each-ref --format='%(contents)' "refs/tags/$1" | sed -n "s/^$trailer: //p")"
+  [[ -z "$found" || "$found" =~ ^[0-9a-f]{64}$ ]] || die "tag $1 has a malformed $trailer: $found"
+  echo "$found"
+}
+
+build() {
+  local out=$1 values version build_seq name dsym dsyms=()
+  mkdir "$out"
+  out="$(cd "$out" && pwd)"
+  values="$(mktemp)"
+  GITHUB_OUTPUT="$values" scripts/release-version
+  version="$(sed -n 's/^version=//p' "$values")"
+  build_seq="$(sed -n 's/^build_seq=//p' "$values")"
+  rm "$values"
+
+  # Settings of the calling shell that would change the binaries.
+  unset "${!CHASM_@}" RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET MACOSX_DEPLOYMENT_TARGET \
+    RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+  # The toolchain's own cargo, not a wrapper such as mbx, which would take
+  # compiled crates from a cache every checkout on the Mac writes to.
+  PATH="$(dirname "$(rustup which cargo)"):$PATH"
+  # Without the update-test feature: scripts/verify-macos-release checks the
+  # binaries for it. Signed ad hoc here, for real in the signing job.
+  local app
+  app="$(mktemp -d)"
+  CHASM_RELEASE=1 CHASM_BUILD_ID="$version" CHASM_BUILD_SEQ="$build_seq" CHASM_SIGNING_IDENTITY=- \
+    scripts/package --no-symbols --out "$app"
+  COPYFILE_DISABLE=1 /usr/bin/tar -czf "$out/unsigned.tar.gz" -C "$app" Chasm.app
+  rm -r "$app"
+
+  while IFS= read -r name; do
+    [[ ! -d "target/release/$name.dSYM" ]] || dsyms+=("$name.dSYM")
+  done < <(scripts/bundle-files --names)
+  ((${#dsyms[@]})) || die "the build has no debug symbols"
+  # target/release/NAME.dSYM links to deps/; -h packs what it points at.
+  dsym="$out/chasm-$version-macos-aarch64-dsym.tar.gz"
+  COPYFILE_DISABLE=1 /usr/bin/tar -czhf "$dsym" -C target/release "${dsyms[@]}"
+  for name in "${dsyms[@]}"; do
+    /usr/bin/tar -tzf "$dsym" | grep "^$name/Contents/Resources/DWARF/." >/dev/null ||
+      die "$dsym has no debug symbols for $name"
+  done
+
+  # For the signing job, which compiles nothing. A tool, so not a release
+  # build.
+  cargo build --release --locked -p chasm-release
+  cp target/release/chasm-release "$out/"
+  ls -l "$out"
+}
+
+prepare() {
+  local tag=$1 upload=$2 version head work asset sum
+  [[ "$(uname -sm)" == "Darwin arm64" ]] || die "needs a Mac with Apple silicon"
+  [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-.+)?$ ]] || die "not a release tag: $tag"
+  version=${BASH_REMATCH[1]}
+  head="$(git rev-parse HEAD)"
+  # Checked again after the build, which reads the checkout for minutes.
+  check_checkout() {
+    [[ "$(git rev-parse -q --verify "refs/tags/$tag^{commit}")" == "$head" &&
+      "$(git rev-parse HEAD)" == "$head" ]] || die "the checkout isn't at tag $tag"
+    [[ -z "$(git status --porcelain)" ]] || die "the checkout has uncommitted changes"
+  }
+  check_unpushed() {
+    local remote
+    remote="$(git ls-remote origin "refs/tags/$tag")" || die "can't read origin's tags"
+    [[ -z "$remote" ]] || die "tag $tag is already on origin"
+  }
+  check_checkout
+  if $upload; then
+    check_unpushed
+    gh auth status >/dev/null || die "gh isn't signed in"
+  fi
+
+  work="$(mktemp -d)"
+  # A sleeping Mac stops the build.
+  caffeinate -i -w $$ >/dev/null 2>&1 &
+  GITHUB_REF="refs/tags/$tag" build "$work/build"
+  check_checkout
+  if ! $upload; then
+    echo "built $tag in $work/build"
+    return
+  fi
+
+  COPYFILE_DISABLE=1 /usr/bin/tar -cf "$work/build.tar" -C "$work/build" .
+  sum="$(shasum -a 256 "$work/build.tar" | cut -d' ' -f1)"
+  # Named by its checksum, so no upload replaces a build a tag refers to.
+  asset="$work/chasm-macos-build-$sum.tar"
+  mv "$work/build.tar" "$asset"
+  gh release view "$store" >/dev/null 2>&1 ||
+    gh release create "$store" --prerelease --latest=false --title "macOS builds" \
+      --notes "Unsigned builds that release-macos.yml signs. Not for installing: use the latest release."
+  gh release upload "$store" "$asset" --clobber
+  check_unpushed
+  git tag -f -a "$tag" -m "chasm $version" -m "$trailer: $sum" "$head"
+  rm -r "$work"
+  echo "$tag now names the build $sum; push it to release"
+}
+
+pinned() {
+  local ref="${GITHUB_REF:?}" tag sum=
+  if [[ "$ref" == refs/tags/* ]]; then
+    tag="${ref#refs/tags/}"
+    # actions/checkout leaves a tag that points at the commit, without the
+    # message.
+    git fetch --quiet --depth=1 --force origin "$ref:$ref"
+    [[ "$(git rev-parse "$ref^{commit}")" == "$(git rev-parse HEAD)" ]] ||
+      die "tag $tag moved away from the checked-out commit"
+    sum="$(checksum_in "$tag")"
+  fi
+  echo "pinned=$sum" >>"${GITHUB_OUTPUT:-/dev/stdout}"
+}
+
+fetch() {
+  local sum=$1 out=$2 work asset
+  [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die "not a SHA-256: $sum"
+  mkdir "$out"
+  work="$(mktemp -d)"
+  asset="chasm-macos-build-$sum.tar"
+  curl --fail --silent --show-error --location --retry 5 --retry-all-errors -o "$work/$asset" \
+    "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:?}/releases/download/$store/$asset"
+  [[ "$(shasum -a 256 "$work/$asset" | cut -d' ' -f1)" == "$sum" ]] ||
+    die "$asset doesn't match its checksum"
+  tar -xf "$work/$asset" -C "$out"
+  rm -r "$work"
+  ls -l "$out"
+}
+
+cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+case "${1:-} $#" in
+  "prepare 2") prepare "$2" true ;;
+  "prepare 3") [[ "$3" == --no-upload ]] || { usage >&2; exit 2; }; prepare "$2" false ;;
+  "build 2") build "$2" ;;
+  "pinned 1") pinned ;;
+  "fetch 3") fetch "$2" "$3" ;;
+  "-h 1" | "--help 1") usage ;;
+  *) usage >&2; exit 2 ;;
+esac

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests scripts/release-version, scripts/release-publication and what the
-release workflows promise, against a stand-in `gh` that keeps the state of a
-made-up repository in a file."""
+"""Tests scripts/release-version, scripts/release-publication,
+scripts/macos-release-build and what the release workflows promise, against a
+stand-in `gh` that keeps the state of a made-up repository in a file."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -629,6 +630,145 @@ class Version(unittest.TestCase):
         self.assertIn("release key", self.version(f"refs/tags/{TAG}"))
 
 
+class MacosBuild(unittest.TestCase):
+    """scripts/macos-release-build with stand-ins for the compiler, gh and
+    curl, from a build made here to the files the signing job gets."""
+
+    TOOLS = {
+        "uname": 'echo "Darwin arm64"',
+        "caffeinate": "",
+        "rustup": '''mkdir -p "$STORE/toolchain" && cp "$(dirname "$0")/toolchain-cargo" "$STORE/toolchain/cargo"
+            echo "$STORE/toolchain/cargo"''',
+        "cargo": "echo wrapper ran >&2; exit 1",
+        "toolchain-cargo": 'mkdir -p target/release && echo tool >target/release/chasm-release',
+        # Keeps uploads in $STORE, as `gh release upload` does.
+        "gh": '''echo "$*" >>"$STORE/log"
+            case "$1 $2" in
+              "release view") [[ -e "$STORE/created" ]] ;;
+              "release create") touch "$STORE/created" ;;
+              "release upload") cp "$4" "$STORE/" ;;
+            esac''',
+        "curl": '''while (($#)); do [[ "$1" != -o ]] || out=$2; url=$1; shift; done
+            echo "$url" >>"$STORE/urls"; cp "$STORE/${url##*/}" "$out"''',
+    }
+    SCRIPTS = {
+        "release-version": 'printf "version=0.2.0\\nbuild_seq=17\\n" >>"$GITHUB_OUTPUT"',
+        "bundle-files": "echo chasm; echo chasm-file-picker",
+        "package": '''[[ "$CHASM_RELEASE $CHASM_BUILD_ID $CHASM_BUILD_SEQ $CHASM_SIGNING_IDENTITY" == "1 0.2.0 17 -" ]]
+            [[ -z "${CHASM_CHANNEL:-}${RUSTFLAGS:-}" && "$1 $2" == "--no-symbols --out" ]]
+            mkdir -p "$3/Chasm.app" target/release/chasm.dSYM/Contents/Resources/DWARF
+            echo app >"$3/Chasm.app/app"; echo dwarf >target/release/chasm.dSYM/Contents/Resources/DWARF/chasm
+            [[ ! -e "$STORE/dirty" ]] || echo x >stray''',
+    }
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name).resolve()
+        self.repo, self.store = self.dir / "repo", self.dir / "store"
+        (self.dir / "tmp").mkdir()
+        self.store.mkdir()
+        for where, files in ((self.dir / "bin", self.TOOLS), (self.repo / "scripts", self.SCRIPTS)):
+            where.mkdir(parents=True)
+            for name, body in files.items():
+                (where / name).write_text(f"#!/usr/bin/env bash\nset -eu\n{body}\n")
+                (where / name).chmod(0o755)
+        shutil.copy(ROOT / "scripts/macos-release-build", self.repo / "scripts")
+        (self.repo / ".gitignore").write_text("/target\n/dist\n")
+        self.git("init", "-q", "--bare", self.dir / "origin", cwd=self.dir)
+        self.git("init", "-q")
+        self.git("remote", "add", "origin", self.dir / "origin")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "x")
+        self.git("tag", "-a", TAG, "-m", f"chasm {VERSION}")
+
+    def env(self, **more):
+        return {"PATH": f"{self.dir}/bin:{os.environ['PATH']}", "HOME": str(self.dir), "TMPDIR": f"{self.dir}/tmp",
+                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
+                **{f"GIT_{who}_{key}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for key in ("NAME", "EMAIL")},
+                "STORE": str(self.store), "GITHUB_REPOSITORY": REPO, **more}
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env(), check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def run_build(self, *args, fails=None, **env):
+        done = subprocess.run(["scripts/macos-release-build", *args], cwd=self.repo, env=self.env(**env),
+                              capture_output=True, text=True)
+        said = done.stdout + done.stderr
+        if fails is None:
+            self.assertEqual(done.returncode, 0, said)
+        else:
+            self.assertNotEqual(done.returncode, 0, said)
+            self.assertIn(fails, said)
+        return done.stdout
+
+    def pinned(self, ref=f"refs/tags/{TAG}", **more):
+        out = self.dir / "output"
+        out.unlink(missing_ok=True)
+        self.run_build("pinned", GITHUB_REF=ref, GITHUB_OUTPUT=str(out), **more)
+        return out.read_text().removeprefix("pinned=").strip()
+
+    def test_build_reaches_the_signing_job(self):
+        commit = self.git("rev-parse", "HEAD")
+        self.run_build("prepare", TAG, CHASM_CHANNEL="dev", RUSTFLAGS="-Ctarget-cpu=native")
+        self.assertEqual(self.git("cat-file", "-t", TAG), "tag")
+        self.assertEqual(self.git("rev-parse", f"{TAG}^{{commit}}"), commit)
+        self.assertEqual(self.git("ls-remote", "origin"), "", "prepare pushed something")
+        self.git("push", "-q", "origin", TAG)
+        # What actions/checkout leaves.
+        self.git("tag", "-f", TAG, "HEAD")
+        checksum = self.pinned()
+        self.assertRegex(checksum, "^[0-9a-f]{64}$")
+        self.run_build("fetch", checksum, "dist")
+        self.assertEqual({path.name for path in (self.repo / "dist").iterdir()},
+                         {"unsigned.tar.gz", "chasm-release", f"chasm-{VERSION}-macos-aarch64-dsym.tar.gz"})
+        self.assertEqual((self.store / "urls").read_text().strip(),
+                         f"https://github.com/{REPO}/releases/download/macos-builds/chasm-macos-build-{checksum}.tar")
+        create = [line for line in (self.store / "log").read_text().splitlines() if line.startswith("release create")]
+        self.assertEqual(len(create), 1)
+        self.assertIn("--prerelease --latest=false", create[0])
+
+    def test_tag_without_a_build(self):
+        self.git("push", "-q", "origin", TAG)
+        self.assertEqual(self.pinned(), "")
+        self.assertEqual(self.pinned("refs/heads/main"), "")
+
+    def test_no_upload(self):
+        before = self.git("rev-parse", TAG)
+        self.run_build("prepare", TAG, "--no-upload")
+        self.assertEqual(self.git("rev-parse", TAG), before)
+        self.assertFalse((self.store / "log").exists())
+
+    def test_altered_download(self):
+        self.run_build("prepare", TAG)
+        self.git("push", "-q", "origin", TAG)
+        checksum = self.pinned()
+        with open(self.store / f"chasm-macos-build-{checksum}.tar", "ab") as f:
+            f.write(b"x")
+        self.run_build("fetch", checksum, "dist", fails="doesn't match its checksum")
+        self.assertEqual(list((self.repo / "dist").iterdir()), [])
+
+    def test_refusals(self):
+        before = self.git("rev-parse", TAG)
+        self.run_build("prepare", "macos-builds", fails="not a release tag")
+        self.run_build("prepare", "v0.3.0", fails="isn't at tag")
+        (self.store / "dirty").touch()
+        self.run_build("prepare", TAG, fails="uncommitted changes")
+        self.run_build("prepare", TAG, fails="uncommitted changes")
+        (self.store / "dirty").unlink()
+        (self.repo / "stray").unlink()
+        self.git("push", "-q", "origin", TAG)
+        self.run_build("prepare", TAG, fails="already on origin")
+        self.assertEqual(self.git("rev-parse", TAG), before)
+        self.git("commit", "-q", "--allow-empty", "-m", "y")
+        self.run_build("prepare", TAG, fails="isn't at tag")
+        self.run_build("pinned", GITHUB_REF=f"refs/tags/{TAG}", fails="moved away")
+        self.git("tag", "-f", "-a", TAG, "-m", "x", "-m", "macos-build-sha256: 12")
+        self.git("push", "-q", "-f", "origin", TAG)
+        self.run_build("pinned", GITHUB_REF=f"refs/tags/{TAG}", fails="malformed")
+
+
 class Workflows(unittest.TestCase):
     """What the workflow files must keep to."""
 
@@ -644,7 +784,7 @@ class Workflows(unittest.TestCase):
             for job_name, body in self.jobs(name).items():
                 with self.subTest(workflow=name, job=job_name):
                     secret = "secrets." in body or "environment:" in body
-                    if re.search(r"\bcargo (build|install)\b|release-windows\.py|release-linux build", body):
+                    if re.search(r"\bcargo (build|install)\b|release-windows\.py|release-linux build|macos-release-build build", body):
                         self.assertFalse(secret, "a job that compiles has secrets")
                         self.assertNotIn(": write", body)
                     if "actions: write" in body and "uses: ./" not in body:

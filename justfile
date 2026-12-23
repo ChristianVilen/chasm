@@ -115,6 +115,11 @@ uninstall *args:
 release version:
     scripts/release "$1"
 
+# After `just release`, before pushing the tag: build the macOS app on this
+# Mac, upload it and name it in the tag, so no GitHub runner has to build it
+release-macos-build tag *args:
+    scripts/macos-release-build prepare "$@"
+
 # Upgrade live sessions from the previous chasmd protocol's binaries to this
 # checkout's on a throwaway channel and check they survive and reattach
 upgrade-test *args:

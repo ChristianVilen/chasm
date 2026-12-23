@@ -3,9 +3,10 @@
 Chasm updates itself from GitHub releases on `raine/chasm`
 (`crates/chasm-update`). When a `vX.Y.Z` tag is pushed, one GitHub workflow
 per platform builds it and `.github/workflows/release.yml` signs the
-manifest and publishes; nothing is built locally. This page covers the one-time setup, cutting a release, what
-the workflow does, what a release contains, and how to test the updater
-against a local feed.
+manifest and publishes. The macOS app can be compiled on a Mac beforehand,
+but it is always signed on GitHub. This page covers the one-time setup,
+cutting a release, what the workflow does, what a release contains, and how
+to test the updater against a local feed.
 
 ## One-time setup
 
@@ -124,7 +125,18 @@ and that `scripts/release-checks status` passes the checked-out commit.
 Otherwise it changes nothing. It sets the workspace version, renames
 `## Unreleased` to `## vX.Y.Z (YYYY-MM-DD)` under a new empty Unreleased,
 commits "release vX.Y.Z" and tags `vX.Y.Z`. It builds and pushes nothing.
-Publishing is pushing the tag, the command it prints:
+
+Then build the macOS app in the same checkout, on a Mac with Apple silicon:
+
+```sh
+just release-macos-build vX.Y.Z
+```
+
+This saves waiting for one of the two macOS runners a release needs, and
+takes the place of the longest build (see
+[The macOS build](#the-macos-build)). Skip it to have a runner build the app.
+
+Publishing is pushing the tag, the command `just release` prints:
 
 ```sh
 git push origin vX.Y.Z
@@ -221,6 +233,33 @@ A local result is worth nothing if the checkout moved or had uncommitted
 changes while the check ran, or if the check was interrupted. `start` runs
 such a check again. It repeats a failed one only with `--retry-local`.
 
+### The macOS build
+
+`scripts/macos-release-build prepare vX.Y.Z`, which `just
+release-macos-build` runs, makes the build `release-macos.yml` would
+otherwise make on a runner: the unsigned app, its debug symbols and
+`chasm-release`. It needs the Xcode with the Metal toolchain that is selected
+on the Mac, `cargo-about` 0.9.3, and `gh` signed in with write access to the
+repository. The checkout must be clean and at the tag before and after the
+build.
+
+It compiles everything with the toolchain's own cargo. A wrapper such as mbx
+would take crates from a cache that every checkout on the Mac writes to.
+
+It uploads the build to the `macos-builds` prerelease, in a file named by its
+SHA-256, and makes the tag again at the same commit with a
+`macos-build-sha256:` line in its message. The workflow reads that line and
+accepts only a file with that checksum. A tag already on GitHub is refused,
+since its run has started.
+
+- To try a build without uploading or changing the tag, add `--no-upload`.
+- To have a runner build after all, before the tag is pushed, make the tag
+  again without the line: `git tag -f -a vX.Y.Z -m "chasm X.Y.Z" vX.Y.Z^{}`.
+- `git push` must send the tag as `prepare` left it. Making it again by hand
+  loses the line, and a runner then builds.
+
+A file in `macos-builds` is needed only until its release is published.
+
 ### Dry runs and test tags
 
 ```sh
@@ -236,7 +275,8 @@ alone.
 
 A tag with a `-` (`v0.3.0-rc.1`, whose `0.3.0` must be the workspace version)
 goes through the separate platform runs as a release does, and stops before
-publishing.
+publishing. It can name a macOS build too. A dry run on a branch has no tag,
+so a runner builds the app.
 
 Download the assets with `gh run download RUN -n release-assets`, where RUN
 is the run of `release.yml`. These runs never use `CHASM_MANIFEST_KEY`: they
@@ -255,10 +295,13 @@ commit alone, so every platform gets the same.
 
 **`release-macos.yml`**
 
-1. **preflight** (`release` environment) checks the secrets.
-2. **build** (macos-15, arm64) runs `scripts/package --no-symbols` as a
-   release build, signed ad hoc, and packs the bundle, the binaries' dSYMs
-   and `chasm-release`. It has no secrets.
+1. **preflight** (`release` environment) checks the secrets and reads the
+   checksum of the macOS build from the tag's message.
+2. **build** has no secrets. With a checksum it runs on ubuntu-latest and
+   fetches [the build](#the-macos-build). Without one it runs on macos-15
+   (arm64) and makes it with `scripts/macos-release-build build`:
+   `scripts/package --no-symbols` as a release build, signed ad hoc, packed
+   with the binaries' dSYMs and `chasm-release`.
 3. **sign** (`release` environment) compiles nothing. It signs with
    `scripts/sign-macos-release`, notarizes and staples with
    `scripts/notarize-macos-release`, and packs `Chasm.app` with bsdtar. Then
@@ -422,6 +465,12 @@ of that workflow's environment. On macOS the staged bundle must also satisfy
 the Developer ID requirement, so the release key alone can't install an
 arbitrary bundle. The jobs that compile code have no secrets. The jobs with
 secrets run only system tools, the repository's scripts and `chasm-release`.
+
+A macOS build made before the tag was pushed is trusted because the tag's
+message has its checksum: replacing the uploaded file fails the run, and
+choosing another takes the right to push a `v*` tag, which is enough to
+release anything. Nothing shows that such a build came from the tagged
+commit, so the Mac that makes it is trusted as much as the repository.
 
 ## How clients find releases
 
