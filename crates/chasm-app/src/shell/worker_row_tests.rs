@@ -312,11 +312,12 @@ fn sample(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     let jobs = vec![job(JobRole::Runtime {}, 7), job(JobRole::Command {}, 8)];
     shell.update(cx, |shell, cx| {
         shell.window_visible = true;
-        cx.set_global(Latest {
+        let latest = Latest {
             jobs: Some(std::rc::Rc::new(snapshot(jobs, None))),
             memory: Default::default(),
             model: shell.model.clone(),
-        });
+        };
+        Latest::set_for_host(shell.host.id(), latest, cx);
         cx.notify();
     });
     cx.run_until_parked();

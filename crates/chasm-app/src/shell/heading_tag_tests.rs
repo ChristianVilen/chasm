@@ -106,11 +106,12 @@ fn shown<'a>(
     cx.run_until_parked();
     // The hover card shows only once chasmd has sampled the processes.
     shell.update(cx, |shell, cx| {
-        cx.set_global(Latest {
+        let latest = Latest {
             jobs: Some(Rc::new(snapshot(vec![], None))),
             memory: Default::default(),
             model: shell.model.clone(),
-        });
+        };
+        Latest::set_for_host(shell.host.id(), latest, cx);
         cx.notify();
     });
     cx.run_until_parked();

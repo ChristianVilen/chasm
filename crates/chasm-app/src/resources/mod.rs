@@ -63,16 +63,11 @@ pub struct Latest {
 #[derive(Default)]
 struct LatestByHost(HashMap<HostId, Latest>);
 
-impl Global for Latest {}
 impl Global for LatestByHost {}
 
 impl Latest {
-    /// Stores `latest` for `host`. Also updates the legacy local global when
-    /// `host` is [`HostId::Local`].
+    /// Stores `latest` for `host`.
     pub fn set_for_host(host: &HostId, latest: Latest, cx: &mut App) {
-        if host.is_local() {
-            cx.set_global(latest.clone());
-        }
         if !cx.has_global::<LatestByHost>() {
             cx.set_global(LatestByHost::default());
         }
@@ -90,7 +85,6 @@ impl Latest {
     pub fn for_host<'a>(host: &HostId, cx: &'a App) -> Option<&'a Latest> {
         cx.try_global::<LatestByHost>()
             .and_then(|map| map.0.get(host))
-            .or_else(|| host.is_local().then(|| cx.try_global::<Self>()).flatten())
     }
 
     pub fn memory_for(host: &HostId, cx: &App) -> Memory {
