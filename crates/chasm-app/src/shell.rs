@@ -2964,8 +2964,7 @@ impl Shell {
         }
     }
 
-    /// Fills in the selected chat if it was created to start on an issue or
-    /// pull request.
+    /// Fills in the selected chat if it was created with a prefill.
     fn fill_pending_prefill(&mut self, cx: &mut Context<Self>) {
         if self.pending_prefills.is_empty() || self.panes_covered() {
             return;

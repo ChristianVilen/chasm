@@ -22,7 +22,7 @@ Each worktree holds its own tabs, agents, and terminals, and displays its branch
 
 Each project has an icon beside its name. Chasm looks for a favicon, app icon or logo among the files in the repository. If there isn't one, it uses the first letter of the project's name on a colour of its own.
 
-To have one made for you, ask an agent in the project. It draws the icon and sets it in the sidebar:
+To have one made for you, ask an agent in the project, or right-click the project and choose **Change icon…** → **Ask an agent to make one…** to open a chat with the request filled in. The agent draws the icon and sets it in the sidebar:
 
 ![Claude replying with a new buoy icon for the buoy-fw project, which shows beside the project's name in the sidebar](../../assets/screenshots/project-icon.png)
 ![Claude replying with a new buoy icon for the buoy-fw project, which shows beside the project's name in the sidebar](../../assets/screenshots/project-icon-light.png)

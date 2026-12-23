@@ -124,7 +124,8 @@ pub struct PickBranch {
 
 impl EventEmitter<PickBranch> for ChatView {}
 
-/// What a new chat is filled in with to start on an issue or pull request.
+/// What a new chat is filled in with, such as to start on an issue or pull
+/// request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefill {
     pub harness: Option<Harness>,

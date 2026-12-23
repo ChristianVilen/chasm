@@ -371,6 +371,7 @@ impl Shell {
                             this.set_project_icon(project, icon, cx)
                         }
                         menu::Pick::ChooseIcon(project) => this.choose_project_icon(project, cx),
+                        menu::Pick::AskForIcon(project) => this.ask_for_icon(project, cx),
                         menu::Pick::CopyDebugInfo(session) => this.copy_debug_info(session, cx),
                         menu::Pick::ReopenSideChat(session) => this.reopen_side_chat(session, cx),
                         menu::Pick::OpenIn(how) => match target {

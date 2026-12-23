@@ -425,7 +425,7 @@ pub fn target(worktree: &WorktreeRef) -> LayoutTarget {
 pub enum AgentIntent {
     Chat,
     NewWorktree,
-    /// Filled in to start on an issue or pull request.
+    /// Filled in with a prompt and where it starts.
     Prefill(Rc<Prefill>),
 }
 

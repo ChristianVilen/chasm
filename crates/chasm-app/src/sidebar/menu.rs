@@ -57,6 +57,8 @@ pub enum Pick {
     ChooseEmoji(ProjectId),
     /// Asks for an image file to be the project's icon.
     ChooseIcon(ProjectId),
+    /// Opens a chat asking an agent to give the project an icon.
+    AskForIcon(ProjectId),
     /// Copies what chasmd knows of the session for a bug report.
     CopyDebugInfo(SessionId),
     /// Shows the side chat beside its parent again.
@@ -1167,6 +1169,11 @@ pub fn icon_menu(
     let elsewhere = matches!(chosen, Some(ProjectIcon::Image { path })
         if !project.images.iter().any(|image| image.path == *path));
     items.push(item("Choose image…", None, Pick::ChooseIcon(id.clone())).checked(elsewhere));
+    items.push(item(
+        "Ask an agent to make one…",
+        None,
+        Pick::AskForIcon(id.clone()),
+    ));
     for item in items.iter_mut().filter(|item| item.action.is_some()) {
         item.enabled = can_act;
     }
@@ -3425,5 +3432,38 @@ pub(crate) mod tests {
         assert_eq!(checked(emoji("🇫🇮")), ["Emoji…"]);
         assert_eq!(checked(file("/src/app/icon.png")), ["icon.png"]);
         assert_eq!(checked(file("/elsewhere/a.png")), ["Choose image…"]);
+    }
+
+    #[test]
+    fn a_projects_icon_menu_ends_with_asking_an_agent() {
+        for kind in [ProjectKind::Git, ProjectKind::Folder, ProjectKind::Home] {
+            for icon in [None, Some(ProjectIcon::Letter {})] {
+                for can_act in [true, false] {
+                    let project = ProjectGroup {
+                        id: ProjectId("p".into()),
+                        name: "app".into(),
+                        root: "/src/app".into(),
+                        kind,
+                        last_harness: None,
+                        profile: None,
+                        worktrees: Vec::new(),
+                        former: Vec::new(),
+                        icon: icon.clone(),
+                        images: Vec::new(),
+                        github: None,
+                        loose: Vec::new(),
+                        loose_shells: Vec::new(),
+                    };
+                    let items = icon_menu(&project, can_act, None, |_| None);
+                    let [.., image, ask] = &items[..] else {
+                        panic!("too few rows")
+                    };
+                    assert_eq!(image.label.as_ref(), "Choose image…");
+                    assert_eq!(ask.label.as_ref(), "Ask an agent to make one…");
+                    assert_eq!(ask.action, Some(Pick::AskForIcon(project.id.clone())));
+                    assert_eq!((ask.enabled, ask.checked), (can_act, false));
+                }
+            }
+        }
     }
 }

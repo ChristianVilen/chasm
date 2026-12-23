@@ -10,10 +10,11 @@
 use chasm_protocol::{FetchBody, FetchReq, HistoryFilter, HistoryHit, HistoryScope};
 
 use super::*;
+use crate::chat::launch::Prefill;
 use crate::prefix::Cmd;
 use crate::sidebar::folds::{DropAt, TabDropAt, WorktreeDropAt};
 use crate::sidebar::model::ProjectGroup;
-use chasm_protocol::{Action, ProjectIcon, SidebarPlace};
+use chasm_protocol::{Action, ProjectIcon, ProjectKind, SidebarPlace};
 
 /// The past sessions a worktree without tabs lists.
 const RECENT: u32 = 6;
@@ -58,6 +59,21 @@ fn innermost<'a>(roots: impl Iterator<Item = &'a str>, cwd: &str) -> Option<&'a 
         .max_by_key(|root| root.len())
 }
 
+/// What a chat opened to give a project of `kind` an icon is filled in
+/// with. Home's files are all of the user's, so no image is looked for
+/// among them.
+fn icon_prompt(kind: ProjectKind) -> &'static str {
+    match kind {
+        ProjectKind::Git => {
+            "Give this project an icon in Chasm's sidebar. Use a fitting image from the repository, or make one."
+        }
+        ProjectKind::Folder => {
+            "Give this project an icon in Chasm's sidebar. Use a fitting image from the folder, or make one."
+        }
+        ProjectKind::Home => "Make an icon for Home in Chasm's sidebar.",
+    }
+}
+
 impl Shell {
     /// Gives `project` `icon`, or without one lets it follow its
     /// repository's images.
@@ -72,6 +88,31 @@ impl Shell {
                 hub.act(Action::SetProjectIcon { project, icon })
             });
         }
+    }
+
+    /// Opens a chat in `project`'s main checkout whose prompt, left for
+    /// the user to send, asks for an icon.
+    pub(super) fn ask_for_icon(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; no agent can start now.", cx);
+        }
+        let Some(main) = self.main_worktree(&project) else {
+            return self.hint("The project has no main checkout to start an agent in.", cx);
+        };
+        let Some(group) = self.model.projects.iter().find(|p| p.id == project) else {
+            return;
+        };
+        let prefill = Prefill {
+            harness: None,
+            model: None,
+            effort: None,
+            prompt: icon_prompt(group.kind).into(),
+            worktree: false,
+            issue: None,
+            pull: None,
+            send: false,
+        };
+        self.place_agent_with_intent(main, AgentIntent::Prefill(Rc::new(prefill)), cx);
     }
 
     /// Asks for an image file to be `project`'s icon.
@@ -515,7 +556,66 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::super::tests::{acted, id, last_acted};
+    use super::super::worktree_tests::{Start, check_form, created, facts, sent, shown};
     use super::*;
+    use crate::sidebar::model::tests::{project, worktree};
+
+    /// The draft of the chat that asking for an icon of a project of
+    /// `kind` opens.
+    fn asked_for_icon(cx: &mut TestAppContext, kind: ProjectKind) -> String {
+        let (shell, cx) = shown(cx, Start::Placed);
+        let mut row = project("p", "Repo", "/repo");
+        if let Row::Project(p) = &mut row {
+            p.kind = kind;
+        }
+        let rows = [row, worktree("p", "/repo", Some("main"), true)];
+        shell.update(cx, |shell, cx| {
+            shell.model = Rc::new(SidebarModel::build(&rows));
+            shell.ask_for_icon(ProjectId("p".into()), cx);
+        });
+        cx.run_until_parked();
+        let launch = sent(cx, Start::Placed);
+        let (_, place) = last_acted(cx, |a| matches!(a, Action::Layout(_))).unwrap();
+        assert!(
+            matches!(&place, Action::Layout(LayoutAction::Place { target, .. })
+                if target.worktree.path == "/repo"),
+            "{place:?}"
+        );
+        created(cx, Start::Placed, launch);
+        facts(cx);
+        check_form(&shell, cx, 2, false);
+        assert!(!starts(cx));
+        shell.read_with(cx, |shell, _| assert!(shell.pending_prefills.is_empty()));
+        cx.update(|_, cx| {
+            let actions = crate::actions::Actions::global(cx);
+            (actions.read(cx).draft(id(2))).map_or(String::new(), |d| d.text().to_owned())
+        })
+    }
+
+    /// Whether a prompt was sent or a worktree made.
+    fn starts(cx: &mut VisualTestContext) -> bool {
+        (acted(cx).iter())
+            .any(|(_, a)| matches!(a, Action::Send { .. } | Action::CreateWorktree { .. }))
+    }
+
+    #[gpui::test]
+    fn asking_for_an_icon_fills_in_a_chat_in_the_main_checkout(cx: &mut TestAppContext) {
+        assert_eq!(
+            asked_for_icon(cx, ProjectKind::Git),
+            "Give this project an icon in Chasm's sidebar. Use a fitting image from the repository, or make one."
+        );
+    }
+
+    #[gpui::test]
+    fn asking_for_homes_icon_looks_for_no_image(cx: &mut TestAppContext) {
+        assert_eq!(
+            asked_for_icon(cx, ProjectKind::Home),
+            "Make an icon for Home in Chasm's sidebar."
+        );
+    }
 
     #[test]
     fn a_past_session_belongs_to_the_innermost_worktree_it_ran_in() {
