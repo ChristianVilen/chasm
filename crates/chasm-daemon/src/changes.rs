@@ -36,6 +36,7 @@ use chasm_worktree::history;
 use crate::Shared;
 use crate::checkpoints::Recorded;
 use crate::patch_cache::{Key, Read};
+use crate::refs_memo::{self, BaseKey, TargetKey};
 
 /// How long a fetch may take.
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -553,13 +554,15 @@ fn ends_in(
             let target = if uncommitted {
                 Ok(None)
             } else {
-                target(tools, catalog, at, None, deadline)
+                target(shared, tools, catalog, at, None, deadline)
             };
             let fallback = target.is_err();
             let target = target.ok().flatten();
-            let from =
-                changes::base_in(tools, catalog, at, uncommitted, target.as_deref(), deadline)
-                    .map_err(internal)?;
+            let from = match uncommitted {
+                true => changes::base_in(tools, catalog, at, true, None, deadline),
+                false => branch_base(shared, tools, catalog, at, target.as_deref(), deadline),
+            }
+            .map_err(internal)?;
             Ok(Ok(Ends {
                 from,
                 to: End::Live,
@@ -717,6 +720,7 @@ fn before(
 /// detached; `rebasing`, or else what git says is being rebased, is its
 /// branch then.
 pub(crate) fn target(
+    shared: &Shared,
     tools: &Tools,
     catalog: &Catalog,
     at: usize,
@@ -731,7 +735,45 @@ pub(crate) fn target(
         };
         worktree.branch = rebasing.map(|b| format!("refs/heads/{b}"));
     }
-    chasm_worktree::land::target_by(tools, &catalog.project, &worktree, None, Some(deadline))
+    let read = || {
+        chasm_worktree::land::target_by(tools, &catalog.project, &worktree, None, Some(deadline))
+    };
+    // Read each time: no watch covers every file it can come from.
+    let config = chasm_worktree::config::landing(tools, &worktree.path);
+    let (Some(branch), Ok(config)) = (worktree.branch_name(), config) else {
+        return read();
+    };
+    let key = TargetKey {
+        dir: worktree.path.clone(),
+        branch: branch.to_owned(),
+        main: config.main_branch,
+    };
+    let stamp = refs_memo::stamp(shared, tools, &worktree.path);
+    shared.refs.targets.get(stamp, key, read)
+}
+
+/// The commit the changes of the branch at `at` of `catalog`, which merges
+/// into `target`, start from.
+pub(crate) fn branch_base(
+    shared: &Shared,
+    tools: &Tools,
+    catalog: &Catalog,
+    at: usize,
+    target: Option<&str>,
+    deadline: Instant,
+) -> Result<String, String> {
+    let (worktree, main) = (&catalog.worktrees[at], &catalog.worktrees[0]);
+    let key = BaseKey {
+        dir: worktree.path.clone(),
+        head: worktree.head.clone(),
+        main_head: main.head.clone(),
+        main_branch: main.branch.clone(),
+        target: target.map(str::to_owned),
+    };
+    let stamp = refs_memo::stamp(shared, tools, &worktree.path);
+    (shared.refs.bases).get(stamp, key, || {
+        changes::base_in(tools, catalog, at, false, target, deadline)
+    })
 }
 
 /// A prompt of a session's timeline that started a turn.

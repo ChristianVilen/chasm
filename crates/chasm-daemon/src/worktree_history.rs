@@ -31,6 +31,7 @@ use chasm_worktree::GitError;
 use chasm_worktree::history::{self, Commit, Graph};
 use rusqlite::{OptionalExtension, params};
 
+use crate::refs_memo::{self, SidesKey};
 use crate::{Shared, now_ms};
 
 /// How long predicting conflicts may take of a history's time.
@@ -111,7 +112,7 @@ pub(crate) fn fetch(
     let head = born(checkout.head.as_deref());
     // What the base has that a rebase brings in, until it ends.
     let before = rebase.as_ref().and_then(|r| r.before.clone());
-    let target = target(&tools, &catalog, at, branch.as_deref(), deadline);
+    let target = target(shared, &tools, &catalog, at, branch.as_deref(), deadline);
     let base = base(
         &tools,
         &catalog,
@@ -122,6 +123,7 @@ pub(crate) fn fetch(
     )
     .map_err(internal)?;
     let tip = base.as_ref().and_then(|b| b.tip.clone());
+    let stamp = refs_memo::stamp(shared, &tools, dir);
 
     let sides = || -> Result<Sides, GitError> {
         let (tip, head) = (tip.as_deref(), head.as_deref());
@@ -176,7 +178,15 @@ pub(crate) fn fetch(
         .flatten();
 
     let read = std::thread::scope(|scope| {
-        let sides = scope.spawn(sides);
+        let sides = scope.spawn(|| {
+            let key = SidesKey {
+                dir: dir.to_owned(),
+                tip: tip.clone(),
+                head: head.clone(),
+                before: before.clone(),
+            };
+            shared.refs.sides.get(stamp, key, sides)
+        });
         let remote = scope.spawn(|| match (&branch, &head) {
             (Some(branch), Some(head)) => {
                 let base = base.as_ref().map(|b| b.name.as_str());
@@ -278,8 +288,8 @@ pub(crate) fn fetch(
 }
 
 /// The commits of HEAD and its base.
-#[derive(Default)]
-struct Sides {
+#[derive(Clone, Default)]
+pub(crate) struct Sides {
     own: history::Range,
     new: history::Range,
     earlier: history::Range,
@@ -300,13 +310,14 @@ struct Base {
 /// The branch `branch` of the worktree at `at` merges into, if that is
 /// known.
 fn target(
+    shared: &Shared,
     tools: &Tools,
     catalog: &Catalog,
     at: usize,
     branch: Option<&str>,
     deadline: Instant,
 ) -> Option<String> {
-    crate::changes::target(tools, catalog, at, Some(branch?), deadline)
+    crate::changes::target(shared, tools, catalog, at, Some(branch?), deadline)
         .ok()
         .flatten()
 }
@@ -453,8 +464,9 @@ fn totals(
     // `Branch` starts there too, its target found already.
     let uncommitted = ends(&ChangeScope::Uncommitted {});
     let uncommitted = uncommitted.ok().and_then(Result::ok).map(|e| e.from);
-    let everything = (uncommitted.as_ref())
-        .and_then(|_| changes::base_in(tools, catalog, at, false, target, deadline).ok());
+    let everything = (uncommitted.as_ref()).and_then(|_| {
+        crate::changes::branch_base(shared, tools, catalog, at, target, deadline).ok()
+    });
     let froms = [everything, uncommitted, turn_from];
     let asked: Vec<&str> = froms.iter().flatten().map(String::as_str).collect();
     let read = changes::totals(tools, dir, &asked, deadline).ok().flatten();

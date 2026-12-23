@@ -723,6 +723,56 @@ fn the_state_tells_the_count_to_wait_past() {
     assert!(repo.moved(&wt, seen) > seen);
 }
 
+/// Read again and again, a branch's changes start where it left its base,
+/// whatever moves that: the base's branch, checked out nowhere, the base
+/// recorded in git's config, or the main branch the project's names.
+#[test]
+fn a_branch_read_before_follows_its_base() {
+    let (mut repo, wt) = Repo::new(&[]);
+    let root = repo.root.clone();
+    git(&root, &["branch", "dev"]);
+    git(&root, &["config", "branch.feature.workmux-base", "dev"]);
+    let mut last = commit(&wt, "mine", "1\n", "mine");
+    let from = |repo: &mut Repo, path: &Path| {
+        let from = repo.changes(path, ChangeScope::Branch {}).from.unwrap();
+        let history = repo.history(path);
+        let base = history.base.unwrap();
+        assert_eq!(base.fork.as_ref(), Some(&from), "both start there");
+        (base.name, from, history.commits.len())
+    };
+    let init = git(&root, &["rev-parse", "main"]);
+    repo.settled(&wt);
+    assert_eq!(from(&mut repo, &wt), ("dev".into(), init.clone(), 1));
+
+    // Written to, nothing of it moves.
+    fs::write(wt.join("mine"), "2\n").unwrap();
+    repo.settled(&wt);
+    assert_eq!(from(&mut repo, &wt), ("dev".into(), init.clone(), 1));
+
+    // The base has the branch's commit now.
+    let seen = repo.settled(&wt);
+    git(&root, &["branch", "-f", "dev", "feature"]);
+    repo.moved(&wt, seen);
+    assert_eq!(from(&mut repo, &wt), ("dev".into(), last, 0));
+
+    // HEAD is read each time, so nobody waits for a commit to be seen.
+    last = commit(&wt, "mine", "3\n", "again");
+    let (_, _, ahead) = from(&mut repo, &wt);
+    assert_eq!(ahead, 1);
+    assert_eq!(repo.history(&wt).head, Some(last));
+
+    let seen = repo.settled(&wt);
+    git(&root, &["config", "--unset", "branch.feature.workmux-base"]);
+    repo.moved(&wt, seen);
+    assert_eq!(from(&mut repo, &wt), ("main".into(), init.clone(), 2));
+
+    // Nor for the project's config, which no watch may cover.
+    git(&root, &["branch", "trunk"]);
+    repo.settled(&wt);
+    fs::write(wt.join(".chasm.yaml"), "worktree: {main_branch: trunk}\n").unwrap();
+    assert_eq!(from(&mut repo, &wt), ("trunk".into(), init, 2));
+}
+
 /// Commits of two sessions' turns and of the user between them, before and
 /// after they are rebased and amended.
 #[test]

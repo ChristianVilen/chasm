@@ -100,6 +100,7 @@ pub mod singleton;
 pub mod sink;
 
 pub use chasm_core::skill;
+mod refs_memo;
 pub mod report;
 mod script;
 pub(crate) mod slash;
@@ -262,6 +263,8 @@ pub struct Shared {
     pub(crate) patches: patch_cache::PatchCache,
     /// What worktrees' histories keep between reads.
     pub(crate) histories: worktree_history::Cache,
+    /// What git told of worktrees' branches lately.
+    pub(crate) refs: refs_memo::Refs,
     /// Checkout sizes measured lately, by checkout.
     pub(crate) sizes: Mutex<cleanup::Sizes>,
     /// The projects whose worktrees git can't list, and why, as logged.
@@ -456,6 +459,7 @@ impl Daemon {
             retries: Arc::default(),
             patches: Default::default(),
             histories: Default::default(),
+            refs: Default::default(),
             sizes: Mutex::default(),
             unlisted: Mutex::default(),
             merge_removals: merge_removal::State::default(),

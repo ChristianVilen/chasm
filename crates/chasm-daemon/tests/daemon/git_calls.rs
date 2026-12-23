@@ -380,3 +380,61 @@ fn asking_for_a_listed_worktrees_project_lists_nothing_again() {
     assert_eq!(project_of(&added), project);
     assert_eq!(fx.catalog_calls() - before, 0);
 }
+
+/// An agent writing moves no branch, so a refresh of what it wrote asks git
+/// for the files alone, and not again where the branch started.
+#[test]
+fn a_file_written_asks_git_nothing_of_the_branches() {
+    let f = Fixture::new();
+    let mut app = App::new(&f.live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("the index", |app| app.store.get(index).is_some());
+    let project = match f.live.ctl(Ctl::ProjectAdd {
+        path: f.roots[0].clone(),
+        name: None,
+    }) {
+        Response::ProjectAdded { project_id, .. } => chasm_protocol::ProjectId(project_id),
+        other => panic!("{other:?}"),
+    };
+    let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+    let commit = [&commit[..], &["--allow-empty", "-m", "c"]].concat();
+    git(&f.linked, &commit);
+    let worktree = chasm_protocol::WorktreeRef {
+        project,
+        path: f.linked.to_str().unwrap().to_owned(),
+    };
+    let mut refresh = || {
+        // The events of what was written before are in.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        fs::write(&f.log, "").unwrap();
+        for what in [
+            FetchReq::Changes {
+                worktree: worktree.clone(),
+                scope: chasm_protocol::ChangeScope::Branch {},
+                turns_of: None,
+                ignore_whitespace: false,
+            },
+            FetchReq::WorktreeHistory {
+                worktree: worktree.clone(),
+                session: None,
+            },
+        ] {
+            app.fetch(what).unwrap();
+        }
+        let log = fs::read_to_string(&f.log).unwrap();
+        let asks = |line: &&str| {
+            ["show-ref", "symbolic-ref", "merge-base", " log "]
+                .iter()
+                .any(|sub| line.contains(sub))
+        };
+        log.lines()
+            .filter(asks)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(refresh(), Vec::<String>::new(), "read once");
+    fs::write(f.linked.join("new"), "1").unwrap();
+    assert_eq!(refresh(), Vec::<String>::new());
+    git(&f.linked, &commit);
+    assert_ne!(refresh(), Vec::<String>::new(), "a branch moved");
+}
