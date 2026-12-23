@@ -839,6 +839,11 @@ mod tests {
     fn echo(pos: u64, id: chasm_model::ActionId, text: &str, cx: &mut VisualTestContext) {
         let mut echo = prompt(pos, text.into());
         echo.item.id = chasm_model::ItemId::for_action(id);
+        // The turn it starts, which `Live` doesn't have yet.
+        echo.item.turn = Some(chasm_model::TurnId {
+            run: chasm_model::RunSeq(1),
+            n: 1,
+        });
         if let ItemBody::UserMessage { action, .. } = &mut echo.item.body {
             *action = Some(id);
         }

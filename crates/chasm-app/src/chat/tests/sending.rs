@@ -827,3 +827,133 @@ fn login_signs_in_to_the_agent_instead_of_sending(cx: &mut TestAppContext) {
     );
     assert_eq!(chat.read_with(cx, |chat, cx| chat.draft_text(cx)), "");
 }
+
+/// A message steered into a turn that ends while the user is in another
+/// chat leaves nothing running: back in it, the chat is idle, and the next
+/// message goes into the transcript without passing through the queue.
+#[gpui::test]
+fn a_steer_whose_turn_ended_out_of_view_leaves_the_chat_idle(cx: &mut TestAppContext) {
+    use chasm_protocol::{OutboxRow, OutboxStatus, QueuedPrompt, SendMode};
+    let turn = chasm_model::TurnId {
+        run: chasm_model::RunSeq(1),
+        n: 1,
+    };
+    let mut l = running_live();
+    l.state.last_turn = Some(turn);
+    let (host, chats, cx) = mount_split_host(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    serve_live(
+        cx,
+        vec![(1, l.clone()), (2, live(1, "")), (3, live(1, ""))],
+        0,
+    );
+    for n in 1..=3 {
+        serve_timeline(cx, n, Vec::new());
+    }
+    let chat = chats[0].clone();
+    cx.update(|window, cx| {
+        let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    let pending = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            (Actions::global(cx).read(cx).prompts.all(session(1)))
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        })
+    };
+    let ack = |cx: &mut VisualTestContext, action_id| {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let result = chasm_protocol::ActResult::Done {
+            created: None,
+            draft_rev: Some(chasm_protocol::DraftRev(2)),
+        };
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
+        });
+        cx.run_until_parked();
+    };
+    cx.simulate_input("make it teal");
+    cx.dispatch_action(composer::Steer);
+    cx.run_until_parked();
+    let steer = pending(cx)[0];
+    ack(cx, steer);
+    l.outbox.push(OutboxRow {
+        intent_id: "dispatch".into(),
+        kind: "user".into(),
+        status: OutboxStatus::Pending,
+        created_ms: 0,
+        text: Some("make it teal".into()),
+        attachments: Vec::new(),
+        action: Some(steer),
+    });
+    serve_live(cx, vec![(1, l.clone())], 1);
+    assert_eq!(pending(cx), [steer], "on its way");
+
+    // Out of view, it is echoed into the turn, which then ends.
+    chat.update(cx, |chat, cx| chat.set_mode(Mode::ReadOnly, cx));
+    host.update(cx, |host, cx| {
+        host.chats.remove(0);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let mut echo = reply(1, "", ItemStatus::Complete);
+    echo.item.id = ItemId::for_action(steer);
+    echo.item.turn = Some(turn);
+    echo.item.body = ItemBody::UserMessage {
+        text: "make it teal".into(),
+        attachments: Vec::new(),
+        action: Some(steer),
+        source: None,
+        steers: None,
+    };
+    l.outbox.clear();
+    serve_live(cx, vec![(1, l.clone())], 2);
+    timeline_delta(cx, 1, upsert(echo));
+    l.state.turn = chasm_model::TurnState::Idle {};
+    l.state.last_turn_end = Some(chasm_model::TurnEnd {
+        turn,
+        outcome: chasm_model::TurnOutcome::Completed {},
+        since_ms: 1000,
+        at_ms: 5000,
+    });
+    serve_live(cx, vec![(1, l.clone())], 3);
+    assert_eq!(pending(cx), [steer], "nothing reconciles it out of view");
+
+    host.update(cx, |host, cx| {
+        host.chats.insert(0, chat.clone());
+        cx.notify();
+    });
+    chat.update(cx, |chat, cx| chat.set_mode(Mode::Active, cx));
+    cx.run_until_parked();
+    assert!(pending(cx).is_empty());
+    chat.read_with(cx, |chat, _| {
+        assert!(
+            matches!(chat.status, Some(model::Status::Ended { .. })),
+            "{:?}",
+            chat.status
+        );
+    });
+    assert!(cx.debug_bounds("stop-live").is_none());
+    assert!(cx.debug_bounds("Write a follow-up").is_none());
+
+    cx.update(|window, cx| {
+        let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.simulate_input("and rounder");
+    assert!(cx.debug_bounds("Queue").is_none());
+    cx.simulate_keystrokes("enter");
+    let next = pending(cx)[0];
+    let at = sent_frame(&chat, next, cx);
+    l.queued.push(QueuedPrompt {
+        action: next,
+        text: "and rounder".into(),
+        attachments: Vec::new(),
+        mode: SendMode::Queue,
+        queued_ms: 0,
+    });
+    serve_live(cx, vec![(1, l)], 4);
+    assert_eq!(sent_frame(&chat, next, cx), at, "queued, with no strip");
+}

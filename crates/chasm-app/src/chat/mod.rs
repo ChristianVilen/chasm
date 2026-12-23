@@ -110,7 +110,7 @@ use gpui::{
     div, prelude::*, px,
 };
 
-use crate::actions::prompts::{Gate, Pending};
+use crate::actions::prompts::{Echo, Gate, Pending};
 use crate::actions::{Actions, ChatShown};
 use crate::icons::{forget_spin_scope, spin_scope};
 use crate::style;
@@ -1268,24 +1268,26 @@ impl ChatView {
         let Some(live) = self.live_snapshot(cx) else {
             return;
         };
-        let hub = self.hub.clone();
-        let echoed: Vec<_> = {
-            let hub = hub.read(cx);
-            let view = self.view(hub, &ScopeId::Main {});
-            self.actions
-                .read(cx)
-                .prompts
-                .all(self.session)
-                .map(|p| p.id)
-                .filter(|id| view.is_some_and(|v| v.get(&ItemId::for_action(*id)).is_some()))
-                .collect()
-        };
         self.prune_requests(&live.state.open_requests, window, cx);
         let session = self.session;
         let gate = self.gate();
-        self.actions.update(cx, |a, _| {
-            a.prompts
-                .reconcile(session, &live, gate, |id| echoed.contains(&id));
+        let hub = self.hub.clone();
+        let actions = self.actions.clone();
+        actions.update(cx, |a, cx| {
+            let view = self.view(hub.read(cx), &ScopeId::Main {});
+            a.prompts.reconcile(session, &live, gate, |id, sent_ms| {
+                let Some(view) = view else {
+                    return Echo::Missing;
+                };
+                if let Some(row) = view.get(&ItemId::for_action(id)) {
+                    return Echo::Shown(row.item.turn);
+                }
+                let first = view.rows.values().next();
+                match view.older.is_some() && first.is_some_and(|r| r.item.at_ms > sent_ms) {
+                    true => Echo::Unloaded,
+                    false => Echo::Missing,
+                }
+            });
         });
         // Shown as it now is, not drawn again for what this changed, but
         // projected again if the prompts changed.

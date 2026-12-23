@@ -16,6 +16,8 @@
 //! is acknowledged the prompt's absence from `Live` means it was written or
 //! discarded, even if this client never saw it queued. A written prompt no
 //! echo comes for is dropped once the turn it went into ends, or its run.
+//! An echoed one is kept only until `Live` has the turn its echo names: the
+//! one it started, or the running one it steered.
 //! A prompt the user takes out of the queue, or whose uncertain write is
 //! discarded or resent, is dropped then.
 //!
@@ -46,13 +48,18 @@ pub struct Pending {
     /// to start then, and whether it ran: once a turn started since, or
     /// the one running then, has ended, no echo is coming.
     out: Option<(Option<TurnId>, bool)>,
-    /// The latest turn to start when it was first reconciled: an echo can
-    /// arrive before `Live` reports the turn it starts, which this waits
-    /// for.
-    before: Option<Option<TurnId>>,
-    /// A steer that went out while a turn ran: it joins that turn and
-    /// starts none.
-    joins: bool,
+}
+
+/// What the transcript has of a prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Echo {
+    /// Not the user message it becomes.
+    Missing,
+    /// Not that message, and what was loaded starts after the prompt was
+    /// sent: an echo may be on an older page.
+    Unloaded,
+    /// That message, of this turn.
+    Shown(Option<TurnId>),
 }
 
 /// What decides, besides `Live`, whether a prompt goes out now.
@@ -153,8 +160,6 @@ impl Prompts {
             seen: false,
             recovering: false,
             out: None,
-            before: None,
-            joins: false,
         });
     }
 
@@ -178,20 +183,22 @@ impl Prompts {
     /// Brings the session's prompts up to date with its `Live` and
     /// transcript: takes up the prompt chasmd writes next once it goes out,
     /// wherever it was sent from, and drops those the transcript shows
-    /// (`echoed`) once `Live` has the turn they started, those `Live`
+    /// (`echo`) once `Live` has the turn they went into, those `Live`
     /// showed and no longer does once no echo is coming, and those
-    /// discarded.
+    /// discarded. It may run long after what it tells of, as for a chat
+    /// that was out of view, so it goes by what `Live` and the transcript
+    /// say now and not by having seen a turn run.
     pub fn reconcile(
         &mut self,
         session: SessionId,
         live: &LiveSnapshot,
         gate: Gate,
-        echoed: impl Fn(ActionId) -> bool,
+        echo: impl Fn(ActionId, i64) -> Echo,
     ) {
         let list = self.sessions.entry(session).or_default();
         if let Some(head) = next(live)
             && !list.iter().any(|p| p.id == head.action)
-            && !echoed(head.action)
+            && !matches!(echo(head.action, head.queued_ms), Echo::Shown(_))
             && goes_now(live, gate, head.mode, list.iter().any(|p| p.going(live)))
         {
             list.push(Pending {
@@ -203,8 +210,6 @@ impl Prompts {
                 seen: true,
                 recovering: false,
                 out: None,
-                before: Some(live.state.last_turn),
-                joins: !matches!(live.state.turn, TurnState::Idle {}),
             });
         }
         let idle = matches!(live.state.turn, TurnState::Idle {});
@@ -215,12 +220,11 @@ impl Prompts {
         // A run that ended before a prompt was sent is resumed to take it.
         let run_ended = |p: &Pending| ended_at.is_some_and(|at| at >= p.sent_ms);
         list.retain_mut(|p| {
-            if p.before.is_none() {
-                p.joins = !idle && p.mode == SendMode::Steer;
-            }
-            let before = *p.before.get_or_insert(live.state.last_turn);
-            if echoed(p.id) {
-                return idle && !p.joins && live.state.last_turn == before && !run_ended(p);
+            let echo = echo(p.id, p.sent_ms);
+            if let Echo::Shown(turn) = echo {
+                // The echo can arrive before `Live` reports the turn it
+                // starts.
+                return idle && turn > live.state.last_turn && !run_ended(p);
             }
             let row = p.row(live);
             if p.queued(live).is_some() || row.is_some() {
@@ -236,7 +240,9 @@ impl Prompts {
                 return false;
             }
             let (last, ran) = *p.out.get_or_insert((live.state.last_turn, !idle));
-            !(idle && (ran || run_ended(p) || live.state.last_turn != last))
+            // An idle agent that wrote a page since has had its turn.
+            let over = ran || echo == Echo::Unloaded || live.state.last_turn != last;
+            !(idle && (over || run_ended(p)))
         });
         if list.is_empty() {
             self.sessions.remove(&session);
@@ -367,9 +373,17 @@ mod tests {
         id
     }
 
+    /// Reconciles with the transcript showing `id` as of turn `n`.
+    fn echoed(p: &mut Prompts, l: &LiveSnapshot, id: ActionId, n: u32) {
+        p.reconcile(session(), l, GATE, |a, _| match a == id {
+            true => Echo::Shown(Some(turn(n))),
+            false => Echo::Missing,
+        });
+    }
+
     /// Reconciles, then gives the prompts the transcript shows.
     fn step(p: &mut Prompts, l: &LiveSnapshot) -> Vec<ActionId> {
-        p.reconcile(session(), l, GATE, |_| false);
+        p.reconcile(session(), l, GATE, |_, _| Echo::Missing);
         p.transcript(session(), l, GATE)
             .iter()
             .map(|p| p.id)
@@ -399,7 +413,7 @@ mod tests {
         running(&mut l, 1);
         assert_eq!(step(&mut p, &l), [id], "its turn runs, no echo yet");
 
-        p.reconcile(session(), &l, GATE, |a| a == id);
+        echoed(&mut p, &l, id, 1);
         assert!(p.sessions.is_empty(), "echoed");
 
         // Echoed before `Live` reports the turn it starts: it stays until
@@ -408,10 +422,70 @@ mod tests {
         let id = add(&mut p, SendMode::Queue);
         p.taken(id);
         assert_eq!(step(&mut p, &l), [id]);
-        p.reconcile(session(), &l, GATE, |a| a == id);
+        echoed(&mut p, &l, id, 1);
         assert_eq!(p.transcript(session(), &l, GATE).len(), 1, "still idle");
         running(&mut l, 1);
-        p.reconcile(session(), &l, GATE, |a| a == id);
+        echoed(&mut p, &l, id, 1);
+        assert!(p.sessions.is_empty(), "its turn runs");
+    }
+
+    /// A steer first reconciled after its turn ended, as in a chat that was
+    /// out of view meanwhile, is over with that turn, and the next prompt
+    /// goes out now.
+    #[test]
+    fn a_steer_echoed_out_of_view_is_over_with_its_turn() {
+        let mut p = Prompts::default();
+        let mut l = live();
+        running(&mut l, 1);
+        l.state.last_turn = Some(turn(1));
+        let steer = add(&mut p, SendMode::Steer);
+        p.taken(steer);
+        assert_eq!(step(&mut p, &l), [steer], "written into the turn");
+
+        ended(&mut l, 1);
+        echoed(&mut p, &l, steer, 1);
+        assert!(p.sessions.is_empty(), "its turn is over");
+        let next = add(&mut p, SendMode::Queue);
+        assert_eq!(step(&mut p, &l), [next]);
+
+        // The same with the steer never reconciled before.
+        let mut p = Prompts::default();
+        let steer = add(&mut p, SendMode::Steer);
+        p.taken(steer);
+        echoed(&mut p, &l, steer, 1);
+        assert!(p.sessions.is_empty());
+
+        // Its echo is on an older page than those loaded.
+        let mut p = Prompts::default();
+        let steer = add(&mut p, SendMode::Steer);
+        p.taken(steer);
+        p.reconcile(session(), &l, GATE, |_, _| Echo::Unloaded);
+        assert!(p.sessions.is_empty());
+    }
+
+    /// A steer that arrives as the turn ends starts one of its own: it
+    /// stays, echoed or not, until `Live` has that turn.
+    #[test]
+    fn a_steer_that_misses_its_turn_waits_for_its_own() {
+        let mut p = Prompts::default();
+        let mut l = live();
+        running(&mut l, 1);
+        l.state.last_turn = Some(turn(1));
+        let steer = add(&mut p, SendMode::Steer);
+        l.queued.push(QueuedPrompt {
+            mode: SendMode::Steer,
+            ..queued(steer)
+        });
+        assert_eq!(step(&mut p, &l), [steer]);
+        ended(&mut l, 1);
+        assert_eq!(step(&mut p, &l), [steer], "the turn ended first");
+        l.queued.clear();
+        assert_eq!(step(&mut p, &l), [steer], "written");
+        echoed(&mut p, &l, steer, 2);
+        assert_eq!(p.transcript(session(), &l, GATE).len(), 1, "still idle");
+        running(&mut l, 2);
+        l.state.last_turn = Some(turn(2));
+        echoed(&mut p, &l, steer, 2);
         assert!(p.sessions.is_empty(), "its turn runs");
     }
 
@@ -427,7 +501,7 @@ mod tests {
         p.taken(id);
         assert_eq!(step(&mut p, &l), [id]);
         ended(&mut l, 1);
-        p.reconcile(session(), &l, GATE, |a| a == id);
+        echoed(&mut p, &l, id, 1);
         assert!(p.sessions.is_empty());
     }
 
