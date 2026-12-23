@@ -3,7 +3,7 @@
 //! plan the agents' providers report used. [`BarState`] is derived from
 //! the shell's inputs when they change; the bar draws only when it does.
 
-#[allow(dead_code)]
+pub mod items;
 pub mod pieces;
 
 use chasm_client::ConnState;
@@ -44,6 +44,8 @@ pub struct BarState {
     pub processes_open: bool,
     /// What the updater has to say.
     pub update: Option<crate::updates::Item>,
+    /// The user has items of their own to show: they get what room is left.
+    pub items: bool,
 }
 
 /// A click on the resources item, at `x`: the Processes popover.
@@ -214,6 +216,8 @@ pub struct Inputs<'a> {
     /// `ui.usage_meters`.
     pub usage_meters: UsageMeters,
     pub update: Option<crate::updates::Item>,
+    /// The user's own items have something to show.
+    pub items: bool,
     pub now_ms: i64,
 }
 
@@ -236,6 +240,7 @@ pub fn derive(i: &Inputs) -> BarState {
         plugin_problem: i.plugin_problem.map(str::to_owned),
         resources: i.resources.clone(),
         processes_open: i.processes_open,
+        items: i.items,
     }
 }
 
@@ -301,6 +306,7 @@ pub fn next_reset(usage: &[HarnessUsage], now_ms: i64) -> Option<i64> {
 
 pub struct StatusBar {
     state: BarState,
+    room: items::Room,
 }
 
 impl gpui::EventEmitter<OpenProcesses> for StatusBar {}
@@ -311,7 +317,13 @@ impl StatusBar {
         style::observe_theme_colors(cx).detach();
         Self {
             state: BarState::default(),
+            room: items::Room::default(),
         }
+    }
+
+    /// Where the bar has room for the user's own items.
+    pub fn room(&self) -> items::Room {
+        self.room.clone()
     }
 
     /// Shows `state`, drawing the bar again only if it changed.
@@ -320,6 +332,11 @@ impl StatusBar {
             self.state = state;
             cx.notify();
         }
+    }
+
+    /// Whether it leaves room for the user's own items.
+    pub fn has_items(&self) -> bool {
+        self.state.items
     }
 
     #[cfg(test)]
@@ -429,7 +446,9 @@ impl Render for StatusBar {
                     .child("No chasm skill"),
             );
         }
-        if s.update.is_some() || !s.meters.is_empty() {
+        if s.items {
+            bar = bar.child(items::room(&self.room));
+        } else if s.update.is_some() || !s.meters.is_empty() {
             bar = bar.child(div().flex_1());
         }
         if let Some(item) = &s.update {
@@ -1071,6 +1090,7 @@ pub(crate) mod tests {
                 processes_open: false,
                 usage_meters: Default::default(),
                 update: None,
+                items: false,
                 now_ms: 0,
             })
         };
@@ -1128,6 +1148,7 @@ pub(crate) mod tests {
                 processes_open: false,
                 usage_meters: Default::default(),
                 update: None,
+                items: false,
                 now_ms: 0,
             })
         };

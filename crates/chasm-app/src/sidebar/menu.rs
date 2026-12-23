@@ -28,6 +28,8 @@ use crate::style;
 /// What a menu item does, to which session or project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
+    /// Does that to the status bar item the menu is of.
+    StatusItem(StatusPick),
     Act(SessionId, FocusOp),
     /// Does that to each session, as one batch that one undo undoes.
     ActAll(Vec<SessionId>, FocusOp),
@@ -257,6 +259,17 @@ pub enum MenuTarget {
     Commit(crate::changes::CommitMenu),
     /// The sidebar's order, at its sort button.
     Sort,
+    /// One of the user's own status bar items, by its program's file.
+    StatusItem(String),
+}
+
+/// What the menu of one of the user's status bar items does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusPick {
+    /// Opens its program in the editor.
+    Open,
+    Restart,
+    TurnOff,
 }
 
 /// What besides its row decides a session's items.
@@ -1457,6 +1470,19 @@ fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
     vec![
         item("Open Link", None, Pick::OpenUrl(uri.to_owned())),
         item("Copy Link", None, Pick::Copy(uri.to_owned())),
+    ]
+}
+
+/// The menu of one of the user's status bar items.
+pub fn status_item_menu(can_act: bool) -> Vec<MenuItem<Pick>> {
+    let act = |label: &str, pick| match can_act {
+        true => item(label.to_owned(), None, Pick::StatusItem(pick)),
+        false => disabled(label.to_owned(), None, Pick::StatusItem(pick)),
+    };
+    vec![
+        item("Open program", None, Pick::StatusItem(StatusPick::Open)),
+        act("Restart", StatusPick::Restart),
+        act("Turn off", StatusPick::TurnOff),
     ]
 }
 

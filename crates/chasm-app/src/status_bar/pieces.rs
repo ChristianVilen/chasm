@@ -382,8 +382,17 @@ fn gather(pieces: &[Piece], place: Place, grid: Grid, asks: &mut Vec<Option<Ask>
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times each picture rendered on this thread.
+    pub static RENDERS: std::cell::RefCell<std::collections::HashMap<gpui::EntityId, usize>> =
+        std::cell::RefCell::default();
+}
+
 impl Render for PictureView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        RENDERS.with_borrow_mut(|n| *n.entry(cx.entity_id()).or_default() += 1);
         self.advance(window, cx);
         let frame = self.shown.clone();
         let place = self.place;

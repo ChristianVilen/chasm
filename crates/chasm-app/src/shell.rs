@@ -75,6 +75,7 @@ mod sidebar_view;
 mod split;
 #[cfg(test)]
 mod stats_tip_tests;
+mod status_items;
 #[cfg(test)]
 mod subagent_tests;
 mod support;
@@ -747,6 +748,11 @@ pub struct Shell {
     pub(crate) project_icons: sidebar::project_icon::ProjectIcons,
     /// The window's bottom bar, drawn only when what it shows changes.
     status_bar: Entity<StatusBar>,
+    /// The user's own items, drawn over the room the bar leaves them.
+    status_items: Entity<status_bar::items::Items>,
+    status_topic: Lease,
+    /// Actions on them that chasmd hasn't answered.
+    status_acting: Vec<status_items::StatusActing>,
     /// When a plan usage window next resets, and the wait for it.
     status_reset: Option<(i64, Task<()>)>,
     /// Whether the `Index` view last taken in was current, and its
@@ -804,17 +810,19 @@ impl Shell {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let (index, workspace, jobs) = hub.update(cx, |hub, cx| {
+        let (index, workspace, jobs, status_topic) = hub.update(cx, |hub, cx| {
             (
                 hub.acquire(Topic::Index {}, cx),
                 hub.acquire(Topic::Workspace {}, cx),
                 hub.acquire(Topic::Jobs {}, cx),
+                hub.acquire(Topic::StatusBar {}, cx),
             )
         });
         // Folds changed while chasmd was away are stored once it's back.
         cx.observe(&hub, |this, _, cx| {
             this.resume_checkout(cx);
             this.save_ui_state(cx);
+            this.status_items_changed(cx);
             this.refresh_status(cx);
             this.take_waiting_clicks(cx);
             this.leave_stale(cx);
@@ -885,6 +893,10 @@ impl Shell {
             .detach();
         cx.observe(jobs.cell(), |this, _, cx| this.jobs_changed(cx))
             .detach();
+        cx.observe(status_topic.cell(), |this, _, cx| {
+            this.status_items_changed(cx)
+        })
+        .detach();
         // What the app is asked to open is opened in a frame.
         let queue = crate::open_links::Queue::global(cx);
         cx.observe(&queue, |_, _, cx| cx.notify()).detach();
@@ -979,6 +991,20 @@ impl Shell {
         .detach();
         let crash = crash_banner::CrashNotice::scan(paths.crashes_dir());
         let status_bar = cx.new(StatusBar::new);
+        let room = status_bar.read(cx).room();
+        let status_items = cx.new(|_| status_bar::items::Items::new(room));
+        cx.subscribe(&status_items, |this: &mut Self, _, asked, cx| {
+            this.status_item_asked(asked, cx)
+        })
+        .detach();
+        // The bar makes room once there is something to show, which a
+        // failure is only after a while.
+        cx.observe(&status_items, |this, items, cx| {
+            if items.read(cx).any() != this.status_bar.read(cx).has_items() {
+                this.refresh_status(cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(
             &status_bar,
             window,
@@ -1178,6 +1204,9 @@ impl Shell {
             sidebar_rev: 0,
             project_icons: Default::default(),
             status_bar,
+            status_items,
+            status_topic,
+            status_acting: Vec::new(),
             status_reset: None,
             index_seen: (false, 0),
             archive_revision: 0,
@@ -1188,6 +1217,7 @@ impl Shell {
         shell.index_changed(cx);
         shell.workspace_changed(cx);
         shell.jobs_changed(cx);
+        shell.status_items_changed(cx);
         shell.sync_jobs_watch(cx);
         shell.updates_changed(cx);
         shell
@@ -1395,6 +1425,7 @@ impl Shell {
             processes_open: self.processes.is_some(),
             usage_meters: self.usage_meters,
             update: crate::updates::Updates::try_global(cx).and_then(|u| u.read(cx).item()),
+            items: self.status_items.read(cx).any(),
             now_ms,
         });
         let reset = status_bar::next_reset(usage, now_ms);
@@ -2864,7 +2895,12 @@ impl Shell {
         let focus = self.all_projects(cx);
         let listed =
             |p: &sidebar::model::ProjectGroup| focus.projects.iter().any(|f| f.group.id == p.id);
-        if *intent == AgentIntent::Chat {
+        let anywhere = match intent {
+            AgentIntent::Chat => true,
+            AgentIntent::Prefill(prefill) => !prefill.worktree,
+            AgentIntent::NewWorktree => false,
+        };
+        if anywhere {
             return self.model.new_agent_target_in(selected, listed);
         }
         let git = self
@@ -3503,7 +3539,7 @@ impl Shell {
         if self.command_acked(acked.id, &acked.result, cx) {
             return;
         }
-        if self.job_stop_acked(acked, cx) {
+        if self.job_stop_acked(acked, cx) || self.status_item_acked(acked, cx) {
             return;
         }
         let ensured = self
@@ -4779,7 +4815,7 @@ fn strip(
         )
 }
 
-fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::Stateful<Div> {
+pub(crate) fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
@@ -4992,6 +5028,9 @@ impl Shell {
         // Before the menu and the sidebar, which draw what it keeps.
         self.project_icons
             .refresh(&self.model, self.sidebar_rev, window, cx);
+        let covered = self.sidebar_covered();
+        self.status_items
+            .update(cx, |items, _| items.cover(covered));
         let items = self.menu.as_ref().and_then(|m| self.menu_items(m, cx));
         // A menu whose target went, or whose choices changed under it,
         // closes rather than act on what it no longer shows.
@@ -5200,6 +5239,7 @@ impl Shell {
                         .update(cx, |pane, cx| pane.modifiers_changed(cx));
                 }
             }))
+            .capture_key_down(cx.listener(Self::esc_closes_status_card))
             .capture_key_down(cx.listener(Self::esc_closes_setup))
             .on_key_down(cx.listener(Self::unclaimed_esc))
             .on_action(|_: &Quit, window, cx| crate::app_window::quit(window, cx))
@@ -5227,6 +5267,8 @@ impl Shell {
                 window,
                 cx,
             ))
+            // After the bar, whose room for them is known by then.
+            .children((self.status_items.read(cx).any()).then(|| self.status_items.clone()))
             .child(spinners)
             // Before the menu, which opens over it.
             .children(github)
