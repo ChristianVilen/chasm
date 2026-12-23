@@ -176,6 +176,10 @@ enum Edit {
         win: usize,
         forward: bool,
     },
+    NextLayout {
+        wt: usize,
+        win: usize,
+    },
 }
 
 fn edit() -> impl Strategy<Value = Edit> {
@@ -204,7 +208,9 @@ fn edit() -> impl Strategy<Value = Edit> {
         2 => (wt.clone(), ix(), any::<u8>(), any::<bool>())
             .prop_map(|(wt, win, dir, cycle)| Edit::Navigate { wt, win, dir, cycle }),
         2 => (wt.clone(), ix(), ix(), ix()).prop_map(|(wt, win, a, b)| Edit::Swap { wt, win, a, b }),
-        1 => (wt, ix(), any::<bool>()).prop_map(|(wt, win, forward)| Edit::Rotate { wt, win, forward }),
+        1 => (wt.clone(), ix(), any::<bool>())
+            .prop_map(|(wt, win, forward)| Edit::Rotate { wt, win, forward }),
+        1 => (wt, ix()).prop_map(|(wt, win)| Edit::NextLayout { wt, win }),
     ]
 }
 
@@ -491,6 +497,21 @@ fn apply(
             let mut was = before.root.leaves();
             was.sort();
             assert_eq!(moved, was, "every pane keeps its binding");
+            assert_eq!(after.selected, before.selected);
+            assert!(!after.zoomed);
+            r
+        }
+        Edit::NextLayout { wt, win } => {
+            let (w, _) = pick(&layouts[wt], win, 0)?;
+            let before = layouts[wt].window(w).unwrap().clone();
+            let r = expect(layouts[wt].next_layout(w), None);
+            let after = layouts[wt].window(w).unwrap();
+            assert_eq!(after.root.leaves(), before.root.leaves());
+            let (mut now, mut was) = (dividers(&after.root), dividers(&before.root));
+            now.sort();
+            was.sort();
+            assert_eq!(now, was);
+            assert_eq!(after.root == before.root, was.is_empty());
             assert_eq!(after.selected, before.selected);
             assert!(!after.zoomed);
             r
@@ -1038,6 +1059,154 @@ fn rotating_moves_every_pane_one_place() {
     let same = l.clone();
     l.rotate_panes(w, true).unwrap();
     assert_eq!(l, same);
+}
+
+/// The tree as text: `|` beside, `/` stacked.
+fn drawn(node: &Node) -> String {
+    match node {
+        Node::Leaf { pane: p, .. } => (1..=9)
+            .find(|n| pane(*n) == *p)
+            .map_or("?".into(), |n| n.to_string()),
+        Node::Split {
+            axis,
+            first,
+            second,
+            ..
+        } => {
+            let line = match axis {
+                Axis::LeftRight => '|',
+                Axis::TopBottom => '/',
+            };
+            format!("({}{line}{})", drawn(first), drawn(second))
+        }
+    }
+}
+
+fn steps(l: &mut WorktreeLayout, w: WindowId, n: usize) -> Vec<String> {
+    (0..n)
+        .map(|_| {
+            l.next_layout(w).unwrap();
+            l.validate().unwrap();
+            drawn(&l.window(w).unwrap().root)
+        })
+        .collect()
+}
+
+/// Every pane beside the ones before it, each split half of the last.
+fn columns(n: u128) -> Node {
+    (1..n).rev().fold(leaf(n), |rest, at| {
+        split(at, Axis::LeftRight, 500, leaf(at), rest)
+    })
+}
+
+#[test]
+fn next_layout_goes_through_the_presets_and_round() {
+    let cycles: [(u128, &[&str]); 4] = [
+        (2, &["(1/2)", "(1|2)"]),
+        (
+            3,
+            &[
+                "(1/(2/3))",
+                "(1|(2/3))",
+                "(1/(2|3))",
+                "((1|2)/3)",
+                "(1|(2|3))",
+            ],
+        ),
+        (
+            4,
+            &[
+                "((1/2)/(3/4))",
+                "(1|(2/(3/4)))",
+                "(1/(2|(3|4)))",
+                "((1|2)/(3|4))",
+                "((1|2)|(3|4))",
+            ],
+        ),
+        (
+            5,
+            &[
+                "((1/2)/(3/(4/5)))",
+                "(1|((2/3)/(4/5)))",
+                "(1/((2|3)|(4|5)))",
+                "((1|(2|3))/(4|5))",
+                "((1|2)|(3|(4|5)))",
+            ],
+        ),
+    ];
+    for (n, cycle) in cycles {
+        let (mut l, w) = window_of(columns(n), B);
+        let before = l.window(w).unwrap().clone();
+        assert_eq!(steps(&mut l, w, cycle.len()), cycle, "{n} panes");
+        let once = l.window(w).unwrap().clone();
+        assert_eq!(steps(&mut l, w, cycle.len()), cycle, "{n} panes again");
+        let after = l.window(w).unwrap();
+        assert_eq!(after.root.rects(), once.root.rects(), "the same shares");
+        assert_eq!(after.root.leaves(), before.root.leaves());
+        assert_eq!(after.selected, pane(B));
+        let mut distinct = cycle.to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), cycle.len());
+    }
+}
+
+#[test]
+fn layout_presets_share_the_tab() {
+    // In percent of the tab.
+    let sizes = |l: &WorktreeLayout, w| -> Vec<(u128, u128)> {
+        let part = |a, b| (b - a) * 100 / Rect::UNIT;
+        (l.window(w).unwrap().root.rects().into_iter())
+            .map(|(_, r)| (part(r.x0, r.x1), part(r.y0, r.y1)))
+            .collect()
+    };
+    let (mut l, w) = window_of(columns(4), A);
+    for expected in [
+        [(100, 25); 4],
+        [(60, 100), (40, 33), (40, 33), (40, 33)],
+        [(100, 60), (33, 40), (33, 40), (33, 40)],
+        [(50, 50); 4],
+        [(25, 100); 4],
+    ] {
+        l.next_layout(w).unwrap();
+        assert_eq!(sizes(&l, w), expected);
+    }
+}
+
+#[test]
+fn next_layout_keeps_two_panes_shares() {
+    for (was, now) in [
+        (Axis::TopBottom, Axis::LeftRight),
+        (Axis::LeftRight, Axis::TopBottom),
+    ] {
+        let (mut l, w) = window_of(split(1, was, 300, leaf(A), leaf(B)), B);
+        l.set_zoom(w, true).unwrap();
+        l.next_layout(w).unwrap();
+        let win = l.window(w).unwrap();
+        assert_eq!(win.root, split(1, now, 300, leaf(A), leaf(B)));
+        assert_eq!(win.selected, pane(B));
+        assert!(!win.zoomed, "as a swap, so the change shows");
+    }
+}
+
+#[test]
+fn next_layout_reads_the_tree_and_not_its_shares() {
+    // Main left with both dividers dragged goes on to main top.
+    let right = split(2, Axis::TopBottom, 800, leaf(B), leaf(C));
+    let (mut l, w) = window_of(split(1, Axis::LeftRight, 200, leaf(A), right), A);
+    assert_eq!(steps(&mut l, w, 1), ["(1/(2|3))"]);
+
+    // A | (B / (C | D)) is no preset.
+    let inner = split(3, Axis::LeftRight, 500, leaf(C), leaf(D));
+    let right = split(2, Axis::TopBottom, 500, leaf(B), inner);
+    let (mut l, w) = window_of(split(1, Axis::LeftRight, 500, leaf(A), right), C);
+    assert_eq!(steps(&mut l, w, 1), ["((1|2)|(3|4))"]);
+    assert_eq!(l.window(w).unwrap().selected, pane(C));
+
+    let (mut l, w) = window_of(leaf(A), A);
+    let same = l.clone();
+    l.next_layout(w).unwrap();
+    assert_eq!(l, same, "one pane has nothing to arrange");
 }
 
 fn three_tabs() -> (WorktreeLayout, [WindowId; 3]) {

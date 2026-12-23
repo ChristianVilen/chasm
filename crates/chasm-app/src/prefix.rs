@@ -102,6 +102,8 @@ pub enum Cmd {
     Swap(Direction),
     /// Moves every pane of the tab one place on in cycle order.
     RotatePanes,
+    /// Rearranges the tab's panes as the next preset layout, wrapping.
+    NextLayout,
     /// Moves the nearest divider of that direction's axis that way.
     Resize(Direction),
     /// Shows the worktree's popup shell, or hides it.
@@ -401,6 +403,7 @@ const GROUPS: &[(&str, &[Row])] = &[
                 "resize…",
             )
             .needs(Needs::Panes),
+            row(&["next-layout"], &["."], "next layout").needs(Needs::Panes),
             row(&["close-pane"], &["x"], "close pane").needs(Needs::Closes),
         ],
     ),

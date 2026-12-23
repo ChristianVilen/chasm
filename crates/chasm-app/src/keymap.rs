@@ -619,6 +619,7 @@ impl Cmd {
             "swap-up" => Swap(Up),
             "swap-right" => Swap(Right),
             "rotate-panes" => RotatePanes,
+            "next-layout" => NextLayout,
             "resize-left" => Resize(Left),
             "resize-down" => Resize(Down),
             "resize-up" => Resize(Up),

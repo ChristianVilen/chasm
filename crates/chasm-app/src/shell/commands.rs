@@ -291,6 +291,7 @@ impl Shell {
             | Cmd::SwapCycle { .. }
             | Cmd::Swap(_)
             | Cmd::RotatePanes
+            | Cmd::NextLayout
             | Cmd::Resize(_) => self.tab_blocked(cmd, cx),
             _ => None,
         }
@@ -322,6 +323,7 @@ impl Shell {
             | Cmd::SwapCycle { .. }
             | Cmd::Swap(_)
             | Cmd::RotatePanes
+            | Cmd::NextLayout
             | Cmd::Resize(_)
                 if !matches!(root, Node::Split { .. }) =>
             {
@@ -775,5 +777,57 @@ pub(super) fn swap_with(root: &Node, pane: PaneId, cmd: Cmd) -> Option<PaneId> {
         Cmd::Swap(direction) => root.neighbour(pane, direction),
         Cmd::SwapCycle { forward } => root.cycle(pane, forward).filter(|to| *to != pane),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::Action;
+    use chasm_protocol::layout::{Axis, LayoutAction, LayoutRev, Side, WorktreeLayout};
+    use gpui::TestAppContext;
+
+    use super::super::tests::{id, last_acted, serve_chats};
+    use super::super::worktree_tests::{Start, repo, shown, workspace};
+    use super::*;
+
+    #[gpui::test]
+    fn next_layout_needs_a_split(cx: &mut TestAppContext) {
+        let (shell, cx) = shown(cx, Start::Placed);
+        let tab = id(10);
+        let agent = |n| Binding::Agent { session: id(n) };
+        let mut layout = WorktreeLayout::new(repo(), LayoutRev(2));
+        layout
+            .open_window(tab, id(11), agent(0), None, true)
+            .unwrap();
+        let mut run = |layout: &WorktreeLayout| {
+            workspace(cx, layout.clone());
+            serve_chats(cx);
+            let blocked = shell.read_with(cx, |s, cx| s.blocked(Cmd::NextLayout, cx));
+            shell.update_in(cx, |s, window, cx| s.run(Cmd::NextLayout, window, cx));
+            cx.run_until_parked();
+            let sent = last_acted(cx, |a| {
+                matches!(a, Action::Layout(LayoutAction::NextLayout { .. }))
+            });
+            (blocked, sent.map(|(_, action)| action))
+        };
+        assert_eq!(
+            run(&layout),
+            (Some("This window has one pane".into()), None)
+        );
+
+        let (axis, side) = (Axis::TopBottom, Side::After);
+        layout
+            .split(tab, id(11), id(12), id(13), agent(1), axis, side)
+            .unwrap();
+        // A zoomed tab unzooms, as it does for a swap.
+        layout.set_zoom(tab, true).unwrap();
+        layout.rev = LayoutRev(3);
+        let (blocked, sent) = run(&layout);
+        assert_eq!(blocked, None);
+        let Some(Action::Layout(LayoutAction::NextLayout { target, window })) = sent else {
+            panic!("not sent: {sent:?}");
+        };
+        assert_eq!(window, tab);
+        assert_eq!(target.base_rev, Some(LayoutRev(3)));
     }
 }

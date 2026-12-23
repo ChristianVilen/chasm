@@ -974,6 +974,11 @@ pub(crate) fn decide(
                 .map(|()| None)
                 .map_err(layout_rejection))
         }),
+        LayoutAction::NextLayout { target, window } => edit(tx, target, |l| {
+            Ok(l.next_layout(*window)
+                .map(|()| None)
+                .map_err(layout_rejection))
+        }),
         LayoutAction::MoveTab {
             target,
             window,

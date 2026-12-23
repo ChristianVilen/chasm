@@ -162,6 +162,88 @@ pub enum Node {
     },
 }
 
+/// A tree without its panes and shares. Splits of one axis nested in each
+/// other are one row, so three equal columns are the same however they
+/// were split.
+#[derive(PartialEq, Eq)]
+enum Arrangement {
+    Pane,
+    Row(Axis, Vec<Arrangement>),
+}
+
+/// The first pane's share of the tab in the main-left and main-top presets.
+const MAIN_SHARE: Ratio = Ratio(600);
+
+/// Joins `parts` along `axis` in equal shares, taking a divider for each
+/// split. Halving keeps the tree shallow and every ratio in range.
+fn evenly(
+    axis: Axis,
+    mut parts: Vec<Node>,
+    dividers: &mut impl Iterator<Item = DividerId>,
+) -> Node {
+    let n = parts.len();
+    if n == 1 {
+        return parts.remove(0);
+    }
+    let rest = parts.split_off(n / 2);
+    Node::Split {
+        divider: dividers.next().expect("one divider fewer than leaves"),
+        axis,
+        ratio: Ratio::clamped((n / 2 * 1000 / n) as i32),
+        first: Box::new(evenly(axis, parts, dividers)),
+        second: Box::new(evenly(axis, rest, dividers)),
+    }
+}
+
+/// The presets [`WorktreeLayout::next_layout`] goes through, for two or
+/// more `leaves` and one divider fewer: side by side, stacked, main left,
+/// main top and grid, without those that come out as an earlier one.
+fn presets(leaves: &[Node], dividers: &[DividerId]) -> Vec<Node> {
+    use Axis::{LeftRight, TopBottom};
+    let even = |axis| evenly(axis, leaves.to_vec(), &mut dividers.iter().copied());
+    let main = |axis, others| {
+        let mut dividers = dividers.iter().copied();
+        Node::Split {
+            divider: dividers.next().expect("two leaves have a divider"),
+            axis,
+            ratio: MAIN_SHARE,
+            first: Box::new(leaves[0].clone()),
+            second: Box::new(evenly(others, leaves[1..].to_vec(), &mut dividers)),
+        }
+    };
+    let grid = || {
+        // At least as many columns as rows, and the first rows are the
+        // fuller ones.
+        let n = leaves.len();
+        let columns = (1..).find(|c| c * c >= n).expect("some square is larger");
+        let rows = n.div_ceil(columns);
+        let mut dividers = dividers.iter().copied();
+        let mut left = leaves;
+        let rows = (0..rows)
+            .map(|row| {
+                let (these, rest) = left.split_at(left.len().div_ceil(rows - row));
+                left = rest;
+                evenly(LeftRight, these.to_vec(), &mut dividers)
+            })
+            .collect();
+        evenly(TopBottom, rows, &mut dividers)
+    };
+    let mut out: Vec<Node> = Vec::new();
+    for preset in [
+        even(LeftRight),
+        even(TopBottom),
+        main(LeftRight, TopBottom),
+        main(TopBottom, LeftRight),
+        grid(),
+    ] {
+        let arrangement = preset.arrangement();
+        if out.iter().all(|p| p.arrangement() != arrangement) {
+            out.push(preset);
+        }
+    }
+    out
+}
+
 /// A window's place in a logical square of side [`Rect::UNIT`]. Every split
 /// cuts its rectangle at an exact integer, both children share the cut, and
 /// the leaves of a tree tile the square.
@@ -295,6 +377,28 @@ impl Node {
                 first.binding(pane).or_else(|| second.binding(pane))
             }
         }
+    }
+
+    /// How the splits arrange the leaves, whichever panes, shares and
+    /// nesting they have.
+    fn arrangement(&self) -> Arrangement {
+        let Node::Split {
+            axis,
+            first,
+            second,
+            ..
+        } = self
+        else {
+            return Arrangement::Pane;
+        };
+        let mut parts = Vec::new();
+        for half in [first, second] {
+            match half.arrangement() {
+                Arrangement::Row(a, inner) if a == *axis => parts.extend(inner),
+                part => parts.push(part),
+            }
+        }
+        Arrangement::Row(*axis, parts)
     }
 
     /// Splits on the longest way from here to a leaf.
@@ -1057,6 +1161,37 @@ impl WorktreeLayout {
         Ok(())
     }
 
+    /// Rearranges all of `window`'s panes as the preset after the one they
+    /// are in, wrapping: side by side, stacked, main left, main top, then
+    /// grid. Presets that look the same for the number of panes count
+    /// once, so two panes only alternate between the first two. The preset
+    /// they are in is told by how the splits lie, whatever the shares;
+    /// panes in none go to the first. Leaf order and the selection stay,
+    /// two panes keep their shares, and the window unzooms.
+    pub fn next_layout(&mut self, window: WindowId) -> Result<()> {
+        let w = self.window_mut(window)?;
+        let Node::Split { ratio, .. } = w.root else {
+            return Ok(());
+        };
+        let mut leaves = Vec::new();
+        w.root.visit(&mut |leaf| leaves.push(leaf.clone()));
+        let mut dividers = Vec::new();
+        w.root.each_divider(&mut |d| dividers.push(d));
+        let mut presets = presets(&leaves, &dividers);
+        let now = w.root.arrangement();
+        let next = (presets.iter())
+            .position(|p| p.arrangement() == now)
+            .map_or(0, |at| (at + 1) % presets.len());
+        w.root = presets.swap_remove(next);
+        if leaves.len() == 2
+            && let Node::Split { ratio: r, .. } = &mut w.root
+        {
+            *r = ratio;
+        }
+        w.zoomed = false;
+        Ok(())
+    }
+
     pub fn set_ratio(&mut self, window: WindowId, divider: DividerId, ratio: Ratio) -> Result<()> {
         let w = self.window_mut(window)?;
         *w.root.ratio_mut(divider).ok_or(LayoutError::NotFound)? = ratio;
@@ -1247,6 +1382,12 @@ pub enum LayoutAction {
         target: LayoutTarget,
         window: WindowId,
         forward: bool,
+    },
+    /// Rearranges the window's panes as the next preset layout; see
+    /// [`WorktreeLayout::next_layout`].
+    NextLayout {
+        target: LayoutTarget,
+        window: WindowId,
     },
     /// Moves the window in front of `before`, or to the end.
     MoveTab {

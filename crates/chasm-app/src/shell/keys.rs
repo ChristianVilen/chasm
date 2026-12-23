@@ -678,6 +678,16 @@ impl Shell {
                     );
                 }
             }
+            Cmd::NextLayout => {
+                if matches!(root, Node::Split { .. }) {
+                    // Only the panes on screen are rearranged.
+                    self.layout_pinned(
+                        LayoutAction::NextLayout { target, window: id },
+                        tab.rev,
+                        cx,
+                    );
+                }
+            }
             Cmd::Resize(direction) => self.resize(&tab, direction, cx),
             _ => {}
         }

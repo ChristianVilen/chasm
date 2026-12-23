@@ -318,6 +318,7 @@ fn record(action: &LayoutAction) -> Record {
         | LayoutAction::SetRatio { target, .. }
         | LayoutAction::SwapPanes { target, .. }
         | LayoutAction::RotatePanes { target, .. }
+        | LayoutAction::NextLayout { target, .. }
         | LayoutAction::MoveTab { target, .. } => Record::Worktree(target.worktree.clone()),
     }
 }
@@ -382,6 +383,7 @@ fn set_base(action: &mut LayoutAction, rev: Option<LayoutRev>) {
         | LayoutAction::SetRatio { target, .. }
         | LayoutAction::SwapPanes { target, .. }
         | LayoutAction::RotatePanes { target, .. }
+        | LayoutAction::NextLayout { target, .. }
         | LayoutAction::MoveTab { target, .. } => target.base_rev = rev,
     }
 }

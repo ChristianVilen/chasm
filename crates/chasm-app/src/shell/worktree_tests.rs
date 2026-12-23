@@ -32,7 +32,7 @@ fn on_github(mut row: Row) -> Row {
     row
 }
 
-fn repo() -> WorktreeRef {
+pub(super) fn repo() -> WorktreeRef {
     WorktreeRef {
         project: ProjectId("p".into()),
         path: "/repo".into(),
@@ -149,7 +149,7 @@ fn done(created: Option<Created>) -> ActResult {
     }
 }
 
-fn workspace(cx: &mut VisualTestContext, layout: WorktreeLayout) {
+pub(super) fn workspace(cx: &mut VisualTestContext, layout: WorktreeLayout) {
     let rev = layout.rev;
     let selected = WorkspaceSelection {
         rev,

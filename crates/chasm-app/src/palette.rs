@@ -337,6 +337,12 @@ const SPECS: &[Spec] = &[
         "move reorder shift cycle",
     ),
     spec(
+        "next-layout",
+        "Next layout",
+        Group::Panes,
+        "split turn vertical horizontal side by side stacked main grid arrange direction",
+    ),
+    spec(
         "resize-left",
         "Move the divider left",
         Group::Panes,

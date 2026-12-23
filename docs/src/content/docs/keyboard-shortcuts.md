@@ -51,8 +51,11 @@ If you prefer direct shortcuts only, you can disable the prefix key by setting `
 | Next / previous pane | `o` (next) | `⌥⌘]` / `⌥⌘[` | `Ctrl+Shift+PgDn` / `Ctrl+Shift+PgUp` |
 | Move / swap pane | `m` then `h`/`j`/`k`/`l` (or `{` / `}`) | `⌥⇧⌘Arrows` | - |
 | Resize pane | `r` then `h`/`j`/`k`/`l` (or arrows) | `⌃⇧⌘Arrows` | - |
+| Next layout | `.` | - | - |
 | Zoom / unzoom pane | `z` | `⌃⌘Z` or `⇧⌘↩` | `Ctrl+Shift+Enter` |
 | Close pane | `x` | `⌘W` | `Ctrl+Shift+W` |
+
+**Next layout** rearranges all panes in the tab, stepping through side by side, stacked, main left (a large first pane with the others stacked beside it), main top and grid. With two panes, it switches between side by side and stacked and keeps their sizes. Panes keep their order, and a zoomed pane is unzoomed.
 
 ## Tabs (windows)
 
