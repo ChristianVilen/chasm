@@ -74,9 +74,16 @@ class Project:
         return sorted(self.git("status", "--porcelain=v1").splitlines())
 
     def tree(self):
-        """Everything in the worktree but git's own, with its content."""
-        return {str(p.relative_to(self.path)): p.read_bytes()
-                for p in self.path.rglob("*") if p.is_file() and p.name != ".git"}
+        """Everything in the worktree but git's own, with its content. A
+        file git takes away while this looks isn't in it."""
+        found = {}
+        for p in self.path.rglob("*"):
+            if p.name != ".git" and p.is_file():
+                try:
+                    found[str(p.relative_to(self.path))] = p.read_bytes()
+                except FileNotFoundError:
+                    pass
+        return found
 
     def eventually(self, holds, what, timeout=15):
         """Waits until `holds()`, as git is asked again."""
