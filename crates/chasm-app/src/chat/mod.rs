@@ -15,6 +15,7 @@
 
 mod activation;
 mod agent_report;
+mod agent_setup;
 #[cfg(test)]
 mod anchoring;
 mod approval;
@@ -292,6 +293,13 @@ pub struct ChatView {
     /// chasmd is looking again at which harnesses can run, for the blank
     /// chat's Recheck.
     rechecking: bool,
+    /// No agent could run here since the chat opened, and the session
+    /// hasn't been given the first that can.
+    awaits_agent: bool,
+    /// The agent whose setup command was copied last.
+    setup_copied: Option<chasm_model::Harness>,
+    /// Whether the window was active when last told.
+    window_was_active: bool,
     /// `None` until the `Index` lists the session.
     facts: Option<Facts>,
     /// The lease on the main transcript.
@@ -474,6 +482,18 @@ pub struct SignIn {
 }
 
 impl EventEmitter<SignIn> for ChatView {}
+
+/// The chat asks its host to put `command`, which installs `harness`, in a
+/// popup over `worktree` for the user to run, after which chasmd checks
+/// again which harnesses can run.
+pub struct InstallAgent {
+    pub worktree: chasm_protocol::WorktreeRef,
+    pub cwd: String,
+    pub harness: chasm_model::Harness,
+    pub command: String,
+}
+
+impl EventEmitter<InstallAgent> for ChatView {}
 
 /// The chat asks its host to show another agent's session: the sender of
 /// a prompt that came from that agent.
@@ -812,6 +832,9 @@ impl ChatView {
             start_defaults: HashMap::new(),
             handed: settings::Handed::default(),
             rechecking: false,
+            awaits_agent: false,
+            setup_copied: None,
+            window_was_active: window.is_window_active(),
             facts: None,
             main,
             model: ChatModel::default(),
@@ -921,6 +944,7 @@ impl ChatView {
             }
             cx.notify();
         }
+        self.follow_setup(cx);
         // A session the draft mentions may have a new title or place.
         if chasm_model::may_mention_session(self.editor.read(cx).text()) {
             self.paint_mentions(cx);
@@ -1133,6 +1157,7 @@ impl ChatView {
             .update(cx, |editor, cx| editor.set_read_only(locked, cx));
         self.complete(true, cx);
         self.restore_worktree_form(cx);
+        self.follow_setup(cx);
         cx.notify();
     }
 

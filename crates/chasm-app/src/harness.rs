@@ -145,12 +145,7 @@ pub fn unavailable(harness: Harness, availability: &Availability) -> Option<(Str
     };
     Some(match availability {
         Availability::Ready {} => return None,
-        Availability::Missing { path } if path.is_empty() => {
-            (format!("{name} isn't installed"), install.to_owned())
-        }
-        Availability::Missing { .. } => {
-            (format!("{name} isn't on chasmd's PATH"), install.to_owned())
-        }
+        Availability::Missing { .. } => (format!("{name} isn't installed"), install.to_owned()),
         Availability::Unavailable { reason } => (reason.clone(), String::new()),
         Availability::SignedOut { .. } => (
             format!("{name} isn't signed in"),
@@ -187,6 +182,44 @@ pub fn sign_in_command(rows: &[HarnessRow], harness: Harness) -> String {
         .find(|r| r.harness == harness && !r.sign_in.is_empty())
         .map(|r| r.sign_in.clone())
         .unwrap_or_else(|| harness.sign_in_command(harness.as_str()))
+}
+
+/// The command its maker gives to install `harness` on macOS and Linux.
+pub fn install_command(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
+        Harness::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+        Harness::Pi => "curl -fsSL https://pi.dev/install.sh | sh",
+        Harness::Agy => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        Harness::OpenCode => "curl -fsSL https://opencode.ai/v2/install | bash",
+    }
+}
+
+/// Its maker's instructions to install `harness`.
+pub fn install_guide(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => "https://code.claude.com/docs/en/setup",
+        Harness::Codex => "https://github.com/openai/codex",
+        Harness::Pi => "https://pi.dev",
+        Harness::Agy => "https://antigravity.google/docs/cli/getting-started",
+        Harness::OpenCode => "https://opencode.ai/docs",
+    }
+}
+
+/// A command for any POSIX or fish shell that shows `command` as typed at
+/// a prompt and runs it once the user presses Enter. It fails if any part
+/// of a pipeline does, where there is a bash to tell: a download that
+/// failed would otherwise pass for an install.
+pub fn typed_in(command: &str) -> String {
+    const SCRIPT: &str = r#"printf "Press Enter to run this, or Ctrl-C to cancel.\n\n\$ %s" "$1"
+stty -echo 2>/dev/null
+read -r _ || exit 130
+stty echo 2>/dev/null
+printf "\n\n"
+if command -v bash >/dev/null 2>&1; then exec bash -o pipefail -c "$1"; fi
+exec sh -c "$1""#;
+    debug_assert!(!command.contains(['\'', '\\']), "{command}");
+    format!("sh -c '{SCRIPT}' sh '{command}'")
 }
 
 #[cfg(test)]
@@ -315,5 +348,48 @@ mod tests {
         // A hidden harness only when nothing offered can run.
         let only_agy = rows(&[Harness::Agy]);
         assert_eq!(pick(&only_agy, None, Some(order)), (Harness::Agy, None));
+    }
+
+    /// What `typed_in` prints and whether it succeeds, with `input` typed.
+    #[cfg(unix)]
+    fn run_typed_in(command: &str, input: &str) -> (String, Option<i32>) {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", &typed_in(command)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        (String::from_utf8(out.stdout).unwrap(), out.status.code())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_typed_in_command_shows_and_waits_for_enter() {
+        let (out, status) = run_typed_in("echo in | tr a-z A-Z", "");
+        assert!(out.ends_with("$ echo in | tr a-z A-Z"), "{out}");
+        assert_eq!(status, Some(130), "left without Enter, it is cancelled");
+        let (out, status) = run_typed_in("echo in | tr a-z A-Z", "\n");
+        assert!(out.ends_with("A-Z\n\nIN\n"), "{out}");
+        assert_eq!(status, Some(0));
+        // A failed download isn't an install.
+        if std::path::Path::new("/bin/bash").exists() {
+            assert_ne!(run_typed_in("false | sh", "\n").1, Some(0));
+        }
+    }
+
+    #[test]
+    fn install_commands_can_be_typed_in() {
+        for h in Harness::ALL {
+            let command = install_command(h);
+            assert!(command.starts_with("curl -fsSL https://"), "{command}");
+            assert!(typed_in(command).ends_with(&format!("sh '{command}'")));
+            assert!(install_guide(h).starts_with("https://"));
+        }
     }
 }

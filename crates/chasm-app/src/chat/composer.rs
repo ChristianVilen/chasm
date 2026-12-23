@@ -2112,6 +2112,9 @@ impl ChatView {
                         "Write the first prompt while the branch opens"
                     })
                 }
+                None if self.needs_agent(cx) => {
+                    SharedString::from("Write the first prompt while you set up")
+                }
                 None => self.placeholder(follow_up, cx),
             }
         };

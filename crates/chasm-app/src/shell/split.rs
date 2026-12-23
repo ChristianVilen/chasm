@@ -425,21 +425,15 @@ impl Shell {
                 chasm_model::Harness::Pi => "Pi · type /login to sign in".to_owned(),
                 h => format!("Sign in to {}", h.display_name()),
             };
-            this.edit_popup = Some(super::edit::EditPopup {
-                worktree: sign_in.worktree.clone(),
-                run: super::command_popup::PopupCommand {
-                    name,
-                    command: sign_in.command.clone(),
-                    dir: Some(chasm_config::Dir::Path(sign_in.cwd.clone())),
-                    env: Vec::new(),
-                    size: chasm_config::SizeSpec::Preset(
-                        chasm_config::POPUP_SHELL_PRESET.to_owned(),
-                    ),
-                    paste: chasm_config::Paste::Paste,
-                    recheck: true,
-                },
-            });
-            cx.notify();
+            let (worktree, cwd) = (sign_in.worktree.clone(), sign_in.cwd.clone());
+            this.agent_popup(worktree, cwd, name, sign_in.command.clone(), cx);
+        })
+        .detach();
+        cx.subscribe(&chat, |this, _, install: &chat::InstallAgent, cx| {
+            let name = format!("Install {}", install.harness.display_name());
+            let command = crate::harness::typed_in(&install.command);
+            let (worktree, cwd) = (install.worktree.clone(), install.cwd.clone());
+            this.agent_popup(worktree, cwd, name, command, cx);
         })
         .detach();
         cx.subscribe(&chat, |this, _, open: &chat::OpenCommand, cx| {

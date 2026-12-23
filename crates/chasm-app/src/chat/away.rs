@@ -46,6 +46,7 @@ impl ChatView {
         if !window.is_window_active() || !window.is_visible() {
             self.leave_transcript(cx);
         }
+        self.recheck_on_return(window, cx);
         cx.notify();
     }
 

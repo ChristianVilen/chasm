@@ -350,6 +350,32 @@ impl Shell {
         self.focus_selected = true;
     }
 
+    /// Runs `command`, which sets an agent up, in a popup over `worktree`
+    /// once the window is at hand; chasmd then checks again which agents
+    /// can run.
+    pub(super) fn agent_popup(
+        &mut self,
+        worktree: chasm_protocol::WorktreeRef,
+        cwd: String,
+        name: String,
+        command: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_popup = Some(EditPopup {
+            worktree,
+            run: super::command_popup::PopupCommand {
+                name,
+                command,
+                dir: Some(chasm_config::Dir::Path(cwd)),
+                env: Vec::new(),
+                size: chasm_config::SizeSpec::Preset(chasm_config::POPUP_SHELL_PRESET.to_owned()),
+                paste: chasm_config::Paste::Paste,
+                recheck: true,
+            },
+        });
+        cx.notify();
+    }
+
     /// Opens the editor waiting for a popup, now that the window is at
     /// hand.
     pub(super) fn open_edit_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {

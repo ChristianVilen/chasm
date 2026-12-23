@@ -778,6 +778,138 @@ fn a_session_whose_agent_cant_run_offers_no_settings_and_doesnt_send(cx: &mut Te
     assert_eq!(sends(cx), ["fix the lexer"]);
 }
 
+/// Coming back to the window looks again for agents, only while the chat
+/// waits for a first one.
+#[gpui::test]
+fn coming_back_to_the_window_looks_again_for_a_first_agent(cx: &mut TestAppContext) {
+    use chasm_model::Harness;
+    use chasm_protocol::{Action, Availability, HarnessRow};
+    let (chat, cx) = asked(cx, live(1, ""));
+    let rechecks = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            (SyncHub::global(cx).read(cx).acted().iter())
+                .filter(|(_, a)| matches!(a, Action::RecheckHarnesses {}))
+                .count()
+        })
+    };
+    let come_back = |claude: Availability, cx: &mut VisualTestContext| {
+        chat.update(cx, |chat, _| {
+            let mut facts = facts(Harness::Claude, "/repo".into());
+            facts.blank = true;
+            facts.harnesses = vec![HarnessRow {
+                harness: Harness::Claude,
+                availability: claude,
+                sign_in: String::new(),
+            }];
+            chat.facts = Some(facts);
+        });
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    };
+    let before = rechecks(cx);
+    come_back(Availability::Ready {}, cx);
+    assert_eq!(rechecks(cx), before);
+    come_back(Availability::SignedOut {}, cx);
+    assert_eq!(rechecks(cx), before + 1);
+    assert!(!chat.read_with(cx, |chat, _| chat.rechecking), "quietly");
+}
+
+/// While no agent can run, the composer offers each its setup and keeps
+/// what is typed; the first that can run then takes the session.
+#[gpui::test]
+fn a_first_agent_is_set_up_from_the_composer(cx: &mut TestAppContext) {
+    use super::super::agent_setup::Step;
+    use chasm_model::Harness;
+    use chasm_protocol::{Action, Availability, HarnessRow};
+    let (chat, cx) = asked(cx, live(1, "fix the lexer"));
+    let installs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sign_ins = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    chat.update(cx, |_, cx| {
+        let (installs, sign_ins) = (installs.clone(), sign_ins.clone());
+        cx.subscribe_self(move |_, e: &super::super::InstallAgent, _| {
+            installs.borrow_mut().push((e.harness, e.command.clone()));
+        })
+        .detach();
+        cx.subscribe_self(move |_, e: &super::super::SignIn, _| {
+            sign_ins.borrow_mut().push(e.harness);
+        })
+        .detach();
+    });
+    let set = |codex: Availability, folder: bool, cx: &mut VisualTestContext| {
+        chat.update(cx, |chat, cx| {
+            let mut facts = facts(Harness::Claude, "/repo".into());
+            facts.blank = true;
+            facts.worktree = folder.then(|| {
+                let at = chasm_protocol::WorktreeRef {
+                    project: chasm_protocol::ProjectId("p".into()),
+                    path: "/repo".into(),
+                };
+                (at, None)
+            });
+            facts.harnesses = (Harness::ALL.into_iter())
+                .map(|harness| HarnessRow {
+                    harness,
+                    availability: match harness {
+                        Harness::Codex => codex.clone(),
+                        _ => Availability::Missing {
+                            path: "/usr/bin".into(),
+                        },
+                    },
+                    sign_in: String::new(),
+                })
+                .collect();
+            chat.facts = Some(facts);
+            chat.follow_setup(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let take = |harness, step: Step, cx: &mut VisualTestContext| {
+        chat.update(cx, |chat, cx| chat.take_setup_step(harness, &step, cx));
+        cx.run_until_parked();
+    };
+    set(Availability::SignedOut {}, true, cx);
+    assert!(chat.read_with(cx, |chat, cx| chat.needs_agent(cx)));
+    take(Harness::Pi, Step::Install, cx);
+    take(Harness::Codex, Step::SignIn, cx);
+    assert_eq!(
+        *installs.borrow(),
+        [(
+            Harness::Pi,
+            crate::harness::install_command(Harness::Pi).to_owned()
+        )]
+    );
+    assert_eq!(*sign_ins.borrow(), [Harness::Codex]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(sends(cx), Vec::<String>::new());
+
+    // With no folder to open a terminal in, the command is copied.
+    set(Availability::SignedOut {}, false, cx);
+    take(Harness::Pi, Step::Install, cx);
+    assert_eq!(installs.borrow().len(), 1);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(crate::harness::install_command(Harness::Pi))
+    );
+
+    set(Availability::Ready {}, true, cx);
+    assert!(!chat.read_with(cx, |chat, cx| chat.needs_agent(cx)));
+    let set_to: Vec<_> = cx.update(|_, cx| {
+        (SyncHub::global(cx).read(cx).acted().iter())
+            .filter_map(|(_, a)| match a {
+                Action::SetHarness { harness, .. } => Some(*harness),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(set_to, [Harness::Codex]);
+    assert_eq!(
+        chat.read_with(cx, |chat, cx| chat.draft_text(cx)),
+        "fix the lexer"
+    );
+}
+
 /// `/login` signs in to the session's agent in a terminal instead of going
 /// to the agent, whose own `/login` needs its terminal interface; it does
 /// so while the agent can't run, which is when it is needed.

@@ -10,8 +10,8 @@ use gpui::{AnyElement, App, Context, Div, SharedString, div, prelude::*};
 
 use super::ChatView;
 use super::facts::{Facts, Place};
-use super::ui::{Cap, kbd, text_button};
-use crate::harness::{CHOICES, FALLBACKS, mark, next_choice, offered, pick, unavailable};
+use super::ui::{Cap, kbd};
+use crate::harness::{CHOICES, mark, next_choice, offered, pick, unavailable};
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
 use crate::style;
@@ -381,106 +381,6 @@ impl ChatView {
         )
     }
 
-    /// When no harness can run in the session's profile: each Chasm can
-    /// run and why it can't, with Recheck, which asks chasmd to look
-    /// again.
-    fn setup_note(&self, facts: &Facts, can_act: bool, cx: &Context<Self>) -> Option<Div> {
-        if CHOICES.into_iter().any(|h| facts.availability(h).ready()) {
-            return None;
-        }
-        let rows = FALLBACKS.into_iter().filter_map(|h| {
-            let availability = facts.availability(h);
-            let (reason, _) = unavailable(h, &availability)?;
-            let sign_in = matches!(availability, Availability::SignedOut { .. })
-                .then(|| self.sign_in_button(format!("blank-sign-in-{}", h.as_str()), h, None, cx));
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S6)
-                    .text_color(style::text2())
-                    .child(mark(h, style::icon::I13, style::text2(), 1.))
-                    .child(h.display_name())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_color(style::faint())
-                            .child(format!("· {reason}")),
-                    )
-                    .children(sign_in),
-            )
-        });
-        // The PATH chasmd looked in, for when the agent is installed
-        // somewhere it doesn't cover.
-        let searched = FALLBACKS
-            .into_iter()
-            .find_map(|h| match facts.availability(h) {
-                Availability::Missing { path } if !path.is_empty() => Some(path),
-                _ => None,
-            });
-        let rechecking = self.rechecking;
-        Some(
-            div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(style::space::S8)
-                .px(style::space::S16)
-                .py(style::space::S8)
-                .border_b_1()
-                .rounded_t(style::radius::R9)
-                .border_color(style::border())
-                .bg(style::mix(style::wait(), 0.05, style::panel()))
-                .ty(style::ty::LABEL)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(style::space::S8)
-                        .text_color(style::wait())
-                        .child(
-                            icon(Icon::Warn, style::icon::I13)
-                                .flex_none()
-                                .text_color(style::wait()),
-                        )
-                        .child(div().flex_1().min_w_0().child(
-                            "No agent can run yet. Install one of these coding agents and sign in \
-                                     to it, then recheck.",
-                        ))
-                        .child(
-                            text_button(
-                                "blank-recheck",
-                                if rechecking { "Checking…" } else { "Recheck" },
-                                can_act && !rechecking,
-                            )
-                            .when(can_act && !rechecking, |b| {
-                                b.on_click(cx.listener(|this, _, _, cx| this.recheck(cx)))
-                            }),
-                        ),
-                )
-                .children(rows)
-                .children(searched.map(|path| {
-                    div()
-                        .min_w_0()
-                        .text_color(style::faint())
-                        .child(format!("Searched PATH: {path}"))
-                })),
-        )
-    }
-
-    /// Asks chasmd to look again at which harnesses can run.
-    fn recheck(&mut self, cx: &mut Context<Self>) {
-        self.rechecking = true;
-        let this = cx.weak_entity();
-        self.hub.update(cx, |hub, _| {
-            hub.act_then(Action::RecheckHarnesses {}, this, |this, _, _, cx| {
-                this.rechecking = false;
-                cx.notify();
-            })
-        });
-        cx.notify();
-    }
-
     /// Why the session's harness can't run, over a transcript it can't go
     /// on from until it can.
     pub(super) fn unavailable_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -601,7 +501,7 @@ impl ChatView {
 
     /// Makes the never-run session start `harness` instead, shown, and
     /// stepped on from by ⇧⇥, until chasmd answers.
-    fn set_harness(&mut self, harness: Harness, cx: &mut Context<Self>) {
+    pub(super) fn set_harness(&mut self, harness: Harness, cx: &mut Context<Self>) {
         let action = Action::SetHarness {
             session: self.session,
             harness,

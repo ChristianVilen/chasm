@@ -102,9 +102,12 @@ export function prepareLab(fixture: string): Lab {
   else die(`CHASM_DEMO_AGY=${env.CHASM_DEMO_AGY}: ready or missing`);
   // fake-claude signed in, or signed out until the app signs it in.
   env.CHASM_DEMO_CLAUDE ||= "ready";
-  if (!["ready", "signed-out"].includes(env.CHASM_DEMO_CLAUDE)) {
-    die(`CHASM_DEMO_CLAUDE=${env.CHASM_DEMO_CLAUDE}: ready or signed-out`);
+  if (!["ready", "signed-out", "missing"].includes(env.CHASM_DEMO_CLAUDE)) {
+    die(`CHASM_DEMO_CLAUDE=${env.CHASM_DEMO_CLAUDE}: ready, signed-out or missing`);
   }
+  // Missing, it is looked for on the demo's PATH, which has none until a
+  // demo puts one in the fixture's bin.
+  if (env.CHASM_DEMO_CLAUDE === "missing") delete env.CHASM_CLAUDE_BIN;
   // Where fake-claude would keep transcripts, away from the real ones.
   env.CLAUDE_CONFIG_DIR = fake;
   // History reads the other harnesses' stores from the fixture too.
@@ -122,6 +125,9 @@ export function prepareLab(fixture: string): Lab {
 }
 
 async function setUp(fixture: string, fake: string, fakeAgy: string): Promise<void> {
+  if (env.CHASM_DEMO_CLAUDE === "missing") {
+    die("CHASM_DEMO_CLAUDE=missing: set up with ready, then start DIR again");
+  }
   // Its agy agents can start only while agy is ready.
   if (env.CHASM_DEMO_AGY !== "ready") {
     die(`CHASM_DEMO_AGY=${env.CHASM_DEMO_AGY}: set up with ready, then start DIR again`);

@@ -138,7 +138,9 @@ still; live dates the sessions relative to now and lets time run.
           CHASM_DEMO_CLAUDE=signed-out signs fake-claude out once the
           fixture is set up: its status check says so and its prompts
           fail as Claude Code's do, until `claude auth login` (Sign in in
-          the app) signs it in. A file DIR/fake/lost-login-N has only the
+          the app) signs it in; missing, on a set-up DIR, has chasmd
+          look for claude on the demo's PATH, which has none until one is
+          put in DIR/bin. A file DIR/fake/lost-login-N has only the
           process that claimed DIR/fake/claimed-N fail so, while the
           status check says it is signed in.
 
