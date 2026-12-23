@@ -1,7 +1,7 @@
 // The lab scenario's fixture: repositories with worktrees, past sessions,
 // stand-ins for what chasmd asks outside itself, and a scripted agent in
 // each worktree.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgentScript, user } from "./agent-script";
 import { seedSubagents } from "./agy-store";
@@ -9,7 +9,8 @@ import { CAUSES, env, linux, root } from "./env";
 import { home } from "./fixture";
 import { writeHistory } from "./history";
 import { die, exit } from "./output";
-import { capture, must, sleep } from "./proc";
+import { capture, must } from "./proc";
+import { appears, write, writeRecord } from "./setup";
 import { basename, quote, values } from "./text";
 
 const PROMPTS = {
@@ -24,8 +25,7 @@ const PROMPTS = {
 };
 
 function writeExecutable(path: string, lines: string[]): void {
-  writeFileSync(path, `#!/usr/bin/env bash\n${lines.join("\n")}\n`);
-  chmodSync(path, 0o700);
+  write(path, `#!/usr/bin/env bash\n${lines.join("\n")}\n`, 0o700);
 }
 
 export interface Lab {
@@ -130,8 +130,7 @@ async function setUp(fixture: string, fake: string, fakeAgy: string): Promise<vo
   writeFileSync(`${fixture}/home/.gitconfig`, "[user]\n\tname = demo\n\temail = demo@example.invalid\n");
   if (linux) {
     // A working turn can stay paused indefinitely on a shared worker.
-    mkdirSync(`${home()}/.config/chasm`, { recursive: true });
-    writeFileSync(`${home()}/.config/chasm/config.yaml`, "power: { keep_awake: off }\n");
+    write(`${home()}/.config/chasm/config.yaml`, "power: { keep_awake: off }\n");
   }
   await repositories(fixture);
   writeHistory(fixture);
@@ -163,7 +162,6 @@ async function repositories(fixture: string): Promise<void> {
     git(repo, "worktree", "add", "-q", "-b", branch, `${fixture}/${name}`);
   await git(acme, "remote", "add", "origin", "git@github.com:acme/acme.git");
   // Answers chasmd's pull request queries about acme's branches.
-  mkdirSync(`${fixture}/bin`, { recursive: true });
   writeExecutable(`${fixture}/bin/gh`, [
     `fixture=${quote(fixture)}`,
     readFileSync(join(import.meta.dir, "fake-gh"), "utf8").trimEnd(),
@@ -185,7 +183,7 @@ async function repositories(fixture: string): Promise<void> {
 /** Writes fake-claude's scripts, one per process in start order. */
 function scripts(fixture: string, fake: string): void {
   const script = new AgentScript();
-  const write = (n: number) => writeFileSync(`${fake}/script-${n}`, script.take());
+  const finish = (n: number) => writeFileSync(`${fake}/script-${n}`, script.take());
   const begin = (session: string, worktree: string, prompt: string) =>
     script.begin(session, `${fixture}/${worktree}`, prompt);
   const PRINT_TODO = "pub fn run() {\n    todo!()\n}";
@@ -300,7 +298,7 @@ function scripts(fixture: string, fake: string): void {
   script.rateLimit({ used: 0.62, resetsIn: 7200 }, { used: 0.18, resetsIn: 432_000 });
   script.endTurn();
   script.directive("eof");
-  write(0);
+  finish(0);
 
   // Working: streams a long reply, a few words at a time.
   begin("9a41d7c2-6e08-4b3f-b215-c7d80e5f1a64", "acme-login", PROMPTS.login);
@@ -321,7 +319,7 @@ function scripts(fixture: string, fake: string): void {
     script.directive("sleep 150");
   }
   script.directive("eof");
-  write(1);
+  finish(1);
 
   // Blocked: asks to run a tool and waits for the answer.
   begin("d25b8f13-47ca-49e6-8a0d-3e6f9b17c258", "acme-sidebar", PROMPTS.sidebar);
@@ -331,7 +329,7 @@ function scripts(fixture: string, fake: string): void {
     request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" }, tool_use_id: "toolu_a1" },
   });
   script.directive("eof");
-  write(2);
+  finish(2);
 
   // Background: a command left running after the turn.
   begin("5e2b9c41-7a3d-4f68-b0e1-9c4d2a7f3b85", "acme-jobs", PROMPTS.jobs);
@@ -348,7 +346,7 @@ function scripts(fixture: string, fake: string): void {
   script.text("The dev server is starting in the background.");
   script.endTurn();
   script.directive("eof");
-  write(3);
+  finish(3);
 
   // Crashed: claude is killed partway through a record, a tool call open.
   begin("b7d41e29-3c8a-4f05-9e6b-2a1f8c5d7e43", "acme-flaky", PROMPTS.flaky);
@@ -356,7 +354,7 @@ function scripts(fixture: string, fake: string): void {
   script.message("msg_c1", { type: "tool_use", id: "toolu_c1", name: "Bash", input: { command: "cargo test" } });
   script.directive(`raw ${JSON.stringify('{"type":"assistant","message":{"id":"msg_c2","content":[{"type":"te')}`);
   script.directive("kill");
-  write(4);
+  finish(4);
 
   // Every later process answers prompts.
   writeFileSync(`${fake}/script-default`, "### respond\n");
@@ -405,10 +403,7 @@ async function startAgents(fixture: string, fake: string, fakeAgy: string): Prom
     if (strict && status !== 0) exit(status);
     const session = values(out, "session");
     if (!session) die(`no session started in ${dir}`);
-    for (let i = 0; i < 100; i++) {
-      if (existsSync(`${harness === "agy" ? fakeAgy : fake}/record-${nth}`)) return session;
-      await sleep(0.05);
-    }
+    if (await appears(`${harness === "agy" ? fakeAgy : fake}/record-${nth}`, 5)) return session;
     return die(`the agent in ${dir} did not start`);
   }
 
@@ -432,6 +427,5 @@ async function startAgents(fixture: string, fake: string, fakeAgy: string): Prom
   await ctl(["act", "send", await start("atlas-forms", 1, "agy"), PROMPTS.forms]);
   await ctl(["act", "send", await start("atlas-ask", 2, "agy", { options: ["--ask-approvals"] }), PROMPTS.ask]);
   await start("atlas-auth", 3, "agy", { strict: true });
-  writeFileSync(`${fixture}/demo.env.tmp`, `${record.join("\n")}\n`);
-  renameSync(`${fixture}/demo.env.tmp`, `${fixture}/demo.env`);
+  writeRecord(fixture, record);
 }

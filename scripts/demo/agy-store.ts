@@ -2,8 +2,8 @@
 // (demo-idle.ndjson): the Parser Scout, which read and searched for a minute
 // and a half and reported, and the Lexer Reviewer, at work since 40s ago.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { write } from "./setup";
 
 const PARENT = "7c1e4b92-0d5a-4f3e-8b61-2a9d7e4c0f18";
 const MODEL = "gemini-4-neon-medium";
@@ -26,11 +26,6 @@ export function seedSubagents(store: string, work: string): void {
   const now = Date.now();
   const at = (ago: number) => new Date(now - ago * 1000).toISOString();
   const system = (conversation: string) => join(store, "brain", conversation, ".system_generated");
-
-  function write(path: string, text: string): void {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, text);
-  }
 
   function message(to: string, sender: string, ago: number, text: string, tool: string, call: string): void {
     const id = randomUUID();

@@ -1,7 +1,8 @@
-// Scripts for fake-claude: the records Claude Code's stream has, one a line,
-// and lines starting ### that direct the fake.
-
-type Json = Record<string, unknown>;
+// The lab's scripts for fake-claude: the records Claude Code's stream has, one
+// a line, and lines starting ### that direct the fake.
+import {
+  assistant, assistantMessage, endTurn, init, rateLimit, replay, streamEvent, toolResult, type Json,
+} from "./claude";
 
 const MODEL = "claude-haiku-5-5";
 const PROMPT_ID = "c4a7e915-0f3b-4d68-a2c1-7e9b5d03f4a2";
@@ -14,9 +15,10 @@ export function user(prompt: string): string {
   });
 }
 
-interface UsageWindow {
+interface Usage {
   /** The share used of 1. */
   used: number;
+  /** In seconds. */
   resetsIn: number;
 }
 
@@ -59,22 +61,13 @@ export class AgentScript {
     this.turn(cwd, prompt, `init-${n}`, `0000${n.padStart(4, "0")}-0000-4000-8000-000000000000`);
   }
 
-  private turn(cwd: string, prompt: string, init: string, uuid: string): void {
-    this.record({
-      type: "system", subtype: "init", cwd, session_id: this.session, tools: ["Bash", "Read", "Edit"], model: MODEL,
-      permissionMode: "default", uuid: init,
-    });
-    this.record({
-      type: "user", message: { role: "user", content: prompt }, session_id: this.session, parent_tool_use_id: null,
-      uuid, isReplay: true,
-    });
+  private turn(cwd: string, prompt: string, start: string, uuid: string): void {
+    this.record(init(this.session, cwd, start, MODEL, ["Bash", "Read", "Edit"]));
+    this.record(replay(this.session, uuid, prompt));
   }
 
   endTurn(): void {
-    this.record({
-      type: "result", subtype: "success", is_error: false, result: "", terminal_reason: "completed",
-      stop_reason: "end_turn", num_turns: 1, session_id: this.session,
-    });
+    this.record(endTurn(this.session));
   }
 
   /** An assistant message with one content block, in the subagent scope of
@@ -84,10 +77,7 @@ export class AgentScript {
   }
 
   message(id: string, block: Json, agent: string | null = null): void {
-    this.record({
-      type: "assistant", message: { model: MODEL, id, type: "message", role: "assistant", content: [block] },
-      parent_tool_use_id: agent, session_id: this.session, uuid: `${id}-u`,
-    });
+    this.record(assistant(this.session, assistantMessage(MODEL, id, [block]), agent));
   }
 
   text(text: string, agent: string | null = null): void {
@@ -102,37 +92,21 @@ export class AgentScript {
   ): void {
     const id = `toolu_${this.next()}`;
     this.assistant({ type: "tool_use", id, name, input }, agent);
-    this.record({
-      type: "user",
-      message: { role: "user", content: [{ tool_use_id: id, type: "tool_result", content, is_error: error }] },
-      parent_tool_use_id: agent, tool_use_result: result, session_id: this.session, uuid: `r${this.n}`,
-    });
+    this.record(toolResult(this.session, `r${this.n}`, { tool: id, content, error, parent: agent, result }));
   }
 
   toolResult(id: string, content: string, uuid: string): void {
-    this.record({
-      type: "user", message: { role: "user", content: [{ tool_use_id: id, type: "tool_result", content }] },
-      parent_tool_use_id: null, session_id: this.session, uuid,
-    });
+    this.record(toolResult(this.session, uuid, { tool: id, content }));
   }
 
   streamEvent(event: Json, uuid: string): void {
-    this.record({ type: "stream_event", event, parent_tool_use_id: null, session_id: this.session, uuid });
+    this.record(streamEvent(this.session, uuid, event));
   }
 
-  /** Claude's report of the plan's five-hour and weekly usage. */
-  rateLimit(five: UsageWindow, week: UsageWindow): void {
+  /** A report of the plan's five-hour and weekly usage. */
+  rateLimit(five: Usage, week: Usage): void {
     const now = Math.floor(Date.now() / 1000);
-    const window = ({ used, resetsIn }: UsageWindow) => ({
-      utilization: used, resetsAt: now + resetsIn, status: "allowed",
-    });
-    this.record({
-      type: "rate_limit_event",
-      rate_limit_info: {
-        status: "allowed", resetsAt: now + five.resetsIn, rateLimitType: "five_hour",
-        unifiedWindows: { five_hour: window(five), seven_day: window(week) },
-      },
-      session_id: this.session, uuid: `rl-${this.n}`,
-    });
+    const window = ({ used, resetsIn }: Usage) => ({ used, resetsAt: now + resetsIn });
+    this.record(rateLimit(this.session, `rl-${this.n}`, window(five), window(week)));
   }
 }
