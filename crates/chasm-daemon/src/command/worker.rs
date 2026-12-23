@@ -53,6 +53,15 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         Route::Detached(work) => return act_detached(shared, conn, action_id, action, work),
         Route::Transactional => {}
     }
+    // A message sent before the reply goes to the agent before it.
+    if let Action::Approve { session, .. }
+    | Action::ApproveAlways { session, .. }
+    | Action::Deny { session, .. }
+    | Action::Answer { session, .. } = action
+        && let Err(e) = crate::scheduler::settle_steers(shared, &session.to_string())
+    {
+        eprintln!("chasmd: session {session}: {e}");
+    }
     let (result, fx) = execute(shared, action_id, action);
     // A pane closed, or a popup replaced, closes terminals: a replaced
     // popup's row goes before its replacement's, so a worktree never

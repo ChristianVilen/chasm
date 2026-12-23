@@ -90,10 +90,15 @@
 //! a thread of its own, so other sessions' prompts don't wait. The session
 //! is busy meanwhile ([`Busy`]): a poke for it is kept, and it is looked at
 //! again once that thread is done.
+//!
+//! A reply to an agent's request goes to the outbox in its own action, not
+//! through here. One given after a message sent to steer the running turn
+//! first waits for a look at the session ([`settle_steers`]), so the
+//! message reaches the agent while the request is open.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
@@ -110,6 +115,8 @@ use crate::{launch, resume};
 
 pub enum Poke {
     Session(String),
+    /// A session, dropping the sender once it was looked at.
+    Settle(String, Sender<()>),
     /// Every session with queued prompts, every session whose current
     /// run's harness may have a handshake, a request to refuse or a mode
     /// to restart for, and every session owed a restart.
@@ -130,9 +137,14 @@ fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
         };
         let mut sessions = BTreeSet::new();
         let mut all = false;
+        let mut settling: HashMap<String, Vec<Sender<()>>> = HashMap::new();
         for poke in std::iter::once(first).chain(rx.try_iter()) {
             match poke {
                 Poke::Session(s) => {
+                    sessions.insert(s);
+                }
+                Poke::Settle(s, done) => {
+                    settling.entry(s.clone()).or_default().push(done);
                     sessions.insert(s);
                 }
                 Poke::All => all = true,
@@ -145,7 +157,9 @@ fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
             }
         }
         for session in sessions {
-            if shared.scheduling.poke_busy(&session) {
+            // Dropped once it was looked at.
+            let mut settling = settling.remove(&session).unwrap_or_default();
+            if shared.scheduling.poke_busy(&session, &mut settling) {
                 continue;
             }
             if let Err(e) = schedule(&shared, &session) {
@@ -155,32 +169,71 @@ fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
     }
 }
 
+/// Has the scheduler send the messages queued to steer `session`'s running
+/// turn, and waits until it has looked. One the run can't take now stays
+/// queued. Returns at once with none queued or no turn running.
+pub(crate) fn settle_steers(shared: &Shared, session: &str) -> Result<(), String> {
+    let steers = next_prompt(&shared.db(), session, true)?.is_some();
+    if !steers
+        || !matches!(
+            shared.engine().live(session)?.turn,
+            TurnState::Running { .. }
+        )
+    {
+        return Ok(());
+    }
+    let (done, looked) = mpsc::channel();
+    shared.engine().settle(session, done);
+    // Nothing is sent: it ends as the sender is dropped.
+    let _ = looked.recv();
+    Ok(())
+}
+
+/// Waits before a steer goes out, for a test to act meanwhile. Debug
+/// builds only.
+fn delay_steer() {
+    if cfg!(debug_assertions)
+        && let Some(ms) = std::env::var("CHASM_TEST_STEER_DELAY_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+    {
+        thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
 /// Sessions the scheduler is looking at on a thread of their own, each
-/// with whether it was poked meanwhile.
+/// with what came for it meanwhile.
 #[derive(Default)]
-pub(crate) struct Busy(Mutex<HashMap<String, bool>>);
+pub(crate) struct Busy(Mutex<HashMap<String, Kept>>);
+
+/// What a busy session is owed once it is done.
+#[derive(Default)]
+struct Kept {
+    poked: bool,
+    /// Those waiting for a look at it ([`Poke::Settle`]).
+    settling: Vec<Sender<()>>,
+}
 
 impl Busy {
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, bool>> {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Kept>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Whether `session` is busy, keeping the poke for when it is done.
-    fn poke_busy(&self, session: &str) -> bool {
+    /// Whether `session` is busy, keeping the poke, and taking those
+    /// `settling`, for when it is done.
+    fn poke_busy(&self, session: &str, settling: &mut Vec<Sender<()>>) -> bool {
         self.map()
             .get_mut(session)
-            .map(|poked| *poked = true)
+            .map(|kept| {
+                kept.poked = true;
+                kept.settling.append(settling);
+            })
             .is_some()
     }
 
     /// Whether no session is.
     pub(crate) fn is_empty(&self) -> bool {
         self.map().is_empty()
-    }
-
-    #[cfg(all(test, unix))]
-    fn contains(&self, session: &str) -> bool {
-        self.map().contains_key(session)
     }
 }
 
@@ -195,9 +248,13 @@ struct Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         // Free before the poke, so the scheduler looks at it.
-        let poked = self.shared.scheduling.map().remove(&self.session);
-        if poked == Some(true) || self.again {
+        let kept = self.shared.scheduling.map().remove(&self.session);
+        let kept = kept.unwrap_or_default();
+        if kept.poked || self.again {
             self.shared.poke(&self.session);
+        }
+        for done in kept.settling {
+            self.shared.engine().settle(&self.session, done);
         }
     }
 }
@@ -211,7 +268,10 @@ fn offload(
     name: &str,
     work: impl FnOnce(&Arc<Shared>, &str, &mut Slot) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    shared.scheduling.map().insert(session.to_owned(), false);
+    shared
+        .scheduling
+        .map()
+        .insert(session.to_owned(), Kept::default());
     let mut slot = Slot {
         shared: shared.clone(),
         session: session.to_owned(),
@@ -416,6 +476,7 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             return Ok(());
         };
         if turn.steer_only {
+            delay_steer();
             match dispatch(shared, session, &run, &turn)? {
                 Committed::No => return Ok(()),
                 Committed::Yes | Committed::Again => continue,
@@ -2354,12 +2415,22 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(shared.scheduling.poke_busy("a"));
-        assert!(!shared.scheduling.poke_busy("b"), "b isn't held up");
-        assert_eq!(shared.scheduling.map().get("a"), Some(&true), "kept");
+        let (done, looked) = mpsc::channel();
+        let mut settling = vec![done];
+        assert!(
+            !shared.scheduling.poke_busy("b", &mut settling),
+            "b isn't held up"
+        );
+        assert!(shared.scheduling.poke_busy("a", &mut settling));
+        assert!(settling.is_empty(), "taken");
+        assert!(shared.scheduling.map()["a"].poked, "kept");
+        assert_eq!(looked.try_recv(), Err(mpsc::TryRecvError::Empty), "waits");
         go.send(()).unwrap();
-        wait_until(|| !shared.scheduling.contains("a"));
-        assert!(!shared.scheduling.poke_busy("a"), "free once done");
+        wait_until(|| looked.try_recv() == Err(mpsc::TryRecvError::Disconnected));
+        assert!(
+            !shared.scheduling.poke_busy("a", &mut settling),
+            "free once done"
+        );
     }
 
     fn wait_until(done: impl Fn() -> bool) {

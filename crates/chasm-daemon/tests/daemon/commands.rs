@@ -9363,8 +9363,19 @@ fn asked(live: &Live, session: SessionId) -> RequestId {
 /// refusal, neither of which it changes.
 #[test]
 fn a_message_sent_beside_open_questions_follows_their_answers() {
+    message_beside_questions(&[]);
+}
+
+/// An answer given before chasmd has passed the message on doesn't
+/// overtake it.
+#[test]
+fn answers_dont_overtake_a_message_still_on_its_way() {
+    message_beside_questions(&[("CHASM_TEST_STEER_DELAY_MS", "500")]);
+}
+
+fn message_beside_questions(vars: &[(&'static str, &'static str)]) {
     for answered in [true, false] {
-        let live = Live::new(&["### respond"]);
+        let live = Live::with_vars(&["### respond"], vars);
         let (session_id, _) = live.new_session();
         let session: SessionId = session_id.parse().unwrap();
         let mut app = App::new(&live);

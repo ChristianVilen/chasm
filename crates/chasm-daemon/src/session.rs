@@ -382,6 +382,12 @@ impl Engine {
         let _ = self.out.scheduler.send(Poke::Session(session.to_owned()));
     }
 
+    /// Has the scheduler look at `session`'s prompts and drop `done` once
+    /// it has.
+    pub(crate) fn settle(&self, session: &str, done: Sender<()>) {
+        let _ = (self.out.scheduler).send(Poke::Settle(session.to_owned(), done));
+    }
+
     /// Has the scheduler look at every session with queued prompts.
     pub fn poke_all(&self) {
         let _ = self.out.scheduler.send(Poke::All);
