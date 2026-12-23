@@ -700,13 +700,20 @@ fn share(level: &Level) -> f32 {
     f32::from(level.used_pct.min(100)) / 100.
 }
 
-/// How old usage may be for a [`UsageTip`] to say how its windows end at
-/// its pace.
-const PROJECTED_MS: i64 = 10 * 60_000;
+/// How old usage may be for a [`UsageTip`] to take it as current: up to
+/// this age it says how the windows end at their pace, past it how long
+/// ago the usage was observed instead.
+const CURRENT_MS: i64 = 10 * 60_000;
+
+/// Whether usage observed at `at_ms` is too old by `now_ms` to be taken as
+/// current.
+fn is_old(at_ms: i64, now_ms: i64) -> bool {
+    now_ms - at_ms > CURRENT_MS
+}
 
 /// A provider's plan usage (`.utip`): who it is of, how long ago it was
-/// observed, each window's use, a bar whose tick marks how much of the
-/// window has passed, and how it ends at this pace.
+/// observed once that is long, each window's use, a bar whose tick marks
+/// how much of the window has passed, and how it ends at this pace.
 struct UsageTip {
     name: &'static str,
     windows: Vec<PlanWindow>,
@@ -752,18 +759,23 @@ impl Render for UsageTip {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .debug_selector(|| "usage-tip-head".to_owned())
                             .child(
                                 div()
+                                    .debug_selector(|| "usage-tip-name".to_owned())
                                     .text_color(style::strong())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(self.name),
                             )
-                            .child(
-                                div()
-                                    .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
-                                    .text_color(style::faint())
-                                    .child(updated(self.at_ms, self.now.timestamp_millis())),
-                            ),
+                            .children(updated(self.at_ms, self.now.timestamp_millis()).map(
+                                |updated| {
+                                    div()
+                                        .debug_selector(|| "usage-tip-age".to_owned())
+                                        .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
+                                        .text_color(style::faint())
+                                        .child(updated)
+                                },
+                            )),
                     )
                     .children(self.account.as_ref().map(account_line)),
             );
@@ -821,12 +833,10 @@ impl Render for UsageTip {
     }
 }
 
-/// How long before `now_ms` usage was observed, in words.
-fn updated(at_ms: i64, now_ms: i64) -> String {
-    match crate::sidebar::ago(at_ms, now_ms).as_str() {
-        "now" => "updated just now".to_owned(),
-        ago => format!("updated {ago} ago"),
-    }
+/// How long before `now_ms` usage was observed, in words; `None` while it
+/// is current.
+fn updated(at_ms: i64, now_ms: i64) -> Option<String> {
+    is_old(at_ms, now_ms).then(|| format!("updated {} ago", crate::sidebar::ago(at_ms, now_ms)))
 }
 
 /// Who a [`UsageTip`]'s usage is of: the email, cut in its middle to keep
@@ -867,7 +877,7 @@ impl Projection {
     /// or when by `now_ms` the report is too old to go by.
     fn of(w: &PlanWindow, at_ms: i64, now_ms: i64) -> Option<Self> {
         let resets = w.resets_at_ms?;
-        if now_ms - at_ms > PROJECTED_MS {
+        if is_old(at_ms, now_ms) {
             return None;
         }
         let used = i64::from(w.used_pct);
@@ -1355,8 +1365,41 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_tooltip_says_how_old_its_usage_is() {
-        assert_eq!(updated(HOUR, HOUR + 59_000), "updated just now");
-        assert_eq!(updated(HOUR, 6 * HOUR), "updated 5h ago");
+    fn a_tooltip_says_how_old_its_usage_is_only_once_it_is_old() {
+        assert_eq!(updated(HOUR, HOUR), None);
+        assert_eq!(updated(HOUR, HOUR + CURRENT_MS), None);
+        let past = updated(HOUR, HOUR + CURRENT_MS + 1);
+        assert_eq!(past.as_deref(), Some("updated 10m ago"));
+        assert_eq!(updated(HOUR, 6 * HOUR).as_deref(), Some("updated 5h ago"));
+    }
+
+    #[gpui::test]
+    fn a_tooltip_s_heading_stays_in_place_as_its_age_comes_and_goes(cx: &mut gpui::TestAppContext) {
+        let now = crate::sidebar::local_now();
+        let now_ms = now.timestamp_millis();
+        let (tip, cx) = cx.add_window_view(|_, _| UsageTip {
+            name: "Claude",
+            windows: vec![window(PlanSpan::FiveHours, 40, now_ms + HOUR)],
+            account: None,
+            at_ms: now_ms,
+            now,
+        });
+        let mut draw = |at_ms: i64| {
+            tip.update(cx, |tip, cx| {
+                tip.at_ms = at_ms;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            (
+                cx.debug_bounds("usage-tip-head").unwrap(),
+                cx.debug_bounds("usage-tip-name").unwrap(),
+                cx.debug_bounds("usage-tip-age").is_some(),
+            )
+        };
+        let (head, name, aged) = draw(now_ms - CURRENT_MS);
+        assert!(!aged);
+        assert_eq!(draw(now_ms - CURRENT_MS - 1), (head, name, true));
+        // A fresh reading in the old one's place.
+        assert_eq!(draw(now_ms), (head, name, false));
     }
 }
