@@ -1043,6 +1043,7 @@ pub(crate) fn remote_path_rows(
     }
     let mut rows = Vec::new();
     let mut validated_valid_path: Option<String> = None;
+    let mut create = None;
     if let Some((path, result)) = validated
         && path == query
     {
@@ -1080,14 +1081,19 @@ pub(crate) fn remote_path_rows(
                     ..Row::default()
                 });
             }
-            CheckoutValidation::Missing {} => rows.push(Row {
-                target: Target::Unusable(format!("{path} does not exist on {host_name}")),
-                project: host_name.to_owned(),
-                glyph: Some((Icon::Warn, style::GlyphTone::Fail)),
-                title: path.clone(),
-                path: format!("Not found on {host_name}"),
-                ..Row::default()
-            }),
+            CheckoutValidation::Missing {} => {
+                create = remote_create_row(host_name, path, browsed);
+                if create.is_none() {
+                    rows.push(Row {
+                        target: Target::Unusable(format!("{path} does not exist on {host_name}")),
+                        project: host_name.to_owned(),
+                        glyph: Some((Icon::Warn, style::GlyphTone::Fail)),
+                        title: path.clone(),
+                        path: format!("Not found on {host_name}"),
+                        ..Row::default()
+                    });
+                }
+            }
             CheckoutValidation::NotDirectory {} => rows.push(Row {
                 target: Target::Unusable(format!("{path} is not a directory on {host_name}")),
                 project: host_name.to_owned(),
@@ -1141,7 +1147,52 @@ pub(crate) fn remote_path_rows(
             }
         }
     }
+    // After the folders it could be the start of, so Enter on a half-typed
+    // name opens the match.
+    rows.extend(create);
     rows
+}
+
+/// Offers to make a project at `path`, which the server says is missing,
+/// or says why its name can't be one. `None` unless the server listed the
+/// folder it would go in; its chasmd checks the rest before making it.
+fn remote_create_row(
+    host_name: &str,
+    path: &str,
+    browsed: Option<&(String, Option<String>, Vec<chasm_protocol::DirectoryEntry>)>,
+) -> Option<Row> {
+    let (_, name) = path.rsplit_once('/').filter(|(_, n)| !n.is_empty())?;
+    let (dir, ..) = browsed?;
+    if dir.trim_end_matches('/') != remote_query_dir(path).trim_end_matches('/') {
+        return None;
+    }
+    let row = Row {
+        project: host_name.to_owned(),
+        detail: path.to_owned(),
+        ..Row::default()
+    };
+    Some(match chasm_core::new_project::name_problem(name) {
+        Some(why) => Row {
+            target: Target::Unusable(why.clone()),
+            glyph: Some((Icon::Warn, style::GlyphTone::Fail)),
+            verb: Some("Can't create"),
+            title: path.to_owned(),
+            path: why,
+            ..row
+        },
+        None => Row {
+            target: Target::Create {
+                path: path.to_owned(),
+                init: false,
+            },
+            glyph: Some((Icon::Plus, style::GlyphTone::Accent)),
+            verb: Some("Create"),
+            title: name.to_owned(),
+            path: path.to_owned(),
+            tag: Some(format!("new git repository on {host_name}")),
+            ..row
+        },
+    })
 }
 
 fn remote_complete_from_entries(
@@ -4730,6 +4781,55 @@ mod offer_tests {
             )),
         );
         assert!(stale_rows.is_empty());
+    }
+
+    #[test]
+    fn remote_picker_offers_to_create_a_missing_project() {
+        use chasm_protocol::{CheckoutValidation, DirectoryEntry};
+        let listing = (
+            "/home/dev".to_owned(),
+            Some("/home".to_owned()),
+            vec![DirectoryEntry {
+                name: "projects".into(),
+                path: "/home/dev/projects".into(),
+            }],
+        );
+        let rows = |path: &str, listing| {
+            let missing = (path.to_owned(), CheckoutValidation::Missing {});
+            remote_path_rows("build", path, Some(&missing), listing)
+        };
+        let create = |path: &str| Target::Create {
+            path: path.to_owned(),
+            init: false,
+        };
+
+        let fresh = rows("/home/dev/todoapp", Some(&listing));
+        assert_eq!(fresh.len(), 1, "{fresh:?}");
+        assert_eq!(fresh[0].target, create("/home/dev/todoapp"));
+        assert_eq!(fresh[0].title, "todoapp");
+
+        // A folder the name starts comes first, for Enter to open.
+        let partial = rows("/home/dev/pro", Some(&listing));
+        let targets: Vec<_> = partial.iter().map(|r| r.target.clone()).collect();
+        assert_eq!(
+            targets,
+            [
+                Target::OpenRepo("/home/dev/projects".into()),
+                create("/home/dev/pro"),
+            ]
+        );
+
+        // Nothing is offered under a folder the server hasn't listed, nor
+        // for a name no project can have.
+        for (path, listing) in [
+            ("/nowhere/app", None),
+            ("/nowhere/app", Some(&listing)),
+            ("/home/dev/my app", Some(&listing)),
+        ] {
+            let rows = rows(path, listing);
+            assert_eq!(rows.len(), 1, "{path}: {rows:?}");
+            assert!(matches!(rows[0].target, Target::Unusable(_)), "{path}");
+        }
     }
 
     #[test]
