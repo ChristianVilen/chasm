@@ -17,6 +17,8 @@ const QUIET: Duration = Duration::from_millis(300);
 const SETTLE: Duration = Duration::from_secs(2);
 /// How long a worktree stays watched with no one waiting.
 const LINGER: Duration = Duration::from_secs(60);
+/// Changes counted together at most.
+const BATCH: usize = 4096;
 pub(crate) const RETRY: Duration = Duration::from_secs(30);
 
 /// A wait as its client asked it: the connection and its request.
@@ -425,64 +427,32 @@ impl Watches {
         common: &Path,
         members: &[Arc<Member>],
     ) -> Result<notify::RecommendedWatcher, String> {
-        let state = self.state.clone();
-        let moved = self.moved.clone();
-        let mut routes: Vec<_> = members
-            .iter()
-            .map(|m| (m.clone(), Ignored::new(&m.tools, &m.top)))
-            .collect();
-        let git_dir = common.to_owned();
-        let process = move |event: notify::Result<notify::Event>| {
-            let broadcast = event.as_ref().ok().and_then(|e| common_change(e, &git_dir));
-            if broadcast == Some(Change::None) {
-                return;
-            }
-            for (member, ignored) in &mut routes {
-                let change = match (&event, broadcast) {
-                    (_, Some(change)) => change,
-                    (Err(_), _) => Change::Shared,
-                    (Ok(event), None) => event
-                        .paths
-                        .iter()
-                        .map(|p| match classify(p, &member.top, member.linked.as_ref()) {
-                            Change::Local if ignored.is(p) => Change::None,
-                            change => change,
-                        })
-                        .max()
-                        .unwrap_or(Change::Shared),
-                };
-                if change >= Change::Index {
-                    ignored.known.clear();
-                }
-                if change != Change::None {
-                    let mut state = state.lock().unwrap();
-                    if state
-                        .watched
-                        .get(&member.top)
-                        .and_then(|w| w.member.as_ref())
-                        .is_some_and(|m| Arc::ptr_eq(m, member))
-                    {
-                        state.record(&member.top, change, &moved);
-                    }
-                }
-            }
+        let mut routes = Routes {
+            common: common.to_owned(),
+            members: members
+                .iter()
+                .map(|m| (m.clone(), Ignored::new(&m.tools, &m.top)))
+                .collect(),
+            state: self.state.clone(),
+            moved: self.moved.clone(),
         };
-        #[cfg(unix)]
-        let handler = process;
-        // Windows delivers changes in an I/O completion callback. Running
-        // git there can block further completions, including pipe reads.
-        #[cfg(windows)]
-        let handler = {
-            let mut process = process;
-            let (send, receive) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                for event in receive {
-                    process(event);
+        // Asking git what it ignores takes a while, so not on the backend's
+        // thread: what changes meanwhile is asked together after. Windows
+        // delivers changes in an I/O completion callback, where running git
+        // can block further completions, including pipe reads.
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("watch".into())
+            .spawn(move || {
+                while let Ok(event) = receive.recv() {
+                    let mut waiting = vec![event];
+                    waiting.extend(receive.try_iter().take(BATCH - 1));
+                    routes.take(&waiting);
                 }
-            });
-            move |event| {
-                let _ = send.send(event);
-            }
+            })
+            .map_err(|e| e.to_string())?;
+        let handler = move |event| {
+            let _ = send.send(event);
         };
         let mut watcher = notify::recommended_watcher(handler).map_err(|e| e.to_string())?;
         let mut roots: Vec<_> = members.iter().map(|m| m.top.as_path()).collect();
@@ -541,6 +511,84 @@ impl State {
     }
 }
 
+/// The checkouts one watcher's changes go to.
+struct Routes {
+    common: PathBuf,
+    members: Vec<(Arc<Member>, Ignored)>,
+    state: Arc<Mutex<State>>,
+    moved: Arc<Condvar>,
+}
+
+impl Routes {
+    /// Counts the changes `events` tell of, in the order they came. Those
+    /// that count whatever git ignores are counted first; git is asked once
+    /// for all the paths only it can tell, and not at all where the
+    /// checkout's change is counted already: one count covers every change
+    /// seen before it.
+    fn take(&mut self, events: &[notify::Result<notify::Event>]) {
+        let broadcasts: Vec<_> = events
+            .iter()
+            .map(|e| e.as_ref().ok().and_then(|e| common_change(e, &self.common)))
+            .collect();
+        let mut unsure = Vec::new();
+        for (at, (member, ignored)) in self.members.iter_mut().enumerate() {
+            let mut counted = Change::None;
+            let mut asking = Vec::new();
+            for (event, broadcast) in events.iter().zip(&broadcasts) {
+                let change = match (event, broadcast) {
+                    (_, Some(change)) => *change,
+                    (Err(_), None) => Change::Shared,
+                    (Ok(event), None) => {
+                        let mut change = Change::None;
+                        for path in &event.paths {
+                            let of = classify(path, &member.top, member.linked.as_ref());
+                            change = change.max(match of {
+                                Change::Local => match ignored.known(path) {
+                                    Known::Ignored => Change::None,
+                                    Known::Counts => Change::Local,
+                                    Known::Ask(parts) => {
+                                        asking.push(parts);
+                                        Change::None
+                                    }
+                                },
+                                of => of,
+                            });
+                        }
+                        change
+                    }
+                };
+                if change >= Change::Index {
+                    ignored.known.clear();
+                }
+                counted = counted.max(change);
+            }
+            if counted != Change::None {
+                Self::record(&self.state, &self.moved, member, counted);
+            } else if !asking.is_empty() {
+                unsure.push((at, asking));
+            }
+        }
+        for (at, asking) in unsure {
+            let (member, ignored) = &mut self.members[at];
+            if ignored.any_counts(&asking) {
+                Self::record(&self.state, &self.moved, member, Change::Local);
+            }
+        }
+    }
+
+    fn record(state: &Mutex<State>, moved: &Condvar, member: &Arc<Member>, change: Change) {
+        let mut state = state.lock().unwrap();
+        if state
+            .watched
+            .get(&member.top)
+            .and_then(|w| w.member.as_ref())
+            .is_some_and(|m| Arc::ptr_eq(m, member))
+        {
+            state.record(&member.top, change, moved);
+        }
+    }
+}
+
 /// Which paths of a worktree git ignores, asked of git once a path and
 /// kept until an ignore file changes. A directory git ignores holds no
 /// file it doesn't (one holding a tracked file isn't ignored).
@@ -548,6 +596,18 @@ struct Ignored {
     tools: Tools,
     top: PathBuf,
     known: HashMap<PathBuf, bool>,
+    /// The git processes started.
+    #[cfg(test)]
+    asks: usize,
+}
+
+/// What is known of a changed path without asking git.
+enum Known {
+    Ignored,
+    Counts,
+    /// Git ignores it if it ignores any of these: the path and the
+    /// directories it is in, the outermost first.
+    Ask(Vec<PathBuf>),
 }
 
 impl Ignored {
@@ -556,85 +616,117 @@ impl Ignored {
             tools: tools.clone(),
             top: top.to_owned(),
             known: HashMap::new(),
+            #[cfg(test)]
+            asks: 0,
         }
     }
 
-    /// Whether git ignores `path`, a file under the worktree or in its
-    /// git directories (which aren't ignored).
-    fn is(&mut self, path: &Path) -> bool {
+    /// What is known of `path`, a file under the worktree or in its git
+    /// directories (which aren't ignored).
+    fn known(&mut self, path: &Path) -> Known {
         if path.file_name().is_some_and(|n| n == ".gitignore") || path.ends_with("info/exclude") {
             // What git ignores may have changed.
             self.known.clear();
         }
         let Ok(rel) = path.strip_prefix(&self.top) else {
-            return false;
+            return Known::Counts;
         };
         if rel.starts_with(".git") || rel.as_os_str().is_empty() {
-            return false;
+            return Known::Counts;
         }
         let mut unknown = Vec::new();
         for part in rel.ancestors().filter(|a| !a.as_os_str().is_empty()) {
             match self.known.get(part) {
-                Some(true) => return true,
+                Some(true) => return Known::Ignored,
                 Some(false) => {}
                 None => unknown.push(part.to_owned()),
             }
         }
         if unknown.is_empty() {
-            return false;
+            return Known::Counts;
         }
-        // Can't ask: counts it.
-        let Some(found) = self.ask(&unknown) else {
-            return false;
-        };
-        for part in unknown {
-            let ignored = found.contains(&part);
-            self.known.insert(part, ignored);
-        }
-        !found.is_empty()
+        unknown.reverse();
+        Known::Ask(unknown)
     }
 
-    /// The paths of `paths` git ignores.
-    fn ask(&self, paths: &[PathBuf]) -> Option<HashSet<PathBuf>> {
-        #[cfg(unix)]
-        use std::os::unix::ffi::OsStringExt;
+    /// Whether git ignores not all of the paths `asking` is of. One git
+    /// can't tell of counts.
+    fn any_counts(&mut self, asking: &[Vec<PathBuf>]) -> bool {
+        let mut parts: Vec<&Path> = Vec::new();
+        let mut seen = HashSet::new();
+        for part in asking.iter().flatten() {
+            if seen.insert(part.as_path()) {
+                parts.push(part);
+            }
+        }
+        while !parts.is_empty() {
+            let told = self.ask(&parts);
+            for (part, ignored) in parts.iter().zip(&told) {
+                self.known.insert(part.to_path_buf(), *ignored);
+            }
+            // Git gives up at a path it can't tell of, such as one in a
+            // submodule, and can't tell of what is under it either.
+            let Some(unknown) = parts.get(told.len()).copied() else {
+                break;
+            };
+            parts.drain(..=told.len());
+            parts.retain(|part| !part.starts_with(unknown));
+        }
+        asking
+            .iter()
+            .any(|parts| !parts.iter().any(|p| self.known.get(p) == Some(&true)))
+    }
+
+    /// Whether git ignores each of `paths`, in order, up to the first it
+    /// can't tell of.
+    fn ask(&mut self, paths: &[&Path]) -> Vec<bool> {
+        #[cfg(test)]
+        {
+            self.asks += 1;
+        }
         let mut cmd = self.tools.command(&self.tools.git);
         #[cfg(windows)]
         cmd.current_dir(&self.top);
         #[cfg(unix)]
         cmd.arg("-C").arg(&self.top);
-        cmd.args(["check-ignore", "-z", "--stdin"])
+        // Told of every path, with the pattern that decides it.
+        cmd.args(["check-ignore", "-z", "--stdin", "--verbose"])
+            .arg("--non-matching")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
-        let mut child = chasm_core::spawn::spawn(&mut cmd).ok()?;
-        let written = child.stdin.take().is_some_and(|mut stdin| {
-            (paths.iter()).all(|path| {
-                stdin.write_all(path.as_os_str().as_encoded_bytes()).is_ok()
-                    && stdin.write_all(b"\0").is_ok()
-            })
+        let Ok(mut child) = chasm_core::spawn::spawn(&mut cmd) else {
+            return Vec::new();
+        };
+        let mut stdin = child.stdin.take().expect("piped");
+        let out = std::thread::scope(|scope| {
+            // Git answers as it reads, so it stops reading once its answers
+            // fill their pipe.
+            scope.spawn(move || {
+                for path in paths {
+                    let path = path.as_os_str().as_encoded_bytes();
+                    if stdin.write_all(path).is_err() || stdin.write_all(b"\0").is_err() {
+                        break;
+                    }
+                }
+            });
+            child.wait_with_output()
         });
-        // Waited on even when the paths didn't all go in, so it is reaped.
-        let out = child.wait_with_output().ok()?;
-        // 1: none is ignored.
-        if !written || !matches!(out.status.code(), Some(0 | 1)) {
-            return None;
-        }
-        Some(
-            (out.stdout.split(|b| *b == 0))
-                .filter(|p| !p.is_empty())
-                .map(|p| {
-                    #[cfg(unix)]
-                    {
-                        PathBuf::from(std::ffi::OsString::from_vec(p.to_vec()))
-                    }
-                    #[cfg(windows)]
-                    {
-                        PathBuf::from(String::from_utf8_lossy(p).as_ref())
-                    }
-                })
-                .collect(),
-        )
+        let Ok(out) = out else {
+            return Vec::new();
+        };
+        let mut fields: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
+        // After the last field's end.
+        fields.pop();
+        // The file and line of the pattern, the pattern, the path. No
+        // pattern, or one that says not to ignore, leaves it counted.
+        fields
+            .as_chunks()
+            .0
+            .iter()
+            .take(paths.len())
+            .map(|[_, _, pattern, _]| !pattern.is_empty() && !pattern.starts_with(b"!"))
+            .collect()
     }
 }
 
@@ -1156,6 +1248,99 @@ mod tests {
         fs::write(top.join(".gitignore"), "target/\n*.log\n").unwrap();
         fs::create_dir_all(top.join("target/debug")).unwrap();
         (tmp, top)
+    }
+
+    /// The routes of a watcher of the checkout at `top` alone, and what
+    /// takes a batch of changes to the files at `paths` under it, telling
+    /// whether it was counted.
+    fn routes(top: &Path) -> impl FnMut(&[&str]) -> (bool, usize) + use<> {
+        let watches = Arc::new(Watches::default());
+        let tools = Tools::inherit();
+        let member =
+            Arc::new(super::Member::new(&tools, top, super::identity(top).unwrap()).unwrap());
+        watches.stamp(&tools, top).unwrap();
+        // Only what the test tells of is counted.
+        watches.registry.lock().unwrap().watchers.clear();
+        let mut state = watches.state.lock().unwrap();
+        state.watched.get_mut(top).unwrap().member = Some(member.clone());
+        drop(state);
+        let mut routes = super::Routes {
+            common: top.join(".git"),
+            members: vec![(member, super::Ignored::new(&tools, top))],
+            state: watches.state.clone(),
+            moved: watches.moved.clone(),
+        };
+        let top = top.to_owned();
+        move |paths| {
+            let moved = |routes: &super::Routes| routes.state.lock().unwrap().watched[&top].moved;
+            let (before, asks) = (moved(&routes), routes.members[0].1.asks);
+            let events: Vec<_> = paths
+                .iter()
+                .map(|p| Ok(notify::Event::new(notify::EventKind::Any).add_path(top.join(p))))
+                .collect();
+            routes.take(&events);
+            (moved(&routes) != before, routes.members[0].1.asks - asks)
+        }
+    }
+
+    /// However many new files there are, git is asked once, and more
+    /// answers than a pipe holds don't stop it.
+    #[test]
+    fn git_is_asked_once_for_all_the_files_waiting() {
+        let (_tmp, top) = repo();
+        let mut take = routes(&top);
+        let many = |dir: &str, end: &str| -> Vec<String> {
+            (0..3000)
+                .map(|n| format!("{dir}/a-directory-with-a-long-name-{n}/file{end}"))
+                .collect()
+        };
+        let logs = many("logs", ".log");
+        let logs: Vec<&str> = logs.iter().map(String::as_str).collect();
+        assert_eq!(take(&logs), (false, 1), "all of them are ignored");
+        assert_eq!(take(&logs), (false, 0), "and known to be");
+        let with_one: Vec<&str> = logs.iter().copied().chain(["logs/kept"]).collect();
+        assert_eq!(take(&with_one), (true, 1), "one that isn't counts");
+        let new = many("src", ".rs");
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        assert_eq!(take(&new), (true, 1));
+        // A change that counts anyway covers the rest.
+        assert_eq!(take(&["other.rs", ".git/index"]), (true, 0));
+    }
+
+    /// What an ignore file says holds from where its change came among the
+    /// others, and an index change is one after which git is asked again.
+    #[test]
+    fn an_ignore_file_applies_in_order() {
+        let (_tmp, top) = repo();
+        let mut take = routes(&top);
+        assert_eq!(take(&["a.log", "target/x"]), (false, 1));
+        fs::write(top.join(".gitignore"), "target/\n").unwrap();
+        assert_eq!(take(&["a.log"]), (false, 0), "its change hasn't come");
+        // Known to be ignored before the change, not after it.
+        assert!(take(&["a.log", ".gitignore"]).0);
+        assert_eq!(take(&["a.log"]), (true, 1));
+        assert_eq!(take(&["target/x"]), (false, 1));
+
+        fs::write(top.join(".gitignore"), "target/\n*.log\n").unwrap();
+        assert!(take(&[".gitignore", "a.log"]).0);
+        assert_eq!(take(&["a.log"]), (false, 0));
+
+        assert_eq!(take(&["a.log", ".git/index"]), (true, 0));
+        assert_eq!(take(&["a.log"]), (false, 1));
+    }
+
+    /// Git gives up at a path beyond a symbolic link or in a submodule: it
+    /// counts, and the paths asked with it are still told apart.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_git_cannot_tell_of_counts_alone() {
+        let (_tmp, top) = repo();
+        fs::create_dir(top.join("dir")).unwrap();
+        std::os::unix::fs::symlink("dir", top.join("link")).unwrap();
+        let mut take = routes(&top);
+        assert_eq!(take(&["a.log", "link/a", "link/b", "b.log"]), (true, 3));
+        assert_eq!(take(&["a.log", "b.log"]), (false, 0));
+        assert!(take(&["link/a"]).0);
     }
 
     fn wait_in_thread(
