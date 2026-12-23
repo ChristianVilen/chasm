@@ -47,6 +47,7 @@ use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::{Pressable as _, Typed as _};
 use crate::sync::{Fetched, SyncHub};
+use crate::visits::Visits;
 use crate::workspace;
 
 actions!(
@@ -165,6 +166,48 @@ pub struct Row {
     /// In the window chooser of every profile, the profile of a project
     /// other than the profile shown's.
     pub profile: Option<String>,
+    /// In the window chooser, how recently its project was used.
+    project_use: Use,
+    /// In the window chooser, how recently its worktree was used.
+    worktree_use: Use,
+}
+
+/// How recently the user was in a project or worktree, the most recent
+/// greatest: what orders the window chooser's equally good matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Use {
+    #[default]
+    Unknown,
+    /// Not known to be visited: when its latest agent or shell was active.
+    Active(i64),
+    /// When the user was last there.
+    Visited(i64),
+    /// The window shows it.
+    Shown,
+}
+
+impl Use {
+    fn new(shown: bool, visited: Option<i64>, active: Option<i64>) -> Self {
+        match (shown, visited, active) {
+            (true, ..) => Self::Shown,
+            (_, Some(at), _) => Self::Visited(at),
+            (_, None, Some(at)) => Self::Active(at),
+            (_, None, None) => Self::Unknown,
+        }
+    }
+}
+
+/// Where the user is and was, for the window chooser's rows.
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    /// The profile shown's tabs.
+    pub view: Option<&'a WorkspaceView>,
+    /// The worktree shown.
+    pub worktree: Option<&'a WorktreeRef>,
+    /// The project shown, which an agent outside every worktree has too.
+    pub project: Option<&'a ProjectId>,
+    /// The profile shown's visits.
+    pub visits: &'a Visits,
 }
 
 impl Default for Target {
@@ -175,14 +218,10 @@ impl Default for Target {
 
 /// Every listed worktree, each followed by its tabs in strip order. A
 /// worktree with no tabs is listed too.
-pub fn window_rows(
-    model: &SidebarModel,
-    view: Option<&WorkspaceView>,
-    current: Option<&WorktreeRef>,
-) -> Vec<Row> {
+pub fn window_rows(model: &SidebarModel, place: Place<'_>) -> Vec<Row> {
     let mut rows = Vec::new();
     for project in &model.projects {
-        project_window_rows(&mut rows, project, model, view, current, None);
+        project_window_rows(&mut rows, project, model, place, None);
     }
     rows
 }
@@ -191,34 +230,22 @@ pub fn window_rows(
 /// profile's: the projects of `shown`, and those of none, as
 /// [`window_rows`] lists them, then each other profile's in config order,
 /// their rows saying whose they are.
-pub fn every_profile_rows(
-    all: &SidebarModel,
-    shown: &str,
-    view: Option<&WorkspaceView>,
-    current: Option<&WorktreeRef>,
-) -> Vec<Row> {
+pub fn every_profile_rows(all: &SidebarModel, shown: &str, place: Place<'_>) -> Vec<Row> {
     let mut rows = Vec::new();
     let of = |p: &&sidebar::model::ProjectGroup| p.profile.as_deref().unwrap_or(shown).to_owned();
     for project in all.projects.iter().filter(|p| of(p) == shown) {
-        project_window_rows(&mut rows, project, all, view, current, None);
+        project_window_rows(&mut rows, project, all, place, None);
     }
     for profile in all.profiles.iter().filter(|p| p.id != shown) {
         for project in all.projects.iter().filter(|p| of(p) == profile.id) {
             let whose = Some(profile.id.clone());
-            project_window_rows(&mut rows, project, all, view, current, whose);
+            project_window_rows(&mut rows, project, all, place, whose);
         }
     }
     // A project of a profile config no longer sets is listed last.
     let known = |id: &str| id == shown || all.profile(id).is_some();
     for project in all.projects.iter().filter(|p| !known(&of(p))) {
-        project_window_rows(
-            &mut rows,
-            project,
-            all,
-            view,
-            current,
-            project.profile.clone(),
-        );
+        project_window_rows(&mut rows, project, all, place, project.profile.clone());
     }
     rows
 }
@@ -229,21 +256,30 @@ fn project_window_rows(
     rows: &mut Vec<Row>,
     project: &sidebar::model::ProjectGroup,
     model: &SidebarModel,
-    view: Option<&WorkspaceView>,
-    current: Option<&WorktreeRef>,
+    place: Place<'_>,
     profile: Option<String>,
 ) {
+    // The visits are the profile shown's.
+    let visit = (place.visits.get(&project.id)).filter(|_| profile.is_none());
+    let used = Use::new(
+        place.project == Some(&project.id),
+        visit.map(|v| v.at_ms),
+        project_use(model, project).0,
+    );
     for group in &project.worktrees {
         let worktree = WorktreeRef {
             project: project.id.clone(),
             path: group.path.clone(),
         };
-        let tabs = view
+        let tabs = place
+            .view
             .and_then(|v| v.layouts.get(&worktree))
             .map_or_else(Vec::new, |l| {
                 workspace::tabs(l, model, |_| sidebar::Mark::default())
             });
-        let here = current == Some(&worktree);
+        let here = place.worktree == Some(&worktree);
+        let left = visit.filter(|v| v.worktree.as_ref() == Some(&group.path));
+        let worktree_use = Use::new(here, left.map(|v| v.at_ms), group.used_ms());
         rows.push(Row {
             target: Target::Worktree(worktree.clone()),
             project: project.name.clone(),
@@ -259,6 +295,8 @@ fn project_window_rows(
             tabs: Some(tabs.len()),
             pr: group.pr.clone(),
             profile: profile.clone(),
+            project_use: used,
+            worktree_use,
             ..Row::default()
         });
         for tab in tabs {
@@ -280,6 +318,8 @@ fn project_window_rows(
                 current: here && tab.active,
                 tabs: None,
                 profile: profile.clone(),
+                project_use: used,
+                worktree_use,
                 ..Row::default()
             });
         }
@@ -294,7 +334,7 @@ pub fn switch_rows(
     focus: &sidebar::focus::FocusModel,
     model: &SidebarModel,
     view: Option<&WorkspaceView>,
-    visits: &crate::visits::Visits,
+    visits: &Visits,
     current: Option<&ProjectId>,
     now_ms: i64,
 ) -> Vec<Row> {
@@ -1001,7 +1041,9 @@ pub struct Hit {
 ///
 /// The projects with a match are listed, best first, each with its
 /// worktrees that match or have a tab that does, best first, then those
-/// tabs in strip order. A worktree listed only for its tabs is
+/// tabs in strip order. Of equally good matches, the profile shown's
+/// projects come first, then the most recently used project or worktree,
+/// then the rows' order. A worktree listed only for its tabs is
 /// [`Hit::context`]. Nothing typed lists every row, in order.
 pub fn group(rows: &[Row], query: &str) -> (Vec<Hit>, usize) {
     use chasm_core::fuzzy::{Fit, STEP, find};
@@ -1117,12 +1159,15 @@ pub fn group(rows: &[Row], query: &str) -> (Vec<Hit>, usize) {
             let mut worktrees: Vec<(Key, &Vec<usize>)> = (project.iter())
                 .filter_map(|w| Some((best(w)?, w)))
                 .collect();
-            // Stable: ties keep the rows' order.
-            worktrees.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
+            // Stable: what still ties keeps the rows' order.
+            worktrees.sort_by_key(|(k, w)| std::cmp::Reverse((*k, rows[w[0]].worktree_use)));
             Some((worktrees.first()?.0, worktrees))
         })
         .collect();
-    ranked.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
+    ranked.sort_by_key(|(k, worktrees)| {
+        let row = &rows[worktrees[0].1[0]];
+        std::cmp::Reverse((*k, row.profile.is_none(), row.project_use))
+    });
     let mut hits = Vec::new();
     let mut top: Option<(Key, usize)> = None;
     for (_, worktrees) in ranked {
@@ -2759,6 +2804,17 @@ mod tests {
         }
     }
 
+    /// Where a user without visits is.
+    fn place<'a>(view: Option<&'a WorkspaceView>, worktree: Option<&'a WorktreeRef>) -> Place<'a> {
+        static NONE: std::sync::LazyLock<Visits> = std::sync::LazyLock::new(Visits::default);
+        Place {
+            view,
+            worktree,
+            project: worktree.map(|w| &w.project),
+            visits: &NONE,
+        }
+    }
+
     /// The titles of the rows shown, but for the picker's actions.
     fn titles(rows: &[Row], shown: &[usize]) -> Vec<String> {
         (shown.iter())
@@ -2770,7 +2826,7 @@ mod tests {
     #[test]
     fn lists_every_worktree_with_its_tabs() {
         let view = view();
-        let rows = window_rows(&model(), Some(&view), Some(&wt("/a")));
+        let rows = window_rows(&model(), place(Some(&view), Some(&wt("/a"))));
         let all: Vec<usize> = (0..rows.len()).collect();
         assert_eq!(
             titles(&rows, &all),
@@ -2794,7 +2850,7 @@ mod tests {
 
     #[test]
     fn lists_worktrees_before_the_workspace_arrives() {
-        let rows = window_rows(&model(), None, None);
+        let rows = window_rows(&model(), place(None, None));
         assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|r| matches!(r.target, Target::Worktree(_))));
     }
@@ -2802,7 +2858,7 @@ mod tests {
     #[test]
     fn filters_by_every_word_in_any_case() {
         let view = view();
-        let rows = window_rows(&model(), Some(&view), None);
+        let rows = window_rows(&model(), place(Some(&view), None));
         assert_eq!(titles(&rows, &filter(&rows, "")).len(), rows.len());
         assert_eq!(titles(&rows, &filter(&rows, "LOGS")), ["logs"]);
         // A tab matches by its worktree's branch and project too.
@@ -2819,7 +2875,7 @@ mod tests {
     #[test]
     fn the_window_chooser_matches_names_across_separators() {
         let view = view();
-        let rows = window_rows(&model(), Some(&view), None);
+        let rows = window_rows(&model(), place(Some(&view), None));
         let found = |q: &str| titles(&rows, &grouped(&rows, q));
         assert_eq!(found("featlogin"), ["feat-login"]);
         assert_eq!(found("FIXCRASH"), ["fix-crash"]);
@@ -2985,7 +3041,7 @@ mod tests {
             worktree("n", "/n", Some("main"), true),
         ];
         let all = SidebarModel::build_placed(&rows);
-        let rows = every_profile_rows(&all, "home", None, None);
+        let rows = every_profile_rows(&all, "home", place(None, None));
         let listed: Vec<(&str, &str, Option<&str>)> = (rows.iter())
             .map(|r| (r.project.as_str(), r.title.as_str(), r.profile.as_deref()))
             .collect();
@@ -3005,6 +3061,176 @@ mod tests {
             rows[grouped(&rows, "job")[0]].profile.as_deref(),
             Some("work")
         );
+    }
+
+    /// A project's profile, id and worktrees, each its branch, at
+    /// `/<id>/<branch>`, and when an agent was last active in it, 0 for
+    /// never.
+    type Used<'a> = (&'a str, &'a str, &'a [(&'a str, u8)]);
+
+    fn used_model(projects: &[Used]) -> SidebarModel {
+        use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
+        use chasm_protocol::{DaemonPhase, DaemonRow, SessionStatus};
+        let mut rows = vec![IndexRow::Daemon(DaemonRow {
+            profiles: vec![profile_row("home", "Home"), profile_row("work", "Work")],
+            phase: DaemonPhase::Ready {},
+            harnesses: vec![],
+            usage: vec![],
+            plugin_problem: None,
+        })];
+        for (profile, id, worktrees) in projects {
+            rows.push(of(profile, project(id, id, &format!("/{id}/main"))));
+            for (branch, active) in *worktrees {
+                let path = format!("/{id}/{branch}");
+                rows.push(worktree(id, &path, Some(branch), *branch == "main"));
+                if *active > 0 {
+                    let status = SessionStatus::Idle {};
+                    rows.push(of(profile, session(*active, &path, Some(id), status)));
+                }
+            }
+        }
+        SidebarModel::build_placed(&rows)
+    }
+
+    /// Visits to `(project, branch, at)`.
+    fn visited(visits: &[(&str, &str, i64)]) -> Visits {
+        let mut all = Visits::default();
+        for (project, branch, at) in visits {
+            let path = format!("/{project}/{branch}");
+            all.record(None, &ProjectId((*project).into()), Some(path), None, *at);
+        }
+        all
+    }
+
+    /// The paths listed for `query`, the best match's first of all.
+    fn paths(rows: &[Row], query: &str) -> (String, Vec<String>) {
+        let (hits, best) = group(rows, query);
+        let path = |h: &Hit| rows[h.row].path.clone();
+        (path(&hits[best]), hits.iter().map(path).collect())
+    }
+
+    #[test]
+    fn equal_matches_list_the_most_recently_used_project_first() {
+        let main: &[(&str, u8)] = &[("main", 0)];
+        let model = used_model(&[
+            ("home", "aquarium", main),
+            ("home", "aven", &[("main", 50)]),
+            ("home", "beacon", main),
+            ("home", "chasm", main),
+            ("home", "domain", main),
+            ("home", "ember", &[("main", 90)]),
+        ]);
+        // chasm is shown, since long ago by its stored time.
+        let visits = visited(&[("chasm", "main", 1), ("beacon", "main", 10)]);
+        let shown = WorktreeRef {
+            project: ProjectId("chasm".into()),
+            path: "/chasm/main".into(),
+        };
+        let at = Place {
+            visits: &visits,
+            ..place(None, Some(&shown))
+        };
+        let rows = window_rows(&model, at);
+        let (best, listed) = paths(&rows, "main");
+        assert_eq!(best, "/chasm/main");
+        // The shown, the visited, those with agents, then the rows' order.
+        assert_eq!(
+            listed,
+            [
+                "/chasm/main",
+                "/beacon/main",
+                "/ember/main",
+                "/aven/main",
+                "/aquarium/main",
+                "/domain/main",
+            ]
+        );
+        // A better match beats a more recent one.
+        assert_eq!(paths(&rows, "aquarium").0, "/aquarium/main");
+        // Nothing typed keeps the rows' order.
+        let (hits, best) = group(&rows, "");
+        assert_eq!(best, 0);
+        assert!(hits.iter().map(|h| h.row).eq(0..rows.len()));
+        assert_eq!(rows[0].path, "/aquarium/main");
+        // An agent outside every worktree shows its project too.
+        let at = Place {
+            worktree: None,
+            ..at
+        };
+        assert_eq!(paths(&window_rows(&model, at), "main").0, "/chasm/main");
+    }
+
+    #[test]
+    fn a_better_match_beats_a_more_recent_one() {
+        let model = used_model(&[
+            ("home", "a", &[("main", 0), ("maintenance", 0)]),
+            ("home", "b", &[("maintenance", 90)]),
+        ]);
+        let visits = visited(&[("a", "maintenance", 1), ("b", "maintenance", 9)]);
+        let at = Place {
+            visits: &visits,
+            ..place(None, None)
+        };
+        let (best, listed) = paths(&window_rows(&model, at), "main");
+        assert_eq!(best, "/a/main");
+        assert_eq!(listed, ["/a/main", "/a/maintenance", "/b/maintenance"]);
+    }
+
+    #[test]
+    fn equal_matches_in_a_project_list_the_most_recently_used_worktree_first() {
+        let model = used_model(&[(
+            "home",
+            "p",
+            &[
+                ("fix-a", 0),
+                ("fix-b", 5),
+                ("fix-c", 90),
+                ("fix-d", 0),
+                ("fix-e", 0),
+            ],
+        )]);
+        let visits = visited(&[("p", "fix-d", 1)]);
+        let at = Place {
+            visits: &visits,
+            ..place(None, None)
+        };
+        let found = |at| paths(&window_rows(&model, at), "fix");
+        let last = ["/p/fix-d", "/p/fix-c", "/p/fix-b", "/p/fix-a", "/p/fix-e"];
+        assert_eq!(
+            found(at),
+            (last[0].to_owned(), last.map(str::to_owned).into())
+        );
+        // The one shown comes before it.
+        let shown = wt("/p/fix-e");
+        let at = Place {
+            worktree: Some(&shown),
+            ..at
+        };
+        assert_eq!(found(at).1[..3], ["/p/fix-e", "/p/fix-d", "/p/fix-c"]);
+    }
+
+    #[test]
+    fn equal_matches_list_the_profile_shown_s_projects_first() {
+        let model = used_model(&[
+            ("home", "a", &[("main", 0)]),
+            ("home", "b", &[("main", 3)]),
+            ("work", "v", &[("main", 0)]),
+            ("work", "w", &[("main", 80)]),
+            ("work", "x", &[("main", 90)]),
+        ]);
+        // A visit to a project since moved to another profile isn't used.
+        let visits = visited(&[("a", "main", 5), ("v", "main", 99)]);
+        let at = Place {
+            visits: &visits,
+            ..place(None, None)
+        };
+        let rows = every_profile_rows(&model, "home", at);
+        assert_eq!(
+            paths(&rows, "main").1,
+            ["/a/main", "/b/main", "/x/main", "/w/main", "/v/main"]
+        );
+        // A better match of another profile still leads.
+        assert_eq!(paths(&rows, "x").0, "/x/main");
     }
 
     /// The window chooser of a profile shown with more windows than fit,

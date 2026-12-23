@@ -801,11 +801,17 @@ impl Shell {
                     Some((View::Workspace(view), _)) => Some(view),
                     _ => None,
                 };
-                let rows = chooser::window_rows(&self.model, view, current.as_ref());
+                let project = self.current_project();
+                let place = chooser::Place {
+                    view,
+                    worktree: current.as_ref(),
+                    project: project.as_ref(),
+                    visits: &self.visits,
+                };
+                let rows = chooser::window_rows(&self.model, place);
                 // With profiles to tell apart, every profile's too.
                 let scopes = (self.profile.clone().filter(|_| self.all.multi())).map(|shown| {
-                    let other =
-                        chooser::every_profile_rows(&self.all, &shown, view, current.as_ref());
+                    let other = chooser::every_profile_rows(&self.all, &shown, place);
                     chooser::Scopes {
                         all: self.all.clone(),
                         shown,

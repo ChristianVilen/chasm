@@ -264,11 +264,15 @@ impl WorktreeGroup {
     /// latest of its HEAD commit, the activity of its sessions once prompted
     /// and its shells' creation. `None` when it knows of none.
     pub fn recent_ms(&self) -> Option<i64> {
+        self.committed_ms.max(self.used_ms())
+    }
+
+    /// When Chasm was last used in it: the latest activity of its sessions
+    /// once prompted, or its shells' creation. Commits don't count, as a
+    /// pull brings others'.
+    pub fn used_ms(&self) -> Option<i64> {
         let shells = self.shells.iter().map(|s| s.created_ms).max();
-        [self.committed_ms, self.sessions_ms, shells]
-            .into_iter()
-            .flatten()
-            .max()
+        self.sessions_ms.max(shells)
     }
 
     /// When something last happened in it besides opening sessions never
