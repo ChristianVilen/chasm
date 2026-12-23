@@ -175,7 +175,7 @@ pub(super) fn assert_replays(events: &[CanonicalEvent]) {
     let (state, rows, checkpoints) = fold(events, 0, State::default(), Rows::default());
     assert!(checkpoints.len() > 2, "nothing to resume from");
     for (at, saved, committed) in checkpoints {
-        let resumed: State = serde_json::from_str(&saved).unwrap();
+        let resumed = committed.restore(&saved);
         let (resumed, resumed_rows, _) = fold(&events[at + 1..], at + 1, resumed, committed);
         assert_eq!(resumed, state, "state after resuming at {at}");
         assert_eq!(resumed_rows, rows, "rows after resuming at {at}");

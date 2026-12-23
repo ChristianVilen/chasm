@@ -122,9 +122,10 @@
 //! starts, so it relies on that: an ID reused by a later run's evidence would
 //! emit a second item with a new [`ItemSeq`].
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::event::{CanonicalEvent, Delta, Request, Resolution, RunOutcome, TurnOutcome};
 use crate::id::TaskId;
@@ -196,7 +197,7 @@ pub struct State {
     open: Vec<OpenItem>,
     /// Items of the current run that can no longer change.
     #[serde(default)]
-    closed: BTreeSet<ItemId>,
+    closed: Closed,
     /// Interrupted items retain their position and preview for a late completion.
     #[serde(default)]
     interrupted: BTreeMap<ItemId, OpenItem>,
@@ -226,6 +227,52 @@ pub struct State {
     /// calls: [`MAX_SENT_BACK`] each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sent_back: Vec<Option<TaskId>>,
+}
+
+/// Items of the current run that can no longer change. A run's items all
+/// have a row in the timeline, so a serialized state names only where the
+/// run's rows begin, and [`State::restore_closed`] takes the IDs from
+/// there: a long run's would outweigh the rest of the state many times.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Closed {
+    ids: BTreeSet<ItemId>,
+    /// The ordinal the run's first item takes. `None` before the first run,
+    /// and for a run whose state was serialized with its IDs, which keeps
+    /// them.
+    from: Option<ItemSeq>,
+}
+
+/// [`Closed`] as serialized.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ClosedForm<'a> {
+    From { from: ItemSeq },
+    Ids(Cow<'a, BTreeSet<ItemId>>),
+}
+
+impl Serialize for Closed {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self.from {
+            Some(from) => ClosedForm::From { from },
+            None => ClosedForm::Ids(Cow::Borrowed(&self.ids)),
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Closed {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match ClosedForm::deserialize(d)? {
+            ClosedForm::From { from } => Closed {
+                ids: BTreeSet::new(),
+                from: Some(from),
+            },
+            ClosedForm::Ids(ids) => Closed {
+                ids: ids.into_owned(),
+                from: None,
+            },
+        })
+    }
 }
 
 /// How many flagged calls in a row chasm sends back to an agent, or to one
@@ -282,6 +329,20 @@ impl State {
     /// answer. A view of the transcript overlays them on what was committed.
     pub fn open_items(&self) -> impl Iterator<Item = (ItemSeq, &Item)> {
         self.open.iter().map(|o| (o.seq, &o.item))
+    }
+
+    /// Where the rows begin whose IDs [`State::restore_closed`] takes, for
+    /// a state restored from its serialized form.
+    pub fn closed_from(&self) -> Option<ItemSeq> {
+        self.closed.from
+    }
+
+    /// Completes a restored state with `ids`, those of every row of the
+    /// timeline from [`State::closed_from`] on.
+    pub fn restore_closed(&mut self, ids: impl IntoIterator<Item = ItemId>) {
+        let open: BTreeSet<&ItemId> = self.open.iter().map(|o| &o.item.id).collect();
+        let closed = ids.into_iter().filter(|id| !open.contains(id));
+        self.closed.ids.extend(closed);
     }
 
     /// Puts `items` first in the timeline, as they are, before any
@@ -976,7 +1037,7 @@ impl State {
     }
 
     fn is_known(&self, id: &ItemId) -> bool {
-        self.closed.contains(id) || self.open.iter().any(|o| &o.item.id == id)
+        self.closed.ids.contains(id) || self.open.iter().any(|o| &o.item.id == id)
     }
 
     fn next_seq(&mut self) -> ItemSeq {
@@ -1016,7 +1077,7 @@ impl State {
     }
 
     fn record_closed(&mut self, open: OpenItem, out: &mut Vec<ItemChange>) {
-        self.closed.insert(open.item.id.clone());
+        self.closed.ids.insert(open.item.id.clone());
         if open.item.status == ItemStatus::Interrupted
             || matches!(&open.item.body, ItemBody::ToolCall { result: Some(result), .. }
                 if result.outcome == ToolOutcome::Interrupted)
@@ -1086,7 +1147,10 @@ impl State {
         self.live.effort = None;
         self.live.speed = None;
         self.live.choices_answered = 0;
-        self.closed.clear();
+        self.closed = Closed {
+            ids: BTreeSet::new(),
+            from: Some(ItemSeq(self.next_seq)),
+        };
         self.interrupted.clear();
         self.reports.clear();
         self.reported.clear();
@@ -1293,7 +1357,7 @@ impl State {
         let explicit_turn = item
             .turn
             .filter(|t| t.run == ev.pos.run && self.live.last_turn.is_some_and(|last| *t <= last));
-        if self.closed.contains(&item.id) {
+        if self.closed.ids.contains(&item.id) {
             if explicit_turn.is_some() && explicit_turn != self.current_turn() {
                 self.complete_interrupted(item, out);
             }
@@ -1552,6 +1616,7 @@ impl State {
             if let Some(at_ms) = at_ms {
                 finish(&mut open.item, at_ms);
             }
+            self.closed.ids.insert(open.item.id.clone());
             out.push(open.into_upsert());
         }
         if let Some(at_ms) = at_ms

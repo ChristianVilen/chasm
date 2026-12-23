@@ -142,8 +142,8 @@ impl State {
         }
         // In the foreground its result is still to come, and one whose
         // launch item ended by itself has reported there.
-        let ended_alone =
-            launch.is_none() && (task.item.as_ref()).is_some_and(|item| self.closed.contains(item));
+        let ended_alone = launch.is_none()
+            && (task.item.as_ref()).is_some_and(|item| self.closed.ids.contains(item));
         if !task.backgrounded || ended_alone {
             match launch {
                 Some(ix) if self.keep_stats(ix) => out.push(self.open[ix].upsert()),
@@ -211,7 +211,7 @@ impl State {
             item,
             partial_input: String::new(),
         };
-        self.closed.insert(report);
+        self.closed.ids.insert(report);
         out.push(open.upsert());
         self.reports.insert(id, open);
     }
@@ -528,7 +528,7 @@ impl State {
                 // Held for a launch item still to come.
                 let gone = (self.live.task(task))
                     .and_then(|t| t.item.as_ref())
-                    .is_some_and(|item| self.closed.contains(item));
+                    .is_some_and(|item| self.closed.ids.contains(item));
                 if !gone {
                     let held = self.reported.entry(task.clone()).or_default();
                     held.stats.merge(new.stats);

@@ -22,7 +22,7 @@ use std::thread;
 use std::time::Duration;
 
 use chasm_model::reducer::ItemSeq;
-use chasm_model::{Item, ItemBody, RunSeq, ScopeId};
+use chasm_model::{Item, ItemBody, ItemId, RunSeq, ScopeId};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub const CACHE_FILE: &str = "cache.sqlite";
@@ -228,6 +228,19 @@ pub fn items(
         }
     }
     Ok(page)
+}
+
+/// The IDs of the session's items from `from` on, in no order.
+pub fn ids(conn: &Connection, session: &str, from: ItemSeq) -> rusqlite::Result<Vec<ItemId>> {
+    // The index has both columns, so no item's text is read.
+    conn.prepare_cached(
+        "SELECT item_id FROM timeline_items INDEXED BY timeline_items_id \
+         WHERE session_id = ?1 AND seq >= ?2",
+    )?
+    .query_map(params![session, from.0 as i64], |r| {
+        r.get(0).map(ItemId::stored)
+    })?
+    .collect()
 }
 
 /// Every user message of the session in timeline order, the actor's newer
@@ -557,7 +570,7 @@ fn commit(
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{ItemId, ItemStatus};
+    use chasm_model::ItemStatus;
 
     use super::*;
 

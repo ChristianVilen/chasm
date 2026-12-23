@@ -1971,7 +1971,8 @@ fn cold_live(
     let session = &id.to_string();
     let driver = crate::harness::driver(harness);
     let restored = match cache::checkpoint(cache, session) {
-        Ok(Some(c)) => Projector::restore(driver, &c.state).ok(),
+        // Of the run it folds only the end, which looks up no item.
+        Ok(Some(c)) => Projector::restore(driver, &c.state, |_| Ok(Vec::new())).ok(),
         Ok(None) => Some(Projector::new(driver)),
         Err(_) => None,
     };

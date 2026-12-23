@@ -71,6 +71,20 @@ impl Rows {
         &self.0.get(id).unwrap_or_else(|| panic!("no item {id}")).1
     }
 
+    /// `state`, committed with these rows, serialized and restored.
+    fn restored(&self, state: &State) -> State {
+        self.restore(&serde_json::to_string(state).unwrap())
+    }
+
+    fn restore(&self, state: &str) -> State {
+        let mut state: State = serde_json::from_str(state).unwrap();
+        if let Some(from) = state.closed_from() {
+            let ids = self.0.iter().filter(|(_, (seq, _))| *seq >= from);
+            state.restore_closed(ids.map(|(id, _)| id.clone()));
+        }
+        state
+    }
+
     fn in_order(&self) -> Vec<&Item> {
         let mut rows: Vec<_> = self.0.values().collect();
         rows.sort_by_key(|(seq, _)| *seq);
@@ -411,8 +425,7 @@ fn pending_steers_clear_independently_on_pickup_refusal_and_turn_end() {
     steer(&mut f, 3, b);
     steer(&mut f, 4, c);
     // Resume from a checkpoint between writing the steers and their echoes.
-    let checkpoint = serde_json::to_string(&f.state).unwrap();
-    f.state = serde_json::from_str(&checkpoint).unwrap();
+    f.state = f.view.restored(&f.state);
     let pending = |f: &Fold| {
         f.live()
             .pending_steers
@@ -453,7 +466,7 @@ fn steering_prompts_link_to_the_turn_they_replaced_across_replay() {
     f.ev(turn_started(1, 1, prompt()));
     for n in 2..=3 {
         f.ev(turn_started(1, n, TurnCause::Steer { action: None }));
-        f.state = serde_json::from_str(&serde_json::to_string(&f.state).unwrap()).unwrap();
+        f.state = f.view.restored(&f.state);
         let id = ItemId::user(&n.to_string());
         f.ev(completed(&id, main(), None, user("continue")));
         assert_eq!(f.view.get(&id).turn, Some(turn(1, n)));
@@ -656,7 +669,7 @@ fn retry_runs_survive_checkpoints_and_settle_once_on_resumed_output() {
         assert_eq!(wait.retry.attempt, attempt);
         assert_eq!(wait.at_ms, f.at_ms_of_last());
         assert!(f.state.at_watermark());
-        f.state = serde_json::from_slice(&serde_json::to_vec(&f.state).unwrap()).unwrap();
+        f.state = f.view.restored(&f.state);
     }
     assert_eq!(notices(&f.view).len(), 5);
     f.ev(started(
@@ -1147,6 +1160,51 @@ fn a_call_cut_short_keeps_what_it_printed() {
     assert_eq!(ended_ms_of(item), Some(end));
 }
 
+/// The note of a move, between two runs or before the first, is known
+/// after a restart as what the runs brought is: it isn't added again.
+#[test]
+fn a_note_between_runs_is_added_once_across_checkpoints() {
+    let note = |n: u32| Item {
+        id: ItemId::moved(format!("01ARZ3NDEKRSV4RRFFQ69G5FA{n}").parse().unwrap()),
+        scope: main(),
+        parent: None,
+        turn: None,
+        status: ItemStatus::Complete,
+        at_ms: 1_000,
+        body: ItemBody::Notice {
+            notice: Notice::Moved {
+                from: "a".into(),
+                to: "b".into(),
+                path: "/b".into(),
+                changes: 0,
+            },
+        },
+    };
+    let mut f = Fold::new();
+    for run in 1..=3 {
+        let changes = f.state.insert(note(run));
+        assert_eq!(changes.len(), 1);
+        f.view.view(&changes);
+        let restored = f.view.restored(&f.state);
+        assert_eq!(restored, f.state);
+        f.state = restored;
+        assert_eq!(f.state.insert(note(run)), []);
+        f.ev(run_started(run));
+        f.ev(turn_started(run, 1, prompt()));
+        let id = ItemId::user(&format!("u{run}"));
+        f.ev(completed(&id, main(), None, user("go")));
+        f.ev(run_ended());
+    }
+    let rows = f.view.in_order().into_iter().map(|i| i.id.clone());
+    let ids = rows.filter(|id| {
+        ["moved:", "user:"]
+            .iter()
+            .any(|p| id.as_str().starts_with(p))
+    });
+    let expected = (1..=3).flat_map(|n| [note(n).id, ItemId::user(&format!("u{n}"))]);
+    assert_eq!(ids.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+}
+
 #[test]
 fn late_completions_preserve_interrupted_rows_after_a_checkpoint() {
     let mut f = Fold::new();
@@ -1170,7 +1228,7 @@ fn late_completions_preserve_interrupted_rows_after_a_checkpoint() {
     let mut message = f.view.get(&msg).clone();
     message.status = ItemStatus::Complete;
     message.body = text("Let me check");
-    f.state = serde_json::from_str(&serde_json::to_string(&f.state).unwrap()).unwrap();
+    f.state = f.view.restored(&f.state);
     f.ev(turn_started(1, 2, prompt()));
 
     for expected in [tool, message] {
@@ -1362,7 +1420,7 @@ fn background_task_outlives_its_turn() {
     ));
     // A checkpoint here carries the subagent awaiting its result.
     assert!(f.state.at_watermark());
-    let restored: State = serde_json::from_str(&serde_json::to_string(&f.state).unwrap()).unwrap();
+    let restored = f.view.restored(&f.state);
     assert_eq!(restored, f.state);
     f.state = restored;
 
@@ -2172,7 +2230,7 @@ fn inline_questions_survive_replay_until_answered_or_skipped() {
         user(&crate::async_questions::reply(&question("a"), "blue")),
     ));
     f.ev(run_ended());
-    f.state = serde_json::from_str(&serde_json::to_string(&f.state).unwrap()).unwrap();
+    f.state = f.view.restored(&f.state);
     f.ev(run_started(2));
     f.ev(completed(
         &ItemId::user("u2"),

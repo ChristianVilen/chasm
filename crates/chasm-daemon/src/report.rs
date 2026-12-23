@@ -1434,7 +1434,7 @@ mod tests {
         };
         send(&mut p, 1, "turn/start", boss());
         send(&mut p, 2, "turn/steer", None);
-        p = Projector::restore(driver, &p.checkpoint()).unwrap();
+        p = Projector::restore(driver, &p.checkpoint(), |_| Ok(Vec::new())).unwrap();
         for (n, method) in [(1, "turn/start"), (2, "turn/steer")] {
             p.warm(RunEvidence::In {
                 req_id: n.into(),
@@ -1466,7 +1466,7 @@ mod tests {
             reports[0].prompts,
             [(action(1), BOSS.parse().unwrap()), (action(3), other)]
         );
-        let restored = Projector::restore(driver, &p.checkpoint()).unwrap();
+        let restored = Projector::restore(driver, &p.checkpoint(), |_| Ok(Vec::new())).unwrap();
         assert_eq!(
             owed(
                 me(),

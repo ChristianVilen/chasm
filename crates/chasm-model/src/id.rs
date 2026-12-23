@@ -284,6 +284,12 @@ impl ItemId {
         Self("fork:note".to_owned())
     }
 
+    /// The ID [`Self::as_str`] gave as `id`, read back from where it was
+    /// kept.
+    pub fn stored(id: String) -> Self {
+        Self(id)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

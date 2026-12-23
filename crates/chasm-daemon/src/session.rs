@@ -1758,7 +1758,9 @@ impl Actor {
         let driver = crate::harness::session_driver(self.db()?, &session)?;
         let cuts = crate::rewind::Cuts::load(self.db()?, &session)?;
         let restored = checkpoint.map(|c| {
-            Projector::restore(driver, &c.state).and_then(|p| {
+            let cache = self.cache.as_ref().unwrap();
+            let ids = |from| cache::ids(cache, &session, from).map_err(|e| e.to_string());
+            Projector::restore(driver, &c.state, ids).and_then(|p| {
                 // Decoded before a rewind, its undo, or its files' outcome.
                 if p.rewinds() == cuts.key {
                     Ok(p)

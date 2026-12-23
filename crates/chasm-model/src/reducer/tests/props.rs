@@ -598,6 +598,7 @@ struct Checkpoint {
     state: String,
     committed: Rows,
     holds_open_items: bool,
+    closed: Closed,
 }
 
 struct Outcome {
@@ -624,6 +625,7 @@ fn fold(events: &[(Evidence, CanonicalEvent)], mut state: State, mut committed: 
                 state: serde_json::to_string(&state).unwrap(),
                 committed: committed.clone(),
                 holds_open_items: !state.open.is_empty(),
+                closed: state.closed.clone(),
             });
         }
     }
@@ -725,7 +727,12 @@ fn check_script(ops: &[Op]) -> usize {
     let all = fold(&events, State::default(), Rows::default());
     let mut interior_open = 0;
     for cp in &all.checkpoints {
-        let state: State = serde_json::from_str(&cp.state).unwrap();
+        let state = cp.committed.restore(&cp.state);
+        assert_eq!(
+            state.closed, cp.closed,
+            "closed items restored at {}",
+            cp.at
+        );
         let resumed = fold(&events[cp.at + 1..], state, cp.committed.clone());
         assert_eq!(
             resumed.state, all.state,

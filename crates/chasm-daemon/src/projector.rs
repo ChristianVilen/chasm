@@ -12,7 +12,9 @@
 //! # Checkpoints
 //!
 //! [`Projector::checkpoint`] serializes the reducer state, the position and
-//! the echo index below, never the mapper. The position is a run's stdout
+//! the echo index below, never the mapper, nor the IDs of the run's
+//! finished items, which the rows committed with it have. The position is a
+//! run's stdout
 //! offset and the `obs_seq` of the last evidence fed, which places the
 //! writes too. A projector restored from one gets its mapper back by
 //! decoding the current run's evidence before the position again with
@@ -98,10 +100,19 @@ impl Projector {
         }
     }
 
-    /// A projector restored from [`Projector::checkpoint`]'s JSON. If its
-    /// run hasn't ended, call [`Projector::warm`] before feeding it more.
-    pub(crate) fn restore(driver: &'static dyn HarnessDriver, json: &str) -> Result<Self, String> {
-        let saved: Saved = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    /// A projector restored from [`Projector::checkpoint`]'s JSON and
+    /// `ids`, which gives the IDs of the items committed with it and before
+    /// from an ordinal on. If its run hasn't ended, call
+    /// [`Projector::warm`] before feeding it more.
+    pub(crate) fn restore(
+        driver: &'static dyn HarnessDriver,
+        json: &str,
+        ids: impl FnOnce(ItemSeq) -> Result<Vec<ItemId>, String>,
+    ) -> Result<Self, String> {
+        let mut saved: Saved = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        if let Some(from) = saved.reducer.closed_from() {
+            saved.reducer.restore_closed(ids(from)?);
+        }
         Ok(Self {
             driver,
             saved,
@@ -601,6 +612,14 @@ mod tests {
         }
     }
 
+    /// `p` restored from its checkpoint, committed with `items`.
+    fn restored(p: &Projector, items: &Items) -> Projector {
+        Projector::restore(p.driver, &p.checkpoint(), |from| {
+            Ok(items.range(from..).map(|(_, i)| i.id.clone()).collect())
+        })
+        .unwrap()
+    }
+
     /// Feeds `lines` of run `run` from line `from`, ending the run if `end`.
     fn feed(p: &mut Projector, items: &mut Items, run: RunSeq, lines: &[Vec<u8>], end: bool) {
         if p.cursor().run != Some(run) {
@@ -650,7 +669,7 @@ mod tests {
                 continue;
             }
             checked += 1;
-            let mut restored = Projector::restore(&Claude, &first.checkpoint()).unwrap();
+            let mut restored = restored(&first, &got);
             assert!(restored.needs_warm());
             let mut offset = 0;
             for (n, line) in lines[..cut].iter().enumerate() {
@@ -718,7 +737,7 @@ mod tests {
                     continue;
                 }
                 checked += 1;
-                let mut restored = Projector::restore(&Claude, &first.checkpoint()).unwrap();
+                let mut restored = restored(&first, &got);
                 let mut offset = 0;
                 for (i, line) in lines[..cut].iter().enumerate() {
                     restored.warm(RunEvidence::Out {
@@ -752,7 +771,7 @@ mod tests {
         let mut items = Items::new();
         feed(&mut p, &mut items, RunSeq(1), &first, true);
         // Restored between the runs, as a restart would.
-        let mut p = Projector::restore(&Claude, &p.checkpoint()).unwrap();
+        let mut p = restored(&p, &items);
         assert!(!p.needs_warm());
         feed(&mut p, &mut items, RunSeq(2), &second, true);
         let users: Vec<&str> = items
@@ -816,6 +835,7 @@ mod tests {
         use rusqlite::Connection;
 
         use super::super::*;
+        use super::{Items, restored};
         use crate::Shared;
         use crate::harness::{HarnessDriver, Reply};
         use crate::resume::Check;
@@ -1070,10 +1090,11 @@ mod tests {
             }
         }
 
-        /// Restores `p` from its checkpoint and warms it from the current
-        /// run's evidence before the cursor, as the session actor does.
-        fn restart(p: &Projector, runs: &[Vec<Ev>]) -> Projector {
-            let mut restored = Projector::restore(&Ordered, &p.checkpoint()).unwrap();
+        /// Restores `p` from its checkpoint, committed with `items`, and
+        /// warms it from the current run's evidence before the cursor, as
+        /// the session actor does.
+        fn restart(p: &Projector, items: &Items, runs: &[Vec<Ev>]) -> Projector {
+            let mut restored = restored(p, items);
             let cursor = restored.cursor();
             if restored.needs_warm() {
                 let run = cursor.run.unwrap();
@@ -1153,7 +1174,7 @@ mod tests {
                     from = r;
                     feed(&mut p, &mut got, RunSeq(r as u32 + 1), &runs[r], at, false);
                     if p.at_watermark() {
-                        p = restart(&p, &runs);
+                        p = restart(&p, &items(&got), &runs);
                     }
                 }
                 for (n, evs) in runs.iter().enumerate().skip(from) {
