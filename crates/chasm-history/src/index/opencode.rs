@@ -172,14 +172,22 @@ impl Index {
                 {
                     tx.execute("UPDATE sessions SET named=0 WHERE id=?1", [session])?;
                 }
-                apply(&tx, &source, &stat, Plan::Replace, parsed, &cursor)?;
+                apply(
+                    &tx,
+                    &self.texts,
+                    &source,
+                    &stat,
+                    Plan::Replace,
+                    parsed,
+                    &cursor,
+                )?;
                 tx.commit()?;
                 stats.replaced += 1;
             }
         }
         for (file, session) in stale.into_values() {
             let tx = self.conn.transaction()?;
-            remove_file(&tx, file, session)?;
+            remove_file(&tx, &self.texts, file, session)?;
             tx.commit()?;
             stats.removed += 1;
         }

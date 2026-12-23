@@ -22,12 +22,17 @@
 //!   session, its title, place and messages, which a browse matches: a
 //!   word in most messages matches each session once rather than once per
 //!   message.
+//! - `text_owed`: the sessions whose document there lacks their latest
+//!   messages. FTS5 can only write a document whole, so one of a session
+//!   being written is written again less often the longer it is
+//!   ([`Texts`]).
 //!
 //! [`Index::sync`] brings it up to date with the harnesses' files, newest
 //! first; a file is committed with its items and cursor together, so a
 //! reader never sees half a file and a restart reads on from the last
 //! commit. [`Searcher`] answers queries on its own connection.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,6 +51,18 @@ pub const INDEX_FILE: &str = "history.sqlite";
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
 const VERSION: i64 = 17;
+
+/// How long a session's document in `sessions_text` stands before it is
+/// written again for more messages, for each KiB of it, and at most.
+const TEXT_STANDS_PER_KIB: Duration = Duration::from_millis(50);
+const TEXT_STANDS_MAX: Duration = Duration::from_secs(60);
+
+/// Created also in an index that lacks it.
+const TEXT_OWED: &str = "
+CREATE TABLE IF NOT EXISTS text_owed (
+  session_id INTEGER PRIMARY KEY
+);
+";
 
 /// `PRAGMA application_id` of an index: only a database carrying it is
 /// ever deleted to be built again.
@@ -241,6 +258,7 @@ fn set_fts_merge(conn: &Connection, automerge: i64, crisismerge: i64) -> Result<
 pub struct Index {
     conn: Connection,
     adapters: Vec<Box<dyn Adapter>>,
+    texts: Texts,
 }
 
 /// What one [`Index::sync`] did.
@@ -297,6 +315,48 @@ struct Done {
     result: std::io::Result<(Plan, Option<(Parsed, Cursor)>)>,
 }
 
+/// When each session's document in `sessions_text` may be written again.
+/// One not here may be at once.
+#[derive(Default)]
+struct Texts(RefCell<HashMap<i64, Standing>>);
+
+struct Standing {
+    until: Instant,
+    /// The session has messages the document lacks.
+    owed: bool,
+}
+
+impl Texts {
+    /// Whether the document of `session`, which has more messages now, is
+    /// left as it is, to be written once it stood long enough.
+    fn leave(&self, session: i64) -> bool {
+        match self.0.borrow_mut().get_mut(&session) {
+            Some(standing) if Instant::now() < standing.until => {
+                standing.owed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The document of `session` was written, `bytes` long.
+    fn wrote(&self, session: i64, bytes: usize) {
+        let kib = u32::try_from(bytes >> 10).unwrap_or(u32::MAX);
+        let stands = TEXT_STANDS_PER_KIB.saturating_mul(kib).min(TEXT_STANDS_MAX);
+        let standing = Standing {
+            until: Instant::now() + stands,
+            owed: false,
+        };
+        self.0.borrow_mut().insert(session, standing);
+    }
+
+    fn owed(&self) -> Vec<(i64, Instant)> {
+        let all = self.0.borrow();
+        let owed = all.iter().filter(|(_, s)| s.owed);
+        owed.map(|(id, s)| (*id, s.until)).collect()
+    }
+}
+
 impl Index {
     /// Opens the index at `path`, deleting it first if it was written by
     /// another version, and reads the harnesses' files with `adapters`.
@@ -341,7 +401,50 @@ impl Index {
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
-        Ok(Self { conn, adapters })
+        conn.execute_batch(TEXT_OWED)?;
+        let texts = Texts::default();
+        {
+            let now = Instant::now();
+            let mut stmt = conn.prepare("SELECT session_id FROM text_owed")?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let owed = Standing {
+                    until: now,
+                    owed: true,
+                };
+                texts.0.borrow_mut().insert(r.get(0)?, owed);
+            }
+        }
+        Ok(Self {
+            conn,
+            adapters,
+            texts,
+        })
+    }
+
+    /// When the first of the documents owed is due
+    /// ([`Index::write_owed`]).
+    pub fn owed_at(&self) -> Option<Instant> {
+        self.texts.owed().into_iter().map(|(_, at)| at).min()
+    }
+
+    /// Writes the documents that are owed and due. One that can't be
+    /// written is due again later.
+    pub fn write_owed(&mut self) -> Result<()> {
+        let now = Instant::now();
+        for (session, at) in self.texts.owed() {
+            if at <= now {
+                let again = Standing {
+                    until: now + TEXT_STANDS_MAX,
+                    owed: true,
+                };
+                self.texts.0.borrow_mut().insert(session, again);
+                let tx = self.conn.transaction()?;
+                refresh_text(&tx, &self.texts, session)?;
+                tx.commit()?;
+            }
+        }
+        Ok(())
     }
 
     /// What reads the harnesses' files.
@@ -394,7 +497,7 @@ impl Index {
             };
             if !seen.contains(path) && gone() {
                 let tx = self.conn.transaction()?;
-                remove_file(&tx, k.file_id, k.session_id)?;
+                remove_file(&tx, &self.texts, k.file_id, k.session_id)?;
                 tx.commit()?;
                 stats.removed += 1;
             }
@@ -450,7 +553,7 @@ impl Index {
             if gone {
                 if let Some(k) = known {
                     let tx = self.conn.transaction()?;
-                    remove_file(&tx, k.file_id, k.session_id)?;
+                    remove_file(&tx, &self.texts, k.file_id, k.session_id)?;
                     tx.commit()?;
                     stats.removed += 1;
                 }
@@ -562,7 +665,7 @@ impl Index {
                 });
             }
             drop(done_tx);
-            let conn = &self.conn;
+            let (conn, texts) = (&self.conn, &self.texts);
             let bulk = total >= BULK_SYNC_FILES;
             let _bulk_tune = BulkTune::enter(conn, bulk)?;
             let mut tx = Some(conn.unchecked_transaction()?);
@@ -600,7 +703,7 @@ impl Index {
                         } else {
                             stats.replaced += 1;
                         }
-                        apply(t, &d.source, &d.stat, plan, parsed, &cursor)?;
+                        apply(t, texts, &d.source, &d.stat, plan, parsed, &cursor)?;
                     }
                     Ok((_, None)) => {}
                 }
@@ -726,7 +829,7 @@ impl Index {
                     params![h.as_str(), id],
                     |r| r.get(0),
                 )?;
-                refresh_text(&tx, session)?;
+                refresh_text(&tx, &self.texts, session)?;
                 described.push(session);
             }
         }
@@ -758,7 +861,7 @@ impl Index {
                 "UPDATE sessions SET cwd = ?2, place = ?3 WHERE id = ?1",
                 params![id, cwd, place(cwd)],
             )?;
-            refresh_text(&tx, id)?;
+            refresh_text(&tx, &self.texts, id)?;
         }
         tx.commit()
     }
@@ -781,7 +884,7 @@ impl Index {
         tx.execute("DELETE FROM items WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM files WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
-        refresh_text(&tx, id)?;
+        refresh_text(&tx, &self.texts, id)?;
         tx.commit()?;
         Ok(true)
     }
@@ -878,13 +981,18 @@ fn save_cursor(tx: &Transaction, path: &Path, cursor: &Cursor) -> Result<()> {
 }
 
 /// Forgets a file, and its session once it has no file left.
-fn remove_file(tx: &Transaction, file_id: i64, session_id: i64) -> Result<()> {
+fn remove_file(tx: &Transaction, texts: &Texts, file_id: i64, session_id: i64) -> Result<()> {
     tx.execute("DELETE FROM files WHERE id = ?1", [file_id])?;
-    after_file_detached(tx, file_id, session_id)
+    after_file_detached(tx, texts, file_id, session_id)
 }
 
 /// Drops the old items once a file is removed or belongs to another session.
-fn after_file_detached(tx: &Transaction, file_id: i64, session_id: i64) -> Result<()> {
+fn after_file_detached(
+    tx: &Transaction,
+    texts: &Texts,
+    file_id: i64,
+    session_id: i64,
+) -> Result<()> {
     let left: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM files WHERE session_id = ?1)",
         [session_id],
@@ -912,30 +1020,41 @@ fn after_file_detached(tx: &Transaction, file_id: i64, session_id: i64) -> Resul
         )?;
     }
     if refresh {
-        refresh_text(tx, session_id)?;
+        refresh_text(tx, texts, session_id)?;
     }
     Ok(())
 }
 
 /// Writes session `session_id`'s document in `sessions_text` again from
 /// its title, place and messages, or drops it with the session.
-fn refresh_text(tx: &Transaction, session_id: i64) -> Result<()> {
+fn refresh_text(tx: &Transaction, texts: &Texts, session_id: i64) -> Result<()> {
     #[cfg(test)]
     tests::TEXT_REFRESHES.set(tests::TEXT_REFRESHES.get() + 1);
     tx.execute("DELETE FROM sessions_text WHERE rowid = ?1", [session_id])?;
-    tx.execute(
-        "INSERT INTO sessions_text (rowid, text) \
-         SELECT id, title || char(10) || place || char(10) || coalesce( \
-           (SELECT group_concat(text, char(10)) FROM items \
-            WHERE session_id = ?1 AND role IN (?2, ?3)), '') \
-         FROM sessions WHERE id = ?1",
-        params![session_id, Role::User.as_i64(), Role::Assistant.as_i64()],
-    )
-    .map(drop)
+    let text: Option<String> = tx
+        .query_row(
+            "SELECT title || char(10) || place || char(10) || coalesce( \
+               (SELECT group_concat(text, char(10)) FROM items \
+                WHERE session_id = ?1 AND role IN (?2, ?3)), '') \
+             FROM sessions WHERE id = ?1",
+            params![session_id, Role::User.as_i64(), Role::Assistant.as_i64()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(text) = &text {
+        tx.execute(
+            "INSERT INTO sessions_text (rowid, text) VALUES (?1, ?2)",
+            params![session_id, text],
+        )?;
+    }
+    tx.execute("DELETE FROM text_owed WHERE session_id = ?1", [session_id])?;
+    texts.wrote(session_id, text.map_or(0, |t| t.len()));
+    Ok(())
 }
 
 fn apply(
     tx: &Transaction,
+    texts: &Texts,
     source: &Source,
     stat: &Stat,
     plan: Plan,
@@ -975,7 +1094,7 @@ fn apply(
         // No session ID anywhere: nothing to continue, so nothing kept.
         (_, file, None) => {
             if let Some((f, s)) = file {
-                remove_file(tx, f, s)?;
+                remove_file(tx, texts, f, s)?;
             }
             return Ok(());
         }
@@ -988,7 +1107,7 @@ fn apply(
                 params![f, session_id, cursor_json],
             )?;
             if old_session != session_id {
-                after_file_detached(tx, f, old_session)?;
+                after_file_detached(tx, texts, f, old_session)?;
             } else if plan == Plan::Replace {
                 tx.execute("DELETE FROM items WHERE file_id = ?1", [f])?;
             }
@@ -1045,22 +1164,29 @@ fn apply(
          path = CASE WHEN ?2 >= last_ms THEN ?3 ELSE path END WHERE id = ?1",
         params![session_id, last, path, parsed.cwd, parsed.title.is_some()],
     )?;
+    let mut renamed = false;
     if let Some(cwd) = &parsed.cwd {
-        text_changed |= tx.execute(
+        renamed |= tx.execute(
             "UPDATE sessions SET place = ?2 WHERE id = ?1 AND place IS NOT ?2",
             params![session_id, place(cwd)],
         )? > 0;
     }
     if let Some(title) = &parsed.title {
-        text_changed |= tx.execute(
+        renamed |= tx.execute(
             "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title IS NOT ?2",
             params![session_id, title],
         )? > 0;
     } else if has_prompt || plan == Plan::Replace {
         retitle(tx, session_id)?;
     }
-    if text_changed {
-        refresh_text(tx, session_id)?;
+    // Only more messages can wait: what the document has is still so.
+    if renamed || (text_changed && !(plan == Plan::Append && texts.leave(session_id))) {
+        refresh_text(tx, texts, session_id)?;
+    } else if text_changed {
+        tx.execute(
+            "INSERT OR IGNORE INTO text_owed (session_id) VALUES (?1)",
+            [session_id],
+        )?;
     }
     Ok(())
 }

@@ -389,6 +389,68 @@ fn session_text_skips_unsearchable_appends() {
     assert!(f.browse("proj").is_empty());
 }
 
+/// A long session's text stands a while before more messages write it
+/// again, and what it is owed outlasts the index's connection.
+#[test]
+fn long_session_text_is_written_again_only_after_a_while() {
+    let mut f = Fixture::new();
+    let rel = "claude/projects/-a/a1.jsonl";
+    let path = f.path(rel);
+    let say = |word: &str| {
+        append(
+            &path,
+            &claude_line("a1", "assistant", "2026-01-01T00:00:00Z", word),
+        );
+    };
+    say(&"filler ".repeat(200 << 10 >> 3));
+    f.sync_text(rel, 1);
+    assert_eq!(f.index.owed_at(), None);
+    say("betafish");
+    say("gammafish");
+    f.sync_text(rel, 0);
+    assert!(f.browse("betafish").is_empty());
+    // A search of messages finds it already.
+    assert_eq!(ids(&f.search("betafish")), ["a1"]);
+    let due = f.index.owed_at().unwrap();
+    assert!(due > Instant::now() && due <= Instant::now() + TEXT_STANDS_MAX);
+    f.index.write_owed().unwrap();
+    assert!(f.browse("betafish").is_empty());
+    for text in f.index.texts.0.borrow_mut().values_mut() {
+        text.until = Instant::now();
+    }
+    f.index.write_owed().unwrap();
+    assert_eq!(ids(&f.browse("betafish gammafish")), ["a1"]);
+    assert_eq!(f.index.owed_at(), None);
+
+    say("deltafish");
+    f.sync_text(rel, 0);
+    // One that can't be written isn't due again at once.
+    for text in f.index.texts.0.borrow_mut().values_mut() {
+        text.until = Instant::now();
+    }
+    (f.index.conn)
+        .execute_batch("ALTER TABLE text_owed RENAME TO away")
+        .unwrap();
+    assert!(f.index.write_owed().is_err());
+    assert!(f.index.owed_at().unwrap() > Instant::now());
+    (f.index.conn)
+        .execute_batch("ALTER TABLE away RENAME TO text_owed")
+        .unwrap();
+    f.index = Index::open(&f.tmp.path().join(INDEX_FILE), Vec::new()).unwrap();
+    assert!(f.browse("deltafish").is_empty());
+    f.index.write_owed().unwrap();
+    assert_eq!(ids(&f.browse("deltafish")), ["a1"]);
+    assert_eq!(f.index.owed_at(), None);
+
+    // A session placed elsewhere is found there at once, with all it has.
+    say("epsilonfish");
+    f.sync_text(rel, 0);
+    let elsewhere = [(Harness::Claude, "a1".to_owned(), "/code/zetafish".into())];
+    f.index.place(&elsewhere).unwrap();
+    assert_eq!(ids(&f.browse("epsilonfish zetafish")), ["a1"]);
+    assert_eq!(f.index.owed_at(), None);
+}
+
 #[test]
 fn session_text_keeps_an_explicit_title_matching_the_first_prompt() {
     let mut f = Fixture::new();
@@ -1405,7 +1467,7 @@ fn seed_sessions(f: &Fixture, sessions: i64) {
             item.execute(params![id, s + 1, m % 2, text.join(" ")])
                 .unwrap();
         }
-        refresh_text(&tx, s + 1).unwrap();
+        refresh_text(&tx, &Texts::default(), s + 1).unwrap();
     }
     drop((session, item));
     tx.commit().unwrap();

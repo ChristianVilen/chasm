@@ -527,7 +527,15 @@ impl Indexer<'_> {
                 }
                 self.attribute(&mut index, owners, synced, &mut attributed);
             }
+            if index.owed_at().is_some_and(|at| Instant::now() >= at)
+                && let Err(e) = index.write_owed()
+            {
+                eprintln!("chasmd: cannot index the history's latest messages: {e}");
+            }
             let mut wake = next_tick.min(next_rescan);
+            if let Some(owed) = index.owed_at() {
+                wake = wake.min(owed);
+            }
             if let Some(settled) =
                 first_change.map(|first| (last_change + QUIET).min(first + SETTLE))
             {
