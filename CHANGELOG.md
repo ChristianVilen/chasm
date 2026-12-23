@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.9 (2026-12-23)
+
 - New: Browse a branch's commits in the Changes panel. See everything since the base branch, the last turn, uncommitted changes, one commit or several in a row.
 - New: [Discard, rebase, merge and push from the Changes panel](https://chasm.raine.dev/agents/). Rebasing there sets uncommitted changes aside and puts them back, and you can undo a discard or rebase.
 - New: Refer to a commit, turn or range in your message. Choose it in the Changes panel and press A, or ⌘-click it (Ctrl-click on Linux and Windows).
