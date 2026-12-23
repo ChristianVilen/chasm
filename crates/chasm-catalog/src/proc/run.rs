@@ -18,6 +18,11 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, wa
 /// is.
 const LOG_CAP: usize = 256 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// The first wait for a child that has closed its output to exit. A child
+/// usually closes it by exiting and is reaped a moment later, so each wait
+/// is twice the last, up to [`POLL_INTERVAL`]: one that runs on is asked
+/// after no more often than one with its output open.
+const FIRST_EXIT_POLL: Duration = Duration::from_micros(100);
 /// How long a timed-out child's process group has after SIGTERM, to clean
 /// up what it left half done, before it gets SIGKILL.
 #[cfg(unix)]
@@ -52,6 +57,10 @@ pub struct Run {
     pub stdout_eof: bool,
     /// [`Run::wait`] stops the child once stdout passes its cap.
     stop_at_cap: bool,
+    /// How long the next wait for the exit is, with the output closed.
+    exit_poll: Duration,
+    #[cfg(test)]
+    exit_polls: usize,
     /// [`Run::wait`] kills what is left of the process group once the child
     /// exits.
     kill_group_at_exit: bool,
@@ -211,6 +220,9 @@ impl Run {
             stdout: Vec::new(),
             stdout_truncated: false,
             stop_at_cap: false,
+            exit_poll: FIRST_EXIT_POLL,
+            #[cfg(test)]
+            exit_polls: 0,
             kill_group_at_exit: false,
             stdout_eof: false,
             stderr: Vec::new(),
@@ -397,6 +409,17 @@ impl Run {
         true
     }
 
+    /// Sleeps before the exit of a child that closed its output is asked
+    /// after again, at most `timeout`. See [`FIRST_EXIT_POLL`].
+    fn await_exit(&mut self, timeout: Duration) {
+        #[cfg(test)]
+        {
+            self.exit_polls += 1;
+        }
+        std::thread::sleep(self.exit_poll.min(timeout));
+        self.exit_poll = (self.exit_poll * 2).min(POLL_INTERVAL);
+    }
+
     #[cfg(windows)]
     fn terminate(&mut self) -> io::Result<()> {
         self.kill()
@@ -423,7 +446,7 @@ impl Run {
             }
             Err(RecvTimeoutError::Disconnected) => {
                 if !self.reaped {
-                    std::thread::sleep(timeout)
+                    self.await_exit(timeout);
                 }
                 Ok(false)
             }
@@ -509,7 +532,7 @@ impl Run {
     fn pump(&mut self, timeout: Duration) -> io::Result<bool> {
         let open: Vec<usize> = (0..2).filter(|&i| self.pipes[i].is_some()).collect();
         if open.is_empty() {
-            std::thread::sleep(timeout);
+            self.await_exit(timeout);
             return Ok(false);
         }
         let mut fds: Vec<PollFd<'_>> = open
@@ -666,6 +689,57 @@ mod tests {
         assert_eq!(run.stdout, b"hi\n");
         assert!(run.stdout_eof, "the other child held stdout open");
         other.join().unwrap();
+    }
+
+    /// A child that closes its output by exiting isn't waited for by the
+    /// whole interval.
+    #[test]
+    fn an_exit_right_after_the_output_closes_is_seen_soon() {
+        let soon = (0..40).filter(|_| {
+            let mut run = Run::spawn(&mut Command::new("true"), 1024).unwrap();
+            assert!(run.wait(WAIT).unwrap().unwrap().success());
+            // Grows to the interval only after as long has been waited.
+            run.exit_poll < POLL_INTERVAL
+        });
+        // A busy machine may keep a few from exiting.
+        assert!(soon.count() > 20);
+    }
+
+    /// One that closes its output and runs on is asked after at the
+    /// interval, still stopped at its timeout or when told to, and its exit
+    /// status is its own.
+    #[test]
+    fn a_child_running_on_with_its_output_closed_is_waited_for_without_spinning() {
+        let closed = |then: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &format!("echo out; exec >&- 2>&-; {then}")]);
+            Run::spawn(&mut cmd, 1024).unwrap()
+        };
+        let mut run = closed("sleep 1; exit 3");
+        let started = Instant::now();
+        assert_eq!(run.wait(WAIT).unwrap().unwrap().code(), Some(3));
+        assert_eq!(run.stdout, b"out\n");
+        assert!(run.stdout_eof);
+        // Every sleep takes at least what it asks for.
+        let most = started.elapsed().as_millis() / POLL_INTERVAL.as_millis() + 10;
+        let polls = run.exit_polls as u128;
+        assert!((5..=most).contains(&polls), "{polls} of at most {most}");
+
+        let mut run = closed("exec sleep 120");
+        let started = Instant::now();
+        assert_eq!(run.wait(Duration::from_millis(300)).unwrap(), None);
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert_eq!(run.stdout, b"out\n");
+
+        let mut run = closed("exec sleep 120");
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                stop.store(true, Ordering::Release);
+            });
+            assert_eq!(run.wait_until(WAIT, &stop).unwrap(), None);
+        });
     }
 
     /// Sleeps `nanos` nanoseconds, interrupted or not.
@@ -873,6 +947,21 @@ mod windows_tests {
         let mut run = Run::spawn(&mut cmd, 8).unwrap();
         assert!(run.wait(Duration::from_secs(1)).unwrap().is_none());
         assert!(run.stdout_eof && run.stdout_truncated);
+    }
+    /// Its output closed, a command that runs on keeps its exit status and
+    /// is asked after at the interval.
+    #[test]
+    fn waits_on_once_the_output_is_closed() {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/d", "/c", "exit 3"]);
+        let mut run = Run::spawn(&mut cmd, 8).unwrap();
+        let end = run.wait(Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(end.code(), Some(3));
+        run.exit_poll = FIRST_EXIT_POLL;
+        for _ in 0..12 {
+            run.await_exit(POLL_INTERVAL);
+        }
+        assert_eq!(run.exit_poll, POLL_INTERVAL);
     }
     #[test]
     fn hook_lines() {
