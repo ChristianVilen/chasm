@@ -538,6 +538,8 @@ impl Shell {
         if row.is_none() && warning.is_none() {
             return None;
         }
+        let terse = (self.main_narrow || at.is_some_and(|at| at.multi))
+            && row.is_some_and(|row| row.stopped());
         // Without room for it all, its start is cut: how far it is, then the
         // output's button, which the status is too.
         let end = div()
@@ -548,7 +550,7 @@ impl Shell {
             .items_center()
             .gap(style::space::S8)
             .children(warning.map(|text| self.setup_warning(worktree, text, row.is_none(), cx)))
-            .children(row.map(|row| self.setup_buttons(row, cx)));
+            .children(row.map(|row| self.setup_buttons(row, terse, cx)));
         // Under the step, which a chat's header starts with and others end
         // with.
         let chat = shows.is_some_and(|shows| shows.agent().is_some());
@@ -575,8 +577,7 @@ impl Shell {
             status: row.map(|row| self.setup_status(worktree, row, cx)),
             end: end.into_any_element(),
             over: row.map(line).into_iter().chain(panel).collect(),
-            terse: (self.main_narrow || at.is_some_and(|at| at.multi))
-                && row.is_some_and(|row| row.stopped()),
+            terse,
         })
     }
 
@@ -692,11 +693,12 @@ impl Shell {
     }
 
     /// How far the step is, and what to do: Cancel until the files are
-    /// there, Skip after, and once it stopped, the ways to go on.
-    fn setup_buttons(&self, row: &WorktreeOpRow, cx: &Context<Self>) -> Div {
+    /// there, Skip after, and once it stopped, the ways to go on. `terse`
+    /// leaves how far it is, or why it stopped, to the panel of steps.
+    fn setup_buttons(&self, row: &WorktreeOpRow, terse: bool, cx: &Context<Self>) -> Div {
         let can_act = self.hub.read(cx).state().can_act();
         let (op, attempt) = (row.id, row.attempt);
-        let detail = Some(detail(row, sidebar::now_ms())).filter(|d| !d.is_empty());
+        let detail = Some(detail(row, sidebar::now_ms())).filter(|d| !terse && !d.is_empty());
         let detail = detail.map(|text| {
             div()
                 .max_w(style::r(240.))

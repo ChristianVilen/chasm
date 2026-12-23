@@ -585,6 +585,13 @@ mod tests {
         assert_eq!(buttons(cx), ["setup-stay", "setup-retry"]);
         assert!(drawn(cx, "setup-detail"));
         assert_eq!(edge(cx), composer);
+        // Without room for it, why it failed is left to the panel.
+        let roomy = cx.update(|window, _| window.viewport_size());
+        cx.simulate_resize(gpui::size(gpui::px(620.), roomy.height));
+        assert_eq!(buttons(cx), ["setup-stay", "setup-retry"]);
+        assert!(!drawn(cx, "setup-detail"));
+        cx.simulate_resize(roomy);
+        assert!(drawn(cx, "setup-detail"));
         click(cx, "setup-stay");
         assert!(last_acted(cx, |a| matches!(a, Action::DismissWorktreeOp { .. })).is_some());
         // Staying changes nothing of what is in view, and says nothing.
