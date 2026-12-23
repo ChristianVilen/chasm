@@ -31,8 +31,10 @@ const STARTED = `select undef, undef, undef, 0.2; print STDERR "started\\n";`;
 const SLEEP = child(`${STARTED} select undef, undef, undef, 0.8`);
 /** Outlives the test's patience, and the script, whose output it leaves. */
 const LINGER = child(`${STARTED} close STDOUT; close STDERR; sleep 6`);
-/** Takes an interrupt and ends as it likes. */
-const catching = (status: number) => child(`$SIG{INT} = sub { exit ${status} }; ${STARTED} sleep 1; exit 9`);
+/** Takes an interrupt and ends as it likes, but not before the script has got
+ * its own: an interrupt seen after the child's end is the script's alone. */
+const catching = (status: number) =>
+  child(`$SIG{INT} = sub { select undef, undef, undef, 0.2; exit ${status} }; ${STARTED} sleep 1; exit 9`);
 
 const cases: [string, NodeJS.Signals | NodeJS.Signals[], boolean, string[], number | string, string[]][] = [
   ["an untrapped interrupt ends the script with its child", "SIGINT", true, ["none", "run", ...SLEEP], "SIGINT", []],
