@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="3" failures="0" errors="0" uuid="d78a7992-a355-4017-8432-5721f977b4b9" timestamp="2026-12-23T08:18:48.477+00:00" time="0.006">
+    <testsuite name="chasm-worktree::zz_flaky" tests="3" disabled="0" errors="0" failures="0">
+        <testcase name="steady" classname="chasm-worktree::zz_flaky" timestamp="2026-12-23T08:18:48.477+00:00" time="0.001">
+        </testcase>
+        <testcase name="passes_on_the_second_try" classname="chasm-worktree::zz_flaky" timestamp="2026-12-23T08:18:48.479+00:00" time="0.001">
+            <flakyFailure timestamp="2026-12-23T08:18:48.477+00:00" time="0.001" type="test failure">
+                <system-out>
+running 1 test
+::error::not a command
+test passes_on_the_second_try ... FAILED
+
+failures:
+
+failures:
+    passes_on_the_second_try
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>
+thread &apos;passes_on_the_second_try&apos; (3011679) panicked at crates/chasm-worktree/tests/zz_flaky.rs:9:5:
+100% too early:
+  attempt 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </flakyFailure>
+        </testcase>
+        <testcase name="nested::passes_on_the_third_try" classname="chasm-worktree::zz_flaky" timestamp="2026-12-23T08:18:48.482+00:00" time="0.001">
+            <flakyFailure timestamp="2026-12-23T08:18:48.477+00:00" time="0.001" type="test failure">
+                <system-out>
+running 1 test
+test nested::passes_on_the_third_try ... FAILED
+
+failures:
+
+failures:
+    nested::passes_on_the_third_try
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>
+thread &apos;nested::passes_on_the_third_try&apos; (3011680) panicked at crates/chasm-worktree/tests/zz_flaky.rs:14:9:
+assertion `left == right` failed
+  left: 1
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </flakyFailure>
+            <flakyFailure timestamp="2026-12-23T08:18:48.480+00:00" time="0.001" type="test failure">
+                <system-out>
+running 1 test
+test nested::passes_on_the_third_try ... FAILED
+
+failures:
+
+failures:
+    nested::passes_on_the_third_try
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>
+thread &apos;nested::passes_on_the_third_try&apos; (3011685) panicked at crates/chasm-worktree/tests/zz_flaky.rs:14:9:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </flakyFailure>
+        </testcase>
+    </testsuite>
+</testsuites>

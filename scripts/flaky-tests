@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Shows a GitHub Actions job's flaky tests on its run: those that failed and
+then passed on a retry.
+
+scripts/nextest keeps the JUnit report of each of the job's test runs in
+$RUNNER_TEMP/nextest-reports. A step after them runs this, which
+
+- prints a warning annotation for each flaky test,
+- lists them all in the job's summary, and
+- prints what each failed try wrote, which nextest itself doesn't show.
+
+It is a step of its own because commands to the runner must reach the step's
+output, and checkle keeps a check's output in a log file.
+
+It always exits with 0: trouble in the reporting never fails a job.
+"""
+
+import os
+import re
+import sys
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+# GitHub keeps this many warnings of a step and drops the rest.
+MAX_WARNINGS = 10
+
+
+def flaky_tests(report):
+    """The flaky tests in the JUnit report at `report`, as (name, what each
+    failed try wrote). nextest records those tries as a passed test's
+    `flakyFailure` and `flakyError` elements, and a failed test's as
+    `rerunFailure` and `rerunError`."""
+    found = []
+    for case in ET.parse(report).iter("testcase"):
+        tries = [e for e in case if e.tag in ("flakyFailure", "flakyError")]
+        if tries:
+            name = f"{case.get('classname', '')} {case.get('name', '')}".strip()
+            found.append((name, [output(e) for e in tries]))
+    return sorted(found)
+
+
+def output(failed_try):
+    parts = (failed_try.findtext(tag) or "" for tag in ("system-out", "system-err"))
+    text = "\n".join(p.strip("\n") for p in parts if p.strip())
+    return text or (failed_try.text or "").strip() or failed_try.get("type", "")
+
+
+def tries_taken(failed):
+    return f"passed on try {len(failed) + 1}"
+
+
+def command_text(text):
+    """`text` as the message of a command to the runner."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def markdown_code(text):
+    """`text` as code in Markdown. Character references keep any punctuation
+    from being read as Markdown or HTML."""
+    escaped = re.sub(r"[^\w ]|_", lambda m: f"&#{ord(m[0])};", text)
+    return f"<code>{escaped}</code>"
+
+
+def annotations(tests):
+    shown = tests if len(tests) <= MAX_WARNINGS else tests[: MAX_WARNINGS - 1]
+    messages = [f"{name} {tries_taken(failed)}" for name, failed in shown]
+    if len(shown) < len(tests):
+        messages.append(f"{len(tests) - len(shown)} more flaky tests are in the job's summary")
+    return [f"::warning title=Flaky test::{command_text(m)}" for m in messages]
+
+
+def summary(tests):
+    lines = ["### Flaky tests", "", "Failed, then passed on a retry:", ""]
+    lines += [f"- {markdown_code(name)} {tries_taken(failed)}" for name, failed in tests]
+    return "\n".join(lines) + "\n\n"
+
+
+def print_failed_tries(tests):
+    for name, failed in tests:
+        for n, text in enumerate(failed, 1):
+            print(f"::group::{command_text(f'Try {n} of {name}')}")
+            # A test's output may look like commands to the runner.
+            token = uuid.uuid4().hex
+            print(f"::stop-commands::{token}")
+            print(text)
+            print(f"::{token}::")
+            print("::endgroup::")
+
+
+def main():
+    reports = sorted((Path(os.environ["RUNNER_TEMP"]) / "nextest-reports").glob("*.xml"))
+    if not reports:
+        print("flaky-tests: no test run of this job left a report")
+        return
+    tests = []
+    for report in reports:
+        try:
+            tests += flaky_tests(report)
+        except (OSError, ET.ParseError) as e:
+            print(f"flaky-tests: cannot read {report.name}: {e}")
+    if not tests:
+        print("flaky-tests: no flaky tests")
+        return
+    print("\n".join(annotations(tests)))
+    print_failed_tries(tests)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+        f.write(summary(tests))
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        main()
+    except Exception as e:
+        print(f"flaky-tests: {e!r}")

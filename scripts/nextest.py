@@ -16,6 +16,9 @@ binaries that the selected packages' tests spawn: the fixtures of
 .config/nextest.toml's setup scripts. Each is copied to a path
 named by its content, which the run gets in the fixture's variable, so the
 tests never start a binary left over from an older build.
+
+On GitHub Actions each run's JUnit report, which the `ci` profile writes, is
+kept for scripts/flaky-tests, which a later step of the job runs.
 """
 
 import fcntl
@@ -24,6 +27,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -235,16 +239,49 @@ def main() -> int:
     if status != 0:
         return status
     if slots <= 0:
-        os.execvp("cargo", ["cargo", "nextest", "run", *args])
+        if not on_actions():
+            os.execvp("cargo", ["cargo", "nextest", "run", *args])
+        return run_tests(args)
 
     status = run(["cargo", "nextest", "run", "--no-run", *build_args(args)])
     if status != 0:
         return status
     held = take_slot(slots)
     try:
-        return run(["cargo", "nextest", "run", *share_cores(args, slots), *args])
+        return run_tests([*share_cores(args, slots), *args])
     finally:
         os.close(held)
+
+
+def on_actions() -> bool:
+    return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def run_tests(args: list[str]) -> int:
+    """Runs the tests and, on GitHub Actions, keeps their JUnit report."""
+    if not on_actions():
+        return run(["cargo", "nextest", "run", *args])
+    keep_report(before=True)
+    status = run(["cargo", "nextest", "run", *args])
+    keep_report()
+    return status
+
+
+def keep_report(before: bool = False) -> None:
+    """Moves the JUnit report of the run that just ended to the directory
+    scripts/flaky-tests reads, as the job's next run writes to the same file.
+    `before` a run, removes one an earlier run left instead. Trouble here is
+    only printed: the tests' own result stands."""
+    try:
+        report = ROOT / "target/nextest/ci/junit.xml"
+        if before:
+            report.unlink(missing_ok=True)
+            return
+        kept = Path(os.environ["RUNNER_TEMP"]) / "nextest-reports"
+        kept.mkdir(parents=True, exist_ok=True)
+        shutil.move(report, kept / f"{time.time_ns()}.xml")
+    except Exception as e:
+        print(f"nextest: no JUnit report kept: {e!r}", file=sys.stderr)
 
 
 def share_cores(args: list[str], slots: int) -> list[str]:

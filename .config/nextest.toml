@@ -82,6 +82,10 @@ setup = "chasm"
 
 # GitHub Actions' runners have few cores and noisy neighbours, which some
 # timing-bound tests feel; a test that passes on a retry is reported as
-# flaky rather than failing the run.
+# flaky rather than failing the run. The JUnit report names those tests, for
+# scripts/flaky-tests to show on the run.
 [profile.ci]
 retries = 2
+
+[profile.ci.junit]
+path = "junit.xml"

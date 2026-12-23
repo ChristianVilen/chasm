@@ -86,6 +86,11 @@ command = ["python3", "-I", "scripts/test-release-publication"]
 name = "release-checks"
 command = ["python3", "-I", "scripts/test-release-checks"]
 
+# scripts/flaky-tests on recorded nextest reports.
+[[check]]
+name = "flaky-tests"
+command = ["python3", "-I", "scripts/test-flaky-tests"]
+
 # Tests only the packages this checkout changes; see scripts/test-changed.
 [[check]]
 name = "test"
@@ -141,6 +146,7 @@ checks = [
   "merge-gate",
   "release-publication",
   "release-checks",
+  "flaky-tests",
   "cargo-machete",
 ]
 

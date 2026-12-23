@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" failures="0" errors="0" uuid="c6b0c5ba-bdf4-4dc9-a65b-29d8ea5d0e3f" timestamp="2026-12-23T08:18:49.416+00:00" time="0.003">
+    <testsuite name="chasm-worktree::zz_odd" tests="1" disabled="0" errors="0" failures="0">
+        <testcase name="odd::100% *bold*, &lt;b&gt;a|b&lt;/b&gt; &amp; &quot;[x](y)&quot; `é` ::warning::_z_" classname="chasm-worktree::zz_odd" timestamp="2026-12-23T08:18:49.418+00:00" time="0.001">
+            <flakyFailure timestamp="2026-12-23T08:18:49.416+00:00" time="0.001" type="test failure">
+                <system-out></system-out>
+                <system-err>[31mred &lt;text&gt; &amp; more[0m
+</system-err>
+            </flakyFailure>
+        </testcase>
+    </testsuite>
+</testsuites>

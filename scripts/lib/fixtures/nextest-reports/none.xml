@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" failures="0" errors="0" uuid="0fab35d9-39dc-4a8c-b6e2-bb42e4e4a549" timestamp="2026-12-23T08:18:47.532+00:00" time="0.001">
+    <testsuite name="chasm-worktree::zz_flaky" tests="1" disabled="0" errors="0" failures="0">
+        <testcase name="steady" classname="chasm-worktree::zz_flaky" timestamp="2026-12-23T08:18:47.532+00:00" time="0.001">
+        </testcase>
+    </testsuite>
+</testsuites>

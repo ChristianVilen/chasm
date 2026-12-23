@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Tests scripts/flaky-tests and how scripts/nextest.py keeps the reports it
+reads. The fixtures are JUnit reports cargo-nextest 0.9.59 wrote with
+`retries = 2`."""
+
+import html
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+SCRIPTS = Path(__file__).resolve().parent
+FIXTURES = SCRIPTS / "lib/fixtures/nextest-reports"
+CI_YML = (SCRIPTS.parent / ".github/workflows/ci.yml").read_text()
+spec = importlib.util.spec_from_file_location("nextest", SCRIPTS / "nextest.py")
+nextest = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(nextest)
+
+SECOND = "chasm-worktree::zz_flaky passes_on_the_second_try passed on try 2"
+THIRD = "chasm-worktree::zz_flaky nested::passes_on_the_third_try passed on try 3"
+ODD = ('chasm-worktree::zz_odd odd::100% *bold*, <b>a|b</b> & "[x](y)" `é` '
+       "::warning::_z_ passed on try 2")
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.temp = Path(tmp.name)
+        self.reports = self.temp / "nextest-reports"
+        self.summary = self.temp / "summary.md"
+
+    def show(self, *fixtures, **env):
+        """The step's output and summary after runs that left `fixtures`."""
+        self.reports.mkdir(exist_ok=True)
+        for n, name in enumerate(fixtures):
+            shutil.copy(FIXTURES / f"{name}.xml", self.reports / f"{n}.xml")
+        env = {"PATH": os.environ["PATH"], "RUNNER_TEMP": str(self.temp),
+               "GITHUB_STEP_SUMMARY": str(self.summary), **env}
+        env = {k: v for k, v in env.items() if v is not None}
+        done = subprocess.run([sys.executable, "-I", SCRIPTS / "flaky-tests"], env=env,
+                              capture_output=True, encoding="utf-8")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        summary = self.summary.read_text("utf-8") if self.summary.exists() else ""
+        return done.stdout, summary
+
+    def warned(self, out):
+        prefix = "::warning title=Flaky test::"
+        return [line.removeprefix(prefix) for line in out.splitlines() if line.startswith(prefix)]
+
+    def listed(self, summary):
+        return [html.unescape(re.sub(r"</?code>", "", line[2:]))
+                for line in summary.splitlines() if line.startswith("- ")]
+
+
+class Show(Case):
+    def test_no_flaky_tests(self):
+        self.assertEqual(self.show("none"), ("flaky-tests: no flaky tests\n", ""))
+
+    def test_several(self):
+        out, summary = self.show("several")
+        self.assertEqual(self.warned(out), [THIRD, SECOND])
+        self.assertEqual(self.listed(summary), [THIRD, SECOND])
+
+    def test_special_characters(self):
+        out, summary = self.show("special")
+        self.assertEqual(self.warned(out), [ODD.replace("%", "%25")])
+        self.assertEqual(self.listed(summary), [ODD])
+        [line] = [line for line in summary.splitlines() if line.startswith("- ")]
+        code = line.removeprefix("- <code>").partition("</code>")[0]
+        self.assertNotRegex(code, r"[*<>|`\[\]_]")
+
+    def test_a_red_run_shows_its_flaky_tests_and_not_the_failed_one(self):
+        out, summary = self.show("red")
+        self.assertEqual(self.listed(summary), [THIRD, SECOND, ODD])
+        self.assertNotIn("broken", out + summary)
+
+    def test_every_run_of_the_job_counts(self):
+        out, _ = self.show("none", "several", "special")
+        self.assertEqual(len(self.warned(out)), 3)
+
+    def test_a_failed_trys_output_cannot_command_the_runner(self):
+        out, _ = self.show("several")
+        stopped = None
+        for line in out.splitlines():
+            if stopped is None and line.startswith("::stop-commands::"):
+                stopped = line.removeprefix("::stop-commands::")
+            elif stopped and line == f"::{stopped}::":
+                stopped = None
+            elif "not a command" in line:
+                self.assertTrue(stopped)
+        self.assertIsNone(stopped)
+        self.assertIn("::error::not a command", out)
+        self.assertIn("100% too early", out)
+
+    def test_more_than_github_keeps(self):
+        self.reports.mkdir()
+        cases = "".join(f'<testcase classname="c" name="t{n:02}"><flakyFailure type="x"/></testcase>'
+                        for n in range(12))
+        (self.reports / "9.xml").write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>")
+        out, summary = self.show()
+        self.assertEqual(len(self.warned(out)), 10)
+        self.assertEqual(self.warned(out)[-1], "3 more flaky tests are in the job's summary")
+        self.assertEqual(len(self.listed(summary)), 12)
+
+
+class Trouble(Case):
+    def test_missing_results(self):
+        said = "flaky-tests: no test run of this job left a report\n"
+        self.assertEqual(self.show(), (said, ""))
+        self.reports.rmdir()
+        out, _ = self.show(RUNNER_TEMP=str(self.temp / "gone"))
+        self.assertEqual(out, said)
+
+    def test_a_broken_report_does_not_hide_the_others(self):
+        self.reports.mkdir()
+        (self.reports / "cut.xml").write_text("<testsuites><testsuite")
+        out, _ = self.show("several")
+        self.assertIn("cannot read cut.xml", out)
+        self.assertEqual(self.warned(out), [THIRD, SECOND])
+
+    def test_a_missing_environment(self):
+        self.assertIn("RUNNER_TEMP", self.show(RUNNER_TEMP=None)[0])
+        out, _ = self.show("several", GITHUB_STEP_SUMMARY=str(self.temp / "gone/summary"))
+        self.assertEqual(self.warned(out), [THIRD, SECOND])
+
+
+class Keep(Case):
+    """scripts/nextest.py around a stand-in for nextest."""
+
+    def run_tests(self, status=0, leaves="several", **env):
+        report = self.temp / "target/nextest/ci/junit.xml"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("an earlier run's")
+
+        def run(cmd):
+            self.assertEqual(cmd, ["cargo", "nextest", "run", "-p", "x"])
+            if leaves:
+                shutil.copy(FIXTURES / f"{leaves}.xml", report)
+            return status
+
+        env = {"GITHUB_ACTIONS": "true", "RUNNER_TEMP": str(self.temp), **env}
+        with (mock.patch.object(nextest, "ROOT", self.temp),
+              mock.patch.object(nextest, "run", run),
+              mock.patch.dict(os.environ, env, clear=True),
+              mock.patch("sys.stderr")):
+            self.assertEqual(nextest.run_tests(["-p", "x"]), status)
+        return report
+
+    def test_each_runs_report_is_kept_with_its_status(self):
+        self.run_tests()
+        self.run_tests(status=100, leaves="red")
+        kept = [p.read_text() for p in sorted(self.reports.iterdir())]
+        self.assertEqual(kept, [(FIXTURES / f"{n}.xml").read_text() for n in ("several", "red")])
+
+    def test_a_run_without_a_report_does_not_keep_an_earlier_ones(self):
+        self.run_tests(status=101, leaves=None)
+        self.assertEqual(list(self.reports.iterdir()), [])
+
+    def test_trouble_keeps_the_status(self):
+        blocked = self.temp / "file"
+        blocked.touch()
+        for status in (0, 100):
+            self.run_tests(status=status, RUNNER_TEMP=str(blocked))
+
+    def test_nothing_happens_outside_actions(self):
+        report = self.run_tests(GITHUB_ACTIONS="")
+        self.assertTrue(report.exists())
+        self.assertFalse(self.reports.exists())
+
+
+class Workflow(unittest.TestCase):
+    def test_every_job_that_runs_nextest_shows_its_flaky_tests(self):
+        jobs = re.split(r"(?m)^  (?=[\w-]+:$)", CI_YML.partition("\njobs:\n")[2])
+        tested = []
+        for job in jobs:
+            steps = [m.start() for m in re.finditer(r"scripts/nextest |just check-ci", job)]
+            if steps:
+                tested.append(job.partition(":")[0])
+                self.assertGreater(job.find("scripts/flaky-tests"), steps[-1], tested[-1])
+        self.assertEqual(tested, ["checks", "desktop", "desktop-linux"])
+
+
+if __name__ == "__main__":
+    unittest.main()
