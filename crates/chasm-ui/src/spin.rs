@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, Background, BorderStyle, Bounds, ContentMask, Corners, Div, Edges, ElementId,
     EntityId, Font, Global, GlobalElementId, Hsla, InspectorElementId, LayoutId, Length, Pixels,
     Position, Rgba, SharedString, Size, Style, Svg, TextAlign, TextRun, TransformationMatrix,
-    Window, div, fill, percentage, point, prelude::*, px, quad, size,
+    Window, canvas, div, fill, percentage, point, prelude::*, px, quad, size,
 };
 
 use crate::tokens::motion;
@@ -907,6 +907,40 @@ impl Element for Spinner {
             ink.paint(bounds, 1., cx.reduce_motion(), window, cx);
         }
     }
+}
+
+/// How far into a loop of `period` a view is that moves what it draws by
+/// itself, from 0 to 1, in step with every other; 0 while the user asks
+/// for reduced motion. It draws a [`ticks`] to move on.
+pub fn turn(period: Duration, cx: &mut App) -> f32 {
+    if cx.reduce_motion() {
+        0.
+    } else {
+        SpinClock::phase(period, cx)
+    }
+}
+
+/// An opacity breathing down to `low` and back once per `period`, for a
+/// view as [`turn`] is.
+pub fn breathe(low: f32, period: Duration, cx: &mut App) -> f32 {
+    breath(low, turn(period, cx))
+}
+
+/// Fills its parent, which places it, and draws nothing: the view drawing
+/// it draws again after `frame`, unless it is out of sight, the window is
+/// hidden or the user asks for reduced motion.
+pub fn ticks(frame: Duration) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let visible = window.content_mask().bounds.intersects(&bounds);
+            if visible && !cx.reduce_motion() && window_shown(window, cx) {
+                SpinClock::book(cx.background_executor().now() + frame, window, cx);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// Inside a [`spin_scope`], leaves `ink` for the scope's [`Spinners`] to

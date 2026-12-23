@@ -18,6 +18,14 @@ macro_rules! icons {
                     $($(#[$only])? Self::$variant => concat!("app/icons/", $file),)*
                 }
             }
+
+            /// The icon in the file `name`, without its `.svg`.
+            pub fn named(name: &str) -> Option<Self> {
+                $($(#[$only])? if $file.strip_suffix(".svg") == Some(name) {
+                    return Some(Self::$variant);
+                })*
+                None
+            }
         }
 
         const ICONS: &[(&str, &[u8])] = &[
@@ -37,10 +45,13 @@ icons! {
     Archive => "archive.svg",
     ArrowRight => "arrow-right.svg",
     ArrowUpRight => "arrow-up-right.svg",
+    Battery => "battery.svg",
     Bell => "bell.svg",
+    Bolt => "bolt.svg",
     Book => "book.svg",
     Brain => "brain.svg",
     Branch => "branch.svg",
+    Calendar => "calendar.svg",
     Cards => "cards.svg",
     Check => "check.svg",
     ChecksFailing => "checks-failing.svg",
@@ -52,13 +63,18 @@ icons! {
     ChevronUp => "chevron-up.svg",
     Circle => "circle.svg",
     Clock => "clock.svg",
+    Cloud => "cloud.svg",
     Claude => "claude.svg",
     Codex => "codex.svg",
     Compact => "compact.svg",
     Copy => "copy.svg",
+    Cpu => "cpu.svg",
+    Database => "database.svg",
     Diamond => "diamond.svg",
+    Disk => "disk.svg",
     Doc => "doc.svg",
     Dot => "dot.svg",
+    Download => "download.svg",
     File => "file.svg",
     FilesAll => "files-all.svg",
     Flask => "flask.svg",
@@ -79,8 +95,11 @@ icons! {
     Memory => "memory.svg",
     Messages => "messages.svg",
     Minus => "minus.svg",
+    Moon => "moon.svg",
     More => "more.svg",
+    Music => "music.svg",
     Narrow => "narrow.svg",
+    Network => "network.svg",
     Paperclip => "paperclip.svg",
     Paste => "paste.svg",
     Pause => "pause.svg",
@@ -100,7 +119,9 @@ icons! {
     Repo => "repo.svg",
     ReportBack => "report-back.svg",
     Restore => "restore.svg",
+    Rocket => "rocket.svg",
     Search => "search.svg",
+    Server => "server.svg",
     Shield => "shield.svg",
     Sidebar => "sidebar.svg",
     ShieldX => "shield-x.svg",
@@ -120,17 +141,20 @@ icons! {
     StatusRunning => "status-running.svg",
     StatusStopped => "status-stopped.svg",
     Steer => "steer.svg",
+    Sun => "sun.svg",
     Table => "table.svg",
     StepPending => "step-pending.svg",
     StepRunning => "step-running.svg",
     Target => "target.svg",
     Terminal => "terminal.svg",
     TerminalDashed => "terminal-dashed.svg",
+    Thermometer => "thermometer.svg",
     Trash => "trash.svg",
     Type => "type.svg",
     Undo => "undo.svg",
     Unzoom => "unzoom.svg",
     Update => "update.svg",
+    Upload => "upload.svg",
     Video => "video.svg",
     Warn => "warn.svg",
     Widen => "widen.svg",
@@ -220,6 +244,14 @@ pub(crate) mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn every_icon_a_status_bar_item_can_name_has_a_file() {
+        let missing: Vec<_> = (chasm_model::status_bar::ICONS.iter())
+            .filter(|name| Icon::named(name).is_none())
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
 
     thread_local! {
         /// How many frames a spin layer drew spinners in, on this thread.

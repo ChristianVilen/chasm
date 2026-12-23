@@ -43,6 +43,8 @@ emojis.workspace = true
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit"] }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico"] }
+# The version gpui draws paths with: names the ends of a line.
+lyon = "1.0"
 png = "0.18"
 # The version gpui draws SVGs with: flattens image markup.
 resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts"] }

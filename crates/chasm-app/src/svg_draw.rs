@@ -1,4 +1,56 @@
-//! What the tests of the places that draw SVGs share.
+//! What the SVGs the app draws itself share: the fonts for their text, and
+//! their pixels as GPUI takes them.
+
+use std::sync::{Arc, OnceLock};
+
+use resvg::{tiny_skia, usvg::fontdb::Database};
+
+/// The system's fonts, read once.
+pub fn fonts() -> Arc<Database> {
+    static FONTS: OnceLock<Arc<Database>> = OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut db = Database::new();
+            #[cfg(test)]
+            if load_one_font(&mut db) {
+                return Arc::new(db);
+            }
+            db.load_system_fonts();
+            Arc::new(db)
+        })
+        .clone()
+}
+
+/// Loads one common system font. Each test runs in a process of its own, and
+/// reading every installed font takes seconds on a machine with many.
+#[cfg(test)]
+fn load_one_font(db: &mut Database) -> bool {
+    [
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ]
+    .iter()
+    .any(|path| db.load_font_file(path).is_ok())
+}
+
+/// `pixmap`'s pixels as GPUI takes them: blue first, not multiplied by alpha.
+pub fn straight_bgra(pixmap: tiny_skia::Pixmap) -> Vec<u8> {
+    let mut pixels = pixmap.take();
+    for px in pixels.as_chunks_mut::<4>().0 {
+        match px[3] {
+            0 => {}
+            255 => px.swap(0, 2),
+            a => {
+                let c = tiny_skia::PremultipliedColorU8::from_rgba(px[0], px[1], px[2], a)
+                    .map(|c| c.demultiply())
+                    .unwrap_or(tiny_skia::ColorU8::from_rgba(0, 0, 0, 0));
+                px.copy_from_slice(&[c.blue(), c.green(), c.red(), c.alpha()]);
+            }
+        }
+    }
+    pixels
+}
 
 /// A drawing that names a picture file in every way an SVG can, to test
 /// that a place drawing one opens no other file.

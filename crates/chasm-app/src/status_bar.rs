@@ -461,7 +461,7 @@ fn resources_item(
     open: bool,
     cx: &mut Context<StatusBar>,
 ) -> impl IntoElement {
-    use crate::icons::{Icon, icon};
+    use crate::icons::Icon;
     use chasm_protocol::MemoryPressure;
     let (glyph, color) = match item.pressure {
         Some(MemoryPressure::Elevated {}) => (Icon::Warn, style::wait()),
@@ -479,7 +479,6 @@ fn resources_item(
         .rounded(style::radius::R4)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
-        .text_color(style::text2())
         .when(!open, |d| {
             d.tooltip_beside(|_, cx| {
                 let shortcut = crate::keymap::shortcut(crate::prefix::Cmd::ShowProcesses, cx);
@@ -500,8 +499,8 @@ fn resources_item(
         .on_click(cx.listener(|_, e: &gpui::ClickEvent, _, cx| {
             cx.emit(OpenProcesses { x: e.position().x })
         }))
-        .child(icon(glyph, style::icon::I13).text_color(color))
-        .child(SharedString::from(item.total.clone()))
+        .child(pieces::icon(glyph, style::icon::I13, color))
+        .child(pieces::label(item.total.clone(), style::text2()))
 }
 
 /// The updater's item, at the right before the meters, so it comes and
@@ -586,12 +585,6 @@ fn sep() -> Div {
         .bg(style::border())
 }
 
-/// A meter's percent sign: a unit, smaller than its figure.
-const PERCENT: style::ty::Type = style::ty::Type {
-    size: gpui::Rems(style::ty::CAPTION.size.0 * 0.82),
-    ..style::ty::CAPTION
-};
-
 /// A provider's mark and a bar for each span it reports, the shorter
 /// first: so a provider with one window has one bar.
 fn meter_view(m: &Meter, bars: UsageMeters, cx: &App) -> impl IntoElement {
@@ -628,47 +621,18 @@ fn meter_view(m: &Meter, bars: UsageMeters, cx: &App) -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .gap(style::space::S2)
-                .children(m.levels.iter().map(|l| {
-                    div()
-                        .relative()
-                        .h(style::r(3.))
-                        .rounded(style::radius::R1_5)
-                        .bg(style::wash())
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left_0()
-                                .w(relative(share(l)))
-                                .min_w(px(1.))
-                                .rounded(style::radius::R1_5)
-                                .bg(l.tone.fill()),
-                        )
-                })),
+                .children(
+                    (m.levels.iter())
+                        .map(|l| pieces::meter(share(l), l.tone.fill()).h(style::r(3.))),
+                ),
             UsageMeters::Columns => {
                 div()
                     .flex()
                     .gap(style::space::S2)
                     .children(m.levels.iter().map(|l| {
-                        div()
-                            .relative()
+                        pieces::upright_meter(share(l), l.tone.fill())
                             .w(style::r(4.))
                             .h(style::r(13.))
-                            .rounded(style::radius::R1_5)
-                            .bg(style::wash())
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .bottom_0()
-                                    .left_0()
-                                    .right_0()
-                                    .h(relative(share(l)))
-                                    .min_h(px(1.))
-                                    .rounded(style::radius::R1_5)
-                                    .bg(l.tone.fill()),
-                            )
                     }))
             }
         })
@@ -681,19 +645,9 @@ fn meter_view(m: &Meter, bars: UsageMeters, cx: &App) -> impl IntoElement {
                 .max_by_key(|l| (l.tone, l.used_pct))
                 .filter(|_| bars == UsageMeters::Stacked)
                 .map(|l| {
-                    div()
-                        .min_w(style::r(24.))
-                        .flex()
-                        .justify_end()
-                        .items_center()
-                        .text_color(l.tone.color())
-                        .child(l.used_pct.to_string())
-                        .child(
-                            div()
-                                .ty_beside(PERCENT, style::ty::CAPTION, cx)
-                                .opacity(0.7)
-                                .child("%"),
-                        )
+                    let number = l.used_pct.to_string();
+                    pieces::percentage(number, style::ty::CAPTION, l.tone.color(), cx)
+                        .min_w(style::r(pieces::PERCENT_ROOM))
                 }),
         )
 }

@@ -2,40 +2,12 @@
 //! the picture, and into the picture itself when the user is done.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use resvg::{tiny_skia, usvg};
 
 use super::marks::{self, Mark, Metrics, Rect, Shape};
-
-/// The system's fonts, read once, for the callouts' text.
-fn fonts() -> Arc<usvg::fontdb::Database> {
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    FONTS
-        .get_or_init(|| {
-            let mut db = usvg::fontdb::Database::new();
-            #[cfg(test)]
-            if load_one_font(&mut db) {
-                return Arc::new(db);
-            }
-            db.load_system_fonts();
-            Arc::new(db)
-        })
-        .clone()
-}
-
-/// Loads one common system font. Each test runs in a process of its own, and
-/// reading every installed font takes seconds on a machine with many.
-#[cfg(test)]
-fn load_one_font(db: &mut usvg::fontdb::Database) -> bool {
-    [
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    ]
-    .iter()
-    .any(|path| db.load_font_file(path).is_ok())
-}
+use crate::svg_draw::{fonts, straight_bgra};
 
 /// Reads the system's fonts ahead of the first callout.
 pub fn warm() {
@@ -195,20 +167,7 @@ pub struct Layer {
 pub fn layer(view: Preview, list: &[Mark], skip: Option<usize>) -> Option<Layer> {
     let mut pixmap = tiny_skia::Pixmap::new(view.width, view.height)?;
     let boxes = draw(&mut pixmap, list, skip, view).ok()?;
-    let mut bgra = pixmap.take();
-    // Mostly clear, and the marks' strokes mostly opaque.
-    for px in bgra.as_chunks_mut::<4>().0 {
-        match px[3] {
-            0 => {}
-            255 => px.swap(0, 2),
-            a => {
-                let c = tiny_skia::PremultipliedColorU8::from_rgba(px[0], px[1], px[2], a)
-                    .map(|c| c.demultiply())
-                    .unwrap_or(tiny_skia::ColorU8::from_rgba(0, 0, 0, 0));
-                px.copy_from_slice(&[c.blue(), c.green(), c.red(), c.alpha()]);
-            }
-        }
-    }
+    let bgra = straight_bgra(pixmap);
     Some(Layer { bgra, boxes })
 }
 
