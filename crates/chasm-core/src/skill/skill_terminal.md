@@ -12,22 +12,32 @@ chasm terminal create --split right --name 'Dev server' --command 'exec npm run 
 ```
 
 The first opens a background tab. `--split right` (or `left`, `up`, `down`)
-puts it beside your chat instead. Choose when creating it: a terminal in a
-tab can't move into a split. If your chat has no pane in the target
-worktree, creation fails. Don't close or rebuild the chat tab with
-`ctl layout`.
+puts it beside your chat instead. Choose the right place when creating it.
+If your chat has no pane in the target worktree, creation fails. Don't close
+or rebuild the chat tab with `ctl layout`.
 
 - `--command` is one string for the user's shell: single-quote it as a whole.
 - Keep the program in the foreground, without `&` or `nohup`. Prefix `exec`
   for a single long-running program.
 - The pane closes when the command ends. Add `--remain-on-exit` when the
   user should see how it ended.
-- Keep `terminal` from the JSON: it is the ID `read` and `close` take.
-  `chasm terminal list --json` calls it `id`.
+- Keep `terminal` from the JSON: it is the ID `read`, `close` and
+  `pane move` take. `chasm terminal list --json` calls it `id`.
 
 Creating it doesn't mean the command started. Check its output with `read`
 or request the server's URL, then tell the user the terminal's name and any
 URL.
+
+## Move
+
+To move a terminal that is already in a tab into a split beside your chat:
+
+```sh
+chasm pane move <terminal-id> --side down       # or left, right, up
+```
+
+Its command keeps running, so there is no reason to close and restart it.
+`--new-tab` instead of `--side` moves it back to a tab.
 
 ## Run and wait
 

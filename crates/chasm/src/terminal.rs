@@ -63,7 +63,8 @@ struct Destination {
     name: Option<String>,
     /// Split the calling agent's chat pane (CHASM_SESSION) in this worktree
     /// without changing focus or zoom. For example, chasm terminal create
-    /// --split right --command 'exec npm run dev'
+    /// --split right --command 'exec npm run dev'. To move a terminal that
+    /// is already in a tab, use chasm pane move <TERMINAL> --side right
     #[arg(long, value_enum)]
     split: Option<Split>,
 }

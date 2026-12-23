@@ -141,6 +141,102 @@ fn nested_panes_keep_identity_selection_and_names() {
     fails(&g, &["pane", "replace", "--here", "--new-agent"], 1);
 }
 
+/// An agent knows its terminals by their IDs, and its own pane only by its
+/// session.
+#[test]
+fn a_running_terminal_moves_from_its_tab_beside_the_callers_chat() {
+    let g = Chasm::start("move-pane", 0);
+    let chat: Value =
+        serde_json::from_str(&g.ok(&["pane", "new", "--new-agent", "--json"])).unwrap();
+    let made: Value = serde_json::from_str(&g.ok(&[
+        "terminal",
+        "create",
+        "--json",
+        "--command",
+        "i=0; while :; do i=$((i+1)); echo count-$i; sleep 0.1; done",
+    ]))
+    .unwrap();
+    let terminal = made["terminal"].as_str().unwrap();
+    let own = |var: &str, value: &Value, args: &[&str]| {
+        g.command(args)
+            .env_remove("CHASM_PANE")
+            .env(var, value.as_str().unwrap())
+            .output()
+            .unwrap()
+    };
+    let count = || {
+        g.ok(&["terminal", "read", terminal])
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("count-")?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0)
+    };
+    let counts_past = |n: u32| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while count() <= n {
+            assert!(std::time::Instant::now() < deadline, "stuck at {n}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    counts_past(0);
+    let tabs = rows(&g);
+    assert_ne!(tabs[0]["window"], tabs[1]["window"]);
+
+    let to_chat = ["pane", "move", terminal, "--side", "down", "--size", "30%"];
+    let out = g
+        .command(&to_chat)
+        .env_remove("CHASM_PANE")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(text(&out).contains("pass --beside"), "{}", text(&out));
+    let unknown = "01JEB6Q9X1Y2Z3A4B5C6D7E8F8";
+    let out = own(
+        "CHASM_SESSION",
+        &chat["session"],
+        &["pane", "move", unknown, "--side", "down"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains(&format!("no pane or terminal {unknown}")),
+        "{}",
+        text(&out)
+    );
+    fails(&g, &["pane", "move", terminal], 2);
+    fails(
+        &g,
+        &["pane", "move", terminal, "--new-tab", "--side", "up"],
+        2,
+    );
+    assert_eq!(rows(&g), tabs);
+
+    let before = count();
+    let out = own("CHASM_SESSION", &chat["session"], &to_chat);
+    assert!(out.status.success(), "{}", text(&out));
+    let split = rows(&g);
+    assert_eq!(split.len(), 2);
+    assert!(split.iter().all(|r| r["window"] == chat["window"]));
+    assert_eq!(split[1]["pane"], made["pane"]);
+    assert_eq!(split[1]["terminal"], made["terminal"]);
+    assert_eq!(split[1]["run"], made["run"]);
+    assert_eq!(split[1]["path"][0]["axis"], "vertical");
+    assert_eq!(split[1]["path"][0]["side"], "second");
+    assert_eq!(split[1]["path"][0]["ratio"], 700);
+    counts_past(before);
+
+    g.ok(&["pane", "move", terminal, "--new-tab"]);
+    assert_ne!(rows(&g)[1]["window"], chat["window"]);
+    let out = own(
+        "CHASM_PANE",
+        &chat["pane"],
+        &["pane", "move", terminal, "--side", "left"],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let split = rows(&g);
+    assert_eq!(split[0]["pane"], made["pane"]);
+    assert_eq!(split[1]["window"], split[0]["window"]);
+}
+
 #[test]
 fn replace_in_a_real_pty_keeps_the_shell_and_its_job() {
     use std::fs;

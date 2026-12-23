@@ -107,22 +107,26 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Move an existing pane beside another or to its own tab
+    /// Move a pane beside another or to its own tab. A terminal's command
+    /// keeps running. For example, chasm pane move <TERMINAL> --side down
+    /// puts a terminal from a tab below your chat
     Move {
+        /// The pane to move, by its ID or its terminal's
         pane: PaneId,
-        #[arg(
-            long,
-            required_unless_present = "new_tab",
-            conflicts_with = "new_tab",
-            requires = "side"
-        )]
+        /// The pane to put it beside, defaulting to CHASM_PANE or the calling
+        /// agent's pane
+        #[arg(long, requires = "side", conflicts_with = "new_tab")]
         beside: Option<PaneId>,
-        #[arg(long, requires = "beside")]
+        /// Which side of that pane to put it on
+        #[arg(long, required_unless_present = "new_tab", conflicts_with = "new_tab")]
         side: Option<Split>,
-        #[arg(long, requires="beside", value_parser=percent)]
+        /// The moved pane's share of the split, 10% through 90% [default: 50%]
+        #[arg(long, requires="side", value_parser=percent)]
         size: Option<Ratio>,
+        /// Move it to a new tab of its own instead
         #[arg(long)]
         new_tab: bool,
+        /// Activate the moved pane, including its tab and worktree
         #[arg(long)]
         focus: bool,
     },
@@ -253,7 +257,20 @@ fn blocked_pane_is_neither_a_match_nor_a_miss() {
     );
 }
 
-fn anchor(layout: &WorktreeLayout, id: Option<PaneId>) -> Result<PaneId> {
+/// The pane `id` names, itself or as the ID of the terminal it shows.
+fn pane_or_terminal(layout: &WorktreeLayout, id: PaneId) -> Result<PaneId> {
+    if layout.containing(id).is_ok() {
+        return Ok(id);
+    }
+    let terminal = TerminalId(id.0);
+    let (_, pane) = layout
+        .find(&Binding::Terminal { terminal })
+        .with_context(|| format!("no pane or terminal {id} in this worktree"))?;
+    Ok(pane)
+}
+
+/// The pane `id`, else the caller's own. `flag` is the option that gives `id`.
+fn anchor(layout: &WorktreeLayout, id: Option<PaneId>, flag: &str) -> Result<PaneId> {
     if let Some(id) = id {
         return Ok(id);
     }
@@ -263,7 +280,9 @@ fn anchor(layout: &WorktreeLayout, id: Option<PaneId>) -> Result<PaneId> {
             .parse()
             .map_err(|_| anyhow::anyhow!("invalid CHASM_PANE"));
     }
-    let session = crate::agent::me().context("split needs --pane, CHASM_PANE or CHASM_SESSION")?;
+    let session = crate::agent::me().with_context(|| {
+        format!("no pane of your own to use: pass {flag}, or set CHASM_PANE or CHASM_SESSION")
+    })?;
     Ok(layout
         .find(&Binding::Agent { session })
         .context("calling chat has no pane here")?
@@ -326,7 +345,7 @@ pub fn run(paths: &ChannelPaths, args: Pane) -> Result<ExitCode> {
             size,
             create,
         } => {
-            let at = anchor(layout, pane)?;
+            let at = anchor(layout, pane, "--pane")?;
             layout.containing(at)?;
             return place(
                 paths,
@@ -365,15 +384,23 @@ pub fn run(paths: &ChannelPaths, args: Pane) -> Result<ExitCode> {
             size,
             focus,
             ..
-        } => change(
-            pane,
-            PaneEdit::Move {
-                beside: beside
-                    .zip(side)
-                    .map(|(p, d)| d.beside(p, size.unwrap_or(Ratio::HALF))),
-                focus: focus.then(|| read.focus.clone()),
-            },
-        ),
+        } => {
+            let pane = pane_or_terminal(layout, pane)?;
+            let beside = match side {
+                Some(side) => {
+                    let at = anchor(layout, beside, "--beside")?;
+                    Some(side.beside(at, size.unwrap_or(Ratio::HALF)))
+                }
+                None => None,
+            };
+            change(
+                pane,
+                PaneEdit::Move {
+                    beside,
+                    focus: focus.then(|| read.focus.clone()),
+                },
+            )
+        }
         Rename { pane, name, .. } => change(pane, PaneEdit::Rename { name }),
         Focus { pane } | Zoom { pane } => change(
             pane,
