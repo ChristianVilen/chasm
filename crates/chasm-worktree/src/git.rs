@@ -9,7 +9,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Output};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chasm_catalog::Tools;
 
@@ -63,6 +63,35 @@ where
     S: AsRef<OsStr>,
 {
     run_with(leased(tools, dir), args)
+}
+
+/// How long git another process runs is waited for to let go of the index.
+const INDEX_WAIT: Duration = Duration::from_secs(5);
+
+/// What `git` gives, run again while another process has the index locked,
+/// as any `git status` does for a moment: git itself doesn't wait. Only for
+/// a git that takes the lock before it changes anything.
+pub(crate) fn unlocked<T>(git: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    unlocked_while(git, || true)
+}
+
+/// [`unlocked`], for a git that may have changed something before it met
+/// the lock: run again only while `untouched`.
+pub(crate) fn unlocked_while<T>(
+    mut git: impl FnMut() -> Result<T, Error>,
+    untouched: impl Fn() -> bool,
+) -> Result<T, Error> {
+    let by = Instant::now() + INDEX_WAIT;
+    loop {
+        match git() {
+            Err(e)
+                if e.contains("index.lock': File exists") && Instant::now() < by && untouched() =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Runs `cmd` with `args`, as [`run`] does.

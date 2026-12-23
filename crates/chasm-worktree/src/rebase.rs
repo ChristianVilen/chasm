@@ -305,7 +305,7 @@ pub fn go_on(tools: &Tools, top: &Path, scan: &Scan) -> Result<(), git::Error> {
     }
     if !changed.is_empty() {
         let args = ["update-index", "--add", "--remove", "-z", "--stdin"];
-        git::run_fed(git::leased(tools, top), args, &changed)?;
+        git::unlocked(|| git::run_fed(git::leased(tools, top), args, &changed))?;
     }
     let mut cmd = git::leased(tools, top);
     // Each commit keeps its message: git opens no editor for `:`.
@@ -316,7 +316,7 @@ pub fn go_on(tools: &Tools, top: &Path, scan: &Scan) -> Result<(), git::Error> {
 /// Puts the branch and the files back to before the rebase stopped at
 /// `top`.
 pub fn abort(tools: &Tools, top: &Path) -> Result<(), git::Error> {
-    git::run_leased(tools, top, ["rebase", "--abort"]).map(drop)
+    git::unlocked(|| git::run_leased(tools, top, ["rebase", "--abort"])).map(drop)
 }
 
 /// Rebases what is checked out at `top` onto commit `onto`. No other branch
@@ -329,7 +329,11 @@ pub fn start(tools: &Tools, top: &Path, onto: &str) -> Result<(), git::Error> {
         "--end-of-options",
         onto,
     ];
-    git::run_leased(tools, top, args).map(drop)
+    git::unlocked_while(
+        || git::run_leased(tools, top, args),
+        || matches!(under_way(tools, top), Ok(None)),
+    )
+    .map(drop)
 }
 
 /// Refuses checking out `commit` at `top` if that would write over files
@@ -350,7 +354,7 @@ pub fn keeps_ignored(tools: &Tools, top: &Path, commit: &str) -> Result<(), git:
 /// `commit`. Refuses to write over files git ignores.
 pub fn move_to(tools: &Tools, top: &Path, commit: &str) -> Result<(), git::Error> {
     keeps_ignored(tools, top, commit)?;
-    git::run_leased(tools, top, ["reset", "-q", "--keep", commit]).map(drop)
+    git::unlocked(|| git::run_leased(tools, top, ["reset", "-q", "--keep", commit])).map(drop)
 }
 
 /// The rebase under way at `top`, whichever way it was started.

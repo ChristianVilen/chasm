@@ -1515,11 +1515,9 @@ fn write_index(
     let input = gone + &set;
     if !input.is_empty() {
         let args = ["update-index", "-z", "--index-info"];
-        git::run_fed(git::leased(tools, top), args, input.as_bytes())?;
+        git::unlocked(|| git::run_fed(git::leased(tools, top), args, input.as_bytes()))?;
     }
     if !intended.is_empty() {
-        let mut cmd = git::leased(tools, top);
-        cmd.env("GIT_LITERAL_PATHSPECS", "1");
         let args = [
             "add",
             "--intent-to-add",
@@ -1527,7 +1525,11 @@ fn write_index(
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
         ];
-        git::run_fed(cmd, args, &list(&intended))?;
+        git::unlocked(|| {
+            let mut cmd = git::leased(tools, top);
+            cmd.env("GIT_LITERAL_PATHSPECS", "1");
+            git::run_fed(cmd, args, &list(&intended))
+        })?;
     }
     // Fills in the stat data, so status doesn't hash the files. It fails
     // where a file differs from the index, which is no error here.

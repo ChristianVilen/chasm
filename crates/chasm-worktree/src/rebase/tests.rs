@@ -255,3 +255,34 @@ fn a_branch_stacked_below_stays_where_it_is() {
     rebase(dir);
     assert_eq!(git(dir, &["rev-parse", "below"]).trim(), below);
 }
+
+/// Any `git status` locks the index for a moment. None of a rebase, or of
+/// its undo, fails for one.
+#[test]
+fn an_index_locked_by_another_git_is_waited_for() {
+    let tmp = diverged();
+    let dir = tmp.path();
+    write(dir, "b.txt", "staged\n");
+    git(dir, &["add", "b.txt"]);
+    let (from, status) = (head(dir), git(dir, &["status", "--porcelain"]));
+    let locked = |act: &dyn Fn()| {
+        let lock = dir.join(".git/index.lock");
+        fs::write(&lock, "").unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                fs::remove_file(&lock).unwrap();
+            });
+            act();
+        });
+    };
+    let kept = std::cell::OnceCell::new();
+    locked(&|| assert!(kept.set(aside(dir)).is_ok()));
+    let kept = kept.get().unwrap();
+    locked(&|| rebase(dir));
+    assert_ne!(head(dir), from);
+    locked(&|| move_to(&tools(), dir, &from).unwrap());
+    assert_eq!(head(dir), from);
+    locked(&|| put(&tools(), dir, kept, Side::Before).unwrap());
+    assert_eq!(git(dir, &["status", "--porcelain"]), status);
+}
