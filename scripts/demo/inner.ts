@@ -9,6 +9,7 @@ import { prepareLab } from "./lab";
 import type { Options } from "./options";
 import { die, print } from "./output";
 import { capture, inheritLock, must, releaseLock } from "./proc";
+import { setUp as setUpShowcase } from "./showcase/setup";
 import { endOnQuit, onExit, pause, SHELL_STATUSES, trap } from "./signals";
 import { quote } from "./text";
 
@@ -73,9 +74,7 @@ async function showcase(fixture: string, options: Options): Promise<void> {
   if (isFile(`${fixture}/demo.env`)) {
     await startDaemon(fixture, true);
   } else {
-    await undoable(fixture, () => must([
-      "/usr/bin/python3", "-I", `${root}/scripts/demo_showcase.py`, fixture, root, options.clock || "frozen",
-    ]));
+    await undoable(fixture, () => setUpShowcase(fixture, options.clock === "live" ? "live" : "frozen"));
   }
   setupDone(fixture, options.hold);
   await load(fixture, options);

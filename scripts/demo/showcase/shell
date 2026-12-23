@@ -1,0 +1,12 @@
+#!/bin/zsh -f
+# The demo's terminal shell: plays the scripted command of its worktree,
+# then is an interactive zsh with a plain prompt and no history.
+here=${PWD:t}
+script=$HOME/.demo-terminals/$here
+if [[ -f $script.cmd ]]; then
+  printf '%s%s\n' "$(<$HOME/.demo-terminals/prompt)" "$(<$script.cmd)" | sed "s/@DIR@/$here/"
+  cat $script.out
+  # A server stays in the foreground until the terminal closes.
+  [[ -f $script.hold ]] && { while read -r _; do :; done; exit 0; }
+fi
+exec /bin/zsh -i

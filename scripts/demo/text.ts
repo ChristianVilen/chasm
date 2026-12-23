@@ -50,3 +50,16 @@ export function leaf(path: string): string {
 
 /** A coordinate, size or scale. */
 export const NUMBER = /^([0-9]+\.?[0-9]*|\.[0-9]+)$/;
+
+/** `value` as JSON with a space after each comma and colon. */
+export function spacedJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(spacedJson).join(", ")}]`;
+  if (typeof value !== "object" || value === null) return JSON.stringify(value);
+  const fields = Object.entries(value).filter(([, field]) => field !== undefined);
+  return `{${fields.map(([name, field]) => `${JSON.stringify(name)}: ${spacedJson(field)}`).join(", ")}}`;
+}
+
+/** The same in ASCII alone. */
+export function asciiJson(value: unknown): string {
+  return spacedJson(value).replace(/[\x7f-\uffff]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}

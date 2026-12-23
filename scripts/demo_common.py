@@ -1,7 +1,7 @@
-"""What `demo_showcase.py` and `demo_agents.py` share: the fixture's files and
-the waits on its fake agents.
+"""What `demo_agents.py` sets its fixture up with: the fixture's files and the
+waits on its fake agents.
 
-Both run inside the demo's isolated environment (HOME is the fixture's own),
+It runs inside the demo's isolated environment (HOME is the fixture's own),
 so these read `CHASM_DEMO_CLOCK` and the like from it. Their errors name the
 script that was run.
 """
