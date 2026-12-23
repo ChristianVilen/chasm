@@ -2785,7 +2785,9 @@ fn a_remotes_name_can_also_prefix_local_branches() {
     let sb = Sandbox::new("");
     fetched_branch(&sb, "team", "topic");
     sb.git(&sb.root, &["remote", "rename", "team", "group/core"]);
-    fetched_branch(&sb, "team", "topic");
+    let remote = sb.base().join("team.git");
+    let add = ["remote", "add", "-f", "team", remote.to_str().unwrap()];
+    sb.git(&sb.root, &add);
     let plan = plan_named(&sb, "team/mine", None).unwrap();
     assert_eq!(plan.branch, "team/mine");
     let note = create::new_branch_note(&sb.tools, &sb.root, "team/mine").unwrap();
