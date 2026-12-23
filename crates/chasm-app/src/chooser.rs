@@ -1028,6 +1028,38 @@ struct RemoteBrowseCache {
     result: Result<(String, Option<String>, Vec<chasm_protocol::DirectoryEntry>), String>,
 }
 
+/// What the server says of the path typed, or until it answers, what its
+/// earlier answers tell of it, so the rows hold still as the user types:
+/// a name its folder's listing lacks is missing, as is one typed beside
+/// or under a missing path. A listing leaves out hidden folders.
+fn remote_expected(
+    query: &str,
+    validated: Option<&(String, chasm_protocol::CheckoutValidation)>,
+    browsed: Option<&(String, Option<String>, Vec<chasm_protocol::DirectoryEntry>)>,
+) -> Option<(String, chasm_protocol::CheckoutValidation)> {
+    use chasm_protocol::CheckoutValidation::Missing;
+    let query = query.trim();
+    if let Some(answer) = validated.filter(|(path, _)| path == query) {
+        return Some(answer.clone());
+    }
+    let (_, name) = query.rsplit_once('/')?;
+    let dir = remote_query_dir(query);
+    let listing = browsed
+        .filter(|(listed, ..)| listed.trim_end_matches('/') == dir.trim_end_matches('/'))
+        .filter(|_| !name.is_empty() && !name.starts_with('.'));
+    let missing = match listing {
+        Some((_, _, entries)) => entries.iter().all(|e| e.name != name),
+        None => validated.is_some_and(|(path, answer)| {
+            let under = query
+                .strip_prefix(path.trim_end_matches('/'))
+                .is_some_and(|rest| rest.starts_with('/'));
+            let beside = !name.is_empty() && remote_query_dir(path) == dir;
+            matches!(answer, Missing {}) && (under || beside)
+        }),
+    };
+    missing.then(|| (query.to_owned(), Missing {}))
+}
+
 /// Builds remote browse/validation rows from server-returned entries and
 /// checkout validation without touching the local filesystem.
 pub(crate) fn remote_path_rows(
@@ -2235,7 +2267,8 @@ impl Chooser {
                             Err(_) => None,
                         }
                     });
-                    remote_path_rows(&r.host_name, &query, r.validated.as_ref(), browsed.as_ref())
+                    let validated = remote_expected(&query, r.validated.as_ref(), browsed.as_ref());
+                    remote_path_rows(&r.host_name, &query, validated.as_ref(), browsed.as_ref())
                 });
                 let offers = if is_remote {
                     remote_rows.as_slice()
@@ -4830,6 +4863,58 @@ mod offer_tests {
             assert_eq!(rows.len(), 1, "{path}: {rows:?}");
             assert!(matches!(rows[0].target, Target::Unusable(_)), "{path}");
         }
+    }
+
+    #[test]
+    fn remote_rows_hold_still_until_the_server_answers() {
+        use chasm_protocol::{CheckoutValidation, DirectoryEntry};
+        let missing = |path: &str| (path.to_owned(), CheckoutValidation::Missing {});
+        let listing = (
+            "/home/dev".to_owned(),
+            Some("/home".to_owned()),
+            vec![DirectoryEntry {
+                name: "projects".into(),
+                path: "/home/dev/projects".into(),
+            }],
+        );
+        type Listing = (String, Option<String>, Vec<DirectoryEntry>);
+        fn shows(
+            query: &str,
+            validated: &(String, CheckoutValidation),
+            listing: Option<&Listing>,
+        ) -> Vec<(Target, String, String)> {
+            let expected = remote_expected(query, Some(validated), listing);
+            remote_path_rows("build", query, expected.as_ref(), listing)
+                .into_iter()
+                .map(|r| (r.target, r.title, r.path))
+                .collect()
+        }
+        // Each key shows at once what the server's answer then does.
+        for (before, query, listing) in [
+            ("/home/dev/tod", "/home/dev/todo", Some(&listing)),
+            ("/home/dev/p", "/home/dev/pr", Some(&listing)),
+            ("/home/dev/my", "/home/dev/my app", Some(&listing)),
+            ("/nowhere/a", "/nowhere/ap", None),
+            ("/nowhere/app", "/nowhere/app/", None),
+            ("/nowhere/app/", "/nowhere/app/x", None),
+        ] {
+            let waiting = shows(query, &missing(before), listing);
+            let answered = shows(query, &missing(query), listing);
+            assert!(!waiting.is_empty(), "{query}");
+            assert_eq!(waiting, answered, "{query}");
+        }
+        // What the listing has, or can't tell of, waits for the answer, and
+        // an answer that came is taken over the listing.
+        let elsewhere = missing("/home/dev/a");
+        let expected = |query, validated| remote_expected(query, validated, Some(&listing));
+        assert_eq!(expected("/home/dev/projects", None), None);
+        assert_eq!(expected("/home/dev/.config", None), None);
+        assert_eq!(expected("/srv/app", Some(&elsewhere)), None);
+        let file = (
+            "/home/dev/notes".to_owned(),
+            CheckoutValidation::NotDirectory {},
+        );
+        assert_eq!(expected("/home/dev/notes", Some(&file)), Some(file.clone()));
     }
 
     #[test]
