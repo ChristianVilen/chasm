@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use chasm_catalog::{Catalog, Project, Tools};
 use chasm_worktree::inspect::{self, Upstream};
@@ -386,6 +386,44 @@ fn create_copies_links_and_runs_hooks_in_the_configured_shell() {
         )),
         "{record}"
     );
+}
+
+/// The index of a new worktree is written again once the second it was
+/// written in is over, and one another git has locked is left alone.
+#[test]
+fn a_new_worktrees_index_is_refreshed_when_that_helps() {
+    let sb = Sandbox::new("");
+    let plan = sb.plan("feature/fresh");
+    sb.create(&plan, 0).1.unwrap();
+    let own = sb.git(&plan.path, &["rev-parse", "--absolute-git-dir"]);
+    let index = Path::new(&own).join("index");
+    let written = || fs::metadata(&index).unwrap().modified().unwrap();
+    let write_at = |at: SystemTime| {
+        let file = fs::File::options().write(true).open(&index).unwrap();
+        file.set_modified(at).unwrap();
+        written()
+    };
+
+    // Its second isn't over.
+    let now = write_at(SystemTime::now() + Duration::from_secs(60));
+    plan.refresh_index(&sb.tools);
+    assert_eq!(written(), now);
+
+    let before = write_at(SystemTime::now() - Duration::from_secs(60));
+    let lock = Path::new(&own).join("index.lock");
+    fs::write(&lock, "").unwrap();
+    plan.refresh_index(&sb.tools);
+    assert_eq!(written(), before);
+    fs::remove_file(&lock).unwrap();
+
+    plan.refresh_index(&sb.tools);
+    assert!(written() > before);
+    assert!(!lock.exists());
+    assert_eq!(sb.git(&plan.path, &["status", "--porcelain"]), "");
+    // A file changed after is still seen to be.
+    fs::write(plan.path.join("README"), "hullo\n").unwrap();
+    plan.refresh_index(&sb.tools);
+    assert_eq!(sb.git(&plan.path, &["status", "--porcelain"]), "M README");
 }
 
 #[test]

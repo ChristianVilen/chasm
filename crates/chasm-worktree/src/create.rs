@@ -22,7 +22,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chasm_catalog::{Project, Tools};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,9 @@ use crate::config::{self, Config, Files};
 use crate::git;
 use crate::hooks::{self, StepCtx, StepError};
 use crate::panes::PaneLayout;
+
+/// How long [`CreatePlan::refresh_index`] may keep a worktree waiting.
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What to create.
 #[derive(Clone, Debug)]
@@ -1015,6 +1018,31 @@ impl CreatePlan {
                 Err(format!("cannot remove a leftover index.lock: {e}"))
             }
             _ => Ok(()),
+        }
+    }
+
+    /// Fills the new worktree's index in, once every step is done and
+    /// before anyone works in it: git compares whole seconds, so it reads
+    /// each file written in the second its index was, on every status and
+    /// diff, until the index is written in a later one. In the same second
+    /// that would change nothing. The worktree is as good without it, so
+    /// it fails quietly, as where another git has the index.
+    pub fn refresh_index(&self, tools: &Tools) {
+        let Ok(index) = git::text(
+            tools,
+            &self.path,
+            ["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        ) else {
+            return;
+        };
+        let second = |t: SystemTime| t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let written = fs::metadata(index).and_then(|m| m.modified());
+        if written.is_ok_and(|at| second(at) < second(SystemTime::now())) {
+            let _ = git::run_with_by(
+                git::leased(tools, &self.path),
+                ["update-index", "-q", "--refresh"],
+                Some(Instant::now() + REFRESH_TIMEOUT),
+            );
         }
     }
 

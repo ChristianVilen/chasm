@@ -345,6 +345,9 @@ pub(super) fn steps(
                     }
                 }
             }
+            // The session's prompts wait for this operation to end, so no
+            // agent runs git here yet.
+            plan.refresh_index(tools);
             on_step(plan.steps.len());
             Outcome::Created {
                 path: plan.path.clone(),
