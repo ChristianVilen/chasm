@@ -703,6 +703,19 @@ impl Work<'_> {
         let aside = self.load(row, "aside").map_err(kept)?;
         let scan = changeset::scan(&self.tools, &self.top).map_err(|e| kept(e.message))?;
         let head = scan.head.clone().unwrap_or_default();
+        // On the commit they were made on they come back exactly, those an
+        // undo cut short put back already among them. Where someone changed
+        // one since, nothing is written, and it is told below.
+        if head == before {
+            match changeset::put(&self.tools, &self.top, &aside, Side::Before) {
+                Ok(()) => {
+                    row.rebase_mut().aside = Aside::None {};
+                    return Ok((count(aside.changes.len()), Vec::new()));
+                }
+                Err(PutError::Moved(_)) => {}
+                Err(e) => return Err(kept(e.to_string())),
+            }
+        }
         let ready = rebasing::put_back(&self.tools, &self.top, &aside, &before, &head, markers)
             .map_err(|e| kept(e.message))?;
         let (changes, conflicts) = match ready {
@@ -944,21 +957,13 @@ impl Work<'_> {
         }
         let returned = self.returned_exactly(&mut row);
         row.rebase_mut().after = None;
-        match returned {
-            Some(Returned::Kept { conflicts, message }) => {
-                let why = message.unwrap_or_else(|| format!("{} changed", conflicts.join(", ")));
-                let e = format!("the branch is back, its uncommitted changes are set aside: {why}");
-                self.settle(row, true, Err(failed(e)))
-            }
-            _ => {
-                let branch = rebase.branch.unwrap_or_default();
-                self.settle(
-                    row,
-                    false,
-                    Ok(Created::Git(GitDone::RebaseUndone { branch })),
-                )
-            }
-        }
+        let set_aside = returned.filter(|r| matches!(r, Returned::Kept { .. }));
+        let keep = set_aside.is_some();
+        let done = GitDone::RebaseUndone {
+            branch: rebase.branch.unwrap_or_default(),
+            set_aside: set_aside.map(Box::new),
+        };
+        self.settle(row, keep, Ok(Created::Git(done)))
     }
 
     fn create_branch(&self, name: &str, head: &str) -> Done {

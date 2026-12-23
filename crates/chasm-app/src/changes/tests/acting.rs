@@ -488,6 +488,35 @@ fn the_undo_key_takes_what_was_done_here_last(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_undo_that_left_changes_aside_says_what_it_did(cx: &mut TestAppContext) {
+    let (view, heard, cx) = uncommitted(cx);
+    let undo = |set_aside, cx: &mut VisualTestContext| {
+        let now = GitState {
+            rebase: Some(action(6)),
+            ..state(&["a.txt"])
+        };
+        reread(&view, &now, history(2, 0), Vec::new(), cx);
+        view.update(cx, |view, cx| {
+            view.rebased(action(6), Some("Rebased".into()), None, cx)
+        });
+        known(&view, &now, cx);
+        assert!(view.update_in(cx, |view, window, cx| view.undo_key(window, cx)));
+        let branch = "topic".to_owned();
+        ack(&view, done(GitDone::RebaseUndone { branch, set_aside }), cx);
+        said(&heard).0
+    };
+    let kept = Returned::Kept {
+        conflicts: Vec::new(),
+        message: Some("the index is locked".into()),
+    };
+    let text = undo(Some(Box::new(kept)), cx);
+    assert!(text.contains("The branch is back"), "{text}");
+    assert!(text.contains("“Put them back” finishes it"), "{text}");
+    assert!(!text.contains("Nothing was undone"), "{text}");
+    assert_eq!(undo(None, cx), "Undone: rebased");
+}
+
+#[gpui::test]
 fn the_base_row_offers_what_comes_next(cx: &mut TestAppContext) {
     let (view, heard, cx) = uncommitted(cx);
     let toward = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {

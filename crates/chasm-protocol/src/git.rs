@@ -184,6 +184,10 @@ pub enum GitDone {
     },
     RebaseUndone {
         branch: String,
+        /// Changes the rebase had set aside that aren't back in the files:
+        /// the branch is, and [`GitAct::PutBack`] finishes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set_aside: Option<Box<Returned>>,
     },
     RebaseAborted {
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -4,6 +4,7 @@
 use crate::support;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -473,12 +474,74 @@ fn a_rebase_puts_uncommitted_changes_back_and_is_undone() {
     assert_eq!(refused(app.act(undo.clone())), GitRefused::Changed { what });
     fs::remove_file(fx.top.join("late.txt")).unwrap();
     let branch = "topic".to_owned();
-    assert_eq!(done(app.act(undo)), GitDone::RebaseUndone { branch });
+    assert_eq!(done(app.act(undo)), undone(branch));
     assert_eq!(rev(&fx.top, "topic"), before);
     assert_eq!(fx.status(), CHANGED);
     assert_eq!(read(&fx.top, "a.txt"), Some(LINES.replace('9', "nine")));
     assert_eq!(fx.state(&mut app).rebase, None);
     assert_eq!(git(&fx.root, &["for-each-ref", "refs/chasm/changes"]), "");
+}
+
+fn undone(branch: String) -> GitDone {
+    GitDone::RebaseUndone {
+        branch,
+        set_aside: None,
+    }
+}
+
+/// Another git that has the index for longer than is waited for, once the
+/// branch went back, leaves the changes to be put back: it says so, and
+/// putting them back finishes it.
+#[test]
+fn an_undo_that_cannot_write_the_index_says_the_changes_are_aside() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    change(&fx.top);
+    let before = rev(&fx.top, "HEAD");
+    let id = chasm_client::new_action_id();
+    let action = fx.rebase(&mut app);
+    set_aside(app.act_as(id, action));
+    // git runs it as the reset that takes the branch back ends.
+    let own = PathBuf::from(git(&fx.top, &["rev-parse", "--absolute-git-dir"]).trim());
+    let lock = own.join("index.lock");
+    let hook = fx.root.join(".git/hooks/post-index-change");
+    write(
+        &fx.root,
+        ".git/hooks/post-index-change",
+        format!("#!/bin/sh\n[ \"$1\" = 0 ] || : > '{}'\n", lock.display()),
+    );
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let undo = fx.act(GitAct::UndoRebase { rebase: id });
+    match done(app.act(undo)) {
+        GitDone::RebaseUndone {
+            branch,
+            set_aside: Some(aside),
+        } => {
+            assert_eq!(branch, "topic");
+            let Returned::Kept { message, .. } = *aside else {
+                panic!("{aside:?}");
+            };
+            assert!(message.unwrap().contains("index.lock"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(rev(&fx.top, "topic"), before);
+    fs::remove_file(&hook).unwrap();
+    fs::remove_file(&lock).unwrap();
+    let state = fx.state(&mut app);
+    assert_eq!((state.rebase, state.set_aside.len()), (None, 1));
+    let back = fx.act(GitAct::PutBack {
+        rebase: id,
+        conflicts: false,
+    });
+    assert!(matches!(
+        done(app.act(back)),
+        GitDone::PutBack { files: 4, .. }
+    ));
+    assert_eq!(fx.status(), CHANGED);
+    assert_eq!(read(&fx.top, "a.txt"), Some(LINES.replace('9', "nine")));
+    assert_eq!(fx.state(&mut app).set_aside, []);
 }
 
 #[test]
@@ -583,7 +646,7 @@ fn undoing_a_rebase_brings_back_the_changes_it_left_aside() {
     let id = conflicting(&fx, &mut app);
     let branch = "topic".to_owned();
     let undo = fx.act(GitAct::UndoRebase { rebase: id });
-    assert_eq!(done(app.act(undo)), GitDone::RebaseUndone { branch });
+    assert_eq!(done(app.act(undo)), undone(branch));
     assert_eq!(rev(&fx.top, "topic"), before);
     assert_eq!(fx.status(), " M a.txt\n?? new.txt\n");
     assert_eq!(read(&fx.top, "a.txt"), Some(LINES.replace('1', "uno")));
@@ -644,7 +707,7 @@ fn a_stopped_rebase_goes_on_once_resolved_and_can_be_undone() {
     assert_eq!(fx.state(&mut app).rebase, Some(id));
     let branch = "topic".to_owned();
     let undo = fx.act(GitAct::UndoRebase { rebase: id });
-    assert_eq!(done(app.act(undo)), GitDone::RebaseUndone { branch });
+    assert_eq!(done(app.act(undo)), undone(branch));
     assert_eq!(rev(&fx.top, "topic"), before);
     assert_eq!(fx.status(), " M b.txt\n?? new.txt\n");
 }
@@ -983,7 +1046,7 @@ fn undoing_a_rebase_cut_short_is_finished() {
         assert_eq!(read(&fx.top, "a.txt"), Some(LINES.replace('9', "nine")));
         let branch = "topic".to_owned();
         let again = done(fx.app().act_as(id, undo));
-        assert_eq!(again, GitDone::RebaseUndone { branch }, "{point}");
+        assert_eq!(again, undone(branch), "{point}");
         git(&fx.top, &["reset", "-q", "--hard"]);
         git(&fx.top, &["clean", "-qfd"]);
     }

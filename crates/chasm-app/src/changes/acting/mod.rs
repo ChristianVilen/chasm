@@ -737,6 +737,11 @@ impl ChangesView {
     }
 }
 
+/// Said where the undo of a rebase took the branch back but couldn't put
+/// back all of the changes set aside.
+pub(super) const HALF_UNDONE: &str = "The branch is back as it was before the rebase, but its \
+     uncommitted changes aren't all in the files yet. They are safe: “Put them back” finishes it.";
+
 /// What came of it.
 impl ChangesView {
     /// Says that `what` isn't as it was seen, and reads everything again.
@@ -788,10 +793,17 @@ impl ChangesView {
                 });
                 said
             }
-            (Doing::Undo(undone), _) => {
+            (Doing::Undo(undone), created) => {
                 self.acting.said.remove(&undone.id);
                 self.acting.clashes.remove(&undone.id);
                 cx.emit(ChangesEvent::Undone(undone.id));
+                if let Some(Created::Git(GitDone::RebaseUndone {
+                    set_aside: Some(_), ..
+                })) = created
+                {
+                    cx.emit(ChangesEvent::Failed(HALF_UNDONE.into()));
+                    return;
+                }
                 format!("Undone: {}", lowered(&undone.said))
             }
             (
