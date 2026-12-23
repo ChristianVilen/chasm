@@ -160,6 +160,15 @@ fn a_live_subagent_lights_an_unopened_sessions_glyph() {
     let working = row_of(&one(State::Working));
     assert_eq!(working.status, SessionStatus::Idle {});
     assert_eq!(glyph(&working), (Icon::StatusRunning, style::run()));
+    // Snoozed, it still shows its subagents' work.
+    let snoozed = AgentRow {
+        disposition: Some(chasm_protocol::Disposition::Snoozed {
+            until: chasm_protocol::SnoozeUntil::UntilWoken {},
+            since_ms: 1,
+        }),
+        ..working.clone()
+    };
+    assert_eq!(glyph(&snoozed), (Icon::StatusRunning, style::run()));
     // Over the check of a turn that finished.
     let finished = waiting(working.clone(), AttentionReason::TurnCompleted {});
     assert_eq!(glyph(&finished), (Icon::StatusRunning, style::run()));

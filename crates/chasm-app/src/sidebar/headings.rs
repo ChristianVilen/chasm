@@ -1198,6 +1198,15 @@ fn snooze_words(row: &AgentRow, now: &chrono::DateTime<chrono::Local>) -> (Strin
     }
 }
 
+/// What snoozed `row` starts with: an ordinary row's spinner while one would
+/// turn there, else the alarm clock, whatever its state.
+fn snoozed_mark(row: &AgentRow) -> (Icon, gpui::Rems, Rgba) {
+    match agent_glyph(Some(row)) {
+        (Icon::StatusRunning, color) => (Icon::StatusRunning, style::icon::I14, color),
+        _ => (Icon::Alarm, style::icon::I13, style::accent()),
+    }
+}
+
 /// A snoozed session, under the list: a click opens it, its buttons wake
 /// it or open its menu.
 pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
@@ -1211,6 +1220,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
     let on_wake = cx.on_event.clone();
     let (until, tip) = snooze_words(row, &now);
     let tip = SharedString::from(tip);
+    let (mark, mark_size, mark_color) = snoozed_mark(row);
     let group_name = SharedString::from(format!("zz-{id}"));
     let actions = cx.props.lists_current.then(|| {
         let wake = row_button(SharedString::from(format!("wake-{id}")), Icon::Undo, "Wake")
@@ -1290,9 +1300,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
         .child(
             l1().h(style::r(18.))
                 .child(shortcut(None, selected))
-                .child(tic(
-                    icon(Icon::Alarm, style::icon::I13).text_color(style::accent())
-                ))
+                .child(tic(status_icon(mark, mark_size, mark_color)))
                 .child(title(row.title.clone()).text_color(style::text()))
                 .children(stop)
                 .children(time)
@@ -1370,5 +1378,53 @@ mod tests {
             snooze_words(&row, &now).1,
             "Snoozed until you wake it · working for 4m"
         );
+    }
+
+    #[test]
+    fn a_snoozed_row_spins_at_work_and_keeps_its_alarm_otherwise() {
+        use chasm_protocol::{AttentionRank, EffectiveAttention};
+
+        let mark = |row: AgentRow| {
+            let (glyph, _, color) = snoozed_mark(&snoozed(row, SnoozeUntil::UntilWoken {}, 1));
+            (glyph, color)
+        };
+        let working = row(SessionStatus::Working {});
+        let spinner = agent_glyph(Some(&working));
+        assert_eq!(spinner.0, Icon::StatusRunning);
+        assert_eq!(mark(working), spinner);
+
+        let alarm = (Icon::Alarm, style::accent());
+        let idle = row(SessionStatus::Idle {});
+        assert_eq!(mark(idle.clone()), alarm);
+        assert_eq!(mark(row(SessionStatus::Blocked {})), alarm);
+        for reason in [
+            AttentionReason::Question {},
+            AttentionReason::TurnCompleted {},
+        ] {
+            let effective = Some(EffectiveAttention {
+                rank: AttentionRank::NeedsYou,
+                reason,
+                cause_id: "cause".into(),
+                cause_ms: 1,
+            });
+            assert_eq!(
+                mark(AgentRow {
+                    effective,
+                    ..idle.clone()
+                }),
+                alarm
+            );
+        }
+        let failed = AgentRow {
+            last_turn_failed: true,
+            ..idle.clone()
+        };
+        assert_eq!(mark(failed), alarm);
+        // A command left running reads as idle on an ordinary row too.
+        let command = AgentRow {
+            background: Some("pnpm dev".into()),
+            ..idle
+        };
+        assert_eq!(mark(command), alarm);
     }
 }

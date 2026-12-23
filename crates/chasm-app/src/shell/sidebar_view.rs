@@ -2780,6 +2780,35 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn a_working_snoozed_agent_spins_only_while_its_group_is_open(cx: &mut TestAppContext) {
+        use chasm_protocol::{Disposition, Row, SnoozeUntil};
+        let mut listed = rows(1, 1);
+        for row in &mut listed {
+            if let Row::Session(s) = row {
+                s.disposition = Some(Disposition::Snoozed {
+                    until: SnoozeUntil::UntilWoken {},
+                    since_ms: 1,
+                });
+            }
+        }
+        let (shell, cx, _) = mount_listing(cx, listed);
+        let mut spinners = |open: bool| {
+            shell.update(cx, |shell, cx| {
+                if shell.folds.snoozed_open != open {
+                    shell.folds.toggle_snoozed();
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| crate::icons::visible_spinners(cx))
+        };
+        // One of the two works.
+        assert_eq!(spinners(true), 1);
+        assert_eq!(spinners(false), 0);
+        assert_eq!(spinners(true), 1);
+    }
+
+    #[gpui::test]
     fn a_frame_draws_the_pane_again_for_what_changed_unnotified(cx: &mut TestAppContext) {
         let (shell, cx) = mount(cx);
         let panes = super::super::tests::panes();
