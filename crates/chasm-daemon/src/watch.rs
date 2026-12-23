@@ -13,6 +13,8 @@ use notify::{EventKind, RecursiveMode, Watcher};
 
 /// A change is answered once the files stayed the same this long...
 const QUIET: Duration = Duration::from_millis(300);
+/// ...or only this long, where none was answered for [`SETTLE`]...
+const LONE_QUIET: Duration = Duration::from_millis(100);
 /// ...or this long after the waiter saw it, if they keep changing.
 const SETTLE: Duration = Duration::from_secs(2);
 /// How long a worktree stays watched with no one waiting.
@@ -113,6 +115,8 @@ struct Watch {
     moved: u64,
     /// When it last changed.
     at: Instant,
+    /// When a waiter was last told of a change.
+    told: Option<Instant>,
     waiters: usize,
     /// When the last waiter left.
     idle_since: Instant,
@@ -169,7 +173,7 @@ impl Watches {
         self.acquire(tools, top, true)?;
         let mut state = self.state.lock().unwrap();
         let until = Instant::now() + limit;
-        let mut first: Option<Instant> = None;
+        let mut first: Option<(Instant, Duration)> = None;
         let moved = loop {
             // Watches with a waiter aren't swept.
             let watch = &state.watched[top];
@@ -177,10 +181,17 @@ impl Watches {
             let wait = if !state.asked.contains(&asked) {
                 break watch.moved;
             } else if watch.moved != seen {
-                let first = *first.get_or_insert(now);
-                let settled = (watch.at + QUIET).min(first + SETTLE);
+                // An agent that keeps writing isn't followed write by write:
+                // only the first change after a while is told of soon.
+                let (first, quiet) = *first.get_or_insert_with(|| {
+                    let lone = watch.told.is_none_or(|told| now > told + SETTLE);
+                    (now, if lone { LONE_QUIET } else { QUIET })
+                });
+                let settled = (watch.at + quiet).min(first + SETTLE);
                 if now >= settled {
-                    break watch.moved;
+                    let moved = watch.moved;
+                    state.watched.get_mut(top).expect("watched").told = Some(now);
+                    break moved;
                 }
                 settled - now
             } else if now >= until || gone() {
@@ -372,6 +383,7 @@ impl Watches {
                 shared: moved,
                 heads: 0,
                 at: Instant::now(),
+                told: None,
                 waiters: 0,
                 idle_since: Instant::now(),
             });
@@ -1404,6 +1416,33 @@ mod tests {
             after,
             "target/ no longer ignored"
         );
+    }
+
+    /// A change after a while is told of soon, to all who wait, and the ones
+    /// that follow it only once they pause for longer.
+    #[test]
+    fn only_a_change_after_a_while_is_told_of_soon() {
+        let (_tmp, top) = repo();
+        let watches = Arc::new(Watches::default());
+        let long = Duration::from_secs(20);
+        let first = wait_in_thread(&watches, &top, 0, long, (1, 1));
+        let first = first.join().unwrap().unwrap();
+        std::thread::sleep(super::SETTLE + Duration::from_millis(200));
+
+        let waiting = [(1, 2), (2, 2)].map(|by| wait_in_thread(&watches, &top, first, long, by));
+        std::thread::sleep(Duration::from_millis(50));
+        let changed = std::time::Instant::now();
+        watches.changed(&top);
+        let told = waiting.map(|w| w.join().unwrap().unwrap());
+        let took = changed.elapsed();
+        assert!(super::LONE_QUIET <= took && took < super::QUIET, "{took:?}");
+        assert_eq!(told[0], told[1]);
+
+        let waiting = wait_in_thread(&watches, &top, told[0], long, (1, 3));
+        let changed = std::time::Instant::now();
+        watches.changed(&top);
+        assert_ne!(waiting.join().unwrap().unwrap(), told[0]);
+        assert!(changed.elapsed() >= super::QUIET);
     }
 
     /// Ending a wait answers it at once, as it was; one ended before it
