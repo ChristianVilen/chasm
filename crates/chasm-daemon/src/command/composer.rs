@@ -468,7 +468,7 @@ pub(super) fn unqueue(tx: &Connection, session: &str, prompt: ActionId) -> rusql
 /// Moves the session's queued `prompt` next to the queued prompt `to`
 /// names, both known to be queued. The queued prompts keep their `seq`s,
 /// which order the queue, handed out again in the new order.
-pub(super) fn move_queued(
+pub(crate) fn move_queued(
     tx: &Connection,
     session: &str,
     prompt: ActionId,

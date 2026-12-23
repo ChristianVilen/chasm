@@ -734,6 +734,35 @@ impl Index {
         Ok(described)
     }
 
+    /// Lists each of `sessions`, a harness's session by ID, in the directory
+    /// it is given, where it goes on whatever its files say. To be called
+    /// again after a sync, which may have read a file anew.
+    pub fn place(&mut self, sessions: &[(Harness, String, String)]) -> Result<()> {
+        let mut moved = Vec::new();
+        for (harness, native_id, cwd) in sessions {
+            let id: Option<i64> = (self.conn)
+                .prepare_cached(
+                    "SELECT id FROM sessions \
+                     WHERE harness = ?1 AND native_id = ?2 AND cwd != ?3",
+                )?
+                .query_row(params![harness.as_str(), native_id, cwd], |r| r.get(0))
+                .optional()?;
+            moved.extend(id.map(|id| (id, cwd)));
+        }
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for (id, cwd) in moved {
+            tx.execute(
+                "UPDATE sessions SET cwd = ?2, place = ?3 WHERE id = ?1",
+                params![id, cwd, place(cwd)],
+            )?;
+            refresh_text(&tx, id)?;
+        }
+        tx.commit()
+    }
+
     /// Forgets `harness`'s session `native_id`, its files and messages;
     /// whether the index held it. Read again only if a sync finds its
     /// files again.

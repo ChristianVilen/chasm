@@ -613,7 +613,7 @@ fn quiet_but_queued(
         return Ok(Err(Rejection::RunUnavailable {}));
     }
     // Its worktree's setup holds it; the setup's checklist ends that.
-    if crate::worktree::holds(tx, session)? {
+    if crate::worktree::sets_up(tx, session)? {
         return Ok(Err(Rejection::WorktreeBusy {}));
     }
     let running = running.is_some();
@@ -787,7 +787,7 @@ fn forced(
 ) -> rusqlite::Result<Result<(Option<String>, bool), Rejection>> {
     let Env { tx, .. } = env;
     // Its worktree's setup holds it; the setup's checklist ends that.
-    if crate::worktree::holds(tx, session)? {
+    if crate::worktree::sets_up(tx, session)? {
         return Ok(Err(Rejection::WorktreeBusy {}));
     }
     let current = session_row(tx, session)?.and_then(|(_, run)| run);
@@ -853,6 +853,8 @@ pub(super) fn archive(
         Err(reason) => return Ok(rejected(reason)),
     };
     stash_queued(tx, &session, now)?;
+    fx.withdrawn
+        .extend(crate::worktree::withdraw(tx, &session)?);
     let running = running.then_some(current.as_deref()).flatten();
     disposition::archive(tx, &session, action_id, now)?;
     fx.schedule = true;

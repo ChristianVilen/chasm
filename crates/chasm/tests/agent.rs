@@ -2100,3 +2100,61 @@ fn ci_watch_names_a_target_from_a_detached_checkout() {
         assert_eq!(watch(args).status.code(), Some(2), "{args:?}");
     }
 }
+
+/// An agent that moves itself does so when its turn ends, and goes on in the
+/// new worktree by itself; anyone else's moves at once when it is idle.
+#[test]
+fn an_agent_moves_itself_when_its_turn_ends_and_goes_on_there() {
+    let mut chasm = Chasm::prepare("move", 3);
+    // Where the fake keeps the transcript it goes on from.
+    let config = chasm.fake.path().as_os_str().to_owned();
+    chasm.vars.push(("CLAUDE_CONFIG_DIR", config));
+    chasm.up();
+    let wait = ["--wait", "--timeout", "60s"];
+    let out = chasm.run(&[&["agent", "new"][..], &wait, &["approval please"]].concat());
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    let id = chasm.sessions().lines().next().unwrap().to_owned();
+
+    // Outside an agent, whom to move must be said.
+    let out = chasm.run(&["agent", "move", "--branch", "topic"]);
+    assert!(text(&out).contains("name the agent to move"), "{out:?}");
+    let own = |args: &[&str]| {
+        let out = chasm
+            .command(&[&["agent", "move"], args].concat())
+            .env("CHASM_SESSION", &id)
+            .output()
+            .unwrap();
+        (out.status.success(), text(&out))
+    };
+    let (ok, said) = own(&["--worktree", "proj"]);
+    assert!(
+        !ok && said.contains("can't move it: it is in that worktree already"),
+        "{said}"
+    );
+    let (ok, said) = own(&["--worktree", "proj", "--with-changes"]);
+    assert!(!ok && said.contains("cannot be used with"), "{said}");
+    let (ok, said) = own(&["--branch", "topic"]);
+    assert!(
+        ok && said.contains("you move to topic when this turn ends"),
+        "{said}"
+    );
+    assert_eq!(worktrees(&chasm, &[])[0].0, "proj");
+
+    chasm.ok(&["agent", "approve", &id]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while chasm.sessions().lines().filter(|s| *s == id).count() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "it didn't go on: {}",
+            text(&chasm.run(&["agent", "read", &id, "--turns", "9"]))
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = chasm.run(&["agent", "wait", "topic", "--timeout", "60s"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+
+    let out = chasm.ok(&["agent", "move", "topic", "--worktree", "proj"]);
+    assert!(out.starts_with("moved topic to "), "{out}");
+    assert!(out.trim_end().ends_with(", as proj"), "{out}");
+    assert_eq!(worktrees(&chasm, &[])[0].0, "proj");
+}

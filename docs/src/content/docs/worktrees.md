@@ -115,6 +115,27 @@ For a remote branch, run `chasm add origin/search` without `--base`. The same sy
 
 Your shell can complete branch and worktree names with `Tab`. See [Shell completion](/shell-completion/).
 
+### Moving a session to a worktree
+
+If a conversation you started in the main checkout grows into a task of its own, move it to a worktree instead of starting over. Ask the agent, for example "continue this in a worktree". It picks a branch name, moves when its turn ends and carries on there by itself.
+
+You can also move any agent from a shell:
+
+```sh
+chasm agent move main --branch mobile-access           # to a new worktree
+chasm agent move mobile-access --worktree my-project   # to one you already have
+```
+
+The first argument is the agent's address, as `chasm agent list` prints it. `--worktree` takes the name of a worktree's directory, including the main checkout's.
+
+- The conversation, your draft and queued prompts move along, and the session gets a tab of its own in the new worktree. The chat notes where it moved from and to.
+- If the agent is working, the session moves when its turn ends. Until then you can cancel the move.
+- A new worktree is created first, so if that fails, the session stays where it was. Its [setup hooks](#worktree-setup) run after the move, and prompts you send meanwhile wait for them.
+- Background tasks the agent started stop when it moves.
+- [Rewinding](/agents/#rewind-including-files) to a prompt from before the move takes back the conversation only, not files.
+
+Uncommitted changes stay in the old worktree. To take them to a new worktree, ask the agent to bring them or add `--with-changes`. All staged, unstaged and untracked files move, whoever changed them, and the old worktree is left clean. Ignored files stay. If the changes can't be moved, for example because they conflict with the new branch, everything stays as it was.
+
 ### Worktree setup
 
 By default, new worktrees are created in a sibling directory named `<project>__worktrees/<branch-slug>` next to your main checkout (customizable in [Configuration](/configuration/#worktree-defaults)).

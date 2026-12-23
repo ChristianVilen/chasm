@@ -48,6 +48,8 @@ As you step through prompts, Chasm dims the later turns in the transcript and pr
 
 <p class="media-caption">The rewind timeline dims later turns and previews what will be reverted.</p>
 
+After a [move to another worktree](/worktrees/#moving-a-session-to-a-worktree), rewinding to a prompt from before it takes back only the conversation.
+
 ### Fork
 
 Use **Fork** from the Session menu or command palette to branch a conversation from its latest reply into a new session. Both sessions keep their own independent history from that point on, making it easy to explore an alternative direction without losing your original thread.

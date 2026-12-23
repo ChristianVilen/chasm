@@ -50,6 +50,11 @@
 //! interrupted at its step, for `RetryWorktreeOp`; a removal starts again
 //! with its check against the inspection the user saw.
 //!
+//! A move of a session whose turn runs is a row that waits, with nothing in
+//! memory: the scheduler, which looks at the session when the turn ends and
+//! when chasmd starts, has it planned again and run
+//! ([`moving::start_waiting`]).
+//!
 //! `UnlockWorktree`, `RebaseWorktree` and `MergeWorktree` keep no stored row:
 //! [`land`] runs them, with their receipts kept as any detached action's,
 //! and while one runs it holds the checkouts it works in, a merge its
@@ -69,7 +74,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -103,6 +108,7 @@ use crate::{Shared, now_ms};
 /// How long to wait for the project's worktrees to be read again before
 /// acknowledging without them.
 mod board;
+mod bring;
 mod exec;
 mod fetch;
 pub(crate) mod git;
@@ -122,7 +128,7 @@ pub(crate) use fetch::removed_snapshots;
 pub(crate) use git::files_set_aside;
 use land::CheckoutRole;
 pub(crate) use land::{land, set_base};
-pub(crate) use moving::options as move_options;
+pub(crate) use moving::{going_on, options as move_options, start_waiting, waits_to_move};
 use naming::*;
 use plan::*;
 pub use reconcile::reconcile;
@@ -131,7 +137,7 @@ use reconcile::{expire, hook_token, running_removals, taken_by};
 use store::*;
 pub(crate) use store::{
     LoadError, catalog_of, holds, load_catalog, op_holds, pending, project_of, removing, rows,
-    running_in,
+    running_in, sets_up, withdraw,
 };
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -418,6 +424,8 @@ struct Op {
     moved: bool,
     /// This run undoes it.
     undo: bool,
+    /// It is a move whose session's turn hasn't ended.
+    waits: bool,
 }
 
 impl Op {
@@ -643,6 +651,13 @@ fn publish(shared: &Shared, id: ActionId, row: Option<WorktreeOpRow>) {
     });
 }
 
+/// Publishes that the operations `gone` are no more.
+pub(crate) fn withdrawn(shared: &Shared, gone: &[ActionId]) {
+    for id in gone {
+        publish(shared, *id, None);
+    }
+}
+
 /// Has the index row of the session a setup holds follow the setup
 /// stopping short or running again: a stopped one waits on the user.
 fn held_changed(shared: &Shared, session: Option<SessionId>) {
@@ -737,6 +752,12 @@ fn act_now(
     // The branch's name asked for while planning, unanswered or failed.
     let mut namer_asked = None;
     let started = match action {
+        // Nothing of a move that waits has begun.
+        Action::StopWorktreeOp { op, attempt } if waits(shared, *op) => {
+            let result = dismiss(shared, &running, action_id, &hash, *op, *attempt);
+            drop(running);
+            return ack(shared, conn, action_id, result);
+        }
         Action::StopWorktreeOp { op, attempt } => {
             let result = stop(shared, &running, action_id, &hash, *op, *attempt);
             drop(running);
@@ -851,6 +872,18 @@ fn act_now(
             return ack(shared, conn, action_id, result);
         }
     };
+    launch(shared, running, op, vec![conn.clone()], namer_asked);
+}
+
+/// Runs `op`, recorded as running, on threads of its own, answering
+/// `conns` when it ends. `running` is the map its admission locked.
+fn launch(
+    shared: &Arc<Shared>,
+    mut running: MutexGuard<'_, HashMap<ActionId, Waiters>>,
+    op: Op,
+    conns: Vec<Reply>,
+    namer_asked: Option<Namer>,
+) {
     let progress = Progress::new(op.row(op.from, WorktreeOpState::Running {}));
     let stop = Stop::new();
     running.insert(
@@ -858,7 +891,7 @@ fn act_now(
         Waiters {
             action: op.action,
             hash: op.hash.clone(),
-            conns: vec![conn.clone()],
+            conns,
             stop: stop.clone(),
             progress: progress.clone(),
         },

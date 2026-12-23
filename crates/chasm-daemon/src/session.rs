@@ -990,16 +990,21 @@ struct Actor {
     title_offered: bool,
     /// The activity already recorded for a project close.
     last_close_evidence: RefCell<Option<CloseEvidence>>,
-    /// What reports were last worked out by ([`crate::report`]): the
-    /// latest ended turn, open requests, number of agent prompts and
-    /// number of background tasks that wake the agent.
-    reported: Option<(
-        Option<chasm_model::TurnId>,
-        Vec<chasm_model::RequestId>,
-        usize,
-        usize,
-    )>,
+    /// What reports were last worked out by ([`crate::report`]).
+    reported: Option<ReportedBy>,
 }
+
+/// What a session's reports are worked out by: its latest ended turn, open
+/// requests, number of agent prompts and number of background tasks that
+/// wake the agent, and whether it goes on in another worktree
+/// ([`crate::worktree::going_on`]).
+type ReportedBy = (
+    Option<chasm_model::TurnId>,
+    Vec<chasm_model::RequestId>,
+    usize,
+    usize,
+    bool,
+);
 
 impl Drop for Actor {
     fn drop(&mut self) {
@@ -1257,11 +1262,20 @@ impl Actor {
             self.engine.offer_title(&self.session);
         }
         let turn = self.projector().report();
+        // Its agent goes on elsewhere by itself: that turn is the one to
+        // report.
+        let going_on = match &live.last_turn_end {
+            Some(end) if turn.prompt_count() > 0 => {
+                crate::worktree::going_on(db, &self.session, end.at_ms).unwrap_or(false)
+            }
+            _ => false,
+        };
         let reported = (
             live.last_turn_end.as_ref().map(|e| e.turn),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
             turn.prompt_count(),
             crate::report::wakers(live).count(),
+            going_on,
         );
         if self.reported.as_ref() != Some(&reported) {
             if let Ok(session) = self.session.parse() {
@@ -1279,12 +1293,21 @@ impl Actor {
                 {
                     let armed_in = crate::schedule::armed_in(session, first);
                     match crate::schedule::wake_ups(db, &armed_in, end.at_ms) {
-                        Ok(wake_ups) => crate::report::hold_for_wake_up(
-                            &mut owed,
-                            live,
-                            &wake_ups,
-                            crate::now_ms(),
-                        ),
+                        Ok(mut wake_ups) => {
+                            wake_ups.extend((going_on.then(|| turn.owes(session))).map(
+                                |reports| crate::schedule::WakeUp {
+                                    due_ms: end.at_ms
+                                        + crate::report::WAKE_UP_WAIT.as_millis() as i64,
+                                    reports,
+                                },
+                            ));
+                            crate::report::hold_for_wake_up(
+                                &mut owed,
+                                live,
+                                &wake_ups,
+                                crate::now_ms(),
+                            )
+                        }
                         Err(e) => eprintln!("chasmd: session {session}: {e}"),
                     }
                 }

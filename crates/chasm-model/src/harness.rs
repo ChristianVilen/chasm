@@ -181,7 +181,7 @@ impl Harness {
                 approvals_mode: true,
                 goals: false,
                 side_chats: true,
-                moves: false,
+                moves: true,
             },
             Self::Pi | Self::OpenCode => HarnessCaps {
                 interrupt_turn_scoped: false,
@@ -192,7 +192,7 @@ impl Harness {
                 approvals_mode: false,
                 goals: false,
                 side_chats: true,
-                moves: false,
+                moves: true,
             },
             Self::Codex => HarnessCaps {
                 interrupt_turn_scoped: true,
@@ -203,7 +203,7 @@ impl Harness {
                 approvals_mode: true,
                 goals: true,
                 side_chats: true,
-                moves: false,
+                moves: true,
             },
         }
     }

@@ -1123,6 +1123,7 @@ pub(crate) fn archive_and_close(
     let mut effects = Vec::new();
     let mut stops = Vec::new();
     let mut discarded = Vec::new();
+    let mut withdrawn = Vec::new();
     let (archived, closed, inv) = {
         let mut db = shared.db();
         let tx = db
@@ -1139,6 +1140,7 @@ pub(crate) fn archive_and_close(
             }
             let id = agent.session.to_string();
             disposition::archive(&tx, &id, op, now).map_err(sql)?;
+            withdrawn.extend(crate::worktree::withdraw(&tx, &id).map_err(sql)?);
             layout::unbind_agent(&tx, agent.session).map_err(sql)?;
             archived.push(agent.session);
         }
@@ -1190,6 +1192,7 @@ pub(crate) fn archive_and_close(
         shared.wake_schedule();
     }
     crate::discard::forget(shared, &discarded, false);
+    crate::worktree::withdrawn(shared, &withdrawn);
     for session in &archived {
         shared.publish(GlobalMsg::Disposition(*session));
         // Archiving ended its heartbeats.

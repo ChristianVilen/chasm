@@ -677,6 +677,7 @@ fn list(
         return (Listing::default(), RETRY);
     };
     let launch = crate::harness::Launch {
+        moved_to: None,
         resume: None,
         fork_at: None,
         ask_approvals: false,

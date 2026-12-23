@@ -136,7 +136,7 @@ pub struct SetupStopped {
 fn setup_stopped(db: &Connection, session: &str) -> rusqlite::Result<Option<SetupStopped>> {
     db.query_row(
         "SELECT COALESCE(attempt, op_id), updated_at, failure FROM worktree_ops \
-         WHERE session_id = ?1 AND state <> 'running'",
+         WHERE session_id = ?1 AND state NOT IN ('running', 'waiting')",
         [session],
         |r| {
             let failure: Option<String> = r.get(2)?;

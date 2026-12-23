@@ -39,16 +39,34 @@ fn session(fx: &Fixture, app: &mut App) -> SessionId {
     }
 }
 
+/// `action`, sent again while a run it needs gone is still going.
+fn once_stopped(app: &mut App, action: &Action) -> ActResult {
+    let mut result = app.act(action.clone());
+    while matches!(
+        result,
+        ActResult::Rejected {
+            reason: Rejection::StopPending {},
+        }
+    ) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        result = app.act(action.clone());
+    }
+    result
+}
+
 fn send(app: &mut App, session: SessionId, text: &str) {
-    let sent = app.act(Action::Send {
-        attachments: Vec::new(),
-        session,
-        text: text.into(),
-        mode: SendMode::Queue,
-        consumes_draft_rev: None,
-        from: None,
-        no_report: false,
-    });
+    let sent = once_stopped(
+        app,
+        &Action::Send {
+            attachments: Vec::new(),
+            session,
+            text: text.into(),
+            mode: SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+            no_report: false,
+        },
+    );
     done(&sent);
 }
 
@@ -520,39 +538,13 @@ fn what_cannot_move_is_refused_with_its_reason() {
         "it is in that worktree already"
     );
     assert!(refused(app.act(to_path(id, &fx.dir))).starts_with("the project has no worktree at"));
-    let with = |with_changes, go_on| Action::MoveSession {
-        session: id,
-        to: MoveTarget::NewBranch {
-            name: "new".into(),
-            base: None,
-        },
-        with_changes,
-        go_on,
-    };
     assert_eq!(
-        refused(app.act(with(true, false))),
-        "uncommitted changes can't come along yet"
-    );
-    assert_eq!(
-        refused(app.act(with(false, true))),
+        refused(app.act(going_on(to_new(id, "new")))),
         "it has no running turn to go on from"
     );
     send(&mut app, id, "work");
     app.wait_turn(&fx.live, index, id);
-    assert_eq!(
-        refused(app.act(to_new(id, "new"))),
-        "a turn is running; move it once that ends"
-    );
     assert!(options(&mut app, id).waits);
-    (fx.live.env.db())
-        .execute(
-            "UPDATE sessions SET harness = 'pi' WHERE session_id = ?1",
-            [id.to_string()],
-        )
-        .unwrap();
-    let pi = "Pi can't continue in another directory";
-    assert_eq!(options(&mut app, id).blocked.as_deref(), Some(pi));
-    assert_eq!(refused(app.act(to_new(id, "new"))), pi);
     assert!(!fx.path("new").exists());
     assert_eq!(git(&fx.root, &["branch", "--list", "new"]), "");
 }
@@ -717,4 +709,665 @@ fn the_history_shows_a_move_where_it_happened() {
         paged.splice(0..0, messages.iter().map(said));
     }
     assert_eq!(paged, shown);
+}
+
+/// Starts a turn that lasts until the test touches `name`, or is stopped.
+fn turn_until(fx: &Fixture, app: &mut App, index: TopicHandle, session: SessionId, name: &str) {
+    let file = fx.dir.join(name);
+    let wait = format!("run until [ -e {} ]; do sleep 0.02; done", file.display());
+    send(app, session, &wait);
+    app.wait_turn(&fx.live, index, session);
+}
+
+/// Asks for a move that has to wait, and returns its operation.
+fn waits(app: &mut App, action: Action) -> ActionId {
+    match app.act(action) {
+        ActResult::Done {
+            created: Some(Created::MoveWaits { op }),
+            ..
+        } => op,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn going_on(mut action: Action) -> Action {
+    let Action::MoveSession { go_on, .. } = &mut action else {
+        panic!("{action:?}")
+    };
+    *go_on = true;
+    action
+}
+
+fn gone(app: &mut App, index: TopicHandle, op: ActionId) {
+    app.wait("the operation to go", |app| {
+        op_row(app, index, op).is_none()
+    });
+}
+
+/// How many prompts chasm sent for the agent to go on.
+fn sent_on(fx: &Fixture, session: SessionId) -> usize {
+    use chasm_model::{ChasmSource, PromptSource};
+    (fx.live.timeline(&session.to_string()).into_iter())
+        .filter(|(_, item)| {
+            let moved = |reason: &ChasmSource| matches!(reason, ChasmSource::Moved { .. });
+            matches!(&item.body, ItemBody::UserMessage {
+                source: Some(PromptSource::Chasm { reason }), ..
+            } if moved(reason))
+        })
+        .count()
+}
+
+#[test]
+fn a_move_waits_for_the_turn_and_its_agent_goes_on_there() {
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 3]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = session(&fx, &mut app);
+    let root = note_dir(&fx, &mut app, id);
+    turn_until(&fx, &mut app, index, id, "end-turn");
+    let op = waits(&mut app, going_on(to_new(id, "gate-later")));
+    let row = op_row(&app, index, op).unwrap();
+    assert_eq!(row.state, WorktreeOpState::Waiting {});
+    assert_eq!((row.session, row.attempt), (Some(id), op));
+    assert!(!row.moves.unwrap().moved);
+    assert_eq!(refused(app.act(to_new(id, "more"))), "it is moving already");
+    let note = format!("run pwd -P >> {}/dirs", fx.dir.display());
+    send(&mut app, id, &note);
+    assert_eq!(fx.queued(id).len(), 1);
+    assert_eq!(cwd(&fx, id), root);
+    assert!(!fx.path("gate-later").exists(), "nothing is made yet");
+
+    fx.touch("end-turn");
+    wait_for_pid("the hook to start", &fx.dir.join("hook.pid"));
+    let path = fx.path("gate-later").to_str().unwrap().to_owned();
+    assert_eq!(cwd(&fx, id), path);
+    assert_eq!(sent_on(&fx, id), 0, "it goes on once the setup ended");
+    assert_eq!(fx.queued(id).len(), 2);
+    assert_eq!(fx.queued(id)[1], note, "it goes on before anything else");
+    fx.touch("release");
+    gone(&mut app, index, op);
+    wait_until("the prompt to run there", || {
+        dirs(&fx) == [root.as_str(), path.as_str()]
+    });
+    assert_eq!(sent_on(&fx, id), 1);
+}
+
+#[test]
+fn stopping_the_turn_moves_the_session_and_leaves_the_next_word_to_the_user() {
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 3]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    created(&app.act(fx.create("other", false)));
+    let id = session(&fx, &mut app);
+    note_dir(&fx, &mut app, id);
+    send(&mut app, id, "work");
+    app.wait_turn(&fx.live, index, id);
+    let op = waits(&mut app, going_on(to_path(id, &fx.path("other"))));
+    let TurnState::Running { turn, .. } = fx.live.live_state(&id.to_string()).turn else {
+        panic!("no turn runs");
+    };
+    done(&app.act(Action::Interrupt { session: id, turn }));
+    gone(&mut app, index, op);
+    let path = fx.path("other").to_str().unwrap().to_owned();
+    assert_eq!(cwd(&fx, id), path);
+    assert_eq!(fx.queued(id), [] as [&str; 0]);
+    assert_eq!(note_dir(&fx, &mut app, id), path);
+    assert_eq!(sent_on(&fx, id), 0);
+}
+
+#[test]
+fn a_waiting_move_can_be_cancelled_and_goes_with_its_archived_session() {
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 3]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    created(&app.act(fx.create("other", false)));
+    let id = session(&fx, &mut app);
+    let live = app.subscribe(Topic::Live { session: id });
+    let root = note_dir(&fx, &mut app, id);
+    turn_until(&fx, &mut app, index, id, "end-turn");
+    send(&mut app, id, "from before");
+    let op = waits(&mut app, to_path(id, &fx.path("other")));
+    send(&mut app, id, "for the worktree");
+    done(&app.act(Action::StopWorktreeOp { op, attempt: op }));
+    gone(&mut app, index, op);
+    app.wait("the prompt back in the message box", |app| {
+        app.live(live)
+            .is_some_and(|l| l.draft.text == "for the worktree")
+    });
+    assert_eq!(fx.queued(id), ["from before"]);
+    fx.touch("end-turn");
+    wait_until("the earlier prompt to go", || fx.queued(id).is_empty());
+    idle(&fx, id);
+    assert_eq!(note_dir(&fx, &mut app, id), root);
+
+    turn_until(&fx, &mut app, index, id, "never");
+    let op = waits(&mut app, to_path(id, &fx.path("other")));
+    done(&app.act(Action::Archive {
+        session: id,
+        force: true,
+    }));
+    gone(&mut app, index, op);
+    assert_eq!(cwd(&fx, id), root);
+}
+
+#[test]
+fn a_waiting_move_outlives_chasmd() {
+    let mut fx = Fixture::with_scripts(30_000, &[RESPOND; 3]);
+    let (id, op) = {
+        let mut app = App::new(&fx.live);
+        let index = app.subscribe(Topic::Index {});
+        created(&app.act(fx.create("other", false)));
+        let id = session(&fx, &mut app);
+        note_dir(&fx, &mut app, id);
+        turn_until(&fx, &mut app, index, id, "end-turn");
+        let op = waits(&mut app, going_on(to_path(id, &fx.path("other"))));
+        (id, op)
+    };
+    fx.live.kill9();
+    fx.touch("end-turn");
+    fx.live.start();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let path = fx.path("other").to_str().unwrap().to_owned();
+    wait_until("the session to move", || cwd(&fx, id) == path);
+    gone(&mut app, index, op);
+    wait_until("its agent to go on", || sent_on(&fx, id) == 1);
+    idle(&fx, id);
+    assert_eq!(note_dir(&fx, &mut app, id), path);
+}
+
+#[test]
+fn a_waiting_move_that_no_longer_works_out_waits_for_the_user() {
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 3]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = session(&fx, &mut app);
+    let root = note_dir(&fx, &mut app, id);
+    turn_until(&fx, &mut app, index, id, "end-turn");
+    let op = waits(&mut app, to_new(id, "soon"));
+    git(&fx.root, &["branch", "soon"]);
+    fx.touch("end-turn");
+    app.wait("the move to fail", |app| {
+        op_row(app, index, op).is_some_and(|r| matches!(r.state, WorktreeOpState::Failed { .. }))
+    });
+    let row = op_row(&app, index, op).unwrap();
+    let WorktreeOpState::Failed { failure } = &row.state else {
+        unreachable!()
+    };
+    assert_eq!(failure.stage, WorktreeStage::Plan);
+    assert_eq!(failure.message, "there is a branch soon already");
+    assert_eq!(cwd(&fx, id), root);
+    git(&fx.root, &["branch", "-D", "soon"]);
+    let retried = app.act(Action::RetryWorktreeOp {
+        op,
+        attempt: row.attempt,
+    });
+    assert!(
+        matches!(&retried, ActResult::Done { created: Some(Created::MoveWaits { op: o }), .. } if *o == op),
+        "{retried:?}"
+    );
+    gone(&mut app, index, op);
+    assert_eq!(cwd(&fx, id), fx.path("soon").to_str().unwrap());
+}
+
+#[test]
+fn an_agent_that_moved_reports_once_it_has_gone_on() {
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 4]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    created(&app.act(fx.create("other", false)));
+    let boss = session(&fx, &mut app);
+    let id = session(&fx, &mut app);
+    let file = fx.dir.join("end-turn");
+    let sent = app.act(Action::Send {
+        attachments: Vec::new(),
+        session: id,
+        text: format!("run until [ -e {} ]; do sleep 0.02; done", file.display()),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: Some(boss),
+        no_report: false,
+    });
+    done(&sent);
+    app.wait_turn(&fx.live, index, id);
+    let op = waits(&mut app, going_on(to_path(id, &fx.path("other"))));
+    fx.touch("end-turn");
+    gone(&mut app, index, op);
+    wait_until("its agent to go on", || sent_on(&fx, id) == 1);
+    idle(&fx, id);
+    let reports = || story(&fx, boss).len();
+    wait_until("the report", || reports() > 0);
+    idle(&fx, boss);
+    assert_eq!(reports(), 1);
+    let turn = fx.live.live_state(&id.to_string()).last_turn.unwrap();
+    let key: String = (fx.live.env.db())
+        .query_row("SELECT group_concat(key) FROM reports", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        key.matches(&format!("{}.{}", turn.run.0, turn.n)).count(),
+        1,
+        "{key}"
+    );
+}
+
+fn with_changes(mut action: Action) -> Action {
+    let Action::MoveSession { with_changes, .. } = &mut action else {
+        panic!("{action:?}")
+    };
+    *with_changes = true;
+    action
+}
+
+/// Everything uncommitted in `dir`: git's view of it, both diffs, and each
+/// untracked file with its bytes, link target and mode.
+fn uncommitted(dir: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let mut all = String::new();
+    for args in [
+        &["status", "--porcelain", "--untracked-files=all"][..],
+        &["diff", "--binary", "HEAD"],
+        &["diff", "--binary", "--cached"],
+    ] {
+        all += &git(dir, args);
+        all.push('\n');
+    }
+    let others = git(dir, &["ls-files", "-z", "--others", "--exclude-standard"]);
+    for path in others.split('\0').filter(|p| !p.trim().is_empty()) {
+        let at = dir.join(path);
+        let meta = at.symlink_metadata().unwrap();
+        let what = match meta.is_symlink() {
+            true => format!("-> {}", fs::read_link(&at).unwrap().display()),
+            false => format!("{:?}", fs::read(&at).unwrap()),
+        };
+        all += &format!("{path} {:o} {what}\n", meta.permissions().mode() & 0o777);
+    }
+    all
+}
+
+/// The refs that keep changes on their way.
+fn copies(fx: &Fixture) -> String {
+    git(&fx.root, &["for-each-ref", "refs/chasm/changes/"])
+}
+
+/// Leaves one change of every kind in the main checkout: 13 files.
+fn make_a_mess(fx: &Fixture) -> String {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = &fx.root;
+    let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+    let lines: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+    for name in [
+        "edited",
+        "staged",
+        "both",
+        "gone",
+        "gone-staged",
+        "old",
+        "tool",
+        "text",
+    ] {
+        write(name, &format!("{name}\n{lines}"));
+    }
+    write(".gitignore", "*.log\n");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "files"]);
+    write("edited", &format!("edited here\n{lines}"));
+    write("staged", &format!("staged here\n{lines}"));
+    write("both", &format!("both, staged\n{lines}"));
+    write("added", "a new file\n");
+    git(root, &["add", "staged", "both", "added"]);
+    write("both", &format!("both, and then edited\n{lines}"));
+    fs::remove_file(root.join("gone")).unwrap();
+    git(root, &["rm", "-q", "gone-staged"]);
+    git(root, &["mv", "old", "new-name"]);
+    let mode = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(root.join("tool"), mode.clone()).unwrap();
+    fs::remove_file(root.join("text")).unwrap();
+    symlink("edited", root.join("text")).unwrap();
+    fs::create_dir_all(root.join("deep/er")).unwrap();
+    write(
+        "deep/er/näme with space",
+        "untracked\r\nno newline at the end",
+    );
+    fs::write(root.join("bytes"), [0u8, 159, 146, 150, 10, 13]).unwrap();
+    write("run.sh", "#!/bin/sh\n");
+    fs::set_permissions(root.join("run.sh"), mode).unwrap();
+    write("debug.log", "ignored\n");
+    uncommitted(root)
+}
+
+#[test]
+fn uncommitted_changes_of_every_kind_come_along() {
+    let mut fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
+    let mut app = App::new(&fx.live);
+    let id = session(&fx, &mut app);
+    note_dir(&fx, &mut app, id);
+    let mess = make_a_mess(&fx);
+    let shown = options(&mut app, id);
+    assert_eq!(shown.changes_blocked, None);
+    let changed = shown.changed;
+    assert_eq!(changed as usize, shown.files.len());
+    assert!(changed > 10);
+    created(&app.act(with_changes(to_new(id, "mobile"))));
+    let new = fx.path("mobile");
+    assert_eq!(uncommitted(&new), mess);
+    assert_eq!(git(&fx.root, &["status", "--porcelain"]), "");
+    assert!(!fx.root.join("deep").exists());
+    // Ignored files stay.
+    assert!(fx.root.join("debug.log").exists() && !new.join("debug.log").exists());
+    assert_eq!(copies(&fx), "");
+    let divider = format!("main -> mobile ({changed})");
+    assert!(story(&fx, id).contains(&divider), "{:?}", story(&fx, id));
+    assert_eq!(note_dir(&fx, &mut app, id), new.to_str().unwrap());
+
+    drop(app);
+    fx.live.kill9();
+    fx.live.start();
+    assert!(story(&fx, id).contains(&divider));
+    assert_eq!(uncommitted(&new), mess);
+}
+
+#[test]
+fn changes_are_merged_onto_another_base_and_a_conflict_leaves_everything() {
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = session(&fx, &mut app);
+    let root = note_dir(&fx, &mut app, id);
+    let lines: Vec<String> = (1..=20).map(|n| format!("line {n}\n")).collect();
+    let text = |first: &str, last: &str| format!("{first}{}{last}", lines.concat());
+    fs::write(fx.root.join("shared"), text("top\n", "end\n")).unwrap();
+    git(&fx.root, &["add", "-A"]);
+    git(&fx.root, &["commit", "-q", "-m", "shared"]);
+    git(&fx.root, &["checkout", "-q", "-b", "base"]);
+    fs::write(fx.root.join("shared"), text("top of base\n", "end\n")).unwrap();
+    fs::write(fx.root.join("theirs"), "of base\n").unwrap();
+    git(&fx.root, &["add", "-A"]);
+    git(&fx.root, &["commit", "-q", "-m", "base"]);
+    git(&fx.root, &["checkout", "-q", "main"]);
+    fs::write(fx.root.join("shared"), text("top\n", "end of mine\n")).unwrap();
+    fs::write(fx.root.join("theirs"), "mine\n").unwrap();
+    let before = uncommitted(&fx.root);
+    let on_base = |name: &str| Action::MoveSession {
+        session: id,
+        to: MoveTarget::NewBranch {
+            name: name.into(),
+            base: Some("base".into()),
+        },
+        with_changes: true,
+        go_on: false,
+    };
+    let op = chasm_client::new_action_id();
+    let failed = failure(app.act_as(op, on_base("mobile")));
+    assert_eq!(failed.stage, WorktreeStage::Move);
+    assert!(
+        failed.message.ends_with("starts from in theirs"),
+        "{failed:?}"
+    );
+    assert_eq!(
+        (uncommitted(&fx.root), cwd(&fx, id)),
+        (before.clone(), root)
+    );
+    assert_eq!(git(&fx.path("mobile"), &["status", "--porcelain"]), "");
+    assert_eq!(copies(&fx), "");
+    // Given up, the new worktree goes, and nothing else.
+    let attempt = op_row(&app, index, op).unwrap().attempt;
+    done(&app.act(Action::DismissWorktreeOp { op, attempt }));
+    gone(&mut app, index, op);
+    assert!(!fx.path("mobile").exists());
+    assert_eq!(uncommitted(&fx.root), before);
+
+    let op = chasm_client::new_action_id();
+    failure(app.act_as(op, on_base("mobile")));
+    let attempt = op_row(&app, index, op).unwrap().attempt;
+    fs::remove_file(fx.root.join("theirs")).unwrap();
+    created(&app.act(Action::RetryWorktreeOp { op, attempt }));
+    let shared = fs::read_to_string(fx.path("mobile").join("shared")).unwrap();
+    assert_eq!(shared, text("top of base\n", "end of mine\n"));
+    assert_eq!(
+        git(&fx.path("mobile"), &["status", "--porcelain"]).trim(),
+        "M shared"
+    );
+    assert_eq!(git(&fx.root, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_restart_at_any_step_loses_no_uncommitted_change() {
+    // Each on a chasmd of its own, all at once.
+    let steps = [
+        ("changes-kept", false),
+        ("changes-in-kept", false),
+        ("changes-put", false),
+        ("session-moved", true),
+        ("changes-cleaned", true),
+    ];
+    std::thread::scope(|scope| {
+        for (step, moved) in steps {
+            scope.spawn(move || cut_short_at(step, moved));
+        }
+    });
+}
+
+fn cut_short_at(step: &'static str, moved: bool) {
+    let mut fx = Fixture::with_scripts(30_000, &[RESPOND; 3]);
+    fx.live.kill9();
+    fx.live.vars.push(("CHASM_TEST_KILL_AT", step));
+    fx.live.start();
+    let mess = make_a_mess(&fx);
+    let new = fx.path("mobile");
+    let (id, op) = {
+        let mut app = App::new(&fx.live);
+        let id = session(&fx, &mut app);
+        note_dir(&fx, &mut app, id);
+        let op = chasm_client::new_action_id();
+        app.client
+            .act_with_id(op, with_changes(to_new(id, "mobile")));
+        fx.live.wait_exit();
+        (id, op)
+    };
+    assert_ne!(copies(&fx), "", "{step}: a copy is kept");
+    if !moved {
+        assert_eq!(uncommitted(&fx.root), mess, "{step}");
+    }
+    fx.live.vars.retain(|(k, _)| *k != "CHASM_TEST_KILL_AT");
+    fx.live.start();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("the interrupted row", |app| {
+        op_row(app, index, op).is_some_and(|r| r.state == WorktreeOpState::Interrupted {})
+    });
+    let row = op_row(&app, index, op).unwrap();
+    assert_eq!(row.moves.unwrap().moved, moved, "{step}");
+    assert_eq!(copies(&fx), "", "{step}: settled when chasmd starts");
+    let (has, clean) = match moved {
+        true => (&new, &fx.root),
+        false => (&fx.root, &new),
+    };
+    assert_eq!(uncommitted(has), mess, "{step}");
+    assert_eq!(git(clean, &["status", "--porcelain"]), "", "{step}");
+    created(&app.act(Action::RetryWorktreeOp {
+        op,
+        attempt: row.attempt,
+    }));
+    assert_eq!(uncommitted(&new), mess, "{step}");
+    assert_eq!(git(&fx.root, &["status", "--porcelain"]), "", "{step}");
+    assert_eq!(copies(&fx), "", "{step}");
+    assert_eq!(note_dir(&fx, &mut app, id), new.to_str().unwrap());
+}
+
+#[test]
+fn changes_that_cannot_be_written_or_cleared_are_never_lost() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = session(&fx, &mut app);
+    let root = note_dir(&fx, &mut app, id);
+    fs::create_dir(fx.root.join("locked")).unwrap();
+    fs::write(fx.root.join("locked/file"), "as it was\n").unwrap();
+    git(&fx.root, &["add", "-A"]);
+    git(&fx.root, &["commit", "-q", "-m", "locked"]);
+    fs::write(fx.root.join("a-first"), "goes back\n").unwrap();
+    fs::write(fx.root.join("locked/file"), "changed\n").unwrap();
+    let before = uncommitted(&fx.root);
+    // The new checkout's directory takes no file.
+    let hook = fx.root.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        "#!/bin/sh\n[ -d locked ] && chmod 555 locked\nexit 0\n",
+    )
+    .unwrap();
+    mode(&hook, 0o755);
+    let op = chasm_client::new_action_id();
+    let failed = failure(app.act_as(op, with_changes(to_new(id, "mobile"))));
+    assert!(failed.message.contains("locked/file"), "{failed:?}");
+    let new = fx.path("mobile");
+    assert_eq!(
+        (uncommitted(&fx.root), cwd(&fx, id)),
+        (before.clone(), root)
+    );
+    assert_eq!(git(&new, &["status", "--porcelain"]), "");
+    assert_eq!(copies(&fx), "");
+
+    // The new one takes them now, and the old one doesn't let them go.
+    mode(&new.join("locked"), 0o755);
+    mode(&fx.root.join("locked"), 0o555);
+    let attempt = op_row(&app, index, op).unwrap().attempt;
+    created(&app.act(Action::RetryWorktreeOp { op, attempt }));
+    assert_eq!(uncommitted(&new), before);
+    let kept = fs::read_to_string(fx.root.join("locked/file")).unwrap();
+    mode(&fx.root.join("locked"), 0o755);
+    assert_eq!(kept, "changed\n");
+    assert_eq!(cwd(&fx, id), new.to_str().unwrap());
+    assert_eq!(copies(&fx), "");
+}
+
+#[test]
+fn changes_that_cannot_come_along_are_refused_with_the_reason() {
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 3]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    created(&app.act(fx.create("other", false)));
+    let id = session(&fx, &mut app);
+    note_dir(&fx, &mut app, id);
+    assert_eq!(
+        refused(app.act(with_changes(to_path(id, &fx.path("other"))))),
+        "uncommitted changes only come along to a new worktree"
+    );
+    let blocked = |app: &mut App, why: &str| {
+        assert_eq!(options(app, id).changes_blocked.as_deref(), Some(why));
+        assert_eq!(
+            refused(app.act(with_changes(to_new(id, "new")))),
+            format!("the uncommitted changes can't come along: {why}")
+        );
+    };
+    fs::write(fx.root.join("README"), "mine\n").unwrap();
+    let neighbour = session(&fx, &mut app);
+    turn_until(&fx, &mut app, index, neighbour, "end-turn");
+    blocked(&mut app, "another agent is at work there");
+    fx.touch("end-turn");
+    idle(&fx, neighbour);
+    fs::create_dir(fx.root.join("nested")).unwrap();
+    git(&fx.root.join("nested"), &["init", "-q"]);
+    let nested = options(&mut app, id).changes_blocked.unwrap();
+    assert!(nested.contains("nested"), "{nested}");
+    fs::remove_dir_all(fx.root.join("nested")).unwrap();
+    git(&fx.root, &["commit", "-q", "-am", "mine"]);
+    git(&fx.root, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+    fs::write(fx.root.join("README"), "other\n").unwrap();
+    git(&fx.root, &["commit", "-q", "-am", "other"]);
+    // It ends in a conflict.
+    std::process::Command::new("git")
+        .args(["merge", "-q", "main"])
+        .current_dir(&fx.root)
+        .output()
+        .unwrap();
+    blocked(&mut app, "a merge is under way there");
+    assert!(!fx.path("new").exists());
+}
+
+#[test]
+fn a_rewind_across_a_move_takes_back_only_the_conversation() {
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 6]);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("other", false)));
+    let id = session(&fx, &mut app);
+    send(&mut app, id, "done first");
+    idle(&fx, id);
+    note_dir(&fx, &mut app, id);
+    fs::write(fx.root.join("README"), "changed in main\n").unwrap();
+    created(&app.act(to_path(id, &fx.path("other"))));
+    let path = fx.path("other").to_str().unwrap().to_owned();
+    fs::write(fx.path("other").join("README"), "changed in other\n").unwrap();
+    assert_eq!(note_dir(&fx, &mut app, id), path);
+    let told_dir = || {
+        let received = (0..6).filter_map(|n| {
+            fs::read_to_string(fx.live.fake.path().join(format!("received-{n}"))).ok()
+        });
+        let all: String = received.collect();
+        all.matches(&format!("Your working directory is now {path}."))
+            .count()
+    };
+    assert_eq!(told_dir(), 1);
+    let prompt = |n: usize| {
+        (fx.live.timeline(&id.to_string()).into_iter())
+            .filter(|(_, item)| matches!(item.body, ItemBody::UserMessage { .. }))
+            .nth(n)
+            .unwrap()
+            .1
+            .id
+    };
+    let to = prompt(1);
+    let preview = match app.fetch(FetchReq::RewindPreview {
+        session: id,
+        to: to.clone(),
+    }) {
+        Ok(FetchBody::RewindPreview { preview }) => preview,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((preview.refused, preview.prompts), (None, 2));
+    assert_eq!(
+        preview.files,
+        chasm_protocol::RewindFiles::Unavailable {
+            reason: "the session has moved to another worktree since".into()
+        }
+    );
+    let rewind = |app: &mut App, to, files| {
+        let rewind = Action::Rewind {
+            session: id,
+            to,
+            files,
+        };
+        once_stopped(app, &rewind)
+    };
+    assert!(matches!(
+        rewind(&mut app, to.clone(), true),
+        ActResult::Rejected {
+            reason: Rejection::CannotRewind { .. }
+        }
+    ));
+    done(&rewind(&mut app, to, false));
+    assert_eq!(
+        story(&fx, id),
+        ["done first", "main -> other (0)"],
+        "it is in the other worktree all the same"
+    );
+    let readme = |dir: &Path| fs::read_to_string(dir.join("README")).unwrap();
+    assert_eq!(readme(&fx.root), "changed in main\n");
+    assert_eq!(readme(&fx.path("other")), "changed in other\n");
+    // The agent no longer knows where it is.
+    assert_eq!(note_dir(&fx, &mut app, id), path);
+    assert_eq!(told_dir(), 2);
+
+    // One sent since the move has its files there.
+    let last = prompt(1);
+    fs::write(fx.path("other").join("README"), "and again\n").unwrap();
+    done(&rewind(&mut app, last, true));
+    wait_until("the files to go back", || {
+        readme(&fx.path("other")) == "changed in other\n"
+    });
+    assert_eq!(readme(&fx.root), "changed in main\n");
 }

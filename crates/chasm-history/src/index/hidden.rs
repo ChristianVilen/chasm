@@ -12,7 +12,8 @@
 //!
 //! Sessions chasm runs are `kept` ([`Index::keep`]) and never hidden, but
 //! for those a chasm side chat runs ([`Index::set_side_chats`]), which a
-//! side chat's pane shows and History never does. Lists and search leave
+//! side chat's pane shows and History never does, and those a chasm session
+//! went on from in a copy as it moved, which count as side chats' here. Lists and search leave
 //! out the rest of `hidden` with [`VISIBLE`], and the side chats' even
 //! when they list the hidden ones ([`NOT_SIDE_CHAT`]); a lookup of one
 //! session still finds it.

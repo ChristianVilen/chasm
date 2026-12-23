@@ -8,6 +8,13 @@
 //! [lands](land), and the setup's other steps run. One to a worktree that
 //! is there is an operation whose one step is the landing.
 //!
+//! A move asked for while a turn runs waits for its end, however it ends,
+//! with nothing done yet: its row is `waiting` until the scheduler has it
+//! [planned again](start_waiting) and run. Steers still reach that turn;
+//! other prompts wait for the move. One its agent asked for has the agent go
+//! on in the new worktree, if that turn completed: chasm queues a prompt of
+//! its own ahead of the others as the session lands.
+//!
 //! Landing waits until no turn runs, stops the session's run, which ends its
 //! background tasks, and once nothing of the run is left changes, in one
 //! transaction, the session's directory, its tab, its record of moves
@@ -15,8 +22,10 @@
 //! operation's row. A move given up instead puts the prompts sent since it
 //! was asked for back into the draft ([`give_up`]).
 
-use chasm_model::{RunSeq, RunState, TaskStatus, TurnState};
-use chasm_protocol::{MoveOptions, MoveTarget, SessionMove, WorktreeRef};
+use chasm_model::{
+    ChasmSource, PromptSource, RunSeq, RunState, TaskStatus, TurnOutcome, TurnState,
+};
+use chasm_protocol::{MoveOptions, MoveTarget, QueuePlace, SessionMove, WorktreeRef};
 
 use super::*;
 use crate::{layout, moves, seal, stop as stops};
@@ -26,6 +35,9 @@ const STOP_WAIT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
 /// The most files [`options`] names.
 const NAMED_FILES: usize = 200;
+/// What an agent that asked for the move is told once it can go on.
+const GO_ON: &str = "The session has moved to the worktree, and its setup has ended. \
+                     Continue there with what the user asked for.";
 
 /// A move to a worktree that is there.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -48,15 +60,21 @@ impl MovePlan {
 pub(super) struct Moving {
     /// The branch it moves from, or the directory's name.
     from: String,
-    from_path: PathBuf,
+    pub from_path: PathBuf,
     /// Its directory in that worktree, which it keeps where the new
     /// one has it.
     #[serde(default)]
     within: PathBuf,
     #[serde(default)]
-    with_changes: bool,
+    pub with_changes: bool,
     #[serde(default)]
     go_on: bool,
+    /// The prompts of other agents the turn it goes on from owes reports
+    /// on: each one's action and sender.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reports: Vec<(ActionId, SessionId)>,
+    /// Where it was asked to go.
+    to: MoveTarget,
     /// The last prompt sent to it before the move was asked for.
     #[serde(default)]
     since: i64,
@@ -87,7 +105,7 @@ pub(super) struct Source {
     pub owner: WorktreeRef,
     cwd: PathBuf,
     /// It has a turn running or a request open.
-    busy: bool,
+    pub busy: bool,
     tasks: Vec<String>,
 }
 
@@ -107,6 +125,15 @@ fn cannot(reason: impl Into<String>) -> Rejection {
 
 /// `session` as it is now, or why it can't move anywhere.
 pub(super) fn source(shared: &Shared, id: SessionId) -> Result<Source, Rejection> {
+    source_but(shared, id, None)
+}
+
+/// [`source`], with move `except` not counting as what holds it.
+fn source_but(
+    shared: &Shared,
+    id: SessionId,
+    except: Option<ActionId>,
+) -> Result<Source, Rejection> {
     let internal = |message: String| Rejection::Internal { message };
     let session = id.to_string();
     let (cwd, side_chat, archived, harness, held) = shared
@@ -126,7 +153,7 @@ pub(super) fn source(shared: &Shared, id: SessionId) -> Result<Source, Rejection
                 side_chat,
                 crate::disposition::is_archived(db, &session)?,
                 crate::harness::session_harness(db, &session)?,
-                free(db, id)?,
+                free(db, id, except)?,
             )))
         })
         .map_err(|e: rusqlite::Error| internal(e.to_string()))?
@@ -163,20 +190,27 @@ pub(super) fn source(shared: &Shared, id: SessionId) -> Result<Source, Rejection
     })
 }
 
-/// Whether nothing else holds `session` where it is.
-pub(super) fn free(db: &Connection, session: SessionId) -> rusqlite::Result<Result<(), Rejection>> {
+/// Whether nothing but its waiting move `except` holds `session` where it
+/// is.
+pub(super) fn free(
+    db: &Connection,
+    session: SessionId,
+    except: Option<ActionId>,
+) -> rusqlite::Result<Result<(), Rejection>> {
     let id = session.to_string();
-    let moves: Option<Option<String>> = db
+    let op: Option<(String, Option<String>)> = db
         .query_row(
-            "SELECT moves FROM worktree_ops WHERE session_id = ?1",
+            "SELECT op_id, moves FROM worktree_ops WHERE session_id = ?1",
             [&id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
+    let own = matches!((&op, except), (Some((op, _)), Some(except)) if *op == except.to_string());
+    let moves = op.map(|(_, moves)| moves).filter(|_| !own);
     Ok(match moves {
         Some(Some(moves)) if moves == "pending" => Err(cannot("it is moving already")),
         Some(_) => Err(cannot("its worktree is still being set up")),
-        None if holds(db, &id)?
+        None if (!own && holds(db, &id)?)
             || crate::removal::holds_session(db, &id)?
             || crate::rewind::stepping(db, &id)? =>
         {
@@ -210,14 +244,8 @@ pub(super) fn plan(
     to: &MoveTarget,
     (with_changes, go_on): (bool, bool),
 ) -> Result<(Plan, Moving), Rejection> {
-    if source.busy {
-        return Err(cannot("a turn is running; move it once that ends"));
-    }
-    if go_on {
+    if go_on && !source.busy {
         return Err(cannot("it has no running turn to go on from"));
-    }
-    if with_changes {
-        return Err(cannot("uncommitted changes can't come along yet"));
     }
     let from_path = PathBuf::from(&source.owner.path);
     let from = listed(tools, project, &from_path)?
@@ -260,6 +288,24 @@ pub(super) fn plan(
             })
         }
     };
+    if with_changes {
+        if !matches!(plan, Plan::Create(_)) {
+            return Err(cannot(
+                "uncommitted changes only come along to a new worktree",
+            ));
+        }
+        let internal = |message| Rejection::Internal { message };
+        let scan = chasm_worktree::changeset::scan(tools, &from.path)
+            .map_err(|e| internal(e.to_string()))?;
+        // Until the turn ends another agent's may too.
+        let blocked = bring::blocked(shared, tools, &from.path, &scan, source.id, !source.busy)
+            .map_err(internal)?;
+        if let Some(reason) = blocked {
+            return Err(cannot(format!(
+                "the uncommitted changes can't come along: {reason}"
+            )));
+        }
+    }
     let since = shared
         .with_db(|db| {
             db.query_row(
@@ -281,9 +327,267 @@ pub(super) fn plan(
             from_path: from.path,
             with_changes,
             go_on,
+            reports: Vec::new(),
+            to: to.clone(),
             since,
         },
     ))
+}
+
+/// Whether `session` is to move once its turn ends.
+pub(crate) fn waits_to_move(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE session_id = ?1 AND state = 'waiting')",
+        [session],
+        |r| r.get(0),
+    )
+}
+
+/// Whether `session`'s agent, whose turn ended at `ended_ms`, goes on by
+/// itself in another worktree: its move is under way, or the prompt that
+/// has it go on is queued, or was sent since.
+pub(crate) fn going_on(db: &Connection, session: &str, ended_ms: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE session_id = ?1 \
+           AND moves IS NOT NULL AND json_extract(request, '$.moving.go_on')) \
+         OR EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 \
+           AND (status = 'queued' OR status = 'dispatched' AND queued_at >= ?2) \
+           AND json_extract(source, '$.Chasm.reason.Moved') IS NOT NULL)",
+        params![session, ended_ms],
+        |r| r.get(0),
+    )
+}
+
+/// Runs the move `session` waits for, planned again as things are now, if
+/// its turn is over; the end of a turn that runs has the scheduler call it
+/// again. One that can't be planned any more fails, for the user to try
+/// again or give up.
+pub(crate) fn start_waiting(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let waiting: Option<String> = (shared.db())
+        .query_row(
+            "SELECT op_id FROM worktree_ops WHERE session_id = ?1 AND state = 'waiting'",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    let Some(id) = waiting.and_then(|id| id.parse::<ActionId>().ok()) else {
+        return Ok(());
+    };
+    let Some(mut op) = shared
+        .with_db(|db| read_op(db, id))
+        .map_err(sql)?
+        .transpose()?
+        .map(|stored| stored.op)
+    else {
+        return Ok(());
+    };
+    match replan(shared, &mut op) {
+        Ok(Some(profile)) => begin(shared, op, &profile),
+        Ok(None) => Ok(()),
+        Err(Rejection::Archived {} | Rejection::NotFound {}) => {
+            let gone = withdraw(&shared.db(), session).map_err(sql)?;
+            withdrawn(shared, gone.as_slice());
+            Ok(())
+        }
+        Err(reason) => unplanned(shared, id, reason),
+    }
+}
+
+/// Plans waiting move `op` again, and returns the profile it was planned
+/// in; `None` while its session's turn runs.
+fn replan(shared: &Shared, op: &mut Op) -> Result<Option<String>, Rejection> {
+    let (Some(session), Some(asked)) = (op.session, op.request.moving.clone()) else {
+        return Err(Rejection::NotFound {});
+    };
+    let internal = |message: String| Rejection::Internal { message };
+    let source = source_but(shared, session, Some(op.id))?;
+    let id = session.to_string();
+    let ended = shared.engine().snapshot(&id).map_err(internal)?;
+    if source.busy || matches!(ended.live.turn, TurnState::Running { .. }) {
+        return Ok(None);
+    }
+    let run: Option<String> = shared
+        .with_db(|db| {
+            db.query_row(
+                "SELECT current_run FROM sessions WHERE session_id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+        })
+        .map_err(|e: rusqlite::Error| internal(e.to_string()))?;
+    // A prompt on its way starts a turn, whose end is the one to wait for.
+    if let Some(run) = &run
+        && crate::scheduler::in_flight(&shared.db(), &id, run, ended.live.last_turn)
+            .map_err(|e| internal(e.to_string()))?
+    {
+        return Ok(None);
+    }
+    if source.owner.project != op.project {
+        return Err(cannot("it is in another project now"));
+    }
+    let project = project_of(shared, &op.project)
+        .map_err(cannot)?
+        .ok_or_else(|| cannot("its project is gone"))?;
+    let profile = crate::profile::of_project(shared, &op.project).map_err(cannot)?;
+    let tools = tools_for(shared, &profile).map_err(cannot)?;
+    let completed = (ended.live.last_turn_end.as_ref())
+        .is_some_and(|end| end.outcome == TurnOutcome::Completed {});
+    let (plan, mut moving) = plan(
+        shared,
+        &tools,
+        &project,
+        &source,
+        &asked.to,
+        (asked.with_changes, false),
+    )?;
+    // The user who stopped the turn has the next word.
+    moving.go_on = asked.go_on && completed;
+    if moving.go_on {
+        moving.reports = ended.owes;
+    }
+    moving.since = asked.since;
+    op.plan = plan;
+    op.request.moving = Some(moving);
+    Ok(Some(profile.id))
+}
+
+/// Records `op`, a move that waited, as running, under an action of its
+/// own, and runs it. One cancelled meanwhile is left at that.
+fn begin(shared: &Arc<Shared>, mut op: Op, profile: &str) -> Result<(), String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    op.action = ActionId(ulid::Ulid::generate());
+    op.hash = command::hash(&Action::RetryWorktreeOp {
+        op: op.id,
+        attempt: op.action,
+    });
+    op.started_ms = now_ms();
+    op.from = 0;
+    op.waits = false;
+    let running = shared.worktree_ops.runs.lock().unwrap();
+    let busy = busy(shared, &running, op.path());
+    let refused = {
+        let mut db = shared.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let refused = if busy || crate::rewind::stepping_in(&tx, op.path()).map_err(sql)? {
+            Some(cannot(format!(
+                "something else is changing {}",
+                op.path().display()
+            )))
+        } else if !still_in(&tx, &op.project, profile).map_err(sql)? {
+            Some(cannot("the project moved to another profile"))
+        } else {
+            match op.session {
+                Some(session) => free(&tx, session, Some(op.id)).map_err(sql)?.err(),
+                None => None,
+            }
+        };
+        if refused.is_none() {
+            let begun = tx
+                .execute(
+                    "UPDATE worktree_ops SET state = 'running', plan = ?2, request = ?3, \
+                     step = 0, failure = NULL, pending_action = ?4, pending_hash = ?5, \
+                     attempt = ?4, started_at = ?6, updated_at = ?6, path = ?7 \
+                     WHERE op_id = ?1 AND state = 'waiting'",
+                    params![
+                        op.id.to_string(),
+                        serde_json::to_string(&op.plan).expect("a plan encodes"),
+                        serde_json::to_string(&op.request).expect("a request encodes"),
+                        op.action.to_string(),
+                        op.hash,
+                        op.started_ms,
+                        op.path().to_string_lossy(),
+                    ],
+                )
+                .map_err(sql)?;
+            if begun == 0 {
+                return Ok(());
+            }
+            tx.commit().map_err(sql)?;
+        }
+        refused
+    };
+    match refused {
+        Some(reason) => {
+            drop(running);
+            unplanned(shared, op.id, reason)
+        }
+        None => {
+            launch(shared, running, op, Vec::new(), None);
+            Ok(())
+        }
+    }
+}
+
+/// Fails waiting move `id`, which can't be planned for `reason`.
+fn unplanned(shared: &Shared, id: ActionId, reason: Rejection) -> Result<(), String> {
+    let message = match reason {
+        Rejection::CannotMove { reason } => reason,
+        Rejection::Internal { message } => message,
+        other => format!("{other:?}"),
+    };
+    let failure = failure(WorktreeStage::Plan, message, None);
+    let row = shared
+        .with_db(|db| {
+            let failed = db.execute(
+                "UPDATE worktree_ops SET state = 'failed', failure = ?2, updated_at = ?3 \
+                 WHERE op_id = ?1 AND state = 'waiting'",
+                params![
+                    id.to_string(),
+                    serde_json::to_string(&failure).expect("a failure encodes"),
+                    now_ms()
+                ],
+            )?;
+            match failed {
+                0 => Ok(None),
+                _ => read_op(db, id),
+            }
+        })
+        .map_err(|e: rusqlite::Error| e.to_string())?;
+    if let Some(Ok(stored)) = row {
+        let row = stored.row();
+        let session = row.session;
+        publish(shared, id, Some(row));
+        held_changed(shared, session);
+    }
+    Ok(())
+}
+
+/// Queues chasm's prompt that has `session`'s agent go on where it landed,
+/// ahead of what else is queued.
+fn go_on(tx: &Connection, session: &str, moving: &Moving, now: i64) -> rusqlite::Result<()> {
+    let action = ActionId(ulid::Ulid::generate());
+    let first: Option<String> = tx
+        .query_row(
+            "SELECT action_id FROM prompts WHERE session_id = ?1 AND status = 'queued' \
+             ORDER BY seq LIMIT 1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    command::queue(
+        tx,
+        now,
+        command::Prompt {
+            action_id: action,
+            session,
+            text: GO_ON,
+            attachments: &[],
+            mode: SendMode::Queue,
+            from: Some(PromptSource::Chasm {
+                reason: ChasmSource::Moved {
+                    reports: moving.reports.clone(),
+                },
+            }),
+        },
+    )?;
+    if let Some(first) = first.and_then(|a| a.parse().ok()) {
+        command::move_queued(tx, session, action, QueuePlace::Before(first))?;
+    }
+    Ok(())
 }
 
 /// Answers `FetchReq::MoveOptions`. Runs git, so on a thread of the
@@ -333,8 +637,8 @@ pub(crate) fn options(shared: &Shared, session: SessionId) -> Result<FetchBody, 
             files: (scan.files.iter().take(NAMED_FILES))
                 .map(|f| f.path.clone())
                 .collect(),
-            changes_blocked: (!scan.files.is_empty())
-                .then(|| "uncommitted changes can't come along yet".to_owned()),
+            changes_blocked: bring::blocked(shared, &tools, path, &scan, session, !source.busy)
+                .map_err(internal)?,
             tasks: source.tasks,
             waits: source.busy,
         },
@@ -367,12 +671,14 @@ pub(super) fn land(
     stop: &Stop,
     progress: &Progress,
 ) -> Result<(), StepError> {
-    let id = op.session.expect("a move has its session");
+    // Deleting the session from History takes it off the operation.
+    let id = op.session.ok_or_else(|| failed("the session is gone"))?;
     let session = id.to_string();
     // The index lists the worktree, so the session gets a tab in it.
     refresh(shared, op.root());
     let mut since = Instant::now();
     let mut stopping = false;
+    let mut warning = None;
     loop {
         if stop.is_stopped() {
             return Err(StepError {
@@ -384,10 +690,29 @@ pub(super) fn land(
         match rest(shared, &session).map_err(failed)? {
             // Whoever is resuming it finds its prompts held, and lets go.
             Rest::Ready(last) => {
-                if let Some(permit) = crate::resume::Permit::try_begin(shared, &session) {
-                    let landed = settle(shared, op, id, moving, &to, last.as_deref())?;
+                if let Some(permit) = crate::resume::Permit::try_begin(shared, &session)
+                    && current_run(&shared.db(), &session).map_err(|e| failed(e.to_string()))?
+                        == last
+                {
+                    let brought = match moving.with_changes {
+                        true => Some(
+                            bring::bring(shared, op, id, &moving.from_path, to.root)
+                                .map_err(failed)?,
+                        ),
+                        false => None,
+                    };
+                    let changes = brought.as_ref().map_or(0, bring::Brought::files);
+                    let landed = settle(shared, op, id, moving, &to, last.as_deref(), changes);
+                    match (&landed, brought) {
+                        (Ok(true), brought) => {
+                            crate::kill_point("session-moved");
+                            warning = brought.and_then(bring::Brought::moved);
+                        }
+                        (_, Some(brought)) => brought.stayed().map_err(failed)?,
+                        (_, None) => {}
+                    }
                     drop(permit);
-                    if landed {
+                    if landed? {
                         break;
                     }
                 }
@@ -404,9 +729,15 @@ pub(super) fn land(
         }
         thread::sleep(POLL);
     }
-    crate::kill_point("session-moved");
+    if let Some(warning) = &warning {
+        eprintln!("chasmd: session {session}: {warning}");
+        progress.line(warning);
+    }
     progress.update(shared, |row| {
         row.placed = false;
+        if warning.is_some() {
+            row.warning = warning;
+        }
         if let Some(moves) = &mut row.moves {
             moves.moved = true;
         }
@@ -415,6 +746,14 @@ pub(super) fn land(
     shared.publish(GlobalMsg::Workspace);
     shared.engine().moved(&session);
     Ok(())
+}
+
+fn current_run(db: &Connection, session: &str) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT current_run FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| r.get(0),
+    )
 }
 
 /// Where the session's run stands, asking an idle one to stop as the idle
@@ -490,6 +829,7 @@ fn settle(
     moving: &Moving,
     to: &To<'_>,
     last: Option<&str>,
+    changes: u32,
 ) -> Result<bool, StepError> {
     let session = id.to_string();
     // The directory it was in, if the new worktree has it.
@@ -513,7 +853,7 @@ fn settle(
         from_path: moving.from_path.to_string_lossy().into_owned(),
         to: to.name.to_owned(),
         to_path: owner.path.clone(),
-        changes: 0,
+        changes,
         at_ms: now,
     };
     let sides =
@@ -530,12 +870,7 @@ fn settle(
     let landed = (|| -> rusqlite::Result<bool> {
         let mut db = shared.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current: Option<String> = tx.query_row(
-            "SELECT current_run FROM sessions WHERE session_id = ?1",
-            [&session],
-            |r| r.get(0),
-        )?;
-        if current.as_deref() != last {
+        if current_run(&tx, &session)?.as_deref() != last {
             return Ok(false);
         }
         tx.execute(
@@ -565,6 +900,9 @@ fn settle(
         }
         moves::record(&tx, &session, &moved)?;
         crate::stop_job::tell(&tx, id, op.id, &moved.told(&dir))?;
+        if moving.go_on {
+            go_on(&tx, &session, moving, now)?;
+        }
         // What waited for the operation resumes it there.
         if let Some(last) = last {
             tx.execute(

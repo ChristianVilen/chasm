@@ -604,3 +604,128 @@ fn session_fork_copies_the_timeline_and_prompts_the_native_fork() {
     });
     assert_eq!(live.timeline(&source_id), before);
 }
+
+/// OpenCode resumes a session where its store has it, so chasmd moves it
+/// there once, before the first run in the new worktree.
+#[test]
+fn a_moved_session_is_moved_in_opencode_s_store_before_it_runs_again() {
+    use crate::support::live::link_script;
+    use chasm_client::ctl::{Request as Ctl, Response};
+    use chasm_protocol::MoveTarget;
+    use std::fs;
+
+    let turns = include_str!("../../../chasm-opencode/fixtures/turns.jsonl");
+    let restart = include_str!("../../../chasm-opencode/fixtures/restart.jsonl");
+    let lines = |text: &str, skip, take| {
+        (text.lines().skip(skip).take(take))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let prompt = lines(restart, 4, 7);
+    let resumed = lines(restart, 0, 4)
+        .replace(
+            r#""currentValue": "test/second""#,
+            r#""currentValue": "test/first""#,
+        )
+        .replace(r#""currentValue": "high""#, r#""currentValue": "default""#);
+    let live = Live::opencode(&[
+        format!("{}\n{prompt}", lines(turns, 0, 4)),
+        format!("{resumed}\n{prompt}"),
+        format!("{resumed}\n{prompt}"),
+    ]);
+    let home = fs::canonicalize(live.env.home.path()).unwrap();
+    fs::rename(home.join("opencode"), home.join("peer")).unwrap();
+    fs::rename(home.join("opencode.dir"), home.join("peer.dir")).unwrap();
+    // Refuses the first move asked of it.
+    link_script(
+        &home.join("opencode"),
+        "#!/bin/sh\nhome=${0%/*}\nif [ \"$1\" = api ]; then\n\
+         printf '%s\\n' \"$*\" >> \"$home/moves\"\n\
+         [ -e \"$home/refused\" ] && exit 0\n: > \"$home/refused\"\n\
+         echo '{\"message\":\"not now\"}'; exit 1\nfi\n\
+         exec \"$home/peer\" \"$@\"\n",
+    );
+    let root = home.join("repo");
+    fs::create_dir(&root).unwrap();
+    let git = |args: &[&str]| crate::worktrees::git(&root, args);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+    assert!(matches!(
+        live.ctl(Ctl::ProjectAdd {
+            path: root.clone(),
+            name: None
+        }),
+        Response::ProjectAdded { .. }
+    ));
+    let mut app = App::new(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: Harness::OpenCode,
+        cwd: root.to_str().unwrap().into(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!()
+    };
+    let id = session.to_string();
+    let send = |app: &mut App| {
+        let sent = app.act(Action::Send {
+            session,
+            text: "After resume".into(),
+            mode: SendMode::Queue,
+            attachments: vec![],
+            consumes_draft_rev: None,
+            from: None,
+            no_report: false,
+        });
+        assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+    };
+    let finished = |run| {
+        let state = live.live_state(&id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.run == RunSeq(run))
+    };
+    let moves = || {
+        fs::read_to_string(home.join("moves"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    send(&mut app);
+    wait_until("the turn before the move", || finished(1));
+    let moved = app.act(Action::MoveSession {
+        session,
+        to: MoveTarget::NewBranch {
+            name: "new".into(),
+            base: None,
+        },
+        with_changes: false,
+        go_on: false,
+    });
+    assert!(matches!(moved, ActResult::Done { .. }), "{moved:?}");
+    assert_eq!(moves(), [""; 0]);
+
+    // A run that can't have its session there doesn't start in the old one.
+    send(&mut app);
+    wait_until("the failed start", || {
+        matches!(
+            live.live_state(&id).run,
+            chasm_model::RunState::Ended { run: RunSeq(2), .. }
+        )
+    });
+    assert_eq!(moves().len(), 1);
+    send(&mut app);
+    wait_until("a turn after the move", || finished(3));
+    let new = home.join("repo__worktrees/new");
+    let asked = moves();
+    assert_eq!(asked.len(), 2);
+    assert!(
+        asked[1].contains(&format!("{:?}", new.to_str().unwrap())),
+        "{asked:?}"
+    );
+}

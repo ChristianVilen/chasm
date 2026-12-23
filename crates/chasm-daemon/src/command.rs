@@ -95,7 +95,7 @@ mod worker;
 pub(crate) use attention::interrupt_payload;
 use composer::*;
 pub(crate) use composer::{
-    Prompt, SystemPrompt, draft_prepend, draft_unprepend, queue, queue_system_prompt,
+    Prompt, SystemPrompt, draft_prepend, draft_unprepend, move_queued, queue, queue_system_prompt,
     queued_to_draft,
 };
 use query::*;
@@ -188,6 +188,8 @@ struct Effects {
     undone: Option<crate::rewind::Undone>,
     /// Sessions discarded ([`crate::discard`]).
     discarded: Vec<SessionId>,
+    /// The moves that sessions archived meanwhile waited for.
+    withdrawn: Vec<ActionId>,
 }
 
 /// Whether `result` is left unstored as a receipt, so sending the action

@@ -1566,6 +1566,36 @@ fn side_chats_sessions_are_never_listed() {
     assert_eq!(listed(&f, "yak").0, ["side", "main"]);
 }
 
+/// A session placed in a directory is listed and found by it, not by the
+/// one its file names, and again once its file was read anew.
+#[test]
+fn a_placed_session_is_listed_where_it_is() {
+    let mut f = Fixture::new();
+    claude_session(&f, "moved", "/code/proj/old", 0, "yak", "ok");
+    f.sync();
+    let places = [(Harness::Claude, "moved".to_owned(), "/code/proj/new".into())];
+    let here = |f: &Fixture, dir: &str| {
+        let filter = Filter {
+            scope: Some(Scope {
+                roots: vec![(dir.into(), true)],
+                ..Scope::default()
+            }),
+            ..Filter::default()
+        };
+        browse_all(f, "", &filter, 5).concat()
+    };
+    f.index.place(&places).unwrap();
+    for _ in 0..2 {
+        assert_eq!(here(&f, "/code/proj/new"), ["moved"]);
+        assert!(here(&f, "/code/proj/old").is_empty());
+        assert_eq!(f.search("new").len(), 1);
+        assert!(f.search("old").is_empty());
+        claude_session(&f, "moved", "/code/proj/old", 1, "yak again", "ok");
+        f.sync();
+        f.index.place(&places).unwrap();
+    }
+}
+
 #[test]
 fn a_rotated_log_is_read_again_and_keeps_what_it_hid() {
     let mut f = Fixture::new();

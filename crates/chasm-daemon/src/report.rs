@@ -40,7 +40,9 @@
 //! overdue), and the wake's turn takes it over, as for background work.
 //! Otherwise it goes out at once, and the wake's turn is reported too. A recurring heartbeat
 //! carries nothing, nor does a wake-up armed in a turn no other agent
-//! prompted.
+//! prompted. An agent that asked to move to another worktree goes on there
+//! after the turn that asked: that turn's report is held for it, and its
+//! prompts are carried, in the same way.
 //!
 //! A turn's prompts are those its user messages carry: the one that
 //! started it, any steered into it, those of the turn before it when a
@@ -220,7 +222,8 @@ impl Turn {
             ItemBody::UserMessage {
                 source:
                     Some(PromptSource::Chasm {
-                        reason: ChasmSource::Heartbeat { reports, .. },
+                        reason:
+                            ChasmSource::Heartbeat { reports, .. } | ChasmSource::Moved { reports },
                     }),
                 ..
             } => {

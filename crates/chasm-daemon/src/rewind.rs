@@ -571,8 +571,15 @@ fn busy_there(shared: &Shared, session: &str, top: &Path) -> Result<Option<Strin
         .find_map(Sharing::refusal))
 }
 
-/// The checkpoint before `prompt`, or why its files can't be restored.
+/// The checkpoint before `prompt`, or why its files can't be restored. One
+/// from before the session moved to another worktree is of the one it left.
 fn files(shared: &Shared, session: &str, prompt: ActionId) -> Result<Files, String> {
+    if shared
+        .with_db(|db| crate::moves::after_prompt(db, session, prompt))
+        .map_err(|e| e.to_string())?
+    {
+        return Err("the session has moved to another worktree since".to_owned());
+    }
     let recorded = crate::checkpoints::recorded(&shared.db(), session, &prompt.to_string())
         .map_err(|e| e.to_string())?;
     let top = match recorded {
@@ -1304,6 +1311,12 @@ fn undoable(
         } else {
             Rejection::NotFound {}
         }));
+    }
+    // The files it found are of a worktree the session has left.
+    if matches!(latest.files, RewoundFiles::Restored { .. })
+        && (crate::moves::of_session(tx, session)?.iter()).any(|m| m.at_ms >= latest.created_at)
+    {
+        return Ok(Err(Rejection::AlreadyResolved {}));
     }
     let queued: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",

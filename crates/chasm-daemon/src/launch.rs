@@ -667,13 +667,23 @@ pub(crate) fn launch_run(
         let direnv_keys = direnv_env(shared, profile, &mut env, &cwd, "an agent", |key| {
             driver_env.iter().any(|(k, _)| *k == key)
         });
+        let moved = resume.is_some()
+            && crate::moves::any(&shared.db(), session)
+                .map_err(|e| format!("cannot read the session's moves: {e}"))?;
         let launch = crate::harness::Launch {
+            moved_to: moved.then_some(&cwd),
             resume,
             fork_at,
             ask_approvals,
             allow_rules: &allow_rules,
         };
         driver.configure(&mut env, shared.engine().plugins())?;
+        if let (Some(native), None) = (resume, fork_at)
+            && moved
+            && !crate::moves::last_ran_in(shared, session, &cwd)?
+        {
+            driver.relocate(&env, native, &cwd)?;
+        }
         let argv = driver.argv(&env, shared.engine().plugins(), launch)?;
         // Building the arguments may have found chasm's plugin unwritable, or
         // writable again.

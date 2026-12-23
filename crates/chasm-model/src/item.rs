@@ -366,7 +366,12 @@ pub enum ChasmSource {
     },
     /// To go on in the worktree the session was moved to: its agent asked
     /// for the move in the turn before.
-    Moved {},
+    Moved {
+        /// The prompts of other agents that turn took, as a wake-up's: the
+        /// turn this prompt starts is reported to their senders.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reports: Vec<(ActionId, SessionId)>,
+    },
     /// The session's background watches found something: the prompt
     /// carries the findings for its agent to tell the user about.
     Watch {},

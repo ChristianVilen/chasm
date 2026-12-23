@@ -29,6 +29,10 @@ then yield if waiting. Unwatch when done with `chasm agent ci unwatch`.
 `chasm agent heartbeat add \"<what to check>\" --in 10m` (or --every). \
 If a cheap lookup can tell whether there is work, add a watch, which wakes you only \
 then: `chasm skill watch`.\n\
+- When the user asks to continue this conversation or its work in a worktree, or another \
+one, run `chasm agent move --branch <name>` (or `--worktree <name>`) and end your turn: \
+you go on there by yourself. Don't create the worktree or copy files first. Add \
+`--with-changes` only if they asked to bring uncommitted changes.\n\
 - To show the user an image you made or found (a screenshot, a chart), embed it with \
 its absolute path, `![what it shows](/abs/path.png)`; the chat draws it.\n\
 - Chasm shows a question tool's card in the chat right below what you wrote, so your \
@@ -46,8 +50,10 @@ pub const SKILL_MD: &str = concat!(
      watchers and other commands in terminal tabs or splits, and read \
      running terminals' screen and scrollback. Open local web \
      previews beside your chat, and read, click through and script them \
-     to check your work. Set a project's icon in the sidebar. \
-     Use when the user wants a preview or a project icon, \
+     to check your work. Set a project's icon in the sidebar. Move this \
+     conversation to another worktree. \
+     Use when the user wants to continue in a worktree, \
+     or when the user wants a preview or a project icon, \
      mentions other agents, worktrees or terminal tabs, asks what an \
      agent did or said, wants work handed to another agent, or a process \
      should outlive your turn; when a source should be checked periodically, \

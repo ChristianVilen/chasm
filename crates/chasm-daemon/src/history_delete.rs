@@ -56,6 +56,9 @@ pub(crate) struct Plan {
     pub targets: Vec<PathBuf>,
     /// The archived chasm sessions deleted with it.
     pub archived: Vec<SessionId>,
+    /// The harness's sessions those left behind as they moved, whose files
+    /// are among `targets`.
+    pub behind: Vec<String>,
     /// Why it can't be deleted now.
     pub refused: Option<String>,
 }
@@ -80,7 +83,8 @@ struct Owner {
     stopped: bool,
     /// It ran the session, rather than only being about to.
     ran: bool,
-    /// It ran no other session of its harness.
+    /// It ran no other session of its harness, but for those it left
+    /// behind as it moved.
     only: bool,
 }
 
@@ -91,6 +95,7 @@ fn owners(db: &Connection, harness: Harness, native_id: &str) -> rusqlite::Resul
                          WHERE p.session_id = s.session_id AND p.provider_session_id = ?1) \
                        OR EXISTS (SELECT 1 FROM run_jsonl j \
                          WHERE j.session_id = s.session_id AND j.provider_session_id = ?1))";
+    let left = crate::moves::LEFT_BEHIND;
     let mut stmt = db.prepare_cached(&format!(
         "SELECT s.session_id, \
            EXISTS (SELECT 1 FROM dispositions d \
@@ -101,9 +106,12 @@ fn owners(db: &Connection, harness: Harness, native_id: &str) -> rusqlite::Resul
              WHERE i.session_id = s.session_id AND i.completed_ms IS NULL), \
            {RAN}, \
            NOT EXISTS (SELECT 1 FROM provider_sessions p \
-             WHERE p.session_id = s.session_id AND p.provider_session_id != ?1) \
+             WHERE p.session_id = s.session_id AND p.provider_session_id != ?1 AND NOT {left}) \
            AND NOT EXISTS (SELECT 1 FROM run_jsonl j \
-             WHERE j.session_id = s.session_id AND j.provider_session_id != ?1) \
+             WHERE j.session_id = s.session_id AND j.provider_session_id != ?1 \
+             AND NOT EXISTS (SELECT 1 FROM provider_sessions p \
+               WHERE p.session_id = s.session_id \
+               AND p.provider_session_id = j.provider_session_id AND {left})) \
          FROM sessions s WHERE s.harness = ?2 AND ({RAN} OR s.resume_from = ?1 \
            OR EXISTS (SELECT 1 FROM session_rewinds w \
              WHERE w.session_id = s.session_id AND w.provider = ?1))"
@@ -132,13 +140,23 @@ pub(crate) fn plan(
     let Some(hit) = searcher.session(harness, native_id)? else {
         return Ok(None);
     };
-    let transcripts = searcher.files(harness, native_id)?;
-    let mut targets = match adapters.iter().find(|a| a.harness() == harness) {
-        Some(adapter) => adapter.deleted(native_id, &transcripts),
-        None => transcripts.clone(),
-    };
-    targets.retain(|t| t.symlink_metadata().is_ok());
     let owners = owners(db, harness, native_id)?;
+    let mut behind = Vec::new();
+    for owner in owners.iter().filter(|o| o.ran && o.only) {
+        behind.extend(crate::moves::left_behind(db, &owner.id)?);
+    }
+    behind.retain(|native| native != native_id);
+    let mut transcripts = Vec::new();
+    let mut targets = Vec::new();
+    for native in std::iter::once(native_id).chain(behind.iter().map(String::as_str)) {
+        let files = searcher.files(harness, native)?;
+        match adapters.iter().find(|a| a.harness() == harness) {
+            Some(adapter) => targets.extend(adapter.deleted(native, &files)),
+            None => targets.extend(files.iter().cloned()),
+        }
+        transcripts.extend(files);
+    }
+    targets.retain(|t| t.symlink_metadata().is_ok());
     let mut entries = WRITTEN_ENTRIES;
     let written = (transcripts.iter().chain(&targets))
         .filter_map(|t| written_ms(t, &mut entries))
@@ -169,6 +187,7 @@ pub(crate) fn plan(
     Ok(Some(Plan {
         targets,
         archived,
+        behind,
         refused,
     }))
 }
@@ -558,9 +577,11 @@ fn delete_now(
             },
         })?;
     }
-    index
-        .forget(harness, native_id)
-        .map_err(|e| internal(format!("cannot update the history index: {e}")))?;
+    for native in std::iter::once(native_id).chain(plan.behind.iter().map(String::as_str)) {
+        index
+            .forget(harness, native)
+            .map_err(|e| internal(format!("cannot update the history index: {e}")))?;
+    }
     let mut purged = Vec::new();
     let mut doomed = Vec::new();
     for session in plan.archived {
@@ -666,6 +687,19 @@ mod tests {
         db.execute("INSERT INTO provider_sessions VALUES ('after', ?1)", [A])
             .unwrap();
         assert!(!owners(&db, Harness::Claude, "native").unwrap()[0].only);
+        // One it went on from in a copy as it moved is no other.
+        db.execute_batch(&format!(
+            "UPDATE sessions SET harness = 'pi' WHERE session_id = '{A}'; \
+             INSERT INTO session_moves (action_id, session_id, after_run, from_name, from_path, \
+               to_name, to_path, created_at) VALUES ('m', '{A}', 'r1', 'a', '/a', 'b', '/b', 0)"
+        ))
+        .unwrap();
+        assert!(owners(&db, Harness::Pi, "after").unwrap()[0].only);
+        db.execute_batch(&format!(
+            "DELETE FROM session_moves; \
+             UPDATE sessions SET harness = 'claude' WHERE session_id = '{A}'"
+        ))
+        .unwrap();
         // A stop not done yet.
         db.execute(
             "INSERT INTO stop_intents (session_id, run_id, requested_ms) VALUES (?1, 'r1', 0)",

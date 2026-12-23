@@ -42,7 +42,51 @@ pub(crate) fn op_holds(
         let p = Path::new(p);
         except.as_ref() != Some(id) && (p.starts_with(path) || path.starts_with(p))
     });
-    Ok(overlaps || held(db, path)? || crate::rewind::stepping_in(db, path)?)
+    Ok(overlaps
+        || held(db, path)?
+        || leaving_held(db, path)?
+        || crate::rewind::stepping_in(db, path)?)
+}
+
+/// Whether the worktree at `path` is one a session is moving out of now, or
+/// one whose failed move has made its new worktree already: what is in it
+/// may be on its way too.
+pub(super) fn leaving_held(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
+    Ok((leaving(db, path)?.iter()).any(|(_, _, state, placed)| state == "running" || *placed))
+}
+
+/// The moves out of the worktree at `path` that haven't happened: each with
+/// its session, state and whether its new worktree is made.
+fn leaving(
+    db: &Connection,
+    path: &Path,
+) -> rusqlite::Result<Vec<(ActionId, String, String, bool)>> {
+    let mut stmt = db.prepare(
+        "SELECT op_id, session_id, state, placed, request FROM worktree_ops \
+         WHERE moves = 'pending' AND session_id IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+    let mut leaving = Vec::new();
+    for row in rows {
+        let (id, session, state, placed, request) = row?;
+        let from = serde_json::from_str::<Request>(&request)
+            .ok()
+            .and_then(|r| r.moving);
+        if let (Ok(id), Some(moving)) = (id.parse(), from)
+            && moving.from_path == path
+        {
+            leaving.push((id, session, state, placed));
+        }
+    }
+    Ok(leaving)
 }
 
 /// Whether a removal of the worktree at `path`, canonical, runs: its row is
@@ -56,25 +100,25 @@ pub(crate) fn removing(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
     )
 }
 
-/// The setups that hold a session in the worktree at `path`, unfinished:
-/// each with its session and whether it runs.
-fn holders(db: &Connection, path: &Path) -> rusqlite::Result<Vec<(ActionId, String, bool)>> {
+/// The setups that hold a session in the worktree at `path`, or that will
+/// once its turn ends, unfinished: each with its session and state.
+fn holders(db: &Connection, path: &Path) -> rusqlite::Result<Vec<(ActionId, String, String)>> {
     let mut stmt = db.prepare(
-        "SELECT op_id, session_id, state = 'running' FROM worktree_ops \
+        "SELECT op_id, session_id, state FROM worktree_ops \
          WHERE session_id IS NOT NULL",
     )?;
-    let rows: Vec<(String, String, bool)> = stmt
+    let rows: Vec<(String, String, String)> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut holders = Vec::new();
-    for (id, session, running) in rows {
+    for (id, session, state) in rows {
         let Ok(id) = id.parse::<ActionId>() else {
             continue;
         };
         if let Some(Ok(stored)) = read_op(db, id)?
             && stored.op.path() == path
         {
-            holders.push((id, session, running));
+            holders.push((id, session, state));
         }
     }
     Ok(holders)
@@ -83,25 +127,30 @@ fn holders(db: &Connection, path: &Path) -> rusqlite::Result<Vec<(ActionId, Stri
 /// Whether a setup that holds a session, unfinished, keeps the worktree
 /// at `path` until it ends.
 pub(super) fn held(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
-    Ok(!holders(db, path)?.is_empty())
+    Ok((holders(db, path)?.iter()).any(|(_, _, state)| state != "waiting"))
 }
 
 /// Ends the setups of the worktree at `path` that stopped short, for a
 /// removal of it: each one's row goes, and its session's queued prompts
 /// are set aside as stashed drafts first, so that the hold ending sends
-/// none into a worktree that was never set up. Returns each setup and its
-/// session, or `None` when one still runs and keeps the worktree.
+/// none into a worktree that was never set up. Moves to it and out of it
+/// that haven't happened end too. Returns each setup and its session, or
+/// `None` when one still runs and keeps the worktree.
 pub(super) fn end_stopped(
     tx: &Connection,
     path: &Path,
     now: i64,
 ) -> rusqlite::Result<Option<Vec<(ActionId, String)>>> {
     let holders = holders(tx, path)?;
-    if holders.iter().any(|(_, _, running)| *running) {
+    if holders.iter().any(|(_, _, state)| state == "running") {
         return Ok(None);
     }
+    let holders = holders.into_iter().map(|(id, session, _)| (id, session));
+    let leaving = leaving(tx, path)?
+        .into_iter()
+        .map(|(id, session, ..)| (id, session));
     let mut ended = Vec::new();
-    for (id, session, _) in holders {
+    for (id, session) in holders.chain(leaving) {
         // A session that hasn't moved there keeps what was sent to it.
         if moving::give_up(tx, id)?.is_none() {
             crate::command::stash_queued(tx, &session, now)?;
@@ -252,6 +301,7 @@ pub(super) fn read_op(
                         placed,
                         moved,
                         undo: false,
+                        waits: r.get::<_, String>(2).map_err(|e| e.to_string())? == "waiting",
                     },
                     state: r.get(2).map_err(|e| e.to_string())?,
                     step: r.get::<_, i64>(5).map_err(|e| e.to_string())? as usize,
@@ -273,6 +323,7 @@ impl Stored {
                 failure: failure.clone(),
             },
             ("running", _) => WorktreeOpState::Running {},
+            ("waiting", _) => WorktreeOpState::Waiting {},
             _ => WorktreeOpState::Interrupted {},
         };
         let mut row = self.op.row(self.step, state);
@@ -389,7 +440,9 @@ pub(super) fn resume(
         Some(Ok(stored)) if stored.op.action != attempt => {
             Err(rejected(Rejection::AlreadyResolved {}))
         }
-        Some(Ok(stored)) if stored.state == "running" => Err(rejected(Rejection::WorktreeBusy {})),
+        Some(Ok(stored)) if matches!(stored.state.as_str(), "running" | "waiting") => {
+            Err(rejected(Rejection::WorktreeBusy {}))
+        }
         Some(Ok(stored)) if busy(shared, running, stored.op.path()) => {
             Err(rejected(Rejection::WorktreeBusy {}))
         }
@@ -424,6 +477,31 @@ pub(super) fn resume(
             return Err(result);
         }
     };
+    // One that couldn't be planned is planned again, as a move that waited
+    // is.
+    if mode == Resume::Retry
+        && stored.op.unmoved().is_some()
+        && !stored.op.placed
+        && (stored.failure.as_ref()).is_some_and(|f| f.stage == WorktreeStage::Plan)
+    {
+        let result = move_waits(id);
+        tx.execute(
+            "UPDATE worktree_ops SET state = 'waiting', failure = NULL, attempt = ?2, \
+             updated_at = ?3 WHERE op_id = ?1",
+            params![id.to_string(), action_id.to_string(), now_ms()],
+        )
+        .map_err(internal)?;
+        command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+        let row = read_op(&tx, id).map_err(internal)?.and_then(Result::ok);
+        tx.commit().map_err(internal)?;
+        drop(db);
+        publish(shared, id, row.map(|r| r.row()));
+        held_changed(shared, stored.op.session);
+        if let Some(session) = stored.op.session {
+            shared.poke(&session.to_string());
+        }
+        return Err(result);
+    }
     let mut op = stored.op;
     // A user retrying a removal on merge asks for it: it is checked as
     // cleanup's.
@@ -471,6 +549,27 @@ pub(super) fn undoes(shared: &Shared, id: ActionId) -> bool {
     placed.ok().flatten().unwrap_or(false)
 }
 
+/// The result of an action that leaves move `op` waiting.
+pub(super) fn move_waits(op: ActionId) -> ActResult {
+    ActResult::Done {
+        created: Some(Created::MoveWaits { op }),
+        draft_rev: None,
+    }
+}
+
+/// Whether operation `id` is a move that waits for its session's turn.
+pub(super) fn waits(shared: &Shared, id: ActionId) -> bool {
+    let waits = shared.with_db(|db| {
+        db.query_row(
+            "SELECT state = 'waiting' FROM worktree_ops WHERE op_id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()
+    });
+    waits.ok().flatten().unwrap_or(false)
+}
+
 /// Ends the step run `attempt` of the create `id` is at, for the next to
 /// run, if it is one that may be skipped.
 pub(super) fn skip(
@@ -505,7 +604,9 @@ pub(super) fn skip(
     store_rejection(shared, action_id, hash, result)
 }
 
-/// Stops run `attempt` of operation `id`, if it still runs.
+/// Stops run `attempt` of operation `id`, if it still runs. A move that
+/// waited began a run its canceller may not have seen: until its session
+/// has moved, the operation's own ID names that too.
 pub(super) fn stop(
     shared: &Shared,
     running: &HashMap<ActionId, Waiters>,
@@ -533,7 +634,7 @@ pub(super) fn stop(
     let runs = shared.with_db(|db| {
         db.query_row(
             "SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE op_id = ?1 \
-             AND state = 'running' AND attempt = ?2)",
+             AND state = 'running' AND (attempt = ?2 OR op_id = ?2 AND moves = 'pending'))",
             [id.to_string(), attempt.to_string()],
             |r| r.get::<_, bool>(0),
         )
@@ -542,7 +643,7 @@ pub(super) fn stop(
         Ok(runs) => runs,
         Err(e) => return internal(e),
     };
-    let result = if let Some(waiters) = running.get(&id).filter(|w| runs && w.action == attempt) {
+    let result = if let Some(waiters) = running.get(&id).filter(|_| runs) {
         waiters.stop.trigger();
         waiters
             .progress
@@ -561,7 +662,8 @@ pub(super) fn stop(
     store_rejection(shared, action_id, hash, result)
 }
 
-/// Forgets operation `id`, failed or interrupted in run `attempt`.
+/// Forgets operation `id`, failed or interrupted in run `attempt`, or not
+/// begun yet.
 pub(super) fn dismiss(
     shared: &Shared,
     running: &HashMap<ActionId, Waiters>,
@@ -600,7 +702,9 @@ pub(super) fn dismiss(
         {
             None => rejected(Rejection::NotFound {}),
             // Another run took the place of the one shown.
-            Some((_, _, false)) => rejected(Rejection::AlreadyResolved {}),
+            Some((state, _, false)) if state != "waiting" => {
+                rejected(Rejection::AlreadyResolved {})
+            }
             Some(("running", _, _)) => rejected(Rejection::WorktreeBusy {}),
             // Its session's prompts wait on it: continuing past the failed
             // step lets them go, deliberately.
@@ -739,8 +843,29 @@ pub(super) fn store(
     })
 }
 
+/// Whether an operation that is under way or stopped short holds `session`:
+/// [`holds`], but for a move that waits for the session's turn, which
+/// [`withdraw`] ends.
+pub(crate) fn sets_up(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    Ok(holds(db, session)? && !moving::waits_to_move(db, session)?)
+}
+
+/// Ends the move that waits for `session`'s turn, if one does, as the
+/// session is archived. The caller has set its queued prompts aside.
+pub(crate) fn withdraw(tx: &Connection, session: &str) -> rusqlite::Result<Option<ActionId>> {
+    let op: Option<String> = tx
+        .query_row(
+            "DELETE FROM worktree_ops WHERE session_id = ?1 AND state = 'waiting' \
+             RETURNING op_id",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(op.and_then(|op| op.parse().ok()))
+}
+
 /// Whether `session`'s worktree is being set up, or its setup failed and
-/// waits: its prompts wait too. A session made in a worktree without its
+/// waits, or it is to move once its turn ends: its prompts wait too. A session made in a worktree without its
 /// files yet waits for them.
 pub(crate) fn holds(db: &Connection, session: &str) -> rusqlite::Result<bool> {
     db.query_row(

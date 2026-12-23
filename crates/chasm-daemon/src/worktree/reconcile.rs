@@ -108,6 +108,13 @@ pub fn reconcile(shared: &Shared) -> Vec<String> {
         })();
         match stored {
             Ok((before, row)) => {
+                if let Some(before) = &before
+                    && let Err(e) = bring::settle_cut_short(shared, &before.op)
+                {
+                    errors.push(format!(
+                        "cannot settle the changes move {op_id} brings: {e}"
+                    ));
+                }
                 let row = row.map(|r| r.row());
                 held_changed(shared, row.as_ref().and_then(|row| row.session));
                 publish(shared, id, row);

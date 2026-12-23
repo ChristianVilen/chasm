@@ -310,6 +310,7 @@ fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
          UNION SELECT s.session_id FROM sessions s WHERE s.current_run IS NOT NULL \
          AND s.harness != 'claude' AND NOT EXISTS (SELECT 1 FROM runs r \
          WHERE r.session_id = s.session_id AND r.run_id = s.current_run) \
+         UNION SELECT session_id FROM worktree_ops WHERE state = 'waiting' \
          {choices}\
          UNION SELECT s.session_id FROM sessions s JOIN stop_intents st \
          ON st.session_id = s.session_id AND st.run_id = s.current_run WHERE st.restart = 1"
@@ -427,6 +428,21 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             hold(true);
             return Ok(());
         }
+        // It moves to another worktree once its turn ends: until then only
+        // that turn takes prompts.
+        if crate::worktree::waits_to_move(&shared.db(), session).map_err(|e| e.to_string())? {
+            hold(true);
+            if steer(shared, session)? {
+                continue;
+            }
+            let live = shared.engine().live(session)?;
+            if matches!(live.turn, TurnState::Running { .. }) || !live.open_requests.is_empty() {
+                return Ok(());
+            }
+            return offload(shared, session, "chasmd-move", |shared, session, _| {
+                crate::worktree::start_waiting(shared, session)
+            });
+        }
         // Its worktree is still being set up, or being removed: its
         // prompts wait. The removal's end pokes it.
         if crate::worktree::holds(&shared.db(), session).map_err(|e| e.to_string())?
@@ -500,6 +516,28 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
                 Ok(())
             },
         );
+    }
+}
+
+/// Sends the running turn of `session` the next prompt meant to join it:
+/// whether it did, or things changed meanwhile, so that there may be more.
+fn steer(shared: &Shared, session: &str) -> Result<bool, String> {
+    let run: Option<String> = (shared.db())
+        .query_row(
+            "SELECT current_run FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let Some(run) = run else {
+        return Ok(false);
+    };
+    match next_turn(shared, session, &run)? {
+        Some(turn) if turn.steer_only => Ok(!matches!(
+            dispatch(shared, session, &run, &turn)?,
+            Committed::No
+        )),
+        _ => Ok(false),
     }
 }
 

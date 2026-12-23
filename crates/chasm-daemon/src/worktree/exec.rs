@@ -249,6 +249,11 @@ pub(super) fn steps(
             if op.undo {
                 return undone(op.from, session, None, &mut ctx);
             }
+            if moved && let Err(e) = bring::settle_cut_short(shared, op) {
+                progress.line(&format!(
+                    "cannot clear the old worktree of the changes: {e}"
+                ));
+            }
             let fills = (plan.steps.iter()).position(|s| *s == chasm_worktree::Step::Worktree);
             if !placed && fills.is_some_and(|at| op.from <= at) {
                 match plan.place(tools) {
@@ -939,6 +944,7 @@ fn undo(
     crate::removal::archive_and_close(shared, op.id, &plan.path, &never, ctx.on_line)
         .map_err(|e| e.message)?;
     plan.unplace(ctx.tools)?;
+    bring::given_up(op, ctx.tools);
     if let Err(e) = shared.with_db(|db| {
         db.execute(
             "UPDATE checkout_history SET removed = 1 WHERE project_id = ?1 AND path = ?2",

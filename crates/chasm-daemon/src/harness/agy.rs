@@ -884,6 +884,7 @@ mod tests {
                 &env,
                 &plugins,
                 Launch {
+                    moved_to: None,
                     resume: Some("x"),
                     fork_at: None,
                     ask_approvals,
@@ -918,6 +919,7 @@ mod tests {
                 &env,
                 &plugins,
                 Launch {
+                    moved_to: None,
                     resume: None,
                     fork_at: None,
                     ask_approvals: true,

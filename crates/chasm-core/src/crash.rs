@@ -312,7 +312,7 @@ fn name_time(secs: u64, millis: u32) -> String {
 }
 
 /// `2026-12-07T07:14:11.428Z`
-fn iso_time(secs: u64, millis: u32) -> String {
+pub fn iso_time(secs: u64, millis: u32) -> String {
     let (y, mo, d, h, mi, s) = civil(secs);
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{millis:03}Z")
 }

@@ -118,6 +118,27 @@ in. Before merging, run `chasm skill merge` and follow it: a merge removes
 the worktree, and you with it, unless told to keep it. To rebase with
 uncommitted changes, follow `chasm skill rebase`.
 
+### Continue in another worktree
+
+When the user asks you to continue this work in a worktree, or in another
+one, move your own session there. Don't make a worktree and `cd` to it, and
+don't start another agent.
+
+```sh
+chasm agent move --branch fix-login       # a new worktree, on a new branch
+chasm agent move --worktree feature-x     # one that is there, or the main checkout
+chasm agent move feature-x --branch y     # another agent, when the user asks for it
+```
+
+You move when your turn ends, then go on there by yourself with the same
+conversation. So run it last and end your turn: say in a line where you go,
+and don't start work that belongs there. Your background tasks stop when you
+move.
+
+Uncommitted changes stay in the old worktree. Only when the user asked to
+bring them, add `--with-changes`, which moves all of them, not only yours, to
+the new `--branch`. If there are some and they didn't say, mention it.
+
 ### Project icon
 
 ```sh

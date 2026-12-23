@@ -96,6 +96,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     let discards = closes_panes(action, &result)
         || matches!(action, Action::Archive { .. } | Action::DiscardUntouched {});
     crate::discard::forget(shared, &fx.discarded, discards);
+    crate::worktree::withdrawn(shared, &fx.withdrawn);
     if let Action::SetSpeed { session, .. }
     | Action::SetModel { session, .. }
     | Action::SetHarness { session, .. } = action

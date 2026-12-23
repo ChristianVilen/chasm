@@ -299,6 +299,20 @@ pub(crate) trait HarnessDriver: Sync {
         native: &str,
     ) -> Result<(Check, String, Option<u64>), String>;
 
+    /// Makes the harness's session `native` one of `cwd`, for a harness that
+    /// keeps a session's directory itself and goes on in that one wherever it
+    /// is run. Called before the first run of a session in the worktree it
+    /// moved to, with the run's environment; may be called again if the run
+    /// didn't start.
+    fn relocate(
+        &self,
+        _env: &BTreeMap<String, String>,
+        _native: &str,
+        _cwd: &Path,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Whether a new run in `profile` can fork the agent's session
     /// `native` of chasm session `session` (empty for one chasm never ran)
     /// at `at`, the profile's harness files holding it; restores what the
@@ -451,6 +465,8 @@ pub(crate) struct Prompt<'a> {
 /// How a run starts.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Launch<'a> {
+    /// The directory it runs in, where its session has moved from another.
+    pub moved_to: Option<&'a Path>,
     /// The harness's session it continues.
     pub resume: Option<&'a str>,
     /// Where in `resume` it continues from, as a new session forked

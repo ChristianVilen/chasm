@@ -255,7 +255,7 @@ impl ChatView {
                     chasm_model::ChasmSource::Ci {} | chasm_model::ChasmSource::Report { .. } => {
                         Icon::Agent
                     }
-                    chasm_model::ChasmSource::Moved {} => Icon::Branch,
+                    chasm_model::ChasmSource::Moved { .. } => Icon::Branch,
                     chasm_model::ChasmSource::Watch {} => Icon::Search,
                 };
                 let label = match &reason {

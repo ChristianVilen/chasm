@@ -69,6 +69,7 @@ pub enum Ci {
     Unwatch,
 }
 mod list;
+mod relocate;
 mod remove;
 mod review;
 mod send;
@@ -324,6 +325,16 @@ enum Command {
         wait: Wait,
         #[arg(long)]
         json: bool,
+    },
+    /// Move an agent, with its conversation, to another worktree of its
+    /// project. While its turn runs, it moves when the turn ends. An agent
+    /// that moves itself goes on there with what it was asked
+    #[command(name = "move")]
+    Relocate {
+        /// By default the one running this command (CHASM_SESSION)
+        agent: Option<String>,
+        #[command(flatten)]
+        opts: relocate::MoveOpts,
     },
     /// Remove an agent's worktree as the app's "Remove worktree…" does, and
     /// its branch unless --keep-branch: its agents are archived and its
@@ -874,6 +885,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             ctx.refresh()?;
             println!("restored as {}", ctx.agent(agent.id())?.address);
         }
+        Command::Relocate { agent, opts } => relocate::run(&mut ctx, agent.as_deref(), opts)?,
         Command::Remove { agent, opts } => {
             let worktree = ctx.agents.removal_worktree(&agent)?.clone();
             if !remove::run(&mut ctx, worktree, opts)? {

@@ -5,10 +5,12 @@
 //! the run before it and ahead of the next, however the session is
 //! projected.
 
+use std::path::Path;
+
 use chasm_model::{ActionId, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, RunSeq, ScopeId};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::source::parse_run;
+use crate::{Shared, source::parse_run};
 
 /// A move that happened.
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +105,48 @@ pub(crate) fn of_native(
     session.map_or(Ok(Vec::new()), |session| of_session(db, &session))
 }
 
+/// A condition on agent session `p` (`provider_sessions`) of chasm session
+/// `s`: one `s` left behind as it moved. Pi goes on in a fork in another
+/// directory, which has all of the one it is a fork of.
+pub(crate) const LEFT_BEHIND: &str = "(s.harness = 'pi' \
+     AND EXISTS (SELECT 1 FROM session_moves m WHERE m.session_id = s.session_id) \
+     AND p.rowid < (SELECT max(l.rowid) FROM provider_sessions l \
+       WHERE l.session_id = s.session_id) \
+     AND NOT EXISTS (SELECT 1 FROM session_rewinds w \
+       WHERE w.session_id = s.session_id AND w.provider = p.provider_session_id))";
+
+/// The agent sessions `session` left behind as it moved.
+pub(crate) fn left_behind(db: &Connection, session: &str) -> rusqlite::Result<Vec<String>> {
+    db.prepare_cached(&format!(
+        "SELECT p.provider_session_id FROM provider_sessions p JOIN sessions s USING (session_id) \
+         WHERE session_id = ?1 AND {LEFT_BEHIND}"
+    ))?
+    .query_map([session], |r| r.get(0))?
+    .collect()
+}
+
+/// Each agent session a chasm session that has moved goes on in, with the
+/// directory it is in now.
+pub(crate) fn places(db: &Connection) -> rusqlite::Result<Vec<(Harness, String, String)>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT coalesce(s.harness, 'claude'), p.provider_session_id, s.cwd \
+         FROM sessions s JOIN provider_sessions p ON p.rowid = \
+           (SELECT max(l.rowid) FROM provider_sessions l WHERE l.session_id = s.session_id) \
+         WHERE s.session_id IN (SELECT session_id FROM session_moves) \
+           AND NOT EXISTS (SELECT 1 FROM session_rewinds w \
+             WHERE w.session_id = s.session_id AND w.provider = p.provider_session_id)",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)))?;
+    let mut places = Vec::new();
+    for row in rows {
+        let (harness, native, cwd) = row?;
+        if let Some(harness) = Harness::parse(&harness) {
+            places.push((harness, native, cwd));
+        }
+    }
+    Ok(places)
+}
+
 /// The moves of `session`, oldest first.
 pub(crate) fn of_session(db: &Connection, session: &str) -> rusqlite::Result<Vec<Move>> {
     let mut stmt = db.prepare_cached(
@@ -127,4 +171,47 @@ pub(crate) fn of_session(db: &Connection, session: &str) -> rusqlite::Result<Vec
         })
     })?
     .collect()
+}
+
+/// Whether `session` has ever moved.
+pub(crate) fn any(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM session_moves WHERE session_id = ?1)",
+        [session],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the last run of `session` is known to have been started in `cwd`.
+pub(crate) fn last_ran_in(shared: &Shared, session: &str, cwd: &Path) -> Result<bool, String> {
+    let source = shared.engine().source();
+    let runs = source
+        .runs(session)
+        .map_err(|e| format!("cannot list runs: {e}"))?;
+    let Some(&run) = runs.last() else {
+        return Ok(false);
+    };
+    let intent = source
+        .intent(session, run)
+        .map_err(|e| format!("cannot read run {run}: {e}"))?;
+    Ok(intent.is_some_and(|i| i.cwd.as_deref() == Some(cwd)))
+}
+
+/// Whether `session` has moved since `prompt` was sent to it.
+pub(crate) fn after_prompt(
+    db: &Connection,
+    session: &str,
+    prompt: ActionId,
+) -> rusqlite::Result<bool> {
+    let run: Option<String> = db
+        .query_row(
+            "SELECT run FROM prompts WHERE session_id = ?1 AND action_id = ?2",
+            params![session, prompt.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let run = run.as_deref().and_then(parse_run);
+    let moves = of_session(db, session)?;
+    Ok(run.is_some_and(|run| moves.iter().any(|m| run <= m.after_run)))
 }

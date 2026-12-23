@@ -284,15 +284,18 @@ fn record(db: &Connection, session: SessionId, t: &Target) -> rusqlite::Result<(
 }
 
 /// The notes `session`'s agent is owed, oldest first: those no prompt
-/// carried, and those whose prompt's write failed or may not have
-/// reached it.
+/// carried, those whose prompt's write failed or may not have reached it,
+/// and those chasm told it with a prompt a rewind has taken back since.
 pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Vec<Note>> {
     let mut stmt = db.prepare_cached(
         "SELECT n.id, n.command, n.told FROM stopped_jobs n WHERE n.session_id = ?1 \
          AND (n.carried_by IS NULL OR EXISTS (SELECT 1 FROM prompts p \
            JOIN outbox o ON o.intent_id = p.intent_id \
            WHERE p.session_id = n.session_id AND p.action_id = n.carried_by \
-           AND o.status NOT IN ('pending', 'written'))) \
+           AND o.status NOT IN ('pending', 'written')) \
+           OR n.told IS NOT NULL AND EXISTS (SELECT 1 FROM session_rewinds r, \
+             json_each(r.discarded) d \
+             WHERE r.session_id = n.session_id AND d.value = n.carried_by)) \
          ORDER BY n.id",
     )?;
     stmt.query_map([session], |r| {

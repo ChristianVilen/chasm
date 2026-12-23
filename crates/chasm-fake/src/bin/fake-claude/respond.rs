@@ -107,7 +107,8 @@
 //! Each turn starts with `system/init` and the prompt's replay, as claude's
 //! do. As claude does, a process started with `--resume <id>` continues
 //! that session id, and each prompt is appended to the session's
-//! transcript, `projects/<dir>/<id>.jsonl` under `CLAUDE_CONFIG_DIR`
+//! transcript, `projects/<dir>/<id>.jsonl` under `CLAUDE_CONFIG_DIR`,
+//! `<dir>` naming the directory the session began in
 //! (nothing is written without it, or for an id that isn't a plain file
 //! name), so chasmd can resume the session. Ids of messages and tool calls
 //! are unique across the processes of a directory, so a resumed session's
@@ -470,10 +471,17 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
         std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|dir| plain(id) && !dir.is_empty())
             .map(|dir| {
-                std::path::Path::new(&dir)
-                    .join("projects")
-                    .join(chasm_fake::claude::project_name(&cwd))
-                    .join(format!("{id}.jsonl"))
+                let projects = std::path::Path::new(&dir).join("projects");
+                let name = format!("{id}.jsonl");
+                // One begun in another directory goes on where it is.
+                (std::fs::read_dir(&projects).into_iter().flatten().flatten())
+                    .map(|project| project.path().join(&name))
+                    .find(|path| path.is_file())
+                    .unwrap_or_else(|| {
+                        projects
+                            .join(chasm_fake::claude::project_name(&cwd))
+                            .join(&name)
+                    })
             })
     };
     // As claude does, a process started with `--no-session-persistence`
@@ -653,6 +661,8 @@ impl<W: Write> Agent<'_, W> {
     /// Appends `frame` to the session's transcript, after its last entry.
     fn record(&mut self, frame: &Value) {
         let mut frame = frame.clone();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        frame["timestamp"] = chasm_core::crash::iso_time(now.as_secs(), now.subsec_millis()).into();
         frame["parentUuid"] = self.last.clone().map_or(Value::Null, Value::String);
         if let Some(uuid) = frame["uuid"].as_str() {
             self.last = Some(uuid.to_owned());

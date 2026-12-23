@@ -17,9 +17,15 @@ use chasm_model::{
 use chasm_opencode::valid_id;
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub(crate) struct OpenCode;
+/// How long OpenCode has to move a session, starting a server for it.
+const RELOCATE_WAIT: Duration = Duration::from_secs(20);
 pub(crate) const BIN_ENV: &str = "CHASM_OPENCODE_BIN";
 
 fn bin(env: &BTreeMap<String, String>) -> Result<String, String> {
@@ -83,6 +89,48 @@ impl HarnessDriver for OpenCode {
     }
     fn inherits(&self, key: &str) -> bool {
         inherits(key)
+    }
+
+    /// OpenCode resumes a session in the directory its store has for it.
+    fn relocate(
+        &self,
+        env: &BTreeMap<String, String>,
+        native: &str,
+        cwd: &Path,
+    ) -> Result<(), String> {
+        let failed = |why: &str| {
+            format!(
+                "OpenCode can't move its session to {}: {why}",
+                cwd.display()
+            )
+        };
+        if !valid_id(native) {
+            return Err(failed("it has no valid ID"));
+        }
+        let mut command = std::process::Command::new(bin(env)?);
+        command
+            .args(["api", "--standalone", "POST"])
+            .arg(format!("/api/session/{native}/move"))
+            .arg("-d")
+            .arg(json!({ "directory": cwd }).to_string())
+            .env_clear()
+            .envs(env)
+            .current_dir(cwd);
+        chasm_core::spawn::reset_signal_mask(&mut command);
+        let output = chasm_catalog::proc::output_by(&mut command, Instant::now() + RELOCATE_WAIT)
+            .map_err(|e| failed(&e.to_string()))?
+            .ok_or_else(|| failed("it gave no answer"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let said = [&output.stdout, &output.stderr]
+            .map(|out| String::from_utf8_lossy(out).trim().to_owned());
+        let why = serde_json::from_str::<Value>(&said[0])
+            .ok()
+            .and_then(|e| Some(e["message"].as_str()?.to_owned()))
+            .or_else(|| said[1].lines().next().map(str::to_owned))
+            .unwrap_or_else(|| output.status.to_string());
+        Err(failed(&why))
     }
 
     fn command_probe(
@@ -448,6 +496,42 @@ mod tests {
                 .is_file()
         );
         assert!(crate::launch::is_secret(key));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_is_moved_in_opencode_s_store() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let env = BTreeMap::from([("PATH".to_owned(), tmp.path().display().to_string())]);
+        let opencode = |script: &str| {
+            let bin = tmp.path().join("opencode2");
+            std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let relocate = |native| OpenCode.relocate(&env, native, tmp.path());
+        opencode(r#"printf '%s\n' "$@" > asked"#);
+        relocate("ses_abc").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("asked")).unwrap(),
+            format!(
+                "api\n--standalone\nPOST\n/api/session/ses_abc/move\n-d\n{}\n",
+                json!({ "directory": tmp.path() })
+            )
+        );
+        assert!(relocate("../x").is_err());
+        opencode(r#"echo '{"message":"Session not found: ses_abc"}'; echo HTTP 404 >&2; exit 1"#);
+        let refused = relocate("ses_abc").unwrap_err();
+        assert!(
+            refused.ends_with(": Session not found: ses_abc"),
+            "{refused}"
+        );
+        opencode("echo no such command >&2; exit 1");
+        assert!(
+            relocate("ses_abc")
+                .unwrap_err()
+                .ends_with(": no such command")
+        );
     }
 
     #[test]

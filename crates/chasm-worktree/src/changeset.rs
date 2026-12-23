@@ -677,8 +677,14 @@ pub(crate) fn checked_out(
     Ok(out)
 }
 
+/// Why the changes of some of `files` can't be kept, if any can't.
+pub fn unkept<'a>(files: impl IntoIterator<Item = &'a Dirty>) -> Option<String> {
+    let refused: Vec<String> = files.into_iter().filter_map(why_unkept).collect();
+    (!refused.is_empty()).then(|| refused.join("; "))
+}
+
 /// Why `file`'s changes can't be kept, if they can't.
-fn unkept(file: &Dirty) -> Option<String> {
+fn why_unkept(file: &Dirty) -> Option<String> {
     let path = &file.path;
     if file.unnamed {
         return Some(format!("the name of {path} isn't UTF-8"));
@@ -706,9 +712,8 @@ pub fn to_head(
     head: Option<&str>,
     files: &[&Dirty],
 ) -> Result<Vec<Change>, String> {
-    let refused: Vec<String> = files.iter().filter_map(|f| unkept(f)).collect();
-    if !refused.is_empty() {
-        return Err(refused.join("; "));
+    if let Some(refused) = unkept(files.iter().copied()) {
+        return Err(refused);
     }
     let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
     let submodules: HashSet<&str> = (files.iter())

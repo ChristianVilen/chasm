@@ -379,13 +379,14 @@ pub(super) fn plan(
             placed: false,
             moved: false,
             undo: false,
+            waits: source.as_ref().is_some_and(|s| s.busy),
         }),
         namer_asked.filter(|_| renames),
     ))
 }
 
 /// Records a planned operation as running, unless another run holds its
-/// worktree.
+/// worktree; or as waiting, which is its action's result.
 pub(super) fn admit(
     shared: &Shared,
     running: &HashMap<ActionId, Waiters>,
@@ -394,7 +395,7 @@ pub(super) fn admit(
 ) -> Result<Op, ActResult> {
     let (action_id, hash, kind) = (op.id, op.hash.clone(), op.kind);
     let hash = hash.as_slice();
-    if busy(shared, running, op.path()) {
+    if !op.waits && busy(shared, running, op.path()) {
         return Err(store_rejection(
             shared,
             action_id,
@@ -424,7 +425,7 @@ pub(super) fn admit(
         return Err(result);
     }
     if let Some(session) = op.session
-        && let Err(reason) = moving::free(&tx, session).map_err(internal)?
+        && let Err(reason) = moving::free(&tx, session, None).map_err(internal)?
     {
         let result = rejected(reason);
         command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
@@ -435,7 +436,11 @@ pub(super) fn admit(
     // with it; one still running keeps the worktree.
     let mut ended = Vec::new();
     if op.kind == WorktreeOpKind::Remove {
-        match end_stopped(&tx, op.path(), op.started_ms).map_err(internal)? {
+        let setups = match leaving_held(&tx, op.path()).map_err(internal)? {
+            true => None,
+            false => end_stopped(&tx, op.path(), op.started_ms).map_err(internal)?,
+        };
+        match setups {
             Some(setups) => ended = setups,
             None => {
                 let result = rejected(Rejection::WorktreeBusy {});
@@ -449,21 +454,36 @@ pub(super) fn admit(
         "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
          pending_action, pending_hash, started_at, updated_at, path, attempt, session_id, \
          moves) \
-         VALUES (?1, ?2, ?3, 'running', ?4, ?5, 0, ?1, ?6, ?7, ?7, ?8, ?1, ?9, ?10)",
+         VALUES (?1, ?2, ?3, ?11, ?4, ?5, 0, ?12, ?6, ?7, ?7, ?8, ?1, ?9, ?10)",
         params![
             action_id.to_string(),
             kind_name(kind),
             op.project.0,
             serde_json::to_string(&op.plan).expect("a plan encodes"),
             serde_json::to_string(&op.request).expect("a request encodes"),
-            hash,
+            (!op.waits).then_some(hash),
             op.started_ms,
             op.path().to_string_lossy(),
             op.session.map(|s| s.to_string()),
             op.request.moving.as_ref().map(|_| "pending"),
+            if op.waits { "waiting" } else { "running" },
+            (!op.waits).then(|| action_id.to_string()),
         ],
     )
     .map_err(internal)?;
+    if op.waits {
+        let result = move_waits(op.id);
+        command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        drop(db);
+        publish(shared, op.id, Some(op.row(0, WorktreeOpState::Waiting {})));
+        held_changed(shared, op.session);
+        if let Some(session) = op.session {
+            // The turn may have ended since it was looked at.
+            shared.poke(&session.to_string());
+        }
+        return Err(result);
+    }
     tx.commit().map_err(internal)?;
     drop(db);
     for (setup, session) in ended {

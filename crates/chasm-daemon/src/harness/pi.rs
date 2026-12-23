@@ -77,7 +77,17 @@ impl HarnessDriver for Pi {
         // is; Pi looks an ID up only in the run directory's sessions.
         let file = launch.resume.and_then(|id| session_file(env, id));
         let file = file.as_deref().and_then(Path::to_str);
-        let resume = resume(launch.resume, launch.fork_at, file)?;
+        // Pi works in the directory a session's file names, not in the one
+        // it runs in, and has no way to open the file in another: a session
+        // that has moved goes on in a fork of it, made in the new directory.
+        let moved = file
+            .zip(launch.moved_to)
+            .is_some_and(|(file, cwd)| is_elsewhere(Path::new(file), cwd));
+        let fork_at = match launch.fork_at {
+            None if moved => Some(ForkAt::Whole),
+            at => at,
+        };
+        let resume = resume(launch.resume, fork_at, file)?;
         argv.extend(chasm_pi::launch::args(resume, guide.as_slice()));
         argv.extend([
             "--append-system-prompt".to_owned(),
@@ -428,6 +438,27 @@ pub(crate) fn session_file(env: &BTreeMap<String, String>, id: &str) -> Option<P
     chasm_history::pi_session_file(&crate::slash::disk::pi_agent_dir(env), session_dir, id)
 }
 
+/// Whether the session file `file` is of another directory than `cwd`, by
+/// its first line.
+fn is_elsewhere(file: &Path, cwd: &Path) -> bool {
+    use std::io::BufRead;
+    let Ok(file) = std::fs::File::open(file) else {
+        return false;
+    };
+    let mut header = String::new();
+    if std::io::BufReader::new(file)
+        .read_line(&mut header)
+        .is_err()
+    {
+        return false;
+    }
+    let header: Value = serde_json::from_str(&header).unwrap_or_default();
+    let real = |path: &Path| chasm_core::os::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    header["cwd"]
+        .as_str()
+        .is_some_and(|dir| real(Path::new(dir)) != real(cwd))
+}
+
 /// How a run opens Pi's session `id`, forked `fork_at`, given the file Pi
 /// keeps it in, if any.
 fn resume<'a>(
@@ -735,6 +766,50 @@ mod tests {
         assert!(resume(Some("S"), Some(ForkAt::Reply("x")), file).is_err());
     }
 
+    /// Pi works in the directory its session's file names, so a session is
+    /// resumed as it is only there, and goes on in a fork elsewhere.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_of_another_directory_goes_on_in_a_fork() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("pi");
+        std::fs::write(&bin, "").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = |name: &str| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let (old, new) = (dir("old"), dir("new"));
+        let file = dir("agent/sessions/--old--").join("2026_abc.jsonl");
+        std::fs::write(
+            &file,
+            json!({"type": "session", "id": "abc", "cwd": old}).to_string() + "\n{}\n",
+        )
+        .unwrap();
+        let env = BTreeMap::from([
+            ("PATH".to_owned(), tmp.path().display().to_string()),
+            (
+                "PI_CODING_AGENT_DIR".to_owned(),
+                tmp.path().join("agent").display().to_string(),
+            ),
+        ]);
+        let plugins = crate::plugin::Plugins::new(tmp.path().to_owned());
+        let argv = |moved_to| {
+            let launch = Launch {
+                moved_to,
+                resume: Some("abc"),
+                ..Launch::default()
+            };
+            Pi.argv(&env, &plugins, launch).unwrap()[3..5].to_vec()
+        };
+        let file = file.display().to_string();
+        assert_eq!(argv(Some(&old)), ["--session", &file]);
+        assert_eq!(argv(Some(&new)), ["--fork", &file]);
+        assert_eq!(argv(None), ["--session", &file]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_launch_carries_the_chasm_skill_and_names_a_resumed_session() {
@@ -755,6 +830,7 @@ mod tests {
                 &env,
                 &plugins,
                 Launch {
+                    moved_to: None,
                     resume,
                     fork_at: None,
                     ask_approvals: false,
@@ -805,6 +881,7 @@ mod tests {
             &env,
             &plugins,
             Launch {
+                moved_to: None,
                 resume: Some("abc"),
                 fork_at: Some(ForkAt::Reply("x")),
                 ask_approvals: false,

@@ -1049,6 +1049,7 @@ mod tests {
                 &env,
                 &plugins,
                 Launch {
+                    moved_to: None,
                     resume,
                     fork_at,
                     ask_approvals,

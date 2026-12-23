@@ -302,15 +302,21 @@ struct Hide {
 
 impl Hide {
     /// Reads on in the hidden-session sources, keeps the harness sessions
-    /// chasm took on since the last call, and hides those its side chats
-    /// run.
+    /// chasm took on since the last call, hides those its side chats run
+    /// and those its sessions left behind as they moved, and lists the ones
+    /// that moved where they are now.
     fn sync(&mut self, index: &mut Index) {
         if self.chasm.is_none() {
             self.chasm = open_chasm(&self.db);
         }
         if let Some(chasm) = &self.chasm {
-            match chasm_runs(chasm).and_then(|runs| Ok((runs, side_chat_runs(chasm)?))) {
-                Ok((runs, side_chats)) => {
+            let read = || {
+                let mut unlisted = side_chat_runs(chasm)?;
+                unlisted.extend(left_behind(chasm)?);
+                Ok((chasm_runs(chasm)?, unlisted, crate::moves::places(chasm)?))
+            };
+            match read() {
+                Ok((runs, side_chats, places)) => {
                     let new: Vec<_> = runs.difference(&self.kept).cloned().collect();
                     match index.keep(&new) {
                         Ok(_) => self.kept.extend(new),
@@ -326,8 +332,11 @@ impl Hide {
                             }
                         }
                     }
+                    if let Err(e) = index.place(&places) {
+                        eprintln!("chasmd: cannot place moved sessions in the history: {e}");
+                    }
                 }
-                Err(e) => {
+                Err::<_, rusqlite::Error>(e) => {
                     eprintln!("chasmd: cannot read the sessions chasm runs: {e}");
                     self.chasm = None;
                 }
@@ -368,6 +377,19 @@ fn side_chat_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, Stri
          SELECT coalesce(s.harness, ?1), j.provider_session_id \
          FROM run_jsonl j JOIN sessions s ON s.session_id = j.session_id \
          WHERE s.side_chat_of IS NOT NULL AND j.provider_session_id IS NOT NULL",
+    )
+}
+
+/// Every harness session a chasm session left behind as it moved: what it
+/// went on in has all of it.
+fn left_behind(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>> {
+    let left = crate::moves::LEFT_BEHIND;
+    runs(
+        chasm,
+        &format!(
+            "SELECT coalesce(s.harness, ?1), p.provider_session_id \
+             FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id WHERE {left}"
+        ),
     )
 }
 
@@ -667,13 +689,14 @@ struct SearchOwners(HashMap<String, (Harness, SessionId, bool)>);
 
 impl SearchOwners {
     fn read(db: &Connection) -> rusqlite::Result<Self> {
-        let mut stmt = db.prepare_cached(
+        let mut stmt = db.prepare_cached(&format!(
             "SELECT p.provider_session_id, coalesce(s.harness, 'claude'), s.session_id, \
              NOT EXISTS (SELECT 1 FROM dispositions d WHERE d.session_id=s.session_id AND d.kind='archived') \
              FROM provider_sessions p JOIN sessions s USING(session_id) \
              WHERE s.side_chat_of IS NULL AND NOT EXISTS (SELECT 1 FROM session_rewinds r \
-             WHERE r.session_id=s.session_id AND r.provider=p.provider_session_id)"
-        )?;
+             WHERE r.session_id=s.session_id AND r.provider=p.provider_session_id) AND NOT {}",
+            crate::moves::LEFT_BEHIND
+        ))?;
         let mut rows = stmt.query([])?;
         let mut owners = Self::default();
         while let Some(row) = rows.next()? {
@@ -768,14 +791,15 @@ impl SearchWorker {
         if phrases.is_empty() {
             return Ok(Vec::new());
         }
-        let mut stmt = db.prepare_cached(
+        let mut stmt = db.prepare_cached(&format!(
             "SELECT s.harness, p.provider_session_id, s.profile_id FROM temp.names n \
              JOIN sessions s ON s.session_id = n.session_id \
              JOIN provider_sessions p ON p.session_id = s.session_id \
              WHERE names MATCH ?1 AND s.side_chat_of IS NULL AND NOT EXISTS (\
                SELECT 1 FROM session_rewinds r WHERE r.session_id = s.session_id \
-               AND r.provider = p.provider_session_id)",
-        )?;
+               AND r.provider = p.provider_session_id) AND NOT {}",
+            crate::moves::LEFT_BEHIND
+        ))?;
         let mut matched = HashMap::new();
         for (i, phrase) in phrases.iter().enumerate() {
             let rows = stmt.query_map([phrase], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
@@ -1467,6 +1491,58 @@ mod tests {
             side_chat_runs(&db).unwrap(),
             HashSet::from([claude("told"), claude("logged")])
         );
+    }
+
+    /// Pi goes on from a move in a copy: the session it left is hidden, and
+    /// not archived or found by title in its own right, while the one it is
+    /// in now is listed where the session is. One a rewind left stays
+    /// listed.
+    #[test]
+    fn a_moved_pi_session_is_one_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        let id = "01JEB6Q8Z3M4N5P6Q7R8S9T001";
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, created_at, harness) \
+             VALUES (?1, 'default', '/new', 0, 'pi')",
+            [id],
+        )
+        .unwrap();
+        let ran = |native: &str| {
+            db.execute(
+                "INSERT INTO provider_sessions (provider_session_id, session_id) VALUES (?1, ?2)",
+                [native, id],
+            )
+            .unwrap();
+        };
+        let pi = |id: &str| (Harness::Pi, id.to_owned());
+        ran("rewound");
+        ran("before");
+        db.execute(
+            "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
+             cut_run, cut_seq, after_run, provider, files, created_at) \
+             VALUES ('a', ?1, 'p', '', 'r1', 0, 'r1', 'rewound', 'none', 0)",
+            [id],
+        )
+        .unwrap();
+        assert!(left_behind(&db).unwrap().is_empty());
+        db.execute(
+            "INSERT INTO session_moves (action_id, session_id, after_run, from_name, from_path, \
+             to_name, to_path, created_at) VALUES ('m', ?1, 'r1', 'main', '/old', 'new', '/new', 0)",
+            [id],
+        )
+        .unwrap();
+        // Until it runs again it is still the one it was in.
+        assert!(left_behind(&db).unwrap().is_empty());
+        let place = |native: &str| vec![(Harness::Pi, native.to_owned(), "/new".to_owned())];
+        assert_eq!(crate::moves::places(&db).unwrap(), place("before"));
+        ran("after");
+        assert_eq!(left_behind(&db).unwrap(), HashSet::from([pi("before")]));
+        assert_eq!(crate::moves::left_behind(&db, id).unwrap(), ["before"]);
+        assert_eq!(crate::moves::places(&db).unwrap(), place("after"));
+        let owners = SearchOwners::read(&db).unwrap();
+        assert!(owners.get(Harness::Pi, "after").is_some());
+        assert!(owners.get(Harness::Pi, "before").is_none());
     }
 
     fn append(path: &Path, text: &str) {
