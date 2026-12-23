@@ -1982,7 +1982,8 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     });
     // While hovered, the row makes room for the strip: its inset and
     // buttons, then the row's own gap, so the name truncates sooner and
-    // the diff stats stay clear of it.
+    // the diff stats and tags stay clear of it. Those follow the name rather
+    // than sit at the row's end, so they hold still unless it truncates.
     let strip_room = 4. + 20. + if acts { 2. * (1. + 20.) } else { 0. } + 7.;
     let strip = Hover::revealed(
         div()
@@ -2088,7 +2089,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             match op.merge {
                 Some(_) => tag.into_any_element(),
                 None => worktree_hover::controls(
-                    div().flex_none().flex().ml_auto().child(tag),
+                    div().flex_none().flex().child(tag),
                     &cx.props.peek.worktree,
                 )
                 .into_any_element(),
@@ -2189,8 +2190,8 @@ fn op_glyph(op: &WorktreeOp) -> Option<AnyElement> {
     })
 }
 
-/// What the end of a worktree's line says its merge, setup or removal is
-/// at, and in what colour.
+/// What a worktree's line says its merge, setup or removal is at, and in
+/// what colour.
 fn op_text(op: &WorktreeOp, now_ms: i64) -> (String, Rgba) {
     match (&op.merge, op.state) {
         (Some(merge), _) => merge.tag(now_ms),
@@ -2210,8 +2211,8 @@ fn op_text(op: &WorktreeOp, now_ms: i64) -> (String, Rgba) {
     }
 }
 
-/// What a worktree's merge or removal is at, at the end of its line: a
-/// click opens the sheet that runs it, when one does.
+/// What a worktree's merge, setup or removal is at: a click opens the sheet
+/// that runs it, when one does.
 fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
     let (text, color) = op_text(op, cx.now_ms);
     let id = format!("worktree-op-{}", worktree.path);
@@ -2226,7 +2227,6 @@ fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
         .debug_selector(move || id.clone())
         .relative()
         .flex_none()
-        .ml_auto()
         .ty(style::ty::CAPTION)
         .whitespace_nowrap()
         .text_color(color)

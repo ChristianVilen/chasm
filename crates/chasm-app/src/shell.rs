@@ -33,6 +33,8 @@ pub(crate) use desktop::open_url;
 pub(crate) use relaunch::typed_in;
 mod former;
 mod github;
+#[cfg(test)]
+mod heading_tag_tests;
 mod keys;
 mod leaving;
 mod marks;

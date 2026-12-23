@@ -454,7 +454,8 @@ fn output(lines: impl IntoIterator<Item = String>) -> Div {
         )
 }
 
-/// How many merges landed on a branch, at the end of its line.
+/// How many merges landed on a branch, after its name, clear of the buttons
+/// the pointer reveals at the end of its line.
 pub(super) fn landed_tag(count: &LandedCount, path: &str, cx: &Ctx) -> Option<Div> {
     let opacity = count.opacity(cx.now_ms, cx.props.still);
     if opacity <= 0. {
@@ -488,7 +489,7 @@ pub(super) fn landed_tag(count: &LandedCount, path: &str, cx: &Ctx) -> Option<Di
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
     // Its tooltip, not the heading's card.
     Some(worktree_hover::controls(
-        div().flex_none().ml_auto().child(tag),
+        div().flex_none().child(tag),
         &cx.props.peek.worktree,
     ))
 }
