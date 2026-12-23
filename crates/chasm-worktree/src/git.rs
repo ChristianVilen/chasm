@@ -68,8 +68,14 @@ where
 /// How long git another process runs is waited for to let go of the index.
 pub(crate) const INDEX_WAIT: Duration = Duration::from_secs(5);
 
-/// How often it is looked at again.
-pub(crate) const INDEX_POLL: Duration = Duration::from_millis(20);
+/// Waits before the index is looked at again: 10 to 30 ms, at random.
+/// Waits all alike can keep step with a process that locks the
+/// index regularly, and meet its lock every time.
+pub(crate) fn index_poll() {
+    use std::hash::BuildHasher;
+    let random = std::collections::hash_map::RandomState::new().hash_one(());
+    std::thread::sleep(Duration::from_micros(10_000 + random % 20_000));
+}
 
 /// What `git` gives, run again while another process has the index locked,
 /// as any `git status` does for a moment: git itself doesn't wait. Only for
@@ -90,7 +96,7 @@ pub(crate) fn unlocked_while<T>(
             Err(e)
                 if e.contains("index.lock': File exists") && Instant::now() < by && untouched() =>
             {
-                std::thread::sleep(INDEX_POLL);
+                index_poll();
             }
             done => return done,
         }

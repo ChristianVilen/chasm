@@ -327,8 +327,8 @@ fn a_rebase_goes_on_where_another_git_locked_the_index() {
                 }
             });
             let ends = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                start(&tools(), dir, onto.trim()).unwrap_err();
-                assert_eq!(left(dir), ["a.txt"]);
+                let e = start(&tools(), dir, onto.trim()).unwrap_err();
+                assert_eq!(left(dir), ["a.txt"], "{e}");
                 write(dir, "a.txt", LINES.replace('1', "both"));
                 go_on(&tools(), dir, &scan(&tools(), dir).unwrap()).unwrap();
             }));
@@ -343,4 +343,75 @@ fn a_rebase_goes_on_where_another_git_locked_the_index() {
     for _ in 0..5 {
         assert_eq!(rebased(true), expected);
     }
+}
+
+/// git dies where the index is locked between applying a commit and
+/// committing it. Each commit is still made as it was, an empty one too.
+#[test]
+fn a_commit_git_died_on_is_made_as_it_was() {
+    let rebased = |locked: Option<&str>| {
+        let tmp = diverged();
+        let dir = tmp.path();
+        let date = "--date=@900000000 +0100";
+        git(dir, &["commit", "-q", "--amend", "--no-edit", date]);
+        git(dir, &["config", "notes.rewriteRef", "refs/notes/*"]);
+        for n in 0..3 {
+            if n != 1 {
+                write(dir, &format!("t{n}.txt"), "t\n");
+                git(dir, &["add", "-A"]);
+            }
+            let (author, date) = (
+                format!("--author=A{n} <a{n}@x>"),
+                format!("--date=@{n}00000000 +0100"),
+            );
+            let message = format!("commit {n}\n\n#{n} is no comment");
+            let cleanup = "--cleanup=verbatim";
+            let args = ["commit", "-q", "--allow-empty", cleanup, &author, &date];
+            git(dir, &[&args[..], &["-m", &message]].concat());
+            git(dir, &["notes", "add", "-m", &format!("note {n}")]);
+        }
+        let hook = dir.join(".git/hooks/reference-transaction");
+        if let Some(unlock) = locked {
+            // git writes CHERRY_PICK_HEAD between the two.
+            let script = format!(
+                "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\n\
+                 while read -r old new ref; do\n\
+                 case \"$ref $new\" in\n\
+                 *\" 0000000000000000000000000000000000000000\") ;;\n\
+                 \"CHERRY_PICK_HEAD \"*)\n\
+                 echo >>.git/met; : >.git/index.lock\n{unlock}\n;;\n\
+                 esac\ndone\n"
+            );
+            fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            write(dir, ".git/hooks/reference-transaction", script);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let onto = git(dir, &["rev-parse", "main"]);
+        match locked {
+            // Stopped by a git of the user's own, and continued by chasm.
+            Some("") => {
+                let ended = git::run(&tools(), dir, ["rebase", onto.trim()]);
+                assert!(ended.unwrap_err().index_locked());
+                fs::remove_file(dir.join(".git/index.lock")).unwrap();
+                fs::remove_file(&hook).unwrap();
+                go_on(&tools(), dir, &scan(&tools(), dir).unwrap()).unwrap();
+            }
+            _ => start(&tools(), dir, onto.trim()).unwrap(),
+        }
+        let met = read(dir, ".git/met").unwrap_or_default().lines().count();
+        assert_eq!(under_way(&tools(), dir).unwrap(), None);
+        assert_eq!(git(dir, &["status", "--porcelain"]), "");
+        let format = "--format=%T %an %ae %ad %B%N";
+        (met, git(dir, &["log", "--notes", format, "main..topic"]))
+    };
+    let (_, expected) = rebased(None);
+    assert_eq!(expected.matches("is no comment").count(), 3);
+    assert_eq!(expected.matches("note ").count(), 3);
+    let unlock = "(sleep 0.1; rm .git/index.lock) >/dev/null 2>&1 &";
+    assert_eq!(rebased(Some(unlock)), (4, expected.clone()));
+    assert_eq!(rebased(Some("")), (1, expected));
 }

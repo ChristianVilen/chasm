@@ -312,15 +312,58 @@ pub fn go_on(tools: &Tools, top: &Path, scan: &Scan) -> Result<(), git::Error> {
 }
 
 fn go_on_once(tools: &Tools, top: &Path) -> Result<(), git::Error> {
+    finish_pick(tools, top)?;
     let mut cmd = git::leased(tools, top);
     // Each commit keeps its message: git opens no editor for `:`.
     cmd.env("GIT_EDITOR", ":").env("GIT_SEQUENCE_EDITOR", ":");
     git::run_with(cmd, ["rebase", "--continue"]).map(drop)
 }
 
+/// Makes the commit git was about to when it died. It applies a commit's
+/// changes, then locks the index again to commit them, and exits at once if
+/// another process has it locked. Its list has that commit as done by then,
+/// so `--continue` refuses the staged changes, or leaves out a commit that
+/// has none. Does nothing for a rebase stopped any other way.
+fn finish_pick(tools: &Tools, top: &Path) -> Result<(), git::Error> {
+    let own = git::text(tools, top, ["rev-parse", "--absolute-git-dir"])?;
+    let own = Path::new(&own);
+    let state = own.join("rebase-merge");
+    // git names the commit it stopped at wherever it stops by itself.
+    if !state.is_dir() || state.join("stopped-sha").exists() {
+        return Ok(());
+    }
+    // These have git give the commit other dates than `git commit` would.
+    if state.join("cdate_is_adate").exists() || state.join("ignore_date").exists() {
+        return Ok(());
+    }
+    let Some(pick) = git::commit(tools, top, "CHERRY_PICK_HEAD")? else {
+        return Ok(());
+    };
+    let done = std::fs::read(state.join("done")).unwrap_or_default();
+    let done = String::from_utf8_lossy(&done);
+    let mut last = done.lines().next_back().unwrap_or_default().split(' ');
+    if last.next() != Some("pick") || last.next() != Some(&pick) {
+        return Ok(());
+    }
+    let sign = std::fs::read_to_string(state.join("gpg_sign_opt")).unwrap_or_default();
+    let sign = match sign.trim_end() {
+        "" => "--no-gpg-sign",
+        sign => sign,
+    };
+    // The author and date are those of CHERRY_PICK_HEAD.
+    let mut cmd = git::leased(tools, top);
+    cmd.env("GIT_REFLOG_ACTION", "rebase (pick)");
+    cmd.args(["commit", "--quiet", "--no-verify", "--allow-empty"])
+        .args(["--allow-empty-message", "--cleanup=verbatim", sign, "-F"]);
+    git::run_with(cmd, [own.join("MERGE_MSG")])?;
+    // Has `--continue` tell what the commit became, for its notes and hooks.
+    std::fs::write(state.join("stopped-sha"), format!("{pick}\n"))
+        .map_err(|e| format!("cannot write the rebase's state: {e}").into())
+}
+
 /// Takes a rebase that `ended` further where all that stopped it is another
 /// process that had the index locked, as each of its commits locks it. git
-/// then stops with nothing in conflict, and continues with that commit.
+/// then stops with nothing in conflict, and that commit still to be made.
 fn through(tools: &Tools, top: &Path, mut ended: Result<(), git::Error>) -> Result<(), git::Error> {
     let mut at = None;
     let mut by = Instant::now() + git::INDEX_WAIT;
@@ -340,7 +383,7 @@ fn through(tools: &Tools, top: &Path, mut ended: Result<(), git::Error>) -> Resu
         if Instant::now() >= by {
             break;
         }
-        std::thread::sleep(git::INDEX_POLL);
+        git::index_poll();
         ended = go_on_once(tools, top);
     }
     ended
