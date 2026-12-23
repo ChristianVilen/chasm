@@ -27,6 +27,7 @@
 //! queued while it works, without touching its composer.
 
 mod acting;
+mod ahead;
 mod comment_cards;
 mod commenting;
 pub mod comments;
@@ -408,8 +409,10 @@ pub struct ChangesView {
     agents: HashMap<SessionId, String>,
     /// The chat of the selected agent.
     chat: Option<gpui::WeakEntity<crate::chat::ChatView>>,
-    /// The scopes shown before, the latest last.
+    /// The scopes shown before, the latest last, and the commit read ahead.
     kept: Vec<Kept>,
+    /// The commit a step on leads to, read before it is stepped to.
+    ahead: Option<ahead::Ahead>,
     listing: Listing,
     /// The list asked for and not answered yet: one at a time.
     listing_req: Option<(FetchId, FetchReq)>,
@@ -651,6 +654,7 @@ impl ChangesView {
             agents: HashMap::new(),
             chat: None,
             kept: Vec::new(),
+            ahead: None,
             listing: Listing::Loading,
             listing_req: None,
             listing_dirty: false,
@@ -1019,12 +1023,9 @@ impl ChangesView {
         let (Some(worktree), Listing::Ready(changes)) = (self.worktree.clone(), listing) else {
             return;
         };
-        let scope = self.scope.clone();
-        self.kept
-            .retain(|k| !(k.worktree == worktree && k.scope == scope));
-        self.kept.push(Kept {
+        self.keep(Kept {
             worktree,
-            scope,
+            scope: self.scope.clone(),
             turns_of: self.recipient.as_ref().map(|r| r.id),
             changes,
             patches,
@@ -1032,6 +1033,13 @@ impl ChangesView {
             selected,
             reading,
         });
+    }
+
+    /// Keeps `what` in place of what was kept of its scope before.
+    fn keep(&mut self, what: Kept) {
+        self.kept
+            .retain(|k| !(k.worktree == what.worktree && k.scope == what.scope));
+        self.kept.push(what);
         if self.kept.len() > KEPT {
             self.kept.remove(0);
         }
@@ -1170,6 +1178,7 @@ impl ChangesView {
         if self.git_fetched(fetched, cx)
             || self.state_fetched(fetched, cx)
             || self.history_fetched(fetched, cx)
+            || self.ahead_fetched(fetched, cx)
         {
             return;
         }
@@ -1196,6 +1205,7 @@ impl ChangesView {
             if dirty {
                 self.refresh_files(cx);
             }
+            self.read_ahead(cx);
             cx.notify();
         } else if let Some(at) = self.asked.iter().position(|a| a.id == fetched.req) {
             let asked = self.asked.remove(at);
@@ -1204,6 +1214,7 @@ impl ChangesView {
             self.refind(cx);
             self.pump(cx);
             self.prefetch(cx);
+            self.read_ahead(cx);
             cx.notify();
         } else if self
             .watch_req
@@ -1302,6 +1313,7 @@ impl ChangesView {
         }
         self.ignore_whitespace = ignore;
         self.kept.clear();
+        self.ahead = None;
         self.patches.clear();
         self.wanted.clear();
         self.relist();

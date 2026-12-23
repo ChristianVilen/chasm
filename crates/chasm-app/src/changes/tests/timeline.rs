@@ -222,6 +222,160 @@ fn the_last_diff_stays_up_until_the_next_is_read(cx: &mut TestAppContext) {
     assert_relisted(&view, cx);
 }
 
+/// The list and the patches of `scope` asked for, in order.
+fn asked_of(
+    view: &Entity<ChangesView>,
+    scope: &ChangeScope,
+    cx: &mut VisualTestContext,
+) -> Vec<(FetchId, Option<String>)> {
+    (fetches(view, cx).into_iter())
+        .filter_map(|(id, what)| match what {
+            FetchReq::Changes { scope: s, .. } if s == *scope => Some((id, None)),
+            FetchReq::ChangedFile { scope: s, path, .. } if s == *scope => Some((id, Some(path))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn answer_list(view: &Entity<ChangesView>, req: FetchId, path: &str, cx: &mut VisualTestContext) {
+    let changes = Changes {
+        files: vec![ChangedFile {
+            path: path.into(),
+            old_path: None,
+            status: 'M',
+            lines: Some((1, 1)),
+            whitespace_only: false,
+        }],
+        ..Changes::default()
+    };
+    answer(view, req, Ok(FetchBody::Changes { changes }), cx);
+}
+
+fn answer_patch(view: &Entity<ChangesView>, req: FetchId, cx: &mut VisualTestContext) {
+    let patch = FilePatch::Hunks {
+        hunks: vec![chasm_model::Hunk {
+            old_start: 1,
+            new_start: 1,
+            lines: vec!["-a".into(), "+b".into()],
+        }],
+        within: Vec::new(),
+        truncated: false,
+    };
+    answer(view, req, Ok(FetchBody::ChangedFile { patch }), cx);
+}
+
+/// Answers every patch asked for, those of the scope before too.
+fn all_patched(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    while view.read_with(cx, |view, _| !view.asked.is_empty()) {
+        patched(view, cx);
+    }
+}
+
+/// The commit after the one stepped to is read once that one shows, and
+/// shows whole and at once when it is stepped to.
+#[gpui::test]
+fn the_next_commit_is_read_before_it_is_stepped_to(cx: &mut TestAppContext) {
+    let (view, cx) = panel(history(5, 0), cx);
+    view.update(cx, |view, cx| {
+        view.set_watching(true, cx);
+        view.choose(Row::Commit(0), false, cx);
+    });
+    let list = asked_of(&view, &one(104), cx)[0].0;
+    answer_list(&view, list, "a.txt", cx);
+    // Not before what was asked for shows.
+    assert!(asked_of(&view, &one(103), cx).is_empty());
+    all_patched(&view, cx);
+    let ahead = asked_of(&view, &one(103), cx);
+    assert_eq!(ahead.len(), 1);
+    answer_list(&view, ahead[0].0, "b.txt", cx);
+    let ahead = asked_of(&view, &one(103), cx);
+    assert_eq!(ahead[1].1.as_deref(), Some("b.txt"));
+    // What shows is still the commit picked.
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            (&view.scope, view.files()[0].path.as_str()),
+            (&one(104), "a.txt")
+        );
+    });
+    answer_patch(&view, ahead[1].0, cx);
+
+    view.update(cx, |view, cx| view.step_commit(true, false, cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.scope, one(103));
+        assert!(view.next.is_none() && view.listing_req.is_none());
+        assert_eq!(view.files()[0].path, "b.txt");
+        assert!(matches!(
+            view.patches.get("b.txt"),
+            Some(Patch::Ready { stale: false, .. })
+        ));
+        assert!(
+            matches!(&view.carded, Some(Card::Commit { commit, .. }) if commit.oid == oid(103))
+        );
+    });
+    assert_eq!(asked_of(&view, &one(103), cx).len(), 2, "read once");
+    assert_relisted(&view, cx);
+
+    // Stepped to before it is read, it is read as any other, and what was
+    // read ahead of it takes nothing down.
+    let ahead = asked_of(&view, &one(102), cx);
+    assert_eq!(ahead.len(), 1);
+    view.update(cx, |view, cx| view.step_commit(true, false, cx));
+    let asked = asked_of(&view, &one(102), cx);
+    assert_eq!(asked.len(), 2);
+    answer_list(&view, ahead[0].0, "c.txt", cx);
+    view.read_with(cx, |view, _| assert_eq!(view.scope, one(103)));
+    answer_list(&view, asked[1].0, "c.txt", cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            (&view.scope, view.files()[0].path.as_str()),
+            (&one(102), "c.txt")
+        );
+    });
+
+    // Nor is anything read ahead of a range.
+    all_patched(&view, cx);
+    view.update(cx, |view, cx| view.step_commit(true, true, cx));
+    let list = asked_of(&view, &range(101, 102), cx)[0].0;
+    let since = fetches(&view, cx).len();
+    answer_list(&view, list, "c.txt", cx);
+    all_patched(&view, cx);
+    assert!(asked_since(&view, since, cx).is_empty());
+
+    // With whitespace hidden the diffs are others: none read before serve.
+    view.update(cx, |view, cx| view.set_whitespace(true, cx));
+    view.read_with(cx, |view, _| {
+        assert!(view.kept.is_empty() && view.ahead.is_none())
+    });
+}
+
+/// Nothing is read ahead of what isn't a commit, nor of one that can't be
+/// compared, which is asked for again when it is stepped to.
+#[gpui::test]
+fn only_a_commit_that_can_be_read_is_read_ahead(cx: &mut TestAppContext) {
+    let (view, cx) = panel(history(3, 1), cx);
+    view.update(cx, |view, cx| {
+        view.set_watching(true, cx);
+        view.choose(Row::Work, false, cx);
+    });
+    listed_files(&view, &["a.txt"], cx);
+    all_patched(&view, cx);
+    assert!(asked_of(&view, &one(102), cx).is_empty());
+
+    view.update(cx, |view, cx| view.choose(Row::Commit(0), false, cx));
+    let list = asked_of(&view, &one(102), cx)[0].0;
+    answer_list(&view, list, "a.txt", cx);
+    all_patched(&view, cx);
+    let ahead = asked_of(&view, &one(101), cx)[0].0;
+    let changes = Changes {
+        unavailable: Some("no such commit".into()),
+        ..Changes::default()
+    };
+    answer(&view, ahead, Ok(FetchBody::Changes { changes }), cx);
+    view.update(cx, |view, cx| view.step_commit(true, false, cx));
+    assert_eq!(asked_of(&view, &one(101), cx).len(), 2);
+}
+
 #[gpui::test]
 fn what_was_uncommitted_is_followed_to_its_commit(cx: &mut TestAppContext) {
     let (view, cx) = panel(history(2, 1), cx);

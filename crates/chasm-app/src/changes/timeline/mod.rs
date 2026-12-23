@@ -83,6 +83,8 @@ pub(super) struct Timeline {
     kept: Vec<(Of, Box<WorktreeHistory>)>,
     /// The scope's turn was picked as the last one, which it follows.
     last: bool,
+    /// The last step was towards the newer commits.
+    newer: bool,
     /// Where the range chosen was begun.
     from: Option<End>,
     /// HEAD when what is uncommitted was last seen since the scope was
@@ -630,8 +632,15 @@ impl ChangesView {
         shown.step(older, extend, self.begun_at(&shown))
     }
 
+    /// What another step the way of the last one would show.
+    pub(super) fn step_scope(&self) -> Option<ChangeScope> {
+        let row = self.step_to(!self.timeline.newer, false)?;
+        self.shown()?.scope_of(row)
+    }
+
     /// Chooses the next row towards the older commits or the newer.
     pub(super) fn step_commit(&mut self, older: bool, extend: bool, cx: &mut Context<Self>) {
+        self.timeline.newer = !older;
         if let Some(row) = self.step_to(older, extend) {
             self.choose(row, extend, cx);
         }
@@ -655,7 +664,7 @@ impl ChangesView {
             if !(settled(&self.scope) && matches!(self.listing, Listing::Ready(_))) {
                 self.refresh_files(cx);
             }
-            return;
+            return self.read_ahead(cx);
         }
         self.next = Some(scope);
         self.timeline.switching = Some(cx.spawn(async move |this, cx| {
