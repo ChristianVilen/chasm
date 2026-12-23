@@ -32,8 +32,12 @@ actions!(theme_picker, [NextPage, PreviousPage, PreviousKinds]);
 /// A chooser with keys of its own.
 const KEY_CONTEXT: &str = "Chooser ThemePicker";
 
-/// The height of a row, a heading's included.
-const ROW: f32 = 30.;
+/// The gap between the backgrounds of neighbouring rows. It is part of the
+/// rows, half on each side, so the pointer is always on one of them.
+const ROW_GAP: f32 = 2.;
+
+/// The height of a row with its gap, a heading's included.
+const ROW_PITCH: f32 = 30. + ROW_GAP;
 
 /// How many rows a page key moves.
 const PAGE: isize = 10;
@@ -351,9 +355,9 @@ impl ThemePicker {
             Row::Theme(id) => id,
             Row::Heading(name) => {
                 return div()
-                    .h(style::r(ROW))
+                    .h(style::r(ROW_PITCH))
                     .px(style::r(10.))
-                    .pb(style::r(4.))
+                    .pb(style::r(4. + ROW_GAP / 2.))
                     .flex()
                     .items_end()
                     .ty(style::ty::CAPTION)
@@ -364,25 +368,20 @@ impl ThemePicker {
             }
         };
         let selected = self.selected == Some(at);
-        div()
-            .id(("theme", at))
-            .debug_selector(move || format!("theme-{}", id.as_str()))
-            .w_full()
-            .h(style::r(ROW))
+        let group = SharedString::from(format!("theme-row-{at}"));
+        let body = div()
+            .id("body")
+            .size_full()
             .px(style::r(10.))
             .flex()
             .items_center()
             .gap(style::r(10.))
             .rounded(style::radius::R7)
-            .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
-            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                this.highlight(Some(at), ScrollStrategy::Nearest, cx);
-                if event.click_count() > 1 {
-                    this.keep(None, cx);
-                }
-            }))
+            .when(!selected, |d| {
+                d.group_hover(group.clone(), |s| s.bg(style::hover()))
+                    .group_active(group.clone(), |s| s.bg(style::sel()))
+            })
             .child(swatch(id))
             .child(
                 div()
@@ -395,7 +394,22 @@ impl ThemePicker {
             )
             .when(id.same_name(self.chosen), |d| {
                 d.child(icon(Icon::Check, style::icon::I12).text_color(style::muted()))
-            })
+            });
+        div()
+            .id(("theme", at))
+            .debug_selector(move || format!("theme-{}", id.as_str()))
+            .group(group)
+            .w_full()
+            .h(style::r(ROW_PITCH))
+            .py(style::r(ROW_GAP / 2.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.highlight(Some(at), ScrollStrategy::Nearest, cx);
+                if event.click_count() > 1 {
+                    this.keep(None, cx);
+                }
+            }))
+            .child(body)
             .into_any_element()
     }
 
@@ -405,7 +419,9 @@ impl ThemePicker {
             .relative()
             .flex_none()
             .h_full()
-            .p(style::r(6.))
+            .px(style::r(6.))
+            // The first and last rows bring half a gap of their own.
+            .py(style::r(6. - ROW_GAP / 2.))
             .when(none, |d| {
                 d.child(
                     div()
