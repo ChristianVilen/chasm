@@ -38,7 +38,7 @@ def audit(binary):
     print(binary.name, "glibc", ".".join(map(str, glibc)), *needed)
     # Test tools in the runtime image can mask an undocumented dependency.
     allowed = {"libc.so.6", "libgcc_s.so.1", "ld-linux-x86-64.so.2"}
-    if binary.name in ("chasmd", "chasm-app"):
+    if binary.name in ("chasm", "chasmd", "chasm-app"):
         allowed.add("libm.so.6")
     if binary.name == "chasm-app":
         allowed.update({"libxcb.so.1", "libxkbcommon.so.0", "libxkbcommon-x11.so.0"})
