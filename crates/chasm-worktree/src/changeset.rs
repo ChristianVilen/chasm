@@ -466,7 +466,7 @@ fn hash(
     }
 }
 
-fn hash_bytes(tools: &Tools, top: &Path, bytes: &[u8]) -> Result<String, git::Error> {
+pub(crate) fn hash_bytes(tools: &Tools, top: &Path, bytes: &[u8]) -> Result<String, git::Error> {
     let args = ["hash-object", "-w", "--stdin"];
     let out = git::run_fed(git::command(tools, top), args, bytes)?;
     Ok(String::from_utf8_lossy(&out).trim().to_owned())

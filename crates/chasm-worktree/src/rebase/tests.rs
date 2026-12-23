@@ -80,6 +80,7 @@ fn changes_come_back_merged_where_the_commits_changed_the_file() {
 fn a_conflict_leaves_the_changes_set_aside_until_asked_for() {
     let tmp = diverged();
     let dir = tmp.path();
+    git(dir, &["config", "merge.conflictStyle", "diff3"]);
     write(dir, "a.txt", LINES.replace('1', "uno"));
     write(dir, "b.txt", "mine\n");
     let from = head(dir);
@@ -89,7 +90,13 @@ fn a_conflict_leaves_the_changes_set_aside_until_asked_for() {
     assert_eq!(git(dir, &["status", "--porcelain"]), "");
     back(dir, &kept, &from, true).unwrap();
     let text = read(dir, "a.txt").unwrap();
-    assert!(text.contains("<<<<<<<") && text.contains("uno") && text.contains("one"));
+    assert_eq!(
+        text,
+        LINES.replace(
+            "1\n",
+            "<<<<<<< the branch\none\n||||||| before both\n1\n=======\nuno\n>>>>>>> set aside\n"
+        )
+    );
     assert_eq!(read(dir, "b.txt").as_deref(), Some("mine\n"));
 }
 

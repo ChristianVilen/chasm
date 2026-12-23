@@ -49,7 +49,11 @@ pub fn put_back(
 ) -> Result<Back, git::Error> {
     let kept: Vec<String> = aside.changes.iter().map(|c| c.path.clone()).collect();
     let work = (aside.work_tree.as_deref()).ok_or("the changes were kept without a tree")?;
-    let (merged, conflicts) = merge(tools, top, from, onto, work)?;
+    let Merged {
+        tree: merged,
+        conflicts,
+        sides,
+    } = merge(tools, top, from, onto, work)?;
     if !conflicts.is_empty() && !markers {
         return Ok(Back::Conflicts(conflicts));
     }
@@ -79,6 +83,11 @@ pub fn put_back(
                         (File::Absent {}, _) | (_, None) => None,
                         (file, Some(entry)) => Some((file.clone(), entry.clone())),
                     };
+                } else if conflicts.contains(path)
+                    && let Some((File::Regular { oid, .. }, _)) = &mut merged
+                {
+                    let text = git::run(tools, top, ["cat-file", "blob", oid])?;
+                    *oid = changeset::hash_bytes(tools, top, &sides.named(&text))?;
                 }
                 let staged = was.is_some_and(|w| {
                     w.before.index.as_ref() == theirs.get(path) && w.before.index != w.after.index
@@ -106,15 +115,55 @@ pub fn put_back(
     Ok(Back::Ready { changes, conflicts })
 }
 
-/// The tree merging `work`, made from commit `from`, onto commit `onto`
-/// gives, with conflicts marked in it, and the files in conflict.
+/// What a merge gives: its tree, with conflicts marked in it, and the files
+/// in conflict.
+struct Merged {
+    tree: String,
+    conflicts: Vec<String>,
+    sides: Sides,
+}
+
+/// The commits git merged, which are of no branch and name the sides of
+/// each conflict it marked.
+struct Sides {
+    base: String,
+    ours: String,
+    theirs: String,
+}
+
+impl Sides {
+    /// `text` with each side of its conflicts named by what it is.
+    fn named(&self, text: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(text.len());
+        for line in text.split_inclusive(|&b| b == b'\n') {
+            let name = |mark: u8, full: &str, name: &str| {
+                let run = line.iter().take_while(|&&b| b == mark).count();
+                let label = line.get(run..)?.strip_prefix(b" ").filter(|_| run > 0)?;
+                // The base's is cut short.
+                let hash = label.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+                let known = hash >= 4 && full.as_bytes().starts_with(&label[..hash]);
+                known.then(|| [&line[..=run], name.as_bytes(), &label[hash..]].concat())
+            };
+            let named = name(b'<', &self.ours, "the branch")
+                .or_else(|| name(b'|', &self.base, "before both"))
+                .or_else(|| name(b'>', &self.theirs, "set aside"));
+            match named {
+                Some(named) => out.extend(named),
+                None => out.extend(line),
+            }
+        }
+        out
+    }
+}
+
+/// Merges `work`, made from commit `from`, onto commit `onto`.
 fn merge(
     tools: &Tools,
     top: &Path,
     from: &str,
     onto: &str,
     work: &str,
-) -> Result<(String, Vec<String>), git::Error> {
+) -> Result<Merged, git::Error> {
     // Commits that share `from`'s tree alone, so that is what git merges
     // against: the real ones share another once they are rebased.
     let commit = |tree: &str, parent: Option<&str>| -> Result<String, git::Error> {
@@ -154,7 +203,11 @@ fn merge(
     let mut conflicts: Vec<String> = fields.collect();
     conflicts.sort();
     conflicts.dedup();
-    Ok((tree, conflicts))
+    Ok(Merged {
+        tree,
+        conflicts,
+        sides: Sides { base, ours, theirs },
+    })
 }
 
 /// The paths that differ between two commits or trees.
