@@ -232,17 +232,19 @@ pub enum Cmd {
     TextReset,
     /// Opens the list of every key, without the prefix.
     ShowKeys,
-    /// Archives the shown session, as its menu's "Archive" does.
+    /// Archives the sessions chosen in the sidebar, else the shown one, as
+    /// their menu's "Archive" does.
     ArchiveSession,
     /// Lists the archived sessions to restore one, as the sidebar's
     /// "Archived" does.
     RestoreSession,
-    /// Opens the shown session's menu, with its snoozes, as its line's
-    /// "Snooze" does.
+    /// Opens the menu of the sessions chosen in the sidebar, else of the
+    /// shown one, with its snoozes, as its line's "Snooze" does.
     SnoozeSession,
     /// Wakes the shown session from its snooze.
     WakeSession,
-    /// Marks the shown session's finished turn read, or unread again.
+    /// Marks the shown session's finished turn read, or unread again; with
+    /// several chosen in the sidebar, those unread read.
     ToggleRead,
     /// Stops the shown session's idle agent process, as its menu's "Stop
     /// the agent's process" does.

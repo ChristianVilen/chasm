@@ -30,6 +30,8 @@ impl Shell {
             self.focus_selected = true;
         }
         if hidden {
+            // No command acts on rows chosen out of sight.
+            self.unchoose(cx);
             // Hidden, the pointer can't leave its rows to let the order go.
             self.sort_held = None;
             self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));

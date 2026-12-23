@@ -13,6 +13,8 @@ mod banners;
 mod browser;
 mod changes_split;
 mod chosen;
+#[cfg(test)]
+mod chosen_tests;
 mod command_popup;
 mod commands;
 mod config_banner;
@@ -4920,6 +4922,7 @@ impl Shell {
         let toasts = self.toast_stack(window, cx);
         let (pane, toasts) = self.browser_split(pane, toasts, !resources.is_empty(), cx);
         let menu_commands = !self.overlays_panes() && !self.prefix.is_armed();
+        let has_session = self.shown_agent().is_ok() || !self.chosen.ids().is_empty();
         self.drag
             .follow(div())
             .key_context("Shell")
@@ -4934,7 +4937,8 @@ impl Shell {
                 this.run(*cmd, window, cx)
             }))
             // The menu bar's commands, which dim while an overlay holds
-            // the keys, and its session's without a session shown.
+            // the keys, and its session's without a session shown or
+            // chosen.
             .when(menu_commands, |el| {
                 el.on_action(cx.listener(|this, Command(cmd): &Command, window, cx| {
                     this.run(*cmd, window, cx)
@@ -4949,7 +4953,7 @@ impl Shell {
                     }
                 }))
             })
-            .when(menu_commands && self.shown_agent().is_ok(), |el| {
+            .when(menu_commands && has_session, |el| {
                 el.on_action(cx.listener(
                     |this, SessionCommand(cmd): &SessionCommand, window, cx| {
                         this.run(*cmd, window, cx)

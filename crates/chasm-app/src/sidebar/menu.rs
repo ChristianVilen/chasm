@@ -438,11 +438,15 @@ pub struct SessionPlace {
     pub split_blocked: Option<&'static str>,
     /// A fork is on its way.
     pub forking: bool,
+    /// It is a worker's row under its lead, which stands for its worktree
+    /// too: no branch row's menu removes that.
+    pub worker: bool,
 }
 
 /// An agent's menu: mark its finished turn read or unread, open it in a
 /// split, fork or hand it over, rename, snoozes, wake while snoozed, stop
-/// its turn or its process, and archive.
+/// its turn or its process, archive, and for a worker's row under its lead
+/// remove its worktree.
 pub fn session_menu<Tz: TimeZone>(
     row: &AgentRow,
     cx: MenuCtx,
@@ -581,14 +585,161 @@ pub fn session_menu<Tz: TimeZone>(
         Some(why) => disabled("Archive", Some(why.into()), Pick::Act(id, FocusOp::Archive)),
     };
     items.push(marked(archive, Icon::Archive));
+    if place.worker {
+        let remove = Pick::RemoveWorktree;
+        items.push(marked(
+            match cx.can_act {
+                true => item("Remove worktree…", None, remove),
+                false => disabled(
+                    "Remove worktree…",
+                    Some("chasmd isn't available".into()),
+                    remove,
+                ),
+            },
+            Icon::Trash,
+        ));
+    }
     items
 }
 
+/// Those of the sessions chosen together whose finished turn is unread, to
+/// mark read.
+pub fn unread_of(rows: &[&AgentRow], cx: impl Fn(SessionId) -> MenuCtx) -> Vec<SessionId> {
+    (rows.iter())
+        .filter(|r| cx(r.id).unavailable().is_none() && read_op(r) == Some(FocusOp::MarkRead))
+        .map(|r| r.id)
+        .collect()
+}
+
+pub fn read_label(unread: usize) -> String {
+    format!("Mark {unread} as read")
+}
+
+/// Archiving the sessions chosen together: those that can go now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Archival {
+    pub sessions: Vec<SessionId>,
+    /// How many are chosen.
+    of: usize,
+    /// Why the first of those left out can't go.
+    pub why: Option<&'static str>,
+}
+
+impl Archival {
+    pub fn of(rows: &[&AgentRow], cx: impl Fn(SessionId) -> MenuCtx) -> Self {
+        let whys = rows.iter().map(|r| (r.id, archive_why(r, cx(r.id))));
+        Self {
+            sessions: (whys.clone().filter(|(_, why)| why.is_none()))
+                .map(|(id, _)| id)
+                .collect(),
+            of: rows.len(),
+            why: whys.filter_map(|(_, why)| why).next(),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self.sessions.len() {
+            k if k == 0 || k == self.of => format!("Archive {} sessions", self.of),
+            k => format!("Archive {k} of {} sessions", self.of),
+        }
+    }
+
+    fn item(self) -> MenuItem<Pick> {
+        let (label, k) = (self.label(), self.sessions.len());
+        let pick = Pick::ActAll(self.sessions, FocusOp::Archive);
+        let entry = match (k, self.why) {
+            (0, why) => disabled(label, why.map(Into::into), pick),
+            (_, why) => item(label, why.map(|w| format!("{} {w}", self.of - k)), pick),
+        };
+        marked(entry, Icon::Archive)
+    }
+}
+
+/// Removing the worktrees of rows chosen together: those that can go. A
+/// main checkout or a folder project's folder can't, nor can a session
+/// outside every worktree take one with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Removal {
+    pub worktrees: Vec<WorktreeRef>,
+    /// What it leaves out, counted, if anything.
+    pub skipped: Option<String>,
+    /// How many there are, those left out included.
+    of: usize,
+}
+
+impl Removal {
+    /// Of `worktrees`, each listed once, and of `outside` sessions that are
+    /// in none.
+    pub fn of(worktrees: &[(&WorktreeRef, WorktreeKind)], outside: usize) -> Self {
+        let count = |kind| worktrees.iter().filter(|(_, k)| *k == kind).count();
+        let skipped: Vec<String> = [
+            (count(WorktreeKind::Main), "main checkout", "main checkouts"),
+            (
+                count(WorktreeKind::Folder),
+                "project folder",
+                "project folders",
+            ),
+            (
+                outside,
+                "session outside a worktree",
+                "sessions outside a worktree",
+            ),
+        ]
+        .into_iter()
+        .filter(|(k, ..)| *k > 0)
+        .map(|(k, one, many)| crate::fmt::plural(k, one, many))
+        .collect();
+        Self {
+            worktrees: (worktrees.iter())
+                .filter(|(_, kind)| *kind == WorktreeKind::Linked)
+                .map(|(w, _)| (*w).clone())
+                .collect(),
+            skipped: (!skipped.is_empty()).then(|| skipped.join(", ")),
+            of: worktrees.len() + outside,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self.worktrees.len() {
+            0 => "Remove worktrees…".to_owned(),
+            k if k == self.of => {
+                format!("Remove {}…", crate::fmt::plural(k, "worktree", "worktrees"))
+            }
+            k => format!("Remove {k} of {} worktrees…", self.of),
+        }
+    }
+
+    fn item(self, can_act: bool) -> MenuItem<Pick> {
+        let (label, none) = (self.label(), self.worktrees.is_empty());
+        let skips = self.skipped.map(|s| format!("skips {s}"));
+        let pick = Pick::RemoveWorktrees(self.worktrees);
+        let entry = match (none, can_act) {
+            (true, _) => disabled(label, skips, pick),
+            (_, false) => disabled(label, Some("chasmd isn't available".into()), pick),
+            (_, true) => item(label, skips, pick),
+        };
+        marked(entry, Icon::Trash)
+    }
+}
+
+/// What the workers' rows among the sessions chosen together add to their
+/// menu.
+#[derive(Clone, Debug, Default)]
+pub struct ChosenWorkers {
+    /// Every row chosen is one.
+    pub all: bool,
+    /// Removing the worktrees of the rows chosen, with a worker's among
+    /// them.
+    pub removal: Option<Removal>,
+}
+
 /// The menu of sessions chosen together: mark read, snooze or archive
-/// each that its own menu would offer that for now. An archive skips
-/// those that can't go, and says so.
+/// each that its own menu would offer that for now, and remove their
+/// worktrees with a worker's row among them. An archive or a removal
+/// skips those that can't go, and says so.
 pub fn chosen_menu<Tz: TimeZone>(
     rows: &[&AgentRow],
+    workers: ChosenWorkers,
     cx: impl Fn(SessionId) -> MenuCtx,
     now: &DateTime<Tz>,
 ) -> Vec<MenuItem<Pick>> {
@@ -602,13 +753,13 @@ pub fn chosen_menu<Tz: TimeZone>(
         false => item(label, detail, all(op)),
         true => disabled(label, Some("chasmd isn't available".into()), all(op)),
     };
-    let mut items = vec![heading(format!("{n} sessions"))];
-    let unread: Vec<SessionId> = (rows.iter())
-        .filter(|r| ready.contains(&r.id) && read_op(r) == Some(FocusOp::MarkRead))
-        .map(|r| r.id)
-        .collect();
+    let mut items = vec![heading(match workers.all {
+        true => crate::fmt::plural(n, "worker", "workers"),
+        false => crate::fmt::plural(n, "session", "sessions"),
+    })];
+    let unread = unread_of(rows, &cx);
     if !unread.is_empty() {
-        let label = format!("Mark {} as read", unread.len());
+        let label = read_label(unread.len());
         items.push(item(label, None, Pick::ActAll(unread, FocusOp::MarkRead)));
         items.push(separator());
     }
@@ -623,23 +774,11 @@ pub fn chosen_menu<Tz: TimeZone>(
         FocusOp::Snooze(SnoozeUntil::UntilNeeded {}),
     ));
     items.push(separator());
-    let (go, stay): (Vec<&&AgentRow>, Vec<&&AgentRow>) =
-        rows.iter().partition(|r| can_archive(r, cx(r.id)));
-    let ids: Vec<SessionId> = go.iter().map(|r| r.id).collect();
-    let why = stay.first().and_then(|r| archive_why(r, cx(r.id)));
-    let pick = Pick::ActAll(ids.clone(), FocusOp::Archive);
-    items.push(marked(
-        match (ids.len(), why) {
-            (0, why) => disabled(format!("Archive {n} sessions"), why.map(Into::into), pick),
-            (k, Some(why)) => item(
-                format!("Archive {k} of {n}"),
-                Some(format!("{} {why}", stay.len())),
-                pick,
-            ),
-            (k, None) => item(format!("Archive {k} sessions"), None, pick),
-        },
-        Icon::Archive,
-    ));
+    items.push(Archival::of(rows, &cx).item());
+    if let Some(removal) = workers.removal {
+        let can_act = rows.iter().all(|r| cx(r.id).can_act);
+        items.push(removal.item(can_act));
+    }
     items
 }
 
@@ -944,35 +1083,6 @@ pub fn worktrees_menu(
 ) -> Vec<MenuItem<Pick>> {
     let n = worktrees.len();
     let paths: Vec<&str> = worktrees.iter().map(|(w, _)| w.path.as_str()).collect();
-    let linked: Vec<WorktreeRef> = (worktrees.iter())
-        .filter(|(_, kind)| *kind == WorktreeKind::Linked)
-        .map(|(w, _)| (*w).clone())
-        .collect();
-    let count = |kind| worktrees.iter().filter(|(_, k)| *k == kind).count();
-    let skipped: Vec<String> = [
-        (count(WorktreeKind::Main), "main checkout", "main checkouts"),
-        (
-            count(WorktreeKind::Folder),
-            "project folder",
-            "project folders",
-        ),
-    ]
-    .into_iter()
-    .filter(|(k, ..)| *k > 0)
-    .map(|(k, one, many)| crate::fmt::plural(k, one, many))
-    .collect();
-    let k = linked.len();
-    let label = match k == n {
-        true => format!("Remove {}…", crate::fmt::plural(k, "worktree", "worktrees")),
-        false => format!("Remove {k} of {n}…"),
-    };
-    let skips = (!skipped.is_empty()).then(|| format!("skips {}", skipped.join(", ")));
-    let pick = Pick::RemoveWorktrees(linked);
-    let remove = match (k, can_act) {
-        (0, _) => disabled(label, skips, pick),
-        (_, false) => disabled(label, Some("chasmd isn't available".into()), pick),
-        (_, true) => item(label, skips, pick),
-    };
     vec![
         heading(crate::fmt::plural(n, "worktree", "worktrees")),
         item(
@@ -981,7 +1091,7 @@ pub fn worktrees_menu(
             Pick::Copy(paths.join("\n")),
         ),
         separator(),
-        marked(remove, Icon::Trash),
+        Removal::of(worktrees, 0).item(can_act),
     ]
 }
 
@@ -2742,6 +2852,7 @@ pub(crate) mod tests {
         let place = SessionPlace {
             split_blocked: Some("selected in its tab"),
             forking: false,
+            worker: true,
         };
         let items = shown(&session_menu(
             &blank,
@@ -2895,7 +3006,7 @@ pub(crate) mod tests {
         assert_eq!(items[0].label.as_ref(), "3 worktrees");
         assert_eq!(items[1].action, Some(Pick::Copy("/p\n/p/a\n/p/b".into())));
         let remove = items.last().unwrap();
-        assert_eq!(remove.label.as_ref(), "Remove 2 of 3…");
+        assert_eq!(remove.label.as_ref(), "Remove 2 of 3 worktrees…");
         assert_eq!(remove.detail.as_deref(), Some("skips 1 main checkout"));
         assert!(remove.enabled);
         assert_eq!(
@@ -2918,6 +3029,31 @@ pub(crate) mod tests {
         assert!(!offline.last().unwrap().enabled);
         let none = worktrees_menu(&[(&main, WorktreeKind::Main)], true);
         assert!(!none.last().unwrap().enabled);
+    }
+
+    #[test]
+    fn a_removal_counts_what_it_leaves_out() {
+        let w = |path: &str| WorktreeRef {
+            project: ProjectId("p".into()),
+            path: path.into(),
+        };
+        let (main, folder, a) = (w("/p"), w("/f"), w("/p/a"));
+        let rows = [
+            (&main, WorktreeKind::Main),
+            (&folder, WorktreeKind::Folder),
+            (&a, WorktreeKind::Linked),
+        ];
+        let some = Removal::of(&rows, 2);
+        assert_eq!(some.worktrees, std::slice::from_ref(&a));
+        assert_eq!(some.label(), "Remove 1 of 5 worktrees…");
+        assert_eq!(
+            some.skipped.as_deref(),
+            Some("1 main checkout, 1 project folder, 2 sessions outside a worktree")
+        );
+        let none = Removal::of(&rows[..2], 0).item(true);
+        assert_eq!(none.label.as_ref(), "Remove worktrees…");
+        assert!(!none.enabled);
+        assert!(!Removal::of(&rows, 0).item(false).enabled);
     }
 
     #[test]
@@ -2944,7 +3080,12 @@ pub(crate) mod tests {
             id: id(3),
             ..row(SessionStatus::Working {})
         };
-        let items = chosen_menu(&[&unread, &read, &working], |_| ctx(), &now());
+        let items = chosen_menu(
+            &[&unread, &read, &working],
+            ChosenWorkers::default(),
+            |_| ctx(),
+            &now(),
+        );
         assert_eq!(items[0].label.as_ref(), "3 sessions");
         assert_eq!(
             items[1].action,
@@ -2953,7 +3094,7 @@ pub(crate) mod tests {
         assert_eq!(items[1].label.as_ref(), "Mark 1 as read");
         assert!(items.iter().any(|i| i.label.as_ref() == "Snooze 3 until"));
         let archive = items.last().unwrap();
-        assert_eq!(archive.label.as_ref(), "Archive 2 of 3");
+        assert_eq!(archive.label.as_ref(), "Archive 2 of 3 sessions");
         assert_eq!(archive.detail.as_deref(), Some("1 turn running"));
         assert_eq!(
             archive.action,
@@ -2961,7 +3102,12 @@ pub(crate) mod tests {
         );
         assert!(finished(&unread, ctx()) && finished(&read, ctx()));
         assert!(!finished(&working, ctx()));
-        let offline = chosen_menu(&[&read, &working], |_| MenuCtx::default(), &now());
+        let offline = chosen_menu(
+            &[&read, &working],
+            ChosenWorkers::default(),
+            |_| MenuCtx::default(),
+            &now(),
+        );
         assert!(
             offline
                 .iter()

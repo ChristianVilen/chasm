@@ -101,9 +101,12 @@ pub struct State {
     /// The selected worktree's base, which `rebase-worktree` rebases onto
     /// and `merge-worktree` merges into.
     pub base: Option<String>,
-    /// The shown session's finished turn is unread, so `toggle-read`
-    /// marks it read.
+    /// The finished turn of the session `toggle-read` acts on is unread,
+    /// so it marks it read.
     pub unread: bool,
+    /// The titles of commands that act on rows chosen together in the
+    /// sidebar, by their names.
+    pub chosen: Vec<(&'static str, String)>,
 }
 
 /// A command the palette lists.
@@ -508,7 +511,7 @@ const SPECS: &[Spec] = &[
         Group::Agents,
         "switch change thinking think level",
     ),
-    // Titled by what marking the shown session does now.
+    // Titled by what marking the session does now.
     toggle(
         "toggle-read",
         "Mark as unread",
@@ -933,7 +936,9 @@ pub fn items(
             "toggle-read" => state.unread,
             _ => false,
         };
+        let chosen = state.chosen.iter().find(|(name, _)| *name == spec.name);
         let title = match (spec.on_title, &state.base) {
+            _ if let Some((_, title)) = chosen => title.clone(),
             (Some(title), _) if on => title.to_owned(),
             (_, Some(base)) if spec.name == "rebase-worktree" => format!("Rebase onto {base}"),
             (_, Some(base)) if spec.name == "merge-worktree" => format!("Merge into {base}"),

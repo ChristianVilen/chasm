@@ -454,13 +454,12 @@ impl Shell {
                 }
             }
             Cmd::RemoveWorktree => {
-                if let Some(worktree) = self.selected_worktree() {
-                    self.pending_sheet = Some(PendingSheet::Remove {
-                        worktree,
-                        merge: false,
-                    });
-                    cx.notify();
-                }
+                let worktrees = match self.chosen_removal(cx) {
+                    Some(removal) => removal.worktrees,
+                    None => self.selected_worktree().into_iter().collect(),
+                };
+                self.unchoose(cx);
+                self.ask_to_remove(worktrees, cx);
             }
             Cmd::CleanUpWorktrees => {
                 self.pending_sheet = Some(PendingSheet::Cleanup(crate::cleanup::Scope::All));

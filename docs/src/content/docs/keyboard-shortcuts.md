@@ -98,6 +98,8 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Merge and remove worktree | `⌃M` | - | - |
 | Remove / clean up worktrees | `⌃X` / `⌃W` | - | - |
 
+`⇧`-click or `⌥`-click (`Alt`-click on Linux and Windows) chooses several sidebar rows. Archive session and Remove worktree then act on all the rows chosen instead of the one in view, as do Snooze and Mark as read from the command palette.
+
 ## Popups
 
 Press `<prefix> p` to toggle a floating overlay terminal scoped to the current worktree. It stays alive in the background when you hide it, so you can pop it open for quick git commands or checks and dismiss it right back to your chat.

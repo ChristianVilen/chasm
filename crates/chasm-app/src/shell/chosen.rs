@@ -2,13 +2,33 @@
 //! rows but never both: ⇧-click chooses the rows from the last one chosen
 //! to the one clicked, ⌥-click (Alt-click off macOS) adds or drops one.
 //! Choosing a row of one kind lets go of the other. A right click on a
-//! chosen row opens the menu that acts on them all. A plain click, Esc or
-//! acting on them lets go.
+//! chosen row opens the menu that acts on them all, and the commands that
+//! have a version for several act on them too: [`Shell::acts_on`] is where
+//! both learn which rows those are. A plain click, Esc, hiding the sidebar
+//! or acting on them lets go.
 
 use chasm_model::SessionId;
 
 use super::*;
-use crate::sidebar::{ChooseBy, focus::Stop};
+use crate::sidebar::{ChooseBy, focus::Stop, model::AgentRow};
+
+/// Said when the rows chosen are out of sight, as in a folded project.
+pub(super) const CHOSEN_HIDDEN: &str =
+    "The rows chosen are folded away in the sidebar. Click a row to let go of them.";
+
+/// What a command with a version for several rows acts on.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ActsOn {
+    /// What is in view, as nothing is chosen.
+    InView,
+    /// The sessions chosen, in the sidebar's order.
+    Sessions(Vec<SessionId>),
+    /// The worktrees chosen, in the sidebar's order.
+    Worktrees(Vec<WorktreeRef>),
+    /// Nothing: rows are chosen but none shows, and what is in view isn't
+    /// what the user chose.
+    Hidden,
+}
 
 /// The rows chosen, in the order they were, and where a range starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +154,134 @@ impl Shell {
             return Vec::new();
         }
         self.chosen_worktrees.listed(&self.listed_worktrees(cx))
+    }
+
+    /// The rows a command with a version for several acts on now. Rows
+    /// gone since they were chosen don't count.
+    pub(super) fn acts_on(&self, cx: &App) -> ActsOn {
+        let live = |id: &SessionId| self.model.agent(*id).is_some_and(|r| !r.archived());
+        let mut sessions = self.chosen_listed(cx);
+        sessions.retain(live);
+        if !sessions.is_empty() {
+            return ActsOn::Sessions(sessions);
+        }
+        let there = |w: &WorktreeRef| self.model.worktree(w).is_some();
+        let mut worktrees = self.chosen_worktrees_listed(cx);
+        worktrees.retain(there);
+        if !worktrees.is_empty() {
+            return ActsOn::Worktrees(worktrees);
+        }
+        match self.chosen.ids().iter().any(live) || self.chosen_worktrees.ids().iter().any(there) {
+            true => ActsOn::Hidden,
+            false => ActsOn::InView,
+        }
+    }
+
+    /// The sessions archive, snooze and mark read act on: those chosen,
+    /// else the one shown. Or why there is none.
+    pub(super) fn acted_agents(&self, cx: &App) -> Result<Vec<&AgentRow>, &'static str> {
+        match self.acts_on(cx) {
+            ActsOn::InView => self.shown_agent().map(|row| vec![row]),
+            ActsOn::Sessions(ids) => Ok(self.live_agents(&ids)),
+            ActsOn::Worktrees(_) => Err("The rows chosen are worktrees, not sessions."),
+            ActsOn::Hidden => Err(CHOSEN_HIDDEN),
+        }
+    }
+
+    /// The rows of those of `ids` not archived.
+    pub(super) fn live_agents(&self, ids: &[SessionId]) -> Vec<&AgentRow> {
+        (ids.iter())
+            .filter_map(|id| self.model.agent(*id).filter(|r| !r.archived()))
+            .collect()
+    }
+
+    fn worktree_kind(&self, worktree: &WorktreeRef) -> Option<menu::WorktreeKind> {
+        let (_, group) = self.model.worktree(worktree)?;
+        Some(match () {
+            _ if group.folder => menu::WorktreeKind::Folder,
+            _ if group.main => menu::WorktreeKind::Main,
+            _ => menu::WorktreeKind::Linked,
+        })
+    }
+
+    /// Those of `worktrees` still listed, each with what it is.
+    pub(super) fn with_kinds<'a>(
+        &self,
+        worktrees: &'a [WorktreeRef],
+    ) -> Vec<(&'a WorktreeRef, menu::WorktreeKind)> {
+        (worktrees.iter())
+            .filter_map(|w| Some((w, self.worktree_kind(w)?)))
+            .collect()
+    }
+
+    /// Removing the worktrees `rows` are in, each once.
+    pub(super) fn removal_of_sessions(&self, rows: &[&AgentRow]) -> menu::Removal {
+        let mut worktrees = Vec::new();
+        let mut outside = 0;
+        for row in rows {
+            let at = (row.worktree.as_ref()).and_then(|w| Some((w, self.worktree_kind(w)?)));
+            match at {
+                Some(at) if !worktrees.contains(&at) => worktrees.push(at),
+                Some(_) => {}
+                None => outside += 1,
+            }
+        }
+        menu::Removal::of(&worktrees, outside)
+    }
+
+    /// Removing the worktrees of the rows chosen; `None` without any that
+    /// show.
+    pub(super) fn chosen_removal(&self, cx: &App) -> Option<menu::Removal> {
+        match self.acts_on(cx) {
+            ActsOn::Sessions(ids) => Some(self.removal_of_sessions(&self.live_agents(&ids))),
+            ActsOn::Worktrees(worktrees) => {
+                Some(menu::Removal::of(&self.with_kinds(&worktrees), 0))
+            }
+            ActsOn::InView | ActsOn::Hidden => None,
+        }
+    }
+
+    /// What the palette calls the commands that act on the rows chosen, by
+    /// their names.
+    pub(super) fn chosen_titles(&self, cx: &App) -> Vec<(&'static str, String)> {
+        let mut titles = Vec::new();
+        if let Some(removal) = self.chosen_removal(cx) {
+            titles.push(("remove-worktree", removal.label()));
+        }
+        if let Ok(rows) = self.acted_agents(cx)
+            && rows.len() > 1
+        {
+            let ctx = |id| self.menu_ctx(id, cx);
+            let snooze = format!("Snooze {} sessions…", rows.len());
+            titles.push(("archive-session", menu::Archival::of(&rows, ctx).label()));
+            titles.push(("snooze-session", snooze));
+            let title = match menu::unread_of(&rows, ctx).len() {
+                0 => "Mark as read".to_owned(),
+                unread => menu::read_label(unread),
+            };
+            titles.push(("toggle-read", title));
+        }
+        titles
+    }
+
+    /// Asks to remove `worktrees`: one in its own sheet, several in the
+    /// sheet that lists them.
+    pub(super) fn ask_to_remove(
+        &mut self,
+        mut worktrees: Vec<WorktreeRef>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_sheet = match worktrees.len() {
+            0 => return,
+            1 => Some(PendingSheet::Remove {
+                worktree: worktrees.remove(0),
+                merge: false,
+            }),
+            _ => Some(PendingSheet::Cleanup(crate::cleanup::Scope::Picked(
+                worktrees,
+            ))),
+        };
+        cx.notify();
     }
 
     /// A ⇧- or ⌥-click on session `id`'s line.

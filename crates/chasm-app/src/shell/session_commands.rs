@@ -6,6 +6,7 @@
 use chasm_model::SessionId;
 use gpui::{App, Context, Point, Window, px};
 
+use super::chosen::ActsOn;
 use super::{OpenMenu, PendingSheet, Shell};
 use crate::actions::focus::FocusOp;
 use crate::chat::{ChatView, ComposerMenu};
@@ -33,7 +34,7 @@ impl Shell {
         })
     }
 
-    fn menu_ctx(&self, session: SessionId, cx: &App) -> MenuCtx {
+    pub(super) fn menu_ctx(&self, session: SessionId, cx: &App) -> MenuCtx {
         let can_act = self.hub.read(cx).state().can_act();
         self.actions_shown.sidebar.menu_ctx(session, can_act)
     }
@@ -52,32 +53,44 @@ impl Shell {
         let why = |r: Result<(), &str>| r.err().map(str::to_owned);
         match cmd {
             Cmd::ArchiveSession => {
-                let row = match self.shown_agent() {
-                    Ok(row) if row.archived() => {
-                        return why(Err("The session is archived already."));
-                    }
-                    Ok(row) => row,
+                let rows = match self.acted_agents(cx) {
+                    Ok(rows) => rows,
                     Err(e) => return why(Err(e)),
                 };
-                let ctx = self.menu_ctx(row.id, cx);
-                menu::archive_why(row, ctx).map(|w| format!("The session can't be archived: {w}."))
+                let archival = menu::Archival::of(&rows, |id| self.menu_ctx(id, cx));
+                match (&rows[..], archival.why) {
+                    ([row], _) if row.archived() => why(Err("The session is archived already.")),
+                    (_, Some(w)) if archival.sessions.is_empty() => Some(match rows.len() {
+                        1 => format!("The session can't be archived: {w}."),
+                        _ => format!("None of the sessions chosen can be archived: {w}."),
+                    }),
+                    _ => None,
+                }
             }
             Cmd::RestoreSession => self
                 .model
                 .archived
                 .is_empty()
                 .then(|| "No session is archived.".to_owned()),
-            Cmd::SnoozeSession => why(self.live_agent().map(drop)),
+            Cmd::SnoozeSession => match self.acted_agents(cx) {
+                Ok(rows) if rows.iter().any(|r| r.archived()) => {
+                    why(Err("The session is archived."))
+                }
+                rows => why(rows.map(drop)),
+            },
             Cmd::WakeSession => match self.live_agent() {
                 Ok(row) if !row.snoozed() => why(Err("The session isn't snoozed.")),
                 Ok(row) => self.unavailable(row, cx),
                 Err(e) => why(Err(e)),
             },
-            Cmd::ToggleRead => match self.live_agent() {
-                Ok(row) if menu::read_op(row).is_none() => {
+            Cmd::ToggleRead => match self.acted_agents(cx).as_deref() {
+                Ok([row]) if row.archived() => why(Err("The session is archived.")),
+                Ok([row]) if menu::read_op(row).is_none() => {
                     why(Err("The session has no finished turn to mark."))
                 }
-                Ok(row) => self.unavailable(row, cx),
+                Ok([row]) => self.unavailable(row, cx),
+                Ok(rows) => (menu::unread_of(rows, |id| self.menu_ctx(id, cx)).is_empty())
+                    .then(|| "None of the sessions chosen is unread.".to_owned()),
                 Err(e) => why(Err(e)),
             },
             Cmd::StopAgent => match self.live_agent() {
@@ -173,6 +186,11 @@ impl Shell {
             }
         };
         match cmd {
+            Cmd::ArchiveSession | Cmd::ToggleRead
+                if let Some((sessions, op)) = self.on_chosen(cmd, cx) =>
+            {
+                self.focus_act_all(sessions, op, cx)
+            }
             Cmd::ArchiveSession => act(self, FocusOp::Archive, cx),
             Cmd::WakeSession => act(self, FocusOp::Wake, cx),
             Cmd::ToggleRead => {
@@ -188,9 +206,13 @@ impl Shell {
             }
             Cmd::RestoreSession => self.open_menu_here(MenuTarget::Archived, window, cx),
             Cmd::SnoozeSession => {
-                if let Ok(session) = session {
-                    self.open_menu_here(MenuTarget::Session(session), window, cx);
-                }
+                let rows = self.acted_agents(cx).unwrap_or_default();
+                let target = match rows[..] {
+                    [] => return,
+                    [row] => MenuTarget::Session(row.id),
+                    _ => MenuTarget::Sessions(rows.iter().map(|r| r.id).collect()),
+                };
+                self.open_menu_here(target, window, cx);
             }
             Cmd::HandOver => {
                 if let Ok(session) = session {
@@ -250,6 +272,22 @@ impl Shell {
             }
             _ => {}
         }
+    }
+
+    /// What `cmd`, archive or mark read, does to which of the sessions
+    /// chosen; `None` with none chosen.
+    fn on_chosen(&self, cmd: Cmd, cx: &App) -> Option<(Vec<SessionId>, FocusOp)> {
+        let ActsOn::Sessions(ids) = self.acts_on(cx) else {
+            return None;
+        };
+        let rows = self.live_agents(&ids);
+        let ctx = |id| self.menu_ctx(id, cx);
+        Some(match (cmd, &rows[..]) {
+            (Cmd::ArchiveSession, _) => (menu::Archival::of(&rows, ctx).sessions, FocusOp::Archive),
+            // One by itself is marked unread again too, as its menu does.
+            (_, [row]) => (vec![row.id], menu::read_op(row)?),
+            _ => (menu::unread_of(&rows, ctx), FocusOp::MarkRead),
+        })
     }
 
     /// Opens the menu of `target` where the palette shows, near the top

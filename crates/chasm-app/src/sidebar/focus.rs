@@ -1143,6 +1143,17 @@ impl<'a> FocusModel<'a> {
             .map(|c| &c.worktree)
     }
 
+    /// The agents drawn as workers under their lead's line, folded or not.
+    pub fn workers(&self) -> impl Iterator<Item = SessionId> + '_ {
+        (self.projects.iter().flat_map(|p| &p.cards))
+            .flat_map(|c| &c.workers)
+            .flat_map(Workers::lines)
+            .filter_map(|l| match &l.kind {
+                LineKind::Agent(a) => Some(a.id),
+                _ => None,
+            })
+    }
+
     /// The snoozed sessions whose rows show, by their place in
     /// `snoozed`: every one while the group is open, else the one in
     /// view, if it is snoozed.

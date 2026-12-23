@@ -10,6 +10,7 @@ use chasm_protocol::layout::{Binding, Direction, Node};
 use gpui::{App, AppContext as _, Context, Modifiers, SharedString, Window};
 
 use super::Shell;
+use super::chosen::{ActsOn, CHOSEN_HIDDEN};
 use super::keys::{OverHistory, over_history};
 use crate::palette::{self, Item, List, Palette, PaletteEvent, Run as Chosen, State};
 use crate::prefix::{Cmd, Held};
@@ -241,6 +242,13 @@ impl Shell {
                     }
                 }
             }
+            Cmd::RemoveWorktree if self.acts_on(cx) == ActsOn::Hidden => why(CHOSEN_HIDDEN),
+            Cmd::RemoveWorktree if let Some(removal) = self.chosen_removal(cx) => {
+                removal.worktrees.is_empty().then(|| {
+                    let only = removal.skipped.unwrap_or_default();
+                    format!("Nothing chosen can be removed, only {only}.").into()
+                })
+            }
             Cmd::RemoveWorktree => {
                 let Some(w) = self.selected_worktree() else {
                     return why("No worktree is selected to remove.");
@@ -454,13 +462,10 @@ impl Shell {
             sidebar_hidden: self.sidebar_hidden,
             folder: group.is_some_and(|w| w.folder),
             base: group.and_then(|w| w.base.clone()),
-            unread: (self.selected())
-                .and_then(|s| match s {
-                    crate::workspace::Selection::Agent(id) => self.model.agent(id),
-                    _ => None,
-                })
-                .and_then(crate::sidebar::menu::read_op)
+            unread: (self.acted_agents(cx).ok())
+                .and_then(|rows| crate::sidebar::menu::read_op(rows.first()?))
                 == Some(crate::actions::focus::FocusOp::MarkRead),
+            chosen: self.chosen_titles(cx),
         };
         let popups: Vec<String> = self.interaction.popups.keys().cloned().collect();
         let hints = self.keymap.for_hints(origin.terminal);

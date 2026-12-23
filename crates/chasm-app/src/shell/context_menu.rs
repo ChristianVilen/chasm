@@ -18,6 +18,7 @@ fn session_command(pick: &menu::Pick) -> Option<Cmd> {
         Pick::Act(_, FocusOp::Wake) => Cmd::WakeSession,
         Pick::Act(_, FocusOp::MarkRead | FocusOp::MarkUnread) => Cmd::ToggleRead,
         Pick::Act(_, FocusOp::StopAgent(_)) => Cmd::StopAgent,
+        Pick::RemoveWorktree => Cmd::RemoveWorktree,
         _ => return None,
     })
 }
@@ -48,6 +49,7 @@ impl Shell {
                 let place = menu::SessionPlace {
                     split_blocked: self.split_blocked(*id, cx),
                     forking: self.forking.is_some(),
+                    worker: focus().workers().any(|w| w == *id),
                 };
                 let mut items = menu::session_menu(row, ctx(*id), &process, &place, &menu.opened);
                 // Opening a row's menu doesn't select it. Session commands
@@ -57,6 +59,7 @@ impl Shell {
                         if let Some(cmd) = item.action.as_ref().and_then(session_command)
                             && let Some(key) = self.keymap.shortcut(cmd)
                             && self.blocked(cmd, cx).is_none()
+                            && self.command_acts_on(cmd, row, cx)
                         {
                             item.detail = Some(match &item.detail {
                                 Some(detail) => format!("{detail} · {key}").into(),
@@ -68,10 +71,15 @@ impl Shell {
                 Some(items)
             }
             MenuTarget::Sessions(ids) => {
-                let rows: Vec<&sidebar::model::AgentRow> = (ids.iter())
-                    .filter_map(|id| self.model.agent(*id).filter(|r| !r.archived()))
-                    .collect();
-                (!rows.is_empty()).then(|| menu::chosen_menu(&rows, ctx, &menu.opened))
+                let rows = self.live_agents(ids);
+                let focus = focus();
+                let nested: Vec<SessionId> = focus.workers().collect();
+                let among = rows.iter().filter(|r| nested.contains(&r.id)).count();
+                let workers = menu::ChosenWorkers {
+                    all: among == rows.len(),
+                    removal: (among > 0).then(|| self.removal_of_sessions(&rows)),
+                };
+                (!rows.is_empty()).then(|| menu::chosen_menu(&rows, workers, ctx, &menu.opened))
             }
             MenuTarget::Process { pid, start_us } => {
                 let jobs = crate::resources::Latest::get(cx)?;
@@ -243,17 +251,7 @@ impl Shell {
             }
             MenuTarget::Image { image, file } => Some(menu::image_menu(image, file.as_ref())),
             MenuTarget::Worktrees(worktrees) => {
-                let rows: Vec<(&WorktreeRef, menu::WorktreeKind)> = (worktrees.iter())
-                    .filter_map(|w| {
-                        let (_, group) = self.model.worktree(w)?;
-                        let kind = match () {
-                            _ if group.folder => menu::WorktreeKind::Folder,
-                            _ if group.main => menu::WorktreeKind::Main,
-                            _ => menu::WorktreeKind::Linked,
-                        };
-                        Some((w, kind))
-                    })
-                    .collect();
+                let rows = self.with_kinds(worktrees);
                 (!rows.is_empty()).then(|| menu::worktrees_menu(&rows, can_act))
             }
             MenuTarget::Worktree(worktree) => {
@@ -297,6 +295,23 @@ impl Shell {
                 let branch = (!group.detached).then_some(group.label.as_str())?;
                 Some(menu::base_menu(branches, branch, group.base.as_deref()))
             }
+        }
+    }
+
+    /// Whether `cmd`, run now, does to the shown session `row` what its
+    /// menu's item does: with rows chosen, those with a version for several
+    /// act on them instead.
+    fn command_acts_on(&self, cmd: Cmd, row: &sidebar::model::AgentRow, cx: &App) -> bool {
+        match cmd {
+            Cmd::ArchiveSession | Cmd::ToggleRead => match self.acts_on(cx) {
+                chosen::ActsOn::InView => true,
+                rows => rows == chosen::ActsOn::Sessions(vec![row.id]),
+            },
+            Cmd::RemoveWorktree => {
+                self.acts_on(cx) == chosen::ActsOn::InView
+                    && self.selected_worktree() == row.worktree
+            }
+            _ => true,
         }
     }
 
@@ -371,15 +386,17 @@ impl Shell {
                             _ => {}
                         },
                         menu::Pick::RemoveWorktree => {
-                            if let Some(MenuTarget::Worktree(worktree)) = target {
-                                this.pending_sheet = Some(PendingSheet::Remove {
-                                    worktree,
-                                    merge: false,
-                                });
-                            }
+                            let worktree = match target {
+                                Some(MenuTarget::Worktree(worktree)) => Some(worktree),
+                                Some(MenuTarget::Session(id)) => {
+                                    (this.model.agent(id)).and_then(|row| row.worktree.clone())
+                                }
+                                _ => None,
+                            };
+                            this.ask_to_remove(worktree.into_iter().collect(), cx);
                         }
                         menu::Pick::RemoveWorktrees(worktrees) => {
-                            this.chosen_worktrees.clear();
+                            this.unchoose(cx);
                             this.pending_sheet = Some(PendingSheet::Cleanup(
                                 crate::cleanup::Scope::Picked(worktrees),
                             ));
@@ -1161,7 +1178,7 @@ mod tests {
             let items = s.menu_items(s.menu.as_ref().unwrap(), cx).unwrap();
             items.last().unwrap().clone()
         });
-        assert_eq!(remove.label.as_ref(), "Remove 1 of 2…");
+        assert_eq!(remove.label.as_ref(), "Remove 1 of 2 worktrees…");
         assert_eq!(remove.detail.as_deref(), Some("skips 1 main checkout"));
         assert_eq!(
             remove.action,
