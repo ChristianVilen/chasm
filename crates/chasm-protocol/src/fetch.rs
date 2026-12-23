@@ -236,12 +236,12 @@ pub enum FetchReq {
         ignore_whitespace: bool,
     },
     /// Answered once the worktree's files or its index, HEAD or branches
-    /// changed past `seen`, a [`FetchBody::FilesMoved`] `moved` from an
-    /// earlier answer (0 for none), and they settled; or after a while
-    /// without a change, or once [`FetchReq::FilesMovedEnd`] ends it, with
-    /// `moved` as it was. Files git ignores don't count. A client keeps one
-    /// asked while it shows the worktree's changes and reads them again
-    /// when `moved` grows.
+    /// changed past `seen`, the `moved` of an earlier
+    /// [`FetchBody::FilesMoved`] or [`FetchBody::GitState`] (0 for none),
+    /// and they settled; or after a while without a change, or once
+    /// [`FetchReq::FilesMovedEnd`] ends it, with `moved` as it was. Files
+    /// git ignores don't count. A client keeps one asked while it shows the
+    /// worktree's changes and reads them again when `moved` grows.
     FilesMoved { worktree: WorktreeRef, seen: u64 },
     /// What the git tool's writes name ([`crate::GitAct`]).
     GitState { worktree: WorktreeRef },
@@ -438,6 +438,11 @@ pub enum FetchBody {
     },
     GitState {
         state: Box<crate::GitState>,
+        /// The count [`FetchBody::FilesMoved`] tells, from before the state
+        /// was read: a wait past it misses nothing that changed since.
+        /// None when the worktree can't be watched.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved: Option<u64>,
     },
 }
 

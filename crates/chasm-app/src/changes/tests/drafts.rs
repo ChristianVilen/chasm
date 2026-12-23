@@ -115,7 +115,9 @@ fn a_half_written_comment_shows_on_the_same_lines_of_another_scope(cx: &mut Test
     let (id, _) = {
         view.update(cx, |view, cx| {
             view.set_watching(true, cx);
+            view.refresh(cx);
         });
+        state_told(&view, cx);
         watched(&view, cx).unwrap()
     };
     answer(&view, id, Ok(FetchBody::FilesMoved { moved: 3 }), cx);

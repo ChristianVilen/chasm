@@ -127,7 +127,7 @@ impl Fixture {
     fn state(&self, app: &mut App) -> GitState {
         let worktree = self.worktree();
         match app.fetch(FetchReq::GitState { worktree }) {
-            Ok(FetchBody::GitState { state }) => *state,
+            Ok(FetchBody::GitState { state, .. }) => *state,
             other => panic!("{other:?}"),
         }
     }

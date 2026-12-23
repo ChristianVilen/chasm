@@ -42,10 +42,22 @@ fn answer(
 /// wait for.
 fn state_told(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
     // One asked for again since is read again first.
-    while let Some(req) = view.read_with(cx, |view, _| view.acting.asked()) {
-        let state = Box::default();
-        answer(view, req, Ok(FetchBody::GitState { state }), cx);
-    }
+    while state_counted(view, None, cx) {}
+}
+
+/// The same, `moved` changes having been counted before it, answering one
+/// read of it; false if none is out.
+fn state_counted(
+    view: &Entity<ChangesView>,
+    moved: Option<u64>,
+    cx: &mut VisualTestContext,
+) -> bool {
+    let Some(req) = view.read_with(cx, |view, _| view.acting.asked()) else {
+        return false;
+    };
+    let state = Box::default();
+    answer(view, req, Ok(FetchBody::GitState { state, moved }), cx);
+    true
 }
 
 fn listing(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<FetchId> {
@@ -151,9 +163,10 @@ fn the_panel_reads_the_changes_again_as_they_change(cx: &mut TestAppContext) {
         view.set_watching(true, cx);
         view.set_target(Some(worktree()), Some(recipient(true)), cx);
     });
-    assert_eq!(watched(&view, cx).map(|(_, seen)| seen), Some(0));
-    // The first answer may follow a change the list missed: read again.
+    // Without a count from before the state, the first answer may follow a
+    // change the list missed: read again.
     listed(&view, cx);
+    assert_eq!(watched(&view, cx).map(|(_, seen)| seen), Some(0));
     moved(&view, 10, cx);
     assert_eq!(watched(&view, cx).map(|(_, seen)| seen), Some(10));
     listed(&view, cx);
@@ -196,22 +209,28 @@ fn the_panel_reads_the_changes_again_as_they_change(cx: &mut TestAppContext) {
     assert!(asked);
 
     // Another worktree: the wait on the last one ends, and one on the
-    // new one starts.
+    // new one starts once its state is told.
     let (req, _) = watched(&view, cx).unwrap();
     let mut other = worktree();
     other.path = "/w2".to_owned();
     view.update(cx, |view, cx| {
         view.set_target(Some(other.clone()), Some(recipient(false)), cx)
     });
-    let sent = fetches(&view, cx);
+    state_told(&view, cx);
+    let waits: Vec<_> = (fetches(&view, cx).into_iter())
+        .map(|(_, what)| what)
+        .filter(|what| {
+            matches!(
+                what,
+                FetchReq::FilesMovedEnd { .. } | FetchReq::FilesMoved { .. }
+            )
+        })
+        .collect();
     assert_eq!(
-        sent[sent.len() - 2..]
-            .iter()
-            .map(|(_, a)| a)
-            .collect::<Vec<_>>(),
+        waits[waits.len() - 2..],
         [
-            &FetchReq::FilesMovedEnd { req },
-            &FetchReq::FilesMoved {
+            FetchReq::FilesMovedEnd { req },
+            FetchReq::FilesMoved {
                 worktree: other,
                 seen: 0
             }
@@ -228,6 +247,122 @@ fn the_panel_reads_the_changes_again_as_they_change(cx: &mut TestAppContext) {
     listed(&view, cx);
     answer(&view, req, Ok(FetchBody::FilesMoved { moved: 14 }), cx);
     assert_eq!((listing(&view, cx), watched(&view, cx)), (None, None));
+}
+
+/// What was asked for since the first `since` fetches, but for patches and
+/// the wait for changes.
+fn asked_since(
+    view: &Entity<ChangesView>,
+    since: usize,
+    cx: &mut VisualTestContext,
+) -> Vec<&'static str> {
+    (fetches(view, cx)[since..].iter())
+        .filter_map(|(_, what)| match what {
+            FetchReq::GitState { .. } => Some("state"),
+            FetchReq::WorktreeHistory { .. } => Some("history"),
+            FetchReq::Changes { .. } => Some("files"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Opened, opened again or on another worktree, the panel reads everything
+/// once, and again only for a change after the count taken before that.
+#[gpui::test]
+fn opening_reads_everything_once_unless_it_changed(cx: &mut TestAppContext) {
+    const ONCE: [&str; 3] = ["state", "history", "files"];
+    cx.update(|cx| {
+        SyncHub::init_offline(cx);
+        crate::actions::Actions::init(cx);
+    });
+    let (view, cx) =
+        cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+    let told = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
+        timeline::told(view, timeline::history(2, 1), cx);
+        listed(view, cx);
+    };
+    let seen =
+        |view: &Entity<ChangesView>, cx: &mut VisualTestContext| watched(view, cx).map(|w| w.1);
+    view.update(cx, |view, cx| {
+        view.set_watching(true, cx);
+        view.set_target(Some(worktree()), Some(recipient(false)), cx);
+    });
+    // Nothing waits before the count is known, and nothing is read before.
+    assert_eq!(
+        (seen(&view, cx), asked_since(&view, 0, cx).len()),
+        (None, 1)
+    );
+    assert!(state_counted(&view, Some(7), cx));
+    assert_eq!(seen(&view, cx), Some(7));
+    told(&view, cx);
+    // The wait runs out with nothing changed.
+    moved(&view, 7, cx);
+    assert_eq!(asked_since(&view, 0, cx), ONCE);
+    assert_eq!(seen(&view, cx), Some(7));
+
+    // Opened again, it changes while the files are read: the wait began
+    // before them, so they are read again.
+    let since = fetches(&view, cx).len();
+    view.update(cx, |view, cx| {
+        view.set_watching(false, cx);
+        view.set_watching(true, cx);
+        view.refresh(cx);
+    });
+    assert!(state_counted(&view, Some(7), cx));
+    moved(&view, 8, cx);
+    told(&view, cx);
+    told(&view, cx);
+    let asked = asked_since(&view, since, cx);
+    let times = |what| asked.iter().filter(|a| **a == what).count();
+    assert_eq!((times("history"), times("files")), (2, 2), "{asked:?}");
+    assert_eq!((seen(&view, cx), listing(&view, cx)), (Some(8), None));
+
+    // A state on its way when it was closed is from before: neither it nor
+    // its count is taken.
+    let since = fetches(&view, cx).len();
+    view.update(cx, |view, cx| {
+        view.refresh(cx);
+        view.set_watching(false, cx);
+        view.set_watching(true, cx);
+        view.refresh(cx);
+    });
+    assert!(state_counted(&view, Some(8), cx));
+    assert_eq!(seen(&view, cx), None);
+    assert!(state_counted(&view, Some(9), cx));
+    told(&view, cx);
+    assert_eq!(seen(&view, cx), Some(9));
+    let asked = asked_since(&view, since, cx);
+    assert_eq!(asked, ["state", "state", "history", "files"]);
+
+    let since = fetches(&view, cx).len();
+    view.update(cx, |view, cx| {
+        view.set_target(Some(other_worktree()), Some(recipient(false)), cx)
+    });
+    assert_eq!(seen(&view, cx), None);
+    assert!(state_counted(&view, Some(3), cx));
+    told(&view, cx);
+    moved(&view, 3, cx);
+    assert_eq!(asked_since(&view, since, cx), ONCE);
+
+    // The connection drops. What is read for one scope once it is back
+    // doesn't count for the rest, which the next answer has read, once.
+    let (req, _) = watched(&view, cx).unwrap();
+    answer(&view, req, Err(FetchError::NotFound {}), cx);
+    view.update(cx, |view, cx| {
+        view.set_scope(ChangeScope::Uncommitted {}, cx)
+    });
+    assert!(state_counted(&view, Some(5), cx));
+    listed(&view, cx);
+    assert_eq!(seen(&view, cx), None);
+    let since = fetches(&view, cx).len();
+    cx.executor().advance_clock(WATCH_RETRY);
+    cx.run_until_parked();
+    assert_eq!(seen(&view, cx), Some(0));
+    moved(&view, 5, cx);
+    assert!(state_counted(&view, Some(5), cx));
+    told(&view, cx);
+    moved(&view, 5, cx);
+    assert_eq!(asked_since(&view, since, cx), ONCE);
 }
 
 /// The paths of the patches asked for and not answered.

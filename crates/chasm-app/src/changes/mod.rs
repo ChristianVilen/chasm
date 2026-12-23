@@ -512,10 +512,16 @@ pub struct ChangesView {
     scroll_x: Pixels,
     /// The panel shows, so it reads the changes again as the files change.
     watching: bool,
-    /// chasmd's count of the worktree's changes as last answered.
+    /// chasmd's count of the worktree's changes: all that shows was read
+    /// after it, or is being read again.
     moved: Option<u64>,
+    /// Everything is being read with no such count: the state read first
+    /// tells it, and the wait for changes starts there.
+    uncounted: bool,
     /// The wait for the worktree's files to change, while watching.
     watch_req: Option<(FetchId, FetchReq)>,
+    /// Asks for that again in a while, after asking failed.
+    watch_retry: Option<Task<()>>,
     /// The changes moved while a comment was being written: read again
     /// once it is added or dropped, so its line can't go from under it.
     held: bool,
@@ -693,7 +699,9 @@ impl ChangesView {
             scroll_x: px(0.),
             watching: false,
             moved: None,
+            uncounted: false,
             watch_req: None,
+            watch_retry: None,
             held: false,
             draft_behind: false,
             comments: HashMap::new(),
@@ -866,7 +874,6 @@ impl ChangesView {
             self.outcome = None;
             self.moved = None;
             self.unwatch(cx);
-            self.watch(cx);
             self.park(left, cx);
             self.going = None;
         }
@@ -889,7 +896,8 @@ impl ChangesView {
     }
 
     /// Starts or stops reading the changes again as the worktree's files
-    /// change, as the panel shows or hides.
+    /// change, as the panel shows or hides. The wait for the first change
+    /// starts with the next [`Self::refresh`].
     pub fn set_watching(&mut self, watching: bool, cx: &mut Context<Self>) {
         self.watching = watching;
         if !watching {
@@ -902,12 +910,25 @@ impl ChangesView {
                 }
             }
         }
+    }
+
+    /// Everything shown is read after chasmd counted `moved`, or none if it
+    /// couldn't: waits for what changes past it, unless that is being
+    /// waited for from an earlier count.
+    fn count_from(&mut self, moved: Option<u64>, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.uncounted) || !self.watching {
+            return;
+        }
+        self.moved = moved;
+        // What the file shown asked for may be from before the count.
+        self.ask_git(cx);
         self.watch(cx);
     }
 
     /// Ends the wait for the files to change, if one is out. Its answer
     /// is ignored.
     fn unwatch(&mut self, cx: &mut Context<Self>) {
+        self.watch_retry = None;
         if let Some((req, _)) = self.watch_req.take() {
             self.hub
                 .update(cx, |hub, _| hub.fetch(FetchReq::FilesMovedEnd { req }));
@@ -932,6 +953,7 @@ impl ChangesView {
             .hub
             .update(cx, |hub, _| hub.fetch_to(what.clone(), me, Self::fetched));
         self.watch_req = Some((id, what));
+        self.watch_retry = None;
     }
 
     /// The worktree's files changed, or didn't, as `body` says: reads the
@@ -943,8 +965,8 @@ impl ChangesView {
     ) {
         match body {
             Ok(FetchBody::FilesMoved { moved }) => {
-                // The first answer may follow a change the list read before
-                // it missed.
+                // The first answer with no count before it may follow a
+                // change the list read before it missed.
                 if self.moved.replace(*moved) != Some(*moved) {
                     self.moved_on(cx);
                     self.ask_git(cx);
@@ -957,17 +979,10 @@ impl ChangesView {
                 // What was read meanwhile may have failed too, so the next
                 // answer has it read again.
                 self.moved = None;
-                let asked = self.worktree.clone();
-                cx.spawn(async move |this, cx| {
+                self.watch_retry = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(WATCH_RETRY).await;
-                    this.update(cx, |this, cx| {
-                        if this.worktree == asked {
-                            this.watch(cx);
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
+                    this.update(cx, |this, cx| this.watch(cx)).ok();
+                }));
             }
         }
     }

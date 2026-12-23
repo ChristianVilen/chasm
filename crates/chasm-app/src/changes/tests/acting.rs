@@ -41,7 +41,12 @@ fn known(view: &Entity<ChangesView>, state: &GitState, cx: &mut VisualTestContex
     while let Some(req) = view.read_with(cx, |view, _| view.acting.asked()) {
         any = true;
         let state = Box::new(state.clone());
-        answer(view, req, Ok(FetchBody::GitState { state }), cx);
+        answer(
+            view,
+            req,
+            Ok(FetchBody::GitState { state, moved: None }),
+            cx,
+        );
     }
     assert!(any, "the state asked for");
 }
@@ -91,7 +96,12 @@ fn settle(
         });
         if let Some(req) = asked {
             let state = Box::new(state.clone());
-            answer(view, req, Ok(FetchBody::GitState { state }), cx);
+            answer(
+                view,
+                req,
+                Ok(FetchBody::GitState { state, moved: None }),
+                cx,
+            );
         } else if commits.is_some() {
             told(view, history.clone(), cx);
         } else if let Some(req) = list {
@@ -260,23 +270,6 @@ fn a_file_is_discarded_as_it_was_seen_and_undone(cx: &mut TestAppContext) {
     assert_eq!(said(&heard), ("Undone: discarded b.txt".into(), None));
 }
 
-/// What was asked for since the first `since` fetches, but for patches and
-/// the wait for changes.
-fn asked_since(
-    view: &Entity<ChangesView>,
-    since: usize,
-    cx: &mut VisualTestContext,
-) -> Vec<&'static str> {
-    (fetches(view, cx)[since..].iter())
-        .filter_map(|(_, what)| match what {
-            FetchReq::GitState { .. } => Some("state"),
-            FetchReq::WorktreeHistory { .. } => Some("history"),
-            FetchReq::Changes { .. } => Some("files"),
-            _ => None,
-        })
-        .collect()
-}
-
 /// The files of commits are asked for with no state before them; those a
 /// write may name never are.
 #[gpui::test]
@@ -316,7 +309,15 @@ fn only_the_files_of_commits_are_read_without_the_state(cx: &mut TestAppContext)
     view.update(cx, |view, cx| view.moved_on(cx));
     let req = view.read_with(cx, |view, _| view.acting.asked()).unwrap();
     let old = Box::new(state(&["a.txt"]));
-    answer(&view, req, Ok(FetchBody::GitState { state: old }), cx);
+    answer(
+        &view,
+        req,
+        Ok(FetchBody::GitState {
+            state: old,
+            moved: None,
+        }),
+        cx,
+    );
     assert_eq!(asked_since(&view, since, cx), ["state", "files", "state"]);
     let mut later = state(&["a.txt"]);
     later.version = "v2".into();

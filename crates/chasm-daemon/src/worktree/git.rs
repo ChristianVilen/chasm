@@ -1308,6 +1308,13 @@ pub(crate) fn files_set_aside(
 /// Answers `GitState`.
 pub(crate) fn state(shared: &Shared, worktree: &WorktreeRef) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
+    // Taken before anything is read: a change from here on moves it.
+    let moved = chasm_core::os::canonicalize(Path::new(&worktree.path))
+        .ok()
+        .and_then(|top| {
+            let tools = tools(shared).ok()?;
+            shared.watches.stamp(&tools, &top).ok()
+        });
     let (catalog, found, tools) = located(shared, worktree).map_err(|e| match reason(e) {
         Rejection::NotFound {} => FetchError::NotFound {},
         Rejection::WorktreeFailed(failure) => internal(failure.message),
@@ -1364,6 +1371,7 @@ pub(crate) fn state(shared: &Shared, worktree: &WorktreeRef) -> Result<FetchBody
     };
     Ok(FetchBody::GitState {
         state: Box::new(state),
+        moved,
     })
 }
 

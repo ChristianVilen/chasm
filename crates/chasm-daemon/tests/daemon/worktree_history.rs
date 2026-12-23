@@ -703,6 +703,26 @@ fn a_wait_for_changes_ends_when_commits_the_base_or_the_remote_move() {
     }
 }
 
+/// The count told with the state is `FilesMoved`'s, so a client that reads
+/// after it waits from there: for what changes since, and nothing before.
+#[test]
+fn the_state_tells_the_count_to_wait_past() {
+    let (mut repo, wt) = Repo::new(&[]);
+    let counted = |repo: &mut Repo| {
+        let worktree = repo.at(&wt);
+        match repo.app.fetch(FetchReq::GitState { worktree }) {
+            Ok(FetchBody::GitState { moved, .. }) => moved.expect("a count"),
+            other => panic!("{other:?}"),
+        }
+    };
+    let settled = repo.settled(&wt);
+    let seen = counted(&mut repo);
+    // Reading the state changed nothing.
+    assert_eq!((seen, repo.moved(&wt, 0)), (settled, settled));
+    std::fs::write(wt.join("later.txt"), "later\n").unwrap();
+    assert!(repo.moved(&wt, seen) > seen);
+}
+
 /// Commits of two sessions' turns and of the user between them, before and
 /// after they are rebased and amended.
 #[test]

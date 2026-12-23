@@ -252,9 +252,12 @@ impl ChangesView {
     }
 
     /// Everything is about to be read again: a state on its way may be from
-    /// before what has it read, so it is asked for again.
+    /// before what has it read, so it is asked for again. With no count of
+    /// the changes to wait past, the state brings the one from before it
+    /// all.
     pub(super) fn state_behind(&mut self) {
         self.acting.again |= self.acting.req.is_some();
+        self.uncounted = self.moved.is_none();
     }
 
     /// Asks for the state unless it is asked for already. An answer on its
@@ -292,11 +295,12 @@ impl ChangesView {
             self.ask_state(false, cx);
             return true;
         }
-        self.acting.state = match &fetched.body {
-            Ok(FetchBody::GitState { state }) => Some(Rc::new((**state).clone())),
+        let (state, moved) = match &fetched.body {
+            Ok(FetchBody::GitState { state, moved }) => (Some(Rc::new((**state).clone())), *moved),
             // What there is still shows; nothing can be done to it.
-            _ => None,
+            _ => (None, None),
         };
+        self.acting.state = state;
         if std::mem::take(&mut self.acting.history_due) {
             self.acting.history_after = self.acting.state.clone();
             self.ask_history(cx);
@@ -305,6 +309,7 @@ impl ChangesView {
             self.acting.listing_after = self.acting.state.clone();
             self.ask_files(cx);
         }
+        self.count_from(moved, cx);
         self.say_finished(cx);
         cx.notify();
         true
