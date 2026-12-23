@@ -25,7 +25,9 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+mod follow;
 mod watch;
+pub use follow::*;
 pub use watch::*;
 
 use crate::Tools;
@@ -159,15 +161,17 @@ impl Repo {
 
     /// The web URL of `branch`'s tree, on the repository's own host.
     pub fn branch_url(&self, branch: &str) -> String {
-        let mut path = String::new();
-        for b in branch.bytes() {
-            if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-                path.push(b as char)
-            } else {
-                path.push_str(&format!("%{b:02X}"))
-            }
-        }
-        format!("{}/tree/{path}", self.url())
+        format!("{}/tree/{}", self.url(), escaped(branch))
+    }
+
+    /// The web URL of `tag`, on the repository's own host.
+    pub fn tag_url(&self, tag: &str) -> String {
+        format!("{}/releases/tag/{}", self.url(), escaped(tag))
+    }
+
+    /// The web URL of workflow run `id`, on the repository's own host.
+    pub fn run_url(&self, id: u64) -> String {
+        format!("{}/actions/runs/{id}", self.url())
     }
 
     /// The web URL of pull request `number`, on the repository's own host.
@@ -215,6 +219,19 @@ impl Repo {
         };
         (valid(owner) && valid(name)).then(|| Self::on(host, owner, name))
     }
+}
+
+/// A ref's name in a URL's path.
+fn escaped(name: &str) -> String {
+    let mut path = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            path.push(b as char)
+        } else {
+            path.push_str(&format!("%{b:02X}"))
+        }
+    }
+    path
 }
 
 /// What to look up for a branch: its pull requests from `head`'s `branch`
@@ -633,6 +650,37 @@ impl Refs {
         Some((self.push_repo(&remote)?, name))
     }
 
+    /// The GitHub repository of a checkout whatever it has checked out:
+    /// where pushes to `origin` go, or to its only GitHub remote.
+    pub fn home(&self) -> Option<Repo> {
+        if self.remotes.contains_key("origin") {
+            return self.push_repo("origin");
+        }
+        // Remotes added for pull requests' forks don't count.
+        let mut all = self.remotes.keys().filter(|n| !n.starts_with(FORK_REMOTE));
+        match (all.next(), all.next()) {
+            (Some(only), None) => self.push_repo(only),
+            _ => None,
+        }
+    }
+
+    /// The remote-tracking refs of `repo`, as branch names and object IDs:
+    /// what was last pushed or fetched, sorted.
+    pub fn last_seen(&self, repo: &Repo) -> Vec<(&str, &str)> {
+        let mut seen: Vec<(&str, &str)> = (self.oids.iter())
+            .filter_map(|(name, oid)| {
+                let rest = name.strip_prefix("refs/remotes/")?;
+                let branch = self.remotes.keys().find_map(|remote| {
+                    let branch = rest.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+                    (self.push_repo(remote).as_ref() == Some(repo)).then_some(branch)
+                })?;
+                Some((branch, oid.as_str()))
+            })
+            .collect();
+        seen.sort_unstable();
+        seen
+    }
+
     /// What local `branch` pushes to on GitHub, if anywhere but a remote's
     /// default branch.
     pub fn target(&self, branch: &str) -> Option<Target> {
@@ -858,6 +906,28 @@ pub(crate) fn graphql(
     for (key, value) in vars {
         cmd.arg("-f").arg(format!("{key}={value}"));
     }
+    run_gh(cmd, gh, host, timeout)
+}
+
+/// Reads `path` of `host`'s REST API with `gh api`, as [`graphql`] does.
+pub(crate) fn rest(
+    tools: &Tools,
+    gh: &Path,
+    host: &str,
+    path: &str,
+    timeout: Duration,
+) -> Result<GhOutput, GhError> {
+    let mut cmd = tools.command(gh);
+    cmd.args(["api", "--method", "GET", "--hostname", host, path]);
+    run_gh(cmd, gh, host, timeout)
+}
+
+fn run_gh(
+    mut cmd: std::process::Command,
+    gh: &Path,
+    host: &str,
+    timeout: Duration,
+) -> Result<GhOutput, GhError> {
     cmd.env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")

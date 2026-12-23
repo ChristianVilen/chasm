@@ -145,6 +145,7 @@ impl Ask<'_> {
                     .collect()
             }
             Values::Branch => self.revisions(|k| k == RevisionKind::Branch)?,
+            Values::Tag => self.revisions(|k| k == RevisionKind::Tag)?,
             Values::Revision => self.revisions(|_| true)?,
             Values::Head => {
                 let (_, catalog) = self.catalog()?;

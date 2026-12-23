@@ -39,14 +39,30 @@ pub enum Subject {
     Pull(u64),
     /// The commit a branch points at.
     Branch(String),
+    /// The commit a tag names, directly or through tag objects.
+    Tag(String),
 }
 
 const ROLLUP: &str = "statusCheckRollup{state contexts(first:100AFTER){totalCount \
- pageInfo{hasNextPage endCursor} nodes{...on CheckRun{id name checkSuite{id} status \
- conclusion detailsUrl} ...on StatusContext{id context state targetUrl}}}}";
+ pageInfo{hasNextPage endCursor} nodes{...on CheckRun{id name checkSuite{idSUITE} status \
+ conclusion detailsUrlRUN} ...on StatusContext{id context state targetUrl}}}}";
 
+#[cfg(test)]
 fn fields(subject: &Subject, more: bool) -> String {
-    let rollup = ROLLUP.replace("AFTER", if more { ",after:$cursor" } else { "" });
+    query_fields(subject, more, false)
+}
+
+/// The GraphQL fields of `subject`, with `runners` what tells a job no
+/// runner took from one that ran ([`never_ran`]).
+pub(super) fn query_fields(subject: &Subject, more: bool, runners: bool) -> String {
+    let (suite, run) = match runners {
+        true => (" workflowRun{databaseId}", " steps(first:1){totalCount}"),
+        false => ("", ""),
+    };
+    let rollup = ROLLUP
+        .replace("AFTER", if more { ",after:$cursor" } else { "" })
+        .replace("SUITE", suite)
+        .replace("RUN", run);
     match subject {
         Subject::Pull(number) => {
             format!("pullRequest(number:{number}){{state headRefOid {rollup}}}")
@@ -57,11 +73,21 @@ fn fields(subject: &Subject, more: bool) -> String {
                 .expect("serializable string");
             format!("ref(qualifiedName:{name}){{target{{...on Commit{{oid {rollup}}}}}}}")
         }
+        Subject::Tag(tag) => {
+            let name =
+                serde_json::to_string(&format!("refs/tags/{tag}")).expect("serializable string");
+            let commit = format!("...on Commit{{oid {rollup}}}");
+            // An annotated tag names a tag object, which can name another.
+            format!(
+                "ref(qualifiedName:{name}){{target{{{commit} ...on Tag{{target{{{commit} \
+                 ...on Tag{{target{{{commit}}}}}}}}}}}}}"
+            )
+        }
     }
 }
 
 /// The head commit and its rollup, or None for a closed or merged pull
-/// request or a deleted branch.
+/// request or a deleted branch or tag.
 fn head(subject: &Subject, mut v: Value) -> Result<Option<(String, Value)>, String> {
     let mut commit = match subject {
         Subject::Pull(_) => {
@@ -82,6 +108,20 @@ fn head(subject: &Subject, mut v: Value) -> Result<Option<(String, Value)>, Stri
             let target = r["target"].take();
             (string(&target["oid"])?, target)
         }
+        Subject::Tag(tag) => {
+            let r = v.get_mut("ref").ok_or_else(incomplete)?;
+            if r.is_null() {
+                return Ok(None);
+            }
+            let mut target = r["target"].take();
+            while let Some(inner) = target.get_mut("target") {
+                target = inner.take();
+            }
+            if target["oid"].is_null() {
+                return Err(format!("tag {tag} doesn't name a commit"));
+            }
+            (string(&target["oid"])?, target)
+        }
     };
     if commit.0.len() != 40 || !commit.0.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(incomplete());
@@ -92,6 +132,14 @@ fn head(subject: &Subject, mut v: Value) -> Result<Option<(String, Value)>, Stri
         .ok_or_else(incomplete)?
         .take();
     Ok(Some((commit.0, roll)))
+}
+
+/// Whether a check run is a workflow job cancelled before a runner took it,
+/// the only cancelled job without a step.
+pub(super) fn never_ran(run: &Value) -> bool {
+    run["conclusion"] == "CANCELLED"
+        && run["checkSuite"]["workflowRun"].is_object()
+        && run["steps"]["totalCount"] == 0
 }
 
 impl WatchReader<'_> {
@@ -158,7 +206,7 @@ impl WatchReader<'_> {
 
     /// None means a confirmed closed or merged PR, or a deleted branch.
     pub fn snapshot(&self, base: &Repo, subject: &Subject) -> Result<Option<Snapshot>, String> {
-        self.pages(base, subject, None)
+        self.pages(base, subject, None, None)
     }
 
     /// The first page of each subject in one repository fits in one request.
@@ -174,7 +222,7 @@ impl WatchReader<'_> {
         let fields = subjects
             .iter()
             .enumerate()
-            .map(|(i, s)| format!("s{i}:{}", fields(s, false)))
+            .map(|(i, s)| format!("s{i}:{}", query_fields(s, false, false)))
             .collect::<Vec<_>>()
             .join(" ");
         let mut data = match self.read(base, &fields, None) {
@@ -187,19 +235,20 @@ impl WatchReader<'_> {
             .map(|(i, s)| {
                 let alias = match s {
                     Subject::Pull(_) => "pullRequest",
-                    Subject::Branch(_) => "ref",
+                    Subject::Branch(_) | Subject::Tag(_) => "ref",
                 };
                 let page = data.get_mut(format!("s{i}")).ok_or_else(incomplete)?.take();
-                self.pages(base, s, Some(serde_json::json!({ alias: page })))
+                self.pages(base, s, Some(serde_json::json!({ alias: page })), None)
             })
             .collect()
     }
 
-    fn pages(
+    pub(super) fn pages(
         &self,
         base: &Repo,
         subject: &Subject,
         mut initial: Option<Value>,
+        mut unrun: Option<&mut BTreeSet<String>>,
     ) -> Result<Option<Snapshot>, String> {
         let mut cursor: Option<String> = None;
         let mut first = None;
@@ -210,7 +259,7 @@ impl WatchReader<'_> {
                 Some(page) => page,
                 None => self.read(
                     base,
-                    &fields(subject, cursor.is_some()),
+                    &query_fields(subject, cursor.is_some(), unrun.is_some()),
                     cursor.as_deref().map(|c| ("cursor", c)),
                 )?,
             };
@@ -236,6 +285,11 @@ impl WatchReader<'_> {
                 let id = string(&n["id"])?;
                 if !ids.insert(id.clone()) {
                     return Err(incomplete());
+                }
+                if let Some(unrun) = unrun.as_deref_mut()
+                    && never_ran(n)
+                {
+                    unrun.insert(id.clone());
                 }
                 let suite = if n["name"].is_string() {
                     string(&n["status"])?;

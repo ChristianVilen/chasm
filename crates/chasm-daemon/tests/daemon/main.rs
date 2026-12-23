@@ -8,6 +8,7 @@ mod support;
 mod agy;
 mod archive;
 mod attention;
+mod ci_targets;
 mod codex;
 mod commands;
 mod config;

@@ -47,6 +47,7 @@ pub enum Values {
     /// A branch a new worktree can check out.
     Checkout,
     Branch,
+    Tag,
     Revision,
     /// The commit checked out here.
     Head,
@@ -93,7 +94,9 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
         (["agent", "resume"], "reference") => Resumable,
         (["agent", "ci", "watch"], "takeover") => Session,
         (["agent", "ci", "watch"], "head") => Head,
-        (["agent", "ci", "watch"], "after_run") => Free,
+        (["agent", "ci", "watch"], "after_run" | "run") => Free,
+        (["agent", "ci", "watch"], "branch") => Branch,
+        (["agent", "ci", "watch"], "tag") => Tag,
         (["agent", "answer"], "choices") => Choice,
         (["agent", _], "request") => RequestNumber,
         (["agent", _], "agents") => Agent,

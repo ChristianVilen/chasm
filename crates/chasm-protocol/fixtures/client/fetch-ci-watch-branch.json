@@ -1,0 +1,21 @@
+{
+  "Fetch": {
+    "req": 18,
+    "what": {
+      "Ci": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "command": {
+          "WatchTarget": {
+            "target": {
+              "Branch": {
+                "name": "release-v0.1.8"
+              }
+            },
+            "dir": "/Users/raine/code/widget__worktrees/release",
+            "head": "b9a45c97970ac826275b215e70bcb8960841084d"
+          }
+        }
+      }
+    }
+  }
+}

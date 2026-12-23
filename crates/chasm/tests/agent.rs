@@ -1846,3 +1846,74 @@ fn a_proposed_watch_waits_for_the_user_and_can_be_stopped() {
         assert_eq!(out, format!("stopped {watch}\n"));
     }
 }
+
+/// A CI target is looked for in the repository the command runs in, from a
+/// detached checkout too, and only one can be named.
+#[test]
+fn ci_watch_names_a_target_from_a_detached_checkout() {
+    let mut chasm = Chasm::prepare("ci-target", 1);
+    let gh = chasm.home.path().join("gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n\
+             *runs/5/attempts/1/jobs*) echo '{{\"total_count\":0,\"jobs\":[]}}';;\n\
+             *repos/acme/widget/actions/runs/5) echo '{{\"name\":\"CI\",\"run_attempt\":1,\
+             \"status\":\"queued\",\"head_sha\":\"{}\",\"check_suite_node_id\":\"CS\"}}';;\n\
+             *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;;\nesac\n",
+            "a".repeat(40)
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    chasm.vars.push(("CHASM_GH_BIN", gh.into()));
+    chasm.up();
+    // The session's own project has no GitHub remote; this clone does.
+    let release = chasm.home.path().join("release");
+    for args in [
+        &["clone", "-q", "proj", "release"][..],
+        &["-C", "release", "checkout", "-q", "--detach"],
+        &[
+            "-C",
+            "release",
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/acme/widget",
+        ],
+    ] {
+        let git = Command::new("git")
+            .current_dir(chasm.home.path())
+            .args(args)
+            .status();
+        assert!(git.unwrap().success(), "{args:?}");
+    }
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done first"]);
+    let id = &ids(&chasm)[0];
+    let watch = |args: &[&str]| {
+        let args = [&["agent", "ci", "watch"], args].concat();
+        chasm
+            .command(&args)
+            .current_dir(&release)
+            .env("CHASM_SESSION", id)
+            .output()
+            .unwrap()
+    };
+    let out = watch(&["--run", "5"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("https://github.com/acme/widget/actions/runs/5"));
+    let out = watch(&["--run", "6"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("no workflow run 6 in"),
+        "{}",
+        text(&out)
+    );
+    for args in [
+        &["--run", "x"][..],
+        &["--run", "5", "--tag", "v1"],
+        &["--branch", "a", "--tag", "v1"],
+    ] {
+        assert_eq!(watch(args).status.code(), Some(2), "{args:?}");
+    }
+}

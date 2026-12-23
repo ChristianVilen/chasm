@@ -29,11 +29,30 @@ mod watch;
 pub enum Ci {
     /// Watch CI for this worktree's open PR, else for the commit its branch
     /// was pushed to on GitHub. Failures always wake you.
+    ///
+    /// Without a target, that is the worktree this agent's session is in,
+    /// whatever directory the command runs in. --branch, --tag and --run name
+    /// a target in the GitHub repository of the current directory (`origin`),
+    /// and work from any checkout, a detached one included.
     Watch {
-        /// Full SHA just pushed
+        /// Watch every check on the commit this GitHub branch points at,
+        /// following later pushes
+        #[arg(long, value_name = "NAME", group = "target")]
+        branch: Option<String>,
+        /// Watch every check on the commit this tag names, and tell if the
+        /// tag moves or is deleted
+        #[arg(long, value_name = "NAME", group = "target")]
+        tag: Option<String>,
+        /// Watch this workflow run, its ID as in its URL, and its retries
+        #[arg(long, value_name = "ID", group = "target")]
+        run: Option<u64>,
+        /// Full SHA just pushed. Fails if the target is at another commit,
+        /// unless GitHub may only not show the push yet
         #[arg(long)]
         head: Option<String>,
-        /// Wake on overall green too
+        /// Wake on overall green too: a run once GitHub concludes it a
+        /// success; a --branch or --tag once all its checks have passed for
+        /// a minute. Checks that start later wake you again
         #[arg(long, conflicts_with = "no_success")]
         success: bool,
         /// Override a project's success notifications
@@ -688,21 +707,40 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             );
         }
         Command::Ci { command } => {
-            use chasm_protocol::{CiCommand, FetchBody, FetchReq};
+            use chasm_protocol::{CiCommand, CiTarget, FetchBody, FetchReq};
             let session = me().ok_or_else(|| anyhow::anyhow!("run inside an agent"))?;
             let command = match command {
                 Ci::Watch {
+                    branch,
+                    tag,
+                    run,
                     head,
                     success,
                     no_success,
                     after_run,
                     takeover,
-                } => CiCommand::Watch {
-                    head,
-                    success: (success || no_success).then_some(success),
-                    after_run,
-                    takeover,
-                },
+                } => {
+                    let success = (success || no_success).then_some(success);
+                    let target = (branch.map(|name| CiTarget::Branch { name }))
+                        .or(tag.map(|name| CiTarget::Tag { name }))
+                        .or(run.map(|id| CiTarget::Run { id }));
+                    match target {
+                        Some(target) => CiCommand::WatchTarget {
+                            target,
+                            dir: std::env::current_dir()?.to_string_lossy().into_owned(),
+                            head,
+                            success,
+                            after_run,
+                            takeover,
+                        },
+                        None => CiCommand::Watch {
+                            head,
+                            success,
+                            after_run,
+                            takeover,
+                        },
+                    }
+                }
                 Ci::Status => CiCommand::Status,
                 Ci::Unwatch => CiCommand::Stop { generation: None },
             };

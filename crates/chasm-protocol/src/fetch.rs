@@ -11,10 +11,35 @@ pub enum CiCommand {
         after_run: Option<String>,
         takeover: Option<String>,
     },
+    /// Watches `target` whatever is checked out; the rest is as in `Watch`.
+    WatchTarget {
+        target: CiTarget,
+        /// The directory whose GitHub repository `target` is in.
+        dir: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        success: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_run: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        takeover: Option<String>,
+    },
     Status,
     Stop {
         generation: Option<String>,
     },
+}
+
+/// What a CI watch follows when it is named outright. chasmd stores it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CiTarget {
+    /// Every check on the commit a GitHub branch points at.
+    Branch { name: String },
+    /// Every check on the commit a tag names.
+    Tag { name: String },
+    /// A GitHub Actions workflow run, in its latest attempt.
+    Run { id: u64 },
 }
 use crate::index::{ProjectId, WorktreeRef};
 use crate::msg::FetchId;

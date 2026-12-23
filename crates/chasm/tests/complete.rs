@@ -93,6 +93,8 @@ fn branches_complete_from_what_was_fetched() {
     let revisions = ["fix-login", "main", "origin/main", "origin/topic", "v1"];
     assert_eq!(named(&["add", "x", "--base", ""]), revisions);
     assert_eq!(named(&["worktree", "merge", "--into", ""]), all[..2]);
+    assert_eq!(named(&["agent", "ci", "watch", "--tag", ""]), ["v1"]);
+    assert_eq!(named(&["agent", "ci", "watch", "--branch", ""]), all[..2]);
     // `--project` names another repository than the one here.
     let (_, outside) = empty();
     let from = ["add", "--project", repo.to_str().unwrap(), "fi"];
