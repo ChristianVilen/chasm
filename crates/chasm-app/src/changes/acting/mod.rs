@@ -493,7 +493,7 @@ impl ChangesView {
             .map(|path| seen.files.iter().find(|f| f.path == path).cloned())
             .collect();
         let doing = Doing::Discard {
-            said: format!("Discarded {}", basename(path)),
+            said: format!("Discarded {}", one_line(basename(path))),
         };
         match files {
             Some(files) => self.discard(&seen, Discard::Files { files }, doing, cx),
@@ -512,7 +512,7 @@ impl ChangesView {
         let file = &self.files()[index];
         let (path, old_path) = (file.path.clone(), file.old_path.clone());
         let doing = Doing::Discard {
-            said: format!("Discarded part of {}", basename(&path)),
+            said: format!("Discarded part of {}", one_line(basename(&path))),
         };
         let seen = source.seen.as_ref();
         let known = seen.and_then(|s| s.files.iter().find(|f| f.path == path));
@@ -911,7 +911,9 @@ pub fn rebased(commits: Option<u64>, onto: &str) -> String {
 /// A few of `paths` by name, and how many more there are.
 fn listed_names(paths: &[String]) -> String {
     const NAMED: usize = 3;
-    let names: Vec<&str> = paths.iter().take(NAMED).map(|p| basename(p)).collect();
+    let names: Vec<_> = (paths.iter().take(NAMED))
+        .map(|p| one_line(basename(p)))
+        .collect();
     match paths.len().saturating_sub(NAMED) {
         0 => names.join(", "),
         more => format!("{} and {more} more", names.join(", ")),

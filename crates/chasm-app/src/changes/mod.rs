@@ -89,7 +89,7 @@ use crate::actions::Actions;
 use crate::chat::diff::{self, Prepared};
 use crate::file_actions::{COPIED_SHOWN, FileMenuRequested, FileTarget, copy_path_button};
 use crate::fmt::plural;
-use crate::paths::basename;
+use crate::paths::{basename, one_line};
 use crate::sheet::fetch_error;
 use crate::style;
 use crate::style::Typed as _;

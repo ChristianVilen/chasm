@@ -256,7 +256,7 @@ impl ChangesView {
                             .overflow_hidden()
                             .text_ellipsis()
                             .text_color(style::muted())
-                            .child(format!("{name}/")),
+                            .child(format!("{}/", one_line(name))),
                     )
                     .when(collapsed, |d| {
                         // What it hides, so nothing is out of sight unsaid.
@@ -332,7 +332,7 @@ impl ChangesView {
                                         (false, true) => style::strong(),
                                         (false, false) => style::text(),
                                     })
-                                    .child(name),
+                                    .child(one_line(&name).into_owned()),
                             )
                             .children(folder.map(|folder| {
                                 // Gives way before the name does, from its
@@ -343,7 +343,7 @@ impl ChangesView {
                                     .text_ellipsis_start()
                                     .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
                                     .text_color(style::faint())
-                                    .child(SharedString::from(folder.to_owned()));
+                                    .child(SharedString::from(one_line(folder).into_owned()));
                                 dimmed.style().flex_shrink = Some(1000.);
                                 dimmed
                             })),

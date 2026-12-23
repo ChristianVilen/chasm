@@ -41,6 +41,22 @@ pub(crate) fn basename(path: &str) -> &str {
     }
 }
 
+/// `path` as one line to draw: git allows a line break or another control
+/// character in a name, shown as its symbol. As many characters as `path`,
+/// not as many bytes.
+pub(crate) fn one_line(path: &str) -> std::borrow::Cow<'_, str> {
+    if !path.contains(char::is_control) {
+        return path.into();
+    }
+    let symbol = |c: char| match c {
+        '\0'..='\x1f' => char::from_u32(0x2400 + c as u32).unwrap_or('\u{fffd}'),
+        '\x7f' => '\u{2421}',
+        c if c.is_control() => '\u{fffd}',
+        c => c,
+    };
+    path.chars().map(symbol).collect::<String>().into()
+}
+
 /// `path` with the home directory shown as `~`.
 pub(crate) fn tilde(path: &str) -> String {
     match home_dir() {
@@ -150,6 +166,13 @@ fn shown_path_under(path: &str, dirs: &[String], home: Option<&Path>) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every name git allows is drawn on one line.
+    #[test]
+    fn a_name_with_a_line_break_is_one_line() {
+        assert_eq!(one_line("a\nb\t\x7f\u{85}é.txt"), "a␊b␉␡\u{fffd}é.txt");
+        assert_eq!(one_line("src/a b.rs"), "src/a b.rs");
+    }
 
     #[cfg(windows)]
     #[test]

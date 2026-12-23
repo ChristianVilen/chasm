@@ -454,8 +454,9 @@ impl ChangesView {
         let folded = self.folded.contains(&file.path);
         let place = if sticky { "sticky" } else { "item" };
         let group: SharedString = format!("changes-file-{}-{place}-{index}", cx.entity_id()).into();
-        let dir = file.path.len() - basename(&file.path).len();
-        let path = StyledText::new(SharedString::from(file.path.clone()))
+        let shown = one_line(&file.path).into_owned();
+        let dir = shown.len() - basename(&shown).len();
+        let path = StyledText::new(SharedString::from(shown))
             .with_highlights([(0..dir, style::faint().into())]);
         let commented = self.comments_on(&file.path).count();
         div()

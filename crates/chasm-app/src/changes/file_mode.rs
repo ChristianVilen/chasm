@@ -1010,7 +1010,7 @@ impl ChangesView {
                         FileRef::Local(path) => path.to_string_lossy().into_owned(),
                     };
                     let way = if forward { "Forward" } else { "Back" };
-                    format!("{way} to {}", basename(&path)).into()
+                    format!("{way} to {}", one_line(basename(&path))).into()
                 }
                 None if forward => "Forward".into(),
                 None => "Back".into(),
@@ -1030,8 +1030,9 @@ impl ChangesView {
                     }))
                 })
         };
-        let base = basename(&viewing.path).to_owned();
-        let dir = viewing.path[..viewing.path.len() - base.len()].to_owned();
+        let shown = one_line(&viewing.path);
+        let base = basename(&shown).to_owned();
+        let dir = shown[..shown.len() - base.len()].to_owned();
         let (stem, extension) = name_parts(&base);
         let marked = (viewing.line)
             .filter(|_| viewing.tab == Tab::File)
