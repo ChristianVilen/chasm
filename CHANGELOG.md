@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- New: Browse a branch's commits in the Changes panel. See everything since the base branch, the last turn, uncommitted changes, one commit or several in a row.
+- New: [Discard, rebase, merge and push from the Changes panel](https://chasm.raine.dev/agents/). Rebasing there sets uncommitted changes aside and puts them back, and you can undo a discard or rebase.
+- New: Refer to a commit, turn or range in your message. Choose it in the Changes panel and press A, or ⌘-click it (Ctrl-click on Linux and Windows).
+- New: [Allow or deny an agent's approval request from the keyboard](https://chasm.raine.dev/keyboard-shortcuts/#answering-approval-requests) with the prefix, then y or u. It also works from a terminal when one agent in view is waiting. [#12](https://github.com/raine/chasm/issues/12)
+- New: Choose from 80 more built-in themes, including Ayu, Everforest, Night Owl, Monokai, VS Code and Vitesse.
+- New: Pick a theme in a searchable window that previews it on the sidebar, a chat, code, a diff and a terminal.
+- New: [Make your own theme](https://chasm.raine.dev/themes/) with a small YAML file in `~/.config/chasm/themes/`. It reloads as you edit.
+- New: [Complete agents, worktrees, terminals, projects, models and more with Tab](https://chasm.raine.dev/shell-completion/) in zsh, bash and fish. Turn it on with `chasm completions <shell>`. Existing completion lines keep working. [#9](https://github.com/raine/chasm/issues/9)
+- New: Watch CI from any checkout with `chasm agent ci watch --branch`, `--tag` or `--run`. `--run` follows a workflow run through its retries.
+- New: Right-click a worker nested under its lead, or several selected together, to remove their worktrees.
+- Changed: Built-in themes follow the code colors and surfaces of the themes they're named after, and Default Dark has new code and terminal colors. Selected rows are easier to see.
+- Changed: Tab in the Changes panel moves between the commits, files and diff instead of switching what's shown. Press B for everything since the base branch, L for the last turn or U for uncommitted changes.
+- UX: The Changes panel keeps the line you're reading in place while an agent works. Beside the chat, it lists files flat with their names first.
+- UX: Diffs in the Changes panel use the same background as diffs in chat, making changed lines easier to read.
+- UX: Tick worktrees with uncommitted changes, unpushed commits or running processes to remove them together with others, without reviewing each one separately.
+- UX: The window chooser lists recently used projects and worktrees first among equal matches.
+- UX: Choose “Ask an agent to make one…” in a project's icon menu to open a chat with the request filled in.
+- UX: Usage tooltips say how old their figures are once they're more than ten minutes old, and no longer predict from them.
+- Perf: Changes and Git actions load much faster, and new edits, commits and large batches of new files show up sooner.
+- Fix: Removing worktrees, archiving, snoozing and marking as read by shortcut or from the command palette act on every selected sidebar row.
+- Fix: A Markdown draft in a reply stays in one block when it contains code blocks.
+- Fix: Text typed right against a file, session or worktree chip no longer breaks the chip.
+- Fix: The Antigravity usage meter stays visible after Chasm restarts in the background.
+- Fix: The Changes panel drops files as soon as a `.gitignore` that also ignores itself hides them.
+- Fix: File names containing line breaks or tabs no longer overlap other rows in the Changes panel.
+
 ## v0.1.8 (2026-12-23)
 
 - New: See new GitHub issues and pull requests beside each project in the sidebar. Choose whether to count everything, only what involves you, or nothing.
