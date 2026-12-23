@@ -45,7 +45,13 @@
 //! - `background COMMAND`: starts COMMAND likewise as a Bash call run in
 //!   the background, a `local_bash` task, and completes at once. A
 //!   `stop_task` control request for the task ends its session with
-//!   SIGTERM and reports the task stopped.
+//!   SIGTERM and reports the task stopped, as does closing stdin. Once COMMAND ends by itself
+//!   and no turn is open, a turn starts without a prompt, as claude's
+//!   does, to say so.
+//! - `land COMMAND`: writes a report, starts COMMAND as `background` does,
+//!   and once a file `went` is in `FAKE_CLAUDE_DIR`, which it deletes, or
+//!   COMMAND ended, says that it runs and completes. If COMMAND fails, the
+//!   turn that starts for its end runs it again likewise, without a report.
 //! - `think`: works through four Bash calls with thinking between them,
 //!   as claude does with thinking on: two calls, a thought that streams
 //!   no text (only a signature, as claude's usually do), a call that
@@ -357,6 +363,8 @@ struct Agent<'a, W: Write> {
     fast: bool,
     /// The background tasks' ids and shells, each leading a session.
     background: Vec<(String, std::process::Child)>,
+    /// The command a `land` turn started, by its task's id.
+    landing: Option<(String, String)>,
     /// The conversation has had a turn, so a compaction has something to
     /// summarize.
     talked: bool,
@@ -367,6 +375,9 @@ struct Agent<'a, W: Write> {
     /// The turns owed for subagents that ended: each task's run and what
     /// the turn says of it.
     relays: VecDeque<(String, String)>,
+    /// The background commands that ended whose turn is owed: each one's
+    /// task and whether it succeeded.
+    ended: VecDeque<(String, bool)>,
 }
 
 /// How long `/compact` takes.
@@ -537,10 +548,12 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
         fast: false,
         context: 18_000,
         background: Vec::new(),
+        landing: None,
         talked: false,
         subagents: Vec::new(),
         launched: 0,
         relays: VecDeque::new(),
+        ended: VecDeque::new(),
     };
     // Lines arrive from a thread, so a subagent's step needn't wait for one.
     // The thread is detached: one blocked in a read can't keep the process.
@@ -564,7 +577,7 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
         let line = match agent.due() {
             None => match read.recv() {
                 Ok(line) => Some(line),
-                Err(_) => std::process::exit(0),
+                Err(_) => agent.quit(),
             },
             Some(due) => {
                 let left = due.saturating_duration_since(Instant::now());
@@ -574,6 +587,9 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
                     // Stdin closed: as claude does, it stays for the
                     // subagents at work.
                     Err(RecvTimeoutError::Disconnected) => {
+                        if agent.subagents.is_empty() {
+                            agent.quit();
+                        }
                         std::thread::sleep(left);
                         None
                     }
@@ -596,6 +612,18 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
         }
         agent.advance();
     }
+}
+
+/// Ends the background command `child` and what it started.
+fn stop(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    let _ = child.kill();
+    // SAFETY: the child leads a session, so its group is its own.
+    #[cfg(unix)]
+    unsafe {
+        libc::killpg(child.id() as i32, libc::SIGTERM)
+    };
+    let _ = child.wait();
 }
 
 impl<W: Write> Agent<'_, W> {
@@ -969,30 +997,17 @@ impl<W: Write> Agent<'_, W> {
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
-                let input = json!({"command": command, "run_in_background": true});
-                let tool = self.tool_use("Bash", input);
-                let mut sh = std::process::Command::new("sh");
-                sh.args(["-c", &command])
-                    .current_dir(&self.cwd)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                chasm_core::os::detach(&mut sh);
-                let task = format!("b{}", self.next());
-                match sh.spawn() {
-                    Ok(child) => {
-                        self.background.push((task.clone(), child));
-                        self.emit(json!({"type": "system", "subtype": "task_started",
-                            "task_id": task, "tool_use_id": tool, "description": command,
-                            "task_type": "local_bash", "is_backgrounded": true,
-                            "session_id": self.sid}));
-                        let note = format!("Command running in background with ID: {task}.");
-                        self.tool_result(&tool, &note, false);
-                    }
-                    Err(e) => self.tool_result(&tool, &e.to_string(), true),
-                }
+                self.background(&command);
                 self.text("Started.");
                 self.success();
+            }
+            "land" => {
+                let command = (text.trim_start().strip_prefix("land"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                self.text("## Report\n\nFixed it; its test passes.");
+                self.land(command, "It runs in the background; nothing landed yet.");
             }
             "agents" => {
                 let mut specs: Vec<&str> = text.split_whitespace().skip(1).collect();
@@ -1211,14 +1226,7 @@ impl<W: Write> Agent<'_, W> {
                 .position(|(task, _)| request["task_id"].as_str() == Some(task))
             {
                 let (task, mut child) = self.background.remove(at);
-                // SAFETY: the child leads a session, so its group is its own.
-                #[cfg(windows)]
-                let _ = child.kill();
-                #[cfg(unix)]
-                unsafe {
-                    libc::killpg(child.id() as i32, libc::SIGTERM)
-                };
-                let _ = child.wait();
+                stop(&mut child);
                 self.emit(json!({"type": "system", "subtype": "task_notification",
                     "task_id": task, "status": "stopped", "session_id": self.sid}));
             }
@@ -1672,6 +1680,74 @@ impl<W: Write> Agent<'_, W> {
         }
     }
 
+    /// Runs `command` in the background; returns its task.
+    fn background(&mut self, command: &str) -> String {
+        let input = json!({"command": command, "run_in_background": true});
+        let tool = self.tool_use("Bash", input);
+        let mut sh = std::process::Command::new("sh");
+        sh.args(["-c", command])
+            .current_dir(&self.cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        chasm_core::os::detach(&mut sh);
+        let task = format!("b{}", self.next());
+        match sh.spawn() {
+            Ok(child) => {
+                self.background.push((task.clone(), child));
+                self.emit(json!({"type": "system", "subtype": "task_started",
+                    "task_id": task, "tool_use_id": tool, "description": command,
+                    "task_type": "local_bash", "is_backgrounded": true,
+                    "session_id": self.sid}));
+                let note = format!("Command running in background with ID: {task}.");
+                self.tool_result(&tool, &note, false);
+            }
+            Err(e) => self.tool_result(&tool, &e.to_string(), true),
+        }
+        task
+    }
+
+    /// The part of a `land` turn that runs `command`, and its end, `last`
+    /// its last words.
+    fn land(&mut self, command: String, last: &str) {
+        let task = self.background(&command);
+        let went =
+            std::env::var_os("FAKE_CLAUDE_DIR").map(|dir| std::path::Path::new(&dir).join("went"));
+        while !(went.as_ref()).is_some_and(|went| std::fs::remove_file(went).is_ok())
+            && let Some((_, child)) = self.background.iter_mut().find(|(t, _)| *t == task)
+            && matches!(child.try_wait(), Ok(None))
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.landing = Some((task, command));
+        self.text(last);
+        self.success();
+    }
+
+    /// Exits once stdin closed: as claude does, it first stops its
+    /// background commands and says so.
+    fn quit(&mut self) -> ! {
+        for (task, mut child) in std::mem::take(&mut self.background) {
+            stop(&mut child);
+            self.emit(json!({"type": "system", "subtype": "task_notification",
+                "task_id": task, "status": "stopped", "session_id": self.sid}));
+        }
+        std::process::exit(0)
+    }
+
+    /// Reports the background commands that ended, and owes each a turn.
+    fn reap(&mut self) {
+        while let Some((at, ok)) = (self.background.iter_mut().enumerate())
+            .find_map(|(at, (_, child))| Some((at, child.try_wait().ok()??.success())))
+        {
+            let (task, _) = self.background.remove(at);
+            let status = if ok { "completed" } else { "failed" };
+            self.emit(json!({"type": "system", "subtype": "task_notification",
+                "task_id": task, "status": status, "session_id": self.sid}));
+            self.ended.push_back((task, ok));
+        }
+    }
+
     /// Emits a `system` frame about tasks, with the uuid claude gives each.
     fn task_frame(&mut self, mut frame: Value) {
         frame["uuid"] = json!(format!("s{}", self.next()));
@@ -1692,13 +1768,18 @@ impl<W: Write> Agent<'_, W> {
         );
     }
 
-    /// When the next step of a subagent is due, if one is.
+    /// When the next step of a subagent, or look at the background
+    /// commands, is due, if one is.
     fn due(&self) -> Option<Instant> {
         let due = |sub: &Subagent| match sub.next {
             Next::Due(at) => Some(at),
             _ => None,
         };
-        self.subagents.iter().filter_map(due).min()
+        // A command's end is looked for now and then.
+        let poll = Instant::now() + Duration::from_millis(50);
+        (self.subagents.iter().filter_map(due))
+            .chain((!self.background.is_empty()).then_some(poll))
+            .min()
     }
 
     /// Takes one step of each subagent whose step is due, in launch
@@ -1713,6 +1794,23 @@ impl<W: Write> Agent<'_, W> {
             if let Some(at) = self.subagents.iter().position(|sub| sub.task == task) {
                 self.step(at);
             }
+        }
+        self.reap();
+        while self.open.is_none()
+            && let Some((task, ok)) = self.ended.pop_front()
+        {
+            self.init();
+            if !ok && let Some((_, command)) = self.landing.take_if(|(t, _)| *t == task) {
+                self.text("It failed, for no reason of mine.");
+                self.land(command, "It runs again; nothing landed yet.");
+                continue;
+            }
+            let text = "The background command ended.";
+            self.text(text);
+            self.result(json!({"is_error": false, "result": text,
+                "terminal_reason": "completed",
+                "origin": {"kind": "task-notification", "producer": "session-task",
+                    "runId": task}}));
         }
         while self.open.is_none()
             && let Some((run, text)) = self.relays.pop_front()

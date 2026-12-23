@@ -65,8 +65,15 @@
 //! session, as a worktree may have had several, lists the subjects of the
 //! commits merged, and carries the report the worker wrote in the turn that
 //! ran the merge: its last reply before the turn's first merge attempt that
-//! chasm saw. A failed attempt doesn't replace it: the worker's last reply
-//! after it, if it wrote one, follows it, marked as later. A merge that
+//! chasm saw. A failed attempt doesn't replace it, in that turn or in one
+//! the attempt's end woke: the worker's last reply after it, if it wrote
+//! one, follows it, marked as later. A worker that merges in the background
+//! may have ended its turn before the merge lands, its report held for the
+//! command: the merge's report says what that one would, so it settles it
+//! ([`Pending::ended`]) with the parent, in the transaction that queues it.
+//! Until then a report of a worker being removed waits ([`leaving`]), as
+//! the removal may stop it before the merge is reported. Agents other than
+//! the parent get the turn's report all the same. A merge that
 //! keeps the worktree, or whose removal is refused, leaves the worker
 //! running, so its own turn-end report carries its replies and the
 //! merge's report doesn't. A refused merge isn't reported: the worker is
@@ -118,6 +125,18 @@ pub const WAKE_UP_WAIT: Duration = Duration::from_secs(10 * 60);
 /// How long a held report waits, once the work it waited on ended, for the
 /// turn that work starts.
 pub const WAKE_GRACE: Duration = Duration::from_secs(60);
+
+/// How often a turn's report looks whether the merge it waits on
+/// ([`leaving`]) was reported.
+const LEAVING_CHECK: Duration = Duration::from_millis(500);
+
+/// [`WAKE_GRACE`], or what a test shortens it to, in milliseconds.
+fn wake_grace() -> i64 {
+    static GRACE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    let grace =
+        GRACE.get_or_init(|| crate::test_time::or_env("CHASM_TEST_WAKE_GRACE_MS", WAKE_GRACE));
+    grace.as_millis() as i64
+}
 
 /// The reportable parts of one logical turn, checkpointed with the
 /// projection. A steer advances the turn ID without starting a new group.
@@ -349,7 +368,7 @@ pub(crate) fn hold_for_wake_up(
         let Some(due) = due else {
             continue;
         };
-        let until = (due.max(end.at_ms).max(now_ms)).saturating_add(WAKE_GRACE.as_millis() as i64);
+        let until = (due.max(end.at_ms).max(now_ms)).saturating_add(wake_grace());
         owed.wake = Wake::Pending {
             until_ms: match owed.wake {
                 Wake::Pending { until_ms } => until_ms.max(until),
@@ -426,9 +445,14 @@ fn asks(req: &Request) -> String {
 /// The key `reports` records a prompt reported on under.
 fn key(what: &What, action: ActionId) -> String {
     match what {
-        What::Ended { turn, .. } => format!("end:{action}:{}.{}", turn.run.0, turn.n),
+        What::Ended { turn, .. } => end_key(*turn, action),
         What::Waits { request, .. } => format!("request:{request}:{action}"),
     }
+}
+
+/// The key of the report of the end of `turn` on the prompt `action`.
+fn end_key(turn: TurnId, action: ActionId) -> String {
+    format!("end:{action}:{}.{}", turn.run.0, turn.n)
 }
 
 /// The report on `what` of the agent named `name`, whose session ID
@@ -520,11 +544,15 @@ struct Pending {
     /// The subjects of the commits the target gained, oldest first.
     subjects: Vec<String>,
     /// The worker's report: its last reply in the turn that ran the merge
-    /// from before that turn's first merge attempt, if that turn was
-    /// running and had one.
+    /// from before that turn's first merge attempt, if it had one.
     reply: Option<String>,
-    /// Its last reply in that turn since, if it differs.
+    /// Its last reply since, if it differs.
     later: Option<String>,
+    /// The worker is in the worktree, so the removal stops it.
+    inside: bool,
+    /// The keys of the worker's turn-end report to the parent, which this
+    /// report takes the place of.
+    ended: Vec<String>,
 }
 
 /// The merges waiting on their worktrees' removals, and the reply each
@@ -538,6 +566,24 @@ pub(crate) struct Merges {
     /// By the connection of the command that asked: the merges that landed
     /// whose removal it has yet to ask for.
     unremoved: Mutex<HashMap<ConnId, MergeNote>>,
+    /// The agents in worktrees whose merge landed and whose removal is to
+    /// follow, by the merge, until it is reported.
+    leaving: Mutex<HashMap<SessionId, ActionId>>,
+}
+
+/// Whether a merge that will report on `worker` as its worktree goes has
+/// yet to be reported.
+fn leaving(shared: &Shared, worker: SessionId) -> bool {
+    (shared.merges.leaving.lock().unwrap()).contains_key(&worker)
+}
+
+/// The merge `action` was reported, or no removal follows it: `worker`'s
+/// own reports wait for it no more.
+fn stays(shared: &Shared, worker: SessionId, action: ActionId) {
+    let mut leaving = shared.merges.leaving.lock().unwrap();
+    if leaving.get(&worker) == Some(&action) {
+        leaving.remove(&worker);
+    }
 }
 
 /// What an agent is told of its merge if the command that asked for it
@@ -624,6 +670,7 @@ pub(crate) fn removal_asked(shared: &Shared, conn: ConnId) {
 pub(crate) fn connection_closed(shared: &Shared, conn: ConnId) {
     let note = shared.merges.unremoved.lock().unwrap().remove(&conn);
     if let Some(note) = note {
+        stays(shared, note.worker, note.action);
         tell(shared, &note);
     }
 }
@@ -639,9 +686,9 @@ fn tell(shared: &Shared, note: &MergeNote) {
 }
 
 /// Notes that `worker` asked for a merge: the first it asked for in its
-/// running turn keeps that turn's last reply so far as its report.
+/// latest turn keeps that turn's last reply so far as its report.
 pub(crate) fn attempted(shared: &Shared, worker: SessionId) {
-    let Some((turn, reply)) = running(shared, worker) else {
+    let Some((turn, reply)) = snapshot(shared, worker).and_then(words) else {
         return;
     };
     let mut first = shared.merges.first.lock().unwrap();
@@ -713,34 +760,34 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
         ),
         (true, None) => format!("{name} merged into {into} at {at}"),
     };
-    // Read now: the removal ends the turn, and the reply with it.
-    let (reply, later) = match remove.then(|| running(shared, worker)).flatten() {
-        Some(now) => {
-            let first = shared.merges.first.lock().unwrap().get(&worker).cloned();
-            carried(first, now)
-        }
-        None => (None, None),
-    };
-    let pending = Pending {
+    let mut pending = Pending {
         action,
         worker,
         parent,
         name,
         merged,
         subjects,
-        reply,
-        later,
+        reply: None,
+        later: None,
+        inside: false,
+        ended: Vec::new(),
     };
     if !remove {
         return send_merge(shared, pending, "its worktree stays");
     }
+    // Read now: the removal cuts short a reply under way.
+    if let Some(now) = snapshot(shared, worker) {
+        pending.read(shared, now);
+    }
     let key = checkout(path);
-    shared
-        .merges
-        .pending
-        .lock()
-        .unwrap()
-        .insert(key.clone(), pending);
+    pending.inside = cwd_of(shared, worker).is_some_and(|cwd| checkout(&cwd).starts_with(&key));
+    if pending.inside {
+        (shared.merges.leaving.lock().unwrap()).insert(worker, action);
+    }
+    let replaced = (shared.merges.pending.lock().unwrap()).insert(key.clone(), pending);
+    if let Some(old) = replaced {
+        stays(shared, old.worker, old.action);
+    }
     let weak = Arc::downgrade(shared);
     let _ = thread::Builder::new()
         .name("chasmd-merge-report".into())
@@ -799,6 +846,30 @@ pub(crate) fn removed(shared: &Arc<Shared>, path: &Path, result: &ActResult) {
     else {
         return;
     };
+    let now = snapshot(shared, pending.worker);
+    let ended = now.as_ref().and_then(completed);
+    if let (ActResult::Done { .. }, Some(turn), true) = (result, ended, pending.inside) {
+        // It may have ended its turn since the merge landed.
+        let now = now.expect("its turn ended");
+        pending.ended = (now.owes.iter())
+            .filter(|(_, from)| *from == pending.parent)
+            .map(|(prompt, _)| end_key(turn, *prompt))
+            .collect();
+        pending.read(shared, now);
+        if reported(shared, &pending.ended) {
+            pending.later = None;
+        }
+    } else if let ActResult::Rejected { .. } = result {
+        // A worker that runs on reports its replies as its turn ends, and
+        // one stopped after its turn ended reports the last.
+        let runs = !now.is_some_and(|now| matches!(now.live.run, RunState::Ended { .. }));
+        if runs {
+            pending.reply = None;
+        }
+        if runs || ended.is_some() {
+            pending.later = None;
+        }
+    }
     let how = match result {
         ActResult::Done {
             created: Some(Created::Removed {
@@ -816,45 +887,70 @@ pub(crate) fn removed(shared: &Arc<Shared>, path: &Path, result: &ActResult) {
         }
         ActResult::Done { .. } => "worktree removed".to_owned(),
         ActResult::Rejected { reason } => {
-            // The worker runs on, and its turn-end report has its reply.
-            pending.reply = None;
-            pending.later = None;
             format!("its worktree wasn't removed: {}", refusal(reason))
         }
     };
     send_merge(shared, pending, &how);
 }
 
-/// What a merge's report carries of the turn `now` (its first ID and last
-/// reply) whose merge was done, `first` being the turn and reply recorded at
-/// the agent's first merge attempt: the reply from before that attempt, if
-/// it was in this turn, and the last one if it differs.
+impl Pending {
+    /// Takes what the report carries of the worker's words from `now`.
+    fn read(&mut self, shared: &Shared, now: crate::session::Snapshot) {
+        let first = (shared.merges.first.lock().unwrap())
+            .get(&self.worker)
+            .cloned();
+        (self.reply, self.later) = carried(first.map(|(_, reply)| reply), now.reply);
+    }
+}
+
+/// What a merge's report carries of its agent's words, `last` being its
+/// last reply and `first` the one it had at the first merge attempt of the
+/// turn that last attempted one: that one, and the last if it differs. A
+/// turn begun since, as by a prompt while the merge ran, doesn't replace it.
 fn carried(
-    first: Option<(TurnId, Option<String>)>,
-    now: (TurnId, Option<String>),
+    first: Option<Option<String>>,
+    last: Option<String>,
 ) -> (Option<String>, Option<String>) {
-    let (turn, last) = now;
     match first {
-        Some((seen, report)) if seen == turn => {
+        Some(report) => {
             let later = last.filter(|last| report.as_ref() != Some(last));
             (report, later)
         }
-        _ => (last, None),
+        None => (last, None),
     }
+}
+
+/// Whether there are `keys` and each was reported on.
+fn reported(shared: &Shared, keys: &[String]) -> bool {
+    let db = shared.db();
+    let told = |key: &String| {
+        db.query_row("SELECT 1 FROM reports WHERE key = ?1", [key], |_| Ok(()))
+            .is_ok()
+    };
+    !keys.is_empty() && keys.iter().all(told)
+}
+
+/// The latest turn of `now` if it completed and none runs.
+fn completed(now: &crate::session::Snapshot) -> Option<TurnId> {
+    (now.live.last_turn_end.as_ref())
+        .filter(|end| end.outcome == TurnOutcome::Completed {})
+        .map(|end| end.turn)
+}
+
+fn snapshot(shared: &Shared, session: SessionId) -> Option<crate::session::Snapshot> {
+    shared.engine().snapshot(&session.to_string()).ok()
+}
+
+/// The first ID and last reply of the latest turn of `now`, running or not.
+fn words(now: crate::session::Snapshot) -> Option<(TurnId, Option<String>)> {
+    Some((now.turn?, now.reply))
 }
 
 /// The first ID of `worker`'s turn, if one is running.
 pub(crate) fn turn(shared: &Shared, worker: SessionId) -> Option<TurnId> {
-    running(shared, worker).map(|(turn, _)| turn)
-}
-
-/// The first ID and last reply of `worker`'s turn, if one is running.
-fn running(shared: &Shared, worker: SessionId) -> Option<(TurnId, Option<String>)> {
-    let snapshot = shared.engine().snapshot(&worker.to_string()).ok()?;
-    if !matches!(snapshot.live.turn, TurnState::Running { .. }) {
-        return None;
-    }
-    Some((snapshot.turn?, snapshot.reply))
+    snapshot(shared, worker)
+        .filter(|now| matches!(now.live.turn, TurnState::Running { .. }))?
+        .turn
 }
 
 /// What a wake-up `session`'s agent arms now carries on: the prompts of
@@ -876,10 +972,29 @@ pub(crate) fn carry(shared: &Shared, session: SessionId) -> Option<crate::schedu
     })
 }
 
-/// Sends `pending`'s report, `how` saying what became of the worktree.
+/// Sends `pending`'s report, `how` saying what became of the worktree, on a
+/// thread of its own, so the action's caller isn't kept waiting. What it
+/// takes the place of is recorded with it, so neither goes without the
+/// other.
 fn send_merge(shared: &Arc<Shared>, pending: Pending, how: &str) {
     let text = merge_text(&pending, how);
-    send_later(shared, pending.action, pending.worker, pending.parent, text);
+    let shared = shared.clone();
+    let _ = thread::Builder::new()
+        .name("chasmd-merge-report".into())
+        .spawn(move || {
+            let Pending {
+                action,
+                worker,
+                parent,
+                ..
+            } = pending;
+            let mut keys = pending.ended;
+            keys.push(format!("merge:{action}"));
+            if let Err(e) = send_one(&shared, worker, parent, &keys, Some(&text)) {
+                eprintln!("chasmd: session {worker}: cannot report its merge: {e}");
+            }
+            stays(&shared, worker, action);
+        });
 }
 
 /// The report of `pending`, `how` saying what became of the worktree.
@@ -916,7 +1031,10 @@ fn merge_text(pending: &Pending, how: &str) -> String {
         text.push_str(&reply);
     }
     if let Some(later) = &pending.later {
-        text.push_str("\n\nIts last message, written after its first merge attempt:\n\n");
+        text.push_str(
+            "\n\nIts last message, written after its first merge attempt and before \
+             the merge was done:\n\n",
+        );
         // The report comes first: what follows gets what room it left.
         text.push_str(&match room {
             ..MIN_LATER => format!("(left out; read it with: {read})"),
@@ -930,26 +1048,6 @@ fn merge_text(pending: &Pending, how: &str) -> String {
 /// to rather than left out.
 const MIN_LATER: usize = 256;
 
-/// Sends `text`, the report of the merge `action`, to `parent` on a thread
-/// of its own, so the action's caller isn't kept waiting.
-fn send_later(
-    shared: &Arc<Shared>,
-    action: ActionId,
-    worker: SessionId,
-    parent: SessionId,
-    text: String,
-) {
-    let shared = shared.clone();
-    let _ = thread::Builder::new()
-        .name("chasmd-merge-report".into())
-        .spawn(move || {
-            let key = format!("merge:{action}");
-            if let Err(e) = send_one(&shared, worker, parent, &[key], Some(&text)) {
-                eprintln!("chasmd: session {worker}: cannot report its merge: {e}");
-            }
-        });
-}
-
 /// The agent that started `session`, if one did.
 fn parent_of(shared: &Shared, session: SessionId) -> Option<SessionId> {
     let parent: Option<String> = shared
@@ -962,6 +1060,19 @@ fn parent_of(shared: &Shared, session: SessionId) -> Option<SessionId> {
         .optional()
         .ok()??;
     parent?.parse().ok()
+}
+
+/// The directory `session` is in.
+fn cwd_of(shared: &Shared, session: SessionId) -> Option<PathBuf> {
+    let cwd: String = shared
+        .db()
+        .query_row(
+            "SELECT cwd FROM sessions WHERE session_id = ?1",
+            [session.to_string()],
+            |r| r.get(0),
+        )
+        .ok()?;
+    Some(cwd.into())
 }
 
 /// What a report calls the agent of the worktree at `path`.
@@ -1002,9 +1113,7 @@ impl Held {
                 (Wake::Maybe, Some((until, held))) if held.what == owed.what => {
                     Some(match held.wake {
                         // The work ended: the turn it starts is due.
-                        Wake::Pending { .. } => {
-                            now_ms.saturating_add(WAKE_GRACE.as_millis() as i64)
-                        }
+                        Wake::Pending { .. } => now_ms.saturating_add(wake_grace()),
                         Wake::No | Wake::Maybe => *until,
                     })
                 }
@@ -1018,6 +1127,11 @@ impl Held {
             }
         }
         send
+    }
+
+    /// Holds `owed` until `until_ms`.
+    fn hold(&mut self, owed: Owed, until_ms: i64) {
+        self.0.insert(owed.session, (until_ms, owed));
     }
 
     /// The held reports whose time has come by `now_ms`, released.
@@ -1065,6 +1179,10 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<Due>) {
                     crate::worktree::settle_merges(&shared, session);
                 }
                 for owed in ready {
+                    if matches!(owed.what, What::Ended { .. }) && leaving(&shared, owed.session) {
+                        held.hold(owed, now + LEAVING_CHECK.as_millis() as i64);
+                        continue;
+                    }
                     if let Err(e) = send(&shared, &owed) {
                         eprintln!("chasmd: session {}: cannot report: {e}", owed.session);
                     }
@@ -1705,6 +1823,8 @@ mod tests {
             subjects: subjects.iter().map(|s| (*s).to_owned()).collect(),
             reply: reply.map(str::to_owned),
             later: None,
+            inside: true,
+            ended: Vec::new(),
         }
     }
 
@@ -1718,11 +1838,11 @@ mod tests {
     fn a_merge_done_at_its_first_attempt_carries_the_reply_before_it() {
         let report = some("Fixed a; tests pass.");
         assert_eq!(
-            carried(Some((turn(1), report.clone())), (turn(1), report.clone())),
+            carried(Some(report.clone()), report.clone()),
             (report.clone(), None)
         );
         // No attempt recorded, as for a merge asked for outside chasm's view.
-        assert_eq!(carried(None, (turn(1), report.clone())), (report, None));
+        assert_eq!(carried(None, report.clone()), (report, None));
     }
 
     /// A failed attempt and the worker's words while it fixed it don't
@@ -1730,8 +1850,8 @@ mod tests {
     #[test]
     fn a_merge_retried_carries_the_report_from_before_its_first_attempt() {
         let (report, later) = carried(
-            Some((turn(1), some("Fixed a; tests pass."))),
-            (turn(1), some("Keeping main's text and adding mine.")),
+            Some(some("Fixed a; tests pass.")),
+            some("Keeping main's text and adding mine."),
         );
         assert_eq!(report.as_deref(), Some("Fixed a; tests pass."));
         assert_eq!(
@@ -1742,21 +1862,17 @@ mod tests {
         retried.later = later;
         assert!(merge_text(&retried, "worktree removed").ends_with(
             "Its last message before its first merge attempt:\n\nFixed a; tests pass.\n\n\
-             Its last message, written after its first merge attempt:\n\n\
+             Its last message, written after its first merge attempt and before \
+             the merge was done:\n\n\
              Keeping main's text and adding mine."
         ));
-        // An attempt in an earlier turn is not this turn's.
-        assert_eq!(
-            carried(Some((turn(1), some("old"))), (turn(2), some("new"))),
-            (some("new"), None)
-        );
     }
 
     /// With nothing written before its first attempt, the worker's later
     /// words are carried, labelled as later.
     #[test]
     fn a_merge_with_no_reply_before_its_first_attempt_carries_the_later_one() {
-        let (report, later) = carried(Some((turn(1), None)), (turn(1), some("Resolved it.")));
+        let (report, later) = carried(Some(None), some("Resolved it."));
         assert_eq!(
             (report.as_deref(), later.as_deref()),
             (None, Some("Resolved it."))
@@ -1766,13 +1882,11 @@ mod tests {
         let text = merge_text(&retried, "worktree removed");
         assert!(text.ends_with(
             "; worktree removed.\n\n\
-             Its last message, written after its first merge attempt:\n\nResolved it."
+             Its last message, written after its first merge attempt and before \
+             the merge was done:\n\nResolved it."
         ));
-        assert!(!text.contains("before"));
-        assert_eq!(
-            carried(Some((turn(1), None)), (turn(1), None)),
-            (None, None)
-        );
+        assert!(!text.contains("last message before"));
+        assert_eq!(carried(Some(None), None), (None, None));
     }
 
     /// The report keeps its room; the later message is cut, or left out,

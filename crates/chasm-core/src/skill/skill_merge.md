@@ -18,9 +18,11 @@ another agent asked for the merge, and use `--keep` if the user did.
    commit conventions.
 3. If the merge will remove the worktree, first write your report as a
    message: what was wrong, what changed, and what you verified with the
-   results. Removal stops you mid-command. Chasm forwards the message you
-   wrote before your first merge attempt to your parent agent, and your
-   last message after it if you retried.
+   results. Make it the last thing you write before the merge command:
+   Chasm sends your parent agent the one message before your first merge
+   attempt, with the news that the merge landed. Your last message after
+   that attempt, if any, follows it. Removal stops you mid-command, so
+   there is no turn afterwards to report in.
 4. Merge directly. Rely on the project's configured `pre_merge` hooks
    for merge checks. Don't run those checks separately.
 
@@ -37,9 +39,12 @@ another agent asked for the merge, and use `--keep` if the user did.
    `--no-verify` only if the project permits it.
    Stopping the command, or letting it time out, cancels the merge unless
    it is already landing. Give it a timeout long enough for the hooks and
-   the queue, or run it in the background. If a stopped merge landed
-   anyway, Chasm tells you with your next prompt. Run the command again
-   to merge, or to remove a worktree left behind.
+   the queue. Run it in the background only if a background command that
+   ends starts a new turn for you, so that you hear of a failure. Then end
+   your turn with one short line, and put nothing in it that your report
+   lacks. If a stopped merge landed anyway, Chasm tells you with your next
+   prompt. Run the command again to merge, or to remove a worktree left
+   behind.
 5. If the merge fails, address the cause and retry step 4.
 
    - If a check fails, investigate it. For a genuine failure, fix it and
