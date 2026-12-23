@@ -165,6 +165,26 @@ pub fn words(row: &AgentRow, now_ms: i64) -> Option<String> {
     }
 }
 
+/// What `row`'s time slot tells, in words as coarse as the slot, so they
+/// hold until it next changes: `last active 3h ago`, `working for 4m`.
+pub(super) fn activity(row: &AgentRow, now_ms: i64) -> Option<String> {
+    let since = |ms| match ago(ms, now_ms) {
+        now if now == "now" => None,
+        ago => Some(ago),
+    };
+    Some(match phase(row, now_ms)? {
+        Phase::Working { worked_ms } => format!("working for {}", run_time(worked_ms)),
+        Phase::Waiting { since_ms, .. } => since(since_ms).map_or_else(
+            || "waiting for you since just now".to_owned(),
+            |ago| format!("waiting for you for {ago}"),
+        ),
+        Phase::Quiet { ms, .. } => since(ms).map_or_else(
+            || "last active just now".to_owned(),
+            |ago| format!("last active {ago} ago"),
+        ),
+    })
+}
+
 /// When `row`'s time slot, or the time of a subagent at work under it,
 /// next reads differently after `now_ms`. A duration keeps a second unit
 /// (e.g. `1h 3m`) where an age shows only the largest one (`1h`).

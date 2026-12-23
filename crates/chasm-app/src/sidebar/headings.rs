@@ -1177,6 +1177,27 @@ pub(super) fn snoozed_heading(focus: &FocusModel, cx: &Ctx) -> Stateful<Div> {
     )
 }
 
+/// When snoozed `row` wakes, briefly for its row and in words with its last
+/// activity for its hover.
+fn snooze_words(row: &AgentRow, now: &chrono::DateTime<chrono::Local>) -> (String, String) {
+    let now_ms = now.timestamp_millis();
+    let (until, tip) = match &row.disposition {
+        Some(Disposition::Snoozed { until, .. }) => (
+            match until {
+                SnoozeUntil::Deadline { at_ms } => wakes_in(*at_ms, now_ms),
+                SnoozeUntil::UntilNeeded {} => "until needed".to_owned(),
+                SnoozeUntil::UntilWoken {} => "until woken".to_owned(),
+            },
+            menu::snoozed_until(until, now),
+        ),
+        _ => ("until needed".to_owned(), "Snoozed".to_owned()),
+    };
+    match clock::activity(row, now_ms) {
+        Some(activity) => (until, format!("{tip} · {activity}")),
+        None => (until, tip),
+    }
+}
+
 /// A snoozed session, under the list: a click opens it, its buttons wake
 /// it or open its menu.
 pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
@@ -1188,17 +1209,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
     let id = row.id;
     let on_select = cx.on_event.clone();
     let on_wake = cx.on_event.clone();
-    let (until, tip) = match &row.disposition {
-        Some(Disposition::Snoozed { until, .. }) => (
-            match until {
-                SnoozeUntil::Deadline { at_ms } => wakes_in(*at_ms, cx.now_ms),
-                SnoozeUntil::UntilNeeded {} => "until needed".to_owned(),
-                SnoozeUntil::UntilWoken {} => "until woken".to_owned(),
-            },
-            menu::snoozed_until(until, &now),
-        ),
-        _ => ("until needed".to_owned(), "Snoozed".to_owned()),
-    };
+    let (until, tip) = snooze_words(row, &now);
     let tip = SharedString::from(tip);
     let group_name = SharedString::from(format!("zz-{id}"));
     let actions = cx.props.lists_current.then(|| {
@@ -1220,6 +1231,13 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
     let stop = row.stop.as_ref().map(|s| {
         let (label, color) = menu::stop_tag(s);
         covered(time_label(label.to_owned(), color))
+    });
+    // Without a hover of its own, as the row's tells it.
+    let time = clock::slot(row, cx.now_ms).map(|slot| {
+        covered(div().flex_none().child(time_slot(
+            SharedString::from(format!("time-{id}")),
+            clock::Slot { tip: None, ..slot },
+        )))
     });
     let branch = row
         .worktree
@@ -1245,6 +1263,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
                 .child(SharedString::from(branch)),
         )
         .child(div().flex_1())
+        .child(time_label(until, style::faint()))
         .child(harness_mark(row.harness, selected));
     let frame = div()
         .id(SharedString::from(format!("snoozed-{id}")))
@@ -1276,9 +1295,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
                 ))
                 .child(title(row.title.clone()).text_color(style::text()))
                 .children(stop)
-                .child(covered(
-                    time_label(until, style::faint()).ty(style::ty::CAPTION),
-                ))
+                .children(time)
                 .children(actions),
         )
         .child(l2)
@@ -1296,4 +1313,62 @@ pub(super) fn worktree_label(focus: &FocusModel, worktree: &WorktreeRef) -> Opti
         .iter()
         .find(|w| w.path == worktree.path)
         .map(|w| w.label.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::{SessionStatus, TurnClock};
+
+    use super::*;
+    use crate::sidebar::menu::tests::row;
+
+    const HOUR: i64 = 3_600_000;
+
+    fn snoozed(row: AgentRow, until: SnoozeUntil, since_ms: i64) -> AgentRow {
+        AgentRow {
+            disposition: Some(Disposition::Snoozed { until, since_ms }),
+            ..row
+        }
+    }
+
+    #[test]
+    fn a_snoozed_row_keeps_its_age_and_says_how_the_snooze_ends() {
+        let now = local_now();
+        let now_ms = now.timestamp_millis();
+        let mut idle = row(SessionStatus::Idle {});
+        idle.last_activity_ms = now_ms - 50 * HOUR;
+        let deadline = SnoozeUntil::Deadline {
+            at_ms: now_ms + 3 * HOUR,
+        };
+        for (until, brief) in [
+            (deadline, "wakes in 3h"),
+            (SnoozeUntil::UntilNeeded {}, "until needed"),
+            (SnoozeUntil::UntilWoken {}, "until woken"),
+        ] {
+            // Snoozed a minute ago, which is no activity.
+            let row = snoozed(idle.clone(), until, now_ms - 60_000);
+            let slot = clock::slot(&row, now_ms);
+            assert_eq!(slot.as_ref().unwrap().text, "2d");
+            assert_eq!(slot, clock::slot(&idle, now_ms));
+            let words = format!("{} · last active 2d ago", menu::snoozed_until(&until, &now));
+            assert_eq!(snooze_words(&row, &now), (brief.to_owned(), words));
+        }
+    }
+
+    #[test]
+    fn an_agent_at_work_while_snoozed_shows_its_turns_clock() {
+        let now = local_now();
+        let now_ms = now.timestamp_millis();
+        let mut working = row(SessionStatus::Working {});
+        working.clock = Some(TurnClock::Working {
+            since_ms: now_ms - 4 * 60_000,
+            prior_ms: 0,
+        });
+        let row = snoozed(working.clone(), SnoozeUntil::UntilWoken {}, now_ms);
+        assert_eq!(clock::slot(&row, now_ms), clock::slot(&working, now_ms));
+        assert_eq!(
+            snooze_words(&row, &now).1,
+            "Snoozed until you wake it · working for 4m"
+        );
+    }
 }

@@ -36,7 +36,7 @@ use crate::text_size::TextSize;
 use crate::workspace::Selection;
 
 /// The longest the sidebar goes without a redraw while nothing else
-/// changes it, so its other minute-grained times ("in 2h") stay current.
+/// changes it, so its other minute-grained times ("wakes in 2h") stay current.
 const CLOCK: Duration = Duration::from_secs(30);
 
 /// What the sidebar shows of the shell besides its own hover and scroll.
@@ -958,6 +958,7 @@ impl Render for SidebarView {
         }
         let now_ms = sidebar::now_ms();
         let wake = (focus.shown_agents())
+            .chain(focus.shown_snoozed().map(|(_, a)| a))
             .filter_map(|a| sidebar::clock::next_change(a, now_ms))
             .chain(
                 (inputs.ops.values())

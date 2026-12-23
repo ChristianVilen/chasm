@@ -1706,17 +1706,17 @@ pub fn ago(ms: i64, now_ms: i64) -> String {
     }
 }
 
-/// When a snooze ends, briefly: in 5m, in 3h, in 2d.
+/// When a snooze ends, briefly: wakes in 5m, wakes in 3h, wakes in 2d.
 pub fn wakes_in(at_ms: i64, now_ms: i64) -> String {
     if at_ms <= now_ms {
         return "waking".to_owned();
     }
-    // Rounded up: "in 1m" until it ends, never "now".
+    // Rounded up: "wakes in 1m" until it ends, never "now".
     let minutes = (at_ms - now_ms + 59_999) / 60_000;
     match minutes {
-        m if m < 60 => format!("in {m}m"),
-        m if m < 1440 => format!("in {}h", m / 60),
-        m => format!("in {}d", m / 1440),
+        m if m < 60 => format!("wakes in {m}m"),
+        m if m < 1440 => format!("wakes in {}h", m / 60),
+        m => format!("wakes in {}d", m / 1440),
     }
 }
 
