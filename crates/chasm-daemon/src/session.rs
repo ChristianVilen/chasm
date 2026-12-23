@@ -168,6 +168,7 @@ enum Msg {
         limit: usize,
         reply: Sender<Result<Vec<(ItemSeq, Item)>, String>>,
     },
+    UserMessages(Sender<Result<Vec<Item>, String>>),
     Live(Sender<Result<Snapshot, String>>),
     /// Decode every run whose end is recorded, report the facts, answer
     /// whether the decoding failed, and exit if nothing keeps the actor.
@@ -696,6 +697,12 @@ impl Engine {
             limit,
             reply,
         })?
+    }
+
+    /// The user messages among the session's [`Self::timeline`], without
+    /// reading the rest of it.
+    pub(crate) fn user_messages(&self, session: &str) -> Result<Vec<Item>, String> {
+        self.ask(session, Msg::UserMessages)?
     }
 
     /// Projects every run of the session whose end is recorded and reports
@@ -1331,6 +1338,9 @@ impl Actor {
                 reply,
             } => {
                 let _ = reply.send(self.timeline(after, limit));
+            }
+            Msg::UserMessages(reply) => {
+                let _ = reply.send(self.user_messages());
             }
             Msg::Mcp(run, servers) => self.publish.mcp = Some((run, servers)),
             Msg::Live(reply) => {
@@ -2403,17 +2413,29 @@ impl Actor {
         self.commit();
         self.cache()?;
         let cache = self.cache.as_ref().unwrap();
-        // What isn't committed yet: items final since the last commit and
-        // items that may still change.
-        let newer = self
-            .in_flight
+        let newer = (self.uncommitted())
+            .filter(|(seq, _)| after.is_none_or(|after| *seq > after))
+            .collect();
+        cache::items(cache, &self.session, after, limit, PAGE_BYTES, newer)
+    }
+
+    fn user_messages(&mut self) -> Result<Vec<Item>, String> {
+        self.catch_up()?;
+        self.commit();
+        self.cache()?;
+        let cache = self.cache.as_ref().unwrap();
+        let found = cache::user_messages(cache, &self.session, self.uncommitted().collect())?;
+        Ok(found.into_iter().map(|(_, item)| item).collect())
+    }
+
+    /// What isn't committed yet, the newest last: items final since the last
+    /// commit and items that may still change.
+    fn uncommitted(&self) -> impl Iterator<Item = (ItemSeq, &Item)> {
+        self.in_flight
             .iter()
             .flat_map(|c| c.rows.iter().map(|(seq, item)| (*seq, item)))
             .chain(self.pending.iter().map(|(seq, item)| (*seq, item)))
             .chain(self.projector().open_items())
-            .filter(|(seq, _)| after.is_none_or(|after| *seq > after))
-            .collect();
-        cache::items(cache, &self.session, after, limit, PAGE_BYTES, newer)
     }
 }
 

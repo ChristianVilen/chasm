@@ -22,7 +22,7 @@ use std::thread;
 use std::time::Duration;
 
 use chasm_model::reducer::ItemSeq;
-use chasm_model::{Item, RunSeq, ScopeId};
+use chasm_model::{Item, ItemBody, RunSeq, ScopeId};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub const CACHE_FILE: &str = "cache.sqlite";
@@ -228,6 +228,35 @@ pub fn items(
         }
     }
     Ok(page)
+}
+
+/// Every user message of the session in timeline order, the actor's newer
+/// rows taking precedence as in [`items`], without reading the others: only
+/// a user message's ID starts with `user:` ([`chasm_model::ItemId::user`]).
+pub fn user_messages(
+    conn: &Connection,
+    session: &str,
+    newer: BTreeMap<ItemSeq, &Item>,
+) -> Result<Vec<(ItemSeq, Item)>, String> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT seq, item FROM timeline_items INDEXED BY timeline_items_id \
+             WHERE session_id = ?1 AND item_id >= 'user:' AND item_id < 'user;'",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut rows = ItemRows(stmt.query([session]).map_err(|e| e.to_string())?);
+    let mut found = BTreeMap::new();
+    while let Some(row) = rows.next_row()? {
+        if !newer.contains_key(&row.seq) {
+            found.insert(row.seq, row.decode()?);
+        }
+    }
+    for (seq, item) in newer {
+        if matches!(item.body, ItemBody::UserMessage { .. }) {
+            found.insert(seq, item.clone());
+        }
+    }
+    Ok(found.into_iter().collect())
 }
 
 /// Read committed items of one scope before `before`, newest first.
@@ -528,7 +557,7 @@ fn commit(
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
+    use chasm_model::{ItemId, ItemStatus};
 
     use super::*;
 
@@ -646,6 +675,57 @@ mod tests {
         assert_eq!(read(3, usize::MAX).unwrap(), all);
         assert_eq!(read(4, two + bytes(&third)).unwrap(), all);
         assert!(read(4, usize::MAX).is_err());
+    }
+
+    /// The user messages are those [`items`] has, a newer row in place of
+    /// the one it replaces, and no other item is decoded.
+    #[test]
+    fn user_messages_are_the_timelines_without_reading_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CACHE_FILE);
+        let writer = Writer::spawn(open(&path, "1").unwrap());
+        let at = Checkpoint {
+            run: RunSeq(1),
+            offset: 0,
+            ended: false,
+            state: "{}".into(),
+        };
+        let mut note = item(3);
+        note.id = ItemId::fork_note();
+        note.body = ItemBody::Reasoning { text: "hm".into() };
+        // Their IDs don't sort as they came.
+        let rows = vec![
+            (ItemSeq(0), item(7)),
+            (ItemSeq(1), item(5)),
+            (ItemSeq(2), note.clone()),
+            (ItemSeq(3), item(6)),
+        ];
+        let done = writer.commit("S", Arc::new(rows), at.clone(), true);
+        done.recv().unwrap().unwrap();
+        let other = writer.commit("T", Arc::new(vec![(ItemSeq(0), item(1))]), at, true);
+        other.recv().unwrap().unwrap();
+        let db = open_reader(&path).unwrap();
+        let (changed, late) = (item(8), item(9));
+        let newer = || {
+            BTreeMap::from([
+                (ItemSeq(1), &changed),
+                (ItemSeq(3), &note),
+                (ItemSeq(4), &late),
+            ])
+        };
+        for newer in [BTreeMap::new(), newer()] {
+            let mut all = items(&db, "S", None, 10, usize::MAX, newer.clone()).unwrap();
+            all.retain(|(_, i)| matches!(i.body, ItemBody::UserMessage { .. }));
+            assert_eq!(user_messages(&db, "S", newer).unwrap(), all);
+        }
+        drop((db, writer));
+        let db = open(&path, "1").unwrap();
+        db.execute(
+            "UPDATE timeline_items SET item = 'invalid' WHERE seq = 2",
+            [],
+        )
+        .unwrap();
+        assert_eq!(user_messages(&db, "S", newer()).unwrap().len(), 3);
     }
 
     #[test]

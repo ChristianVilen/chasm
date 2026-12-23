@@ -29,7 +29,7 @@ use chasm_catalog::{Catalog, Tools};
 use chasm_model::{Hunk, ItemBody, ScopeId, SessionId};
 use chasm_protocol::{
     ChangeScope, ChangedFile, Changes, FetchBody, FetchError, FetchReq, FilePatch,
-    MAX_CHANGED_FILES, Rejection, TurnSummary, WorktreeRef,
+    MAX_CHANGED_FILES, TurnSummary, WorktreeRef,
 };
 use chasm_worktree::history;
 
@@ -744,12 +744,8 @@ struct Turn {
 /// `session`'s turns, oldest first.
 fn turns(shared: &Shared, session: SessionId) -> Result<Vec<Turn>, FetchError> {
     let id = session.to_string();
-    let items = crate::fork::timeline(shared, &id).map_err(|e| match e {
-        Rejection::NotFound {} => FetchError::NotFound {},
-        other => FetchError::Internal {
-            message: format!("{other:?}"),
-        },
-    })?;
+    let items =
+        (shared.engine().user_messages(&id)).map_err(|message| FetchError::Internal { message })?;
     let starts: HashMap<String, Recorded> = crate::checkpoints::turn_starts(&shared.db(), &id)
         .map_err(|e| FetchError::Internal {
             message: e.to_string(),
