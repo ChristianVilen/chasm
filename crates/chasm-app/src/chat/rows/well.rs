@@ -128,6 +128,10 @@ impl ChatView {
     /// its end first if `bottom`, and sideways if wider than the card. The
     /// wheel moves it along the axis it moves most on; the transcript
     /// takes the wheel once the well can't move further that way.
+    ///
+    /// The well scrolls as far as its children reach, so one that lays them
+    /// out in a row must align them to its start: stretched, they are no
+    /// taller than the well, and what overflows them can't be scrolled to.
     pub(in crate::chat) fn capped(
         &mut self,
         key: &RowKey,

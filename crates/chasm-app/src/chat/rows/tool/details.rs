@@ -51,6 +51,9 @@ impl ChatView {
                 Some(
                     well()
                         .flex()
+                        // As tall as its text, not the well, which scrolls
+                        // down it.
+                        .items_start()
                         .gap(style::space::S6)
                         .when(!permission_denied(self.harness(), result), |d| {
                             d.child(

@@ -396,6 +396,101 @@ fn a_long_edit_line_scrolls_sideways(cx: &mut TestAppContext) {
     assert_eq!(wide.offset().y, -max.y);
 }
 
+/// All of a long command can be read in its card's well, while it runs and
+/// after, by wheel notches and by a trackpad's gesture, wherever in the
+/// well the pointer is; past its end a new gesture moves the transcript.
+#[gpui::test]
+fn a_long_command_scrolls_in_its_well(cx: &mut TestAppContext) {
+    use chasm_model::{ItemStatus, ToolKind, ToolOutcome, ToolResult};
+    use gpui::TouchPhase::{Ended, Moved, Started};
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+    let chat = chats[0].clone();
+    let command: String = (1..=50).map(|n| format!("echo {n}\n")).collect();
+    let bash = |n: u64, output: Option<&str>| {
+        let status = if output.is_some() {
+            ItemStatus::Complete
+        } else {
+            ItemStatus::Streaming
+        };
+        let mut row = reply(n, "", status);
+        row.item.body = ItemBody::ToolCall {
+            tool: ToolKind::Bash,
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": command }),
+            result: output.map(|output| ToolResult {
+                outcome: ToolOutcome::Success,
+                preview: output.into(),
+                full: None,
+                patch: Vec::new(),
+                exit_code: Some(0),
+            }),
+            ended_ms: None,
+            live_tail: None,
+        };
+        row
+    };
+    for (seq, output) in [(1, None), (2, Some("")), (3, Some("done\n"))] {
+        let call = bash(1, output);
+        let key = RowKey::Run(ScopeId::Main {}, call.item.id.clone());
+        // Enough after it that the transcript scrolls.
+        let rows = std::iter::once(call)
+            .chain((2..40).map(|n| reply(n, "after", ItemStatus::Complete)))
+            .collect();
+        serve_timeline(cx, seq, rows);
+        chat.update(cx, |chat, cx| {
+            if seq == 1 {
+                chat.toggle(key.clone(), cx);
+            }
+            chat.list.scroll_by(px(-10000.));
+        });
+        find::tests::frames(cx);
+        let well = chat.read_with(cx, |chat, _| {
+            chat.wells[&(key.clone(), rows::Well::Input)].clone()
+        });
+        let max = well.max_offset().y;
+        // Fifty lines, far more than the well is tall.
+        assert!(max > well.bounds().size.height, "{output:?}: {max:?}");
+        let bounds = well.bounds();
+        let send = |cx: &mut VisualTestContext, position, delta, touch_phase| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta,
+                touch_phase,
+                ..Default::default()
+            });
+            find::tests::frames(cx);
+        };
+        let pixels = |dy: f32| gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy)));
+        let copy = cx.debug_bounds("copy-input").expect("copy-input").center();
+        let dollar = bounds.origin + gpui::point(px(12.), px(14.));
+        for at in [bounds.center(), dollar, copy] {
+            well.set_offset(gpui::Point::default());
+            find::tests::frames(cx);
+            let notch = gpui::ScrollDelta::Lines(gpui::point(0., -3.));
+            send(cx, at, notch, Moved);
+            let notched = well.offset().y;
+            assert!(notched < px(0.), "{output:?}: no notch at {at:?}");
+            send(cx, at, pixels(0.), Started);
+            send(cx, at, pixels(-40.), Moved);
+            assert_eq!(well.offset().y, notched - px(40.), "{output:?}: {at:?}");
+            send(cx, at, pixels(-10000.), Moved);
+            send(cx, at, pixels(0.), Ended);
+            assert_eq!(well.offset().y, -max);
+        }
+        let top = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| {
+                format!("{:?}", chat.list.logical_scroll_top())
+            })
+        };
+        let before = top(cx);
+        send(cx, bounds.center(), pixels(0.), Started);
+        send(cx, bounds.center(), pixels(-60.), Moved);
+        send(cx, bounds.center(), pixels(0.), Ended);
+        assert_ne!(top(cx), before, "{output:?}: the transcript didn't scroll");
+    }
+}
+
 /// What each kind of tool card draws as selectable paragraphs is what
 /// find searches: the same keys, with the same text, as
 /// [`ChatView::tool_paragraphs`] numbers them, bar a diff's rows.
