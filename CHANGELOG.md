@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.10 (2026-12-25)
+
 - New: [Put your own items in the status bar](https://chasm.raine.dev/status-bar/), such as a server's state with a CPU graph. Ask an agent for one or write a small program in `~/.config/chasm/statusbar/`.
 - New: [Choose what is in the status bar and in which order](https://chasm.raine.dev/status-bar/#choosing-what-is-in-the-bar) in Settings → Status bar, or with `status_bar.left` and `status_bar.right`.
 - New: [Continue a conversation in a worktree](https://chasm.raine.dev/worktrees/#moving-a-session-to-a-worktree). Ask the agent to, choose “Move to worktree…” in the session menu or run `chasm agent move`. The conversation, draft and queued prompts move along, and uncommitted changes can too.
