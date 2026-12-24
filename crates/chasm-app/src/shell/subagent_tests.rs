@@ -62,7 +62,7 @@ fn shown_with(
     (shell, cx)
 }
 
-fn show_loose(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) {
+pub(super) fn show_loose(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) {
     shell.update(cx, |shell, cx| {
         shell.show_loose(Selection::Agent(id(n)), cx)
     });

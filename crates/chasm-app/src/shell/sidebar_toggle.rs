@@ -225,8 +225,8 @@ pub(super) mod tests {
         assert!(parked, "the selected pane takes the keys");
 
         // Keys already in the main area stay there.
-        let elsewhere = cx.update(|_, cx| cx.focus_handle());
-        cx.update(|window, cx| window.focus(&elsewhere, cx));
+        shell.update_in(cx, |shell, window, cx| shell.toggle_changes(window, cx));
+        cx.run_until_parked();
         let moved = shell.update_in(cx, |shell, window, cx| {
             shell.set_sidebar_hidden(false, window, cx);
             shell.focus_selected = false;

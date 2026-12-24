@@ -1737,12 +1737,16 @@ pub(super) mod tests {
         };
 
         // With a terminal focused, the keys size the terminal alone.
-        shell.update_in(cx, |shell, window, cx| {
-            let handle = shell.terminals[&id].pane.focus_handle(cx);
-            window.focus(&handle, cx);
-        });
-        press(cx, Some(true));
-        press(cx, Some(true));
+        // Not drawn, the terminal loses the focus with each frame.
+        let press_in_terminal = |cx: &mut VisualTestContext, larger: Option<bool>| {
+            shell.update_in(cx, |shell, window, cx| {
+                let handle = shell.terminals[&id].pane.focus_handle(cx);
+                window.focus(&handle, cx);
+                shell.step_size(larger, window, cx);
+            });
+        };
+        press_in_terminal(cx, Some(true));
+        press_in_terminal(cx, Some(true));
         cx.run_until_parked();
         assert_eq!(font(cx), (base.0 + gpui::px(2.), base.1));
         let (text, terminal, hint) = shell.read_with(cx, |shell, _| {
@@ -1752,13 +1756,13 @@ pub(super) mod tests {
         assert_eq!((text, terminal), (0, 2));
         assert_eq!(hint.as_deref(), Some("Terminal size 14pt"));
 
-        press(cx, Some(false));
+        press_in_terminal(cx, Some(false));
         cx.run_until_parked();
         assert_eq!(font(cx), (base.0 + gpui::px(1.), base.1));
-        press(cx, None);
+        press_in_terminal(cx, None);
         cx.run_until_parked();
         assert_eq!(font(cx), base);
-        press(cx, Some(true));
+        press_in_terminal(cx, Some(true));
 
         // Without one, they size the UI's text and leave terminals be.
         shell.update_in(cx, |shell, window, cx| {

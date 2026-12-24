@@ -13,7 +13,7 @@ pub(super) enum Start {
     Loose,
 }
 
-fn agent(n: u8, status: SessionStatus) -> Row {
+pub(super) fn agent(n: u8, status: SessionStatus) -> Row {
     of("work", session(n, "/repo", Some("p"), status))
 }
 
@@ -169,7 +169,7 @@ pub(super) fn workspace(cx: &mut VisualTestContext, layout: WorktreeLayout) {
     cx.run_until_parked();
 }
 
-fn placement(cx: &mut VisualTestContext) -> (Created, WorktreeLayout) {
+pub(super) fn placement(cx: &mut VisualTestContext) -> (Created, WorktreeLayout) {
     let (window, pane, session) = (id(10), id(11), id(2));
     let mut layout = WorktreeLayout::new(repo(), LayoutRev(2));
     layout
@@ -193,7 +193,7 @@ pub(super) fn created(cx: &mut VisualTestContext, start: Start, action: ActionId
     ack(cx, action, done(Some(result)));
 }
 
-fn index(cx: &mut VisualTestContext, snapshot: bool, rows: Vec<Row>) {
+pub(super) fn index(cx: &mut VisualTestContext, snapshot: bool, rows: Vec<Row>) {
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| {
         let index = hub.handle(&Topic::Index {}).unwrap();

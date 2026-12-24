@@ -1908,6 +1908,29 @@ mod in_the_shell {
         assert!(!has_keys(&shell, cx));
     }
 
+    /// The changes panel takes the place of the page that has the keys, and
+    /// its keys go on working with a chat selected under it.
+    #[gpui::test]
+    fn the_changes_panels_key_works_from_a_page(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        crate::shell::covered_keys_tests::bind(cx);
+        load(&browser, cx);
+        cx.update(|window, cx| browser.update(cx, |b, cx| b.focus(window, cx)));
+        cx.run_until_parked();
+        assert!(has_keys(&shell, cx));
+        for wanted in [true, false, true] {
+            cx.simulate_keystrokes(crate::shell::covered_keys_tests::MAXIMISE);
+            settle(cx);
+            assert_eq!(shell.read_with(cx, |s, _| s.changes_maximised()), wanted);
+            // As when an overlay closes: what is covered doesn't take them.
+            shell.update(cx, |s, cx| {
+                s.focus_selected = true;
+                cx.notify();
+            });
+            settle(cx);
+        }
+    }
+
     /// A page held still to mark an area keeps its size.
     #[gpui::test]
     fn a_page_being_marked_is_not_maximised(cx: &mut TestAppContext) {

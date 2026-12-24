@@ -275,17 +275,15 @@ fn the_feedback_field_keeps_the_keys_from_the_selected_chat(cx: &mut TestAppCont
         provider: "ask-1".into(),
         run: chasm_model::RunSeq(1),
     };
-    chat.update_in(cx, |chat, window, cx| {
-        chat.open_feedback(&request, window, cx)
-    });
-    shell.update(cx, |shell, cx| {
+    // No request is open, so the field isn't drawn: a frame would take the
+    // keys from it.
+    shell.update_in(cx, |shell, window, cx| {
+        chat.update(cx, |chat, cx| chat.open_feedback(&request, window, cx));
         shell.focus_selected = true;
-        cx.notify();
+        shell.focus_selection(window, cx);
+        assert!(!shell.focus_selected);
+        assert!(chat.read(cx).feedback_focused(window, cx));
     });
-    cx.run_until_parked();
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    assert!(cx.update(|window, cx| chat.read(cx).feedback_focused(window, cx)));
 }
 
 /// With the keys, the panel steps back from the file a link opened to

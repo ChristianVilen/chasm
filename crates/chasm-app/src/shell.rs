@@ -21,6 +21,8 @@ mod command_popup;
 mod commands;
 mod config_banner;
 mod context_menu;
+#[cfg(test)]
+mod covered_keys_tests;
 mod crash_banner;
 mod debug_info;
 #[cfg(target_os = "linux")]
@@ -468,6 +470,9 @@ pub struct Shell {
     window_visible: bool,
     /// The selection takes focus once its view exists.
     focus_selected: bool,
+    /// What had the keys until it was no longer drawn, while the shell has
+    /// them in its place.
+    lost_focus: Option<gpui::WeakFocusHandle>,
     focus: FocusHandle,
     /// A `NewSession` on its way, kept for a possible profile retry.
     new_agent: Option<(ActionId, Action, AgentIntent)>,
@@ -919,6 +924,7 @@ impl Shell {
             }
         })
         .detach();
+        cx.on_focus_lost(window, Self::focus_lost).detach();
         let prefix_focus = cx.focus_handle();
         // Focus went elsewhere: a click, or the window's own doing.
         cx.on_blur(&prefix_focus, window, |this, window, cx| {
@@ -1033,6 +1039,7 @@ impl Shell {
             window_active: window.is_window_active(),
             window_visible: crate::dev_control::shown(window),
             focus_selected: false,
+            lost_focus: None,
             focus,
             new_agent: None,
             worktree_retry: None,
@@ -3765,6 +3772,43 @@ impl Shell {
         }
     }
 
+    /// What had focus isn't drawn any more: covered, scrolled away or gone.
+    /// gpui would send the keys past the shell, whose shortcuts would do
+    /// nothing, so the shell takes them, or the changes panel if it covers
+    /// the tabs.
+    fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lost = window.focused(cx);
+        let before = self.lost_focus.as_ref().and_then(|f| f.upgrade());
+        window.focus(&self.focus, cx);
+        // Given the keys again and still not drawn, it asks for no more
+        // frames, which would give them once more.
+        let again = lost.is_some() && lost == before;
+        self.lost_focus = lost.map(|f| f.downgrade());
+        if again {
+            return;
+        }
+        if self.changes_maximised() {
+            self.focus_selected = true;
+        }
+        // A notification while the window draws asks for no frame.
+        cx.defer_in(window, |_, _, cx| cx.notify());
+    }
+
+    /// Gives the keys back to what lost them by not being drawn, as a field
+    /// scrolled out of view, once it is drawn again and nothing else took
+    /// them.
+    fn return_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lost = self.lost_focus.as_ref().and_then(|f| f.upgrade());
+        let Some(lost) = lost.filter(|_| self.focus.is_focused(window)) else {
+            self.lost_focus = None;
+            return;
+        };
+        if !self.holds_focus() && self.focus.contains(&lost, window) {
+            self.lost_focus = None;
+            window.focus(&lost, cx);
+        }
+    }
+
     /// Gives focus to the selection once, when its view exists.
     fn focus_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The popup and the armed prefix keep focus until they're done.
@@ -3799,6 +3843,18 @@ impl Shell {
             self.focus_selected = false;
             let handle = open.view.focus_handle(cx);
             return window.focus(&handle, cx);
+        }
+        // What's selected is covered: the changes panel over it takes the
+        // keys instead, unless something in it has them.
+        if self.changes_maximised()
+            && let Some(changes) = self.shown_changes()
+        {
+            let handle = changes.focus_handle(cx);
+            self.focus_selected = false;
+            if !handle.contains_focused(window, cx) {
+                window.focus(&handle, cx);
+            }
+            return;
         }
         // What's selected is covered: its browser takes the keys instead.
         if let Some(browser) = self.maximised_browser().cloned() {
@@ -4883,6 +4939,10 @@ impl Shell {
         }
         self.reopen_kept_changes(window, cx);
         self.focus_selection(window, cx);
+        if self.lost_focus.is_some() {
+            // Once this frame is drawn.
+            cx.defer_in(window, Self::return_lost_focus);
+        }
         let restart_cover = self.restart_cover(window, cx);
         let selected = self.selected();
         let state = self.hub.read(cx).state();
