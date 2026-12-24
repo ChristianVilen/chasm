@@ -237,10 +237,20 @@ impl Row {
     }
 
     /// Whether some of its commits are known not to be: its pull request
-    /// isn't merged, or HEAD isn't in the base branch.
+    /// isn't merged, HEAD isn't in the base branch, or only its own branch
+    /// has them.
     fn unmerged(&self) -> bool {
-        let merge = self.inspection.ready().and_then(|i| i.merge.as_ref());
-        merge.is_some_and(|m| !m.published() && (m.pr.is_some() || m.in_base == Some(false)))
+        let Some(check) = self.inspection.ready() else {
+            return false;
+        };
+        let known = |m: &chasm_protocol::MergeEvidence| m.pr.is_some() || m.in_base == Some(false);
+        !self.published() && (check.unpushed_count > 0 || check.merge.as_ref().is_some_and(known))
+    }
+
+    /// Whether its branch may be chosen to go with all the others: it has
+    /// one, and its full check says what goes with it.
+    fn branch_known(&self) -> bool {
+        self.c.branch.is_some() && self.inspection.ready().is_some()
     }
 
     /// What it is called: its branch, or its folder without one.
@@ -809,35 +819,54 @@ impl Cleanup {
         self.shown().filter(|(_, r)| r.selected)
     }
 
-    /// How many branches go with the selected worktrees, and of how many.
+    /// How many branches go with the selected worktrees, and of how many
+    /// that can be chosen together: one still being checked counts only if
+    /// it goes.
     fn branches(&self) -> (usize, usize) {
-        let with = || self.selected().filter(|(_, r)| r.c.branch.is_some());
-        (
-            with().filter(|(_, r)| r.delete_branch).count(),
-            with().count(),
-        )
+        let goes = |r: &Row| r.c.branch.is_some() && r.delete_branch;
+        let count = |f: &dyn Fn(&Row) -> bool| self.selected().filter(|(_, r)| f(r)).count();
+        (count(&goes), count(&|r| goes(r) || r.branch_known()))
     }
 
-    /// Whether the choice for all branches has any to change: one to keep,
-    /// or a published one to delete.
-    fn can_toggle_branches(&self) -> bool {
-        self.branches().0 > 0
-            || (self.selected()).any(|(_, r)| r.c.branch.is_some() && r.published())
-    }
-
-    /// Keeps every selected worktree's branch if any would go, else deletes
-    /// those whose commits are published. Another goes only by its own row.
+    /// Deletes the branches of all the selected worktrees, merged or not, or
+    /// keeps them all if all would go. One still being checked is left out:
+    /// what goes with it isn't known yet.
     fn toggle_branches(&mut self, cx: &mut Context<Self>) {
         if self.run.is_some() {
             return;
         }
-        let delete = self.branches().0 == 0;
+        let (going, of) = self.branches();
+        let delete = going < of;
         let rows: Vec<usize> = self.selected().map(|(i, _)| i).collect();
         for i in rows {
             let row = &mut self.rows[i];
-            row.delete_branch = delete && row.c.branch.is_some() && row.published();
+            row.delete_branch = match delete {
+                true => row.delete_branch || row.branch_known(),
+                false => false,
+            };
         }
         cx.notify();
+    }
+
+    /// What happens to the branches of the selected worktrees, and whether
+    /// commits that aren't merged go with them.
+    fn branches_words(&self) -> (String, bool) {
+        let going = || {
+            self.selected()
+                .map(|(_, r)| r)
+                .filter(|r| r.c.branch.is_some() && r.delete_branch)
+        };
+        let unmerged = going().filter(|r| r.unmerged()).count();
+        let words = match (going().count(), unmerged) {
+            (0, _) => "keeps every branch".to_owned(),
+            (n, 0) => format!("deletes {}", plural(n, "branch", "branches")),
+            (1, _) => "deletes 1 branch, not merged".to_owned(),
+            (n, m) => format!(
+                "deletes {}, {m} not merged",
+                plural(n, "branch", "branches")
+            ),
+        };
+        (words, unmerged > 0)
     }
 
     /// Every selected row was checked and can go.
@@ -1145,10 +1174,7 @@ impl Cleanup {
             (true, true) => format!("frees at least {}", bytes(sized)),
             (true, false) => format!("frees about {}", bytes(sized)),
         };
-        let branches = match self.branches().0 {
-            0 => "keeps every branch".to_owned(),
-            n => format!("deletes {}", plural(n, "branch", "branches")),
-        };
+        let (branches, unmerged) = self.branches_words();
         let dot = || div().text_color(style::faint()).child("·");
         line.child(SharedString::from(picked))
             .when(!selected.is_empty(), |d| {
@@ -1168,7 +1194,11 @@ impl Cleanup {
                             }),
                     )
                     .child(dot())
-                    .child(SharedString::from(branches))
+                    .child(
+                        div()
+                            .when(unmerged, |d| d.text_color(style::wait()))
+                            .child(SharedString::from(branches)),
+                    )
             })
             .when(held > 0, |d| {
                 d.child(dot())
@@ -2156,7 +2186,8 @@ impl Cleanup {
     /// worktree's branch.
     fn branch_head(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (deleted, of) = self.branches();
-        let can = self.can_toggle_branches();
+        let pending = (self.selected()).any(|(_, r)| r.c.branch.is_some() && !r.branch_known());
+        let any = (self.selected()).any(|(_, r)| r.c.branch.is_some());
         div()
             .id("cleanup-branches")
             .w(BRANCH_W)
@@ -2165,16 +2196,19 @@ impl Cleanup {
             .flex()
             .items_center()
             .gap(style::r(7.))
-            .when(of > 0, |d| {
-                d.child(tick(Tick::of(deleted, of), !can))
+            .when(any, |d| {
+                let tip = match pending {
+                    false => "Deletes the branch of every selected worktree, merged or not",
+                    true => {
+                        "Deletes the branch of every selected worktree, merged or not, \
+                         but for those still being checked"
+                    }
+                };
+                d.child(tick(Tick::of(deleted, of), of == 0))
                     .child("Delete branch")
-                    .tooltip(|_, cx| {
-                        let tip = "Deletes the branches whose commits are merged. \
-                                   Choose any other on its row.";
-                        crate::tooltip::text(tip, cx)
-                    })
+                    .tooltip(move |_, cx| crate::tooltip::text(tip, cx))
             })
-            .when(of > 0 && can, |d| {
+            .when(of > 0, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.text_color(style::text2()))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_branches(cx)))
@@ -2899,12 +2933,14 @@ mod tests {
         row
     }
 
+    fn deletes(sheet: &Entity<Cleanup>, cx: &mut VisualTestContext) -> Vec<bool> {
+        sheet.read_with(cx, |sheet, _| {
+            sheet.rows.iter().map(|r| r.delete_branch).collect()
+        })
+    }
+
     #[gpui::test]
-    fn the_choice_for_all_branches_deletes_only_merged_ones(cx: &mut TestAppContext) {
-        let unselected = Row {
-            selected: false,
-            ..merged("a", "/w/a4", "merged")
-        };
+    fn the_choice_for_all_branches_takes_unmerged_ones_too(cx: &mut TestAppContext) {
         let rows = vec![
             merged("a", "/w/a1", "merged"),
             merged("a", "/w/a2", "open"),
@@ -2913,48 +2949,74 @@ mod tests {
                 c: row("a", "/w/a3", false).c,
                 ..merged("a", "/w/a3", "merged")
             },
-            unselected,
+            Row {
+                selected: false,
+                ..merged("a", "/w/a4", "merged")
+            },
         ];
         let (sheet, _, cx) = mount(Scope::All, rows, cx);
-        let deletes = |cx: &mut VisualTestContext| {
-            sheet.read_with(cx, |sheet, _| {
-                (sheet.rows.iter())
-                    .map(|r| r.delete_branch)
-                    .collect::<Vec<_>>()
-            })
-        };
-        sheet.update(cx, |sheet, cx| sheet.toggle_branches(cx));
-        assert_eq!(deletes(cx), [true, false, false, false]);
-        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.branches()), (1, 2));
+        let toggle =
+            |cx: &mut VisualTestContext| sheet.update(cx, |sheet, cx| sheet.toggle_branches(cx));
+        let says = |cx: &mut VisualTestContext| sheet.read_with(cx, |s, _| s.branches_words());
+        assert_eq!(says(cx), ("keeps every branch".to_owned(), false));
+        toggle(cx);
+        assert_eq!(deletes(&sheet, cx), [true, true, false, false]);
+        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.branches()), (2, 2));
+        assert_eq!(says(cx), ("deletes 2 branches, 1 not merged".into(), true));
+        toggle(cx);
+        assert_eq!(deletes(&sheet, cx), [false; 4]);
 
-        // With any to delete, the next click keeps them all, the unmerged
-        // one chosen on its row too.
-        sheet.update(cx, |sheet, cx| {
-            sheet.rows[1].delete_branch = true;
-            sheet.toggle_branches(cx)
-        });
-        assert_eq!(deletes(cx), [false; 4]);
+        // With some of them ticked, it ticks the rest.
+        sheet.update(cx, |sheet, _| sheet.rows[1].delete_branch = true);
+        assert_eq!(says(cx), ("deletes 1 branch, not merged".into(), true));
+        toggle(cx);
+        assert_eq!(deletes(&sheet, cx), [true, true, false, false]);
 
         // Once removing, it changes nothing.
         sheet.update(cx, |sheet, cx| {
             sheet.start(cx);
             sheet.toggle_branches(cx)
         });
-        assert_eq!(deletes(cx), [false; 4]);
-        assert!(sent(cx).iter().all(|(.., branch)| !branch));
+        let gone: Vec<bool> = sent(cx).iter().map(|(.., branch)| *branch).collect();
+        assert_eq!(gone, [true, true, false]);
     }
 
     #[gpui::test]
-    fn with_no_merged_branch_there_is_no_choice_for_all(cx: &mut TestAppContext) {
-        let (sheet, _, cx) = mount(Scope::All, vec![merged("a", "/w/a1", "open")], cx);
-        assert!(!sheet.read_with(cx, |sheet, _| sheet.can_toggle_branches()));
+    fn the_choice_for_all_branches_leaves_one_still_being_checked(cx: &mut TestAppContext) {
+        let unchecked = |path, delete_branch| Row {
+            inspection: Load::Pending(FetchId(1)),
+            delete_branch,
+            ..merged("a", path, "open")
+        };
+        let rows = vec![
+            merged("a", "/w/a1", "open"),
+            unchecked("/w/a2", false),
+            // The list said it is merged, so it opened ticked.
+            unchecked("/w/a3", true),
+        ];
+        let (sheet, _, cx) = mount(Scope::All, rows, cx);
+        let toggle =
+            |cx: &mut VisualTestContext| sheet.update(cx, |sheet, cx| sheet.toggle_branches(cx));
+        toggle(cx);
+        assert_eq!(deletes(&sheet, cx), [true, false, true]);
+        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.branches()), (2, 2));
+        toggle(cx);
+        assert_eq!(deletes(&sheet, cx), [false; 3]);
+        // With none checked, there is nothing to choose.
+        sheet.update(cx, |sheet, _| sheet.rows[0].selected = false);
+        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.branches()), (0, 0));
     }
 
     #[test]
     fn a_branch_is_called_unmerged_only_when_known() {
         assert!(merged("a", "/w/a1", "open").unmerged());
         assert!(!merged("a", "/w/a1", "merged").unmerged());
-        assert!(!row("a", "/w/a1", false).unmerged(), "nothing is known");
+        let mut known = row("a", "/w/a1", false);
+        assert!(!known.unmerged(), "nothing is known");
+        if let Load::Ready(i) = &mut known.inspection {
+            i.unpushed_count = 1;
+        }
+        assert!(known.unmerged(), "only its branch has a commit");
     }
 
     #[test]

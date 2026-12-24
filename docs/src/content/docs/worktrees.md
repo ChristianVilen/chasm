@@ -243,7 +243,7 @@ Open **Cleanup** from a project's menu (or across all projects) to review worktr
 - **Remote branch gone**
 - **Idle** (no activity for 14 days by default; adjustable via `worktree.cleanup.idle_after`)
 
-Check **Delete branch** on a row to delete that worktree's local branch too. The checkbox in the column's heading applies to every selected worktree: it keeps all the branches, or deletes the ones whose commits are merged. To delete a branch that isn't merged, check it on its own row.
+Check **Delete branch** on a row to delete that worktree's local branch too. The checkbox in the column's heading checks it for every selected worktree, merged or not, or clears them all. Worktrees still being checked are left out until their check is done. The line above the list says how many branches go and how many of them aren't merged. A deleted branch's commits are kept in the worktree's [snapshot](#30-day-snapshots).
 
 A worktree with uncommitted changes, unpushed commits or something still running is **held**: Chasm never selects it for you, and its row says what holds it. To remove it anyway, tick it. It then goes with the others, without another confirmation:
 
