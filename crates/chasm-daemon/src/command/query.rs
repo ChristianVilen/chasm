@@ -433,7 +433,10 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
         },
     )?;
     each(
-        "SELECT session_id, run_id FROM stop_intents WHERE cleanup = 0",
+        &format!(
+            "SELECT session_id, run_id FROM stop_intents WHERE {}",
+            crate::stop::QUIET
+        ),
         &mut |c, r| {
             c.stopped
                 .extend(crate::source::parse_run(&r.get::<_, String>(1)?));

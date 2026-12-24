@@ -19,7 +19,7 @@ use anyhow::Result;
 use chasm_client::{TopicHandle, View};
 use chasm_model::{
     ActionId, ChasmSource, ItemBody, PromptSource, RunOutcome, RunSeq, RunState, ScopeId,
-    SessionId, TurnId, TurnState,
+    SessionId, TurnId, TurnOutcome, TurnState,
 };
 use chasm_protocol::{
     AttentionReason, Key, LiveSnapshot, OutboxStatus, Row, SessionStatus, SessionSummary,
@@ -154,6 +154,9 @@ pub struct Watch {
     /// The run whose failure the agent was in before the prompt went,
     /// which says nothing of the prompt; a later run's failure does.
     failed_run: Option<RunSeq>,
+    /// The latest run, if it had ended before the prompt went: the prompt
+    /// goes to a later one.
+    ended_run: Option<RunSeq>,
 }
 
 /// The prompt whose user message identifies the turn to wait for.
@@ -199,7 +202,14 @@ impl Watch {
             }),
             index: chasmd.follow(Topic::Index {}),
             failed_run: None,
+            ended_run: None,
         }
+    }
+
+    /// Sets the agent as it was before the prompt goes, by `live`.
+    pub fn after(mut self, live: &LiveSnapshot) -> Self {
+        self.ended_run = ended_run(live);
+        self
     }
 
     /// Ignores the failure the agent is in already, in [`Self::started`].
@@ -228,6 +238,9 @@ impl Watch {
             return None;
         };
         let delivered = fence.turn(timeline).is_some();
+        if !delivered && signed_out(live, self.ended_run) {
+            return Some(Err("it is signed out".to_owned()));
+        }
         start_outcome(summary, live, fence.action, delivered, self.failed_run)
     }
 
@@ -240,7 +253,11 @@ impl Watch {
         let View::Timeline(timeline) = chasmd.view(fence.timeline)? else {
             return None;
         };
-        fenced_outcome(summary, live, fence.action, fence.turn(timeline))
+        let turn = fence.turn(timeline);
+        if turn.is_none() && signed_out(live, self.ended_run) {
+            return Some(Outcome::NeedsYou);
+        }
+        fenced_outcome(summary, live, fence.action, turn)
     }
 }
 
@@ -395,6 +412,17 @@ fn start_outcome(
     None
 }
 
+/// Whether a run later than `before` ended with its agent signed out: a
+/// prompt it hasn't taken waits for the user to sign in.
+fn signed_out(live: &LiveSnapshot, before: Option<RunSeq>) -> bool {
+    ended_run(live).is_some_and(|run| {
+        Some(run) != before
+            && live.state.last_turn_end.as_ref().is_some_and(|end| {
+                end.turn.run == run && matches!(end.outcome, TurnOutcome::SignedOut {})
+            })
+    })
+}
+
 /// The run that has ended, if the latest has.
 fn ended_run(live: &LiveSnapshot) -> Option<RunSeq> {
     match live.state.run {
@@ -496,6 +524,7 @@ pub fn many(
             index,
             fence: None,
             failed_run: None,
+            ended_run: None,
         })
         .collect();
     let mut inbox = super::me().map(|me| Inbox::follow(&mut ctx.chasmd, me));
@@ -659,6 +688,7 @@ mod tests {
             index: TopicHandle(1),
             fence: None,
             failed_run: None,
+            ended_run: None,
         }];
         let message = PromptSource::Agent {
             session,

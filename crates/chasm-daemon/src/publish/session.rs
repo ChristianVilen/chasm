@@ -1207,7 +1207,7 @@ impl SessionPub {
         // the durable state read before; its end must draw no attention.
         let stopped = match live.run {
             chasm_model::RunState::Ended { run, .. } if !control.stopped.contains(&run) => {
-                crate::stop::is_stopped(db, &self.session.to_string(), run)
+                crate::stop::draws_no_attention(db, &self.session.to_string(), run)
                     .inspect_err(|e| eprintln!("chasmd: session {}: {e}", self.session))
                     .unwrap_or(false)
             }

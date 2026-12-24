@@ -72,6 +72,8 @@ enum Why {
     User,
     Restart,
     Idle,
+    /// The run's handshake failed.
+    Handshake,
 }
 
 /// [`request`] for a stop chasm makes of a run that waited too long for a
@@ -134,7 +136,7 @@ fn request_as(
     if let Some((completed, _)) = row {
         if why == Why::User {
             tx.execute(
-                "UPDATE stop_intents SET restart = 0, idle = 0 \
+                "UPDATE stop_intents SET restart = 0, idle = 0, handshake = 0 \
                  WHERE session_id = ?1 AND run_id = ?2",
                 [session, run],
             )
@@ -166,9 +168,16 @@ fn request_as(
         return Ok(Requested::Ended);
     }
     tx.execute(
-        "INSERT INTO stop_intents (session_id, run_id, requested_ms, restart, idle) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![session, run, now, why == Why::Restart, why == Why::Idle],
+        "INSERT INTO stop_intents (session_id, run_id, requested_ms, restart, idle, handshake) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            session,
+            run,
+            now,
+            why == Why::Restart,
+            why == Why::Idle,
+            why == Why::Handshake
+        ],
     )
     .map_err(sql)?;
     Ok(Requested::Accepted)
@@ -235,12 +244,34 @@ pub fn commit_request(
     run: &str,
     now: i64,
 ) -> Result<Requested, String> {
+    commit_as(db, session, run, Why::User, now)
+}
+
+/// [`commit_request`] for a stop chasm makes of a run whose handshake
+/// failed. Nobody asked for it, so the run's end draws attention
+/// ([`draws_no_attention`]). A stop already recorded stays as it is.
+pub fn commit_handshake_failed(
+    db: &mut Connection,
+    session: &str,
+    run: &str,
+    now: i64,
+) -> Result<Requested, String> {
+    commit_as(db, session, run, Why::Handshake, now)
+}
+
+fn commit_as(
+    db: &mut Connection,
+    session: &str,
+    run: &str,
+    why: Why,
+    now: i64,
+) -> Result<Requested, String> {
     // Immediate: a deferred transaction that reads before it writes fails
     // at once, without waiting, when another connection commits meanwhile.
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
-    let requested = request(&tx, session, run, now)?;
+    let requested = request_as(&tx, session, run, why, now)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(requested)
 }
@@ -253,8 +284,8 @@ pub fn requested(shared: &Shared, session: &str, run: &str) {
     shared.wake_stop(Wake::Run((session.to_owned(), run.to_owned())));
 }
 
-/// Whether a stop of any origin (the user's, an idle one or a restart's) is
-/// recorded for run `run` of `session`.
+/// Whether a stop of any origin (the user's, an idle one, a restart's or a
+/// failed handshake's) is recorded for run `run` of `session`.
 pub fn is_stopped(db: &Connection, session: &str, run: RunSeq) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT 1 FROM stop_intents WHERE session_id = ?1 AND run_id = ?2 AND cleanup = 0",
@@ -265,10 +296,24 @@ pub fn is_stopped(db: &Connection, session: &str, run: RunSeq) -> rusqlite::Resu
     .map(|r| r.is_some())
 }
 
-/// Every run of `session` the user asked to stop.
+/// Which `stop_intents` rows are stops whose run's end draws no "run lost"
+/// attention: the user's, idle ones and restarts'.
+pub const QUIET: &str = "cleanup = 0 AND handshake = 0";
+
+/// Whether the end of run `run` of `session` draws no attention, as its
+/// stop was asked for ([`QUIET`]).
+pub fn draws_no_attention(db: &Connection, session: &str, run: RunSeq) -> rusqlite::Result<bool> {
+    db.prepare_cached(&format!(
+        "SELECT 1 FROM stop_intents WHERE session_id = ?1 AND run_id = ?2 AND {QUIET}"
+    ))?
+    .exists([session, &run.to_string()])
+}
+
+/// Every run of `session` whose end draws no attention ([`QUIET`]).
 pub fn stopped_runs(db: &Connection, session: &str) -> rusqlite::Result<Vec<RunSeq>> {
-    let mut stmt =
-        db.prepare_cached("SELECT run_id FROM stop_intents WHERE session_id = ?1 AND cleanup = 0")?;
+    let mut stmt = db.prepare_cached(&format!(
+        "SELECT run_id FROM stop_intents WHERE session_id = ?1 AND {QUIET}"
+    ))?;
     stmt.query_map([session], |r| r.get::<_, String>(0))?
         .filter_map(|run| run.map(|run| parse_run(&run)).transpose())
         .collect()
@@ -801,6 +846,27 @@ mod tests {
             Ok(Requested::Accepted)
         );
         writer.join().unwrap();
+        assert_eq!(stopped_runs(&db, "s").unwrap(), vec![RunSeq(2)]);
+    }
+
+    /// Nobody asked for the stop of a run whose handshake failed, so its end
+    /// draws attention, unless the user asks to stop it too.
+    #[test]
+    fn a_failed_handshakes_stop_is_not_the_users() {
+        let (_dir, mut db) = db();
+        assert_eq!(
+            commit_handshake_failed(&mut db, "s", "2", 10).unwrap(),
+            Requested::Accepted
+        );
+        assert!(is_stopped(&db, "s", RunSeq(2)).unwrap());
+        assert!(!draws_no_attention(&db, "s", RunSeq(2)).unwrap());
+        assert!(stopped_runs(&db, "s").unwrap().is_empty());
+        assert!(pending(&db, "s").unwrap().is_some());
+        assert_eq!(
+            request(&db, "s", "2", 20).unwrap(),
+            Requested::Again { completed: false }
+        );
+        assert!(draws_no_attention(&db, "s", RunSeq(2)).unwrap());
         assert_eq!(stopped_runs(&db, "s").unwrap(), vec![RunSeq(2)]);
     }
 

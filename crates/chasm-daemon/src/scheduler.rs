@@ -1686,7 +1686,7 @@ fn stop_failed(shared: &Arc<Shared>, session: &str, run: &str, seq: RunSeq) -> R
         if crate::stop::is_stopped(&db, session, seq).map_err(|e| e.to_string())? {
             return Ok(());
         }
-        crate::stop::commit_request(&mut db, session, run, now_ms())?
+        crate::stop::commit_handshake_failed(&mut db, session, run, now_ms())?
     };
     if matches!(requested, crate::stop::Requested::Accepted) {
         eprintln!("chasmd: session {session}: run {run}'s handshake failed; stopping it");

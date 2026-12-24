@@ -45,8 +45,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_model::{
-    InstanceId, InterruptReason, LiveState, PlanUsage, RunOutcome, RunState, SessionId, TaskKind,
-    TurnOutcome, TurnState, WorkClock,
+    Handshake, InstanceId, InterruptReason, LiveState, PlanUsage, RunOutcome, RunState, SessionId,
+    TaskKind, TurnOutcome, TurnState, WorkClock,
 };
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
@@ -266,6 +266,7 @@ impl SessionFacts {
             if !*starting
                 && !control.queued.is_empty()
                 && !user_stopped
+                && !signed_out_at_start(live, *run)
                 && !self.causes.iter().any(Cause::is_run_lost)
             {
                 let interrupt = match outcome {
@@ -511,6 +512,19 @@ fn background(live: &LiveState) -> Option<String> {
 fn booted_ms() -> Option<i64> {
     static BOOTED: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
     *BOOTED.get_or_init(|| chasm_run::procs::boot_time_us().map(|us| (us / 1000) as i64))
+}
+
+/// Whether run `run`'s handshake failed because its agent is signed out,
+/// which the user is told instead of the run's end.
+fn signed_out_at_start(live: &LiveState, run: chasm_model::RunSeq) -> bool {
+    let failed = live
+        .handshake
+        .as_ref()
+        .is_some_and(|h| h.run == run && matches!(h.stage, Handshake::Failed {}));
+    failed
+        && live.last_turn_end.as_ref().is_some_and(|end| {
+            end.turn.run == run && matches!(end.outcome, TurnOutcome::SignedOut {})
+        })
 }
 
 /// The inline questions of `live` still open once the prompts on their way

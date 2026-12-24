@@ -1015,6 +1015,7 @@ fn new_passes_a_model_on_unchecked_when_the_harness_lists_none() {
     );
     std::fs::write(&agy, fake).unwrap();
     chasm.up();
+    let began = std::time::Instant::now();
     let out = chasm.run(&[
         "agent",
         "new",
@@ -1031,6 +1032,38 @@ fn new_passes_a_model_on_unchecked_when_the_harness_lists_none() {
         text(&out)
     );
     assert!(text(&out).contains("started "), "{}", text(&out));
+    assert!(began.elapsed().as_secs() < 30, "{}", text(&out));
+}
+
+/// An agent that refuses chasm's handshake, as agy does signed out or too
+/// old, fails its start at once, saying why, and shows that it needs the
+/// user: chasm stops its run, but nobody asked for that.
+#[test]
+fn new_fails_at_once_when_the_agent_refuses_the_handshake() {
+    for (scenario, why, state) in [
+        ("signed-out", "it is signed out", "needs-you"),
+        ("old-version", "its run was lost", "failed"),
+    ] {
+        let mut chasm = Chasm::prepare(scenario, 0);
+        let dirs = chasm.fake_harnesses();
+        let (_, agy) = dirs.iter().find(|(name, _)| *name == "agy").unwrap();
+        chasm_fake::agy::install(scenario, agy).unwrap();
+        chasm.up();
+        let began = std::time::Instant::now();
+        let out = chasm.run(&["agent", "new", "--harness", "agy", "done x"]);
+        assert!(!out.status.success(), "{scenario}: {}", text(&out));
+        assert!(
+            text(&out).contains(&format!("did not start its turn: {why}")),
+            "{scenario}: {}",
+            text(&out)
+        );
+        assert!(began.elapsed().as_secs() < 30, "{scenario}: {}", text(&out));
+        let read = chasm.ok(&["agent", "list", "--json"]);
+        assert!(
+            read.contains(&format!("\"state\":\"{state}\"")),
+            "{scenario}: {read}"
+        );
+    }
 }
 
 #[test]
