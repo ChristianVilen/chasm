@@ -13,6 +13,7 @@
 use crate::style::Pressable;
 use chasm_ui::float::Floats as _;
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use chasm_client::View;
 use chasm_protocol::{
@@ -23,7 +24,7 @@ use chasm_protocol::{
 };
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    Pixels, Rems, ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
+    KeyDownEvent, Pixels, Rems, ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
 };
 
 use crate::actions::draft::describe;
@@ -39,13 +40,12 @@ use crate::style::Typed as _;
 use crate::style::modal_shadow;
 use crate::sync::{Acked, Fetched, Lease, SyncHub};
 
-actions!(cleanup, [Dismiss, Confirm]);
+actions!(cleanup, [Dismiss]);
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("escape", Dismiss, Some("CleanupSheet")),
-        KeyBinding::new("enter", Confirm, Some("CleanupSheet")),
-    ]);
+    // Enter is read where it is pressed: a key held isn't told from one
+    // pressed again by an action.
+    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some("CleanupSheet"))]);
 }
 
 /// The worktrees the sheet lists.
@@ -63,6 +63,9 @@ pub enum Scope {
 /// Removals running at once, of one project's worktrees too: chasmd has the
 /// steps that can't overlap take turns.
 const REMOVING_AT_ONCE: usize = 4;
+/// How long the result of the removals shows before Enter or a click on
+/// Done closes it: a second press meant for Remove must not.
+const RESULT_SEEN: Duration = Duration::from_millis(700);
 /// Fetches the sheet keeps in flight on chasmd's shared pool of two.
 const FETCHING_AT_ONCE: usize = 2;
 
@@ -313,7 +316,8 @@ enum List<'a> {
 
 /// The removals the user confirmed, from Remove until the last ends.
 struct Run {
-    ended: bool,
+    /// When the last ended.
+    ended: Option<Instant>,
     /// How tall the list was, which it stays at least while rows drop out
     /// of it and lose their notes.
     height: Pixels,
@@ -577,7 +581,7 @@ impl Cleanup {
 
     /// Removals are queued or running.
     pub fn running(&self) -> bool {
-        self.run.as_ref().is_some_and(|r| !r.ended)
+        self.run.as_ref().is_some_and(|r| r.ended.is_none())
     }
 
     fn in_scope(&self, row: &Row) -> bool {
@@ -869,7 +873,7 @@ impl Cleanup {
         self.error = None;
         self.scope_open = false;
         self.run = Some(Run {
-            ended: false,
+            ended: None,
             height: self.scroll.bounds().size.height,
         });
         self.next_removals(cx);
@@ -901,10 +905,10 @@ impl Cleanup {
             row.status = Status::Removing(self.hub.update(cx, |hub, _| hub.act(action)));
         }
         let Some(run) = &mut self.run else { return };
-        if run.ended || self.rows.iter().any(Row::running) {
+        if run.ended.is_some() || self.rows.iter().any(Row::running) {
             return;
         }
-        run.ended = true;
+        run.ended = Some(cx.background_executor().now());
         let summary = self.summary();
         let failed = (self.rows.iter()).any(|r| matches!(r.status, Status::Failed(..)));
         self.forget_failed(cx);
@@ -982,6 +986,23 @@ impl Cleanup {
         }
     }
 
+    /// What Enter does: removes what is selected, or closes the result.
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        match self.run {
+            None => self.remove(cx),
+            Some(_) => self.done(cx),
+        }
+    }
+
+    /// Closes the result of the removals once it could be seen.
+    fn done(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let ended = self.run.as_ref().and_then(|r| r.ended);
+        if ended.is_some_and(|at| now.duration_since(at) >= RESULT_SEEN) {
+            self.dismiss(cx);
+        }
+    }
+
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         if !self.running() {
             self.forget_failed(cx);
@@ -1054,7 +1075,7 @@ impl Cleanup {
             .ty(style::ty::LABEL)
             .text_color(style::muted());
         if let Some(run) = &self.run {
-            if run.ended {
+            if run.ended.is_some() {
                 return line
                     .text_color(style::text())
                     .child(cut(self.summary()))
@@ -2245,70 +2266,62 @@ impl Cleanup {
         body
     }
 
-    /// Cancel or Done, then Remove, or Restore once a run ended.
+    /// Once a run ended, the way to what it removed.
+    fn restore_button(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.run.as_ref()?.ended?;
+        let project = (self.rows.iter())
+            .find(|r| matches!(r.status, Status::Removed { .. }))
+            .map(|r| r.c.worktree.project.clone())?;
+        let button = button("cleanup-restore", "Recently removed…", Look::Quiet)
+            // Its label, not its box, starts where the rows do.
+            .ml(style::r(-12.))
+            .on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(CleanupEvent::Restore(project.clone()))),
+            );
+        Some(div().flex_1().flex().child(button))
+    }
+
+    /// Cancel or Hide, then Remove; only Done once a run ended.
     fn action_buttons(&self, cx: &mut Context<Self>) -> Div {
         let running = self.running();
-        let ended = self.run.as_ref().is_some_and(|r| r.ended);
+        let buttons = div().flex_none().flex().items_center().gap(style::r(8.));
+        if self.run.is_some() && !running {
+            return buttons.child(
+                button("cleanup-done", "Done", Look::Plain)
+                    .child(kbd("↵", Look::Plain))
+                    .on_click(cx.listener(|this, _, _, cx| this.done(cx))),
+            );
+        }
         let n = self.selected().count();
-        let ready = self.ready();
         let checking_selected = self
             .selected()
             .any(|(_, r)| matches!(r.inspection, Load::Idle | Load::Pending(_)));
-        let mut buttons = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(style::r(8.))
+        let label = if running {
+            "Removing…".to_owned()
+        } else if checking_selected {
+            format!("Checking {}…", plural(n, "worktree", "worktrees"))
+        } else if n == 0 {
+            "Remove".to_owned()
+        } else {
+            format!("Remove {}", plural(n, "worktree", "worktrees"))
+        };
+        buttons
             .child(
                 button(
                     "cleanup-cancel",
-                    if running {
-                        "Hide"
-                    } else if ended {
-                        "Done"
-                    } else {
-                        "Cancel"
-                    },
+                    if running { "Hide" } else { "Cancel" },
                     Look::Quiet,
                 )
                 .child(kbd("esc", Look::Quiet))
                 .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
-            );
-        if ended {
-            let project = self
-                .rows
-                .iter()
-                .find(|r| matches!(r.status, Status::Removed { .. }))
-                .map(|r| r.c.worktree.project.clone());
-            if let Some(project) = project {
-                buttons = buttons.child(
-                    button("cleanup-restore", "Restore checkout…", Look::Plain).on_click(
-                        cx.listener(move |_, _, _, cx| {
-                            cx.emit(CleanupEvent::Restore(project.clone()))
-                        }),
-                    ),
-                );
-            }
-        } else {
-            let label = if running {
-                "Removing…".to_owned()
-            } else if checking_selected {
-                format!("Checking {}…", plural(n, "worktree", "worktrees"))
-            } else if n == 0 {
-                "Remove".to_owned()
-            } else {
-                format!("Remove {}", plural(n, "worktree", "worktrees"))
-            };
-            let blocked = running || !ready;
-            buttons = buttons.child(if blocked {
+            )
+            .child(if running || !self.ready() {
                 button_off("cleanup-remove", label, Look::Danger).child(kbd("↵", Look::Danger))
             } else {
                 button("cleanup-remove", label, Look::Danger)
                     .child(kbd("↵", Look::Danger))
                     .on_click(cx.listener(|this, _, _, cx| this.remove(cx)))
-            });
-        }
-        buttons
+            })
     }
 }
 
@@ -2319,6 +2332,7 @@ impl Render for Cleanup {
         let columns = self.column_heads(cx);
         let body = self.list_body(cx);
         let buttons = self.action_buttons(cx);
+        let restore = self.restore_button(cx);
         let loss = match self.run {
             None => loss(self.selected().map(|(_, r)| r)),
             Some(_) => None,
@@ -2398,13 +2412,22 @@ impl Render for Cleanup {
                                     .text_color(style::muted())
                                     .child(SharedString::from(loss))
                             }))
+                            .children(restore)
                             .child(buttons),
                     )
                     .into_any_element()
             },
         )
         .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
-        .on_action(cx.listener(|this, _: &Confirm, _, cx| this.remove(cx)))
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            let key = &event.keystroke;
+            if key.key == "enter" && !key.modifiers.modified() {
+                cx.stop_propagation();
+                if !event.is_held {
+                    this.confirm(cx);
+                }
+            }
+        }))
     }
 }
 
@@ -2664,6 +2687,68 @@ mod tests {
         ack(all[2].0, done(), cx);
         assert_eq!(finished.borrow().len(), 1);
         assert_eq!(sent(cx).len(), 5);
+    }
+
+    fn press(key: &'static str, is_held: bool, cx: &mut VisualTestContext) {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+    }
+
+    #[gpui::test]
+    fn enter_removes_then_closes_the_result_only_once_it_was_seen(cx: &mut TestAppContext) {
+        let (sheet, _, cx) = mount(Scope::All, vec![row("a", "/w/a1", false)], cx);
+        let dismissed = Rc::new(RefCell::new(0));
+        let seen = dismissed.clone();
+        cx.update(|window, cx| {
+            // Offline, Remove only says so: the run starts by hand below.
+            window.focus(&sheet.focus_handle(cx), cx);
+            cx.subscribe(&sheet, move |_, event: &CleanupEvent, _| {
+                *seen.borrow_mut() += usize::from(matches!(event, CleanupEvent::Dismissed));
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        press("enter", true, cx);
+        assert!(sheet.read_with(cx, |sheet, _| sheet.error.is_none()));
+        press("enter", false, cx);
+        assert!(sheet.read_with(cx, |sheet, _| sheet.error.is_some()));
+
+        sheet.update(cx, |sheet, cx| sheet.start(cx));
+        // While it runs, Enter does nothing.
+        press("enter", false, cx);
+        assert_eq!((sent(cx).len(), *dismissed.borrow()), (1, 0));
+        let op = sent(cx)[0].0;
+        ack(op, done(), cx);
+        // The second press of two, and the repeats of one held.
+        press("enter", false, cx);
+        assert_eq!(*dismissed.borrow(), 0);
+        cx.executor().advance_clock(RESULT_SEEN);
+        press("enter", true, cx);
+        assert_eq!(*dismissed.borrow(), 0);
+        press("enter", false, cx);
+        assert_eq!(*dismissed.borrow(), 1);
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_result_at_once(cx: &mut TestAppContext) {
+        let (sheet, _, cx) = mount(Scope::All, vec![row("a", "/w/a1", false)], cx);
+        let dismissed = Rc::new(RefCell::new(0));
+        let seen = dismissed.clone();
+        cx.update(|window, cx| {
+            window.focus(&sheet.focus_handle(cx), cx);
+            cx.subscribe(&sheet, move |_, event: &CleanupEvent, _| {
+                *seen.borrow_mut() += usize::from(matches!(event, CleanupEvent::Dismissed));
+            })
+            .detach();
+        });
+        sheet.update(cx, |sheet, cx| sheet.start(cx));
+        let op = sent(cx)[0].0;
+        ack(op, done(), cx);
+        press("escape", false, cx);
+        assert_eq!(*dismissed.borrow(), 1);
     }
 
     /// The sheet for `scope`, asking chasmd for its worktrees.
