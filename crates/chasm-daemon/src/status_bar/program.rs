@@ -135,16 +135,7 @@ impl Program {
 
     /// The end of what it wrote to stderr, if anything.
     pub fn stderr(&self) -> Option<String> {
-        let bytes = lock(&self.output.stderr);
-        let text = String::from_utf8_lossy(tail(&bytes));
-        let mut text = text.trim();
-        // What was cut starts within a line.
-        if bytes.len() > STDERR
-            && let Some((_, whole)) = text.split_once('\n')
-        {
-            text = whole;
-        }
-        (!text.is_empty()).then(|| text.to_owned())
+        whole_lines(&lock(&self.output.stderr))
     }
 
     /// Writes `line` to its stdin, without waiting for it to be read. The
@@ -215,10 +206,8 @@ fn attend(
         read_all(&mut stderr, |bytes| {
             let mut kept = lock(&out.stderr);
             kept.extend_from_slice(tail(bytes));
-            let more = kept.len().saturating_sub(2 * STDERR);
-            if more > 0 {
-                // One byte over the end tells that some was cut.
-                let cut = kept.len() - STDERR - 1;
+            if kept.len() > 2 * STDERR {
+                let cut = kept.len() - tail(&kept).len();
                 kept.drain(..cut);
             }
         });
@@ -249,9 +238,26 @@ fn write_clicks(mut stdin: ChildStdin, inbox: &Receiver<Vec<u8>>) {
     }
 }
 
-/// The last [`STDERR`] bytes.
+/// The last [`STDERR`] bytes and the one before them, which tells whether
+/// they start within a line.
 fn tail(bytes: &[u8]) -> &[u8] {
-    &bytes[bytes.len().saturating_sub(STDERR)..]
+    &bytes[bytes.len().saturating_sub(STDERR + 1)..]
+}
+
+/// The text of the last [`STDERR`] bytes, from the start of a line unless
+/// they are all of one.
+fn whole_lines(bytes: &[u8]) -> Option<String> {
+    let cut = bytes.len().saturating_sub(STDERR);
+    let mut end = &bytes[cut..];
+    if cut > 0
+        && bytes[cut - 1] != b'\n'
+        && let Some(at) = end.iter().position(|b| *b == b'\n')
+        && !end[at..].trim_ascii().is_empty()
+    {
+        end = &end[at + 1..];
+    }
+    let text = String::from_utf8_lossy(end.trim_ascii()).into_owned();
+    (!text.is_empty()).then_some(text)
 }
 
 fn read_all(from: &mut impl Read, mut each: impl FnMut(&[u8])) {
@@ -596,6 +602,19 @@ mod tests {
         assert_eq!(lines(b""), []);
         assert_eq!(lines(b"a\n\n \r\nb"), [line(b"a"), line(b"b")]);
         assert_eq!(lines(b"\xff\xfe\n"), [line(b"\xff\xfe")]);
+    }
+
+    #[test]
+    fn the_end_of_stderr_starts_with_a_whole_line() {
+        let end = |text: &str| whole_lines(tail(text.as_bytes()));
+        assert_eq!(end(" \n"), None);
+        assert_eq!(end("a\nb\n").as_deref(), Some("a\nb"));
+        let long = "x".repeat(STDERR);
+        // Cut within a line, and right after one.
+        assert_eq!(end(&format!("{long}\nlast\n")).as_deref(), Some("last"));
+        let whole = format!("{}\nlast", "y".repeat(STDERR - 5));
+        assert_eq!(end(&format!("{long}\n{whole}")), Some(whole));
+        assert_eq!(end(&format!("{long}{long}\n")).unwrap().len(), STDERR - 1);
     }
 
     #[test]

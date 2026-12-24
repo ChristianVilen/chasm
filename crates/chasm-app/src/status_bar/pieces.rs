@@ -116,7 +116,7 @@ struct Frame {
     pieces: Arc<Vec<Piece>>,
     faint: bool,
     /// The SVGs in it, in the order they are drawn.
-    asks: Vec<Option<Ask>>,
+    asks: Vec<Ask>,
 }
 
 /// What became of an SVG.
@@ -185,7 +185,7 @@ impl PictureView {
         };
         if self.look.replace(look) != Some(look) && self.next.is_none() {
             let newest = self.making.as_ref().unwrap_or(&self.shown);
-            if newest.asks.iter().any(Option::is_some) {
+            if !newest.asks.is_empty() {
                 self.next = Some(newest.clone());
             }
         }
@@ -198,7 +198,7 @@ impl PictureView {
         next.asks.clear();
         gather(&next.pieces, self.place, look.grid, &mut next.asks);
         let mut missing: Vec<Ask> = Vec::new();
-        for ask in next.asks.iter().flatten() {
+        for ask in &next.asks {
             if !self.kept.contains_key(ask) && !missing.contains(ask) {
                 missing.push(ask.clone());
             }
@@ -220,7 +220,7 @@ impl PictureView {
     /// program that draws a new one every second fill the graphics memory.
     fn land(&mut self, frame: Frame, window: Option<&mut Window>, cx: &mut App) {
         self.shown = frame;
-        let used: HashSet<Ask> = self.shown.asks.iter().flatten().cloned().collect();
+        let used: HashSet<Ask> = self.shown.asks.iter().cloned().collect();
         self.keep(|ask| used.contains(ask), window, cx);
     }
 
@@ -332,7 +332,7 @@ fn run(cx: &App, work: impl FnOnce() + Send + 'static) {
 }
 
 /// The SVGs in `pieces`, in the order [`Pen::shape`] draws them.
-fn gather(pieces: &[Piece], place: Place, grid: Grid, asks: &mut Vec<Option<Ask>>) {
+fn gather(pieces: &[Piece], place: Place, grid: Grid, asks: &mut Vec<Ask>) {
     let measures = place.measures();
     let named = |name: &str| {
         let color = ThemeColor::ALL.into_iter().find(|c| c.name() == name)?;
@@ -341,7 +341,7 @@ fn gather(pieces: &[Piece], place: Place, grid: Grid, asks: &mut Vec<Option<Ask>
     let (wide, tall) = (grid.dots(measures.most.0), grid.dots(measures.most.1));
     for piece in pieces {
         match &piece.shape {
-            Shape::Svg { svg, height } => asks.push(Some(Ask {
+            Shape::Svg { svg, height } => asks.push(Ask {
                 svg: svg::fill_in(svg, named),
                 fit: match (height, place) {
                     (Some(h), _) => Fit::Tall(grid.dots(h.min(measures.most.1))),
@@ -354,7 +354,7 @@ fn gather(pieces: &[Piece], place: Place, grid: Grid, asks: &mut Vec<Option<Ask>
                 ink: Ink::Own,
                 widest: wide,
                 turns: false,
-            })),
+            }),
             Shape::Icon {
                 icon: Art::Drawn { svg },
                 size,
@@ -363,7 +363,7 @@ fn gather(pieces: &[Piece], place: Place, grid: Grid, asks: &mut Vec<Option<Ask>
             } => {
                 let side = size.unwrap_or(measures.icon).min(measures.most.1);
                 let color = solid(piece.color, ThemeColor::Muted, place);
-                asks.push(Some(Ask {
+                asks.push(Ask {
                     svg: svg::fill_in(svg, named),
                     fit: Fit::Square(grid.dots(side)),
                     ink: match original {
@@ -372,7 +372,7 @@ fn gather(pieces: &[Piece], place: Place, grid: Grid, asks: &mut Vec<Option<Ask>
                     },
                     widest: wide,
                     turns: spin.is_some() && !original,
-                }));
+                });
             }
             Shape::Row { pieces, .. } | Shape::Column { pieces, .. } | Shape::Stack { pieces } => {
                 gather(pieces, place, grid, asks)
@@ -401,7 +401,6 @@ impl Render for PictureView {
             view: self,
             grid: Grid::of(window),
             measures: place.measures(),
-            still: frame.faint,
             faint: frame.faint,
             asks: frame.asks.iter(),
             clickables: 0,
@@ -464,10 +463,9 @@ struct Pen<'a> {
     view: &'a PictureView,
     grid: Grid,
     measures: Measures,
-    /// Nothing moves.
-    still: bool,
+    /// Drawn faint, and nothing moves.
     faint: bool,
-    asks: std::slice::Iter<'a, Option<Ask>>,
+    asks: std::slice::Iter<'a, Ask>,
     /// The clickable pieces drawn so far, which tells apart two of one ID.
     clickables: usize,
     /// How soon what moves is drawn again.
@@ -491,7 +489,7 @@ impl<'a> Pen<'a> {
         self.within.button |= clicks.is_some() && self.view.place == Place::Card;
         let drawn = self.shape(piece, cx);
         self.within = outer;
-        let drawn = match piece.pulse.filter(|_| !self.still) {
+        let drawn = match piece.pulse.filter(|_| !self.faint) {
             Some(every) => {
                 self.moves(PULSE_FRAME);
                 let every = seconds(every);
@@ -666,7 +664,7 @@ impl<'a> Pen<'a> {
                 original,
                 spin,
             } => {
-                let spin = spin.filter(|_| !self.still && !original);
+                let spin = spin.filter(|_| !self.faint && !original);
                 let turn = spin.map(|every| {
                     let every = seconds(every);
                     let turn = chasm_ui::spin::turn(every, cx);
@@ -862,7 +860,7 @@ impl<'a> Pen<'a> {
 
     /// The next SVG, if it could be drawn.
     fn drawing(&mut self) -> Option<&'a Drawn> {
-        let ask = self.asks.next()?.as_ref()?;
+        let ask = self.asks.next()?;
         match self.view.kept.get(ask)? {
             Kept::Drawn(drawn) => Some(drawn),
             Kept::Refused | Kept::Skipped => None,
@@ -1172,7 +1170,7 @@ mod tests {
         /// The image of the first SVG shown.
         fn image(&self) -> Option<Arc<RenderImage>> {
             self.view.read_with(self.cx, |view, _| {
-                match view.kept.get(view.shown.asks.first()?.as_ref()?)? {
+                match view.kept.get(view.shown.asks.first()?)? {
                     Kept::Drawn(drawn) => Some(drawn.image.clone()),
                     _ => None,
                 }

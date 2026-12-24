@@ -41,7 +41,7 @@ use crate::sync::{Fetched, Lease, SyncHub};
 use crate::themes::Target;
 
 mod agents;
-pub(crate) mod status_bar;
+mod status_bar;
 
 actions!(settings, [FocusNext, FocusPrevious]);
 

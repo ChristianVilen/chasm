@@ -9,20 +9,6 @@ use crate::sidebar::menu::StatusPick;
 use crate::status_bar::bar::{Asked, Failure};
 use crate::status_bar::label;
 
-/// An action on its way to chasmd, and what the thing in the bar it is
-/// about is called.
-pub(super) struct StatusActing {
-    id: ActionId,
-    name: String,
-    act: Act,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Act {
-    Item(StatusItemAct),
-    TurnOff,
-}
-
 /// The most of a program's stderr a prompt quotes, in characters.
 const QUOTED: usize = 2000;
 
@@ -95,7 +81,19 @@ impl Shell {
                     entry: entry.clone(),
                     to: BarMove::Hide {},
                 };
-                self.act_on_status_bar(&entry, action, Act::TurnOff, cx)
+                self.act_on_status_bar(action, cx, move |this, refused, cx| {
+                    let name = label(&entry);
+                    match refused {
+                        Some(why) => this.refuse(format!("Couldn't turn off {name}: {why}"), cx),
+                        // It is gone from the bar, and this says from where
+                        // it returns.
+                        None => this.toast(
+                            format!("Turned off {name}. Turn it on again in Settings."),
+                            None,
+                            cx,
+                        ),
+                    }
+                })
             }
             (StatusPick::Settings, _) => {
                 self.open_settings_at(crate::settings::Section::StatusBar, window, cx)
@@ -104,59 +102,46 @@ impl Shell {
     }
 
     fn act_on_status_item(&mut self, file: &str, act: StatusItemAct, cx: &mut Context<Self>) {
+        let name = label(&BarEntry::Program(file.to_owned()));
+        let failed = match act {
+            StatusItemAct::Click { .. } => format!("{name} didn't get the click"),
+            StatusItemAct::Restart {} => format!("Couldn't restart {name}"),
+            StatusItemAct::Remove {} => format!("Couldn't remove {name}"),
+        };
         let action = Action::StatusItem {
             file: file.to_owned(),
-            act: act.clone(),
+            act,
         };
-        let entry = BarEntry::Program(file.to_owned());
-        self.act_on_status_bar(&entry, action, Act::Item(act), cx)
+        self.act_on_status_bar(action, cx, move |this, refused, cx| {
+            if let Some(why) = refused {
+                this.refuse(format!("{failed}: {why}"), cx);
+            }
+        })
     }
 
+    /// Sends `action`, and calls `then` once chasmd answered, with why if it
+    /// refused.
     fn act_on_status_bar(
         &mut self,
-        entry: &BarEntry,
         action: Action,
-        act: Act,
         cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Option<String>, &mut Context<Self>) + 'static,
     ) {
         if !self.hub.read(cx).state().connected() {
             return self.hint("chasmd isn't connected.", cx);
         }
-        let name = label(entry);
-        let id = (self.hub).update(cx, |hub, _| hub.act(action));
-        self.status_acting.push(StatusActing { id, name, act });
+        self.act_then(action, cx, |this, _, result, cx| {
+            let refused = match result {
+                ActResult::Rejected { reason } => Some(describe(&reason).to_string()),
+                ActResult::Done { .. } => None,
+            };
+            then(this, refused, cx)
+        });
     }
 
-    /// Takes chasmd's answer to an action on an item; whether it was one.
-    pub(super) fn status_item_acked(&mut self, acked: &Acked, cx: &mut Context<Self>) -> bool {
-        let Some(at) = (self.status_acting.iter()).position(|a| a.id == acked.id) else {
-            return false;
-        };
-        let StatusActing { name, act, .. } = self.status_acting.remove(at);
-        match &acked.result {
-            ActResult::Rejected { reason } => {
-                let what = match act {
-                    Act::Item(StatusItemAct::Click { .. }) => {
-                        format!("{name} didn't get the click")
-                    }
-                    Act::Item(StatusItemAct::Restart {}) => format!("Couldn't restart {name}"),
-                    Act::Item(StatusItemAct::Remove {}) => format!("Couldn't remove {name}"),
-                    Act::TurnOff => format!("Couldn't turn off {name}"),
-                };
-                self.notice = Some(Notice::Failed(format!("{what}: {}", describe(reason))));
-                cx.notify();
-            }
-            // It is gone from the bar, and this says from where it returns.
-            ActResult::Done { .. } if act == Act::TurnOff => {
-                self.toast(
-                    format!("Turned off {name}. Turn it on again in Settings."),
-                    None,
-                    cx,
-                );
-            }
-            ActResult::Done { .. } => {}
-        }
-        true
+    fn refuse(&mut self, what: String, cx: &mut Context<Self>) {
+        self.notice = Some(Notice::Failed(what));
+        cx.notify();
     }
 
     /// Opens a chat whose prompt, left for the user to send, asks to repair
@@ -307,6 +292,20 @@ mod tests {
         };
         hub.update(cx, |hub, cx| {
             hub.apply_events(vec![Event::Topic { handle, msg }], cx)
+        });
+        cx.run_until_parked();
+    }
+
+    /// chasmd refuses what was asked last.
+    fn refuse(shell: &Entity<Shell>, why: &str, cx: &mut VisualTestContext) {
+        let hub = shell.read_with(cx, |s, _| s.hub.clone());
+        let reason = Rejection::BadStatusItem { reason: why.into() };
+        hub.update(cx, |hub, cx| {
+            let ack = Event::Ack {
+                action_id: hub.acted().last().unwrap().0,
+                result: ActResult::Rejected { reason },
+            };
+            hub.apply_events(vec![ack], cx);
         });
         cx.run_until_parked();
     }
@@ -545,15 +544,9 @@ mod tests {
         shell.update(cx, |shell, cx| {
             let act = StatusItemAct::Click { id: "wake".into() };
             shell.act_on_status_item("buildbox.py", act, cx);
-            let acked = Acked {
-                id: shell.status_acting[0].id,
-                result: ActResult::Rejected {
-                    reason: Rejection::BadStatusItem {
-                        reason: "it isn't running".into(),
-                    },
-                },
-            };
-            assert!(shell.status_item_acked(&acked, cx));
+        });
+        refuse(&shell, "it isn't running", cx);
+        shell.update(cx, |shell, _| {
             let said = shell.notice.clone().map(Notice::into_text);
             assert_eq!(
                 said.as_deref(),
@@ -591,22 +584,14 @@ mod tests {
                 assert_eq!(labels, expected);
             });
         }
-        shell.update(cx, |shell, cx| {
-            let entry = BarEntry::Part(chasm_config::BarPart::Connection);
-            let action = Action::ArrangeStatusBar {
-                entry: entry.clone(),
-                to: BarMove::Hide {},
-            };
-            shell.act_on_status_bar(&entry, action, Act::TurnOff, cx);
-            let acked = Acked {
-                id: shell.status_acting[0].id,
-                result: ActResult::Rejected {
-                    reason: Rejection::CannotWriteConfig {
-                        reason: "no room".into(),
-                    },
-                },
-            };
-            assert!(shell.status_item_acked(&acked, cx));
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let entry = BarEntry::Part(chasm_config::BarPart::Connection);
+                shell.status_bar_picked(entry, StatusPick::TurnOff, window, cx);
+            })
+        });
+        refuse(&shell, "no room", cx);
+        shell.update(cx, |shell, _| {
             let said = shell.notice.clone().map(Notice::into_text);
             assert!(said.unwrap().starts_with("Couldn't turn off Connection: "));
         });

@@ -136,7 +136,7 @@ pub fn run(paths: &ChannelPaths, args: Statusbar) -> Result<ExitCode> {
 }
 
 /// The folder the programs are in, which may not exist.
-pub fn folder() -> Result<PathBuf> {
+fn folder() -> Result<PathBuf> {
     let config = chasm_config::path_from_process().context("there is no home directory")?;
     let config = std::path::absolute(config)?;
     Ok(config.with_file_name("statusbar"))
@@ -275,7 +275,10 @@ fn turn_off(paths: &ChannelPaths, name: &str) -> Result<()> {
         None => match items.find(name) {
             Ok(row) => BarEntry::Program(row.file),
             // The bar may list one whose program is gone.
-            Err(e) => name.parse().map_err(|_| e)?,
+            Err(e) => match name.parse() {
+                Ok(entry) if layout(paths)?.has(&entry) => entry,
+                _ => return Err(e),
+            },
         },
     };
     items.arrange(&entry, BarMove::Hide {})?;
@@ -322,7 +325,7 @@ fn pick<'a>(rows: &'a Rows, name: &str) -> Result<Option<&'a StatusItemRow>> {
 }
 
 /// The names of the files in `folder` that can be items.
-pub fn files(folder: &Path) -> Vec<String> {
+fn files(folder: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
@@ -338,7 +341,7 @@ pub fn files(folder: &Path) -> Vec<String> {
 /// The files that can be items, each with no description, for completions.
 pub fn programs() -> Option<Vec<(String, String)>> {
     let files = files(&folder().ok()?).into_iter();
-    let programs = files.filter(|file| !file.ends_with(".svg"));
+    let programs = files.filter(|file| !file.to_ascii_lowercase().ends_with(".svg"));
     Some(programs.map(|file| (file, String::new())).collect())
 }
 
@@ -717,7 +720,7 @@ fn beside(folder: &Path, name: &str) -> Result<String, String> {
         return Err("not a file".to_owned());
     }
     if meta.len() > MAX_SVG as u64 {
-        return Err(format!("it can be {} KB", MAX_SVG / 1024));
+        return Err(format!("it is over {} KB", MAX_SVG / 1024));
     }
     std::fs::read_to_string(&path).map_err(|e| e.to_string())
 }

@@ -196,6 +196,7 @@ impl Ask<'_> {
                 .collect(),
             Values::StatusPiece => {
                 let name = self.line.value("item")?;
+                let name = name.strip_prefix("./").unwrap_or(name);
                 let TopicSnapshot::StatusBar { rows } = snapshot(Topic::StatusBar {})? else {
                     return None;
                 };

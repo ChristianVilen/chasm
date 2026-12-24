@@ -437,6 +437,40 @@ fn a_folder_made_later_is_found_and_only_programs_in_it_are_items() {
     });
 }
 
+/// The thread waits for a program that prints as it is ended, rather than
+/// look again and again for what to do.
+#[test]
+fn the_last_words_of_an_ending_program_leave_nothing_to_do() {
+    let bar = Bar::new();
+    let trap = "trap 'echo \"{\\\"bar\\\": [\\\"bye\\\"]}\"' TERM";
+    bar.program(
+        "slow.sh",
+        &format!("{trap}\necho '{{\"bar\": [\"up\"]}}'\nwhile :; do sleep 0.05; done"),
+    );
+    // Each line is taken as it comes.
+    let times = Times {
+        gap: Duration::ZERO,
+        ..Times::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let mut worker = Worker::new(bar.settings.clone(), tx, Arc::default(), times);
+    worker.awake = true;
+    worker.look(Instant::now(), true);
+    worker.step(Instant::now());
+    let line = |worker: &mut Worker| {
+        let msg = rx.recv_timeout(WAIT).unwrap();
+        assert!(matches!(msg, Msg::Line { .. }));
+        worker.handle(msg);
+        worker.step(Instant::now());
+    };
+    line(&mut worker);
+    worker.sleep(Instant::now());
+    worker.step(Instant::now());
+    line(&mut worker);
+    let next = worker.next().expect("the time to kill it");
+    assert!(next > Instant::now() + program::GRACE / 4);
+}
+
 /// This process's memory, in bytes.
 fn memory() -> u64 {
     let pid = std::process::id().to_string();

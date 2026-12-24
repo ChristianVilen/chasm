@@ -457,25 +457,32 @@ pub(crate) fn arrange_status_bar(
 ) -> Result<(), Rejection> {
     let changed = (shared.settings.status_bar(entry, to))
         .map_err(|reason| Rejection::CannotWriteConfig { reason })?;
-    applied(shared, changed);
+    publish(shared, changed);
     Ok(())
 }
 
 /// Tells what follows the config what a reading changed.
 fn applied(shared: &Arc<Shared>, changed: Change) {
+    if publish(shared, changed) {
+        shared.status_bar().look();
+    }
+}
+
+/// [`applied`] but for the status bar's programs; whether a setting changed.
+fn publish(shared: &Arc<Shared>, changed: Change) -> bool {
     if changed == Change::Nothing {
-        return;
+        return false;
     }
     // The settings rows carry their lines.
     shared.publish(GlobalMsg::Workspace);
     if changed == Change::Places {
-        return;
+        return false;
     }
     // A project worktree.remove_on_merge newly names arms.
     shared.publish(GlobalMsg::Rearm);
     // A profile or root added may own what had none.
     shared.profiles_changed();
-    shared.status_bar().look();
+    true
 }
 
 /// Where `path` leads through symlinks, the last one's target even if it

@@ -11,7 +11,6 @@
 use std::collections::{HashMap, HashSet};
 
 use chasm_client::{TimelineView, View};
-use chasm_model::status_bar::words;
 use chasm_model::{ItemBody, ItemId, ToolKind, ToolOutcome, TurnId};
 use chasm_protocol::{ActResult, Action, StatusItemAct, StatusItemRow, StatusItemState, Topic};
 use gpui::{
@@ -21,8 +20,8 @@ use gpui::{
 
 use super::ChatView;
 use crate::dev_control::maybe_target;
-use crate::settings::status_bar::{Cut, OnTheBar, SETTLE};
-use crate::status_bar::pieces::{PictureView, Place};
+use crate::status_bar::SETTLE;
+use crate::status_bar::preview::{Cut, OnTheBar, Preview};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::SyncHub;
@@ -134,8 +133,7 @@ impl Listed {
 struct Seen {
     file: String,
     listed: Listed,
-    /// Its picture, and the picture's words.
-    picture: Option<(Entity<PictureView>, String)>,
+    picture: Option<Preview>,
     /// The subscription followed; another takes its place when the app
     /// lets go of the items and follows them again.
     follows: Option<(EntityId, Subscription)>,
@@ -174,17 +172,8 @@ impl Seen {
         };
         let listed = Listed::of(row.as_ref());
         let had = self.picture.is_some();
-        match row.as_ref().and_then(|row| row.picture.as_ref()) {
-            Some(picture) => {
-                let faint = matches!(listed, Listed::Failed(_));
-                let (view, said) = self.picture.get_or_insert_with(|| {
-                    (cx.new(|cx| PictureView::new(Place::Bar, cx)), String::new())
-                });
-                *said = words(&picture.bar);
-                view.update(cx, |view, cx| view.show(&picture.bar, faint, cx));
-            }
-            None => self.picture = None,
-        }
+        let kept = self.picture.take();
+        self.picture = row.and_then(|row| Preview::of(&row, kept, cx));
         if self.listed != listed || self.picture.is_some() != had {
             self.listed = listed;
             cx.notify();
@@ -208,7 +197,9 @@ impl RenderOnce for Card {
         } = self;
         let seen = {
             let file = file.clone();
-            window.use_keyed_state(id.clone(), cx, |_, cx| Seen::new(file, cx))
+            // Another session's call may have the ID.
+            let key = SharedString::from(format!("{id}-{file}"));
+            window.use_keyed_state(key, cx, |_, cx| Seen::new(file, cx))
         };
         let seen = seen.read(cx);
         // What was seen before a removal says nothing of the item after it.
@@ -250,12 +241,12 @@ impl RenderOnce for Card {
             .border_1()
             .border_color(style::border())
             .bg(style::panel_low())
-            .children(picture.map(|(picture, words)| {
+            .children(picture.map(|picture| {
                 // Room for the rest of the card in a narrow chat.
                 div()
                     .flex_none()
                     .max_w(gpui::relative(0.4))
-                    .child(OnTheBar::new(format!("{id}-picture"), picture, words))
+                    .child(OnTheBar::new(format!("{id}-picture"), picture))
             }))
             .child(
                 div()

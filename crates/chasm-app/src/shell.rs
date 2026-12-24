@@ -752,8 +752,6 @@ pub struct Shell {
     status_bar: Entity<StatusBar>,
     /// The user's own items in it.
     status_topic: Lease,
-    /// Actions on what is in it that chasmd hasn't answered.
-    status_acting: Vec<status_items::StatusActing>,
     /// When a plan usage window next resets, and the wait for it.
     status_reset: Option<(i64, Task<()>)>,
     /// Whether the `Index` view last taken in was current, and its
@@ -1197,7 +1195,6 @@ impl Shell {
             project_icons: Default::default(),
             status_bar,
             status_topic,
-            status_acting: Vec::new(),
             status_reset: None,
             index_seen: (false, 0),
             archive_revision: 0,
@@ -3533,7 +3530,7 @@ impl Shell {
         if self.command_acked(acked.id, &acked.result, cx) {
             return;
         }
-        if self.job_stop_acked(acked, cx) || self.status_item_acked(acked, cx) {
+        if self.job_stop_acked(acked, cx) {
             return;
         }
         let ensured = self

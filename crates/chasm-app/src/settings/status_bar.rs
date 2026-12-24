@@ -12,22 +12,21 @@ use std::time::Duration;
 
 use chasm_client::View;
 use chasm_config::{BarEntry, BarLayout, BarMove, BarPart, BarSide};
-use chasm_model::status_bar::words;
 use chasm_protocol::{
     ActResult, Action, AppConfig, StatusItemAct, StatusItemRow, StatusItemState, Topic,
 };
 use chasm_ui::fade::Hover;
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Global, IntoElement, RenderOnce,
-    Rgba, SharedString, Stateful, Subscription, Task, Window, canvas, div, prelude::*,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Global, IntoElement, Rgba,
+    SharedString, Stateful, Subscription, Task, div, prelude::*,
 };
 
 use super::{Away, SettingsEvent, SettingsPage, button, lock_reason, problem, stop, toggle};
 use crate::dev_control::maybe_target;
 use crate::icons::{Icon, icon};
-use crate::status_bar::label;
-use crate::status_bar::pieces::{PictureView, Place};
+use crate::status_bar::preview::{Cut, OnTheBar, Preview};
+use crate::status_bar::{SETTLE, label};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Lease, SyncHub};
@@ -46,7 +45,7 @@ pub(super) struct Items {
     /// Every item, once chasmd has said which there are.
     lines: Option<Vec<Line>>,
     /// Each item's picture, and its words.
-    pictures: HashMap<String, (Entity<PictureView>, String)>,
+    pictures: HashMap<String, Preview>,
     /// The item whose menu is open.
     pub(super) menu: Option<String>,
     /// Why chasmd last refused to restart or remove an item, by its file.
@@ -174,10 +173,6 @@ struct GlobalMoves(Entity<Moves>);
 
 impl Global for GlobalMoves {}
 
-/// How long after chasmd did what it was asked the config may still say
-/// otherwise.
-pub(crate) const SETTLE: Duration = Duration::from_secs(3);
-
 impl Moves {
     fn global(cx: &mut App) -> Entity<Self> {
         if let Some(global) = cx.try_global::<GlobalMoves>() {
@@ -253,162 +248,6 @@ impl Moves {
     }
 }
 
-/// One line of text, cut with an ellipsis where it doesn't fit; what was
-/// cut, or `more`, then shows in a tooltip.
-#[derive(IntoElement)]
-pub(crate) struct Cut {
-    id: SharedString,
-    text: SharedString,
-    more: Option<SharedString>,
-}
-
-impl Cut {
-    pub(crate) fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            // Shaped as one line, which a line break can't be.
-            text: text.into().replace(['\n', '\r'], " ").into(),
-            more: None,
-        }
-    }
-
-    /// Shows `more` in the tooltip whether or not the text fits.
-    pub(crate) fn more(mut self, more: Option<impl Into<SharedString>>) -> Self {
-        self.more = more.map(Into::into);
-        self
-    }
-}
-
-impl RenderOnce for Cut {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let cut = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
-        let tip = (self.more).or_else(|| cut.read(cx).then(|| self.text.clone()));
-        let text = self.text.clone();
-        div()
-            .id(self.id)
-            .relative()
-            .min_w_0()
-            .max_w_full()
-            .truncate()
-            .child(self.text)
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let style = window.text_style();
-                        let size = style.font_size.to_pixels(window.rem_size());
-                        let run = style.to_run(text.len());
-                        let line = (window.text_system()).shape_line(text, size, &[run], None);
-                        // Layout rounds a line's width to whole pixels.
-                        let over = line.width > bounds.size.width + gpui::px(1.);
-                        if *cut.read(cx) != over {
-                            cut.update(cx, |cut, cx| {
-                                *cut = over;
-                                cx.notify();
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full()
-                .top_0()
-                .left_0(),
-            )
-            .when_some(tip, |d, tip| {
-                d.tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-            })
-    }
-}
-
-/// An item's picture on a piece of the status bar. One wider than the room
-/// ends in an ellipsis, and its words show in a tooltip.
-#[derive(IntoElement)]
-pub(crate) struct OnTheBar {
-    id: SharedString,
-    picture: Entity<PictureView>,
-    words: SharedString,
-}
-
-impl OnTheBar {
-    pub(crate) fn new(
-        id: impl Into<SharedString>,
-        picture: Entity<PictureView>,
-        words: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            picture,
-            words: words.into(),
-        }
-    }
-}
-
-/// The room beside a picture on its piece of the bar.
-const BESIDE: f32 = 8.;
-
-impl RenderOnce for OnTheBar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let cut = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
-        let is_cut = *cut.read(cx);
-        let words = self.words;
-        let measure = canvas(
-            move |bounds, window, cx| {
-                // The mask is the piece's, inside its edge.
-                let room = window.content_mask().bounds.right()
-                    - style::r(BESIDE).to_pixels(window.rem_size());
-                let over = bounds.right() > room + gpui::px(1.);
-                if *cut.read(cx) != over {
-                    cut.update(cx, |cut, cx| {
-                        *cut = over;
-                        cx.notify();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        );
-        div()
-            .id(self.id)
-            .relative()
-            .min_w_0()
-            .max_w_full()
-            .h(style::height::H26)
-            .px(style::r(BESIDE))
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .rounded(style::radius::R6)
-            .border_1()
-            .border_color(style::border())
-            .bg(style::panel())
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(self.picture)
-                    .child(measure.absolute().size_full().top_0().left_0()),
-            )
-            .when(is_cut, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .h_full()
-                        .px(style::r(5.))
-                        .flex()
-                        .items_center()
-                        .bg(style::panel())
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::muted())
-                        .child("…"),
-                )
-                .when(!words.is_empty(), |d| {
-                    d.tooltip(move |_, cx| crate::tooltip::text(words.clone(), cx))
-                })
-            })
-    }
-}
-
 impl SettingsPage {
     /// Starts following the items as the section comes to show, and stops
     /// as it goes.
@@ -445,19 +284,9 @@ impl SettingsPage {
         // Away, chasmd's last word stays.
         let Some(rows) = rows else { return };
         for row in &rows {
-            match &row.picture {
-                Some(picture) => {
-                    let faint = matches!(row.state, StatusItemState::Failed { .. });
-                    let (view, said) = (self.items.pictures.entry(row.file.clone()))
-                        .or_insert_with(|| {
-                            (cx.new(|cx| PictureView::new(Place::Bar, cx)), String::new())
-                        });
-                    *said = words(&picture.bar);
-                    view.update(cx, |view, cx| view.show(&picture.bar, faint, cx));
-                }
-                None => {
-                    self.items.pictures.remove(&row.file);
-                }
+            let kept = self.items.pictures.remove(&row.file);
+            if let Some(preview) = Preview::of(row, kept, cx) {
+                self.items.pictures.insert(row.file.clone(), preview);
             }
         }
         let has = |file: &str| rows.iter().any(|row| row.file == file);
@@ -948,14 +777,10 @@ impl SettingsPage {
                             ),
                     ),
             )
-            .children(self.items.pictures.get(file).map(|(picture, words)| {
-                OnTheBar::new(
-                    format!("settings-status-picture-{key}"),
-                    picture.clone(),
-                    words.clone(),
-                )
+            .children((self.items.pictures.get(file)).map(|preview| {
+                OnTheBar::new(format!("settings-status-picture-{key}"), preview.clone())
             }))
-            .children(line.map(|line| {
+            .children(line.filter(|line| !line.warnings.is_empty()).map(|line| {
                 let warnings = line.warnings.iter().enumerate();
                 div().max_w_full().children(warnings.map(|(at, warning)| {
                     note(format!("warning-{at}"), style::wait(), warning.clone())
@@ -1185,6 +1010,31 @@ mod tests {
 
     fn on() -> StatusItemState {
         StatusItemState::Running { since_ms: 0 }
+    }
+
+    #[gpui::test]
+    fn an_item_that_hides_itself_has_no_empty_picture(cx: &mut TestAppContext) {
+        let (page, hub, cx) = shown(cx);
+        publish_config(&hub, WITH_DISK, 2, cx);
+        page.update(cx, |page, cx| page.show(Section::StatusBar, cx));
+        publish(&hub, 900, &[("disk.py", on())], cx);
+        let mut pictured = |line: &str| {
+            let row = StatusItemRow {
+                file: "disk.py".into(),
+                path: String::new(),
+                state: on(),
+                picture: Some(Box::new(
+                    chasm_model::status_bar::read(line, &|_| Err(String::new()))
+                        .unwrap()
+                        .picture,
+                )),
+                printed_ms: None,
+                warnings: Vec::new(),
+            };
+            cx.update(|_, cx| Preview::of(&row, None, cx).is_some())
+        };
+        assert!(pictured(r#"{"bar": ["9 GB"]}"#));
+        assert!(!pictured(r#"{"bar": []}"#));
     }
 
     #[gpui::test]

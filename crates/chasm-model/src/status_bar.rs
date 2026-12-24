@@ -515,8 +515,7 @@ pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;
 pub fn read(line: &str, file: ReadFile) -> Result<Reading, String> {
     if line.len() > MAX_LINE {
         return Err(format!(
-            "the line is {} KB long; it can be {} KB",
-            line.len() / 1024,
+            "the line is over {} KB, the most it can be",
             MAX_LINE / 1024
         ));
     }
@@ -1007,22 +1006,18 @@ impl Reader<'_> {
         if svg.len() > MAX_SVG {
             self.warn(
                 at,
-                format!(
-                    "the SVG is {} KB; it can be {} KB",
-                    svg.len() / 1024,
-                    MAX_SVG / 1024
-                ),
+                format!("the SVG is over {} KB, the most it can be", MAX_SVG / 1024),
             );
             return None;
         }
-        self.svg += svg.len();
-        if self.svg > MAX_SVG_TOTAL {
+        if self.svg + svg.len() > MAX_SVG_TOTAL {
             self.warn(
                 at,
                 format!("an item's SVGs can be {} KB together", MAX_SVG_TOTAL / 1024),
             );
             return None;
         }
+        self.svg += svg.len();
         Some(Some(svg))
     }
 
@@ -1232,6 +1227,23 @@ mod tests {
     }
 
     #[test]
+    fn an_svg_there_is_no_room_for_leaves_the_room_to_smaller_ones() {
+        let files = |name: &str| match name {
+            "big.svg" => Ok("x".repeat(MAX_SVG)),
+            "most.svg" => Ok("x".repeat(MAX_SVG - 100)),
+            _ => Ok("x".repeat(50)),
+        };
+        // Of the 512 KB, 100 bytes are left.
+        let bigs = r#"{"svg": "big.svg"}, "#.repeat(MAX_SVG_TOTAL / MAX_SVG - 1);
+        let line = format!(
+            r#"{{"bar": [{bigs}{{"svg": "most.svg"}}, {{"svg": "big.svg"}}, {{"svg": "small.svg"}}]}}"#
+        );
+        let Reading { picture, warnings } = read(&line, &files).unwrap();
+        assert_eq!(warnings, ["bar[8]: an item's SVGs can be 512 KB together"]);
+        assert_eq!(picture.bar.len(), 9);
+    }
+
+    #[test]
     fn svg_comes_from_text_or_a_file_beside_the_program() {
         let files = |name: &str| match name {
             "leaf.svg" => Ok("<svg id='leaf'/>".to_owned()),
@@ -1241,7 +1253,10 @@ mod tests {
         let line = r#"{"bar": [{"icon": "leaf.svg", "color": "original"}, {"svg": "leaf.svg"},
             {"svg": "<svg/>", "height": 18}, {"svg": "big.svg"}, {"icon": "memory", "spin": true}]}"#;
         let Reading { picture, warnings } = read(line, &files).unwrap();
-        assert_eq!(warnings, ["bar[3]: the SVG is 64 KB; it can be 64 KB"]);
+        assert_eq!(
+            warnings,
+            ["bar[3]: the SVG is over 64 KB, the most it can be"]
+        );
         let leaf = || "<svg id='leaf'/>".to_owned();
         assert_eq!(
             picture.bar[0].shape,

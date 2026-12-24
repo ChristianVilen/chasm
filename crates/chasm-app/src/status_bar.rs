@@ -5,6 +5,7 @@
 
 pub mod bar;
 pub mod pieces;
+pub(crate) mod preview;
 
 use chasm_client::ConnState;
 use chasm_config::UsageMeters;
@@ -110,6 +111,10 @@ pub fn label(entry: &BarEntry) -> String {
     }
     .to_owned()
 }
+
+/// How long after chasmd did what it was asked the config may still say
+/// otherwise.
+pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// What one of [`Own`] shows.
 #[derive(Clone, Debug, PartialEq)]

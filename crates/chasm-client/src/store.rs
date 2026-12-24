@@ -67,7 +67,8 @@ pub enum View {
     Workspace(WorkspaceView),
     /// Replaced whole by each snapshot.
     Jobs(Box<JobsSnapshot>),
-    /// The user's status bar items by file name, the order they show in.
+    /// The user's status bar items by file name. The config has the order
+    /// they show in.
     StatusBar(BTreeMap<String, StatusItemRow>),
 }
 

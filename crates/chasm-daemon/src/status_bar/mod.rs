@@ -458,7 +458,10 @@ impl Worker {
                 self.sleep(now);
             }
             Msg::Line { run } => {
-                if let Some(item) = self.item_of(run) {
+                // One that is ending has nothing more to say.
+                if let Some(item) = self.item_of(run)
+                    && item.program.as_ref().is_some_and(|p| !p.ending)
+                {
                     item.unread = true;
                 }
             }
@@ -668,7 +671,6 @@ impl Item {
         };
         if off {
             self.clear();
-            self.row.state = StatusItemState::Off {};
         } else if let Some(problem) = &found.problem {
             self.row.state = StatusItemState::Failed {
                 error: problem.clone(),
