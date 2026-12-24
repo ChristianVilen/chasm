@@ -542,11 +542,13 @@ pub(super) fn steps(
                     ) {
                         eprintln!("chasmd: recording worktree removal: {e}");
                     }
-                    crate::checkpoints::forget_worktree(shared, &plan.main_root, &plan.path);
                     on_step(plan.steps.len());
+                    let turn = chasm_worktree::turn::take(&plan.git_dir);
+                    crate::checkpoints::forget_worktree(shared, &plan.main_root, &plan.path);
                     if let Err(e) = expire(shared, tools, &plan.main_root) {
                         (ctx.on_line)(&format!("expiring old snapshots failed: {e}"));
                     }
+                    drop(turn);
                     Outcome::Removed(Box::new(removed))
                 }
                 Err(RemoveError::Changed {

@@ -737,6 +737,18 @@ fn commits_another_branch_has_are_not_lost() {
         "fewer is fine"
     );
 
+    // What the snapshot of a removed worktree keeps is no such loss.
+    let beside = sb.created("beside");
+    sb.git(&beside, &["reset", "-q", "--hard", "polish"]);
+    let shared = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(shared.unpushed_count, 0, "beside has it");
+    let shown = inspect::inspect(&sb.tools, &project, &beside).unwrap();
+    sb.remove(&beside, &shown.token.unwrap(), true).unwrap();
+    let left = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!((left.unpushed_count, left.snapshotted), (1, 1));
+    let shared = shared.token.unwrap();
+    assert!(shared.changes(left.token.as_ref().unwrap()).is_empty());
+
     // Detached, only the branches count.
     sb.git(&wt, &["checkout", "-q", "--detach"]);
     sb.git(
@@ -1763,6 +1775,52 @@ fn removal_sets_the_worktree_aside_and_git_forgets_it() {
         assert!(Instant::now() < deadline, "the trash wasn't emptied");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// git takes the config's lock, or the packed refs', and gives up if another
+/// has it: removals of one repository's worktrees at the same time never
+/// meet there. This git keeps them longer, so that any two would.
+#[test]
+fn removals_at_the_same_time_take_turns_at_what_git_locks() {
+    let mut sb = Sandbox::new("");
+    let names = ["one", "two", "three", "four"];
+    let shown = names.map(|name| {
+        let wt = sb.created(name);
+        sb.git(&wt, &["commit", "-q", "--allow-empty", "-m", name]);
+        let found = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+        (wt, found.token.unwrap())
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let git = dir.path().join("git");
+    link_script(
+        &git,
+        r#"#!/bin/sh
+case "$*" in
+  *--remove-section*|*--unset-all*|*"update-ref -d"*)
+    mkdir "$0.lock" || { echo "fatal: locked: File exists" >&2; exit 128; }
+    sleep 0.05
+    git "$@"
+    code=$?
+    rmdir "$0.lock"
+    exit $code ;;
+esac
+exec git "$@"
+"#,
+    );
+    sb.tools.git = git;
+    let sb = &sb;
+    std::thread::scope(|scope| {
+        let removals = shown.map(|(wt, token)| scope.spawn(move || sb.remove(&wt, &token, true)));
+        for (removal, name) in removals.into_iter().zip(names) {
+            let removed = removal.join().unwrap().unwrap();
+            let name = name.to_owned();
+            assert_eq!(removed.branch, BranchOutcome::Deleted { name });
+        }
+    });
+    let config = fs::read_to_string(sb.root.join(".git/config")).unwrap();
+    assert!(!config.contains("[branch "), "{config}");
+    let kept = snapshot::list(&sb.tools, &sb.root).unwrap();
+    assert_eq!(kept.len(), 4);
 }
 
 #[test]

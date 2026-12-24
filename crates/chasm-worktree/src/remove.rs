@@ -27,6 +27,7 @@ use crate::hooks::{self, StepCtx, StepError};
 use crate::inspect::{self, Inspection, Token};
 use crate::snapshot::{self, Snapshot};
 use crate::trash;
+use crate::turn;
 
 /// The change a removal reports when merge conflicts appeared.
 pub const CONFLICTED: &str = "it has merge conflicts";
@@ -222,7 +223,10 @@ impl RemovePlan {
             }) if self.matches(tools, &kept) => {
                 // Nothing is lost that the worktree, still there, doesn't
                 // hold; kept, the snapshot would show as removed.
-                let snapshot = match snapshot::delete(tools, &self.main_root, &kept) {
+                let turn = turn::take(&self.git_dir);
+                let deleted = snapshot::delete(tools, &self.main_root, &kept);
+                drop(turn);
+                let snapshot = match deleted {
                     Ok(()) => None,
                     Err(e) => {
                         (ctx.on_line)(&format!("deleting the snapshot failed: {e}"));
@@ -420,8 +424,11 @@ impl RemovePlan {
                     // deleting in the background, it is gone at once;
                     // where it can't be, as on another volume, git
                     // deletes it.
+                    let turn = turn::take(&self.git_dir);
                     let discarded =
                         trash::discard(&self.git_dir, &self.path, &self.handle, now_ms, unlock);
+                    // git deleting it in place takes as long as it has files.
+                    drop(turn);
                     if let Err(e) = &discarded {
                         (ctx.on_line)(&format!("deleting it in place: {e}"));
                     }
@@ -440,6 +447,7 @@ impl RemovePlan {
                         args.push(self.path.as_os_str());
                         git::run_leased(tools, &self.main_root, args)
                     };
+                    let _turn = turn::take(&self.git_dir);
                     if let Err(e) = removed {
                         let gone = !self.path.exists();
                         if !gone {
@@ -476,6 +484,7 @@ impl RemovePlan {
                 }
                 RemoveStep::Branch => {
                     let found = inspection.as_ref().expect("checked first");
+                    let _turn = turn::take(&self.git_dir);
                     branch = self.delete_branch(tools, found);
                     if let BranchOutcome::NotDeleted { reason, .. } = &branch {
                         (ctx.on_line)(&format!("branch kept: {reason}"));

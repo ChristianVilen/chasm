@@ -4338,18 +4338,102 @@ fn a_queued_merge_beside_a_working_agent_asks_at_its_turn() {
 fn begin_manual_removal(app: &mut App, worktree: WorktreeRef) -> ActionId {
     let token = inspect(app, worktree.clone()).token.unwrap();
     let op = chasm_client::new_action_id();
-    app.client.act_with_id(
-        op,
-        Action::RemoveWorktree {
-            worktree,
-            token,
-            delete_branch: true,
-            policy: RemovalPolicy::Manual {
-                allow_processes: false,
-            },
-        },
-    );
+    app.client
+        .act_with_id(op, remove_with_branch(worktree, token));
     op
+}
+
+fn remove_with_branch(worktree: WorktreeRef, token: String) -> Action {
+    Action::RemoveWorktree {
+        worktree,
+        token,
+        delete_branch: true,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
+    }
+}
+
+/// Removals in one project run at the same time: one waiting in its hook
+/// holds up no other, nor does one that fails, and each branch asked to go
+/// goes with its commits kept, also those that several of them share.
+#[test]
+fn removals_in_one_project_run_together() {
+    const HOOKS: &str = r#"
+pre_remove:
+  - |
+    case "$CHASM_HANDLE" in
+      fail-*) exit 3 ;;
+      hold-*)
+        echo $$ > "$CHASM_PROJECT_ROOT/../remove.pid"
+        while [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
+    esac
+"#;
+    let fx = Fixture::with_hooks(30_000, HOOKS, "", &[]);
+    let mut app = App::new(&fx.live);
+    for name in ["fail-a", "hold-b", "base-c", "on-c", "apart"] {
+        created(&app.act(fx.create(name, false)));
+    }
+    let commit = |name: &str, text: &str| {
+        let at = fx.path(name);
+        git(&at, &["commit", "-q", "--allow-empty", "-m", text]);
+        git(&at, &["rev-parse", "HEAD"])
+    };
+    commit("base-c", "shared");
+    git(&fx.path("on-c"), &["reset", "-q", "--hard", "base-c"]);
+    let stacked = commit("on-c", "on top");
+    let apart = commit("apart", "its own");
+
+    // In its hook before the others start.
+    let held = begin_manual_removal(&mut app, fx.worktree("hold-b"));
+    wait_for_pid("the held removal's hook", &fx.dir.join("remove.pid"));
+    let [failing, base, on_top, alone] = ["fail-a", "base-c", "on-c", "apart"]
+        .map(|name| {
+            let worktree = fx.worktree(name);
+            (inspect(&mut app, worktree.clone()).token.unwrap(), worktree)
+        })
+        .map(|(token, worktree)| {
+            let op = chasm_client::new_action_id();
+            app.client
+                .act_with_id(op, remove_with_branch(worktree, token));
+            op
+        });
+    let [base, on_top, alone, failing] = app.acks([base, on_top, alone, failing]);
+    for (result, name) in [(base, "base-c"), (on_top, "on-c"), (alone, "apart")] {
+        match &result {
+            ActResult::Done {
+                created: Some(Created::Removed { branch, .. }),
+                ..
+            } => assert_eq!(*branch, RemovedBranch::Deleted { name: name.into() }),
+            other => panic!("{name}: {other:?}"),
+        }
+        assert!(!fx.path(name).exists());
+    }
+    let failed = failure(failing);
+    assert_eq!(
+        (failed.stage, failed.exit_code),
+        (WorktreeStage::Hook, Some(3))
+    );
+    assert!(fx.path("fail-a").exists());
+    assert!(fx.path("hold-b").exists(), "still in its hook");
+    fs::write(fx.dir.join("release"), "").unwrap();
+    removed(&app.ack(held));
+
+    assert_eq!(fx.snapshot_refs().len(), 4, "the failed one's is dropped");
+    let restore = |app: &mut App, name: &str| {
+        let refs = fx.snapshot_refs();
+        let of = format!("refs/chasm/removed/{name}-");
+        let snapshot = refs.iter().find(|r| r.starts_with(&of)).unwrap();
+        created(&app.act(Action::RestoreWorktree {
+            project: fx.project.clone(),
+            snapshot: snapshot.clone(),
+        }));
+        let at = fx.path(name);
+        assert_eq!(git(&at, &["branch", "--show-current"]), name);
+        git(&at, &["rev-parse", "HEAD"])
+    };
+    assert_eq!(restore(&mut app, "on-c"), stacked);
+    assert_eq!(restore(&mut app, "apart"), apart);
 }
 
 #[test]

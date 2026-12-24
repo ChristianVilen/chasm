@@ -101,6 +101,24 @@ impl App {
         }
     }
 
+    /// Applies events until each of `ids` has its `Ack`, in whatever order
+    /// they come, and returns their results in the order of `ids`.
+    pub fn acks<const N: usize>(&mut self, ids: [ActionId; N]) -> [ActResult; N] {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut results = [const { None }; N];
+        while results.iter().any(Option::is_none) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left).expect("every ack");
+            self.apply(event.clone());
+            if let Event::Ack { action_id, result } = event
+                && let Some(at) = ids.iter().position(|id| *id == action_id)
+            {
+                results[at] = Some(result);
+            }
+        }
+        results.map(|r| r.expect("acked"))
+    }
+
     pub fn act(&mut self, action: Action) -> ActResult {
         self.act_as(chasm_client::new_action_id(), action)
     }

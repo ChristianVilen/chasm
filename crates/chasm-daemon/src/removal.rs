@@ -685,7 +685,11 @@ pub(crate) fn inspection(
         conflicted: found.conflicted.len(),
         set_aside: set_aside.len(),
         ignored: &found.ignored,
-        unpushed_count: found.unpushed_count,
+        // To a removal, what another's snapshot keeps isn't lost.
+        unpushed_count: match except {
+            Some(_) => found.unpushed_count - found.snapshotted,
+            None => found.unpushed_count,
+        },
         merge: merge.as_ref(),
         agents: &agents,
         terminals: &terminals,

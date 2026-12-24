@@ -60,6 +60,9 @@ pub struct Inspection {
     /// its branch keeps, or on a detached HEAD those no branch keeps.
     pub unpushed: Vec<Commit>,
     pub unpushed_count: u64,
+    /// How many of those the snapshots of removed worktrees keep.
+    #[serde(default)]
+    pub snapshotted: u64,
     pub upstream: Upstream,
     /// Processes working inside it, other than chasmd and its children.
     pub processes: Vec<Process>,
@@ -108,6 +111,9 @@ pub struct Token {
     /// How many commits on HEAD no other branch, tag or remote has.
     #[serde(default)]
     pub unpushed_count: u64,
+    /// As [`Inspection::snapshotted`].
+    #[serde(default)]
+    pub snapshotted: u64,
 }
 
 impl Token {
@@ -146,7 +152,9 @@ impl Token {
                 changes.push(format!("ignored {path} appeared"));
             }
         }
-        if now.unpushed_count > self.unpushed_count {
+        // Removed together, one worktree's branch may have had another's
+        // commits: its snapshot has them now.
+        if now.unpushed_count.saturating_sub(now.snapshotted) > self.unpushed_count {
             changes.push("a commit is no longer on another branch, a tag or a remote".into());
         }
         for process in &now.processes {
@@ -190,6 +198,10 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         Some(_) => unpushed(tools, &path, branch.as_deref())?,
         None => (Vec::new(), 0),
     };
+    let snapshotted = match unpushed_count {
+        0 => 0,
+        n => n - unsnapshotted_count(tools, &path, branch.as_deref())?.min(n),
+    };
     let upstream = match &branch {
         Some(branch) => upstream(tools, &path, branch)?,
         None => Upstream::Detached,
@@ -222,6 +234,7 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         ignored: status.ignored.clone(),
         processes: processes.iter().map(|p| (p.pid, p.start_us)).collect(),
         unpushed_count,
+        snapshotted,
     });
     Ok(Inspection {
         handle: path
@@ -242,6 +255,7 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         nested,
         unpushed,
         unpushed_count,
+        snapshotted,
         upstream,
         processes,
         processes_complete,
@@ -703,12 +717,24 @@ fn not_elsewhere(branch: Option<&str>) -> Vec<String> {
 }
 
 fn unpushed_count(tools: &Tools, path: &Path, branch: Option<&str>) -> Result<u64, String> {
+    count(tools, path, not_elsewhere(branch))
+}
+
+/// [`unpushed_count`], without what the snapshots of removed worktrees keep.
+fn unsnapshotted_count(tools: &Tools, path: &Path, branch: Option<&str>) -> Result<u64, String> {
+    let mut not = not_elsewhere(branch);
+    not.push(format!("--glob={}*", crate::snapshot::PREFIX));
+    count(tools, path, not)
+}
+
+/// How many commits HEAD has but for those `not` leaves out.
+fn count(tools: &Tools, path: &Path, not: Vec<String>) -> Result<u64, String> {
     let mut count = vec![
         "rev-list".to_owned(),
         "--count".to_owned(),
         "HEAD".to_owned(),
     ];
-    count.extend(not_elsewhere(branch));
+    count.extend(not);
     git::text(tools, path, &count)?
         .parse()
         .map_err(|e| format!("bad commit count: {e}"))
