@@ -112,6 +112,9 @@ impl Chasm {
                     )
                     .into(),
                 ),
+                // Watches look for their checking model's program without
+                // the harness's override.
+                ("CHASM_WATCH_BIN", claude.clone().into()),
                 ("CHASM_CLAUDE_BIN", claude.into()),
             ],
             repo,

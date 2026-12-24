@@ -1334,12 +1334,14 @@ fn changes_that_cannot_come_along_are_refused_with_the_reason() {
     git(&fx.root, &["checkout", "-q", "-b", "side", "HEAD~1"]);
     fs::write(fx.root.join("README"), "other\n").unwrap();
     git(&fx.root, &["commit", "-q", "-am", "other"]);
-    // It ends in a conflict.
-    std::process::Command::new("git")
+    // It ends in a conflict. Git starts no merge without an identity.
+    let merge = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
         .args(["merge", "-q", "main"])
         .current_dir(&fx.root)
         .output()
         .unwrap();
+    assert_eq!(merge.status.code(), Some(1), "{merge:?}");
     blocked(&mut app, "a merge is under way there");
     assert!(!fx.path("new").exists());
 }
