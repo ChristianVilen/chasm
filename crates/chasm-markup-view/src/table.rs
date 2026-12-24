@@ -183,6 +183,9 @@ pub struct Metrics {
     rows: Vec<Vec<Text>>,
     columns: usize,
     sizes: Sizes,
+    /// The latest plan and the room it is for: a table is planned once,
+    /// not in every frame that draws it.
+    planned: RefCell<Option<(Room, Option<Rc<Plan>>)>>,
 }
 
 impl Metrics {
@@ -250,6 +253,7 @@ impl Metrics {
             rows,
             columns,
             sizes,
+            planned: RefCell::default(),
         }
     }
 
@@ -386,7 +390,19 @@ impl Metrics {
 
     /// How the table is laid out in `room`, or `None` if it fits the body
     /// with no cell wrapped.
-    pub fn plan(&self, room: Room) -> Option<Plan> {
+    pub fn plan(&self, room: Room) -> Option<Rc<Plan>> {
+        let mut planned = self.planned.borrow_mut();
+        if let Some((for_room, plan)) = &*planned
+            && *for_room == room
+        {
+            return plan.clone();
+        }
+        let plan = self.plan_afresh(room).map(Rc::new);
+        *planned = Some((room, plan.clone()));
+        plan
+    }
+
+    fn plan_afresh(&self, room: Room) -> Option<Plan> {
         let (column, pane) = (f32::from(room.column), f32::from(room.pane));
         if self.columns < 2 || self.rows.len() < 2 || self.natural() <= column {
             return None;
@@ -534,5 +550,18 @@ mod tests {
         assert_eq!(tables.choice((7, 1)), Choice::default());
         tables.choose((7, 0), Choice::default());
         assert!(tables.0.choices.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_table_is_planned_once_for_each_room() {
+        let long = "several words that go on and on for a while in this cell";
+        let table = metrics(&[&["a", "b"], &[long, long], &["x", long]]);
+        let narrow = table.plan(room(400., 900.)).unwrap();
+        assert!(Rc::ptr_eq(&narrow, &table.plan(room(400., 900.)).unwrap()));
+        let wider = table.plan(room(600., 900.)).unwrap();
+        assert!(wider.outer > narrow.outer);
+        // One that fits the room needs no plan, kept or not.
+        assert_eq!(table.plan(room(4000., 4000.)), None);
+        assert_eq!(table.plan(room(400., 900.)), Some(narrow));
     }
 }
