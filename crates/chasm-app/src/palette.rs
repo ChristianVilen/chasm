@@ -28,6 +28,7 @@ use gpui::{
 };
 
 use chasm_editor::{Editor, EditorEvent};
+use chasm_ui::in_view::in_view;
 
 use crate::chooser::{self, Complete, Confirm, Dismiss, Next, Previous};
 use crate::icons::Icon;
@@ -38,6 +39,9 @@ use crate::style::{self, Pressable as _};
 
 /// How many commands the palette remembers.
 pub const RECENT: usize = 5;
+
+/// How tall a command's row is.
+const ROW: f32 = 32.;
 
 /// How long a refused row stays marked.
 const REFUSED: Duration = Duration::from_millis(420);
@@ -1691,7 +1695,7 @@ impl Palette {
         div()
             .id(("palette-row", at))
             .flex_none()
-            .h(style::r(32.))
+            .h(style::r(ROW))
             .px(style::r(10.))
             .flex()
             .items_center()
@@ -2046,21 +2050,34 @@ fn keycap(label: SharedString, mine: bool) -> impl IntoElement {
 }
 
 impl Palette {
+    /// The commands under their headers, each built only while in view.
     fn command_rows(&self, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
         self.lines
             .iter()
             .enumerate()
             .map(|(at, line)| match line {
                 Line::Header(name) => list_header(name).into_any_element(),
-                Line::Item {
-                    item,
-                    highlight,
-                    group,
-                } => self
-                    .row(at, &self.items[*item], highlight, *group, cx)
-                    .into_any_element(),
+                Line::Item { .. } => {
+                    let this = cx.entity();
+                    in_view(style::r(ROW), move |_, cx| {
+                        div().children(this.update(cx, |this, cx| this.command_row(at, cx)))
+                    })
+                    .into_any_element()
+                }
             })
             .collect()
+    }
+
+    fn command_row(&self, at: usize, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let Some(Line::Item {
+            item,
+            highlight,
+            group,
+        }) = self.lines.get(at)
+        else {
+            return None;
+        };
+        Some(self.row(at, self.items.get(*item)?, highlight, *group, cx))
     }
 }
 

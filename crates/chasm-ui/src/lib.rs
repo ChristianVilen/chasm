@@ -13,7 +13,7 @@ pub mod emoji;
 pub mod fade;
 pub mod find_bar;
 pub mod float;
-mod in_view;
+pub mod in_view;
 pub mod inline_text;
 pub mod menu;
 pub mod notify;

@@ -8,16 +8,21 @@ use gpui::{
 
 /// Takes the width it is given and `height`, and draws what `build` makes
 /// there, which it calls only if that is in view.
-pub fn in_view<E: IntoElement>(height: Rems, build: impl FnOnce() -> E + 'static) -> InView {
+pub fn in_view<E: IntoElement>(
+    height: Rems,
+    build: impl FnOnce(&mut Window, &mut App) -> E + 'static,
+) -> InView {
     InView {
         height,
-        build: Some(Box::new(|| build().into_any_element())),
+        build: Some(Box::new(|window, cx| build(window, cx).into_any_element())),
     }
 }
 
+type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
+
 pub struct InView {
     height: Rems,
-    build: Option<Box<dyn FnOnce() -> AnyElement>>,
+    build: Option<Build>,
 }
 
 impl IntoElement for InView {
@@ -68,13 +73,14 @@ impl Element for InView {
         if !bounds.intersects(&window.content_mask().bounds) {
             return None;
         }
+        let built = self.build.take()?(window, cx);
         // Laid out by itself, it would be only as wide as it needs.
         let mut child = div()
             .flex()
             .flex_col()
             .w(bounds.size.width)
             .h(bounds.size.height)
-            .child(self.build.take()?())
+            .child(built)
             .into_any_element();
         let space = bounds.size.map(AvailableSpace::Definite);
         child.layout_as_root(space, window, cx);
@@ -169,5 +175,61 @@ impl Element for WidthOf {
         _: &mut Window,
         _: &mut App,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Context, Render, ScrollHandle, TestAppContext, point, rems};
+
+    use super::*;
+
+    /// A hundred 20 px rows in a 200 px window.
+    struct Rows {
+        scroll: ScrollHandle,
+        built: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let rows = (0..100).map(|ix| {
+                let built = self.built.clone();
+                in_view(rems(1.25), move |_, _| {
+                    built.borrow_mut().push(ix);
+                    div()
+                })
+            });
+            div()
+                .id("rows")
+                .h(px(200.))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .children(rows)
+        }
+    }
+
+    #[gpui::test]
+    fn only_rows_in_view_are_built(cx: &mut TestAppContext) {
+        let built = Rc::new(RefCell::new(Vec::new()));
+        let scroll = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Rows {
+            scroll: scroll.clone(),
+            built: built.clone(),
+        });
+        cx.run_until_parked();
+        built.borrow_mut().clear();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(*built.borrow(), (0..10).collect::<Vec<_>>());
+        // The others still take their room.
+        assert_eq!(scroll.max_offset().y, px(1800.));
+        built.borrow_mut().clear();
+        scroll.set_offset(point(px(0.), px(-1000.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(*built.borrow(), (50..60).collect::<Vec<_>>());
     }
 }

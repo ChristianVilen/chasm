@@ -34,9 +34,10 @@ use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, ProjectId, ProjectKind,
     PullRequest, Repo, RepoRoot, RootStatus, Suggestions, WorktreeRef,
 };
+use chasm_ui::in_view::in_view;
 use chasm_ui::reveal::Reveal;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
     MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, Task, Window, actions,
     div, prelude::*,
 };
@@ -65,6 +66,9 @@ actions!(
 
 /// The chooser's key context.
 pub const KEY_CONTEXT: &str = "Chooser";
+
+/// How tall a row's line is.
+const ROW: f32 = 34.;
 
 /// How tall a chooser's or the palette's list grows: half the window, and
 /// on a tall one about fifteen rows, which keep the list a glance.
@@ -2066,7 +2070,63 @@ impl Chooser {
 
     /// A row, under its project's heading if it is the first shown of
     /// that project: one item of the list, so it scrolls into view whole.
-    fn row(&self, at: usize, row: &Row, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// Its line is built only while in view.
+    fn row(&self, at: usize, row: &Row, cx: &Context<Self>) -> AnyElement {
+        let this = cx.entity();
+        let line = in_view(style::r(ROW), move |_, cx| {
+            div().children(this.update(cx, |this, cx| {
+                let row = this.rows.get(*this.shown.get(at)?)?;
+                Some(this.line(at, row, cx))
+            }))
+        });
+        let heading = match at.checked_sub(1) {
+            _ if row.project.is_empty() || self.ranked => None,
+            None => Some(true),
+            Some(prev) => self
+                .shown
+                .get(prev)
+                .and_then(|ix| self.rows.get(*ix))
+                .is_none_or(|p| p.project != row.project || p.profile != row.profile)
+                .then_some(false),
+        };
+        let Some(first) = heading else {
+            return line.into_any_element();
+        };
+        // Listing every profile's, each heading says whose its project is.
+        let everywhere = self.scopes.as_ref().filter(|s| s.everywhere);
+        let whose_heading = everywhere.and_then(|scopes| {
+            let profile = row.profile.as_deref().unwrap_or(&scopes.shown);
+            crate::switcher::mark(&scopes.all, None, Some(profile))
+        });
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .px(style::r(10.))
+                    .pt(style::r(if first { 4. } else { 8. }))
+                    .pb(style::r(4.))
+                    .ty(style::ty::CAPTION)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::muted())
+                    .flex()
+                    .items_center()
+                    .gap(style::r(8.))
+                    .child(crate::chat::composer::marked(
+                        &row.project,
+                        self.hits.get(at).map_or(&[][..], |h| h.project.as_slice()),
+                        &[],
+                    ))
+                    .children(whose_heading),
+            )
+            .child(line)
+            .into_any_element()
+    }
+
+    /// A row's line, under its project's heading if it has one.
+    fn line(&self, at: usize, row: &Row, cx: &Context<Self>) -> impl IntoElement + use<> {
         let selected = at == self.selected;
         let tab = matches!(row.target, Target::Tab(..));
         let picker = self.picker.is_some();
@@ -2089,22 +2149,6 @@ impl Chooser {
                 && row
                     .glyph
                     .is_some_and(|(g, _)| matches!(g, Icon::Repo | Icon::Folder)));
-        let heading = match at.checked_sub(1) {
-            _ if row.project.is_empty() || self.ranked => None,
-            None => Some(true),
-            Some(prev) => self
-                .shown
-                .get(prev)
-                .and_then(|ix| self.rows.get(*ix))
-                .is_none_or(|p| p.project != row.project || p.profile != row.profile)
-                .then_some(false),
-        };
-        // Listing every profile's, each heading says whose its project is.
-        let whose_heading = heading.and_then(|_| {
-            let scopes = self.scopes.as_ref().filter(|s| s.everywhere)?;
-            let profile = row.profile.as_deref().unwrap_or(&scopes.shown);
-            crate::switcher::mark(&scopes.all, None, Some(profile))
-        });
         // What it matched, and whether it is listed only for its tabs.
         let hit = self.hits.get(at);
         let context = hit.is_some_and(|h| h.context);
@@ -2141,10 +2185,10 @@ impl Chooser {
             (false, Some(n)) => Some(format!("{n} tabs")),
             _ => None,
         };
-        let line = div()
+        div()
             .id(("chooser-row", at))
             .flex_none()
-            .h(style::r(34.))
+            .h(style::r(ROW))
             // Ranked, a worktree isn't under its project's row.
             .pl(style::r(match (tab, row.typed_only && !self.ranked) {
                 (true, _) => 52.,
@@ -2285,27 +2329,7 @@ impl Chooser {
                     .ty(style::ty::CAPTION)
                     .text_color(if live { style::run() } else { style::faint() })
                     .child(SharedString::from(t))
-            }));
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .children(heading.map(|first| {
-                div()
-                    .flex_none()
-                    .px(style::r(10.))
-                    .pt(style::r(if first { 4. } else { 8. }))
-                    .pb(style::r(4.))
-                    .ty(style::ty::CAPTION)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(style::muted())
-                    .flex()
-                    .items_center()
-                    .gap(style::r(8.))
-                    .child(marks(&row.project, hit.map(|h| &h.project)))
-                    .children(whose_heading)
             }))
-            .child(line)
     }
 }
 

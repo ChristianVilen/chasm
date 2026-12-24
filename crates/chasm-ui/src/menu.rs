@@ -1427,7 +1427,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             rows = rows.children(drawn.iter().map(|&ix| {
                 let height = r(row_height(&self.items[ix], described.is_some()));
                 let row = row.clone();
-                in_view(height, move || row(ix))
+                in_view(height, move |_, _| row(ix))
             }));
             // Last, as a row is scrolled to by its place among the children.
             rows = rows.child(widest);

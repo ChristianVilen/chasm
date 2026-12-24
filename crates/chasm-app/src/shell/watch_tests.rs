@@ -81,6 +81,9 @@ fn the_palette_lists_the_profile_s_watches_paused_ones_too(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     assert_eq!(palette.read_with(cx, |p, _| p.paused_watches()), 1);
+    // The row that lists them says so, once it is in view.
+    cx.simulate_input("watches");
+    cx.run_until_parked();
     assert!(cx.debug_bounds("palette-watches-paused").is_some());
     // Listed, both show, the paused one with why.
     palette.update(cx, |p, cx| p.show(Some(List::Watches), cx));
