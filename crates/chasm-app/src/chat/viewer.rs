@@ -160,14 +160,9 @@ impl Revision {
     pub(crate) fn read(&self) -> Result<Vec<u8>, &'static str> {
         let object = format!("{}:{}", self.rev, self.path);
         let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&self.root)
-                .args(args)
-                .arg(&object)
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output()
+            let mut command = std::process::Command::new("git");
+            command.arg("-C").arg(&self.root).args(args).arg(&object);
+            chasm_core::spawn::output(&mut command)
                 .ok()
                 .filter(|out| out.status.success())
                 .map(|out| out.stdout)

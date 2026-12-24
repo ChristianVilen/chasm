@@ -454,13 +454,14 @@ fn is_front(cx: &App) -> bool {
 /// The build of the app installed at this one's path, as it says itself.
 fn installed() -> Result<String> {
     let exe = chasm_core::executable().context("find this app's executable")?;
-    let mut child = Command::new(&exe)
+    let mut command = Command::new(&exe);
+    command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("run {}", exe.display()))?;
+        .stderr(Stdio::null());
+    let mut child =
+        chasm_core::spawn::spawn(&mut command).with_context(|| format!("run {}", exe.display()))?;
     // Its one line fits the pipe, so it never waits to be read.
     let deadline = Instant::now() + INSTALL_WAIT;
     while child.try_wait()?.is_none() {
@@ -546,12 +547,15 @@ fn start(front: bool) -> Result<Option<Child>> {
             }
             Ok(None)
         }
-        None => Command::new(&exe)
-            .args(std::env::args_os().skip(1))
-            .stdin(Stdio::null())
-            .spawn()
-            .map(Some)
-            .with_context(|| format!("start {}", exe.display())),
+        None => {
+            let mut command = Command::new(&exe);
+            command
+                .args(std::env::args_os().skip(1))
+                .stdin(Stdio::null());
+            chasm_core::spawn::spawn(&mut command)
+                .map(Some)
+                .with_context(|| format!("start {}", exe.display()))
+        }
     }
 }
 

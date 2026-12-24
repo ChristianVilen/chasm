@@ -39,10 +39,9 @@ impl Job {
 
     /// Assign before any child code can spawn outside the job.
     pub fn spawn(cmd: &mut std::process::Command) -> io::Result<(Self, std::process::Child)> {
-        use std::os::windows::process::CommandExt;
         let job = Self::new(None)?;
         let mut child =
-            chasm_core::spawn::spawn(cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW))?;
+            chasm_core::spawn::spawn_with_flags(cmd, CREATE_SUSPENDED | CREATE_NO_WINDOW)?;
         if let Err(e) = job.assign(&child).and_then(|_| resume(&child)) {
             let _ = child.kill();
             let _ = child.wait();

@@ -249,21 +249,17 @@ pub fn list(root: &Path) -> Vec<String> {
 /// Git's tracked and untracked, not ignored files, less those deleted
 /// from the worktree.
 fn git_files(root: &Path) -> Option<Vec<String>> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "ls-files",
-            "-z",
-            "-t",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--deleted",
-        ])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(root).args([
+        "ls-files",
+        "-z",
+        "-t",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--deleted",
+    ]);
+    let out = chasm_core::spawn::output(&mut command).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -290,12 +286,9 @@ fn git_files(root: &Path) -> Option<Vec<String>> {
 /// latest changed first; none outside a checkout.
 pub fn changed(root: &Path) -> Vec<Changed> {
     let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .stderr(std::process::Stdio::null())
-            .output()
+        let mut command = std::process::Command::new("git");
+        command.arg("-C").arg(root).args(args);
+        chasm_core::spawn::output(&mut command)
             .ok()
             .filter(|out| out.status.success())
     };

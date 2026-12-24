@@ -202,10 +202,7 @@ fn output(check: &Check, args: &[&str]) -> Option<(bool, String)> {
         command.process_group(0);
     }
     chasm_core::spawn::reset_signal_mask(&mut command);
-    #[cfg(unix)]
     let child = chasm_core::spawn::spawn(&mut command).ok()?;
-    #[cfg(windows)]
-    let child = command.spawn().ok()?;
     #[cfg(unix)]
     let pid = child.id() as libc::pid_t;
     let (tx, rx) = mpsc::channel();

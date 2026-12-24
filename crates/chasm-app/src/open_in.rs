@@ -601,13 +601,14 @@ pub fn launch(argv: &[OsString]) -> Result<(), String> {
     let name = shown(argv);
     let (program, args) = argv.split_first().ok_or("The editor's command is empty")?;
     // Its output has no reader: an editor's window can outlive the app.
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{name} didn't start: {e}"))?;
+        .stderr(Stdio::null());
+    let mut child =
+        chasm_core::spawn::spawn(&mut command).map_err(|e| format!("{name} didn't start: {e}"))?;
     let deadline = Instant::now() + LAUNCH_WAIT;
     loop {
         match child.try_wait() {

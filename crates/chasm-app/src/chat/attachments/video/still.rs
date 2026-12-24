@@ -68,7 +68,8 @@ fn ffmpeg_frame(
 ) -> Option<Vec<u8>> {
     let scale =
         format!("scale=w='min(iw,{side})':h='min(ih,{side})':force_original_aspect_ratio=decrease");
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args([
             "-nostdin",
             "-hide_banner",
@@ -83,9 +84,8 @@ fn ffmpeg_frame(
         .args(["-f", "image2pipe", "-c:v", "png", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = chasm_core::spawn::spawn(&mut command).ok()?;
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut png = Vec::new();

@@ -13,6 +13,13 @@
 //! started here holds the pipes [`Command`] made for another. A process
 //! must start all its children here for that to hold. Descriptors made
 //! elsewhere while a child starts, such as sockets, may still be inherited.
+//!
+//! On Windows, a console program started by a process without a console
+//! gets a new one, in a window that opens on the screen and takes focus.
+//! chasmd, the shim and the app can all run without a console, so [`spawn`]
+//! gives their children one that has no window. A process that has a
+//! console shares it, so a child of the CLI can still prompt and be
+//! interrupted from the terminal.
 
 use std::io;
 #[cfg(unix)]
@@ -55,10 +62,10 @@ pub fn detached(cmd: &mut Command) -> io::Result<Child> {
         CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
     };
     cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-    match spawn(cmd) {
+    match start(cmd) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             crate::os::detach(cmd);
-            spawn(cmd)
+            start(cmd)
         }
         result => result,
     }
@@ -84,9 +91,41 @@ pub fn reset_signal_mask(cmd: &mut Command) {
 }
 
 /// [`Command::spawn`], with no other child of this process starting
-/// meanwhile.
-#[allow(clippy::disallowed_methods)]
+/// meanwhile. On Windows this replaces `cmd`'s creation flags; a child that
+/// needs its own starts with `spawn_with_flags`.
 pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(console_flags());
+    }
+    start(cmd)
+}
+
+/// [`spawn`] with `flags` besides those that keep a console window from
+/// opening. They can't include `DETACHED_PROCESS` or `CREATE_NEW_CONSOLE`,
+/// with which Windows ignores `CREATE_NO_WINDOW`.
+#[cfg(windows)]
+pub fn spawn_with_flags(cmd: &mut Command, flags: u32) -> io::Result<Child> {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(flags | console_flags());
+    start(cmd)
+}
+
+#[cfg(windows)]
+fn console_flags() -> u32 {
+    use windows_sys::Win32::System::{Console::GetConsoleCP, Threading::CREATE_NO_WINDOW};
+    // SAFETY: the call takes no arguments. It fails with 0 in a process
+    // that has no console.
+    if unsafe { GetConsoleCP() } == 0 {
+        CREATE_NO_WINDOW
+    } else {
+        0
+    }
+}
+
+#[allow(clippy::disallowed_methods)]
+fn start(cmd: &mut Command) -> io::Result<Child> {
     // A panic while it was held leaves nothing half done.
     let _only = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     cmd.spawn()
@@ -106,4 +145,54 @@ pub fn output(cmd: &mut Command) -> io::Result<Output> {
 /// [`Command::status`], started as [`spawn`] starts a child.
 pub fn status(cmd: &mut Command) -> io::Result<ExitStatus> {
     spawn(cmd)?.wait()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Console::{GetConsoleCP, GetConsoleWindow};
+
+    const ROLE: &str = "CHASM_TEST_CONSOLE_ROLE";
+    const REPORT: &str = "CHASM_TEST_CONSOLE_REPORT";
+
+    fn this_test(role: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "--nocapture"])
+            .arg("spawn::tests::children_of_a_process_without_a_console_open_no_window")
+            .env(ROLE, role)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    /// Runs itself as a process without a console, as chasmd is, which
+    /// starts the child that reports on its console.
+    #[test]
+    fn children_of_a_process_without_a_console_open_no_window() {
+        match std::env::var(ROLE).as_deref() {
+            Ok("child") => {
+                // SAFETY: neither call takes arguments.
+                let (console, window) =
+                    unsafe { (GetConsoleCP() != 0, !GetConsoleWindow().is_null()) };
+                let report = format!("console={console} window={window}");
+                std::fs::write(std::env::var_os(REPORT).unwrap(), report).unwrap();
+            }
+            Ok("parent") => {
+                // SAFETY: the call takes no arguments.
+                assert_eq!(unsafe { GetConsoleCP() }, 0, "the parent has a console");
+                assert!(status(&mut this_test("child")).unwrap().success());
+            }
+            _ => {
+                let tmp = tempfile::tempdir().unwrap();
+                let report = tmp.path().join("report");
+                let mut parent = this_test("parent");
+                parent.env(REPORT, &report);
+                assert!(detached(&mut parent).unwrap().wait().unwrap().success());
+                let report = std::fs::read_to_string(report).unwrap();
+                assert_eq!(report, "console=true window=false");
+            }
+        }
+    }
 }

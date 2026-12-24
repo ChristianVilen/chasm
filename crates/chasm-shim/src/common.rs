@@ -546,13 +546,11 @@ pub(crate) fn spawn_recorded(
     boot_uuid: String,
     job: &procs::Job,
 ) -> Result<(Child, ChildInfo), String> {
-    use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
     procs::Job::protect_shim().map_err(|e| format!("cannot protect shim children: {e}"))?;
-    command
-        .creation_flags(CREATE_SUSPENDED | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    let mut child = chasm_core::spawn::spawn(&mut command)
+    let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW;
+    let mut child = chasm_core::spawn::spawn_with_flags(&mut command, flags)
         .map_err(|e| format!("cannot start {:?}: {e}", command.get_program()))?;
     let result = resume_recorded(
         dir,
