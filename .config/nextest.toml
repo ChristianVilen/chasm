@@ -70,7 +70,7 @@ setup = ["chasmd", "chasm-shim", "chasm"]
 
 [[profile.default.scripts]]
 filter = "package(chasm) & binary(agent)"
-setup = ["chasmd", "chasm-shim", "fake-claude", "chasm"]
+setup = ["chasmd", "chasm-shim", "fake-claude", "fake-agy", "fake-pi", "fake-codex", "chasm"]
 
 [[profile.default.scripts]]
 filter = "package(chasm) & binary(complete)"
