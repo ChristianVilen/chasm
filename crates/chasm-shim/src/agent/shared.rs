@@ -250,6 +250,8 @@ impl SpoolFiles {
                 obs_seq: 0,
                 dirty: false,
                 synced_out: 0,
+                err_end: 0,
+                synced_err: 0,
                 broken: None,
                 broken_recorded: false,
                 closed: false,
@@ -335,6 +337,10 @@ struct Spool {
     dirty: bool,
     /// How much of `out.bin` and its index is known to be on disk.
     synced_out: u64,
+    /// Bytes of stderr given to `err.bin`, and how many of them are known
+    /// to be on disk.
+    err_end: u64,
+    synced_err: u64,
     /// `out.bin` or `out.idx` failed to take a write or a sync. Later stdout is read
     /// and dropped, so the child never blocks on a full pipe, and writes
     /// are refused: the sender couldn't see their effect.
@@ -405,7 +411,20 @@ impl Spool {
         if let Err(e) = self.err.write_all(bytes) {
             log!("cannot append to {ERR}: {e}");
         }
+        self.err_end += bytes.len() as u64;
         self.dirty = true;
+    }
+
+    /// Whether `out.bin` and its index are on disk as they are. macOS
+    /// flushes the disk's own cache for every sync, of an unchanged file
+    /// too, which takes milliseconds.
+    fn out_synced(&self) -> bool {
+        self.synced_out > 0 && self.synced_out == self.out_end && self.broken.is_none()
+    }
+
+    /// Whether `err.bin` is.
+    fn err_synced(&self) -> bool {
+        self.synced_err == self.err_end
     }
 }
 
@@ -581,25 +600,36 @@ impl Shim {
         self.state.lock().unwrap()
     }
 
-    /// Syncs `out.bin` before `out.idx`, outside the spool lock. Output
-    /// that fails to sync may be lost, so the spool breaks where the last
-    /// sync left off.
+    /// Syncs what changed since the last sync, `out.bin` before `out.idx`,
+    /// outside the spool lock. Output that fails to sync may be lost, so
+    /// the spool breaks where the last sync left off.
     fn sync_spool(&self) {
-        let end = self.spool.lock().unwrap().out_end;
+        let (end, out_synced, err_end, err_synced) = {
+            let spool = self.spool.lock().unwrap();
+            let (out, err) = (spool.out_synced(), spool.err_synced());
+            (spool.out_end, out, spool.err_end, err)
+        };
         let mut failed = None;
-        for (name, file) in [
-            (OUT, &self.out_file),
-            (OUT_IDX, &self.idx_file),
-            (ERR, &self.err_file),
-        ] {
-            if let Err(e) = file.sync_data() {
-                log!("cannot sync {name}: {e}");
-                if name != ERR && failed.is_none() {
-                    failed = Some(format!("cannot sync {name}: {e}"));
+        if !out_synced {
+            for (name, file) in [(OUT, &self.out_file), (OUT_IDX, &self.idx_file)] {
+                if let Err(e) = file.sync_data() {
+                    log!("cannot sync {name}: {e}");
+                    failed.get_or_insert_with(|| format!("cannot sync {name}: {e}"));
                 }
             }
         }
+        let err_written = !err_synced
+            && match self.err_file.sync_data() {
+                Ok(()) => true,
+                Err(e) => {
+                    log!("cannot sync {ERR}: {e}");
+                    false
+                }
+            };
         let mut spool = self.spool.lock().unwrap();
+        if err_written {
+            spool.synced_err = spool.synced_err.max(err_end);
+        }
         match failed {
             None => spool.synced_out = spool.synced_out.max(end),
             Some(error) if spool.broken.is_none() => {
@@ -1246,7 +1276,11 @@ impl Shim {
             payload: bytes,
         };
         // The output the sender could have seen must outlive the record.
-        if let Err(e) = self.out_file.sync_data().and_then(|()| log.append(&record)) {
+        let synced = match spool.out_synced() {
+            true => Ok(()),
+            false => self.out_file.sync_data(),
+        };
+        if let Err(e) = synced.and_then(|()| log.append(&record)) {
             spool.obs_seq -= 1;
             let torn = self.break_if_torn(log, &mut spool);
             drop(spool);
@@ -1668,6 +1702,32 @@ mod tests {
         assert_eq!(st.roles.controller, None);
         queue(&mut st, id, ack(0));
         assert!(st.conns[&id].events.is_empty());
+    }
+
+    /// A file that has all its bytes on disk isn't synced again, and one
+    /// that got more, or was cut back, is.
+    #[test]
+    fn only_what_changed_is_synced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut spool = SpoolFiles::open(tmp.path(), &[]).unwrap().spool;
+        // The empty file is, before the first record that relies on it.
+        assert_eq!((spool.out_synced(), spool.err_synced()), (false, true));
+        spool.append_out(b"a\nb");
+        assert_eq!((spool.out_synced(), spool.err_synced()), (false, true));
+        spool.synced_out = spool.out_end;
+        assert!(spool.out_synced());
+        spool.append_err(b"x");
+        assert_eq!((spool.out_synced(), spool.err_synced()), (true, false));
+        spool.synced_err = spool.err_end;
+        assert!(spool.err_synced());
+        spool.append_out(b"c");
+        assert!(!spool.out_synced());
+        spool.synced_out = spool.out_end;
+        spool.broken = Some(SpoolBroken {
+            out_offset: spool.out_end,
+            error: String::new(),
+        });
+        assert!(!spool.out_synced());
     }
 
     fn lines(chunks: &[&[u8]]) -> Vec<bool> {
