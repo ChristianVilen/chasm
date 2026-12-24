@@ -4244,7 +4244,8 @@ impl Shell {
         )
     }
 
-    /// The main area, with the changes panel at its right when it shows.
+    /// The main area, or the changes panel over all of it. A panel beside
+    /// it isn't part of the pane: see [`Self::beside_changes`].
     fn pane(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.changes_maximised()
             && let Some(changes) = self.shown_changes()
@@ -4261,11 +4262,7 @@ impl Shell {
                 .children(self.banner(cx))
                 .child(div().flex_1().min_h_0().child(changes.clone()));
         }
-        let main = self.main_area(window, cx);
-        match self.shown_changes().cloned() {
-            Some(changes) => self.beside_changes(main, changes, window, cx),
-            None => main,
-        }
+        self.main_area(window, cx)
     }
 
     /// A worktree's tab strip at the window's top edge, what the window
@@ -4950,6 +4947,12 @@ impl Shell {
         } else {
             cx.entity().into_any_element()
         };
+        // Cached beside the pane, not in it, neither draws the other again.
+        let beside = (self.shown_changes().cloned()).filter(|_| !self.changes_maximised());
+        let pane = match beside {
+            Some(changes) => (self.beside_changes(pane, changes, window, cx)).into_any_element(),
+            None => pane,
+        };
         let toasts = self.toast_stack(window, cx);
         let (pane, toasts) = self.browser_split(pane, toasts, !resources.is_empty(), cx);
         let menu_commands = !self.overlays_panes() && !self.prefix.is_armed();
@@ -5181,8 +5184,8 @@ impl Shell {
 
 impl Shell {
     /// Has the spinners' layer draw the ink of `shown`, the chats on
-    /// screen, each painted in its own scope, and of the sidebar while it
-    /// shows, and forgets what hidden chats and a hidden sidebar last
+    /// screen, each painted in its own scope, and of the changes panel and
+    /// the sidebar while they show, and forgets what hidden ones last
     /// painted: the layer would go on turning it where they were.
     fn show_chat_ink(&mut self, shown: &[EntityId], cx: &mut Context<Self>) {
         let mounted = (self.slots.values().filter_map(|slot| slot.chat.as_ref()))
@@ -5190,6 +5193,12 @@ impl Shell {
             .map(Entity::entity_id);
         for hidden in mounted.filter(|id| !shown.contains(id)) {
             forget_spin_scope(hidden, cx);
+        }
+        let changes = self.shown_changes().map(Entity::entity_id);
+        if let Some(panel) = self.changes.as_ref().map(|c| c.view.entity_id())
+            && changes.is_none()
+        {
+            forget_spin_scope(panel, cx);
         }
         if let Some((sidebar, spinners)) = &self.sidebar {
             let sidebar = sidebar.entity_id();
@@ -5201,6 +5210,7 @@ impl Shell {
                 .into_iter()
                 .chain([cx.entity_id()])
                 .chain(shown.iter().copied())
+                .chain(changes)
                 .collect();
             spinners.update(cx, |spinners, _| spinners.set_scopes(scopes));
         }

@@ -117,14 +117,16 @@ impl Shell {
     }
 
     /// `main` with the changes panel `changes` at its right, the line
-    /// between them.
+    /// between them. The panel is cached here, in the window's frame.
     pub(super) fn beside_changes(
         &self,
-        main: Div,
+        main: AnyElement,
         changes: Entity<crate::changes::ChangesView>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let filled = StyleRefinement::default().size_full();
+        let changes = chasm_ui::float::cached(changes, filled, window, cx);
         let room = self.changes_room(window);
         let share = self.changes_width(room) / room.width.max(px(1.));
         let dragging = self.changes_split.dragged.is_some();
@@ -413,6 +415,35 @@ mod tests {
         assert_eq!(reset.as_deref(), Some(r#"{"text_size_offset":1}"#));
         let unreadable = PanelShare::parse(Some(r#"{"changes_panel_share":4000}"#));
         assert_eq!(unreadable, PanelShare(None));
+    }
+
+    #[gpui::test]
+    fn the_panel_and_the_pane_draw_apart(cx: &mut TestAppContext) {
+        use crate::changes::RENDERS;
+        use crate::shell::tests::panes;
+
+        let (shell, cx) = opened(cx, 1600.);
+        let changes = shell.read_with(cx, |s, _| s.shown_changes().cloned().unwrap());
+        let drawn = |id: Option<gpui::EntityId>, cx: &mut VisualTestContext| {
+            let before = (panes(), RENDERS.with(std::cell::Cell::get));
+            cx.update(|window, cx| match id {
+                Some(id) => cx.notify(id),
+                None => window.refresh(),
+            });
+            cx.run_until_parked();
+            let after = (panes(), RENDERS.with(std::cell::Cell::get));
+            (after.0 - before.0, after.1 - before.1)
+        };
+        assert_eq!(drawn(None, cx), (1, 1));
+        assert_eq!(drawn(Some(changes.entity_id()), cx), (0, 1));
+        assert_eq!(drawn(Some(shell.entity_id()), cx), (1, 0));
+        // Over the whole pane, it is drawn as part of it.
+        shell.update_in(cx, |s, window, cx| s.maximise_changes(None, window, cx));
+        settle(cx);
+        assert_eq!(drawn(Some(changes.entity_id()), cx), (1, 1));
+        shell.update_in(cx, |s, window, cx| s.maximise_changes(None, window, cx));
+        settle(cx);
+        assert_eq!(drawn(Some(changes.entity_id()), cx), (0, 1));
     }
 
     #[gpui::test]

@@ -90,6 +90,7 @@ use crate::actions::Actions;
 use crate::chat::diff::{self, Prepared};
 use crate::file_actions::{COPIED_SHOWN, FileMenuRequested, FileTarget, copy_path_button};
 use crate::fmt::plural;
+use crate::icons::{forget_spin_scope, spin_scope};
 use crate::paths::{basename, one_line};
 use crate::sheet::fetch_error;
 use crate::style;
@@ -635,6 +636,10 @@ impl ChangesView {
         })
         .detach();
         style::observe_theme_colors(cx).detach();
+        // Its spinners and shimmers turn in the shell's layer.
+        let scope = cx.entity_id();
+        cx.on_release(move |_, cx| forget_spin_scope(scope, cx))
+            .detach();
         let prefs = cx.try_global::<ChangesPrefs>().copied().unwrap_or_default();
         Self {
             hub,
@@ -2241,8 +2246,16 @@ impl ChangesView {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Panels rendered, on this thread.
+    pub(crate) static RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        RENDERS.with(|n| n.set(n.get() + 1));
         self.sync_theme(cx);
         // The comment's editor is gone: if it had the keys, the panel
         // takes them; focus elsewhere stays where it is.
@@ -2259,7 +2272,8 @@ impl Render for ChangesView {
             cx.drop_image(image, Some(window));
         }
         let panel_size = self.panel_size.clone();
-        self.with_keys(div(), cx)
+        let panel = self
+            .with_keys(div(), cx)
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_drag_move(cx.listener(Self::drag_history_line))
@@ -2369,7 +2383,10 @@ impl Render for ChangesView {
                     }
                 }
             })
-            .children(self.keys_sheet(cx))
+            .children(self.keys_sheet(cx));
+        // Drawn from its cache, it paints no ink: the layer has what it
+        // last painted.
+        spin_scope(cx.entity_id(), panel)
     }
 }
 
