@@ -290,7 +290,7 @@ worktree:
       - npm install
     pre_merge:               # run before merging; a non-zero exit aborts the merge
       - npm test
-    pre_remove:              # run before removing a worktree
+    pre_remove:              # run before removing a worktree; several worktrees' may overlap
       - scripts/stop-dev || true
 
   panes:                     # default tab layout when opening a new worktree

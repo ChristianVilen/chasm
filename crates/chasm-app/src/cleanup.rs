@@ -1,7 +1,6 @@
 //! The sheet that cleans up worktrees: the candidates chasmd lists, grouped
 //! by why they could go, the merged ones selected, each checked in full
-//! before it can be removed, and the removals paced one per project and
-//! two at a time.
+//! before it can be removed, and the removals a few at a time.
 //!
 //! Opened for worktrees chosen together in the sidebar, it lists only
 //! those, each selected and checked unless something holds it.
@@ -61,8 +60,9 @@ pub enum Scope {
     Picked(Vec<WorktreeRef>),
 }
 
-/// Removals running at once, and in one project.
-const REMOVING_AT_ONCE: usize = 2;
+/// Removals running at once, of one project's worktrees too: chasmd has the
+/// steps that can't overlap take turns.
+const REMOVING_AT_ONCE: usize = 4;
 /// Fetches the sheet keeps in flight on chasmd's shared pool of two.
 const FETCHING_AT_ONCE: usize = 2;
 
@@ -876,21 +876,16 @@ impl Cleanup {
         cx.notify();
     }
 
-    /// Sends the next removals: one per project, two at a time.
+    /// Sends the next removals, as many as may run at once.
     fn next_removals(&mut self, cx: &mut Context<Self>) {
         loop {
-            let removing: Vec<&ProjectId> = self
-                .rows
-                .iter()
+            let removing = (self.rows.iter())
                 .filter(|r| matches!(r.status, Status::Removing(_)))
-                .map(|r| &r.c.worktree.project)
-                .collect();
-            if removing.len() >= REMOVING_AT_ONCE {
+                .count();
+            if removing >= REMOVING_AT_ONCE {
                 break;
             }
-            let next = self.rows.iter().position(|r| {
-                matches!(r.status, Status::Queued) && !removing.contains(&&r.c.worktree.project)
-            });
+            let next = (self.rows.iter()).position(|r| matches!(r.status, Status::Queued));
             let Some(i) = next else { break };
             let row = &mut self.rows[i];
             let Some(token) = row.token().map(str::to_owned) else {
@@ -2601,12 +2596,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn removals_go_one_per_project_two_at_a_time(cx: &mut TestAppContext) {
+    fn removals_run_together_in_one_project_too_a_few_at_a_time(cx: &mut TestAppContext) {
         let rows = vec![
             row("a", "/w/a1", false),
             row("a", "/w/a2", true),
+            row("a", "/w/a3", true),
             row("b", "/w/b1", true),
-            row("c", "/w/c1", false),
+            row("a", "/w/a4", false),
         ];
         let (sheet, finished, cx) = mount(Scope::All, rows, cx);
         sheet.update(cx, |sheet, cx| sheet.start(cx));
@@ -2619,24 +2615,23 @@ mod tests {
         let first = sent(cx);
         assert_eq!(
             sends(cx),
-            [send("/w/a1", false), send("/w/b1", true)],
-            "one per project, two at a time"
+            [
+                send("/w/a1", false),
+                send("/w/a2", true),
+                send("/w/a3", true),
+                send("/w/b1", true),
+            ]
         );
-        assert_eq!(
-            statuses(&sheet, cx),
-            ["removing", "queued", "removing", "queued"]
-        );
+        let four = ["removing", "removing", "removing", "removing", "queued"];
+        assert_eq!(statuses(&sheet, cx), four);
 
         // Another action's result frees no slot.
-        ack("01ARZ3NDEKRSV4RRFFQ69G5FAV".parse().unwrap(), done(), cx);
-        assert_eq!(sent(cx).len(), 2);
-        assert_eq!(
-            statuses(&sheet, cx),
-            ["removing", "queued", "removing", "queued"]
-        );
+        ack("01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(), done(), cx);
+        assert_eq!(sent(cx).len(), 4);
+        assert_eq!(statuses(&sheet, cx), four);
 
         // A worktree found changed is kept, listed, and frees its slot for
-        // the next in order: its project's other worktree.
+        // the next in order.
         let changed = ActResult::Rejected {
             reason: Rejection::WorktreeChanged {
                 changes: vec!["a new commit".into()],
@@ -2644,32 +2639,31 @@ mod tests {
                 snapshot: None,
             },
         };
-        ack(first[0].0, changed, cx);
-        assert_eq!(sends(cx)[2..], [send("/w/a2", true)]);
+        ack(first[1].0, changed, cx);
+        assert_eq!(sends(cx)[4..], [send("/w/a4", false)]);
         assert_eq!(
             statuses(&sheet, cx),
-            ["changed", "removing", "removing", "queued"]
+            ["removing", "changed", "removing", "removing", "removing"]
         );
 
-        ack(first[1].0, done(), cx);
-        assert_eq!(sends(cx)[3..], [send("/w/c1", false)]);
-        assert!(finished.borrow().is_empty());
         let all = sent(cx);
+        for n in [3, 0, 4] {
+            ack(all[n].0, done(), cx);
+            assert!(finished.borrow().is_empty());
+        }
         ack(all[2].0, done(), cx);
-        assert!(finished.borrow().is_empty());
-        ack(all[3].0, done(), cx);
         assert_eq!(
             statuses(&sheet, cx),
-            ["changed", "removed", "removed", "removed"]
+            ["removed", "changed", "removed", "removed", "removed"]
         );
         assert_eq!(
             *finished.borrow(),
-            ["Removed 3 worktrees · 1 changed since you looked"]
+            ["Removed 4 worktrees · 1 changed since you looked"]
         );
         // A late repeat of a result finishes nothing again.
-        ack(all[3].0, done(), cx);
+        ack(all[2].0, done(), cx);
         assert_eq!(finished.borrow().len(), 1);
-        assert_eq!(sent(cx).len(), 4);
+        assert_eq!(sent(cx).len(), 5);
     }
 
     /// The sheet for `scope`, asking chasmd for its worktrees.
