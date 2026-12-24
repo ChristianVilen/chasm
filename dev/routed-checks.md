@@ -13,7 +13,7 @@ With a worker configured, no check falls back to the Mac:
 | --- | --- | --- |
 | The worker is busy | Waits, saying so, for up to 30 minutes (`CHASM_ROUTE_WAIT_S`, in seconds), then fails | The same |
 | The connection breaks | Runs again there, twice at most, then fails | The same |
-| The worker is off or runs Windows (changed SSH host key) | Fails with `NOT CHECKED` and the reason | Merges with the light checks only and says `NOT CHECKED` |
+| The worker is off or runs Windows (changed SSH host key) | Fails with `NOT CHECKED` and the reason | Skips the checks and merges |
 | Sync, SSH or setup error, missing pinned tools (exit 78), checkout outside the mirror root | Fails with the reason | Blocks the merge |
 | A check fails | Its exit code | Blocks the merge |
 
@@ -52,18 +52,8 @@ needs checks, it probes the worker and, if that fails to connect, calls
 `rroute machine wake` once and waits up to one minute. Without a configured
 worker it runs the checks locally.
 
-If the worker can't be reached, it runs `checkle run fast-readonly`
-(formatting and the script checks) and `just shellcheck` on this machine,
-which take seconds, and lets the merge through. `chasm worktree merge`, the
-app and the report to the parent agent then show `This merge was NOT CHECKED`
-with the reason. chasm takes that from the gate's `merge-note: ` line.
-
-`refs/merge-gate/checked` is the last commit of `main` that passed. The gate
-checks everything that changed since, so the first merge with the worker up
-also checks what merged without it, and its result lists those commits. If a
-check then fails, the gate runs it on `main` alone, in a scratch worktree, and
-says whether `main` or the branch is broken. A broken `main` blocks every
-merge that needs checks until a branch that fixes it merges.
+If the worker can't be reached, the gate says why, skips the checks and lets
+the merge through. CI checks `main` when it is pushed.
 
 chasm stops a hook after `worktree.hook_timeout` (10 minutes by default),
 waiting included, and doesn't merge then.

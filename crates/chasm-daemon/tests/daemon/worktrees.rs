@@ -3377,30 +3377,6 @@ fn an_agent_cli_merge_is_visible_until_its_hook_fails() {
     observer.wait("the failed merge ended", |app| !active(app));
 }
 
-/// Of a passing hook's output, only its notes come with the result, and only
-/// those of the run that let the merge through.
-#[test]
-fn a_merge_carries_its_hooks_notes() {
-    let fx = Fixture::with_config(
-        30_000,
-        "pre_merge:\n  - |\n    echo noise\n    echo 'merge-note: Not checked.'\n  \
-         - 'echo \"merge-note: By $CHASM_BRANCH.\" >&2'\n",
-    );
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("one", false)));
-    git(
-        &fx.path("one"),
-        &["commit", "-q", "--allow-empty", "-m", "one"],
-    );
-    match app.act(merge_into_base(fx.worktree("one"))) {
-        ActResult::Done {
-            created: Some(Created::Merged { notes, .. }),
-            ..
-        } => assert_eq!(*notes, ["Not checked.", "By one."]),
-        other => panic!("not merged: {other:?}"),
-    }
-}
-
 /// Waits in `pre_merge` for `go-<branch>` beside the project, then exits
 /// with what it holds.
 const STEERED_MERGE: &str = r#"pre_merge:
@@ -4019,7 +3995,6 @@ fn a_worktree_merges_into_its_base_and_stays() {
                     moved: true,
                     commits,
                     rebased,
-                    ..
                 }),
             ..
         } => assert_eq!(

@@ -665,9 +665,8 @@ impl RemoveWorktree {
                         into,
                         commits,
                         rebased,
-                        notes,
                         ..
-                    }) => crate::shell::merge::merged(branch, into, *commits, *rebased, notes),
+                    }) => crate::shell::merge::merged(branch, into, *commits, *rebased),
                     _ => "Merged.".to_owned(),
                 });
                 self.check(cx);

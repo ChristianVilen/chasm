@@ -544,8 +544,6 @@ struct Pending {
     name: String,
     /// The report's text so far: what the merge did.
     merged: String,
-    /// What the `pre_merge` hooks said of it.
-    notes: Vec<String>,
     /// The subjects of the commits the target gained, oldest first.
     subjects: Vec<String>,
     /// The worker's report: its last reply in the turn that ran the merge
@@ -622,7 +620,6 @@ pub(crate) fn landed(shared: &Shared, conn: &Conn, merge: Landed<'_>, result: &A
                 into,
                 moved: true,
                 commits,
-                notes,
                 ..
             }),
         ..
@@ -634,10 +631,7 @@ pub(crate) fn landed(shared: &Shared, conn: &Conn, merge: Landed<'_>, result: &A
     let note = MergeNote {
         action: merge.action,
         worker: merge.worker,
-        text: with_notes(
-            landed_text(branch, into, head, *commits, merge.remove),
-            notes,
-        ),
+        text: landed_text(branch, into, head, *commits, merge.remove),
     };
     if !merge.remove {
         if conn.is_closed() {
@@ -650,15 +644,6 @@ pub(crate) fn landed(shared: &Shared, conn: &Conn, merge: Landed<'_>, result: &A
     if conn.is_closed() {
         connection_closed(shared, conn.id);
     }
-}
-
-/// `text`, then what the `pre_merge` hooks said of the merge.
-fn with_notes(mut text: String, notes: &[String]) -> String {
-    for note in notes {
-        text.push_str("\n\n");
-        text.push_str(note);
-    }
-    text
 }
 
 fn landed_text(branch: &str, into: &str, head: &str, commits: Option<u64>, remove: bool) -> String {
@@ -757,7 +742,6 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
                 into,
                 moved,
                 commits,
-                notes,
                 ..
             }),
         ..
@@ -785,7 +769,6 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
         parent,
         name,
         merged,
-        notes: notes.to_vec(),
         subjects,
         reply: None,
         later: None,
@@ -1025,7 +1008,6 @@ fn merge_text(pending: &Pending, how: &str) -> String {
         "[Agent {} ({id}) merged its worktree, sent through chasm.]\n\n{}; {how}.",
         pending.name, pending.merged
     );
-    text = with_notes(text, &pending.notes);
     if !pending.subjects.is_empty() {
         text.push_str("\n\nCommits:");
         for subject in pending.subjects.iter().take(MAX_SUBJECTS) {
@@ -1841,7 +1823,6 @@ mod tests {
             parent: BOSS.parse().unwrap(),
             name: "kid".into(),
             merged: "kid merged into main at abc1234 (2 commits)".into(),
-            notes: Vec::new(),
             subjects: subjects.iter().map(|s| (*s).to_owned()).collect(),
             reply: reply.map(str::to_owned),
             later: None,
@@ -1953,14 +1934,6 @@ mod tests {
             merge_text(&pending(&[], None), "its worktree stays"),
             "[Agent kid (01M9JANFQK) merged its worktree, sent through chasm.]\n\n\
              kid merged into main at abc1234 (2 commits); its worktree stays."
-        );
-        let mut noted = pending(&["fix a"], None);
-        noted.notes = vec!["Not checked.".into()];
-        assert_eq!(
-            merge_text(&noted, "worktree removed"),
-            "[Agent kid (01M9JANFQK) merged its worktree, sent through chasm.]\n\n\
-             kid merged into main at abc1234 (2 commits); worktree removed.\n\n\
-             Not checked.\n\nCommits:\n- fix a"
         );
     }
 

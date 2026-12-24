@@ -326,8 +326,6 @@ Hooks run in `bash -c` by default (customizable via `worktree.hook_shell`) with 
 | `CHASM_BRANCH` | Current branch name (in `pre_merge` hooks) |
 | `CHASM_TARGET_BRANCH` | Target branch being merged into (in `pre_merge` hooks) |
 
-The output of a `pre_merge` hook that passes isn't shown, except for lines that start with `merge-note: `. Those appear with the merge's result: in the output of `chasm worktree merge`, in the app and in the report to a parent agent. Use one to say, for example, that some checks were skipped.
-
 See [Configuration](/configuration/#project-configuration-chasmyaml) for the full list of `.chasm.yaml` options and how they combine with your `config.yaml` defaults.
 
 ### Migrating from `.workmux.yaml`
