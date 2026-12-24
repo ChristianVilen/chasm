@@ -14,8 +14,17 @@ if [[ ! -f "$message_file" ]]; then
   exit 1
 fi
 
+# Credit lines that coding agents add for themselves. People can still be
+# named as co-authors.
+shopt -s nocasematch
+agent_names='(claude|anthropic|codex|openai|chatgpt|copilot|cursor|gemini|antigravity|opencode)'
+agent_coauthor="^[[:space:]]*co-authored-by:.*(^|[^[:alnum:]])${agent_names}([^[:alnum:]]|\$)"
+agent_footer="^[^[:alnum:]]*generated (with|by) \[?${agent_names}([^[:alnum:]]|\$)"
+agent_session='^[[:space:]]*claude-session:'
+
 line_number=0
 failed=0
+credited=0
 
 while IFS= read -r line || [[ -n "$line" ]]; do
   line_number=$((line_number + 1))
@@ -34,6 +43,11 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     failed=1
   fi
 
+  if [[ "$line" =~ $agent_coauthor || "$line" =~ $agent_footer || "$line" =~ $agent_session ]]; then
+    printf 'error: commit message line %d credits an AI agent: %s\n' "$line_number" "$line" >&2
+    credited=1
+  fi
+
   if ((${#line} > max_line_length)); then
     printf 'error: commit message line %d is %d chars, max is %d\n' \
       "$line_number" "${#line}" "$max_line_length" >&2
@@ -43,5 +57,10 @@ done < "$message_file"
 
 if ((failed)); then
   echo "wrap commit message lines at $max_line_length characters or less" >&2
+fi
+if ((credited)); then
+  echo "remove the lines that credit an AI agent and commit again" >&2
+fi
+if ((failed || credited)); then
   exit 1
 fi
