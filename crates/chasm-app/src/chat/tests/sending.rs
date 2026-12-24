@@ -121,7 +121,7 @@ fn sending_scrolls_to_the_sent_prompt_from_anywhere(cx: &mut TestAppContext) {
         window.focus(&focus, cx);
     });
     find::tests::frames(cx);
-    chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+    scroll_to_top(&chat, cx);
     find::tests::frames(cx);
     let top = |cx: &mut VisualTestContext| {
         chat.read_with(cx, |chat, _| chat.list.logical_scroll_top().item_ix)

@@ -39,7 +39,7 @@ fn copy_buttons_copy_the_command_and_the_whole_output(cx: &mut TestAppContext) {
     chat.update(cx, |chat, cx| {
         chat.toggle(RowKey::Run(ScopeId::Main {}, id.clone()), cx)
     });
-    chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+    scroll_to_top(&chat, cx);
     find::tests::frames(cx);
     // Each button shows once the pointer is on what it copies.
     let click = |over: &'static str, selector: &'static str, cx: &mut VisualTestContext| {
@@ -330,7 +330,7 @@ fn a_long_edit_line_scrolls_sideways(cx: &mut TestAppContext) {
         chats[0].update(cx, |chat, cx| chat.toggle(key.clone(), cx));
     }
     // Up from the tail it follows, so the transcript can move down.
-    chats[0].update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+    scroll_to_top(&chats[0], cx);
     find::tests::frames(cx);
     let handle = |key: &RowKey, cx: &mut VisualTestContext| {
         chats[0].read_with(cx, |chat, _| {
@@ -438,12 +438,10 @@ fn a_long_command_scrolls_in_its_well(cx: &mut TestAppContext) {
             .chain((2..40).map(|n| reply(n, "after", ItemStatus::Complete)))
             .collect();
         serve_timeline(cx, seq, rows);
-        chat.update(cx, |chat, cx| {
-            if seq == 1 {
-                chat.toggle(key.clone(), cx);
-            }
-            chat.list.scroll_by(px(-10000.));
-        });
+        if seq == 1 {
+            chat.update(cx, |chat, cx| chat.toggle(key.clone(), cx));
+        }
+        scroll_to_top(&chat, cx);
         find::tests::frames(cx);
         let well = chat.read_with(cx, |chat, _| {
             chat.wells[&(key.clone(), rows::Well::Input)].clone()

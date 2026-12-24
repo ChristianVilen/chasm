@@ -133,6 +133,15 @@ fn mount_split_host(
     (split, chats, cx)
 }
 
+/// Scrolls the transcript to its top and asks for the frame that shows it,
+/// as scrolling a list alone doesn't.
+fn scroll_to_top(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
+    chat.update(cx, |chat, cx| {
+        chat.list.scroll_by(px(-10000.));
+        cx.notify();
+    });
+}
+
 /// Each chat's renders so far.
 fn all_renders(chats: &[Entity<ChatView>]) -> Vec<usize> {
     chats.iter().map(renders).collect()

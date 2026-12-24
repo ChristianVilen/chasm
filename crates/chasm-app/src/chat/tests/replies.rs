@@ -13,7 +13,7 @@ fn a_reply_s_copy_shows_on_hover_and_says_it_copied(cx: &mut TestAppContext) {
     let row = reply(1, source, chasm_model::ItemStatus::Complete);
     let id = row.item.id.clone();
     serve_timeline(cx, 1, vec![row]);
-    chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+    scroll_to_top(&chat, cx);
     find::tests::frames(cx);
     let reply = cx.debug_bounds("latest-reply").expect("the reply");
     assert!(cx.debug_bounds("copy-reply").is_some(), "hidden unhovered");
@@ -65,7 +65,7 @@ fn a_cut_reply_offers_the_rest(cx: &mut TestAppContext) {
     row.text_total = Some(5 << 20);
     let id = row.item.id.clone();
     serve_timeline(cx, 1, vec![row]);
-    chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+    scroll_to_top(&chat, cx);
     find::tests::frames(cx);
     let at = cx.debug_bounds("load-text").expect("the button").center();
     cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
@@ -88,7 +88,7 @@ fn a_cut_reply_read_whole_is_drawn_whole(cx: &mut TestAppContext) {
     row.text_total = Some(full.len() as u64);
     let id = row.item.id.clone();
     serve_timeline(cx, 1, vec![row]);
-    chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+    scroll_to_top(&chat, cx);
     find::tests::frames(cx);
     assert!(cx.debug_bounds("load-text").is_some());
     let parts = |cx: &mut VisualTestContext| {
