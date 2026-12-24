@@ -371,7 +371,7 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
         git(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
         "origin/feature"
     );
-    assert_eq!(fx.config("branch.feature.workmux-base"), "origin/main");
+    assert_eq!(fx.config("branch.feature.chasm-base"), "origin/main");
     assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "feature");
 
     // A fork's branch, from its URL: a remote for the fork is added, and
@@ -388,7 +388,7 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
         "fork-bob/fix"
     );
     assert_eq!(fx.config("branch.pr-2-fix.pushRemote"), "fork-bob");
-    assert_eq!(fx.config("branch.pr-2-fix.workmux-base"), "origin/main");
+    assert_eq!(fx.config("branch.pr-2-fix.chasm-base"), "origin/main");
     git(
         &path,
         &["commit", "-q", "--allow-empty", "-m", "review fix"],

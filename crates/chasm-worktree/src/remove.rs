@@ -556,7 +556,7 @@ impl RemovePlan {
                 _ => not(e.into()),
             };
         }
-        // Its config, workmux's record of its base among it, goes too.
+        // Its config, the record of its base among it, goes too.
         let _ = git::run(
             tools,
             &self.main_root,

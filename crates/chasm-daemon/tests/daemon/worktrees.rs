@@ -4024,7 +4024,7 @@ fn a_worktree_s_base_changes_to_another_branch() {
         worktree: fx.worktree("topic"),
         base: base.into(),
     };
-    let key = ["config", "--get", "branch.topic.workmux-base"];
+    let key = ["config", "--get", "branch.topic.chasm-base"];
     match app.act(set("develop")) {
         ActResult::Done { created: None, .. } => {}
         other => panic!("base not set: {other:?}"),

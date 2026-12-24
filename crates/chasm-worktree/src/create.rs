@@ -1278,7 +1278,7 @@ impl CreatePlan {
         })
     }
 
-    /// What workmux records as the branch's base, for diffs and merges.
+    /// Records the branch's base, for diffs and merges.
     fn record_base(&self, tools: &Tools, base: &str) -> Result<(), String> {
         set_base(tools, &self.main_root, &self.branch, base)
     }
@@ -1632,10 +1632,15 @@ pub(crate) fn push_upstream_key(branch: &str) -> String {
     format!("includeIf.onbranch:{branch}.path")
 }
 
-/// Records `base` as the base of `branch`, in the repository at `root`, under
-/// the key workmux reads.
+/// The name, under `branch.<branch>.`, of the branch's recorded base.
+pub(crate) const BASE_KEY: &str = "chasm-base";
+/// The name workmux records a branch's base under, as did Chasm up to 0.1.9.
+/// Read for a branch without [`BASE_KEY`], and never written.
+pub(crate) const WORKMUX_BASE_KEY: &str = "workmux-base";
+
+/// Records `base` as the base of `branch`, in the repository at `root`.
 pub fn set_base(tools: &Tools, root: &Path, branch: &str, base: &str) -> Result<(), String> {
-    let key = format!("branch.{branch}.workmux-base");
+    let key = format!("branch.{branch}.{BASE_KEY}");
     git::run(tools, root, ["config", "--local", &key, base])
         .map(drop)
         .map_err(String::from)

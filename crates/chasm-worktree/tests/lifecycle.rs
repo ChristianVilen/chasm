@@ -359,7 +359,7 @@ fn create_copies_links_and_runs_hooks_in_the_configured_shell() {
     let wt = &plan.path;
     assert_eq!(sb.git(wt, &["branch", "--show-current"]), "feature/Login");
     assert_eq!(
-        sb.git(&sb.root, &["config", "branch.feature/Login.workmux-base"]),
+        sb.git(&sb.root, &["config", "branch.feature/Login.chasm-base"]),
         "main"
     );
     assert_eq!(fs::read_to_string(wt.join("conf/a.toml")).unwrap(), "a");
@@ -539,6 +539,51 @@ fn a_refresh_resolves_recorded_bases_and_each_checkouts_default_like_single_look
     }
 }
 
+/// A base recorded by workmux or an older Chasm counts until Chasm records
+/// one, in single lookups and in a refresh, whichever key git lists first.
+#[test]
+fn a_workmux_base_counts_until_chasm_records_one() {
+    let sb = Sandbox::new("");
+    for branch in ["dev", "other"] {
+        sb.git(&sb.root, &["branch", branch]);
+    }
+    let dir = sb.base().join("topic");
+    sb.git(
+        &sb.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "topic",
+            dir.to_str().unwrap(),
+        ],
+    );
+    let check = |expected: &str| {
+        let catalog = Catalog::load(&sb.tools, &sb.root).unwrap();
+        let topic = (catalog.worktrees.iter())
+            .find(|w| w.branch_name() == Some("topic"))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let single = land::base(&sb.tools, &catalog.project, topic);
+        let refreshed = land::Targets::read(&sb.tools, &catalog.project, deadline)
+            .target_by(topic, None, Some(deadline))
+            .unwrap();
+        assert_eq!(single.as_deref(), Some(expected));
+        assert_eq!(refreshed, single);
+    };
+    let old = "branch.topic.workmux-base";
+    check("main");
+    sb.git(&sb.root, &["config", old, "dev"]);
+    check("dev");
+    create::set_base(&sb.tools, &sb.root, "topic", "other").unwrap();
+    check("other");
+    assert_eq!(sb.git(&sb.root, &["config", old]), "dev", "left as it was");
+    sb.git(&sb.root, &["config", "--unset", old]);
+    sb.git(&sb.root, &["config", old, "dev"]);
+    check("other");
+}
+
 #[test]
 fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
     let sb = Sandbox::new("");
@@ -578,7 +623,7 @@ fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
             &sb.root,
             &["config", "--get-regexp", "^branch\\.from-remote\\."]
         ),
-        "branch.from-remote.workmux-base origin/main"
+        "branch.from-remote.chasm-base origin/main"
     );
 
     let err = create::plan(
@@ -1481,7 +1526,7 @@ fn an_unnamed_worktree_gets_a_temporary_branch_renamed_by_its_last_step() {
         "the directory keeps its name"
     );
     assert_eq!(
-        sb.git(&sb.root, &["config", "branch.fix-login.workmux-base"]),
+        sb.git(&sb.root, &["config", "branch.fix-login.chasm-base"]),
         "main",
         "the recorded base follows the branch"
     );

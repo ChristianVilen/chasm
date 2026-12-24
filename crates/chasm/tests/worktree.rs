@@ -404,7 +404,7 @@ fn rebase_follows_the_recorded_base_and_set_base_changes_it() {
     let out = chasm.run_in(&path, &["worktree", "set-base", "other"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(
-        chasm.git(&chasm.repo, &["config", "branch.feat.workmux-base"]),
+        chasm.git(&chasm.repo, &["config", "branch.feat.chasm-base"]),
         "other"
     );
     let out = chasm.run_in(&path, &["worktree", "rebase"]);

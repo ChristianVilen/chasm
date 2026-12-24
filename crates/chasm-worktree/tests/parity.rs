@@ -680,6 +680,13 @@ fn assert_same(case: &Case, phase: &str, workmux: &Observed, chasm: &Observed) {
     let mut gs = chasm.clone_compared();
     wm.error = None;
     gs.error = None;
+    // Each records a branch's base under a key of its own.
+    for line in &mut gs.config {
+        if line.starts_with("branch.") {
+            *line = line.replacen(".chasm-base=", ".workmux-base=", 1);
+        }
+    }
+    gs.config.sort();
     if wm != gs {
         let mut diff = String::new();
         let fields: [(&str, String, String); 6] = [

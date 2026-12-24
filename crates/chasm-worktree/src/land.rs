@@ -560,17 +560,16 @@ impl<'a> Targets<'a> {
         }
         let base = match &self.recorded {
             Some(bases) => bases.get(branch).cloned(),
-            None => git::maybe_by(
-                tools,
-                root,
-                [
-                    "config",
-                    "--local",
-                    "--get",
-                    &format!("branch.{branch}.workmux-base"),
-                ],
-                deadline,
-            )?,
+            None => {
+                let get = |name: &str| {
+                    let key = format!("branch.{branch}.{name}");
+                    git::maybe_by(tools, root, ["config", "--local", "--get", &key], deadline)
+                };
+                match get(create::BASE_KEY)? {
+                    Some(base) => Some(base),
+                    None => get(create::WORKMUX_BASE_KEY)?,
+                }
+            }
         };
         if let Some(base) = base {
             let name = match self.bases.get(&base) {
@@ -610,7 +609,11 @@ fn recorded_bases(
         "--local",
         "--null",
         "--get-regexp",
-        r"^branch\..*\.workmux-base$",
+        &format!(
+            r"^branch\..*\.({}|{})$",
+            create::BASE_KEY,
+            create::WORKMUX_BASE_KEY
+        ),
     ]);
     let mut run = chasm_catalog::proc::Run::spawn(&mut cmd, 1 << 20).ok()?;
     run.stop_at_cap();
@@ -623,13 +626,21 @@ fn recorded_bases(
     // With --null Git separates keys from values with a newline.
     // As with --get, the last value of a repeated key wins.
     let text = std::str::from_utf8(&run.stdout).ok()?;
-    text.split_terminator('\0')
-        .map(|record| {
-            let (key, value) = record.split_once('\n')?;
-            let branch = key.strip_prefix("branch.")?.strip_suffix(".workmux-base")?;
-            Some((branch.to_owned(), value.trim().to_owned()))
-        })
-        .collect()
+    let mut bases = HashMap::new();
+    let mut workmux = HashMap::new();
+    for record in text.split_terminator('\0') {
+        let (key, value) = record.split_once('\n')?;
+        let (branch, name) = key.strip_prefix("branch.")?.rsplit_once('.')?;
+        let of = match name {
+            create::BASE_KEY => &mut bases,
+            _ => &mut workmux,
+        };
+        of.insert(branch.to_owned(), value.trim().to_owned());
+    }
+    for (branch, base) in workmux {
+        bases.entry(branch).or_insert(base);
+    }
+    Some(bases)
 }
 
 /// The local branch a recorded base `base` stands for: itself if it is one,
