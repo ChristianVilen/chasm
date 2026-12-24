@@ -48,6 +48,7 @@ pub(super) fn start_effort(
 pub(crate) fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
     Ok(ProjectRow {
         former: Vec::new(),
+        worktrees_unread: false,
         id: ProjectId(r.get(0)?),
         kind: crate::folder::kind_of(&r.get::<_, String>(6)?),
         name: r.get(1)?,

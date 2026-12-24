@@ -430,6 +430,7 @@ mod tests {
     fn project(id: &str, name: &str) -> Row {
         Row::Project(ProjectRow {
             former: Vec::new(),
+            worktrees_unread: false,
             id: ProjectId(id.into()),
             name: name.into(),
             renamed: None,

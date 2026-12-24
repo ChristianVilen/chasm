@@ -81,6 +81,13 @@ pub fn listed(model: &SidebarModel, worktree: &WorktreeRef) -> bool {
     model.worktree(worktree).is_some()
 }
 
+/// Whether `worktree` is known to be gone: `model` doesn't list it, though
+/// chasmd has read its project's worktrees or has no such project.
+pub fn gone(model: &SidebarModel, worktree: &WorktreeRef) -> bool {
+    let project = model.projects.iter().find(|p| p.id == worktree.project);
+    !listed(model, worktree) && project.is_none_or(|p| !p.worktrees_unread)
+}
+
 /// Whether the sidebar lists `worktree`'s project. A selection in a
 /// project it doesn't list, one with no live work or another profile's,
 /// has nothing on screen to point at, so it is neither shown nor acted on.

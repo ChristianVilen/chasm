@@ -186,6 +186,8 @@ pub struct ProjectGroup {
     pub github: Option<chasm_protocol::ProjectGithub>,
     /// The main worktree first, then by name.
     pub worktrees: Vec<WorktreeGroup>,
+    /// See [`chasm_protocol::ProjectRow::worktrees_unread`].
+    pub worktrees_unread: bool,
     pub former: Vec<chasm_protocol::FormerCheckout>,
     /// The icon the user chose for it.
     pub icon: Option<chasm_protocol::ProjectIcon>,
@@ -697,6 +699,7 @@ impl SidebarModel {
                             profile: p.profile.clone(),
                             github: p.github.clone(),
                             worktrees: Vec::new(),
+                            worktrees_unread: p.worktrees_unread,
                             former: p.former.clone(),
                             icon: p.icon.clone(),
                             images: p.images.clone(),
@@ -1305,6 +1308,7 @@ pub(crate) mod tests {
     pub(crate) fn project(id: &str, name: &str, root: &str) -> Row {
         Row::Project(ProjectRow {
             former: Vec::new(),
+            worktrees_unread: false,
             profile: None,
             id: ProjectId(id.into()),
             name: name.into(),

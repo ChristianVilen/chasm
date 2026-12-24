@@ -1897,6 +1897,7 @@ pub(super) mod tests {
         let project = chasm_protocol::ProjectId("p".into());
         let mut rows = vec![Row::Project(ProjectRow {
             former: Vec::new(),
+            worktrees_unread: false,
             profile: None,
             id: project.clone(),
             name: "acme".into(),
@@ -3048,6 +3049,7 @@ pub(super) mod tests {
             let path = format!("/w/p{i:02}");
             all_rows.push(Row::Project(ProjectRow {
                 former: Vec::new(),
+                worktrees_unread: false,
                 profile: None,
                 id: pid.clone(),
                 name: format!("proj-{i:02}"),

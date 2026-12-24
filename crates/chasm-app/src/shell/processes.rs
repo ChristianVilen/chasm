@@ -26,7 +26,7 @@ use crate::sidebar::{self};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::Acked;
-use crate::workspace::Selection;
+use crate::workspace::{self, Selection};
 use chasm_model::SessionId;
 use chasm_protocol::ActResult;
 
@@ -325,7 +325,7 @@ impl Shell {
                 || open
                     .scope
                     .as_ref()
-                    .is_some_and(|w| self.model.worktree(w).is_none()))
+                    .is_some_and(|w| workspace::gone(&self.model, w)))
         {
             self.processes = None;
             self.focus_selected = true;

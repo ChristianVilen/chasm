@@ -346,6 +346,7 @@ mod tests {
         let project = |id: &str, root: &str| {
             IndexRow::Project(ProjectRow {
                 former: Vec::new(),
+                worktrees_unread: false,
                 profile: None,
                 id: ProjectId(id.into()),
                 name: id.into(),

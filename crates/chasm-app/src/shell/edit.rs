@@ -112,7 +112,7 @@ impl Shell {
         let config = self.app_config(cx);
         let editor = config.map(|c| c.editor).unwrap_or_default();
         let in_worktree = match worktree {
-            Some(w) if self.model.worktree(w).is_none() => {
+            Some(w) if workspace::gone(&self.model, w) => {
                 return self.hint("The requested worktree is no longer listed.", cx);
             }
             Some(w) => Some(w.clone()),

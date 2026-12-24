@@ -225,6 +225,7 @@ mod tests {
         let list = [
             Row::Project(ProjectRow {
                 former: Vec::new(),
+                worktrees_unread: false,
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "infra".into(),

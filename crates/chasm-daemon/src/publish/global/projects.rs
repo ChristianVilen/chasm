@@ -167,6 +167,7 @@ impl Actor {
         let known = self.index.projects.get_mut(&row.id)?;
         row.former.clone_from(&known.former);
         row.images.clone_from(&known.images);
+        row.worktrees_unread = known.worktrees_unread;
         if *known == row {
             return None;
         }
@@ -183,6 +184,17 @@ impl Actor {
             ops.extend(ids.into_iter().filter_map(|id| self.summarize(id)));
         }
         Some(ops)
+    }
+
+    /// [`GlobalMsg::Unreadable`]: what is listed of the project stands, and
+    /// nothing more is to come.
+    pub(super) fn unreadable(&mut self, id: &ProjectId) {
+        if let Some(row) = self.index.projects.get_mut(id)
+            && std::mem::take(&mut row.worktrees_unread)
+        {
+            let op = Op::Upsert(Box::new(Row::Project(row.clone())));
+            self.push(vec![op]);
+        }
     }
 
     pub(super) fn images(&mut self, project: &ProjectId, images: Vec<ProjectImage>) {

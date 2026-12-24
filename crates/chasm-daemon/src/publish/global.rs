@@ -140,6 +140,8 @@ pub enum GlobalMsg {
     StartDefaults(SessionId),
     /// A project's stored row changed: its last harness.
     Projects,
+    /// A project's worktrees couldn't be read.
+    Unreadable(ProjectId),
     /// One project's stored row changed (e.g. its custom display name).
     RereadProject(ProjectId),
     /// The images found in a project's repository.
@@ -786,6 +788,7 @@ impl Actor {
             Ok(rows) => {
                 for mut row in rows {
                     self.set_github(&mut row);
+                    row.worktrees_unread = true;
                     let (id, root) = (row.id.clone(), row.root.clone());
                     self.index.projects.insert(row.id.clone(), row);
                     // A registered project is read whatever else is listed;
@@ -1120,6 +1123,7 @@ impl Actor {
                 self.generations.insert(row.id.clone(), generation);
                 self.project(row, worktrees);
             }
+            GlobalMsg::Unreadable(id) => self.unreadable(&id),
             GlobalMsg::Profiles => self.reprofile(),
             GlobalMsg::Harnesses => self.push_daemon(),
             GlobalMsg::Daemon => {

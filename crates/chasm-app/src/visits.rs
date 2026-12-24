@@ -198,7 +198,7 @@ pub fn resume(
     // of one of its worktrees; a side chat only in a pane.
     let alive = |s: Selection| {
         let placed = view.and_then(|v| workspace::find(v, s)).is_some_and(|p| {
-            p.worktree.project == *project && workspace::listed(model, &p.worktree)
+            p.worktree.project == *project && !workspace::gone(model, &p.worktree)
         });
         let of_project = match s {
             Selection::Agent(id) => match model.agent(id) {
@@ -223,7 +223,7 @@ pub fn resume(
                 let empty = view
                     .and_then(|v| v.layouts.get(&w))
                     .is_none_or(|l| l.windows.is_empty());
-                if workspace::listed(model, &w) && empty {
+                if !workspace::gone(model, &w) && empty {
                     return Some(Resume::Worktree(w));
                 }
             }
@@ -429,6 +429,7 @@ mod tests {
             let mut rows = vec![
                 Row::Project(ProjectRow {
                     former: Vec::new(),
+                    worktrees_unread: false,
                     profile: None,
                     id: p(),
                     name: "acme".into(),

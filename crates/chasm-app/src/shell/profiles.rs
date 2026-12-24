@@ -16,7 +16,7 @@ use crate::sidebar::SidebarModel;
 use crate::sidebar::traversal;
 use crate::switcher::{self, ButtonState, Switcher, SwitcherEvent};
 use crate::sync::Acked;
-use crate::workspace::{AgentIntent, Selection};
+use crate::workspace::{self, AgentIntent, Selection};
 
 /// A switch in flight. Its origin may itself still be on the way.
 pub(super) struct Switch {
@@ -380,7 +380,7 @@ impl Shell {
         // What went or archived meanwhile isn't shown.
         let selection = match jump.target {
             Jump::Worktree(worktree, tab) => {
-                let there = self.model.worktree(&worktree).is_some();
+                let there = !workspace::gone(&self.model, &worktree);
                 return match (there, tab) {
                     (true, None) => self.select_worktree_showing(worktree, None, cx),
                     (true, Some(tab)) => self.select_tab_of(worktree, tab, cx),

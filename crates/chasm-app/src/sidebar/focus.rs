@@ -1362,6 +1362,7 @@ mod tests {
         vec![
             Row::Project(ProjectRow {
                 former: Vec::new(),
+                worktrees_unread: false,
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
@@ -2127,6 +2128,7 @@ mod tests {
         vec![
             Row::Project(ProjectRow {
                 former: Vec::new(),
+                worktrees_unread: false,
                 profile: None,
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
@@ -2695,6 +2697,7 @@ mod tests {
         rows.extend([
             Row::Project(ProjectRow {
                 former: Vec::new(),
+                worktrees_unread: false,
                 profile: None,
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
@@ -2786,6 +2789,7 @@ mod tests {
             [Row::Project(p), Row::Worktree(w)] => vec![
                 Row::Project(ProjectRow {
                     former: Vec::new(),
+                    worktrees_unread: false,
                     id: ProjectId("r".into()),
                     name: "omega".into(),
                     root: "/o".into(),

@@ -34,6 +34,7 @@ mod stop;
 mod survival;
 mod sync;
 mod terminals;
+mod unread_worktrees;
 mod watch_carry;
 mod watch_checks;
 mod watches;

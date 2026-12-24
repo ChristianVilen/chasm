@@ -266,6 +266,9 @@ pub(crate) fn spawn(
             Ok(db) => db,
             Err(e) => {
                 eprintln!("chasmd: the project catalog cannot open the database: {e}");
+                for id in rx.into_iter().filter_map(|load| load.project) {
+                    let _ = global.send(GlobalMsg::Unreadable(id));
+                }
                 return;
             }
         };
@@ -440,6 +443,13 @@ pub(crate) fn spawn(
                 }
                 Err(e) => Err(e),
             };
+            // Its folder may also be another project's by now.
+            if let Some(id) = project
+                && !loaded.as_ref().is_ok_and(|(row, _)| row.id == id)
+                && global.send(GlobalMsg::Unreadable(id)).is_err()
+            {
+                return;
+            }
             if let Some(done) = done {
                 done.send(loaded);
             }

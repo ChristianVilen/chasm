@@ -336,6 +336,7 @@ mod tests {
         let mut rows: HashMap<Key, Row> = list.into_iter().map(|r| (r.key(), r)).collect();
         let project = Row::Project(ProjectRow {
             former: Vec::new(),
+            worktrees_unread: false,
             profile: None,
             id: ProjectId("p".into()),
             name: "Chasm".into(),

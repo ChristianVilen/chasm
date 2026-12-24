@@ -82,6 +82,8 @@ mod terminal_links;
 mod themes;
 mod toasts;
 #[cfg(test)]
+mod unread_worktrees_tests;
+#[cfg(test)]
 mod view_file_tests;
 #[cfg(test)]
 mod watch_tests;
@@ -527,7 +529,9 @@ pub struct Shell {
     /// The changes panel showed, with comments not sent, when an earlier
     /// process restarted into this one: it opens once a tab shows.
     reopen_changes: bool,
-    /// The stale selection already moved off, if any.
+    /// The selected worktree, if it is gone.
+    stale: Option<WorktreeRef>,
+    /// The one of those already moved off, if any.
     left_stale: Option<WorktreeRef>,
     /// The rebases chasmd is running, by action.
     rebasing: HashMap<ActionId, rebase::Rebasing>,
@@ -813,6 +817,7 @@ impl Shell {
             this.save_ui_state(cx);
             this.refresh_status(cx);
             this.take_waiting_clicks(cx);
+            this.leave_stale(cx);
             cx.notify()
         })
         .detach();
@@ -1068,6 +1073,7 @@ impl Shell {
             restart_focus: cx.focus_handle(),
             restart_covered: false,
             reopen_changes: crate::kept::comments_were_open(cx),
+            stale: None,
             left_stale: None,
             rebasing: HashMap::new(),
             merging: HashMap::new(),
@@ -1544,7 +1550,7 @@ impl Shell {
         // never forgets a removed worktree's selection or layout.
         let stale = worktree
             .clone()
-            .filter(|w| self.loaded && !workspace::listed(&self.model, w));
+            .filter(|w| self.loaded && workspace::gone(&self.model, w));
         if stale.is_some() {
             worktree = None;
             recorded = None;
@@ -1824,22 +1830,24 @@ impl Shell {
         self.send_layout(cx);
         self.run_pending_jump(cx);
         self.refresh_status(cx);
-        self.leave_stale(stale, cx);
+        self.stale = stale;
+        self.leave_stale(cx);
         cx.notify();
     }
 
-    /// Moves chasmd's selection off `stale`, a worktree that is no longer
-    /// listed, to one that is. Each is tried once, so a refused move
-    /// doesn't repeat.
-    fn leave_stale(&mut self, stale: Option<WorktreeRef>, cx: &mut Context<Self>) {
-        let Some(stale) = stale else {
+    /// Moves chasmd's selection off [`Self::stale`] to a worktree that is
+    /// listed, once chasmd takes actions and there is one. Tried once
+    /// while it stays selected and gone, so a refused move doesn't repeat.
+    fn leave_stale(&mut self, cx: &mut Context<Self>) {
+        let Some(stale) = &self.stale else {
+            self.left_stale = None;
             return;
         };
-        if self.left_stale.as_ref() == Some(&stale) || !self.hub.read(cx).state().can_act() {
+        if self.left_stale.as_ref() == Some(stale) || !self.hub.read(cx).state().can_act() {
             return;
         }
-        self.left_stale = Some(stale.clone());
-        if let Some(to) = workspace::fallback(&self.model, &stale) {
+        if let Some(to) = workspace::fallback(&self.model, stale) {
+            self.left_stale = Some(stale.clone());
             self.select_worktree(to, cx);
         }
     }
@@ -2022,7 +2030,7 @@ impl Shell {
         if let Some(place) = found {
             // A saved pane can outlive its checkout. Selecting that checkout
             // would send the workspace back to a live fallback instead.
-            if self.loaded && !workspace::listed(&self.model, &place.worktree) {
+            if self.loaded && workspace::gone(&self.model, &place.worktree) {
                 self.unfold(&place.worktree.project);
                 self.show_loose(selection, cx);
                 return;
@@ -5787,11 +5795,16 @@ pub(crate) mod tests {
         serve_chats_with(cx, crate::chat::tests::live(1, ""));
     }
 
+    thread_local! {
+        /// The next subscription to serve a chat under.
+        static SERVED: Cell<u32> = const { Cell::new(300) };
+    }
+
     /// [`serve_chats`], each session in the state `live`.
     pub(super) fn serve_chats_with(cx: &mut VisualTestContext, live: chasm_protocol::LiveSnapshot) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let stale = hub.update(cx, |hub, _| hub.stale());
-        let events = (stale.into_iter().enumerate()).flat_map(|(n, (handle, topic))| {
+        let events = stale.into_iter().flat_map(|(handle, topic)| {
             let body = match topic {
                 Topic::Live { .. } => TopicSnapshot::Live {
                     live: Box::new(live.clone()),
@@ -5803,7 +5816,8 @@ pub(crate) mod tests {
                 },
                 _ => return Vec::new(),
             };
-            let sub = SubId(300 + n as u32);
+            // Never one served before: a client ignores those.
+            let sub = SubId(SERVED.replace(SERVED.get() + 1));
             vec![
                 Event::Resubscribed { handle, sub },
                 Event::Topic {

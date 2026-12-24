@@ -128,7 +128,7 @@ impl Shell {
         };
         if here {
             match workspace::find(view, shows) {
-                Some(place) if workspace::listed(&self.model, &place.worktree) => {
+                Some(place) if !workspace::gone(&self.model, &place.worktree) => {
                     return Some(Destination::Place(place));
                 }
                 _ if visit.loose && self.model.selected_worktree(Some(shows)).is_none() => {

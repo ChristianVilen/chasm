@@ -3496,6 +3496,7 @@ pub(crate) mod tests {
         };
         let checked = |icon: Option<ProjectIcon>| {
             let project = ProjectGroup {
+                worktrees_unread: false,
                 id: ProjectId("p".into()),
                 name: "app".into(),
                 root: "/src/app".into(),
@@ -3543,6 +3544,7 @@ pub(crate) mod tests {
             for icon in [None, Some(ProjectIcon::Letter {})] {
                 for can_act in [true, false] {
                     let project = ProjectGroup {
+                        worktrees_unread: false,
                         id: ProjectId("p".into()),
                         name: "app".into(),
                         root: "/src/app".into(),

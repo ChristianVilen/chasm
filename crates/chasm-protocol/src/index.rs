@@ -550,6 +550,11 @@ pub struct ProjectRow {
     /// unless the project is Off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<ProjectGithub>,
+    /// chasmd hasn't read its worktrees since it started, so that one
+    /// isn't listed doesn't mean it is gone. False once they were read, or
+    /// couldn't be.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub worktrees_unread: bool,
 }
 
 /// An icon the user chose for a project.
