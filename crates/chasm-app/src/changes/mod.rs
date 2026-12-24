@@ -492,6 +492,9 @@ pub struct ChangesView {
     width: Pixels,
     /// The panel's size at the last frame.
     panel_size: std::rc::Rc<std::cell::Cell<gpui::Size<Pixels>>>,
+    /// The panel's width in the frame being drawn, as the shell lays it
+    /// out; `None` until it tells one for where the panel now is.
+    told_width: Option<Pixels>,
     /// The commits and files are beside the diff, as laid out last.
     laid_wide: bool,
     /// The diff's items, as `list` has them.
@@ -691,6 +694,7 @@ impl ChangesView {
             wrap: prefs.wrap,
             width: px(0.),
             panel_size: Default::default(),
+            told_width: None,
             laid_wide: false,
             items: Vec::new(),
             selection: code_selection(&list, cx),
@@ -1411,11 +1415,26 @@ impl ChangesView {
     pub fn set_maximised(&mut self, max: bool, cx: &mut Context<Self>) {
         if max != self.maximised {
             self.maximised = max;
+            // The width it had is not the one it gets.
+            self.told_width = None;
+            let height = self.panel_size.get().height;
+            self.panel_size.set(gpui::size(px(0.), height));
             self.release_above();
             self.timeline.reveal();
             self.settle_wide();
         }
         cx.notify();
+    }
+
+    /// Tells the width the panel is laid out in, before a frame draws it.
+    pub fn set_width(&mut self, width: Pixels) {
+        self.told_width = Some(width);
+    }
+
+    /// The panel's width: as told for this frame, else as measured in the
+    /// last one, and zero before either.
+    fn panel_width(&self) -> Pixels {
+        self.told_width.unwrap_or(self.panel_size.get().width)
     }
 
     fn files(&self) -> &[ChangedFile] {
@@ -2248,7 +2267,9 @@ impl Render for ChangesView {
             .on_children_prepainted(move |children, window, _| {
                 let size = children.first().map(|b| b.size).unwrap_or_default();
                 if panel_size.replace(size) != size {
-                    window.refresh();
+                    // What went by the size before is drawn again. A
+                    // `refresh` is dropped while the window draws.
+                    window.request_animation_frame();
                 }
             })
             .on_action(cx.listener(|this, _: &Close, window, cx| {
@@ -2353,4 +2374,4 @@ impl Render for ChangesView {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

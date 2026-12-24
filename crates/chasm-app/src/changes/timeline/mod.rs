@@ -488,12 +488,12 @@ impl ChangesView {
 
     /// The panel covers the tabs with room for the files beside the diff.
     pub(super) fn wide(&self) -> bool {
-        let width = self.panel_size.get().width;
+        let width = self.panel_width();
         self.maximised && (width <= px(0.) || width >= px(780.))
     }
 
     pub(super) fn tight(&self) -> bool {
-        let width = self.panel_size.get().width;
+        let width = self.panel_width();
         width > px(0.) && width < px(TIGHT)
     }
 

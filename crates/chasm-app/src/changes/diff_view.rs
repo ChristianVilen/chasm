@@ -89,15 +89,23 @@ impl ChangesView {
     }
 
     /// Settles side by side and wrapping for the frame, from the width
-    /// the diff had at the last one, before anything is drawn by them.
+    /// the diff has in it, or had at the last one while the panel's isn't
+    /// told, before anything is drawn by them.
     pub(super) fn settle_layout(&mut self, window: &mut Window) {
         let ch = ch_width(window);
         self.ch = ch;
         self.scale = window.scale_factor();
         self.cover = style::height::H30.to_pixels(window.rem_size());
-        let width = match self.shown_list().viewport_bounds().size.width {
-            width if width > px(0.) => width,
-            _ => self.panel_size.get().width,
+        let told = self.told_width.filter(|_| self.rendered().is_none());
+        let width = match told {
+            Some(width) if self.viewing.is_none() && self.wide() => {
+                width - style::r(NAV).to_pixels(window.rem_size())
+            }
+            Some(width) => width,
+            None => match self.shown_list().viewport_bounds().size.width {
+                width if width > px(0.) => width,
+                _ => self.panel_width(),
+            },
         };
         if width != self.width {
             // The list learns its new width as it is drawn: the next
@@ -167,6 +175,7 @@ impl ChangesView {
             .map(|item| self.file_header(item.file(), true, cx));
         div()
             .id("changes-diff")
+            .debug_selector(|| "changes-diff-area".into())
             .relative()
             .flex_1()
             .min_h_0()

@@ -803,7 +803,7 @@ impl ChangesView {
             .map(|files| files_named(files, base.conflicts_total as usize));
         let width = match self.wide() {
             true => px(NAV),
-            false => self.panel_size.get().width,
+            false => self.panel_width(),
         };
         let has = match (new, &conflicts) {
             (0, _) if own == 0 && self.has_landed() => "has everything".to_owned(),
@@ -872,7 +872,7 @@ impl ChangesView {
         let shown = self.shown();
         let all = *self.scope_picked() == ChangeScope::Branch {};
         let of = shown.as_ref().and_then(|s| {
-            let width = self.panel_size.get().width;
+            let width = self.panel_width();
             match s.single() {
                 Some(at) => Some(format!("{} of {}", s.number(at), own_commits(s))),
                 None if all && !s.dirty() && own_commits(s) > 0 && width >= px(420.) => {

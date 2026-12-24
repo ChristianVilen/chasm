@@ -62,3 +62,32 @@ fn the_file_marked_stays_in_sight_as_the_list_becomes_a_tree(cx: &mut TestAppCon
     let row = cx.debug_bounds("changes-row-dir50/f.rs").expect("drawn");
     assert!(row.top() >= tree.top() && row.bottom() <= tree.bottom());
 }
+
+/// With no shell to tell its width, the panel goes by the one measured: a
+/// frame that changes it asks for one more, and that one for no other.
+#[gpui::test]
+fn a_width_measured_anew_is_drawn_by_in_the_next_frame(cx: &mut TestAppContext) {
+    let (view, cx) = tree_panel(&["README", "src/a.rs"], cx);
+    view.update(cx, |view, cx| view.set_maximised(true, cx));
+    let frames = |cx: &mut VisualTestContext| {
+        let mut frames = 0;
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+            frames += 1;
+            assert!(frames < 20, "it goes on drawing");
+            // The shadows at the lists' edges fade in by the clock.
+            std::thread::sleep(style::motion::FADE / 6);
+        }
+        frames
+    };
+    frames(cx);
+    assert_eq!(rows(&view, cx), ["README", "src/", "src/a.rs"]);
+    for (width, wanted) in [
+        (700., vec!["README", "src/a.rs"]),
+        (900., vec!["README", "src/", "src/a.rs"]),
+    ] {
+        cx.simulate_resize(gpui::size(px(width), px(1000.)));
+        assert!(frames(cx) > 0, "{width}");
+        assert_eq!(rows(&view, cx), wanted);
+        assert_eq!(frames(cx), 0);
+    }
+}

@@ -71,7 +71,7 @@ fn listed(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
 }
 
 #[track_caller]
-fn listed_files(view: &Entity<ChangesView>, paths: &[&str], cx: &mut VisualTestContext) {
+pub(crate) fn listed_files(view: &Entity<ChangesView>, paths: &[&str], cx: &mut VisualTestContext) {
     let req = listing(view, cx).expect("the list asked for");
     let changes = Changes {
         files: paths
@@ -88,6 +88,19 @@ fn listed_files(view: &Entity<ChangesView>, paths: &[&str], cx: &mut VisualTestC
         ..Changes::default()
     };
     answer(view, req, Ok(FetchBody::Changes { changes }), cx);
+}
+
+/// Checks that the frame drawn last went by the widths it gave the panel
+/// and its diff.
+#[track_caller]
+pub(crate) fn went_by_its_widths(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
+    let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
+    view.read_with(cx, |view, _| {
+        let (told, panel) = (view.panel_width(), view.panel_size.get().width);
+        assert!(near(told, panel), "told {told:?}, laid out in {panel:?}");
+        let diff = view.list.viewport_bounds().size.width;
+        assert!(near(view.width, diff), "{:?}, not {diff:?}", view.width);
+    });
 }
 
 fn patched(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {

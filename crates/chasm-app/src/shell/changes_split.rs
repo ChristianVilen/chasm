@@ -101,6 +101,21 @@ impl Shell {
         room.fit(split.dragged.unwrap_or(room.width * split.share.get()))
     }
 
+    /// Tells the changes panel the width this frame gives it, by which it
+    /// chooses its layout.
+    pub(super) fn tell_changes_width(&self, window: &Window, cx: &mut Context<Self>) {
+        let Some(changes) = self.shown_changes() else {
+            return;
+        };
+        let room = self.changes_room(window);
+        let width = match self.changes_maximised() {
+            true => room.width,
+            // Less its border.
+            false => self.changes_width(room) - px(1.),
+        };
+        changes.update(cx, |changes, _| changes.set_width(width));
+    }
+
     /// `main` with the changes panel `changes` at its right, the line
     /// between them.
     pub(super) fn beside_changes(
@@ -494,5 +509,149 @@ mod tests {
         cx.update(|window, cx| window.focus(&elsewhere, cx));
         press(Direction::Left, cx);
         assert_eq!(share(&shell, cx), Some(490));
+    }
+
+    /// How a frame laid the panel out.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Layout {
+        /// The files' tree beside the diff.
+        Wide,
+        /// A flat list of the files over the diff.
+        Narrow,
+    }
+
+    /// The layout of the frame drawn last. The tree's rows and the column
+    /// it is in must agree.
+    #[track_caller]
+    fn layout(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Layout {
+        let view = shell.read_with(cx, |s, _| s.shown_changes().cloned().unwrap());
+        crate::changes::tests::went_by_its_widths(&view, cx);
+        let files = cx.debug_bounds("changes-tree").expect("the files");
+        let whole = cx.debug_bounds("changes-diff-area").expect("the diff");
+        let tree = cx.debug_bounds("changes-dir-src").is_some();
+        let beside = files.right() <= whole.left() + px(1.);
+        assert_eq!(tree, beside, "the rows aren't the layout's");
+        match beside {
+            true => Layout::Wide,
+            false => Layout::Narrow,
+        }
+    }
+
+    /// The layouts of the frame just drawn and of those it asks for, until
+    /// one asks for none.
+    #[track_caller]
+    fn frames(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Vec<Layout> {
+        let mut frames = vec![layout(shell, cx)];
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+            frames.push(layout(shell, cx));
+            assert!(frames.len() < 20, "it goes on drawing");
+            // The shadows at the lists' edges fade in by the clock.
+            std::thread::sleep(style::motion::FADE / 6);
+        }
+        frames
+    }
+
+    /// The panel open beside a chat, with files in directories.
+    fn with_files(
+        cx: &mut TestAppContext,
+        width: f32,
+    ) -> (gpui::Entity<Shell>, &mut VisualTestContext) {
+        cx.update(crate::changes::init);
+        let (shell, cx) = crate::shell::subagent_tests::shown(cx);
+        cx.simulate_resize(size(px(width), px(800.)));
+        shell.update_in(cx, |s, window, cx| {
+            s.loose = None;
+            s.worktree = Some(WorktreeRef {
+                project: chasm_protocol::ProjectId("p".into()),
+                path: "/repo".into(),
+            });
+            s.toggle_changes(window, cx);
+        });
+        settle(cx);
+        let view = shell.read_with(cx, |s, _| s.shown_changes().cloned().unwrap());
+        let paths = ["README", "src/a.rs", "src/ui/b.rs"];
+        crate::changes::tests::listed_files(&view, &paths, cx);
+        settle(cx);
+        assert!(frames(&shell, cx).iter().all(|l| *l == Layout::Narrow));
+        (shell, cx)
+    }
+
+    fn maximise(shell: &gpui::Entity<Shell>, max: bool, cx: &mut VisualTestContext) {
+        shell.update_in(cx, |s, window, cx| {
+            s.maximise_changes(Some(max), window, cx)
+        });
+    }
+
+    #[track_caller]
+    fn every(shell: &gpui::Entity<Shell>, wanted: Layout, cx: &mut VisualTestContext) {
+        let frames = frames(shell, cx);
+        assert!(frames.iter().all(|l| *l == wanted), "{frames:?}");
+    }
+
+    #[gpui::test]
+    fn maximising_and_restoring_show_their_layout_at_once(cx: &mut TestAppContext) {
+        let (shell, cx) = with_files(cx, 1600.);
+        for _ in 0..2 {
+            maximise(&shell, true, cx);
+            every(&shell, Layout::Wide, cx);
+            maximise(&shell, false, cx);
+            every(&shell, Layout::Narrow, cx);
+        }
+        // Maximised, there is no room for the wide one here.
+        cx.simulate_resize(size(px(1100.), px(800.)));
+        every(&shell, Layout::Narrow, cx);
+        maximise(&shell, true, cx);
+        every(&shell, Layout::Narrow, cx);
+    }
+
+    #[gpui::test]
+    fn a_maximised_panel_follows_its_width_across_the_limit(cx: &mut TestAppContext) {
+        let (shell, cx) = with_files(cx, 1600.);
+        maximise(&shell, true, cx);
+        every(&shell, Layout::Wide, cx);
+        for _ in 0..2 {
+            cx.simulate_resize(size(px(1100.), px(800.)));
+            every(&shell, Layout::Narrow, cx);
+            cx.simulate_resize(size(px(1600.), px(800.)));
+            every(&shell, Layout::Wide, cx);
+        }
+        // The sidebar gives its room to the panel, and takes it.
+        cx.simulate_resize(size(px(1100.), px(800.)));
+        every(&shell, Layout::Narrow, cx);
+        for wanted in [Layout::Wide, Layout::Narrow] {
+            shell.update_in(cx, |s, window, cx| s.toggle_sidebar(window, cx));
+            every(&shell, wanted, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn a_dragged_line_and_a_changed_text_size_lay_the_panel_out_at_once(cx: &mut TestAppContext) {
+        cx.update(chasm_ui::theme::init);
+        let (shell, cx) = with_files(cx, 1600.);
+        // From too narrow for a wrapped diff to wide enough and back.
+        for by in [200., -500., 400.] {
+            let from = line(cx).center();
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            for part in [0.3, 0.6, 1.] {
+                cx.simulate_event(MouseMoveEvent {
+                    position: from + point(px(by * part), px(0.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                });
+                every(&shell, Layout::Narrow, cx);
+            }
+            let to = from + point(px(by), px(0.));
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            every(&shell, Layout::Narrow, cx);
+        }
+        maximise(&shell, true, cx);
+        every(&shell, Layout::Wide, cx);
+        // A larger text widens the sidebar, which leaves the panel less.
+        cx.simulate_resize(size(px(1140.), px(800.)));
+        every(&shell, Layout::Wide, cx);
+        for (zoom, wanted) in [(1.2, Layout::Narrow), (1., Layout::Wide)] {
+            cx.update(|_, cx| chasm_ui::theme::set_zoom(zoom, cx));
+            every(&shell, wanted, cx);
+        }
     }
 }

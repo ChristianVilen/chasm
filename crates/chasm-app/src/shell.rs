@@ -4930,6 +4930,7 @@ impl Shell {
         let chats = self.visible_chats();
         self.show_chat_ink(&chats, cx);
         self.aim_changes(cx);
+        self.tell_changes_width(window, cx);
         let stamp = self.pane_stamp(window, cx);
         // A pane showing more than one chat or terminal isn't cached
         // itself: a cached view that renders again renders every cached

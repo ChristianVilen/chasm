@@ -2552,9 +2552,10 @@ impl Render for ChatView {
         let resized = {
             let (list, me) = (self.list.clone(), cx.entity_id());
             gpui::canvas(
-                move |_, _, cx| {
+                move |_, window, _| {
                     if list.viewport_bounds().size.width != pane {
-                        cx.notify(me);
+                        // A `notify` is dropped while the window draws.
+                        window.on_next_frame(move |_, cx| cx.notify(me));
                     }
                 },
                 |_, _, _, _| {},
