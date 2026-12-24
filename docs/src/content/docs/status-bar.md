@@ -1,93 +1,251 @@
 ---
-title: Status bar items
-description: Put your own things in the status bar, such as a server's state, free disk space or a job's progress. Ask an agent, or write a small program.
+title: Status bar
+description: Add custom status bar items with live metrics, sparklines, hover cards, and clickable actions backed by small local programs.
 ---
 
-The status bar at the bottom of the window can show anything a program can find out: whether a server is up and how busy it is, how much disk space is left, how far a long job has come. Each item is a small program in one folder on your computer. Chasm runs it and draws what it prints, in the colours of your theme.
+Chasm's bottom status bar shows your connection to `chasmd`, live agents, processes, pull requests, and plan usage meters. You can extend it with your own live items, such as server status, sparklines, timers, agent counts, build pipelines, or anything else a small local program can print.
 
-## Ask an agent
+![Four rows of custom status bar items in dark mode, including CPU graphs, cell grids, disk space, network throughput, battery, timers, world clocks, pipeline status, and weather](../../assets/screenshots/status-bar-loop.webp)
+![Four rows of custom status bar items in light mode, including CPU graphs, cell grids, disk space, network throughput, battery, timers, world clocks, pipeline status, and weather](../../assets/screenshots/status-bar-loop-light.webp)
 
-You don't have to write the program yourself. Tell any agent in Chasm what you want to see:
+<p class="media-caption">Custom items use the same colours and scale as the rest of the bar, and can include graphs, meters, rings, cell grids, icons, and SVGs.</p>
 
-- "Show me in the status bar whether my build machine is up, with its CPU."
-- "Show free disk space, but only when less than 30 GB is left."
-- "Show how many pull requests wait for my review. Open them when I click it."
+## Choosing what is in the bar
 
-The agent writes the program, saves it and checks that it draws. The item appears in the bar without a restart. To change it, ask again: "Make it orange above 90%."
+Open **Settings → Status bar** to see everything that can be in the bar: Chasm's own parts and your own items. Drag a line to move it, within a side or to the other one, and use its switch to show or hide it. What isn't in the bar is listed at the end.
 
-## Write one yourself
+The same is in `config.yaml` as two lists, `left` and `right`. What they name is in the bar, in that order:
 
-Run `chasm statusbar path`. It prints the folder, usually `~/.config/chasm/statusbar`, and makes it if it isn't there. Save this program in it as `downloads.sh`:
+```yaml
+status_bar:
+  left: [connection, agents, memory, pull_request, buildbox.py]
+  right: [disk.sh, update, usage]
+```
+
+To move something, move its name. To hide it, take the name out. Without these lists, the bar has Chasm's own parts in their usual places.
+
+| Name | Shows |
+| --- | --- |
+| `connection` | Whether Chasm is connected to `chasmd` |
+| `agents` | How many agents are live |
+| `memory` | The memory Chasm and its agents use |
+| `pull_request` | The pull request of the worktree you are in |
+| `update` | A new version, when there is one |
+| `usage` | [Plan usage meters](/profiles-and-history/) |
+| `buildbox.py` | [Your own item](#create-your-own), by its file name in the `statusbar` folder. Write `./clock` for a file without an extension |
+
+Problems, such as a lost connection, always show, even when `connection` isn't listed.
+
+Set `status_bar.usage.style` to `columns` or `stacked` to choose how the plan usage meters are drawn. It is also in **Settings → Status bar**.
+
+## Using items in the bar
+
+- **Hidden items:** an item can stay out of sight until it has something to show.
+- **Hover cards:** rest the pointer over an item to open its card above the bar for extra detail, larger graphs, or action buttons. Move away or press `Esc` to close it.
+- **Clicks:** an item can have parts to click in the bar and buttons in its card.
+- **Overflow:** when the window is too narrow for every item, the rest fold into a `+N` counter. Hover or click `+N` to view them in a card.
+- **Right-click menu:** right-click anything in the bar to **Turn off** what is there or open its settings. Your own items also have **Open program**, which opens the file in your editor, and **Restart**.
+
+## Create your own
+
+An item is a small program that prints what to show. An agent can write it for you, or you can write it yourself.
+
+Programs run as you, with your normal `PATH` and existing CLI sign-ins. They run only while Chasm (or a `chasm statusbar` command) is open, stop shortly after the window closes, and take any child processes they started with them.
+
+### With an agent
+
+The quickest way to add an item is to ask any agent in Chasm in plain words. Say what you want to see, when it should show or hide, and any action you want on click.
+
+- "Show in the status bar whether `buildbox` is up, with a CPU graph and a Wake button."
+- "Show free disk space in the status bar only when it drops below 30 GB."
+- "Show the time in London and Tokyo in the status bar."
+- "Show in the status bar how many agents are waiting on me."
+
+You can also open **Settings → Status bar** and click **Ask an agent**, which opens a chat pre-filled for you to describe what you want.
+
+The agent writes a small executable into Chasm's `statusbar` folder and puts it in the bar with `chasm statusbar on`. A live preview card appears in the chat, with a **Remove** button if you change your mind.
+
+### By hand
+
+A status bar item is any executable program placed directly in your `statusbar` folder. Run `chasm statusbar path` to create and print that folder. It's `~/.config/chasm/statusbar` by default, or beside the file in `CHASM_CONFIG`.
+
+- **macOS and Linux:** mark the file executable (`chmod +x`). Scripts must start with a `#!` line and use Unix line endings (LF); compiled binaries work directly.
+- **Windows:** use an executable with a `.exe`, `.cmd`, or `.bat` extension.
+- **Live reload:** Chasm watches the top level of `statusbar/` (including symlinks to regular files) and ignores dotfiles and backup files ending in `~`. Saving an edit restarts the program automatically; editing a `.svg` file referenced by an item redraws it automatically.
+
+#### Minimal example
+
+This script checks free disk space once a minute and stays hidden until less than 30 GB remain:
 
 ```sh
 #!/bin/sh
-# How many files are in Downloads.
-count=$(ls "$HOME/Downloads" 2>/dev/null | wc -l | tr -d ' ')
-echo "{\"bar\": [{\"icon\": \"download\"}, \"$count\"]}"
+free=$(df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1048576) }')
+[ -n "$free" ] || exit 1
+color=
+[ "$free" -lt 30 ] && color=orange
+[ "$free" -lt 10 ] && color=red
+bar=
+[ -n "$color" ] &&
+  bar="{\"icon\": \"disk\", \"color\": \"$color\"}, {\"text\": \"$free GB\", \"color\": \"$color\"}"
+printf '{"bar": [%s], "values": {"free_gb": %s}}\n' "$bar" "$free"
 ```
 
-Make it executable with `chmod +x`, then run `chasm statusbar check downloads.sh`. It says what the item draws, or what is wrong.
+Save it as `disk.sh` in the `statusbar` folder, run `chmod +x`, and put it in the bar with `chasm statusbar on disk.sh`.
 
-This program prints one line and ends, so Chasm runs it again every minute. A program can also keep running and print a new line whenever something changes, up to 10 times a second. Chasm then leaves it running for as long as the app is open. Make sure it flushes its output after each line.
+#### With a hover card
 
-Items stand in the order of their file names. Chasm picks up edits as soon as you save.
+An item with a `card` opens it when you rest the pointer on it. The card is made of the same pieces as the bar, stacked from top to bottom. This program pings a server every two seconds:
 
-## What a line can hold
+![Ping item in the status bar with its card open above it, showing a graph of response times, the average, the slowest, the number lost, and a Start over button](../../assets/screenshots/status-bar-card.webp)
+![Ping item in the status bar with its card open above it, showing a graph of response times, the average, the slowest, the number lost, and a Start over button](../../assets/screenshots/status-bar-card-light.webp)
 
-Each line is one JSON object that describes the whole item:
+```python
+#!/usr/bin/env python3
+import json, re, select, subprocess, sys
+
+HOST = "1.1.1.1"
+times = []  # the last 60 pings in ms, None for a lost one
+
+while True:
+    out = subprocess.run(["ping", "-c1", HOST], capture_output=True, text=True).stdout
+    found = re.search(r"time=([\d.]+)", out)
+    times = (times + [float(found[1]) if found else None])[-60:]
+    ok = [t for t in times if t is not None]
+    now = f"{times[-1]:.0f} ms" if found else "offline"
+    color = "green" if found else "red"
+    graph = {"graph": times, "min": 0, "color": color}
+
+    print(json.dumps({
+        "bar": [graph, now],
+        "card": [
+            {"row": [{"text": "Ping", "bold": True}, {"text": HOST, "color": "muted"}], "spread": True},
+            {**graph, "width": 240, "height": 60},
+            {"row": ["Average", f"{sum(ok) / len(ok):.0f} ms" if ok else "-"], "spread": True},
+            {"row": ["Slowest", f"{max(ok):.0f} ms" if ok else "-"], "spread": True},
+            {"row": ["Lost", f"{times.count(None)} of {len(times)}"], "spread": True},
+            {"text": "Start over", "id": "reset"},
+        ],
+    }), flush=True)
+
+    # Wait two seconds, or until there is a click. An empty line means stop.
+    if select.select([sys.stdin], [], [], 2)[0]:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        if json.loads(line)["click"] == "reset":
+            times = []
+```
+
+Chasm keeps the newest card, so it opens at once and changes while it is open. The program isn't told when that happens. The last piece has an `id`, which makes it a button: clicking it sends `{"click": "reset"}` to the program.
+
+This one is for macOS and Linux, as Python on Windows can't wait for stdin with `select`.
+
+#### How programs run
+
+Each non-empty line printed to stdout must be a single JSON object that replaces the item's previous picture (up to 256 KB per line). Always flush stdout after printing.
+
+A program can run in either of two modes:
+
+- **Long-running:** stay open and print a new JSON line whenever the item changes. Print an initial line right away before slow network or SSH work. Chasm applies updates at most 10 times a second, always keeping the newest line. Exit cleanly when stdin closes; when stopping an item, Chasm closes stdin, sends `SIGTERM` to its process group, and kills remaining child processes after a short grace period.
+- **One-shot:** print one JSON line and exit with status `0`. Chasm keeps that picture up and runs the program again 60 seconds later. Exiting `0` without printing a valid line counts as a failure.
+
+**Environment.** Programs start with the `statusbar` folder as their working directory and inherit your default profile's environment and `PATH`. Chasm also puts its own `chasm` CLI on `PATH` and sets `CHASM_CHANNEL`, so running commands like `chasm agent list --json` inside an item talks to the same Chasm instance.
+
+**Clicks.** When you click a piece that has an `id`, Chasm writes one JSON line to the program's stdin:
+
+```json
+{"click": "wake"}
+```
+
+Update the bar right away to show that the action is underway, then perform it.
+
+### Your items in Settings
+
+A program runs only while it is listed. In Settings, each of your items also has a live preview, its current state (`Running`, `Runs again in…`, `Failed`, or `Off`), any JSON warnings, and a **⋯** menu with **Open program**, **Restart**, and **Remove**. Removing an item takes it out of the bar and moves its file to the Trash.
+
+### When an item fails
+
+If a program crashes, exits non-zero, or exits without printing a valid line, Chasm retries it with backoff (1 second, doubling up to 60 seconds). If the failure lasts more than two seconds, the item's last picture turns faint. If it never printed one, the bar shows a warning icon and its name.
+
+Hover over a failed item to read the error and click **Ask an agent to fix it**. Chasm opens a chat pre-filled with the program's path, the error, and the end of its stderr.
+
+## JSON format and pieces
 
 ```json
 {"bar": [{"dot": "green"}, "buildbox", {"graph": [12, 30, 81], "max": 100}, "81%"], "card": ["Up since 09:10", {"text": "Restart", "id": "restart"}], "values": {"up": true, "cpu": 81}}
 ```
 
-- `bar` holds the pieces in the bar, side by side. An empty list hides the item.
-- `card` holds the pieces of the card shown when you point at the item, below each other.
-- `values` holds numbers, texts and booleans for scripts and agents. `chasm statusbar show buildbox --json` prints them.
+Top-level fields:
 
-| Piece | Example |
+- **`bar`** (required): a list of pieces drawn side by side in the status bar. Use `[]` to hide the item.
+- **`card`** (optional): a list of pieces stacked vertically in the hover card. Clickable pieces in a card render as buttons.
+- **`values`** (optional): a flat object of up to 64 named numbers, strings, or booleans. Values aren't drawn in the UI; scripts and agents read them with `chasm statusbar show <item> --json`.
+
+The parser is forgiving: unknown keys or invalid attributes are ignored with warnings (shown in **Settings → Status bar** and `chasm statusbar check`) while the rest of the picture still draws.
+
+| Piece | Options |
 | --- | --- |
-| Text | `"81%"` or `{"text": "81%", "bold": true}` |
-| Icon, one of Chasm's or your own SVG file | `{"icon": "server"}`, `{"icon": "penguin.svg"}` |
-| Light | `{"dot": "green"}` |
-| Graph as an area, a line or bars | `{"graph": [4, 9, null, 7], "style": "bars"}` |
-| Meter and ring, from 0 to 1 | `{"meter": 0.6}`, `{"ring": 0.6}` |
-| Small squares | `{"cells": ["green", "red"], "rows": 1}` |
-| Drawing, as SVG text or a file | `{"svg": "leaf.svg"}` |
-| Side by side, above each other, or on top of each other | `{"row": ["CPU", "81%"]}`, `{"column": [{"meter": 0.6}, {"meter": 0.1}]}`, `{"stack": [{"ring": 0.6}, "6"]}` |
+| `"81%"` or `{"text": "81%"}` | `bold`, `size`, `width` (minimum width to prevent jitter), `align` (`left`, `center`, `right`; numeric strings right-align by default) |
+| `{"icon": "server"}` or `{"icon": "logo.svg"}` | `size`, `spin` (seconds per turn, or `true` for 2 s), `"color": "original"` |
+| `{"dot": "green"}` | `size`; the value is its colour (or `true` for default muted) |
+| `{"graph": [4, 9, null, 7]}` | `style` (`area`, `line`, `bars`), `min`, `max`, `width`, `height`; oldest first, `null` draws a gap, up to 1,000 points |
+| `{"meter": 0.6}` | `width`, `height`; `0` to `1` |
+| `{"ring": 0.6}` | `size`; `0` to `1`, filled clockwise from the top |
+| `{"cells": ["green", "red", null]}` | `rows` (default `1`), `size`, `gap`, `round`; filled row by row, `null` or `""` leaves a space, up to 2,000 cells |
+| `{"svg": "<svg .../>"}` or `{"svg": "clock.svg"}` | `height`; inline SVG markup or a `.svg` file in `statusbar/` |
+| `{"row": ["CPU", "81%"]}` | `gap`, `width`, `spread` (`true` pushes pieces to opposite ends) |
+| `{"column": [{"meter": 0.6}, {"meter": 0.2}]}` | `gap`; stacks pieces vertically (also fits two small lines in the bar) |
+| `{"stack": [{"ring": 0.6}, {"text": "6", "size": 8}]}` | first piece sets the size, later pieces are centred on it |
 
-Pieces are grey unless you give them a `color`: `green`, `orange`, `red`, `accent`, `purple` and other names follow your theme, and `"#ff8800"` stays as it is. `chasm skill statusbar` prints the guide agents follow, with every icon, colour and setting and three complete programs.
+Every piece also accepts:
 
-An item can be at most 240 points wide.
+- **`color`**: a colour or vertical gradient (see [Colours](#colours)). Omit it to use the bar's quiet default grey.
+- **`id`**: makes the piece clickable and sends `{"click": "<id>"}` to stdin.
+- **`label`**: spoken text for screen readers and `chasm statusbar list` (useful on icons, dots, and custom drawings).
+- **`pulse`**: fades the piece out and back in every N seconds (`true` defaults to 2 s).
 
-### Clicks
+Lengths are in points and scale with `ui.text_size`. Leave sizes out in the bar so pieces match Chasm's own proportions: items in the bar are capped at 240 pt wide and 20 pt tall, and card pieces up to 400 × 240 pt. A picture can contain up to 400 pieces nested up to 8 levels deep.
 
-Give a piece an `id` to make it clickable, in the bar or in the card. When you click it, the program reads a line such as `{"click": "restart"}` from its standard input and does what it wants with it. This needs a program that keeps running.
+### Colours
 
-## Switch off or remove an item
+Use theme colour names so items follow your active [theme](/themes/) automatically:
 
-**Settings → Status bar** lists your items with a switch for each. The same from a terminal:
+`green`, `orange`, `red`, `accent`, `purple`, `claude`, `text`, `text2`, `muted`, `faint`, `wash`, `background`.
 
-| Command | What it does |
-| --- | --- |
-| `chasm statusbar` | Lists your items and their state |
-| `chasm statusbar off buildbox` | Stops the program and takes the item out of the bar |
-| `chasm statusbar on buildbox` | Brings it back |
-| `chasm statusbar remove buildbox` | Moves the program to the trash |
+- **Opacity:** append `/0` to `/100`, such as `"accent/40"`.
+- **Gradient:** pass a two-colour array from top to bottom, such as `["green", "red"]`.
+- **Fixed colour:** pass a hex colour (`"#ff8800"` or `"#f80"`), which stays the same in every theme.
 
-Items that are off are listed under [`status_bar.off`](/configuration/#appearance-and-sidebar) in `config.yaml`. Deleting the file from the folder removes the item too.
+### Icons and SVGs
 
-## When an item breaks
+Built-in icon names for `{"icon": "..."}`:
 
-If a program ends with an error, its last picture stays in the bar but turns faint. Chasm starts the program again by itself, waiting a little longer each time, up to a minute.
+`agent`, `agy`, `alarm`, `archive`, `battery`, `bell`, `bolt`, `book`, `box`, `brain`, `branch`, `calendar`, `check`, `checks-failing`, `checks-passing`, `checks-pending`, `circle`, `claude`, `clock`, `cloud`, `codex`, `cpu`, `database`, `diamond`, `disk`, `doc`, `download`, `file`, `flask`, `folder`, `fork`, `gauge`, `globe`, `home`, `image`, `info`, `issue`, `lock`, `loop`, `memory`, `messages`, `moon`, `music`, `network`, `opencode`, `paperclip`, `pause`, `pencil`, `pi`, `play`, `plus`, `pr`, `process`, `refresh`, `repo`, `rocket`, `search`, `server`, `shield`, `shield-x`, `sliders`, `square`, `sun`, `table`, `target`, `terminal`, `thermometer`, `trash`, `update`, `upload`, `video`, `warn`, `x`.
 
-- `chasm statusbar show buildbox` prints the error and the end of what the program wrote to standard error.
-- `chasm statusbar check buildbox` waits for the program's first line and lists everything in it that Chasm couldn't use.
-- `chasm statusbar restart buildbox` starts it again at once.
+You can also pass inline SVG markup or a `.svg` filename in the `statusbar` folder:
 
-Common causes are a file that isn't executable, output that isn't flushed, and a setting that only exists in your own shell. Or ask an agent to fix it.
+- **`icon`** takes only the SVG's shape and paints it in one colour, or keeps its own colours toned down with `"color": "original"`.
+- **`svg`** draws the SVG in its own colours. You can use `var(--green)`, `var(--muted)`, and the other theme colour names, as well as `currentColor`. Make the `viewBox` 13 units high in the bar so one unit equals one point.
 
-## What a program can do
+Scripts, SVG animations, and references to external files aren't supported. Individual SVGs are limited to 64 KB, and all SVGs in one picture to 512 KB combined.
 
-A program in this folder runs as you and can do whatever you can: read your files, use the network and the tools you're signed in to. Only save programs there that you'd also run yourself, and read what you copy from others.
+## Command-line reference
 
-Only the folder beside your own `config.yaml` counts. A repository can't add an item to your status bar.
+You can inspect, test, and control items from the terminal or from scripts. Name an item by its filename with or without its extension (for example `buildbox` or `buildbox.py`):
+
+```sh
+chasm statusbar                     # list what is in the bar and what isn't, with state, text, and age (--json for JSON lines)
+chasm statusbar on buildbox.py      # put an item in the bar and check it (--right for the right side)
+chasm statusbar off buildbox        # take it out of the bar and stop its program
+chasm statusbar show buildbox       # state, error/stderr, drawn bar & card, values, warnings (--json)
+chasm statusbar check buildbox.py   # wait up to 15 s for a first line and verify after saving
+echo '{"bar": ["81%"]}' | chasm statusbar check -   # validate a single JSON line from stdin
+chasm statusbar click buildbox wake # send a click by piece id
+chasm statusbar restart buildbox    # stop and restart the program
+chasm statusbar remove buildbox     # move the program to the Trash
+chasm statusbar path                # create if needed and print the statusbar folder
+```
+
+`on` and `off` take the names of Chasm's own parts too, such as `chasm statusbar off memory`.
+
+For a compact guide with full starter programs (an SSH server monitor with Wake-on-LAN, a disk space alert, and a live SVG clock), run `chasm skill statusbar`.
