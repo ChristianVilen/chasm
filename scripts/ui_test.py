@@ -260,6 +260,89 @@ perl -e 'print(($SIG{PIPE} // "") eq "IGNORE" ? "ignored" : "default", "\\n")'
                                     capture_output=True, text=True, timeout=20)
             self.assertEqual((result.returncode, result.stdout), (0, usage), result.stderr)
 
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "demos route from macOS")
+    def test_demo_never_leaves_its_worker_for_this_machine(self):
+        demo = self.demo_checkout()
+        for name in ("route-check", "routed.py"):
+            shutil.copy(ui.SCRIPTS / name, demo.parent)
+        subprocess.run(["git", "init", "-q", demo.parent.parent], check=True)
+        tools = self.out / "tools"
+        tools.mkdir()
+        calls, answers = self.out / "calls", self.out / "answers"
+        # Each line of answers is what one rroute call says before it exits
+        # 125, or a status to exit with. A build ends the demo.
+        for name, script in (
+            ("cargo", 'echo "cargo $*" >>"$CALLS"\nexit 97\n'),
+            ("ssh", 'echo "hostname $2"\n'),
+            ("rroute", """echo "$*" >>"$CALLS"
+answer=$(sed -n "$(grep -c . "$CALLS")p" "$ANSWERS")
+case $answer in [0-9]*) exit "$answer" ;; esac
+echo "rroute: $answer" >&2
+exit 125
+"""),
+        ):
+            (tools / name).write_text(f"#!/bin/bash\n{script}")
+            (tools / name).chmod(0o700)
+        base = {name: value for name, value in os.environ.items()
+                if name not in ("RROUTE", "RROUTE_SIDE", "RROUTE_HOST")}
+        base.update(HOME=str(self.out), PATH=f"{tools}:{bun_path()}", CALLS=str(calls), ANSWERS=str(answers),
+                    DEMO_DATA_ROOT=str(self.out / "data"), RROUTE_CLIENT_STATE=str(self.out / "client"),
+                    RROUTE_WAKE_RELAY="", CHASM_ROUTE_TICK_S="0.05")
+        state = self.out / "state"
+
+        def up(*args, said=(), **env):
+            calls.write_text("")
+            answers.write_text("".join(f"{line}\n" for line in said))
+            result = subprocess.run([demo, "up", "--control", "--state", state, *args], env=base | env,
+                                    capture_output=True, text=True, timeout=30)
+            return result, calls.read_text().splitlines()
+
+        worker = {"RROUTE_HOST": "worker"}
+        off = ["1", '"worker" is unreachable']
+        for args, env in (((), {}), (("--remote",), {}), ((), {"RROUTE": "1"})):
+            result, called = up(*args, said=off, **worker, **env)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(called, ["machine status", "machine wake"])
+            self.assertRegex(result.stderr.splitlines()[-1],
+                             "NOT STARTED: .*: worker is unreachable\\. Nothing ran on this Mac; --local ")
+            self.assertFalse(state.exists())
+        # Errors other than a worker that is off, and a lost configuration.
+        result, _ = up(said=["ssh: Permission denied"], **worker)
+        self.assertRegex(result.stderr.splitlines()[-1], "NOT STARTED: .*: ssh: Permission denied\\. ")
+        (self.out / "client").mkdir()
+        (self.out / "client/wake-1").touch()
+        result, called = up()
+        self.assertRegex(result.stderr.splitlines()[-1], "NOT STARTED: .*has used a Linux worker")
+        self.assertEqual((result.returncode, called), (1, []))
+        shutil.rmtree(self.out / "client")
+
+        # A demo of this machine: asked for, or without a worker.
+        for args, env in ((("--local",), worker), (("--foreground",), worker), ((), worker | {"RROUTE": "0"}),
+                          ((), {}), (("--remote",), {}), ((), {"RROUTE_HOST": ""})):
+            result, called = up(*args, **env)
+            self.assertEqual(result.returncode, 97, result.stderr)
+            self.assertRegex("\n".join(called), "^cargo build")
+            self.assertFalse(state.exists())
+        result, called = up(RROUTE="1")
+        self.assertIn("no Linux worker is configured", result.stderr)
+        self.assertEqual((result.returncode, called), (1, []))
+        state.mkdir()
+        (state / "demo.env").touch()
+        result, called = up(**worker)
+        self.assertRegex("\n".join(called), "^cargo build")
+        shutil.rmtree(state)
+
+        busy = "worker failed: no free command slot: slot wait expired"
+        result, called = up(said=["0", busy, busy, "0"], **worker)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("worker is still busy", result.stderr)
+        self.assertEqual([call.split()[0] for call in called], ["machine", "exec", "exec", "exec"])
+        # A set-up handle whose worker has gone.
+        result, called = up(said=['"worker" is unreachable'], **worker)
+        self.assertEqual((result.returncode, len(called)), (125, 1))
+        self.assertRegex(result.stderr, "can't be reached: .*nothing ran on this machine\\. --local with another")
+        self.assertNotIn("RROUTE=0", result.stderr)
+
     @unittest.skipUnless(os.uname().sysname == "Darwin", "Linux has demo_linux.py for it")
     def test_demo_reap_passes_odd_leftovers(self):
         demo = self.demo_checkout()

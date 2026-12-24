@@ -109,20 +109,23 @@ async function dispatch(options: Options, worker: Worker): Promise<void> {
   }
 }
 
-/** A new handle in `state` for a demo on the worker, or undefined if no
- * worker answers and RROUTE lets the demo run here then. */
+/** A new handle in `state` for a demo on the worker, or undefined on a
+ * machine without one, where RROUTE lets the demo run here. Ends the script
+ * if there is a worker that can't be reached. */
 async function newHandle(state: string): Promise<Worker | undefined> {
   if (existsSync(state) && !(isDirectory(state) && isEmpty(state))) {
     die(`--state ${state}: a routed demo needs a new or empty directory`);
   }
-  const status = await run([routeCheck, "gate-status"], { stdout: "null" });
-  // Without a worker, or with one that is off.
-  if (status === 1 || status === 3) {
-    if (env.RROUTE === "1") die("RROUTE=1: no Linux worker answers");
-    say("no Linux worker answers; running the demo on this Mac");
+  const { status, out: why } = await capture([routeCheck, "gate-status"]);
+  if (status === 1) {
+    if (env.RROUTE === "1") die("RROUTE=1: no Linux worker is configured");
+    say("no Linux worker is configured; running the demo on this Mac");
     return undefined;
   }
-  if (status !== 0) die(`cannot reach the Linux worker (route-check gate-status exited ${status})`);
+  if (status !== 0) {
+    die(`NOT STARTED: the Linux worker can't be reached: ${why || `route-check gate-status exited ${status}`}. ` +
+      "Nothing ran on this Mac; --local runs the demo here, only if the user asks for that");
+  }
   const host = await output([routeCheck, "host"]);
   if (!host) die("no Linux worker is configured");
   const fixture = `/tmp/chasm-routed-${randomBytes(8).toString("hex")}/fixture`;
@@ -145,6 +148,12 @@ async function up(options: Options): Promise<false> {
   if (args[0] !== "up") args = ["up", ...args];
   say(`routed to ${worker.host}, where the demo runs until down --state ${state}`);
   const [argv, runOptions] = onWorker(worker, ["env", ...demoVars(), "scripts/demo-app", ...args, "--detach"]);
+  // Not forced, so that scripts/routed.py waits for a busy worker. It never
+  // runs the demo here.
+  runOptions.env = {
+    ...runOptions.env, RROUTE: "auto",
+    CHASM_ROUTE_ADVICE: "--local with another --state DIR runs the demo on this Mac, only if the user asks for that.",
+  };
   // Its hints name the handle, not the fixture there. Bytes pass as they
   // are, a line at a time.
   const here = Buffer.from(`--state ${quote(state)}`).toString("latin1");

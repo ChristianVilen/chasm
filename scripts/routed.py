@@ -12,6 +12,8 @@ decides by rroute's own error instead:
   `exec` that may have started isn't repeated without --replay-local.
 - Anything else: fail with the reason.
 
+CHASM_ROUTE_ADVICE replaces the advice that ends the message of a failure.
+
 Exits with the command's status, or 125 when there is no result.
 """
 
@@ -138,8 +140,9 @@ def main(args):
     kind = args[0]
     repeatable = kind == "run" or "--replay-local" in args[: args.index("--") if "--" in args else None]
     # The merge gate passes --no-wake and says itself what follows.
-    advice = "" if "--no-wake" in args else (
-        " RROUTE=0 runs it on this machine, only if the user asks for that."
+    advice = "" if "--no-wake" in args else " " + (
+        os.environ.get("CHASM_ROUTE_ADVICE")
+        or "RROUTE=0 runs it on this machine, only if the user asks for that."
     )
     lost = 0
     busy_s = 0.0

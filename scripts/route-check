@@ -23,6 +23,7 @@ if [[ $action == gate-status || $action == run || $action == exec ]]; then
 fi
 
 broken() {
+  [[ $action != gate-status ]] || printf '%s\n' "$1"
   echo "route-check: NOT CHECKED: $1. Nothing ran. RROUTE=0 runs it on this machine, only if the user asks for that." >&2
   exit "${2-125}"
 }
@@ -76,8 +77,13 @@ probe() {
 
 # Return 0 for a ready worker, 1 without a configured one, and 3 for one that
 # can't be reached after an attempt to wake it, with the reason on stdout.
-# Other errors block the merge.
+# Other errors block the merge and also give their reason there.
 if [[ $action == gate-status ]]; then
+  no_status() {
+    local reason=${diagnostic##*$'\n'}
+    printf '%s\n' "${reason#rroute: }"
+    exit "$1"
+  }
   [[ ${RROUTE-} != 0 && -n ${RROUTE_HOST-} ]] || exit 1
   probe status
   if [[ $status == 1 ]]; then
@@ -93,17 +99,18 @@ if [[ $action == gate-status ]]; then
         exit 3
       fi
       case "$diagnostic" in
-        'rroute: could not send a wake-up'* | 'rroute: wake relay outcome unknown'*) exit 125 ;;
+        'rroute: could not send a wake-up'* | 'rroute: wake relay outcome unknown'*) no_status 125 ;;
       esac
     fi
-    [[ $status != 1 ]] || exit 125
+    [[ $status != 1 ]] || no_status 125
   fi
   if [[ $status == 125 && $diagnostic == *"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"* &&
     $diagnostic == *"Host key verification failed." ]]; then
     echo "$RROUTE_HOST has another SSH host key, as when the PC runs Windows"
     exit 3
   fi
-  exit "$status"
+  [[ $status == 0 ]] || no_status "$status"
+  exit 0
 fi
 
 if [[ $action == run ]] && ! command -v rroute >/dev/null; then

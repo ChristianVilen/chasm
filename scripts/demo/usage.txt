@@ -55,8 +55,10 @@ worker, `shot` writes its PNG here, `paste`, `drop` and `pick` copy their files
 there, and `scan` scans the fixture there and SHOTS_DIR here. `up`
 returns once the app is ready (both routed and local with --control --state
 DIR); the demo keeps running until `down --state DIR`, which also removes
-DIR. Without a worker that answers, default routing and --remote fall back
-to this Mac (RROUTE=1 fails instead, --local and RROUTE=0 never route).
+DIR. A busy worker is waited for. If the worker can't be reached, `up`
+fails and says why, and nothing runs on this Mac. On a machine with no
+worker configured, default routing and --remote run the demo here
+(RROUTE=1 fails instead). --local and RROUTE=0 never route.
 `reap` also reaps this checkout's routed demos, and those of checkouts that
 are gone. Keys follow Linux's bindings on the worker: ctrl where macOS has
 cmd; the prefix is ctrl-f on both.

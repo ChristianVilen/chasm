@@ -181,9 +181,12 @@ down when you're done. `scripts/demo-app reap` also reaps this
 checkout's routed demos. On the worker, `reap` from any checkout removes
 routed demos whose checkout mirror rroute has deleted.
 
-When no worker answers,
-default routing and `--remote` fall back to the Mac and say so.
-`RROUTE=1` fails instead, and `--local` or `RROUTE=0` never routes.
+`up` never falls back from a configured worker to the Mac. It waits for a
+busy worker as checks do, and fails with `NOT STARTED` and the reason when
+the worker can't be reached. `--local` or `RROUTE=0` runs the demo on the
+Mac; agents use them for that only when the user asks. On a machine without
+a worker, default routing and `--remote` run the demo there and say so, and
+`RROUTE=1` fails.
 
 Linux key bindings differ: press `ctrl` where macOS has `cmd`; the
 prefix is `ctrl-f` on both. `front --visible` is refused
