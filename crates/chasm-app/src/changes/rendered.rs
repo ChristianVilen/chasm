@@ -11,6 +11,9 @@
 //! Links go where they would from the file: another document or text
 //! file opens here, `#heading` scrolls to its heading, a web address
 //! opens in the browser. Images show from the file's folder.
+//!
+//! Front matter at the start of the file is a block of its own, its lines
+//! as written in small muted code.
 
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -23,16 +26,28 @@ use markup::Block;
 use super::*;
 use crate::chat::quote::{QuoteUi, is_quote_key};
 
+/// A Markdown file as read.
+#[derive(Default)]
+pub(super) struct Parsed {
+    /// Its top-level blocks, each with the line it starts on.
+    blocks: Vec<(u32, Block)>,
+    /// Whether the first block is the file's front matter.
+    front_matter: bool,
+}
+
 /// A Markdown file's rendered view.
 pub(super) struct Rendered {
     /// Its top-level blocks, each with the line it starts on.
     blocks: Vec<(u32, Block)>,
+    /// Whether the first block is the file's front matter.
+    front_matter: bool,
     /// The text of each block's selectable paragraphs, which find
     /// searches.
     texts: Vec<Vec<String>>,
     pub list: ListState,
     pub selection: Entity<TextSelection>,
     style: Rc<MarkupStyle>,
+    front_style: Rc<MarkupStyle>,
 }
 
 /// Whether the file at `path` is Markdown, which shows rendered.
@@ -42,8 +57,59 @@ pub(super) fn is_markdown(path: &Path) -> bool {
 }
 
 /// The blocks of `lines`, a Markdown file's, off the main thread.
-pub(super) fn parse(lines: &[String]) -> Vec<(u32, Block)> {
-    markup::github::parse_file_lines(&lines.join("\n"))
+pub(super) fn parse(lines: &[String]) -> Parsed {
+    let Some(close) = front_matter_end(lines) else {
+        return Parsed {
+            blocks: markup::github::parse_file_lines(&lines.join("\n")),
+            front_matter: false,
+        };
+    };
+    let front = Block::Code {
+        lang: None,
+        filename: None,
+        text: lines[1..close].join("\n"),
+        trailing_blank_lines: String::new(),
+    };
+    let after = close + 1;
+    let body = markup::github::parse_file_lines(&lines[after..].join("\n"));
+    let body = (body.into_iter()).map(|(line, block)| (line + after as u32, block));
+    Parsed {
+        blocks: std::iter::once((1, front)).chain(body).collect(),
+        front_matter: true,
+    }
+}
+
+/// The index of the line that closes the front matter `lines` start with:
+/// YAML between `---` lines or TOML between `+++` lines.
+///
+/// `---` is also a horizontal line, so what is between two of them must
+/// read as YAML keys: a key right after the first, and every line that
+/// isn't indented a key, a list item, a comment or a closing bracket.
+fn front_matter_end(lines: &[String]) -> Option<usize> {
+    let fence = lines.first()?.trim_start_matches('\u{feff}').trim_end();
+    if fence != "---" && fence != "+++" {
+        return None;
+    }
+    let close = 1 + lines[1..].iter().position(|l| l.trim_end() == fence)?;
+    let inside = &lines[1..close];
+    let key = |line: &str| line.ends_with(':') || line.contains(": ");
+    let yaml = |line: &String| {
+        let line = line.trim_end();
+        line.is_empty()
+            || line.starts_with([' ', '\t', '#', ']', '}'])
+            || line == "-"
+            || line.starts_with("- ")
+            || key(line)
+    };
+    let holds = match fence {
+        "+++" => inside.iter().any(|line| !line.trim().is_empty()),
+        _ => {
+            let first = inside.iter().find(|line| !line.starts_with('#'));
+            first.is_some_and(|line| !line.starts_with([' ', '\t', '-']) && key(line.trim_end()))
+                && inside.iter().all(yaml)
+        }
+    };
+    holds.then_some(close)
 }
 
 impl Rendered {
@@ -54,10 +120,12 @@ impl Rendered {
         QuoteUi::watch(&selection, |view| &mut view.quote, cx);
         Self {
             blocks: Vec::new(),
+            front_matter: false,
             texts: Vec::new(),
             list,
             selection,
             style: file_style(absolute, cx),
+            front_style: Rc::new(front_markup()),
         }
     }
 
@@ -65,6 +133,7 @@ impl Rendered {
     /// colour scheme without reloading file blocks or disturbing scroll state.
     pub fn restyle(&mut self, absolute: &Path, cx: &mut Context<ChangesView>) {
         self.style = file_style(absolute, cx);
+        self.front_style = Rc::new(front_markup());
         style::refresh_found_colors(&self.selection, cx);
     }
 
@@ -100,13 +169,18 @@ impl Rendered {
 
     /// Takes the file's blocks as read: `again`, it stays on the block it
     /// was scrolled to, by the line it starts on.
-    pub fn set_blocks(&mut self, blocks: Vec<(u32, Block)>, again: bool) {
+    pub fn set_blocks(&mut self, parsed: Parsed, again: bool) {
+        let Parsed {
+            blocks,
+            front_matter,
+        } = parsed;
         let top = self.list.logical_scroll_top();
         let line = self.top_line();
         self.texts = (blocks.iter())
             .map(|(_, block)| chasm_markup_view::part_texts(block, Part::Block))
             .collect();
         self.blocks = blocks;
+        self.front_matter = front_matter;
         self.list.reset(self.blocks.len());
         if again && let Some(line) = line {
             let item = self.item_of_line(line);
@@ -203,6 +277,22 @@ fn file_markup(dir: PathBuf, panel: WeakEntity<ChangesView>) -> MarkupStyle {
     let images = dir.clone();
     s.explicit_link = Some(Rc::new(move |target| link(target, &dir, &panel)));
     s.image = Some(Rc::new(move |src, _| image(src, &images)));
+    s
+}
+
+/// The style of a file's front matter: small muted code, wrapped, without
+/// a code block's box and buttons.
+fn front_markup() -> MarkupStyle {
+    let mut s = style::chat_markup(false, 1.);
+    let text = style::ty::CAPTION;
+    s.text_color = s.muted_color;
+    s.code_text_size = style::design_px(text.size);
+    s.code_line_height = text.line.0 / text.size.0;
+    s.code_background = gpui::transparent_black();
+    s.code_border = None;
+    s.code_inset = Some((px(0.), px(0.), px(0.)));
+    s.code_copy = None;
+    s.code_wraps = true;
     s
 }
 
@@ -513,11 +603,17 @@ impl ChangesView {
             color: chasm_ui::theme::Palette::current().selection,
             registry: None,
         };
+        let front = ix == 0 && rendered.front_matter;
+        let style = if front {
+            &rendered.front_style
+        } else {
+            &rendered.style
+        };
         let body = chasm_markup_view::render_part(
             block,
             prev.map(|(_, b)| b),
             Part::Block,
-            &rendered.style,
+            style,
             ("changes-md", ix),
             Some(select),
             None,
@@ -539,6 +635,64 @@ impl ChangesView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether `text` starts with front matter, and the line each of its
+    /// blocks starts on.
+    fn read(text: &str) -> (bool, Vec<u32>) {
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let parsed = parse(&lines);
+        let starts = parsed.blocks.iter().map(|(line, _)| *line).collect();
+        (parsed.front_matter, starts)
+    }
+
+    #[test]
+    fn front_matter_is_one_block_of_its_lines() {
+        let yaml = "title: Status bar\n# note\ntags:\n- a\n  - b\n\nhero:\n  image: x.png\n\
+                    text: |\n  Long\n  ---\nurl: https://a.example/b";
+        let text = format!("---\n{yaml}\n---\n\n# Guide\n\nText.\n\n---\n\nMore.\n");
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let parsed = parse(&lines);
+        assert!(parsed.front_matter);
+        assert_eq!(
+            chasm_markup_view::part_texts(&parsed.blocks[0].1, Part::Block),
+            [yaml]
+        );
+        assert_eq!(read(&text), (true, vec![1, 16, 18, 20, 22]));
+
+        // Windows line ends, a byte order mark, nothing after it, TOML.
+        assert_eq!(read("---\r\na: b\r\n---\r\nText"), (true, vec![1, 4]));
+        assert_eq!(read("\u{feff}---\na: b\n---\nText"), (true, vec![1, 4]));
+        assert_eq!(read("---\na: b\n---"), (true, vec![1]));
+        assert_eq!(
+            read("+++\ntitle = \"x\"\n\n[extra]\n+++\nText"),
+            (true, vec![1, 6])
+        );
+    }
+
+    #[test]
+    fn a_horizontal_line_starts_no_front_matter() {
+        for text in [
+            "---\n\nText.\n\n---\n\nMore.\n",
+            "---\nText.\n\n---\n",
+            "---\nNote: this is prose.\n\nIt goes on.\n\n---\n",
+            "---\n- one: a\n- two\n\n---\n",
+            "---\n\ntitle: x\n---\n",
+            "---\ntitle: never closed\n\nText.\n",
+            "---\ntitle: x\n----\n",
+            "---\n---\n",
+            "\n---\ntitle: x\n---\n",
+            "Text\n\n---\ntitle: x\n---\n",
+            "+++\ntitle = 1\n",
+            "---",
+            "",
+        ] {
+            let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            let parsed = parse(&lines);
+            assert!(!parsed.front_matter, "{text:?}");
+            let plain = markup::github::parse_file_lines(&lines.join("\n"));
+            assert_eq!(parsed.blocks, plain, "{text:?}");
+        }
+    }
 
     #[test]
     fn slugs_headings_as_github_does() {

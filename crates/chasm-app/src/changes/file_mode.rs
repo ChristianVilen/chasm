@@ -581,7 +581,7 @@ impl ChangesView {
         &mut self,
         patch: Patch,
         cut: Option<u64>,
-        blocks: Option<Vec<(u32, markup::Block)>>,
+        blocks: Option<rendered::Parsed>,
         first: bool,
         cx: &mut Context<Self>,
     ) {

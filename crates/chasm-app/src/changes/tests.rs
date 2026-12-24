@@ -2241,6 +2241,61 @@ fn markdown_shows_rendered_until_switched_to_its_source(cx: &mut TestAppContext)
     assert!(rendered(&view, cx));
 }
 
+/// Front matter is the first block of a rendered file: find and
+/// selecting reach its text, and the source and Edit show at the lines of the
+/// blocks after it.
+#[gpui::test]
+fn front_matter_shows_as_the_first_block(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut text = String::from("---\ntitle: The needle\ntags:\n  - a\n---\n\n# Guide\n\n");
+    for n in 1..=40 {
+        text.push_str(&format!("Paragraph {n}.\n\n"));
+    }
+    std::fs::write(dir.path().join("guide.md"), &text).unwrap();
+    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let r = view.rendered().unwrap();
+        assert_eq!(r.list.item_count(), 42);
+        assert_eq!(r.line_of_item(0), Some(1));
+        assert_eq!(r.line_of_item(1), Some(7));
+        assert_eq!(r.item_of_line(4), 0);
+    });
+
+    let selection = view.read_with(cx, |view, _| view.rendered_selection());
+    let copied = "title: The needle\ntags:\n  - a";
+    selection.update(cx, |s, cx| {
+        let at = |offset| selectable::Pos {
+            key: (0, 1),
+            offset,
+        };
+        s.select(at(0), at(copied.len()), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(selection.read_with(cx, |s, _| s.selected_text()), copied);
+
+    find(&view, "needle", cx);
+    assert_eq!(count(&view, cx).as_deref(), Some("1/1"));
+    view.read_with(cx, |view, _| {
+        let hit = &view.find.as_ref().unwrap().hits[0];
+        assert_eq!((hit.row, hit.para, hit.range.clone()), (0, 1, 11..17));
+    });
+
+    let top = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| view.shown_list().logical_scroll_top().item_ix)
+    };
+    // Paragraph 5, on line 17, is the seventh block.
+    view.read_with(cx, |view, _| view.rendered().unwrap().scroll_to_line(17));
+    assert_eq!(top(&view, cx), 6);
+    let edit = view.read_with(cx, |view, _| view.file_in_view().unwrap().1);
+    assert_eq!(edit, Some(17));
+    view.update(cx, |view, cx| view.show_source(true, cx));
+    assert_eq!(top(&view, cx), 16);
+    view.update(cx, |view, cx| view.show_source(false, cx));
+    assert_eq!(top(&view, cx), 6);
+}
+
 /// An SVG in a rendered file is read by GPUI itself, compressed or not.
 #[gpui::test]
 fn an_svg_in_rendered_markdown_opens_no_file(cx: &mut TestAppContext) {

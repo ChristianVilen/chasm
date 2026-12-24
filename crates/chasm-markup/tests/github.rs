@@ -85,6 +85,23 @@ fn file_lines() {
     assert_eq!(blocks, github::parse_file(source).blocks);
 }
 
+/// Front matter is a file's: a reply that starts like one is Markdown.
+#[test]
+fn a_reply_has_no_front_matter() {
+    let doc = github::parse_reply("---\ntitle: x\n---\n\nText.\n");
+    assert!(
+        matches!(
+            doc.blocks[..],
+            [
+                markup::Block::Rule,
+                markup::Block::Heading { level: 2, .. },
+                markup::Block::Paragraph(_)
+            ]
+        ),
+        "{doc:?}"
+    );
+}
+
 #[test]
 fn links() {
     insta::assert_snapshot!(snapshot(
