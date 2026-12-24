@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use chasm_model::status_bar::Focus;
 use chasm_model::{ActionId, InstanceId, SessionId, TerminalId};
 use chasm_protocol::wire::{self, Routing};
 use chasm_protocol::{
@@ -240,6 +241,8 @@ pub struct ClientCore {
     watch: JobsWatch,
     /// What [`Self::showing`] last said, sent again on each welcome.
     showing: Option<Showing>,
+    /// What [`Self::status_focus`] last said, sent again on each welcome.
+    status_focus: Option<Focus>,
     /// The browser calls this connection's chasmd waits on, by the number
     /// [`Event::BrowserCall`] gave each, which no other call shares; a
     /// chasmd numbers its own calls afresh.
@@ -262,6 +265,7 @@ impl ClientCore {
             fetches: HashSet::new(),
             watch: JobsWatch::default(),
             showing: None,
+            status_focus: None,
             browser_calls: HashMap::new(),
             next_browser_call: 0,
         }
@@ -399,6 +403,9 @@ impl ClientCore {
                 }
                 if let Some(showing) = &self.showing {
                     fx.send.push(showing.msg());
+                }
+                if let Some(focus) = self.status_focus.clone() {
+                    fx.send.push(ClientMsg::StatusFocus { focus });
                 }
                 self.send_pending(&mut fx);
                 self.check_synced(&mut fx);
@@ -773,6 +780,20 @@ impl ClientCore {
         fx
     }
 
+    /// Tells chasmd where the user is, on this connection and those after
+    /// it, until the next call.
+    pub fn status_focus(&mut self, focus: Focus) -> Effects {
+        let mut fx = Effects::default();
+        if self.status_focus.as_ref() == Some(&focus) {
+            return fx;
+        }
+        self.status_focus = Some(focus.clone());
+        if self.is_welcomed() {
+            fx.send.push(ClientMsg::StatusFocus { focus });
+        }
+        fx
+    }
+
     /// Whether chasmd welcomed the current connection.
     pub fn is_welcomed(&self) -> bool {
         matches!(self.state, ConnState::Synchronizing | ConnState::Ready)
@@ -958,6 +979,26 @@ mod tests {
         c.disconnected();
         c.connected();
         assert!(c.on_msg(welcome(1, DaemonPhase::Ready {})).send.is_empty());
+    }
+
+    #[test]
+    fn the_focus_is_told_as_it_changes_and_again_on_each_connection() {
+        let mut c = core();
+        let focus = |project: &str| Focus {
+            project: Some(project.to_owned()),
+            ..Focus::default()
+        };
+        let told = |focus| [ClientMsg::StatusFocus { focus }];
+        assert!(c.status_focus(focus("a")).send.is_empty());
+        c.connected();
+        let fx = c.on_msg(welcome(1, DaemonPhase::Ready {}));
+        assert_eq!(fx.send, told(focus("a")));
+        assert!(c.status_focus(focus("a")).send.is_empty(), "unchanged");
+        assert_eq!(c.status_focus(focus("b")).send, told(focus("b")));
+        c.disconnected();
+        c.connected();
+        let fx = c.on_msg(welcome(1, DaemonPhase::Ready {}));
+        assert_eq!(fx.send, told(focus("b")));
     }
 
     #[test]

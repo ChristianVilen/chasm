@@ -1,11 +1,11 @@
 //! One run of an item's program: started in a process group of its own,
-//! read line by line, told of clicks on its stdin, and ended with
-//! everything it started.
+//! read line by line, told of clicks and the focus on its stdin, and ended
+//! with everything it started.
 //!
 //! Its threads wait in the kernel, so a quiet program costs nothing. Two
 //! read its output and keep only what is needed of it, the newest line and
-//! the end of stderr; one writes clicks; one waits for it to exit, ends
-//! what it left running, reaps it and tells the status bar's thread.
+//! the end of stderr; one writes to its stdin; one waits for it to exit,
+//! ends what it left running, reaps it and tells the status bar's thread.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};

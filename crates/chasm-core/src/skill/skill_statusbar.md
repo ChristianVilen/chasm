@@ -46,6 +46,28 @@ CLIs they are signed in to), so the program works the first time.
 The program then reads a line such as `{"click": "restart"}` from stdin. Show
 at once that it is under way, then do it.
 
+**The project the user is in.** A program that keeps running and prints
+`"focus": true` beside `bar` is told where the user is, with a line on stdin
+when it first asks and at every change of project, worktree or branch:
+
+```text
+{"focus": {"project": "chasm", "path": "/code/chasm", "worktree": "/code/chasm__fix-login", "branch": "fix-login"}}
+```
+
+- `path` is the project's folder, the main worktree. `branch` is `null` with a
+  detached HEAD, `worktree` and `branch` in a folder without git, Home
+  included, and all four while no project is selected. In the background
+  Chasm stays where the user left it. Before its window has ever been open,
+  nothing is sent.
+- Print a line after each, even for a place you know. The old picture stays
+  for 150 ms; without a new line the item is then hidden until there is one.
+- In place of `true`, print back the object you got inside `focus`, unchanged,
+  for the place the line is about. Chasm then drops an answer that comes after the user has moved on.
+- Keep what you find by project, show that at once, and look again only when
+  it is old. Wait a moment before a lookup, so flipping through projects
+  doesn't make a request for each.
+- Ignore lines on stdin you don't know.
+
 ## Pieces
 
 | Piece | Also takes |
@@ -259,6 +281,64 @@ while True:
     # Sleeps until the next minute, and quits when stdin closes.
     if select.select([sys.stdin], [], [], 60 - time.time() % 60)[0]:
         break
+```
+
+## CI of the project the user is in
+
+```python
+#!/usr/bin/env python3
+"""The newest CI run of the branch the user is in, hidden without one."""
+import json, os, subprocess, sys, threading, time
+
+focus = True  # asks for it; then what Chasm sent last
+found = {}  # by project and branch: when, and passing, failing or pending
+moved, lock = threading.Event(), threading.Lock()
+
+
+def key(at):
+    return (at["path"], at["branch"]) if at is not True and at["branch"] else None
+
+
+def show():
+    with lock:
+        at = focus
+        state = found.get(key(at), (0, None))[1]
+        color = "red" if state == "failing" else None
+        bar = [{"icon": f"checks-{state}", "color": color, "label": state}, "CI"] if state else []
+        print(json.dumps({"focus": at, "bar": bar}), flush=True)
+
+
+def listen():
+    global focus
+    for line in sys.stdin:
+        told = json.loads(line)
+        if "focus" in told:
+            focus = told["focus"]
+            show()  # what is known, at once
+            moved.set()
+    os._exit(0)
+
+
+show()
+threading.Thread(target=listen, daemon=True).start()
+while True:
+    moved.wait(60)
+    while moved.wait(0.5):  # until the user stays for half a second
+        moved.clear()
+    at = focus
+    when, state = found.get(key(at), (0, None))
+    if not key(at) or time.time() - when < 60:
+        continue
+    try:
+        runs = json.loads(subprocess.run(
+            ["gh", "run", "list", "--branch", at["branch"], "--limit", "1", "--json", "conclusion"],
+            cwd=at["path"], capture_output=True, text=True, timeout=20).stdout)
+        states = {"": "pending", "success": "passing", "failure": "failing"}
+        state = states.get(runs[0]["conclusion"]) if runs else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass  # what was known stays
+    found[key(at)] = time.time(), state
+    show()
 ```
 
 ## Check it

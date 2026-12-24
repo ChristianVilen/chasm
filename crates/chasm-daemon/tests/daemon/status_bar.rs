@@ -9,9 +9,9 @@ use std::path::PathBuf;
 
 use chasm_client::{TopicHandle, View};
 use chasm_model::config::{BarEntry, BarMove, BarPart, BarSide};
-use chasm_model::status_bar::words;
+use chasm_model::status_bar::{Focus, words};
 use chasm_protocol::{
-    ActResult, Action, Rejection, StatusItemAct, StatusItemRow, StatusItemState, Topic,
+    ActResult, Action, ClientKind, Rejection, StatusItemAct, StatusItemRow, StatusItemState, Topic,
 };
 use support::app::App;
 use support::live::Live;
@@ -158,6 +158,37 @@ fn an_item_is_shown_clicked_moved_and_removed() {
     // One whose program is gone can still leave the bar.
     done(app.act(arrange("gone.py", BarMove::Hide {})));
     assert_eq!(config(), "status_bar:\n  right: []\n");
+}
+
+#[test]
+fn the_focus_is_the_app_s_and_no_other_client_s() {
+    let live = Live::new(&[]);
+    let asks = "echo '{\"focus\": true, \"bar\": [\"ready\"]}'\n\
+                while read -r line; do echo \"$line\" >> ../heard\n\
+                echo '{\"bar\": [\"told\"]}'; done";
+    save(&live, "asks.sh", asks);
+    live.env.write_config("status_bar: { left: [asks.sh] }\n");
+    let focus = |project: &str| Focus {
+        project: Some(project.to_owned()),
+        ..Focus::default()
+    };
+    let mut cli = App::with_kind(&live, ClientKind::Ctl);
+    let handle = cli.subscribe(Topic::StatusBar {});
+    wait_shows(&mut cli, handle, "asks.sh", "ready");
+    cli.client.status_focus(focus("cli"));
+    // Answered after what was sent before.
+    let gone = Action::StatusItem {
+        file: "gone.sh".to_owned(),
+        act: StatusItemAct::Restart {},
+    };
+    cli.act(gone);
+    let mut app = App::new(&live);
+    app.client.status_focus(focus("app"));
+    let handle = app.subscribe(Topic::StatusBar {});
+    wait_shows(&mut app, handle, "asks.sh", "told");
+    let heard = fs::read_to_string(live.env.home.path().join("heard")).unwrap();
+    let told = r#"{"focus":{"project":"app","path":null,"worktree":null,"branch":null}}"#;
+    assert_eq!(heard.trim(), told);
 }
 
 /// A program that has to be killed is gone by the time chasmd is, so the

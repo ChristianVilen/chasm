@@ -2,6 +2,7 @@
 //! chasmd, and what a click, a menu and a broken item's card ask for.
 
 use chasm_config::{BarEntry, BarMove};
+use chasm_model::status_bar::Focus;
 use chasm_protocol::StatusItemAct;
 
 use super::*;
@@ -46,6 +47,29 @@ impl Shell {
         let rows = rows.clone();
         self.status_bar
             .update(cx, |bar, cx| bar.set_items(&rows, connected, cx));
+    }
+
+    /// Tells chasmd where the user is, for the items that ask.
+    pub(super) fn tell_focus(&self, cx: &mut Context<Self>) {
+        if !self.loaded || !self.workspace_loaded {
+            return;
+        }
+        let focus = match self.selected_worktree() {
+            // Its worktree was removed, and another is about to be selected.
+            None if self.stale.is_some() => return,
+            None => Focus::default(),
+            Some(at) => match self.model.worktree(&at) {
+                Some((project, worktree)) => Focus {
+                    project: Some(project.name.clone()),
+                    path: Some(project.root.clone()),
+                    worktree: (!worktree.folder).then(|| worktree.path.clone()),
+                    branch: (!worktree.detached).then(|| worktree.label.clone()),
+                },
+                // Not listed yet.
+                None => return,
+            },
+        };
+        self.hub.update(cx, |hub, _| hub.status_focus(focus));
     }
 
     pub(super) fn status_bar_asked(&mut self, asked: &Asked, cx: &mut Context<Self>) {
@@ -315,6 +339,112 @@ mod tests {
         cx.simulate_mouse_move(at, None, Modifiers::default());
         cx.executor().advance_clock(Duration::from_millis(600));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn chasmd_is_told_where_the_user_is(cx: &mut TestAppContext) {
+        use super::super::tests::workspace_events;
+        use crate::sidebar::model::tests::{project, worktree};
+        use chasm_protocol::ProjectKind;
+
+        let (shell, cx) = shell_with(cx, Vec::new());
+        let hub = shell.read_with(cx, |s, _| s.hub.clone());
+        let folder = |id: &str, name: &str, root: &str, kind| match project(id, name, root) {
+            Row::Project(row) => Row::Project(chasm_protocol::ProjectRow { kind, ..row }),
+            row => row,
+        };
+        let rows = vec![
+            project("p", "chasm", "/code/chasm"),
+            worktree("p", "/code/chasm", Some("main"), true),
+            worktree("p", "/code/chasm__fix", Some("fix-login"), false),
+            worktree("p", "/code/chasm__old", None, false),
+            folder("f", "notes", "/notes", ProjectKind::Folder),
+            worktree("f", "/notes", None, true),
+            folder("h", "Home", "/Users/me", ProjectKind::Home),
+            worktree("h", "/Users/me", None, true),
+        ];
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, false, 1, rows), cx);
+        });
+        let events = workspace_events(cx, 0, Vec::new());
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+        let select = |seq, at: Option<(&str, &str)>, cx: &mut gpui::VisualTestContext| {
+            let selection = Row::WorkspaceSelection(chasm_protocol::layout::WorkspaceSelection {
+                rev: chasm_protocol::layout::LayoutRev(seq),
+                worktree: at.map(|(project, path)| WorktreeRef {
+                    project: ProjectId(project.into()),
+                    path: path.into(),
+                }),
+            });
+            let msg = ServerMsg::Delta {
+                sub: SubId(2),
+                seq,
+                ops: vec![Op::Upsert(Box::new(selection))],
+            };
+            hub.update(cx, |hub, cx| {
+                let handle = hub.handle(&Topic::Workspace {}).unwrap();
+                hub.apply_events(vec![Event::Topic { handle, msg }], cx)
+            });
+            cx.run_until_parked();
+            hub.read_with(cx, |hub, _| hub.status_focuses().to_vec())
+        };
+        let some = |text: &str| Some(text.to_owned());
+        for (seq, (at, focus)) in [
+            (None, [None; 4]),
+            (
+                Some(("p", "/code/chasm")),
+                [
+                    Some("chasm"),
+                    Some("/code/chasm"),
+                    Some("/code/chasm"),
+                    Some("main"),
+                ],
+            ),
+            (
+                Some(("p", "/code/chasm__fix")),
+                [
+                    Some("chasm"),
+                    Some("/code/chasm"),
+                    Some("/code/chasm__fix"),
+                    Some("fix-login"),
+                ],
+            ),
+            (
+                Some(("p", "/code/chasm__old")),
+                [
+                    Some("chasm"),
+                    Some("/code/chasm"),
+                    Some("/code/chasm__old"),
+                    None,
+                ],
+            ),
+            (
+                Some(("f", "/notes")),
+                [Some("notes"), Some("/notes"), None, None],
+            ),
+            (
+                Some(("h", "/Users/me")),
+                [Some("Home"), Some("/Users/me"), None, None],
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let told = select(seq as u64 + 1, at, cx);
+            let [project, path, worktree, branch] = focus.map(|text| text.and_then(some));
+            let focus = Focus {
+                project,
+                path,
+                worktree,
+                branch,
+            };
+            assert_eq!((told.len(), told.last()), (seq + 1, Some(&focus)));
+        }
+        // A removed worktree is left for another, with nowhere in between.
+        let told = select(7, Some(("p", "/code/chasm__gone")), cx).len();
+        assert_eq!(told, 6);
     }
 
     #[gpui::test]

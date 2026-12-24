@@ -121,6 +121,22 @@ pub const ICONS: &[&str] = &[
     "x",
 ];
 
+/// Where the user is, as an item that asks for it is told. What there isn't
+/// is `None`, written as `null`: `worktree` and `branch` in a folder that is
+/// no git repository, Home included; `branch` with a detached HEAD; and all
+/// of them while no project is selected.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Focus {
+    /// The project's name, as Chasm shows it.
+    pub project: Option<String>,
+    /// The project's folder: a repository's main worktree.
+    pub path: Option<String>,
+    /// The worktree's folder, which is `path` in the main worktree.
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
+}
+
 /// An item as it should look now.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Picture {
@@ -501,9 +517,20 @@ pub fn words(pieces: &[Piece]) -> String {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reading {
     pub picture: Picture,
+    /// The line has a `focus`.
+    pub focus: Option<Asked>,
     /// What was left out or bent into shape, each saying where, for whoever
     /// writes the program.
     pub warnings: Vec<String>,
+}
+
+/// How a line asks to be told the [`Focus`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// `true`: it doesn't say which its picture is about.
+    Plainly,
+    /// A focus the program was told: its picture is about that one.
+    About(Focus),
 }
 
 /// Reads the text of an SVG file a line names, relative to its program. The
@@ -541,19 +568,24 @@ pub fn read(line: &str, file: ReadFile) -> Result<Reading, String> {
         bar: reader.pieces(bar, "bar", 0),
         ..Picture::default()
     };
+    let mut focus = None;
     for (key, value) in &top {
         match key.as_str() {
             "bar" => {}
+            "focus" => focus = reader.focus(value),
             "card" => picture.card = reader.pieces(value, "card", 0),
             "values" => picture.values = reader.values(value),
             other => reader.warn(
                 "the line",
-                format!("{other:?} isn't something an item has; it has bar, card and values"),
+                format!(
+                    "{other:?} isn't something an item has; it has bar, card, values and focus"
+                ),
             ),
         }
     }
     Ok(Reading {
         picture,
+        focus,
         warnings: reader.warnings,
     })
 }
@@ -593,6 +625,27 @@ impl Reader<'_> {
         if self.warnings.len() < MAX_WARNINGS {
             self.warnings.push(format!("{at}: {what}"));
         }
+    }
+
+    fn focus(&mut self, value: &Value) -> Option<Asked> {
+        match value {
+            Value::Null | Value::Bool(false) => return None,
+            Value::Bool(true) => return Some(Asked::Plainly),
+            // All its keys, as one left out would be about another place.
+            Value::Object(map)
+                if ["project", "path", "worktree", "branch"]
+                    .iter()
+                    .all(|key| map.contains_key(*key)) =>
+            {
+                if let Ok(focus) = serde_json::from_value(value.clone()) {
+                    return Some(Asked::About(focus));
+                }
+            }
+            _ => {}
+        }
+        let what = "it is true, or the object the program was sent inside \"focus\", unchanged";
+        self.warn("focus", what.to_owned());
+        None
     }
 
     /// A list of pieces; one piece alone counts as a list of it.
@@ -1102,7 +1155,9 @@ mod tests {
     fn a_whole_item_reads() {
         let line = r#"{"bar": [{"dot": "green"}, "cachy", {"graph": [26, null, 81], "max": 100, "color": null}, "81%"],
             "card": [{"text": "Sleep", "id": "sleep"}], "values": {"cpu": 81, "up": true, "os": "linux"}}"#;
-        let Reading { picture, warnings } = reading(line);
+        let Reading {
+            picture, warnings, ..
+        } = reading(line);
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(picture.bar.len(), 4);
         assert_eq!(
@@ -1188,6 +1243,36 @@ mod tests {
     }
 
     #[test]
+    fn a_line_asks_for_the_focus_or_says_which_it_is_about() {
+        let read = |focus: &str| reading(&format!(r#"{{"bar": [], "focus": {focus}}}"#));
+        let about = Focus {
+            project: Some("chasm".into()),
+            ..Focus::default()
+        };
+        for (focus, asked) in [
+            ("true", Some(Asked::Plainly)),
+            (
+                r#"{"project": "chasm", "path": null, "worktree": null, "branch": null}"#,
+                Some(Asked::About(about)),
+            ),
+            ("false", None),
+            ("null", None),
+        ] {
+            let reading = read(focus);
+            assert_eq!(reading.focus, asked, "{focus}");
+            assert!(reading.warnings.is_empty(), "{:?}", reading.warnings);
+        }
+        let whole =
+            r#"{"focus": {"project": "chasm", "path": null, "worktree": null, "branch": null}}"#;
+        let number = r#"{"project": 1, "path": null, "worktree": null, "branch": null}"#;
+        for wrong in ["\"chasm\"", "{}", whole, number] {
+            let reading = read(wrong);
+            assert_eq!(reading.focus, None);
+            assert!(reading.warnings[0].starts_with("focus: "), "{wrong}");
+        }
+    }
+
+    #[test]
     fn a_list_forgives_nulls_and_a_piece_alone() {
         assert!(bar(r#"{"bar": null}"#).is_empty());
         assert!(bar(r#"{"bar": []}"#).is_empty());
@@ -1238,7 +1323,9 @@ mod tests {
         let line = format!(
             r#"{{"bar": [{bigs}{{"svg": "most.svg"}}, {{"svg": "big.svg"}}, {{"svg": "small.svg"}}]}}"#
         );
-        let Reading { picture, warnings } = read(&line, &files).unwrap();
+        let Reading {
+            picture, warnings, ..
+        } = read(&line, &files).unwrap();
         assert_eq!(warnings, ["bar[8]: an item's SVGs can be 512 KB together"]);
         assert_eq!(picture.bar.len(), 9);
     }
@@ -1252,7 +1339,9 @@ mod tests {
         };
         let line = r#"{"bar": [{"icon": "leaf.svg", "color": "original"}, {"svg": "leaf.svg"},
             {"svg": "<svg/>", "height": 18}, {"svg": "big.svg"}, {"icon": "memory", "spin": true}]}"#;
-        let Reading { picture, warnings } = read(line, &files).unwrap();
+        let Reading {
+            picture, warnings, ..
+        } = read(line, &files).unwrap();
         assert_eq!(
             warnings,
             ["bar[3]: the SVG is over 64 KB, the most it can be"]

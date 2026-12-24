@@ -14,6 +14,11 @@
 //! into a picture with the SVG files it names, and publishes the item. So a
 //! program can print as fast as it likes, and the last line always arrives.
 //!
+//! An item that asks for it is told the [`Focus`], where the user is, at
+//! every change of it. Its picture is then about the old focus: it goes
+//! after [`Times::hold`] unless the program printed again. A line that says
+//! which focus it is about is dropped if that isn't the current one.
+//!
 //! A program that ends is started again: after [`Times::again`] if it ended
 //! well with a picture, else after [`Times::first_retry`], doubling up to
 //! that. An item starts again only once its last program is gone with all
@@ -36,7 +41,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_model::config::{BarEntry, BarMove};
-use chasm_model::status_bar::{MAX_LINE, MAX_TEXT, read};
+use chasm_model::status_bar::{Asked, Focus, MAX_LINE, MAX_TEXT, Picture, read};
 use chasm_protocol::{
     Action, Key, Op, Rejection, Row, StatusItemAct, StatusItemRow, StatusItemState, SubId,
     TopicSnapshot,
@@ -82,6 +87,8 @@ pub enum Msg {
         file: String,
         reply: Sender<Result<(), String>>,
     },
+    /// Where the user is in the app.
+    Focus(Focus),
     /// End every program. `done` is dropped once they are gone.
     Shutdown {
         done: Sender<()>,
@@ -108,6 +115,8 @@ struct Times {
     settle: Duration,
     /// Between two updates of an item.
     gap: Duration,
+    /// How long an item's picture stays that is about the focus before.
+    hold: Duration,
     /// Until a program that ended well runs again, the longest a failing
     /// one waits, and how long one must run to start over at
     /// `first_retry`.
@@ -129,6 +138,7 @@ impl Default for Times {
             look: config::POLL,
             settle: config::SETTLE,
             gap: Duration::from_millis(100),
+            hold: Duration::from_millis(150),
             again: Duration::from_secs(60),
             first_retry: Duration::from_secs(1),
             steady: Duration::from_secs(1),
@@ -293,6 +303,9 @@ struct Worker {
     no_folder: Arc<AtomicBool>,
     subs: Vec<(Arc<Conn>, SubId)>,
     items: BTreeMap<String, Item>,
+    /// Where the user is, or was when the last app went; `None` until an
+    /// app said.
+    focus: Option<Focus>,
     starter: Starter,
     reader: folder::Reader,
     /// The folder as the items follow it.
@@ -359,6 +372,7 @@ impl Worker {
             no_folder,
             subs: Vec::new(),
             items: BTreeMap::new(),
+            focus: None,
             reader: folder::Reader::default(),
             folder: Folder::default(),
             changing: None,
@@ -451,6 +465,15 @@ impl Worker {
                     // Nobody looks, so it starts anew once somebody does.
                     None => Ok(()),
                 });
+            }
+            Msg::Focus(focus) => {
+                if self.focus.as_ref() != Some(&focus) {
+                    let hide_at = now + self.starter.times.hold;
+                    for item in self.items.values_mut() {
+                        item.refocus(&focus, hide_at);
+                    }
+                    self.focus = Some(focus);
+                }
             }
             Msg::Shutdown { done } => {
                 self.done.push(done);
@@ -550,7 +573,7 @@ impl Worker {
         let layout = self.settings.config().status_bar.layout();
         for (file, found) in &self.folder.items {
             let item = (self.items.entry(file.clone()))
-                .or_insert_with(|| Item::new(file, self.starter.dir.as_deref()));
+                .or_insert_with(|| Item::new(file, self.starter.dir.as_deref(), &self.focus));
             item.place(Some(found), !layout.has_program(file), now);
         }
         for (file, item) in &mut self.items {
@@ -602,8 +625,16 @@ struct Item {
     row: StatusItemRow,
     /// The row as clients have it.
     shown: Option<StatusItemRow>,
-    /// When that was published.
+    /// When that was published; `None` if the next may be at once.
     shown_at: Option<Instant>,
+    /// Where the user is.
+    focus: Option<Focus>,
+    /// Its program asked for that.
+    asks: bool,
+    /// The focus the picture is about, if its program asks.
+    about: Option<Focus>,
+    /// When the picture goes, which is about another focus.
+    hide_at: Option<Instant>,
     program: Option<Program>,
     /// When to kill the program, which is ending.
     kill_at: Option<Instant>,
@@ -626,7 +657,7 @@ struct Item {
 }
 
 impl Item {
-    fn new(file: &str, dir: Option<&Path>) -> Self {
+    fn new(file: &str, dir: Option<&Path>, focus: &Option<Focus>) -> Self {
         let path = dir.map(|dir| dir.join(file)).unwrap_or_default();
         Self {
             found: None,
@@ -641,6 +672,10 @@ impl Item {
             },
             shown: None,
             shown_at: None,
+            focus: focus.clone(),
+            asks: false,
+            about: None,
+            hide_at: None,
             program: None,
             kill_at: None,
             start_at: None,
@@ -691,8 +726,57 @@ impl Item {
         self.row.picture = None;
         self.row.printed_ms = None;
         self.row.warnings = Vec::new();
+        self.forget();
+    }
+
+    /// Forgets what the picture was read from.
+    fn forget(&mut self) {
+        self.about = None;
+        self.hide_at = None;
         self.line = None;
         self.drawings = HashMap::new();
+    }
+
+    /// The user went to `focus`. A picture about another goes at `hide_at`.
+    fn refocus(&mut self, focus: &Focus, hide_at: Instant) {
+        self.focus = Some(focus.clone());
+        if self.asks {
+            // What it printed so far is about the focus before.
+            self.unread = false;
+            if let Some(program) = &self.program {
+                program.take_line();
+            }
+            self.tell();
+            // The answer doesn't wait for the gap.
+            self.shown_at = None;
+        }
+        if self.about.is_none() || self.about == self.focus {
+            self.hide_at = None;
+        } else {
+            self.hide_at.get_or_insert(hide_at);
+        }
+    }
+
+    /// Writes the focus to its program.
+    fn tell(&self) {
+        if let (Some(program), Some(focus)) = (&self.program, &self.focus) {
+            // Its keys in their order, for who reads it.
+            let focus = serde_json::to_string(focus).expect("only texts");
+            // One that doesn't read misses it, and its picture goes.
+            let _ = program.write(format!("{{\"focus\":{focus}}}\n").into_bytes());
+        }
+    }
+
+    /// Hides the item, whose picture is about another focus.
+    fn hide(&mut self) {
+        self.forget();
+        self.row.picture = Some(Box::new(Picture::default()));
+        // A line that couldn't be read says why there is no picture.
+        if !self.garbled {
+            self.row.warnings =
+                vec!["hidden until it prints a line for where the user went".to_owned()];
+        }
+        self.shown_at = None;
     }
 
     fn restart(&mut self, now: Instant) -> Result<(), String> {
@@ -725,6 +809,7 @@ impl Item {
             self.kill_at,
             start,
             self.steady_at,
+            self.hide_at,
             update.then(|| self.update_at(times)),
         ]
         .into_iter()
@@ -763,6 +848,16 @@ impl Item {
             let file = self.row.file.clone();
             return Some(Op::Remove(Key::StatusItem { file }));
         }
+        let mut hid = false;
+        if self.hide_at.is_some_and(|at| now >= at) {
+            if let Some(dir) = &starter.dir {
+                self.take_line(dir);
+            }
+            if self.hide_at.is_some() {
+                self.hide();
+                hid = true;
+            }
+        }
         if self.shown_at.is_some() && now < self.update_at(starter.times) {
             return None;
         }
@@ -773,7 +868,8 @@ impl Item {
             return None;
         }
         self.shown = Some(self.row.clone());
-        self.shown_at = Some(now);
+        // The answer an item is hidden for doesn't wait for the gap.
+        self.shown_at = (!hid).then_some(now);
         Some(Op::Upsert(Box::new(Row::StatusItem(Box::new(
             self.row.clone(),
         )))))
@@ -782,6 +878,7 @@ impl Item {
     fn start(&mut self, starter: &mut Starter, now: Instant) {
         self.start_at = None;
         self.drew = false;
+        self.asks = false;
         match starter.start(&self.row.file) {
             Ok(program) => {
                 self.program = Some(program);
@@ -870,7 +967,7 @@ impl Item {
         let Some((printed, at_ms)) = taken.and_then(Program::take_line) else {
             return;
         };
-        self.garbled = true;
+        let garbled = std::mem::replace(&mut self.garbled, true);
         let Printed::Line(bytes) = printed else {
             self.row.warnings = vec![format!(
                 "the line is over {} KB, the most it can be",
@@ -883,7 +980,13 @@ impl Item {
             Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), false),
         };
         match self.draw(&line, dir) {
-            Ok(warnings) => {
+            Ok(None) => {
+                self.garbled = garbled;
+                return;
+            }
+            Ok(Some(warnings)) => {
+                self.about = self.focus.clone().filter(|_| self.asks);
+                self.hide_at = None;
                 self.row.warnings = warnings;
                 self.row.printed_ms = Some(at_ms);
                 self.line = (!self.drawings.is_empty()).then_some(line);
@@ -902,8 +1005,9 @@ impl Item {
     }
 
     /// Reads `line` into the item's picture and returns its warnings. One
-    /// that can't be read leaves the picture as it is.
-    fn draw(&mut self, line: &str, dir: &Path) -> Result<Vec<String>, String> {
+    /// that can't be read, or is about another focus, with `None`, leaves
+    /// the picture as it is.
+    fn draw(&mut self, line: &str, dir: &Path) -> Result<Option<Vec<String>>, String> {
         let drawings = RefCell::new(HashMap::new());
         let reading = read(line, &|name| {
             let path = dir.join(name);
@@ -912,9 +1016,19 @@ impl Item {
             drawings.borrow_mut().entry(path.clone()).or_insert(stamp);
             folder::read_svg(&path)
         })?;
+        if let Some(asked) = reading.focus {
+            if !std::mem::replace(&mut self.asks, true) {
+                self.tell();
+            }
+            if let (Asked::About(about), Some(focus)) = (asked, &self.focus)
+                && about != *focus
+            {
+                return Ok(None);
+            }
+        }
         self.row.picture = Some(Box::new(reading.picture));
         self.drawings = drawings.into_inner();
-        Ok(reading.warnings)
+        Ok(Some(reading.warnings))
     }
 
     /// Draws its line again if a file it names has changed.
@@ -926,7 +1040,7 @@ impl Item {
         let Some(line) = self.line.take() else {
             return;
         };
-        if let Ok(warnings) = self.draw(&line, dir)
+        if let Ok(Some(warnings)) = self.draw(&line, dir)
             && !self.garbled
         {
             self.row.warnings = warnings;

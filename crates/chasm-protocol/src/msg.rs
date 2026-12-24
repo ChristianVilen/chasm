@@ -1,5 +1,6 @@
 //! Top-level messages.
 
+use chasm_model::status_bar::Focus;
 use chasm_model::{ActionId, InstanceId, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +91,13 @@ pub enum ClientMsg {
         sessions: Vec<SessionId>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         terminals: Vec<TerminalId>,
+    },
+    /// Where the user is in the app, for the status bar items that ask,
+    /// sent when it changes. It holds until the next one, also once this
+    /// connection is gone; from any other client than the app it is
+    /// ignored. Not answered.
+    StatusFocus {
+        focus: Focus,
     },
     /// The app's answer to [`ServerMsg::BrowserCall`] `call`: the page's
     /// reply or why there is none.

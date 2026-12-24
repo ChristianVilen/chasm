@@ -20,6 +20,7 @@ fn times() -> Times {
         look: Duration::from_millis(50),
         settle: Duration::from_millis(20),
         gap: Duration::from_millis(100),
+        hold: Duration::from_millis(150),
         again: Duration::from_secs(2),
         first_retry: Duration::from_millis(100),
         steady: Duration::from_millis(500),
@@ -105,6 +106,11 @@ impl Bar {
             .unwrap()
     }
 
+    /// The user goes to the main worktree of `project`.
+    fn go_to(&self, project: &str) {
+        self.bar.tell(Msg::Focus(focus(project)));
+    }
+
     fn restart(&self, file: &str) -> Result<(), String> {
         let file = file.to_owned();
         self.bar.ask(|reply| Msg::Restart { file, reply }).unwrap()
@@ -115,6 +121,27 @@ impl Drop for Bar {
     fn drop(&mut self) {
         self.bar.stop().wait();
     }
+}
+
+fn focus(project: &str) -> Focus {
+    Focus {
+        project: Some(project.to_owned()),
+        path: Some(format!("/code/{project}")),
+        worktree: Some(format!("/code/{project}")),
+        branch: None,
+    }
+}
+
+/// Asks for the focus, then has `answer` run for each it is told, as `$at`,
+/// with the project's name in `$p`. `show FOCUS TEXT` prints a picture.
+fn asking(answer: &str) -> String {
+    format!(
+        "show() {{ echo \"{{\\\"focus\\\": $1, \\\"bar\\\": [\\\"$2\\\"], \\\"card\\\": [\\\"$2\\\"]}}\"; }}\n\
+         show true ready\n\
+         while read -r line; do\n\
+         at=${{line#'{{\"focus\":'}}; at=${{at%'}}'}}; p=${{at#*'\"project\":\"'}}; p=${{p%%'\"'*}}\n\
+         {answer}\ndone"
+    )
 }
 
 fn until(what: &str, mut cond: impl FnMut() -> bool) {
@@ -579,6 +606,151 @@ fn a_click_reaches_the_program_and_one_that_does_not_read_holds_nothing_up() {
 }
 
 #[test]
+fn only_an_item_that_asks_is_told_where_the_user_is() {
+    let bar = Bar::new();
+    bar.program(
+        "asks.sh",
+        &asking("echo \"$line\" >> ../asks; show true \"$p\""),
+    );
+    bar.program(
+        "plain.sh",
+        "echo '{\"bar\": [\"plain\"]}'\nwhile read -r line; do echo \"$line\" >> ../plain; done",
+    );
+    let mut client = Client::new(&bar);
+    client.wait_shows("asks.sh", "ready");
+    client.wait_shows("plain.sh", "plain");
+    // Nobody has said where the user is, so the first picture stays.
+    client.follow(Duration::from_millis(400));
+    assert_eq!(client.shows("asks.sh").as_deref(), Some("ready"));
+    for project in ["a", "b"] {
+        bar.go_to(project);
+        client.wait_shows("asks.sh", project);
+    }
+    // The same again is no change.
+    bar.go_to("b");
+    bar.bar.tell(Msg::Focus(Focus::default()));
+    let heard = |name| fs::read_to_string(bar.home.path().join(name)).unwrap_or_default();
+    until("three lines", || heard("asks").lines().count() == 3);
+    let at = |p| {
+        format!(
+            r#"{{"focus":{{"project":"{p}","path":"/code/{p}","worktree":"/code/{p}","branch":null}}}}"#
+        )
+    };
+    let nowhere = r#"{"focus":{"project":null,"path":null,"worktree":null,"branch":null}}"#;
+    assert_eq!(
+        heard("asks"),
+        format!("{}\n{}\n{nowhere}\n", at("a"), at("b"))
+    );
+    bar.click("plain.sh", "x").unwrap();
+    until("the click", || !heard("plain").is_empty());
+    assert_eq!(heard("plain"), "{\"click\":\"x\"}\n");
+    assert_eq!(client.shows("plain.sh").as_deref(), Some("plain"));
+
+    // One that starts later is told at once.
+    bar.go_to("c");
+    client.wait_shows("asks.sh", "c");
+    bar.restart("asks.sh").unwrap();
+    client.wait_shows("asks.sh", "ready");
+    client.wait_shows("asks.sh", "c");
+}
+
+#[test]
+fn a_prompt_answer_takes_the_old_picture_s_place_at_once() {
+    let bar = Bar::with(Times {
+        gap: Duration::from_secs(2),
+        hold: Duration::from_secs(10),
+        ..times()
+    });
+    bar.go_to("a");
+    bar.program("asks.sh", &asking("show \"$at\" \"$p\""));
+    let mut client = Client::new(&bar);
+    client.wait_shows("asks.sh", "ready");
+    let went = Instant::now();
+    for project in ["b", "a", "b", "c"] {
+        bar.go_to(project);
+        client.wait(project, |c| {
+            assert_ne!(c.shows("asks.sh").as_deref(), Some(""), "it blinked");
+            c.shows("asks.sh").as_deref() == Some(project)
+        });
+    }
+    assert!(went.elapsed() < Duration::from_secs(4), "it waited");
+}
+
+#[test]
+fn an_item_is_hidden_until_it_prints_for_where_the_user_is() {
+    let bar = Bar::new();
+    let home = bar.home.path().to_owned();
+    let wait = |name| format!("while [ ! -e ../{name} ]; do sleep 0.01; done; rm ../{name}");
+    // On `b` it answers for `a` once more, late, and then for `b`.
+    let answer = format!(
+        "[ \"$p\" = b ] && {{ {}; show \"$was\" late; {}; }}\nshow \"$at\" \"$p\"; was=$at",
+        wait("late"),
+        wait("go")
+    );
+    bar.program("slow.sh", &asking(&answer));
+    let mut client = Client::new(&bar);
+    client.wait_shows("slow.sh", "ready");
+    bar.go_to("a");
+    client.wait_shows("slow.sh", "a");
+    for early in [true, false] {
+        bar.go_to("b");
+        if early {
+            fs::write(home.join("late"), "").unwrap();
+        }
+        let hidden = |c: &Client| {
+            assert_ne!(c.shows("slow.sh").as_deref(), Some("late"));
+            c.shows("slow.sh").as_deref() == Some("")
+        };
+        client.wait("it to be hidden", hidden);
+        if !early {
+            fs::write(home.join("late"), "").unwrap();
+            client.follow(Duration::from_millis(300));
+            assert!(hidden(&client));
+        }
+        let row = client.row("slow.sh");
+        assert!(row.picture.as_ref().unwrap().card.is_empty());
+        assert!(runs(row) && row.warnings.len() == 1, "{row:?}");
+        fs::write(home.join("go"), "").unwrap();
+        client.wait_shows("slow.sh", "b");
+        assert!(client.row("slow.sh").warnings.is_empty());
+        bar.go_to("a");
+        client.wait_shows("slow.sh", "a");
+    }
+}
+
+#[test]
+fn an_answer_after_the_item_is_hidden_does_not_wait_for_the_gap() {
+    let bar = Bar::with(Times {
+        gap: Duration::from_secs(5),
+        ..times()
+    });
+    bar.go_to("a");
+    let answer = "[ \"$p\" = b ] && while [ ! -e ../go ]; do sleep 0.01; done\nshow \"$at\" \"$p\"";
+    bar.program("slow.sh", &asking(answer));
+    let mut client = Client::new(&bar);
+    client.wait_shows("slow.sh", "a");
+    bar.go_to("b");
+    client.wait_shows("slow.sh", "");
+    let hidden = Instant::now();
+    fs::write(bar.home.path().join("go"), "").unwrap();
+    client.wait_shows("slow.sh", "b");
+    assert!(hidden.elapsed() < Duration::from_secs(3), "it waited");
+}
+
+#[test]
+fn an_answer_that_can_not_be_read_says_why_the_item_is_hidden() {
+    let bar = Bar::new();
+    bar.go_to("a");
+    bar.program("bad.sh", &asking("echo oops"));
+    let mut client = Client::new(&bar);
+    client.wait_shows("bad.sh", "ready");
+    bar.go_to("b");
+    client.wait_shows("bad.sh", "");
+    let warnings = &client.row("bad.sh").warnings;
+    assert!(warnings[0].contains("JSON"), "{warnings:?}");
+}
+
+#[test]
 fn how_a_program_ended_is_told_in_words() {
     let bar = Bar::new();
     let failing = [
@@ -712,7 +884,7 @@ fn an_edit_starts_a_failing_program_at_once() {
 #[test]
 fn the_wait_doubles_up_to_a_limit_and_starts_over_after_a_long_run() {
     let times = Times::default();
-    let mut item = Item::new("a.sh", None);
+    let mut item = Item::new("a.sh", None, &None);
     let now = Instant::now();
     let waits = (0..8).map(|_| {
         item.failed(String::new(), None, times, now);

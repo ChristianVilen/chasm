@@ -132,7 +132,7 @@ while True:
         line = sys.stdin.readline()
         if not line:
             break
-        if json.loads(line)["click"] == "reset":
+        if json.loads(line).get("click") == "reset":
             times = []
 ```
 
@@ -159,6 +159,31 @@ A program can run in either of two modes:
 
 Update the bar right away to show that the action is underway, then perform it.
 
+#### Following the project you are in
+
+An item can show something about the current project, such as its CI. Add `"focus": true` to the line the program prints, and Chasm writes a line to its stdin right away and each time you go to another project, worktree, or branch:
+
+```json
+{"focus": {"project": "chasm", "path": "/Users/me/code/chasm", "worktree": "/Users/me/code/chasm__fix-login", "branch": "fix-login"}}
+```
+
+`path` is the project's folder, which for a git repository is its main worktree. What there isn't is `null`:
+
+| Where you are | `project`, `path` | `worktree` | `branch` |
+| --- | --- | --- | --- |
+| A git worktree | set | set | set |
+| A worktree with a detached HEAD | set | set | `null` |
+| A folder without git, or Home | set | `null` | `null` |
+| No project selected | `null` | `null` | `null` |
+
+- **Keep the program running.** One that prints once and exits can't be told anything.
+- **Answer every such line** with a new one of your own. The old picture stays for up to 150 ms so that a quick answer replaces it without a blink. After that the item is hidden until the program prints.
+- **Say which project a line is about** by printing the object you got inside `focus` back in place of `true`, unchanged. Chasm drops the line if you have moved on since, so a slow lookup never shows up under the wrong project.
+- **Keep results by project.** Show what you have at once and refresh it only when it is old. Before a lookup, wait half a second or so for the next line, so flipping through projects doesn't cause a request for each one.
+- **Ignore lines you don't know** on stdin.
+
+While Chasm is in the background, the last project counts. If no Chasm window has been open yet, for example when only a `chasm statusbar` command runs the item, nothing is sent until one is. `chasm skill statusbar` has a complete CI item to start from.
+
 ### Your items in Settings
 
 A program runs only while it is listed. In Settings, each of your items also has a live preview, its current state (`Running`, `Runs again in…`, `Failed`, or `Off`), any JSON warnings, and a **⋯** menu with **Open program**, **Restart**, and **Remove**. Removing an item takes it out of the bar and moves its file to the Trash.
@@ -179,6 +204,7 @@ Top-level fields:
 
 - **`bar`** (required): a list of pieces drawn side by side in the status bar. Use `[]` to hide the item.
 - **`card`** (optional): a list of pieces stacked vertically in the hover card. Clickable pieces in a card render as buttons.
+- **`focus`** (optional): `true` to be told [which project you are in](#following-the-project-you-are-in), or the last `focus` object received.
 - **`values`** (optional): a flat object of up to 64 named numbers, strings, or booleans. Values aren't drawn in the UI; scripts and agents read them with `chasm statusbar show <item> --json`.
 
 The parser is forgiving: unknown keys or invalid attributes are ignored with warnings (shown in **Settings → Status bar** and `chasm statusbar check`) while the rest of the picture still draws.
@@ -248,4 +274,4 @@ chasm statusbar path                # create if needed and print the statusbar f
 
 `on` and `off` take the names of Chasm's own parts too, such as `chasm statusbar off memory`.
 
-For a compact guide with full starter programs (an SSH server monitor with Wake-on-LAN, a disk space alert, and a live SVG clock), run `chasm skill statusbar`.
+For a compact guide with full starter programs (an SSH server monitor with Wake-on-LAN, a disk space alert, a live SVG clock, and the current project's CI), run `chasm skill statusbar`.

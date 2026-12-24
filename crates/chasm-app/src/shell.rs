@@ -1418,6 +1418,7 @@ impl Shell {
         });
         let reset = status_bar::next_reset(usage, now_ms);
         self.status_bar.update(cx, |bar, cx| bar.show(state, cx));
+        self.tell_focus(cx);
         if self.status_reset.as_ref().map(|(at, _)| *at) != reset {
             self.status_reset = reset.map(|at| {
                 let wait = Duration::from_millis(u64::try_from(at - now_ms).unwrap_or(0));
@@ -1851,8 +1852,8 @@ impl Shell {
         }
         self.send_layout(cx);
         self.run_pending_jump(cx);
-        self.refresh_status(cx);
         self.stale = stale;
+        self.refresh_status(cx);
         self.leave_stale(cx);
         cx.notify();
     }

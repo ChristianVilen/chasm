@@ -1161,6 +1161,12 @@ fn handle(
             sessions,
             terminals,
         } => crate::merge_removal::showing(&shared, conn.id, worktrees, sessions, terminals),
+        // Only the app has a window the user is in.
+        ClientMsg::StatusFocus { focus } => {
+            if conn.is_app() {
+                shared.status_bar().tell(StatusBarMsg::Focus(focus));
+            }
+        }
     }
     true
 }

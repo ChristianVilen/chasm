@@ -1,14 +1,14 @@
 //! What `chasm skill statusbar` shows works as it shows it: every example
 //! reads without a warning, and every program runs.
 
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use chasm_model::status_bar::{Color, ICONS, Picture, ThemeColor, read, words};
+use chasm_model::status_bar::{Asked, Color, Focus, ICONS, Picture, ThemeColor, read, words};
 
 use super::drawn::{described, ids};
 
@@ -108,7 +108,7 @@ fn every_example_reads_without_a_warning() {
 struct Program {
     child: Child,
     lines: mpsc::Receiver<String>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 fn script(path: &Path, text: &str) {
@@ -148,11 +148,7 @@ impl Program {
                 }
             }
         });
-        Self {
-            child,
-            lines,
-            _dir: dir,
-        }
+        Self { child, lines, dir }
     }
 
     fn next(&self) -> Picture {
@@ -168,6 +164,11 @@ impl Program {
                 return picture;
             }
         }
+    }
+
+    fn tell(&mut self, line: &str) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{line}").unwrap();
     }
 
     /// Closes stdin, as chasmd does to end it, and waits until it quits.
@@ -260,5 +261,47 @@ fn the_clock_draws_its_hands() {
     let shown = program.next();
     assert!(words(&shown.bar).starts_with("Tokyo "));
     assert!(described(&shown.bar).starts_with("SVG drawing, read out as \"Tokyo\", \""));
+    program.quits();
+}
+
+#[test]
+fn ci_is_kept_by_project_and_asked_for_where_the_user_stays() {
+    let gh = "#!/bin/sh\necho \"$4\" >> \"${0%/*}/asked\"\n\
+              [ \"$4\" = red ] && end=failure || end=success\n\
+              echo \"[{\\\"conclusion\\\": \\\"$end\\\"}]\"\n";
+    let mut program = Program::start("\"gh\", \"run\"", &[("gh", gh)]);
+    let path = program.dir.path().to_owned();
+    let at = |branch: &str| Focus {
+        path: Some(path.display().to_string()),
+        branch: Some(branch.to_owned()),
+        ..Focus::default()
+    };
+    let told = |at: &Focus| serde_json::json!({ "focus": at }).to_string();
+    let next = |program: &Program| {
+        let line = program.lines.recv_timeout(Duration::from_secs(20)).unwrap();
+        let shown = read(&line, &|_| Err("no files".to_owned())).unwrap();
+        (words(&shown.picture.bar), shown.focus.unwrap())
+    };
+    let about = |at: Focus| Asked::About(at);
+    assert_eq!(next(&program), (String::new(), Asked::Plainly));
+    program.tell(&told(&at("main")));
+    assert_eq!(next(&program), (String::new(), about(at("main"))));
+    let main = ("passing CI".to_owned(), about(at("main")));
+    assert_eq!(next(&program), main);
+    // Through one on the way to another, and back to what is known.
+    program.tell(&told(&at("passed-by")));
+    program.tell(&told(&at("red")));
+    assert_eq!(next(&program), (String::new(), about(at("passed-by"))));
+    assert_eq!(next(&program), (String::new(), about(at("red"))));
+    let red = ("failing CI".to_owned(), about(at("red")));
+    assert_eq!(next(&program), red);
+    program.tell(r#"{"later": 1}"#);
+    program.tell(&told(&at("main")));
+    assert_eq!(next(&program), main);
+    program.tell(&told(&Focus::default()));
+    let nowhere = (String::new(), about(Focus::default()));
+    assert_eq!(next(&program), nowhere);
+    let asked = std::fs::read_to_string(path.join("bin/asked")).unwrap();
+    assert_eq!(asked, "main\nred\n");
     program.quits();
 }

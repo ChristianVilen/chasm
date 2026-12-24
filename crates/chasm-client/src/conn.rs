@@ -721,6 +721,11 @@ impl Client {
         self.call(|core| core.showing(showing));
     }
 
+    /// See [`ClientCore::status_focus`].
+    pub fn status_focus(&self, focus: chasm_model::status_bar::Focus) {
+        self.call(|core| core.status_focus(focus));
+    }
+
     /// See [`ClientCore::watch_jobs`].
     pub fn watch_jobs(&self, watch: crate::JobsWatch) {
         self.call(|core| core.watch_jobs(watch));

@@ -59,6 +59,8 @@ pub struct SyncHub {
     /// Every fetch asked, for tests to read.
     #[cfg(test)]
     asked: Vec<(FetchId, FetchReq)>,
+    #[cfg(test)]
+    status_focus: Vec<chasm_model::status_bar::Focus>,
     /// Every action sent, for tests to read.
     #[cfg(test)]
     acted: Vec<(ActionId, Action)>,
@@ -234,6 +236,8 @@ impl SyncHub {
             watches: HashMap::new(),
             #[cfg(test)]
             asked: Vec::new(),
+            #[cfg(test)]
+            status_focus: Vec::new(),
             #[cfg(test)]
             acted: Vec::new(),
             #[cfg(test)]
@@ -661,6 +665,12 @@ impl SyncHub {
         id
     }
 
+    /// Where the user went, in order.
+    #[cfg(test)]
+    pub fn status_focuses(&self) -> &[chasm_model::status_bar::Focus] {
+        &self.status_focus
+    }
+
     /// Every fetch asked, in order.
     #[cfg(test)]
     pub fn asked(&self) -> &[(FetchId, FetchReq)] {
@@ -691,6 +701,15 @@ impl SyncHub {
     /// Tells chasmd what the app shows: see [`chasm_client::Showing`].
     pub fn showing(&mut self, showing: chasm_client::Showing) {
         self.client.showing(showing);
+    }
+
+    /// Tells chasmd where the user is, for the status bar items that ask.
+    pub fn status_focus(&mut self, focus: chasm_model::status_bar::Focus) {
+        #[cfg(test)]
+        if self.status_focus.last() != Some(&focus) {
+            self.status_focus.push(focus.clone());
+        }
+        self.client.status_focus(focus);
     }
 
     /// Answers an agent's browser call.

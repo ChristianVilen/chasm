@@ -1,0 +1,10 @@
+{
+  "StatusFocus": {
+    "focus": {
+      "project": "chasm",
+      "path": "/Users/me/code/chasm",
+      "worktree": "/Users/me/code/chasm__worktrees/fix-rounding",
+      "branch": null
+    }
+  }
+}
