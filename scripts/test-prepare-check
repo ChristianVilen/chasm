@@ -14,3 +14,10 @@ CHASM_BLESS='' "${prepare[@]}" bless |
 env -u CHASM_BLESS "${prepare[@]}" bless changed | jq -e '. == {}'
 env -u CHASM_BLESS "${prepare[@]}" nextest |
   jq -e --arg root "$(pwd -P)" '. == {env: {CHASM_CHECK_ROOT: $root}}'
+
+# Clippy writes no fixtures, and only --fix changes the checkout.
+for kind in clippy clippy-darwin; do
+  CHASM_BLESS=1 "${prepare[@]}" "$kind" -p chasm-core -- --fix |
+    jq -e --arg root "$(pwd -P)" '. == {env: {CHASM_CHECK_ROOT: $root}}'
+  "${prepare[@]}" "$kind" --fix --allow-dirty | jq -e '.local_only | contains("--fix")'
+done

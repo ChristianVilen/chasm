@@ -2,18 +2,11 @@
 # Runs `cargo nextest run "$@"` in one of the machine's test slots; see
 # scripts/nextest.py.
 #
-# A direct invocation on macOS can route to Linux. Inside a route, the
-# runner uses the machine already selected by rroute.
+# On macOS this runs on the Linux worker; see lib/route-direct.sh.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-if [[ $(uname -s) == Darwin && -z ${RROUTE_SIDE-} && ${RROUTE-} != 0 ]]; then
-  if [[ $(git rev-parse --show-toplevel 2>/dev/null) == "$(cd "$here/.." && pwd -P)" ]]; then
-    exec "$here/route-check" run nextest -- "$@"
-  fi
-  if [[ ${RROUTE-} == 1 ]]; then
-    echo "nextest: remote execution requires the checkout root" >&2
-    exit 1
-  fi
-fi
+# shellcheck source=scripts/lib/route-direct.sh
+source "$here/lib/route-direct.sh"
+route_direct nextest "$@"
 exec python3 -I "$here/nextest.py" "$@"

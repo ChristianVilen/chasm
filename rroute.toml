@@ -42,12 +42,29 @@ replay_local = true
 
 [routes.nextest]
 argv = ["bash", "-c", 'exec "$CHASM_CHECK_ROOT/scripts/nextest" "$@"', "chasm-nextest"]
-remote_argv = ["scripts/check-command", "nextest"]
-cwd = "root-only"
+remote_argv = ["bash", "-c", 'exec "$CHASM_CHECK_ROOT/scripts/check-command" nextest "$@"', "chasm-nextest"]
+cwd = "caller"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "nextest"]
 remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
 forward_env = ["RUST_LOG", "RUST_BACKTRACE"]
 forward_env_prefixes = ["NEXTEST_"]
 excludes = ["history"]
 retry_exit_codes = [4, 78]
+replay_local = true
+
+# Clippy needs only the Rust toolchain, not the worker's pinned tools.
+[routes.clippy]
+argv = ["bash", "-c", 'exec "$CHASM_CHECK_ROOT/scripts/clippy" "$@"', "chasm-clippy"]
+cwd = "caller"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "clippy"]
+forward_env = ["CARGO_TERM_COLOR", "RUSTFLAGS", "RUST_BACKTRACE"]
+excludes = ["history"]
+replay_local = true
+
+[routes.clippy-darwin]
+argv = ["bash", "-c", 'exec "$CHASM_CHECK_ROOT/scripts/clippy-darwin" "$@"', "chasm-clippy-darwin"]
+cwd = "caller"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "clippy-darwin"]
+forward_env = ["CARGO_TERM_COLOR", "RUSTFLAGS", "RUST_BACKTRACE"]
+excludes = ["history"]
 replay_local = true

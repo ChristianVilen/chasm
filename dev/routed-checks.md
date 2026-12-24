@@ -1,8 +1,11 @@
 # Routed checks
 
 `just check`, `just check-all`, `just check-app` and `just check-pkg` use
-the installed `rroute` client. On macOS, `scripts/nextest` can also route
-direct calls from the checkout root. The routes live in `rroute.toml`.
+the installed `rroute` client. On macOS, direct calls of `scripts/nextest`,
+`scripts/clippy` and `scripts/clippy-darwin` route too, from any directory
+of their checkout, with the same arguments, output and exit code. So do
+`just clippy` and `just test`, which call them. On Linux, in CI and inside a
+route they run in place. The routes live in `rroute.toml`.
 With no client installed, these checks run locally in automatic mode or
 with `RROUTE=0`. Forced remote runs and configured merge-gate probes
 require the client.
@@ -16,6 +19,18 @@ pinned tools. A direct nextest run also retries
 locally if Linux reports exit 4 (no tests ran). Forced-remote runs return
 that status. For fixture updates, setting
 `CHASM_BLESS` keeps checks local, including when its value is empty.
+Clippy ignores it, but `scripts/clippy --fix` runs locally, as it edits
+the checkout.
+
+Run doctests with
+`scripts/route-check exec --exclude history -- cargo test --doc -p PACKAGE`.
+`just check-ci` never routes: it is CI's own entry point. Neither do
+builds of binaries the Mac needs, such as `just install`, `just dev-app`
+and the benchmark, soak, upgrade and update tests.
+
+Commands from one checkout take turns on the worker, so clippy waits while
+that checkout's tests run there. After 300 seconds in automatic mode it
+runs locally.
 
 The merge gate clears `CHASM_BLESS` so checks always compare fixtures.
 It chooses where to run the required checks even when the caller sets

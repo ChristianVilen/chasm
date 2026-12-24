@@ -24,11 +24,24 @@ BLOCKED = [
     "echo a | xargs cargo test",
     "rroute exec -- cargo test",
     "rroute exec --host h -- cargo clippy",
-]
-ALLOWED = [
+    "scripts/route-check exec --exclude history -- cargo test -p a",
+    "cargo check",
+    "cargo check -p chasm-app --all-targets",
+    "cargo c -p a",
+    "cargo t",
     "cargo test --doc",
     "cargo test -p a --doc",
+]
+ALLOWED = [
+    "scripts/route-check exec --exclude history -- cargo test --doc -p a",
+    "rroute exec -- cargo test --doc",
+    "scripts/route-check run check",
     "cargo build",
+    "cargo build -p chasm -p chasm-daemon",
+    "cargo run -p chasm-app",
+    "cargo fmt --check",
+    "scripts/clippy -p a --all-targets",
+    "RROUTE=0 scripts/clippy -p a",
     'grep "foo\\|cargo test\\|bar" file.txt',
     "echo 'cargo clippy'",
     "git commit -m 'cargo test is blocked'",
@@ -52,7 +65,19 @@ def run(command):
     )
 
 
+# What each refusal has to name.
+REPLACEMENTS = {
+    "cargo check -p a": "scripts/clippy",
+    "cargo clippy": "scripts/clippy",
+    "cargo nextest run": "scripts/nextest",
+    "cargo test -p a": "scripts/nextest",
+    "cargo test --doc": "scripts/route-check exec",
+}
+
 failures = []
+for command, replacement in REPLACEMENTS.items():
+    if replacement not in run(command).stderr:
+        failures.append(f"should name {replacement}: {command!r}")
 for command in BLOCKED:
     result = run(command)
     if result.returncode != 2 or "blocked" not in result.stderr:

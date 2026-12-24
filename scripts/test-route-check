@@ -7,9 +7,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd -P)
 repo=$work/repo bin=$work/bin
-mkdir -p "$repo/scripts" "$repo/subdir" "$bin"
-cp "$here"/{route-check,check-command,prepare-check.py,changed-packages,nextest} "$repo/scripts/"
-for tool in bash git dirname python3 env awk cat grep sort rm; do
+mkdir -p "$repo/scripts/lib" "$repo/subdir" "$work/outside" "$bin"
+cp "$here"/{route-check,check-command,prepare-check.py,changed-packages} \
+  "$here"/{nextest,clippy,clippy-darwin} "$repo/scripts/"
+cp "$here/lib/route-direct.sh" "$repo/scripts/lib/"
+for tool in bash git dirname python3 env awk cat grep sort rm sed mktemp chmod; do
   ln -s "$(command -v "$tool")" "$bin/"
 done
 if just_bin=$(command -v just); then
@@ -25,6 +27,11 @@ cat >"$bin/checkle" <<'FAKE'
 printf '%s\n' "$(pwd -P)" "${RROUTE_SIDE-unset}" "${RROUTE-unset}" "${CHASM_BLESS-unset}" \
   "${CHASM_CHANGED_PACKAGES-unset}" "${ENV_MARKER-unset}" "$@"
 FAKE
+cat >"$bin/cargo" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$PWD" "${RROUTE_SIDE-unset}" "$CARGO_TARGET_DIR" "$CHASM_BUILD_ID" "$@"
+[[ " $* " != *' fail '* ]] || exit 101
+FAKE
 cat >"$repo/scripts/check-pkg" <<'FAKE'
 #!/usr/bin/env bash
 exec scripts/nextest "$@"
@@ -37,7 +44,7 @@ print(os.getcwd(), os.getenv("RROUTE_SIDE", "unset"),
       os.getenv("CHASM_CHECK_ROOT", "unset"), os.environ["ENV_MARKER"],
       *sys.argv[1:], sep="\n")
 FAKE
-chmod +x "$bin/uname" "$bin/checkle" "$repo/scripts/check-pkg"
+chmod +x "$bin/uname" "$bin/checkle" "$bin/cargo" "$repo/scripts/check-pkg"
 unset RROUTE RROUTE_SIDE RROUTE_HOST RROUTE_WAKE_RELAY CHASM_BLESS CHASM_CHANGED_PACKAGES
 unset CHASM_CHECK_BASE CHASM_CHECK_ROOT
 export PATH=$bin ENV_MARKER='caller value'
@@ -89,6 +96,28 @@ expect "$repo"$'\nlocal\n'"$repo"$'\ncaller value\n--\narg with spaces' \
   expect "$repo"$'\nlocal\nunset\nunset\nall\ncaller value\nrun\ncheck' ../scripts/route-check run check
   reject env RROUTE=1 ../scripts/nextest
 )
+
+# scripts/clippy, without a client.
+config=$'\ncheck\nclippy\n--config\nprofile.dev.package.libsqlite3-sys.opt-level=0'
+lint=$repo/target/clippy$config
+expect "$repo"$'\nlocal\n'"$lint"$'\n-p\npkg one\n--\n-D\nwarnings' \
+  scripts/clippy -p 'pkg one' -- -D warnings
+expect "$repo"$'\nunset\n'"$lint" env RROUTE=0 scripts/clippy
+for side in local remote; do
+  expect "$repo"$'\n'"$side"$'\n'"$lint" env RROUTE_SIDE=$side scripts/clippy
+done
+reject env RROUTE=1 scripts/clippy
+reject env RROUTE=1 scripts/clippy-darwin
+darwin=$'\n--target\naarch64-apple-darwin\n--target-dir\n'$repo/target/clippy-darwin
+expect "$repo"$'\nlocal\n'"$lint$darwin"$'\n-p\npkg' scripts/clippy-darwin -p pkg
+status=0
+scripts/clippy fail >/dev/null || status=$?
+[[ $status == 101 ]] || { echo "FAIL: clippy's exit code became $status" >&2; exit 1; }
+(
+  cd "$work/outside"
+  expect "$PWD"$'\nunset\n'"$lint" "$repo/scripts/clippy" 2>/dev/null
+  reject env RROUTE=1 "$repo/scripts/clippy"
+)
 expect "$repo"$'\nremote\nunset\ncaller value\n-p\npkg' env RROUTE_SIDE=remote scripts/nextest -p pkg
 expect "$repo"$'\nunset\nunset\ncaller value' env RROUTE=0 scripts/nextest
 reject env RROUTE=1 "${route[@]}" check
@@ -97,4 +126,33 @@ reject env RROUTE_SIDE=local scripts/route-check run check
 reject env RROUTE=invalid scripts/route-check run check
 reject scripts/route-check run unknown
 reject scripts/route-check run check unseparated
-echo 'ok: local check entry points without rroute'
+
+# With a client, each script asks for its route once, and passes everything on.
+cat >"$bin/rroute" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$PWD" "$RROUTE_HOST" "$@"
+exit 7
+FAKE
+chmod +x "$bin/rroute"
+export RROUTE_HOST=worker RROUTE_WAKE_RELAY=
+expect_route() {
+  local kind=$1 cwd=$2 script=$3 got status=0
+  got=$(cd "$cwd" && "$script" -p 'pkg one' -- -D warnings) || status=$?
+  if ((status != 7)) ||
+    [[ $got != "$cwd"$'\nworker\nrun\n'"$kind"$'\n--\n-p\npkg one\n--\n-D\nwarnings' ]]; then
+    printf 'FAIL: %s in %s did not route (exit %s):\n%s\n' "$kind" "$cwd" "$status" "$got" >&2
+    exit 1
+  fi
+}
+for kind in nextest clippy clippy-darwin; do
+  expect_route "$kind" "$repo" "scripts/$kind"
+  expect_route "$kind" "$repo/subdir" "../scripts/$kind"
+done
+# Inside a route, or with RROUTE=0, nothing routes again.
+for side in local remote; do
+  expect "$repo"$'\n'"$side"$'\n'"$lint" env RROUTE_SIDE=$side scripts/clippy
+  expect "$repo"$'\n'"$side"$'\n'"$lint$darwin" env RROUTE_SIDE=$side scripts/clippy-darwin
+done
+expect "$repo"$'\nunset\n'"$lint" env RROUTE=0 scripts/clippy
+expect "$repo"$'\nunset\n'"$lint$darwin" env RROUTE=0 scripts/clippy-darwin
+echo 'ok: local check entry points without rroute, and direct scripts with it'

@@ -14,6 +14,10 @@
 # first run is dropped, so its output is held until it ends.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+# The whole script runs on the worker, where the metallib has to go.
+# shellcheck source=scripts/lib/route-direct.sh
+source "$root/scripts/lib/route-direct.sh"
+route_direct clippy-darwin "$@"
 target_dir=$root/target/clippy-darwin
 export CC_aarch64_apple_darwin="$root/scripts/darwin-cc"
 export AR_aarch64_apple_darwin=llvm-ar
