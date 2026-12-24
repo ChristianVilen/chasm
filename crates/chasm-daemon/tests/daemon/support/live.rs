@@ -531,7 +531,13 @@ pub fn link_script(link: &Path, script: &str) {
     let shared = claude::fake_claude().with_file_name(format!("script-{:016x}", hasher.finish()));
     // Written once: a new file is assessed again.
     if !shared.exists() {
-        let tmp = shared.with_extension(format!("{}.tmp", std::process::id()));
+        // Named for this call alone: tests can be threads of one process.
+        let tmp = tempfile::Builder::new()
+            .prefix("script-")
+            .suffix(".tmp")
+            .tempfile_in(shared.parent().unwrap())
+            .unwrap()
+            .into_temp_path();
         fs::write(&tmp, script).unwrap();
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
         // The first copy stays: tests racing to write it don't replace it.
@@ -539,7 +545,7 @@ pub fn link_script(link: &Path, script: &str) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             linked => linked.unwrap(),
         }
-        fs::remove_file(&tmp).unwrap();
+        tmp.close().unwrap();
     }
     match fs::hard_link(&shared, link) {
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
