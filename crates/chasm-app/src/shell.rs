@@ -57,6 +57,8 @@ mod projects;
 mod rebase;
 mod relaunch;
 mod rename;
+#[cfg(test)]
+mod reopen_tests;
 mod replay;
 mod session_commands;
 mod setup;

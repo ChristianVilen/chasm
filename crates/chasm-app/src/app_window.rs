@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use anyhow::Result;
-use gpui::{App, Global, Window, WindowHandle, WindowId};
+use gpui::{App, Global, KeyContext, Window, WindowHandle, WindowId};
 
 use crate::actions::Actions;
 use crate::notifications::Notifier;
@@ -59,6 +59,18 @@ pub fn current(cx: &App) -> Option<WindowHandle<Root>> {
     cx.windows()
         .into_iter()
         .find_map(|window| window.downcast::<Root>())
+}
+
+/// The key contexts around what has focus in `window`, outermost first.
+/// None until the window has drawn its first frame: nothing in it has the
+/// keys, and [`Window::context_stack`] panics.
+#[expect(clippy::disallowed_methods, reason = "asks only once a frame is drawn")]
+pub fn key_contexts(window: &Window, cx: &App) -> Vec<KeyContext> {
+    // GPUI lists a window once its first frame is drawn.
+    if !cx.windows().contains(&window.window_handle()) {
+        return Vec::new();
+    }
+    window.context_stack()
 }
 
 /// The shell's window, opening one if none is open.

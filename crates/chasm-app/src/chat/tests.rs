@@ -407,7 +407,7 @@ pub(super) fn scope_delta(
 /// `session(1)`'s `Live` with an open question request for each of
 /// `questions`, given as its options' count and whether several may
 /// be chosen.
-pub(super) fn asking(questions: &[(usize, bool)]) -> chasm_protocol::LiveSnapshot {
+pub(crate) fn asking(questions: &[(usize, bool)]) -> chasm_protocol::LiveSnapshot {
     let questions = questions
         .iter()
         .enumerate()

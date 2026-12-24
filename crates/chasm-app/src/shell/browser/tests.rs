@@ -827,7 +827,7 @@ mod in_the_shell {
             let keymap = cx.key_bindings();
             let (bindings, _) = keymap
                 .borrow()
-                .bindings_for_input(&[stroke], &window.context_stack());
+                .bindings_for_input(&[stroke], &crate::app_window::key_contexts(window, cx));
             bindings.iter().map(|b| b.action().name()).collect()
         })
     }
@@ -939,7 +939,7 @@ mod in_the_shell {
             Some("browser::GoBack"),
             "{:?} {:?}",
             bound(BACK_KEY, cx),
-            cx.update(|w, _| w.context_stack())
+            cx.update(|w, cx| crate::app_window::key_contexts(w, cx))
         );
 
         browser.update_in(cx, |b, w, cx| b.focus(w, cx));

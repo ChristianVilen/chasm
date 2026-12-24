@@ -140,7 +140,8 @@ impl Shell {
     /// last. Returns false when there is nothing. Of a field with the keys,
     /// the key undoes only its text: never what was done to a branch.
     pub(super) fn undo_latest(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let typing = (window.context_stack().iter()).any(|c| c.contains("Editor"));
+        let typing =
+            (crate::app_window::key_contexts(window, cx).iter()).any(|c| c.contains("Editor"));
         let git = |action: &ToastAction| matches!(action, ToastAction::UndoGit(_));
         let now = Instant::now();
         let toast = (self.toasts.toasts.iter())

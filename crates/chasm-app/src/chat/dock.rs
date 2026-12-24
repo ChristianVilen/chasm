@@ -31,6 +31,7 @@ use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use super::{ChatView, Mode, attachments};
 use crate::actions::prompts::needs_recovery;
 use crate::actions::{Actions, Busy};
+use crate::app_window::key_contexts;
 use crate::icons::{Icon, icon};
 use crate::sidebar::model::still_to_move;
 use crate::style;
@@ -342,7 +343,7 @@ impl ChatView {
             self.hub.read(cx).state().can_act(),
             unsupported,
             matches!(state.turn, chasm_model::TurnState::Running { .. }),
-            typing(window),
+            typing(window, cx),
             self.actions.read(cx),
             cx,
         ))
@@ -358,7 +359,7 @@ impl ChatView {
             .iter()
             .any(|r| matches!(r.req, Request::Unsupported { .. }));
         let running = matches!(state.turn, chasm_model::TurnState::Running { .. });
-        let typing = typing(window);
+        let typing = typing(window, cx);
         let asked: Vec<RequestId> = self.asked_rows(cx).into_iter().map(|(_, id)| id).collect();
         // The card that was just answered stays as it was, answer shown,
         // until it has faded out; a request that came in since shows too.
@@ -1499,7 +1500,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if keys_taken(window) {
+        if keys_taken(window, cx) {
             return;
         }
         let key = &event.keystroke;
@@ -2793,8 +2794,8 @@ fn answered(picks: Option<&Picks>, form: Option<&Form>, qi: usize) -> bool {
 
 /// The text field that has focus, whose keys are its own, by the name
 /// the question card gives it.
-pub(super) fn typing(window: &Window) -> Option<&'static str> {
-    let stack = window.context_stack();
+pub(super) fn typing(window: &Window, cx: &App) -> Option<&'static str> {
+    let stack = key_contexts(window, cx);
     if !stack
         .iter()
         .any(|c| c.contains("Editor") || c.contains("Secret"))
@@ -2815,10 +2816,9 @@ pub(super) fn typing(window: &Window) -> Option<&'static str> {
 
 /// Whether what has focus takes digits and Enter itself: a text field,
 /// a menu, or the prompt rail's list.
-fn keys_taken(window: &Window) -> bool {
-    typing(window).is_some()
-        || window
-            .context_stack()
+fn keys_taken(window: &Window, cx: &App) -> bool {
+    typing(window, cx).is_some()
+        || key_contexts(window, cx)
             .iter()
             .any(|c| c.contains("Menu") || c.contains(super::minimap::LIST_CONTEXT))
 }
@@ -2884,6 +2884,7 @@ fn form_keys(n: usize, typing: Option<&'static str>) -> Div {
 /// them.
 fn keys_off(field: &str) -> Div {
     div()
+        .debug_selector(|| "keys-off".to_owned())
         .flex()
         .flex_wrap()
         .items_center()

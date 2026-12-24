@@ -2489,7 +2489,7 @@ impl Render for ChatView {
                 .iter()
                 .find(|(_, e)| e.focus_handle(cx).is_focused(window))
                 .map(|(id, _)| id.clone());
-            let shown = (dock::typing(window), focused);
+            let shown = (dock::typing(window, cx), focused);
             if shown != self.async_shown {
                 self.async_shown = shown;
                 self.dirty = true;

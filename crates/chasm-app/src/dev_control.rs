@@ -818,9 +818,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             cx.update(|cx| {
                 cx.set_global(chasm_editor::ClipboardOverride(Some(item)));
             });
-            let terminal = window.update(cx, |_, window, _| {
-                window
-                    .context_stack()
+            let terminal = window.update(cx, |_, window, cx| {
+                crate::app_window::key_contexts(window, cx)
                     .iter()
                     .any(|ctx| ctx.contains(chasm_terminal_view::KEY_CONTEXT))
             })?;

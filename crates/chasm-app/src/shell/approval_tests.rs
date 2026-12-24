@@ -45,7 +45,7 @@ fn layout(rev: u64, selected: u8, zoomed: bool) -> Vec<Row> {
     ]
 }
 
-fn select(cx: &mut VisualTestContext, seq: u64, pane: u8, zoomed: bool) {
+pub(super) fn select(cx: &mut VisualTestContext, seq: u64, pane: u8, zoomed: bool) {
     let events = workspace_events(cx, seq, layout(seq + 1, pane, zoomed));
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
@@ -54,7 +54,7 @@ fn select(cx: &mut VisualTestContext, seq: u64, pane: u8, zoomed: bool) {
 
 /// The shell with pane `selected` selected, the agents `waiting` each
 /// waiting on an approval named after it, drawn long enough to answer.
-fn shown<'a>(
+pub(super) fn shown<'a>(
     cx: &'a mut TestAppContext,
     selected: u8,
     waiting: &[u8],
@@ -84,7 +84,7 @@ fn shown<'a>(
     (shell, cx)
 }
 
-fn settle(cx: &mut VisualTestContext) {
+pub(super) fn settle(cx: &mut VisualTestContext) {
     cx.executor().advance_clock(crate::chat::SETTLE);
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
