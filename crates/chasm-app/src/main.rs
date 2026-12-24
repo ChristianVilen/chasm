@@ -1,3 +1,7 @@
+// A console program started from the Start menu gets a console window, and
+// closing that window ends the app. Debug builds keep theirs for the log.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod actions;
 mod app_window;
 mod branch_picker;

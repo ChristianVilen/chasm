@@ -321,7 +321,8 @@ runs `chasm-release verify-archive` on the archive (extraction,
 live sessions. It also hands `release.yml` its build of `chasm-release`.
 
 **`release-windows.yml`** (windows-2025, no secrets) runs `python
-scripts/release-windows.py`. It checks all four executable versions with the
+scripts/release-windows.py`. It checks that `chasm-app.exe` is a GUI program
+and the other three are console programs, and all four versions with the
 updater's extractor, then tests installation and removal under Windows
 PowerShell. The archive is covered by the signed manifest. The executables
 have no Authenticode signature.
