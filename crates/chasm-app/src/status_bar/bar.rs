@@ -457,8 +457,9 @@ impl StatusBar {
 
     /// The pointer came to what opens the card `of`, or left it.
     fn hovered(&mut self, of: Of, on: bool, window: &Window, cx: &mut Context<Self>) {
-        if !on {
-            self.resting.take_if(|(resting, _)| *resting == of);
+        if !on && self.resting.take_if(|(at, _)| *at == of).is_some() && self.leaving.is_none() {
+            // The open card may have stayed only for the one to come here.
+            self.stay_or_leave(cx);
         }
         if let Some(card) = self.card.as_mut().filter(|c| c.of == of) {
             if !on && card.slid == Some(window.mouse_position()) {
@@ -519,16 +520,20 @@ impl StatusBar {
         self.leaving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(GRACE).await;
             let _ = this.update(cx, |this, cx| {
-                // The pointer may rest on another item by now.
-                this.card = None;
                 this.leaving = None;
-                cx.notify();
+                // One about to open takes its place, with no moment between
+                // them without a card.
+                if this.resting.is_none() {
+                    this.card = None;
+                    cx.notify();
+                }
             });
         }));
     }
 
     fn open(&mut self, of: Of, cx: &mut Context<Self>) {
         self.close();
+        cx.notify();
         if self.covered || !self.has_card(&of) {
             return;
         }
@@ -561,7 +566,6 @@ impl StatusBar {
             _clicks: clicks,
             _tick: tick,
         });
-        cx.notify();
     }
 
     fn close(&mut self) {

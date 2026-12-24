@@ -524,6 +524,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_card_stays_until_the_next_one_takes_its_place(cx: &mut TestAppContext) {
+        let rows = ["a.py", "b.py", "c.py"]
+            .map(|file| item(file, r#"{"bar": ["item"], "card": ["more"]}"#));
+        let (_shell, cx) = shell_with(cx, rows.into());
+        let [a, b, c] = ["status-item-a.py", "status-item-b.py", "status-item-c.py"]
+            .map(|name| cx.debug_bounds(name).unwrap());
+        let between = |l: gpui::Bounds<gpui::Pixels>, r: gpui::Bounds<gpui::Pixels>| {
+            point((l.right() + r.left()) / 2., l.center().y)
+        };
+        // Whether a card shows all through the next `ms`.
+        let shows = |ms: u64, cx: &mut VisualTestContext| {
+            (0..ms / 10).all(|_| {
+                cx.executor().advance_clock(Duration::from_millis(10));
+                cx.run_until_parked();
+                cx.debug_bounds("status-card").is_some()
+            })
+        };
+        let go = |to, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(to, None, Modifiers::default());
+        };
+        rest_on("status-item-a.py", cx);
+        let first = cx.debug_bounds("status-card").expect("no card");
+        go(between(a, b), cx);
+        assert!(shows(150, cx));
+        go(b.center(), cx);
+        assert!(shows(400, cx), "it went before the next one came");
+        assert_ne!(cx.debug_bounds("status-card"), Some(first));
+
+        // Also past one the pointer leaves before its card opens.
+        go(between(b, c), cx);
+        assert!(shows(150, cx));
+        go(c.center(), cx);
+        assert!(shows(150, cx));
+        go(between(b, c), cx);
+        assert!(shows(100, cx));
+        go(b.center(), cx);
+        assert!(shows(400, cx), "it went as the pointer turned back");
+
+        // One left for good goes, though the pointer came by another.
+        go(between(b, c), cx);
+        assert!(shows(150, cx));
+        go(c.center(), cx);
+        assert!(shows(150, cx));
+        go(point(px(5.), px(5.)), cx);
+        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("status-card").is_none(), "it stayed");
+    }
+
+    #[gpui::test]
     fn a_card_stays_as_its_item_slides_from_under_a_still_pointer(cx: &mut TestAppContext) {
         let wide = |n: u32| format!(r#"{{"bar": [{{"text": "x", "width": {n}}}]}}"#);
         let rows = vec![
