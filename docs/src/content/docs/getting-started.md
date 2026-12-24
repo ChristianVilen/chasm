@@ -5,9 +5,9 @@ description: Install Chasm, open your first project, and start working with agen
 
 Chasm is a native coding agent workspace with a built-in terminal multiplexer. It brings your AI coding agents, git worktrees, terminals, and diffs into one fast, keyboard-first app.
 
-![Chasm workspace showing projects and worktrees in the sidebar, an active agent chat, and tabs](../../assets/screenshots/overview.png)
+![Chasm workspace showing projects and worktrees in the sidebar, an active agent chat, tabs, and a status bar with custom items](../../assets/screenshots/overview.png)
 
-<p class="media-caption">Projects, worktrees, agent chats, and terminal tabs in one window.</p>
+<p class="media-caption">Projects, worktrees, agent chats, and terminal tabs in one window, with <a href="/status-bar/">your own items</a> in the status bar.</p>
 
 ## Install Chasm
 

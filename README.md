@@ -9,7 +9,7 @@ Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux).
 It's built to replace tmux without breaking muscle memory. There are prefix-based shortcuts, splits, popups (YES!), and sessions that stay alive when you close the window. I killed my tmux server on December 11, 2026 and have been using Chasm as a daily driver since.
 
 <p align="center">
-  <img src="assets/screenshot-2026-12-22.webp" alt="Chasm screenshot" />
+  <img src="assets/screenshot-2026-12-25.webp" alt="Chasm screenshot" />
   <br /><sub><a href="#screenshots">More screenshots below ↓</a></sub>
 </p>
 
@@ -187,6 +187,14 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/src/assets/screenshots/status-bar-loop-light.webp" />
+    <img src="docs/src/assets/screenshots/status-bar-loop.webp" width="620" alt="Four rows of custom status bar items, including CPU graphs, disk space, network traffic, battery, timers, world clocks, deploy steps, music, and weather" />
+  </picture>
+  <br /><sub><strong>Your own status bar.</strong> Ask an agent for an item in plain words, or write a small program that prints JSON. Graphs, meters, icons, SVGs, hover cards, and clicks. <a href="https://chasm.raine.dev/status-bar/">See how.</a></sub>
+</p>
 
 <p align="center">
   <img src="assets/readme/open-branch.webp" width="680" alt="Open branch or PR picker listing local branches, remote branches, and pull requests with check status and review badges" />
