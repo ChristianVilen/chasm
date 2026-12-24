@@ -76,6 +76,9 @@ alacritty_terminal = { path = "vendor/alacritty_terminal" }
 # 0.15.0 plus handler hooks for OSC sequences it doesn't handle and for
 # `CSI 16 t`, so the PTY shim reads them in the terminal's own parse.
 vte = { path = "vendor/vte" }
+# 0.46.0, but an SVG that links to a picture never makes it open a file.
+# gpui draws every SVG with its defaults.
+usvg = { path = "vendor/usvg" }
 
 [profile.dev]
 opt-level = 0

@@ -53,6 +53,7 @@ mod status_bar;
 mod status_fade;
 mod style;
 mod subagents;
+mod svg_draw;
 mod switcher;
 mod sync;
 mod tabs;

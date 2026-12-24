@@ -2227,6 +2227,29 @@ fn markdown_shows_rendered_until_switched_to_its_source(cx: &mut TestAppContext)
     assert!(rendered(&view, cx));
 }
 
+/// An SVG in a rendered file is read by GPUI itself, compressed or not.
+#[gpui::test]
+fn an_svg_in_rendered_markdown_opens_no_file(cx: &mut TestAppContext) {
+    use crate::svg_draw::naming_files::{SHOWN, compressed, drawing, shown};
+    let dir = tempfile::tempdir().unwrap();
+    let svg = drawing(dir.path());
+    std::fs::write(dir.path().join("a.svg"), &svg).unwrap();
+    std::fs::write(dir.path().join("b.svg"), compressed(&svg)).unwrap();
+    std::fs::write(dir.path().join("guide.md"), "![](a.svg)\n\n![](b.svg)\n").unwrap();
+    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
+    cx.run_until_parked();
+    for name in ["a.svg", "b.svg"] {
+        let file = gpui::Resource::Path(dir.path().join(name).into());
+        let read = cx.update(|_, cx| {
+            assert!(cx.has_asset::<gpui::ImgResourceLoader>(&file), "{name}");
+            cx.fetch_asset::<gpui::ImgResourceLoader>(&file)
+        });
+        let image = read.expect("it was read").unwrap();
+        assert_eq!(shown(&image), SHOWN, "{name}");
+    }
+}
+
 /// A rendered file read again as it changes stays at the line of the
 /// source its top block starts on.
 #[gpui::test]

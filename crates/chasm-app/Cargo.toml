@@ -87,6 +87,7 @@ raw-window-handle.workspace = true
 [dev-dependencies]
 chasm-acp = { path = "../chasm-acp" }
 chasm-codex = { path = "../chasm-codex" }
+flate2 = "1"
 chasm-ui = { path = "../chasm-ui", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

@@ -1171,6 +1171,23 @@ mod tests {
     }
 
     #[test]
+    fn an_svg_shows_the_pictures_it_holds_and_opens_no_file() {
+        use crate::svg_draw::naming_files::{SHOWN, drawing, shown};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("a.svg");
+        std::fs::write(&path, drawing(root)).unwrap();
+        git(root, &["init", "-q"]);
+        git(root, &["add", "a.svg"]);
+        git(root, &["commit", "-qm", "a"]);
+        let svg = SvgRenderer::new(Arc::new(()));
+        let file = load(Kind::Image, &path, None, &svg).unwrap();
+        assert_eq!(shown(&file.image), SHOWN);
+        let revision = load_revision(root, "HEAD", "a.svg", (900, 900), &svg).unwrap();
+        assert_eq!(shown(&revision.image), SHOWN);
+    }
+
+    #[test]
     fn a_revision_s_image_is_read_from_git() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

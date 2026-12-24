@@ -1005,6 +1005,7 @@ dependencies = [
  "chasm-worktree",
  "chrono",
  "emojis",
+ "flate2",
  "futures-lite",
  "gpui",
  "gpui_platform",
@@ -7102,8 +7103,6 @@ dependencies = [
 [[package]]
 name = "usvg"
 version = "0.46.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e419dff010bb12512b0ae9e3d2f318dfbdf0167fde7eb05465134d4e8756076f"
 dependencies = [
  "base64 0.22.1",
  "data-url",
@@ -7112,7 +7111,6 @@ dependencies = [
  "imagesize",
  "kurbo",
  "log",
- "pico-args",
  "roxmltree 0.21.2",
  "rustybuzz",
  "simplecss",

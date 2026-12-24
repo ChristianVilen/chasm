@@ -627,6 +627,18 @@ mod tests {
         assert_eq!(&read.image.as_bytes(0).unwrap()[..4], &[0, 0, 200, 255]);
     }
 
+    #[test]
+    fn an_svg_shows_the_pictures_it_holds_and_opens_no_file() {
+        use crate::svg_draw::naming_files::{SHOWN, drawing, shown};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drawing.svg");
+        std::fs::write(&path, drawing(dir.path())).unwrap();
+        for bounds in [Some(BOUNDS), None] {
+            let read = read(&path, bounds, &svg()).unwrap();
+            assert_eq!(shown(&read.image), SHOWN, "{bounds:?}");
+        }
+    }
+
     /// A preview's box has the image's own shape at the width it is drawn
     /// at, whether the column is wider or narrower than the image, laid out
     /// as the transcript lays out a row: its width given, its height as

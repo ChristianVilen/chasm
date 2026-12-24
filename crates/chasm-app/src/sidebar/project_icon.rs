@@ -741,6 +741,16 @@ mod tests {
     }
 
     #[test]
+    fn an_svg_shows_the_pictures_it_holds_and_opens_no_file() {
+        use crate::svg_draw::naming_files::{SHOWN, drawing, shown};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("icon.svg");
+        std::fs::write(&path, drawing(dir.path())).unwrap();
+        let icon = read(&path, 180, false, &svg()).unwrap().0;
+        assert_eq!(shown(&icon), SHOWN);
+    }
+
+    #[test]
     fn a_tile_stands_out_by_what_is_on_it() {
         let tile = "<rect width=\"100\" height=\"100\" fill=\"#fff\"/>\
              <rect x=\"40\" y=\"40\" width=\"20\" height=\"20\" fill=\"#60c\"/>";
