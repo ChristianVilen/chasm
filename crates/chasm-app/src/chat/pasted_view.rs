@@ -116,6 +116,9 @@ impl ChatView {
                 return;
             }
             this.yield_pasted(window, cx);
+            // Told before the frame is over, when a notification asks for
+            // no other.
+            cx.defer_in(window, |_, _, cx| cx.notify());
         });
         let back = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active()

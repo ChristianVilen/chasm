@@ -348,7 +348,8 @@ impl Shell {
         if changed {
             self.sync_jobs_watch(cx);
             self.refresh_status(cx);
-            window.refresh();
+            // A `refresh` is dropped while the window draws.
+            cx.defer_in(window, |_, _, cx| cx.notify());
         }
     }
 

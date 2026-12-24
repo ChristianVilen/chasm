@@ -901,6 +901,9 @@ pub(crate) trait ImageHost: Sized + 'static {
                 return;
             }
             this.yield_viewer(window, cx);
+            // Told before the frame is over, when a notification asks for
+            // no other.
+            cx.defer_in(window, |_, _, cx| cx.notify());
         });
         // Focus taken while the window was in the background would leave the
         // viewer on screen with the keys going to what is under it.

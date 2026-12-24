@@ -53,6 +53,9 @@ fn a_failed_restart_dims_the_window_behind_its_button(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("restart-cover").is_none());
     shell.read_with(cx, |s, _| assert!(!s.keys_taken()));
+    shell.update_in(cx, |s, window, _| {
+        assert!(s.focus.is_focused(window), "the keys come back")
+    });
 }
 
 #[gpui::test]

@@ -55,6 +55,8 @@ mod processes;
 mod profiles;
 mod projects;
 mod rebase;
+#[cfg(test)]
+mod redraw_tests;
 mod relaunch;
 mod rename;
 #[cfg(test)]
@@ -917,9 +919,11 @@ impl Shell {
         .detach();
         let prefix_focus = cx.focus_handle();
         // Focus went elsewhere: a click, or the window's own doing.
-        cx.on_blur(&prefix_focus, window, |this, _, cx| {
+        cx.on_blur(&prefix_focus, window, |this, window, cx| {
             if this.prefix.disarm().is_some() {
-                cx.notify();
+                // Focus is told to have moved before the frame is over,
+                // when a notification asks for no other.
+                cx.defer_in(window, |_, _, cx| cx.notify());
             }
         })
         .detach();
@@ -4791,6 +4795,16 @@ struct PaneStamp {
     worktree_log: Option<(WorktreeRef, bool)>,
 }
 
+impl PaneStamp {
+    /// Whether the chats take input as they did in `other`, and the keys
+    /// are where they were.
+    fn views_alike(&self, other: &Self) -> bool {
+        self.slots == other.slots
+            && self.loose_chat == other.loose_chat
+            && self.focused == other.focused
+    }
+}
+
 impl Shell {
     fn pane_stamp(&self, window: &Window, cx: &App) -> PaneStamp {
         let chat = |chat: &Entity<ChatView>| (chat.entity_id(), chat.read(cx).mode());
@@ -4918,7 +4932,9 @@ impl Shell {
         if self.menu.is_some() && !still {
             self.menu = None;
             self.focus_selected = true;
-            cx.notify();
+            // This frame gave the keys already: the next one does. A
+            // notification while the window draws asks for none.
+            cx.defer_in(window, |_, _, cx| cx.notify());
         }
         let menu = (self.menu.as_ref())
             .zip(items.filter(|_| still))
@@ -4942,7 +4958,10 @@ impl Shell {
         let floating = !chasm_ui::float::may_cache(window);
         let cached =
             leaves < 2 && !floating && self.pane_drawn.as_ref().is_none_or(|drawn| *drawn == stamp);
-        self.pane_replay.frame(cached, floating);
+        // What this frame told a chat, or its moving the keys, the views
+        // cached inside the pane know nothing of.
+        let told = (self.pane_drawn.as_ref()).is_some_and(|drawn| !drawn.views_alike(&stamp));
+        self.pane_replay.frame(cached, floating || told);
         let pane = if cached {
             let mut style = div().flex_1().min_w_0().h_full();
             cx.entity().cached(style.style().clone()).into_any_element()

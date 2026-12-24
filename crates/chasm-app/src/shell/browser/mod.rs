@@ -773,8 +773,11 @@ impl Browser {
         // the page where it was and shows its address again.
         let address = editor(1, style::ty::LABEL, cx);
         address.update(cx, |e, _| e.set_select_all_on_focus_click(true));
-        cx.on_blur(&address.focus_handle(cx), window, |b, _, cx| {
-            b.revert_address(cx)
+        cx.on_blur(&address.focus_handle(cx), window, |b, window, cx| {
+            b.revert_address(cx);
+            // Told before the frame is over, when a notification asks for
+            // no other.
+            cx.defer_in(window, |_, _, cx| cx.notify());
         })
         .detach();
         cx.on_release(|b, cx| {

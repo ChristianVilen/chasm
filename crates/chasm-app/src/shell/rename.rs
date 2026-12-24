@@ -132,7 +132,12 @@ impl Shell {
         let handle = editor.read(cx).focus_handle(cx);
         // Clicking elsewhere keeps the name typed so far. The field's own
         // right-click menu takes focus inside it, which isn't leaving.
-        let blur = cx.on_focus_out(&handle, window, |this, _, _, cx| this.commit_rename(cx));
+        let blur = cx.on_focus_out(&handle, window, |this, _, window, cx| {
+            this.commit_rename(cx);
+            // Told before the frame is over, when a notification asks for
+            // no other.
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        });
         self.renaming = Some(Renaming {
             target,
             editor,

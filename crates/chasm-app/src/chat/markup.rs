@@ -253,9 +253,11 @@ impl Markup {
         // composer as it ends.
         let first = focus.clone();
         window.defer(cx, move |window, cx| window.focus(&first, cx));
-        let blur = cx.on_blur(&focus, window, |this: &mut Self, _, cx| {
+        let blur = cx.on_blur(&focus, window, |this: &mut Self, window, cx| {
             this.space = false;
-            cx.notify();
+            // Told before the frame is over, when a notification asks for
+            // no other.
+            cx.defer_in(window, |_, _, cx| cx.notify());
         });
         let mut markup = Markup {
             image,

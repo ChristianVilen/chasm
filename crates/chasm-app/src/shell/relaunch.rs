@@ -146,8 +146,11 @@ impl Shell {
     ) -> Option<AnyElement> {
         if !self.restart_covers(cx) {
             // What had the keys has them again.
-            if self.restart_focus.is_focused(window) {
+            if self.restart_focus.is_focused(window) && !self.focus_selected {
                 self.focus_selected = true;
+                // This frame gave the keys already: the next one does. Asked
+                // once, as what holds them may hold them for long.
+                cx.defer_in(window, |_, _, cx| cx.notify());
             }
             return None;
         }

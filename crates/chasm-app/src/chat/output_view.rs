@@ -301,6 +301,9 @@ impl ChatView {
                 return;
             }
             this.yield_output(window, cx);
+            // Told before the frame is over, when a notification asks for
+            // no other.
+            cx.defer_in(window, |_, _, cx| cx.notify());
         });
         // Focus taken while the window was in the background would leave
         // the view on screen with the keys going to what is under it.
@@ -1309,6 +1312,23 @@ mod tests {
 
     /// Esc closes the view and gives focus back, and neither it nor the
     /// next Esc rewinds the chat under it.
+    /// It goes with the keys at once, with no frame asked for by a fade.
+    #[gpui::test]
+    fn the_view_goes_once_focus_leaves_it(cx: &mut TestAppContext) {
+        let call = command(1, &numbered(40), false, false);
+        let id = call.item.id.clone();
+        let (chat, cx) = chat_with(vec![call], &id, cx);
+        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
+        let key = RowKey::Item(ScopeId::Main {}, id.clone());
+        chat.update_in(cx, |c, window, cx| c.open_output(&key, id, window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tool-output-view").is_some());
+        cx.update(|window, cx| window.focus(&composer, cx));
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |c, _| c.output_view.is_none()));
+        assert!(cx.debug_bounds("tool-output-view").is_none(), "still drawn");
+    }
+
     #[gpui::test]
     fn esc_closes_the_view_without_rewinding_the_chat(cx: &mut TestAppContext) {
         let action: chasm_model::ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
