@@ -53,6 +53,8 @@ mod popup;
 mod prefix_mode;
 mod processes;
 mod profiles;
+#[cfg(test)]
+mod project_icon_tests;
 mod projects;
 mod rebase;
 #[cfg(test)]
@@ -4919,6 +4921,9 @@ impl Shell {
         self.sync_jobs_watch(cx);
         self.reconcile_resources(window, cx);
         self.reconcile_github(cx);
+        // Before the menu and the sidebar, which draw what it keeps.
+        self.project_icons
+            .refresh(&self.model, self.sidebar_rev, window, cx);
         let items = self.menu.as_ref().and_then(|m| self.menu_items(m, cx));
         // A menu whose target went, or whose choices changed under it,
         // closes rather than act on what it no longer shows.

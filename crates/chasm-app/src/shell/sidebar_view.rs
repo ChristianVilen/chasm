@@ -855,8 +855,6 @@ impl Shell {
             self.worktree_drop = None;
             self.tab_drop = None;
         }
-        self.project_icons
-            .refresh(&self.model, self.sidebar_rev, window, cx);
         let inputs = self.sidebar_inputs(cx);
         let width = inputs.width;
         let element = if sidebar.update(cx, |sidebar, cx| sidebar.changed(inputs, cx)) {

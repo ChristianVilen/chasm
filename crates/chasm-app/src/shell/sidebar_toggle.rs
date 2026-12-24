@@ -158,7 +158,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
@@ -275,7 +275,7 @@ mod tests {
     }
 
     /// [`load_with`], with `rows` as the `Index`.
-    fn load_rows(
+    pub(in crate::shell) fn load_rows(
         cx: &mut VisualTestContext,
         seq: u64,
         display: &str,

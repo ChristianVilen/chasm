@@ -117,10 +117,16 @@ fn listed(path: &str, images: &[ProjectImage]) -> ProjectImage {
     })
 }
 
+/// What a project's icon is drawn from.
+#[derive(Clone)]
+enum Source {
+    Image(FileKey),
+    Letter,
+}
+
 enum Read {
-    Reading {
-        _task: Task<()>,
-    },
+    /// Dropping the task calls the read off unless it is under way.
+    Reading { _task: Task<()> },
     Ready {
         image: Arc<RenderImage>,
         /// Whether it reads at an icon's size, as a wordmark doesn't.
@@ -136,10 +142,14 @@ pub struct ProjectIcons {
     /// `ui.project_icons`, once the config is known.
     on: Option<bool>,
     reads: HashMap<FileKey, Read>,
+    /// What each project's icon was last found to be drawn from. It is
+    /// drawn from that still, at the size it has now, while what takes its
+    /// place is read.
+    settled: HashMap<ProjectId, Source>,
+    /// The last finished read of each image in a menu, by the image's path,
+    /// which its row goes by while the image is read again.
+    pictured: HashMap<String, FileKey>,
     shown: Icons,
-    /// The side a menu's pictures are read at, in pixels: a menu's row is
-    /// as large whatever `ui.project_icon_size` is.
-    menu_pixels: u32,
     /// The project whose images are all read, to choose from.
     choosing: Option<ProjectId>,
     /// The sidebar and colour revisions and the sizes in pixels `shown`
@@ -165,6 +175,13 @@ impl ProjectIcons {
         self.reads.keys().map(|key| key.pixels).collect()
     }
 
+    /// What `project`'s icon is drawn as.
+    #[cfg(test)]
+    pub fn drawn(&self, project: &ProjectId) -> Shown {
+        let shown = self.shown.images.get(project);
+        shown.cloned().unwrap_or(Shown::Letter)
+    }
+
     pub fn on(&self) -> bool {
         self.on != Some(false)
     }
@@ -183,12 +200,13 @@ impl ProjectIcons {
     }
 
     /// Finds what stands for the projects of `model`, at revision `rev`,
-    /// and starts the reads it takes.
+    /// and starts the reads it takes. Called as `window` draws, before
+    /// anything that shows an icon.
     pub fn refresh(
         &mut self,
         model: &SidebarModel,
         rev: u64,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Shell>,
     ) {
         let pixels = |side: f32| {
@@ -201,10 +219,11 @@ impl ProjectIcons {
         if self.seen.replace(seen) == Some(seen) {
             return;
         }
-        self.menu_pixels = menu_pixels;
         let dark = chasm_ui::theme::is_dark(cx);
         let mut used = HashSet::new();
         let mut shown = BTreeMap::new();
+        let mut settled = std::mem::take(&mut self.settled);
+        let mut pictured = std::mem::take(&mut self.pictured);
         let on = self.on();
         for project in model.projects.iter().filter(|_| on) {
             let icon = match &project.icon {
@@ -218,7 +237,18 @@ impl ProjectIcons {
                         ProjectIcon::Image { path } => Some(listed(path, &project.images)),
                         ProjectIcon::Letter {} | ProjectIcon::Emoji { .. } => None,
                     });
-                    self.find(chosen, &project.images, dark, pixels, &mut used, cx)
+                    let found = self.find(chosen, &project.images, dark, pixels, &mut used, cx);
+                    match found.or_else(|| settled.remove(&project.id)) {
+                        Some(source) => {
+                            if let Source::Image(key) = &source {
+                                used.insert(key.clone());
+                            }
+                            let shown = self.show(&source);
+                            self.settled.insert(project.id.clone(), source);
+                            shown
+                        }
+                        None => Shown::Reading,
+                    }
                 }
             };
             if icon != Shown::Letter {
@@ -226,7 +256,15 @@ impl ProjectIcons {
             }
             if self.choosing.as_ref() == Some(&project.id) {
                 for image in &project.images {
-                    self.read(image, dark, menu_pixels, &mut used, cx);
+                    let key = self.read(image, dark, menu_pixels, &mut used, cx);
+                    let last = match self.reads[&key] {
+                        Read::Reading { .. } => pictured.remove(&image.path),
+                        Read::Ready { .. } | Read::Failed => Some(key),
+                    };
+                    if let Some(key) = last {
+                        used.insert(key.clone());
+                        self.pictured.insert(image.path.clone(), key);
+                    }
                 }
             }
         }
@@ -236,7 +274,8 @@ impl ProjectIcons {
         self.reads.retain(|key, read| {
             let keep = used.contains(key);
             if let (false, Read::Ready { image, .. }) = (keep, read) {
-                cx.drop_image(image.clone(), None);
+                // The window that draws isn't among those `cx` knows.
+                cx.drop_image(image.clone(), Some(&mut *window));
             }
             keep
         });
@@ -249,9 +288,8 @@ impl ProjectIcons {
     }
 
     /// `image` for a menu's row, once it is read for one.
-    pub fn picture(&self, image: &ProjectImage, dark: bool) -> Option<Picture> {
-        let key = FileKey::of(image, dark, self.menu_pixels);
-        match self.reads.get(&key)? {
+    pub fn picture(&self, image: &ProjectImage) -> Option<Picture> {
+        match self.reads.get(self.pictured.get(&image.path)?)? {
             Read::Ready { image, .. } => Some(Picture {
                 plate: !stands_out(image, style::panel2()),
                 image: image.clone(),
@@ -262,13 +300,12 @@ impl ProjectIcons {
 
     /// Which of `images` a project without a choice shows, once those before
     /// it are read.
-    pub fn automatic<'a>(&self, project: &'a ProjectGroup, dark: bool) -> Option<Automatic<'a>> {
+    pub fn automatic<'a>(&self, project: &'a ProjectGroup) -> Option<Automatic<'a>> {
         if project.kind == ProjectKind::Home {
             return Some(Automatic::House);
         }
         for image in &project.images {
-            let key = FileKey::of(image, dark, self.menu_pixels);
-            match self.reads.get(&key)? {
+            match self.reads.get(self.pictured.get(&image.path)?)? {
                 Read::Reading { .. } => return None,
                 Read::Ready { fit: true, .. } => return Some(Automatic::Image(image)),
                 Read::Ready { .. } | Read::Failed => {}
@@ -277,8 +314,9 @@ impl ProjectIcons {
         Some(Automatic::Letter)
     }
 
-    /// `chosen`, or the first of `images` fit to be an icon. Later ones are
-    /// read only once those before them turn out unfit.
+    /// `chosen`, or the first of `images` fit to be an icon; `None` while
+    /// that isn't known. Later ones are read only once those before them
+    /// turn out unfit.
     fn find(
         &mut self,
         chosen: Option<ProjectImage>,
@@ -287,56 +325,49 @@ impl ProjectIcons {
         pixels: u32,
         used: &mut HashSet<FileKey>,
         cx: &mut Context<Shell>,
-    ) -> Shown {
+    ) -> Option<Source> {
         let images = images.iter().map(|image| (image, false));
         for (image, chosen) in chosen.iter().map(|image| (image, true)).chain(images) {
-            let swapped = self.counterpart(image, dark, pixels, used, cx);
-            match self.read(image, dark, pixels, used, cx) {
-                Read::Reading { .. } => return Shown::Reading,
+            let other = counterpart(image).map(|other| self.read(&other, dark, pixels, used, cx));
+            let key = self.read(image, dark, pixels, used, cx);
+            match &self.reads[&key] {
+                Read::Reading { .. } => return None,
                 Read::Ready { image, fit } if *fit || chosen => {
-                    let plate = !stands_out(image, style::panel());
-                    if plate && let Some(shown) = swapped {
-                        return shown;
+                    if let Some(other) = other
+                        && !stands_out(image, style::panel())
+                    {
+                        match &self.reads[&other] {
+                            Read::Reading { .. } => return None,
+                            Read::Ready { image, .. } if stands_out(image, style::panel()) => {
+                                return Some(Source::Image(other));
+                            }
+                            Read::Ready { .. } | Read::Failed => {}
+                        }
                     }
-                    return Shown::Image {
-                        plate,
-                        image: image.clone(),
-                    };
+                    return Some(Source::Image(key));
                 }
                 Read::Ready { .. } | Read::Failed => {}
             }
         }
-        Shown::Letter
+        Some(Source::Letter)
     }
 
-    /// What to show for `image` if its file for this theme is lost against
-    /// the sidebar: its other one, where that isn't. A name such as
-    /// `logo-dark` can mean a dark logo as well as one for a dark
-    /// background.
-    fn counterpart(
-        &mut self,
-        image: &ProjectImage,
-        dark: bool,
-        pixels: u32,
-        used: &mut HashSet<FileKey>,
-        cx: &mut Context<Shell>,
-    ) -> Option<Shown> {
-        let other = ProjectImage {
-            path: image.dark.clone()?,
-            dark: Some(image.path.clone()),
-            modified_ms: image.modified_ms,
-        };
-        match self.read(&other, dark, pixels, used, cx) {
-            Read::Reading { .. } => Some(Shown::Reading),
-            Read::Ready { image, .. } if stands_out(image, style::panel()) => Some(Shown::Image {
-                image: image.clone(),
-                plate: false,
-            }),
-            Read::Ready { .. } | Read::Failed => None,
+    /// `source` as it shows in the theme in force, which can be another
+    /// than it was read for.
+    fn show(&self, source: &Source) -> Shown {
+        match source {
+            Source::Image(key) => match self.reads.get(key) {
+                Some(Read::Ready { image, .. }) => Shown::Image {
+                    plate: !stands_out(image, style::panel()),
+                    image: image.clone(),
+                },
+                Some(Read::Reading { .. } | Read::Failed) | None => Shown::Letter,
+            },
+            Source::Letter => Shown::Letter,
         }
     }
 
-    /// The read of `image`, started if it hasn't been.
+    /// The key of the read of `image`, started if it hasn't been.
     fn read(
         &mut self,
         image: &ProjectImage,
@@ -344,12 +375,13 @@ impl ProjectIcons {
         pixels: u32,
         used: &mut HashSet<FileKey>,
         cx: &mut Context<Shell>,
-    ) -> &Read {
+    ) -> FileKey {
         let key = FileKey::of(image, dark, pixels);
         used.insert(key.clone());
         (self.reads.entry(key.clone())).or_insert_with(|| Read::Reading {
-            _task: read_file(key, cx),
-        })
+            _task: read_file(key.clone(), cx),
+        });
+        key
     }
 
     fn landed(&mut self, key: FileKey, read: Option<(Arc<RenderImage>, bool)>) {
@@ -357,6 +389,17 @@ impl ProjectIcons {
         self.reads.insert(key, read);
         self.seen = None;
     }
+}
+
+/// What to show for `image` if its file for the theme is lost against the
+/// sidebar: its other one, where that isn't. A name such as `logo-dark` can
+/// mean a dark logo as well as one for a dark background.
+fn counterpart(image: &ProjectImage) -> Option<ProjectImage> {
+    Some(ProjectImage {
+        path: image.dark.clone()?,
+        dark: Some(image.path.clone()),
+        modified_ms: image.modified_ms,
+    })
 }
 
 /// Whether the file at `path` can be a project's icon.

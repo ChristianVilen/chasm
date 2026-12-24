@@ -179,10 +179,9 @@ impl Shell {
             }
             MenuTarget::Icon(id) => {
                 let group = self.model.projects.iter().find(|p| p.id == *id)?;
-                let dark = chasm_ui::theme::is_dark(cx);
-                let automatic = self.project_icons.automatic(group, dark);
+                let automatic = self.project_icons.automatic(group);
                 Some(menu::icon_menu(group, can_act, automatic, |image| {
-                    self.project_icons.picture(image, dark)
+                    self.project_icons.picture(image)
                 }))
             }
             MenuTarget::Elsewhere(project) => {
