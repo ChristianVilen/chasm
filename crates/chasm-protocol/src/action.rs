@@ -1244,6 +1244,10 @@ pub enum Created {
         commits: Option<u64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rebased: bool,
+        /// What the `pre_merge` hooks had to say of the merge, a line each:
+        /// their output's lines that start with `merge-note: `.
+        #[serde(default, skip_serializing_if = "no_notes")]
+        notes: Box<[String]>,
     },
     /// A `MoveSession` waits for the session's turn to end, as worktree
     /// operation `op`.
@@ -1574,6 +1578,12 @@ pub enum WorktreeStage {
     Session,
     /// The session couldn't be moved to the worktree.
     Move,
+}
+
+// Serde passes the field's own type.
+#[allow(clippy::borrowed_box)]
+fn no_notes(notes: &Box<[String]>) -> bool {
+    notes.is_empty()
 }
 
 fn yes() -> bool {

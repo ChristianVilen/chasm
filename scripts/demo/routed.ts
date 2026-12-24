@@ -115,8 +115,9 @@ async function newHandle(state: string): Promise<Worker | undefined> {
   if (existsSync(state) && !(isDirectory(state) && isEmpty(state))) {
     die(`--state ${state}: a routed demo needs a new or empty directory`);
   }
-  const status = await run([routeCheck, "gate-status"]);
-  if (status === 1) {
+  const status = await run([routeCheck, "gate-status"], { stdout: "null" });
+  // Without a worker, or with one that is off.
+  if (status === 1 || status === 3) {
     if (env.RROUTE === "1") die("RROUTE=1: no Linux worker answers");
     say("no Linux worker answers; running the demo on this Mac");
     return undefined;

@@ -6,21 +6,35 @@ the installed `rroute` client. On macOS, direct calls of `scripts/nextest`,
 of their checkout, with the same arguments, output and exit code. So do
 `just clippy` and `just test`, which call them. On Linux, in CI and inside a
 route they run in place. The routes live in `rroute.toml`.
-With no client installed, these checks run locally in automatic mode or
-with `RROUTE=0`. Forced remote runs and configured merge-gate probes
-require the client.
 
-The client uses `RROUTE_HOST` or discovers the `cachy-remote` SSH alias.
-It uses `RROUTE_WAKE_RELAY` or discovers `wake-relay`. Set either variable
-to an empty value to disable its default. Set `RROUTE=0` for local checks
-or `RROUTE=1` to require Linux. In automatic mode, repeatable checks can
-run locally after a transport failure or when the worker lacks Chasm's
-pinned tools. A direct nextest run also retries
-locally if Linux reports exit 4 (no tests ran). Forced-remote runs return
-that status. For fixture updates, setting
-`CHASM_BLESS` keeps checks local, including when its value is empty.
-Clippy ignores it, but `scripts/clippy --fix` runs locally, as it edits
-the checkout.
+With a worker configured, no check falls back to the Mac:
+
+| What happens | Checks and tests | Merge gate |
+| --- | --- | --- |
+| The worker is busy | Waits, saying so, for up to 30 minutes (`CHASM_ROUTE_WAIT_S`, in seconds), then fails | The same |
+| The connection breaks | Runs again there, twice at most, then fails | The same |
+| The worker is off or runs Windows (changed SSH host key) | Fails with `NOT CHECKED` and the reason | Merges with the light checks only and says `NOT CHECKED` |
+| Sync, SSH or setup error, missing pinned tools (exit 78), checkout outside the mirror root | Fails with the reason | Blocks the merge |
+| A check fails | Its exit code | Blocks the merge |
+
+A run without a result exits 125. nextest's exit 4 (no tests ran) is passed
+on: macOS-only tests don't exist on the worker. `RROUTE=0` runs a check on
+this machine; agents set it only when the user asks. `RROUTE=1` requires a
+worker.
+
+The worker is `RROUTE_HOST`, or the `cachy-remote` SSH alias, and
+`RROUTE_WAKE_RELAY` or the `wake-relay` alias wakes it. Set either variable to
+an empty value to disable its default. Without a worker, as on other people's
+machines and in CI, checks run locally. A machine whose rroute has reached a
+worker before (`~/.cache/rroute-client`) but finds no alias, or that has the
+alias but no `rroute` client, is broken: checks fail there and say what is
+missing.
+
+Some work stays on the Mac because it edits the checkout, and compiles there:
+`scripts/clippy --fix`, and tests with `CHASM_BLESS` set, even to an empty
+value. To rewrite golden files on the worker instead, run
+`scripts/bless PACKAGE...`, which copies the packages' `tests/` directories
+back. Clippy ignores `CHASM_BLESS`.
 
 Run doctests with
 `scripts/route-check exec --exclude history -- cargo test --doc -p PACKAGE`.
@@ -29,23 +43,31 @@ builds of binaries the Mac needs, such as `just install`, `just dev-app`
 and the benchmark, soak, upgrade and update tests.
 
 Commands from one checkout take turns on the worker, so clippy waits while
-that checkout's tests run there. After 300 seconds in automatic mode it
-runs locally.
+that checkout's tests run there.
 
-The merge gate clears `CHASM_BLESS` so checks always compare fixtures.
-It chooses where to run the required checks even when the caller sets
-`RROUTE=1`. When a branch needs checks, the gate probes the Linux worker. If
-`rroute machine status` reports a connection failure, the gate calls
-`rroute machine wake` once with `RROUTE_WAKE_WAIT=60`. rroute uses its
-cached wake target and optional relay, then waits up to one minute for
-the worker to answer. If no eligible target is cached or the worker stays
-offline, the gate runs the selected checks locally.
+### The merge gate
 
-Disabled or unconfigured routing goes straight to local checks. So does
-a changed SSH host key, as when the PC boots Windows. The gate prints
-the SSH warning and leaves verification enabled. Other probe errors and
-wake delivery errors block the merge. Once the worker answers, checks
-must pass on Linux. A failed check on either machine blocks the merge.
+The gate clears `CHASM_BLESS` so checks always compare fixtures. When a branch
+needs checks, it probes the worker and, if that fails to connect, calls
+`rroute machine wake` once and waits up to one minute. Without a configured
+worker it runs the checks locally.
+
+If the worker can't be reached, it runs `checkle run fast-readonly`
+(formatting and the script checks) and `just shellcheck` on this machine,
+which take seconds, and lets the merge through. `chasm worktree merge`, the
+app and the report to the parent agent then show `This merge was NOT CHECKED`
+with the reason. chasm takes that from the gate's `merge-note: ` line.
+
+`refs/merge-gate/checked` is the last commit of `main` that passed. The gate
+checks everything that changed since, so the first merge with the worker up
+also checks what merged without it, and its result lists those commits. If a
+check then fails, the gate runs it on `main` alone, in a scratch worktree, and
+says whether `main` or the branch is broken. A broken `main` blocks every
+merge that needs checks until a branch that fixes it merges.
+
+chasm stops a hook after `worktree.hook_timeout` (10 minutes by default),
+waiting included, and doesn't merge then.
+
 Checkle logs are written to `target/check-logs/` in the client checkout,
 including on remote check failures.
 
@@ -159,7 +181,7 @@ down when you're done. `scripts/demo-app reap` also reaps this
 checkout's routed demos. On the worker, `reap` from any checkout removes
 routed demos whose checkout mirror rroute has deleted.
 
-Routing follows the merge gate's choice: when no worker answers,
+When no worker answers,
 default routing and `--remote` fall back to the Mac and say so.
 `RROUTE=1` fails instead, and `--local` or `RROUTE=0` never routes.
 
@@ -195,8 +217,8 @@ failure is visible. After saving any results and discarding any temporary
 edits, remove the worktree with `git worktree remove "$scratch"`.
 
 The same placement rule applies to a temporary clone. A plain `mktemp -d`
-usually puts it outside the worker's mirror root, where automatic routing
-falls back to the local machine. Ordinary test fixtures and logs can still
+usually puts it outside the worker's mirror root, where checks fail.
+Ordinary test fixtures and logs can still
 use the system temporary directory.
 
 ## Linux worker setup

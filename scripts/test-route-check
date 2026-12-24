@@ -8,10 +8,10 @@ trap 'rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd -P)
 repo=$work/repo bin=$work/bin
 mkdir -p "$repo/scripts/lib" "$repo/subdir" "$work/outside" "$bin"
-cp "$here"/{route-check,check-command,prepare-check.py,changed-packages} \
+cp "$here"/{route-check,routed.py,check-command,prepare-check.py,changed-packages,bless} \
   "$here"/{nextest,clippy,clippy-darwin} "$repo/scripts/"
 cp "$here/lib/route-direct.sh" "$repo/scripts/lib/"
-for tool in bash git dirname python3 env awk cat grep sort rm sed mktemp chmod; do
+for tool in bash git dirname python3 env awk cat grep sort rm sed mktemp chmod mkdir sleep; do
   ln -s "$(command -v "$tool")" "$bin/"
 done
 if just_bin=$(command -v just); then
@@ -47,6 +47,8 @@ FAKE
 chmod +x "$bin/uname" "$bin/checkle" "$bin/cargo" "$repo/scripts/check-pkg"
 unset RROUTE RROUTE_SIDE RROUTE_HOST RROUTE_WAKE_RELAY CHASM_BLESS CHASM_CHANGED_PACKAGES
 unset CHASM_CHECK_BASE CHASM_CHECK_ROOT
+# The records of workers reached, of which this machine has none.
+export RROUTE_CLIENT_STATE=$work/client
 export PATH=$bin ENV_MARKER='caller value'
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 cd "$repo"
@@ -82,7 +84,7 @@ expect "$repo"$'\nlocal\n0\nunset\nall\ncaller value\nrun\ncheck' env RROUTE=0 "
 expect "$repo"$'\nlocal\n0\nunset\nall\ncaller value\nrun\ncheck' env RROUTE=0 "${route[@]}" --no-wake check
 expect "$repo"$'\nlocal\nunset\nunset\nall\ncaller value\nrun\ncheck' "${route[@]}" check
 expect "$repo"$'\nlocal\nauto\n\n\ncaller value\nrun\ncheck' \
-  env RROUTE=auto RROUTE_HOST=configured CHASM_BLESS='' CHASM_CHANGED_PACKAGES='' "${route[@]}" check
+  env RROUTE=auto RROUTE_HOST='' CHASM_BLESS='' CHASM_CHANGED_PACKAGES='' "${route[@]}" check
 expect "$repo"$'\nlocal\nunset\nunset\nchasm-protocol\nchasm-worktree\ncaller value\nrun\ncheck' \
   env CHASM_CHANGED_PACKAGES=$'chasm-protocol\nchasm-worktree\n' "${route[@]}" check
 expect "$repo"$'\nlocal\nunset\nunset\nunset\ncaller value\nrun\ncheck-all' "${route[@]}" check-all
@@ -155,4 +157,162 @@ for side in local remote; do
 done
 expect "$repo"$'\nunset\n'"$lint" env RROUTE=0 scripts/clippy
 expect "$repo"$'\nunset\n'"$lint$darwin" env RROUTE=0 scripts/clippy-darwin
-echo 'ok: local check entry points without rroute, and direct scripts with it'
+
+# says PATTERN STATUS COMMAND...: it exits with STATUS, runs nothing here, and
+# its stderr matches PATTERN.
+says() {
+  local pattern=$1 want=$2 got status=0
+  shift 2
+  got=$("$@" 2>"$work/error") || status=$?
+  if ((status != want)) || [[ -n $got ]] || ! grep -qE -- "$pattern" <<<"$(cat "$work/error")"; then
+    printf 'FAIL: %s\nexit %s, expected %s; stdout: %s; stderr, expected to match %s:\n%s\n' \
+      "$*" "$status" "$want" "$got" "$pattern" "$(cat "$work/error")" >&2
+    exit 1
+  fi
+}
+calls() {
+  local got
+  got=$(grep -c . "$work/calls" || true)
+  [[ $got == "$1" ]] || { echo "FAIL: rroute ran $got times, expected $1" >&2; exit 1; }
+}
+
+# A worker that gives no result. Each line of $work/answers is what one rroute
+# call says before it exits 125, or a status to exit with.
+cat >"$bin/rroute" <<'FAKE'
+#!/usr/bin/env bash
+[[ $RROUTE == 1 ]] || { echo "rroute may run this locally" >&2; exit 99; }
+echo "$*" >>"$FAKE_WORK/calls"
+answer=$(sed -n "$(grep -c . "$FAKE_WORK/calls")p" "$FAKE_WORK/answers")
+case $answer in
+  [0-9]*) exit "$answer" ;;
+  silent) sleep 0.5; exit 0 ;;
+esac
+printf "rroute: $answer\n" >&2
+exit 125
+FAKE
+export FAKE_WORK=$work CHASM_ROUTE_TICK_S=0.05
+answers() {
+  : >|"$work/calls"
+  printf '%s\n' "$@" >|"$work/answers"
+}
+checked_nothing='NOT CHECKED: .*nothing ran on this machine\. RROUTE=0 .* only if the user asks'
+busy='worker failed: no free command slot: slot wait expired'
+broke='remote outcome unknown after dispatch: failed to fill whole buffer'
+
+answers "$busy" 'worker failed: cannot lease mirror: checkout wait expired' 0
+says 'worker is still busy' 0 scripts/nextest
+calls 3
+answers "$busy" 3
+says 'worker is still busy' 3 scripts/clippy
+answers "$busy" "$busy"
+says "busy with other checks.*$checked_nothing|$checked_nothing" 125 env CHASM_ROUTE_WAIT_S=0.001 scripts/nextest
+calls 1
+answers silent
+says 'no output from worker' 0 scripts/nextest
+
+answers "$broke" "$broke" 0
+says 'again \(2 of 2\)' 0 scripts/nextest
+calls 3
+answers "$broke" "$broke" "$broke" 0
+says "$checked_nothing" 125 scripts/nextest
+calls 3
+answers "$broke" '"worker" is unreachable'
+says "can't be reached: it doesn't answer.*nothing ran on this machine" 125 scripts/nextest
+calls 2
+# The rest of an exec may have run already.
+answers "$broke" 0
+says "$checked_nothing" 125 scripts/route-check exec -- cargo test --doc
+calls 1
+answers 'SSH transport failed during mirror setup: Broken pipe' 0
+says 'before the run; running it' 0 scripts/route-check exec -- cargo test --doc
+calls 2
+
+# Stopped between two tries, it doesn't start another.
+answers "$busy" 0
+CHASM_ROUTE_TICK_S=30 python3 -I scripts/routed.py run check 2>|"$work/error" &
+until grep -q 'waiting on' "$work/error"; do sleep 0.05; done
+kill -TERM $!
+status=0
+wait $! || status=$?
+[[ $status == 143 ]] || { echo "FAIL: a stopped wait exited $status" >&2; exit 1; }
+calls 1
+
+changed_key='SSH transport failed before worker handshake: failed to fill whole buffer (@@@\n@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.)'
+for answer in '"worker" is unreachable' '"worker" did not wake within 30s' "$changed_key" \
+  'could not send a wake-up to "worker": no route' \
+  'SSH transport failed before worker handshake: x (ssh: connect to host 192.0.2.1 port 22: Host is down)'; do
+  for script in nextest clippy clippy-darwin; do
+    answers "$answer" 0
+    says "worker can't be reached: .*nothing ran on this machine" 125 "scripts/$script"
+    calls 1
+  done
+done
+answers "$changed_key"
+says 'PC runs Windows' 125 scripts/route-check run check
+for answer in 'cannot upload checkout: rsync failed: exit status: 23' \
+  'SSH transport failed before worker handshake: x (raine@worker: Permission denied (publickey).)' \
+  'worker failed: mirror is outside RROUTE_ROOT'; do
+  answers "$answer" 0
+  says "$checked_nothing" 125 scripts/route-check run check
+  calls 1
+  if grep -q "can't be reached" "$work/error"; then
+    echo "FAIL: a reachable worker's error was taken for an absent one" >&2
+    exit 1
+  fi
+done
+answers 78
+says "install-worker-tools" 78 scripts/route-check run check
+calls 1
+answers 4
+says 'macOS-only tests' 4 scripts/nextest
+calls 1
+answers 101
+says '' 101 scripts/nextest
+calls 1
+# A command's own 125 isn't rroute's.
+answers 125
+says '' 125 scripts/nextest
+calls 1
+
+# What has to run here says what it costs. Forced remote runs refuse it.
+answers 0
+expect "$repo"$'\nlocal\n'"$lint"$'\n--fix' scripts/clippy --fix 2>|"$work/error"
+grep -q 'takes its cores' "$work/error"
+expect "$repo"$'\nlocal\n'"$repo"$'\ncaller value' env CHASM_BLESS=1 scripts/nextest 2>|"$work/error"
+grep -q 'scripts/bless' "$work/error"
+calls 0
+mkdir -p crates/one/tests
+answers 0
+scripts/bless one
+[[ $(cat "$work/calls") == 'exec --exclude history --pull crates/one/tests -- scripts/check-command bless one' ]]
+
+(
+  cd "$work/outside"
+  answers 0
+  says 'NOT CHECKED: call it from a directory in' 1 "$repo/scripts/clippy"
+  calls 0
+)
+
+# A configured worker without its client, and a machine that has used a worker
+# and lost it, are broken. A machine that never had one checks here.
+rm "$bin/rroute"
+says "client isn't on PATH" 127 scripts/nextest
+unset RROUTE_HOST
+mkdir "$RROUTE_CLIENT_STATE"
+: >"$RROUTE_CLIENT_STATE/wake-0123"
+says 'has used a Linux worker' 125 scripts/clippy
+says 'has used a Linux worker' 125 scripts/route-check run check
+(cd "$work/outside" && says 'has used a Linux worker' 125 "$repo/scripts/clippy")
+expect "$repo"$'\nunset\n'"$lint" env RROUTE=0 scripts/clippy
+expect "$repo"$'\nlocal\n'"$lint" env RROUTE_HOST= scripts/clippy
+rm "$RROUTE_CLIENT_STATE/wake-0123"
+expect "$repo"$'\nlocal\n'"$lint" scripts/clippy
+cat >"$bin/ssh" <<'FAKE'
+#!/usr/bin/env bash
+[[ -z ${BROKEN_SSH-} ]] || { echo "bad configuration option" >&2; exit 255; }
+echo "hostname $2"
+FAKE
+chmod +x "$bin/ssh"
+expect "$repo"$'\nlocal\n'"$lint" scripts/clippy
+says "can't read its configuration" 125 env BROKEN_SSH=1 scripts/clippy
+echo 'ok: local check entry points without a worker, and no fallback with one'

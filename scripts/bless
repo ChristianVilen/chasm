@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Usage: scripts/bless PACKAGE...
+#
+# Rewrites the golden files of the packages' tests, as `CHASM_BLESS=1
+# scripts/nextest -p PACKAGE` does, on the Linux worker, and copies each
+# package's tests/ directory back. Look at the diff before committing it.
+set -euo pipefail
+(($#)) || { echo "usage: scripts/bless PACKAGE..." >&2; exit 2; }
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+pull=()
+for package in "$@"; do
+  [[ -d crates/$package/tests ]] || { echo "bless: no crates/$package/tests" >&2; exit 2; }
+  pull+=(--pull "crates/$package/tests")
+done
+RROUTE=1 exec scripts/route-check exec --exclude history "${pull[@]}" \
+  -- scripts/check-command bless "$@"

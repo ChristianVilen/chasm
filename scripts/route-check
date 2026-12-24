@@ -1,39 +1,51 @@
 #!/usr/bin/env bash
-# Supply chasm's default SSH aliases. An explicitly empty value disables discovery.
+# Usage: scripts/route-check run [--no-wake] ROUTE [-- ARG...]
+#        scripts/route-check exec OPTION... -- COMMAND...
+#        scripts/route-check machine ARG... | gate-status | host
+#
+# Runs checks on the Linux worker: RROUTE_HOST, or the SSH alias cachy-remote.
+# With a worker configured, nothing falls back to this machine; see
+# scripts/routed.py. With none, or with RROUTE=0, checks run here. An
+# explicitly empty RROUTE_HOST or RROUTE_WAKE_RELAY disables its discovery.
+#
+# A machine that has reached a worker before and finds none configured, or has
+# one without the rroute client, is broken rather than unconfigured, and fails.
 set -euo pipefail
 
-if [[ ${1-} == gate-status || ${1-} == run ]]; then
+here=$(dirname "${BASH_SOURCE[0]}")
+action=${1-}
+
+if [[ $action == gate-status || $action == run || $action == exec ]]; then
   case ${RROUTE-} in
     '' | 0 | 1 | auto) ;;
     *) echo "route-check: RROUTE must be 0, 1, or auto" >&2; exit 2 ;;
   esac
 fi
 
-if [[ ${1-} == run ]] && ! command -v rroute >/dev/null; then
-  # Only client-side named checks have a local bootstrap path.
-  if [[ ${RROUTE-} == 1 ]]; then
-    echo "route-check: RROUTE=1 requires the rroute client" >&2
-    exit 127
-  fi
-  if [[ -n ${RROUTE_SIDE-} ]]; then
-    echo "route-check: named routes must be launched from the client" >&2
-    exit 2
-  fi
-  shift
-  while [[ ${1-} == --no-wake ]]; do shift; done
-  exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/prepare-check.py" --local "$@"
-fi
+broken() {
+  echo "route-check: NOT CHECKED: $1. Nothing ran. RROUTE=0 runs it on this machine, only if the user asks for that." >&2
+  exit "${2-125}"
+}
 
-action=${1-}
 has_alias() {
   local host config
+  command -v ssh >/dev/null || return 1
   if ! config=$(ssh -G "$1" 2>&1); then
-    [[ $action == gate-status ]] || return 1
     printf '%s\n' "$config" >&2
-    exit 125
+    broken "SSH can't read its configuration for $1"
   fi
   host=$(awk '$1 == "hostname" { print $2 }' <<<"$config")
   [[ -n $host && $host != "$1" ]]
+}
+
+discover_host() {
+  [[ ! ${RROUTE_HOST+x} ]] || return 0
+  if has_alias cachy-remote; then
+    export RROUTE_HOST=cachy-remote
+  elif compgen -G "${RROUTE_CLIENT_STATE:-${HOME-}/.cache/rroute-client}/wake-*" >/dev/null; then
+    # rroute keeps a record of each worker it has reached.
+    broken "this machine has used a Linux worker, but SSH knows no host cachy-remote now; restore it in ~/.ssh/config, or set RROUTE_HOST to the worker or to nothing"
+  fi
 }
 
 discover_relay() {
@@ -43,17 +55,15 @@ discover_relay() {
   fi
 }
 
-if [[ ${1-} == machine || ( ${RROUTE-} != 0 && -z ${RROUTE_SIDE-} ) ]]; then
-  if [[ ! ${RROUTE_HOST+x} ]] && has_alias cachy-remote; then
-    export RROUTE_HOST=cachy-remote
-  fi
-  if [[ $action != gate-status && ${2-} != --no-wake ]]; then
+if [[ $action == machine || ( ${RROUTE-} != 0 && -z ${RROUTE_SIDE-} ) ]]; then
+  discover_host
+  if [[ $action != gate-status && $action != host && ${2-} != --no-wake ]]; then
     discover_relay
   fi
 fi
 
 # Print the SSH destination routed commands use, empty without one.
-if [[ ${1-} == host ]]; then
+if [[ $action == host ]]; then
   printf '%s\n' "${RROUTE_HOST-}"
   exit
 fi
@@ -64,8 +74,10 @@ probe() {
   if [[ -n $diagnostic ]]; then printf '%s\n' "$diagnostic" >&2; fi
 }
 
-# Return 0 for Linux, 1 for local checks. Other errors block the merge.
-if [[ ${1-} == gate-status ]]; then
+# Return 0 for a ready worker, 1 without a configured one, and 3 for one that
+# can't be reached after an attempt to wake it, with the reason on stdout.
+# Other errors block the merge.
+if [[ $action == gate-status ]]; then
   [[ ${RROUTE-} != 0 && -n ${RROUTE_HOST-} ]] || exit 1
   probe status
   if [[ $status == 1 ]]; then
@@ -76,7 +88,10 @@ if [[ ${1-} == gate-status ]]; then
     # rroute's own offline diagnostics, never a substring of an SSH error.
     if [[ $status == 125 ]]; then
       offline='^rroute: "[^"[:space:]]+" (is unreachable|did not wake within 60s)$'
-      [[ ${diagnostic#'rroute: sent wake-up to '*$'\n'} =~ $offline ]] && exit 1
+      if [[ ${diagnostic#'rroute: sent wake-up to '*$'\n'} =~ $offline ]]; then
+        echo "$RROUTE_HOST ${BASH_REMATCH[1]}"
+        exit 3
+      fi
       case "$diagnostic" in
         'rroute: could not send a wake-up'* | 'rroute: wake relay outcome unknown'*) exit 125 ;;
       esac
@@ -85,10 +100,45 @@ if [[ ${1-} == gate-status ]]; then
   fi
   if [[ $status == 125 && $diagnostic == *"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"* &&
     $diagnostic == *"Host key verification failed." ]]; then
-    echo "route-check: SSH reports a changed host key" >&2
-    exit 1
+    echo "$RROUTE_HOST has another SSH host key, as when the PC runs Windows"
+    exit 3
   fi
   exit "$status"
+fi
+
+if [[ $action == run ]] && ! command -v rroute >/dev/null; then
+  if [[ ${RROUTE-} == 1 ]]; then
+    echo "route-check: RROUTE=1 requires the rroute client" >&2
+    exit 127
+  fi
+  if [[ -n ${RROUTE_SIDE-} ]]; then
+    echo "route-check: named routes must be launched from the client" >&2
+    exit 2
+  fi
+  if [[ ${RROUTE-} != 0 && -n ${RROUTE_HOST-} ]]; then
+    broken "checks go to $RROUTE_HOST, but the rroute client isn't on PATH" 127
+  fi
+  shift
+  while [[ ${1-} == --no-wake ]]; do shift; done
+  exec python3 -I "$here/prepare-check.py" --local "$@"
+fi
+
+if [[ ${RROUTE-} != 0 && -z ${RROUTE_SIDE-} && -n ${RROUTE_HOST-} ]]; then
+  if [[ $action == run && ${RROUTE-} != 1 ]]; then
+    args=("${@:2}")
+    while [[ ${args[0]-} == --no-wake ]]; do args=("${args[@]:1}"); done
+    reason=$(python3 -I "$here/prepare-check.py" --local-reason "${args[0]-}" "${args[@]:1}")
+    if [[ -n $reason ]]; then
+      echo "route-check: $reason, so this compiles on this machine and takes its cores" >&2
+      [[ $reason != CHASM_BLESS* ]] ||
+        echo "route-check: \`scripts/bless PACKAGE...\` does it on $RROUTE_HOST instead" >&2
+      exec python3 -I "$here/prepare-check.py" --local "${args[@]}"
+    fi
+  fi
+  # A forced exec is its caller's to repeat: it may not be repeatable.
+  if [[ $action == run || ( $action == exec && ${RROUTE-} != 1 ) ]]; then
+    exec python3 -I "$here/routed.py" "$@"
+  fi
 fi
 
 exec rroute "$@"

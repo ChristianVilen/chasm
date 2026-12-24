@@ -221,12 +221,13 @@ impl Shell {
                         into,
                         commits,
                         rebased,
+                        notes,
                         ..
                     }),
                 ..
             } => {
                 self.toast(
-                    merged(branch, into, *commits, *rebased),
+                    merged(branch, into, *commits, *rebased, notes),
                     Some(ToastAction::Remove(merging.worktree)),
                     cx,
                 );
@@ -313,7 +314,13 @@ impl BusyMerge {
 }
 
 /// What a finished merge says.
-pub(crate) fn merged(branch: &str, into: &str, commits: Option<u64>, rebased: bool) -> String {
+pub(crate) fn merged(
+    branch: &str,
+    into: &str,
+    commits: Option<u64>,
+    rebased: bool,
+    notes: &[String],
+) -> String {
     let commits = match commits {
         Some(1) => ", 1 commit".to_owned(),
         Some(n) => format!(", {n} commits"),
@@ -324,7 +331,12 @@ pub(crate) fn merged(branch: &str, into: &str, commits: Option<u64>, rebased: bo
     } else {
         String::new()
     };
-    format!("Merged {branch} into {into}{commits}{rebased}.")
+    let mut text = format!("Merged {branch} into {into}{commits}{rebased}.");
+    for note in notes {
+        text.push(' ');
+        text.push_str(note);
+    }
+    text
 }
 
 /// What a merge refused for a conflicting rebase says.

@@ -10,7 +10,7 @@
 # rebase first. Refuses when tracked files have uncommitted changes, since
 # the checks would test something the merge doesn't carry.
 #
-# What the branch changes, as `git diff --name-only TARGET...HEAD`, decides:
+# What changed since the target last passed the checks decides what runs:
 # - Only prototype/ and Markdown outside crates/, vendor/ and docs/ (Rust
 #   embeds Markdown there with include_str!, and chasm-docs compiles in all of
 #   docs/): nothing runs.
@@ -22,9 +22,19 @@
 #   and vendor/ always counts, as the checks, lockfile and toolchain are
 #   shared.
 #
-# Try to wake an unreachable Linux worker once. Run locally if it stays
-# offline, routing is disabled or unconfigured, or SSH refuses a changed key.
-# Other probe errors and failed checks block the merge.
+# Checks run on the Linux worker, or here if none is configured or RROUTE=0. A
+# busy worker is waited for. One that can't be reached after an attempt to wake
+# it, or that runs Windows (SSH refuses its changed key), lets the merge
+# through without them: only the light checks run, here, and the merge's result
+# says so. Other worker errors and failed checks block the merge.
+#
+# So main may hold commits that no check passed. refs/merge-gate/checked is its
+# last commit that did, and refs/merge-gate/passed the last HEAD that passed
+# here, which counts once it has landed on main. A gate into main checks
+# everything since, so the first one with the worker up catches up. If that
+# fails, the same check runs on main alone to say whose fault it is.
+#
+# chasm shows a line that starts with "merge-note: " with the merge's result.
 #
 # checkle keeps no result cache, so each gate runs its checks again. Logs of
 # a failure are in target/check-logs. Bypassing the gate with
@@ -47,12 +57,6 @@ git merge-base --is-ancestor "$target" HEAD ||
 git diff --quiet HEAD -- ||
   refuse "tracked files have uncommitted changes; commit or discard them, then merge again"
 
-mapfile -t changed < <(git diff --name-only "$target...HEAD")
-if ((${#changed[@]} == 0)); then
-  say "no changes against '$target'; nothing to check"
-  exit 0
-fi
-
 # Whether a change can't affect the code or its checks.
 inert() {
   case $1 in
@@ -63,14 +67,51 @@ inert() {
   return 1
 }
 
-live=()
-for path in "${changed[@]}"; do
-  inert "$path" || live+=("$path")
-done
+# live_paths FROM TO: the paths that differ and aren't inert.
+live_paths() {
+  local path
+  git diff --name-only "$1" "$2" | while IFS= read -r path; do
+    inert "$path" || printf '%s\n' "$path"
+  done
+}
+
+# Only main keeps a record: another target's commits get to main through a
+# gate of their own.
+base=$target
+if [[ $target == main ]]; then
+  checked=$(git rev-parse -q --verify "refs/merge-gate/checked^{commit}" || true)
+  passed=$(git rev-parse -q --verify "refs/merge-gate/passed^{commit}" || true)
+  if [[ -n $passed ]] && git merge-base --is-ancestor "$passed" main; then
+    checked=$passed
+  fi
+  [[ -n $checked ]] || checked=$(git rev-parse main)
+  git update-ref refs/merge-gate/checked "$checked"
+  base=$checked
+  export CHASM_CHECK_BASE=$base
+fi
+record_passed() {
+  [[ $target != main ]] || git update-ref refs/merge-gate/passed HEAD
+}
+
+mapfile -t live < <(live_paths "$base" HEAD)
+own=$(live_paths "$target" HEAD)
+# The target's commits that no check passed, if they change anything checked.
+backlog=
+if [[ -n $(live_paths "$base" "$target") ]]; then
+  backlog=$(git log --format='%h %s' "$base..$target")
+fi
+backlog_text() {
+  local count
+  count=$(wc -l <<<"$backlog")
+  echo "$((count)) commit(s) of main that had merged unchecked: $(head -5 <<<"$backlog" | paste -sd '|' - | sed 's/|/; /g')$( ((count <= 5)) || echo '; ...')"
+}
+
 if ((${#live[@]} == 0)); then
-  say "only prototype/ and Markdown docs change (${#changed[@]} files); nothing to check"
+  say "nothing but prototype/ and Markdown docs changes against '$target'; nothing to check"
+  record_passed
   exit 0
 fi
+[[ -z $backlog ]] || say "catching up on $(backlog_text)"
 
 if [[ ${RROUTE-} != 0 && -n ${RROUTE_SIDE-} ]]; then
   refuse "run the merge gate outside a routed command"
@@ -78,14 +119,39 @@ fi
 
 # A gate must compare fixtures even when the caller normally updates them.
 unset CHASM_BLESS
+
+# light COMMAND...: a check that takes seconds here and compiles nothing.
+light() {
+  say "running here: $*"
+  "$@" || refuse "'$*' failed; nothing was merged"
+}
+
+# Lets the merge through with the light checks only: the worker is off.
+unchecked() {
+  local why=$1 next
+  if [[ -z $own ]]; then
+    say "$why; this branch needs no checks, and main still has $(backlog_text)"
+    exit 0
+  fi
+  say "$why; running only the light checks, on this machine"
+  light checkle run fast-readonly
+  light just shellcheck
+  next="The next merge into main with the worker up checks everything since $(git rev-parse --short "$base")."
+  [[ $target == main ]] || next="Its checks run when $target merges into main."
+  echo "merge-note: This merge was NOT CHECKED: $why. ${partly:-No clippy and no test ran.} Formatting and the light script checks passed. $next" >&2
+  exit 0
+}
+partly=
+
 status=0
-scripts/route-check gate-status || status=$?
+why=$(scripts/route-check gate-status) || status=$?
 case $status in
   0) export RROUTE=1 ;;
   1)
     say "running the required checks locally"
     export RROUTE=0
     ;;
+  3) unchecked "$why" ;;
   *) refuse "could not check Linux worker availability (rroute status $status)" ;;
 esac
 
@@ -128,22 +194,59 @@ for path in "${live[@]}"; do
   [[ -z $app_reason ]] || break
 done
 
-run() {
-  say "running: $*"
-  local start=$SECONDS
-  "$@" || {
-    say "'$*' failed after $((SECONDS - start))s; the logs are in target/check-logs"
-    exit 1
-  }
-  say "passed: $* ($((SECONDS - start))s)"
+# blame ROUTE NAME: says whether the target fails the check without this branch.
+blame() {
+  local status=0
+  say "the failure may come from $(backlog_text)"
+  if [[ -z $own ]]; then
+    say "main itself is BROKEN by those commits: this branch changes nothing that is checked"
+    return
+  fi
+  # Alone it would compile everything again on this machine.
+  [[ $RROUTE == 1 ]] || return 0
+  say "running '$2' on main alone, to tell"
+  # A sibling, since the worker takes checkouts below its mirror root only.
+  scratch=$(mktemp -d "$(dirname "$root")/merge-gate.XXXXXXXX")
+  trap 'git worktree remove --force "$scratch"' EXIT
+  git worktree add -q --detach "$scratch" "$target"
+  (cd "$scratch" && scripts/route-check run --no-wake "$1") || status=$?
+  case $status in
+    0) say "main passes '$2' without this branch: the failure is this branch's" ;;
+    125) say "main alone gave no result: compare the failure with those commits before looking in this branch" ;;
+    *) say "main itself is BROKEN: it fails '$2' without this branch, by commits that merged unchecked, not by this change. Fix main in a branch of its own, or tell the user" ;;
+  esac
 }
 
-say "${#live[@]} of ${#changed[@]} changed files need checks; running 'just check'"
-run scripts/route-check run --no-wake check
+# run ROUTE NAME
+run() {
+  local start=$SECONDS status=0 why
+  say "running '$2'"
+  scripts/route-check run --no-wake "$1" || status=$?
+  if ((status == 0)); then
+    say "passed: '$2' ($((SECONDS - start))s)"
+    partly="'$2' passed, but 'just check-app' didn't run."
+    return
+  fi
+  if ((status == 125)) && [[ $RROUTE == 1 ]]; then
+    # No result. Only a worker that is gone lets the merge through.
+    status=0
+    why=$(scripts/route-check gate-status) || status=$?
+    ((status != 3)) || unchecked "$why"
+    refuse "'$2' has no result, for the reason above, and the worker isn't off; nothing was merged"
+  fi
+  say "'$2' failed after $((SECONDS - start))s; the logs are in target/check-logs"
+  [[ -z $backlog ]] || blame "$@"
+  exit 1
+}
+
+say "${#live[@]} changed files need checks"
+run check 'just check'
 if [[ -n $app_reason ]]; then
-  say "$app_reason can affect chasm-app; running 'just check-app'"
-  run scripts/route-check run --no-wake app
+  say "$app_reason can affect chasm-app"
+  run app 'just check-app'
 else
   say "no change is in or depends on chasm-app's dependencies; skipping 'just check-app'"
 fi
+record_passed
+[[ -z $backlog ]] || echo "merge-note: This merge's checks also covered $(backlog_text)" >&2
 say "passed"

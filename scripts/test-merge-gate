@@ -10,7 +10,7 @@ trap 'rm -rf "$work"' EXIT
 work="$(cd "$work" && pwd -P)"
 repo=$work/repo bin=$work/bin log=$work/log
 mkdir -p "$repo/scripts" "$bin"
-cp "$here/merge-gate" "$here/route-check" "$repo/scripts/"
+cp "$here"/{merge-gate,route-check,routed.py,prepare-check.py} "$repo/scripts/"
 cp "$here/../rust-toolchain.toml" "$repo/"
 
 cat >"$bin/rroute" <<'FAKE'
@@ -19,7 +19,7 @@ case "$*" in
   'machine status')
     printf 'status host=%s relay=%s\n' "${RROUTE_HOST-}" "${RROUTE_WAKE_RELAY-}" >>"$PROBE_LOG"
     if [[ -n ${PROBE_ERROR-} ]]; then printf '%s\n' "$PROBE_ERROR" >&2; fi
-    exit "${PROBE_STATUS:-0}"
+    exit "$(cat "$PROBE_LOG.status" 2>/dev/null || echo "${PROBE_STATUS:-0}")"
     ;;
   'machine wake')
     printf 'wake host=%s relay=%s wait=%s\n' "${RROUTE_HOST-}" "${RROUTE_WAKE_RELAY-}" "${RROUTE_WAKE_WAIT-}" >>"$PROBE_LOG"
@@ -28,6 +28,15 @@ case "$*" in
     ;;
   'run --no-wake check' | 'run --no-wake app')
     [[ ! ${CHASM_BLESS+x} ]] || exit 2
+    if [[ -n ${ROUTE_LOST-} && $3 == "$ROUTE_LOST" ]]; then
+      echo "rroute: cannot upload checkout: rsync failed: exit status: 23" >&2
+      # The worker goes away with the run, if the test says so.
+      echo "${LOST_STATUS:-0}" >"$PROBE_LOG.status"
+      exit 125
+    fi
+    # What a check sees: the commit, and what it compares with.
+    echo "$3 $(git log -1 --format=%s) since $(git log -1 --format=%s "${CHASM_CHECK_BASE-main}")" >>"$SEEN"
+    if grep -qs BROKEN crates/*/src/lib.rs; then exit 1; fi
     case ${RROUTE-} in
       1) echo "$3" >>"$LOG" ;;
       0) echo "local-$3" >>"$LOG" ;;
@@ -38,6 +47,13 @@ case "$*" in
   *) exit 2 ;;
 esac
 FAKE
+for tool in checkle just; do
+  cat >"$bin/$tool" <<'FAKE'
+#!/usr/bin/env bash
+echo "light-${*: -1}" >>"$LOG"
+[[ ${LIGHT_FAIL-} != "${*: -1}" ]]
+FAKE
+done
 cat >"$bin/ssh" <<'FAKE'
 #!/usr/bin/env bash
 if [[ $1 == -G ]]; then
@@ -52,9 +68,10 @@ else
   exit 2
 fi
 FAKE
-chmod +x "$bin/rroute" "$bin/ssh"
+chmod +x "$bin"/*
 unset RROUTE RROUTE_SIDE RROUTE_WAKE_RELAY CHASM_BLESS
-export PATH=$bin:$PATH LOG=$log PROBE_LOG=$work/probes RROUTE_HOST=fake
+export PATH=$bin:$PATH LOG=$log PROBE_LOG=$work/probes SEEN=$work/seen RROUTE_HOST=fake
+export RROUTE_CLIENT_STATE=$work/client CHASM_ROUTE_TICK_S=0.05
 
 # app depends on protocol; daemon depends on protocol; lone depends on nothing.
 cd "$repo"
@@ -84,12 +101,15 @@ git add -A
 git commit -qm base
 
 failures=0
+light="light-fast-readonly,light-shellcheck"
 # gate NAME EXPECTED-STATUS EXPECTED-LOG [MESSAGE-PATTERN]: runs the gate and
 # compares its status, the checks it ran and what it said.
 gate() {
   local name=$1 want=$2 want_log=$3 pattern=${4-} status=0 out
   : >"$log"
   : >"$PROBE_LOG"
+  : >"$SEEN"
+  rm -f "$PROBE_LOG.status"
   out=$(WM_TARGET_BRANCH=main WM_WORKTREE_PATH="$repo" scripts/merge-gate 2>&1) || status=$?
   if ((status != want)) || [[ $(paste -sd, - <"$log") != "$want_log" ]] ||
     ! grep -q -- "$pattern" <<<"$out"; then
@@ -159,7 +179,7 @@ RROUTE=0 gate "disabled routing preserves check selection" 0 "local-check"
 probes ""
 
 changed_key=$'@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nOffending ED25519 key in known_hosts:151\nHost key verification failed.'
-PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key runs only the required check locally" 0 "local-check" "running the required checks locally"
+PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key merges with the light checks" 0 "$light" "^merge-note: .*NOT CHECKED: fake has another SSH host key"
 probes "status host=fake relay="
 
 branch script
@@ -167,13 +187,11 @@ change scripts/other
 CHASM_BLESS=1 gate "a script change runs both without rewriting fixtures" 0 "check,app"
 CHASM_BLESS='' RROUTE=0 gate "local checks cannot rewrite fixtures" 0 "local-check,local-app"
 
-PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key prints the SSH diagnostic and runs both checks locally" 0 "local-check,local-app" "Offending ED25519 key"
+PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key prints the SSH diagnostic" 0 "$light" "Offending ED25519 key"
 probes "status host=fake relay="
-for route in check app; do
-  expected=local-check
-  [[ $route != app ]] || expected+=,local-app
-  PROBE_STATUS=125 PROBE_ERROR="$changed_key" ROUTE_FAIL=$route gate "a failing local $route blocks the merge" 1 "$expected" "logs are in target/check-logs"
-done
+PROBE_STATUS=125 PROBE_ERROR="$changed_key" LIGHT_FAIL=fast-readonly gate "a failing light check blocks an unchecked merge" 1 "light-fast-readonly" "failed; nothing was merged"
+PROBE_STATUS=125 PROBE_ERROR="$changed_key" LIGHT_FAIL=shellcheck gate "a failing script lint blocks an unchecked merge" 1 "$light" "failed; nothing was merged"
+RROUTE=0 ROUTE_FAIL=app gate "a failing local check blocks the merge" 1 "local-check,local-app" "logs are in target/check-logs"
 
 ROUTE_FAIL=check gate "a failing check fails the gate" 1 "check" "logs are in target/check-logs"
 
@@ -202,15 +220,13 @@ PROBE_STATUS=1 WAKE_ERROR="$sent" RROUTE_WAKE_WAIT=600 ALIAS_HOST=192.0.2.1 \
   gate "wake once with discovered relay and run on Linux" 0 "check,app" "sent wake-up"
 probes $'status host=fake relay=\nwake-relay\nwake host=fake relay=wake-relay wait=60'
 PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR='rroute: "fake" is unreachable' RROUTE_WAKE_RELAY='' \
-  gate "no eligible wake target runs locally" 0 "local-check,local-app" "is unreachable"
+  gate "no eligible wake target merges unchecked" 0 "$light" "^merge-note: .*NOT CHECKED: fake is unreachable"
 probes $'status host=fake relay=\nwake host=fake relay= wait=60'
 PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$timeout" \
-  gate "wake timeout runs locally" 0 "local-check,local-app" "did not wake within 60s"
+  gate "wake timeout merges unchecked" 0 "$light" "NOT CHECKED: fake did not wake within 60s"
 probes "$wake_probes"
-PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$timeout" ROUTE_FAIL=app \
-  gate "failed local app check after timeout blocks the merge" 1 "local-check,local-app"
 PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$sent"$'\n'"$changed_key" \
-  gate "changed worker key during wake runs locally" 0 "local-check,local-app" "Offending ED25519 key"
+  gate "changed worker key during wake merges unchecked" 0 "$light" "NOT CHECKED: fake has another SSH host key"
 probes "$wake_probes"
 PROBE_STATUS=1 ROUTE_FAIL=check gate "failed check after wake blocks without retry" 1 "check"
 probes "$wake_probes"
@@ -230,11 +246,17 @@ probes "status host=fake relay="
 
 without_rroute=$work/without-rroute
 mkdir "$without_rroute"
-for tool in bash git paste grep; do
+for tool in bash git paste grep rm; do
   ln -s "$(command -v "$tool")" "$without_rroute/"
 done
 PATH=$without_rroute gate "a missing rroute client blocks the merge" 1 "" "rroute status 127"
 probes ""
+
+# A run without a result: only a worker that is gone lets the merge through.
+ROUTE_LOST=check gate "a sync error blocks the merge" 1 "" "nothing was merged"
+ROUTE_LOST=app gate "a sync error before the app check blocks the merge" 1 "check" "nothing was merged"
+LOST_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$timeout" ROUTE_LOST=app \
+  gate "a worker gone after the first check merges" 0 "check,$light" "NOT CHECKED: .* 'just check' passed, but 'just check-app' didn't run"
 
 RROUTE_SIDE=local gate "an enclosing route cannot bypass the gate" 1 "" "outside a routed command"
 RROUTE=0 gate "RROUTE=0 skips discovery and runs locally" 0 "local-check,local-app"
@@ -251,5 +273,92 @@ probes ""
   probes "cachy-remote"
   exit "$failures"
 ) || exit 1
+
+# main's record. off and on: the gate without and with a worker.
+seen() {
+  if [[ $(paste -sd, "$SEEN") != "$1" ]]; then
+    echo "FAIL: the checks saw '$(paste -sd, "$SEEN")', expected '$1'" >&2
+    failures=$((failures + 1))
+  fi
+}
+off() { PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR='rroute: "fake" is unreachable' gate "$@"; }
+land() {
+  local branch
+  branch=$(git branch --show-current)
+  git checkout -q main
+  git merge -q --ff-only "$branch"
+}
+git update-ref -d refs/merge-gate/checked
+git update-ref -d refs/merge-gate/passed
+change2() {
+  echo "// $2" >>"$1"
+  git add -A
+  git commit -qm "$2"
+}
+git checkout -q main
+change2 crates/chasm-lone/src/lib.rs base
+
+branch first
+change2 crates/chasm-lone/src/lib.rs first
+gate "a checked merge" 0 check
+seen "check first since base"
+land
+branch unlanded
+change2 crates/chasm-lone/src/lib.rs unlanded
+gate "a checked merge that doesn't land" 0 check
+seen "check unlanded since first"
+
+branch second
+change2 crates/chasm-daemon/src/lib.rs second
+off "an unchecked merge" 0 "$light" "^merge-note: This merge was NOT CHECKED: .*since $(git rev-parse --short first)"
+land
+branch notes
+change2 dev/a.md notes
+off "docs need no worker, but main's backlog is told" 0 "" "main still has 1 commit(s) of main .* second"
+land
+branch third
+change2 crates/chasm-lone/src/lib.rs third
+off "another unchecked merge" 0 "$light" "since $(git rev-parse --short first)"
+land
+
+branch fourth
+change2 crates/chasm-lone/src/lib.rs fourth
+gate "the next checked merge catches up" 0 "check,app" "^merge-note: .*also covered 3 commit(s) of main .* third; .* notes; .* second"
+seen "check fourth since first,app fourth since first"
+land
+branch fifth
+change2 crates/chasm-lone/src/lib.rs fifth
+gate "and the one after it doesn't" 0 check
+seen "check fifth since fourth"
+land
+
+branch breaks
+change2 crates/chasm-lone/src/lib.rs BROKEN
+off "an unchecked merge that breaks main" 0 "$light" "NOT CHECKED"
+land
+branch innocent
+change2 crates/chasm-protocol/src/lib.rs innocent
+gate "a broken main is told from the branch" 1 "" "main itself is BROKEN: it fails 'just check' without this branch"
+seen "check innocent since fifth,check BROKEN since fifth"
+branch prose
+change2 dev/a.md prose
+gate "a branch with only docs isn't to blame" 1 "" "main itself is BROKEN by those commits"
+branch fix
+echo "// fixed" >crates/chasm-lone/src/lib.rs
+git commit -qam fix
+gate "the fix of main passes" 0 check "also covered 1 commit(s)"
+land
+
+branch quiet
+change2 crates/chasm-lone/src/lib.rs quiet
+off "one more unchecked merge" 0 "$light" "NOT CHECKED"
+land
+branch guilty
+change2 crates/chasm-protocol/src/lib.rs BROKEN
+gate "a broken branch is told from main" 1 "check" "the failure is this branch's"
+if [[ $(git worktree list | wc -l) -ne 1 ]] || compgen -G "$work/merge-gate.*"; then
+  echo "FAIL: a scratch worktree is left" >&2
+  failures=$((failures + 1))
+fi
 
 ((failures == 0)) || exit 1

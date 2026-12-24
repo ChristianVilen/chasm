@@ -1,4 +1,10 @@
-"""Prepare chasm checks on the client and launch them locally without rroute."""
+"""Prepare chasm checks on the client and launch them on this machine.
+
+usage: prepare-check.py MODE [ARG...]         rroute's prepare hook
+       prepare-check.py --local ROUTE [-- ARG...]   run the route's check here
+       prepare-check.py --local-reason ROUTE [-- ARG...]   print why the check
+           has to run here, if it does
+"""
 
 import json
 import os
@@ -11,14 +17,20 @@ import sys
 DIRECT = ("nextest", "clippy", "clippy-darwin")
 
 
-def prepare(mode, root, args=()):
-    result = {}
+def local_only(mode, args):
     if mode in ("clippy", "clippy-darwin"):
         options = args[: args.index("--")] if "--" in args else args
         if "--fix" in options:
-            result["local_only"] = "clippy --fix edits this checkout"
+            return "clippy --fix edits this checkout"
     elif "CHASM_BLESS" in os.environ:
-        result["local_only"] = "CHASM_BLESS writes fixtures in this checkout"
+        return "CHASM_BLESS writes fixtures in this checkout"
+    return None
+
+
+def prepare(mode, root, args=()):
+    result = {}
+    if reason := local_only(mode, args):
+        result["local_only"] = reason
     if mode == "changed":
         packages = subprocess.check_output(
             ["scripts/changed-packages"], cwd=root, stdin=subprocess.DEVNULL, text=True
@@ -53,6 +65,9 @@ def run_local(args):
 try:
     if sys.argv[1:2] == ["--local"]:
         run_local(sys.argv[2:])
+    if sys.argv[1:2] == ["--local-reason"]:
+        print(local_only(sys.argv[2], sys.argv[4:]) or "")
+        sys.exit()
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     print(json.dumps(prepare(mode, os.getcwd(), sys.argv[2:])))
 except subprocess.CalledProcessError as error:

@@ -11,7 +11,7 @@ if [[ ${RROUTE_SIDE-} == remote ]]; then
   for tool in checkle cargo-nextest cargo-machete workmux; do
     if [[ ! -x $tools/$tool ]]; then
       echo "check-command: missing $tools/$tool; run scripts/install-worker-tools on the worker" >&2
-      # EX_CONFIG lets the named routes fall back in automatic mode.
+      # EX_CONFIG, which scripts/routed.py explains.
       exit 78
     fi
   done
@@ -31,6 +31,11 @@ case $kind in
     ;;
   check-pkg | nextest)
     exec "$here/$kind" "$@"
+    ;;
+  bless)
+    packages=()
+    for package in "$@"; do packages+=(-p "$package"); done
+    CHASM_BLESS=1 exec "$here/nextest" --target-dir target/test --locked "${packages[@]}"
     ;;
   *)
     echo "check-command: unknown check $kind" >&2

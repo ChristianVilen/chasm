@@ -525,6 +525,10 @@ pub(super) fn rebase(
     }
 }
 
+/// What starts a line of a `pre_merge` hook's output that is shown with the
+/// merge's result, where the rest of a passing hook's output isn't.
+const NOTE: &str = "merge-note: ";
+
 /// Merges `worktree` as `options` ask, holding both checkouts. Agents at
 /// work in it stop what `agents` says; whether one is there when a rebase
 /// turns out to be needed is asked right before it. The worktree stays.
@@ -611,6 +615,7 @@ pub(super) fn merge(
     let never = AtomicBool::new(false);
     let stop = hold.wait.map_or(&never, Conn::gone);
     let mut tail = Tail::default();
+    let notes = std::cell::RefCell::new(Vec::new());
     let row = board::Running::new(shared, hold.action);
     let mut ctx = StepCtx {
         tools: &tools,
@@ -619,6 +624,9 @@ pub(super) fn merge(
         on_line: &mut |line| {
             tail.push(line);
             row.line(line);
+            if let Some(note) = line.strip_prefix(NOTE) {
+                notes.borrow_mut().push(note.trim().to_owned());
+            }
         },
         on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
@@ -626,7 +634,13 @@ pub(super) fn merge(
     // The agent last found at work.
     let mut found_busy = None;
     let merged = row.publishing(|| {
-        let mut progress = |step: chasm_worktree::land::Progress<'_>| row.step(step);
+        let mut progress = |step: chasm_worktree::land::Progress<'_>| {
+            // Hooks that run again speak for what lands.
+            if let chasm_worktree::land::Progress::Hook { index: 1, .. } = step {
+                notes.borrow_mut().clear();
+            }
+            row.step(step)
+        };
         let mut at_work = || {
             found_busy = agent_at_work_or_starting(shared, path, from)?;
             Ok(found_busy.is_some())
@@ -654,6 +668,7 @@ pub(super) fn merge(
                 moved: merged.moved,
                 commits: merged.commits,
                 rebased: merged.rebased,
+                notes: notes.into_inner().into(),
             }),
             draft_rev: None,
         },

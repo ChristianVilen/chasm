@@ -594,6 +594,7 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
                     moved,
                     commits,
                     rebased,
+                    notes,
                 }),
             ..
         } => {
@@ -608,6 +609,9 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
                     println!("merged {branch} into {into}: {}{rebased}", commits_text(n))
                 }
                 (true, None) => println!("merged {branch} into {into}{rebased}"),
+            }
+            for note in notes {
+                println!("{note}");
             }
         }
         ActResult::Done { .. } => {}
