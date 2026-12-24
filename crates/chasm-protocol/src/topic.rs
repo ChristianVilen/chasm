@@ -198,7 +198,14 @@ pub struct AppConfig {
         skip_serializing_if = "chasm_model::config::PaddingColor::is_default"
     )]
     pub padding_color: chasm_model::config::PaddingColor,
-    /// `ui.usage_meters`, how the status bar draws plan usage.
+    /// `status_bar.left` and `status_bar.right`, what stands in the status
+    /// bar.
+    #[serde(
+        default,
+        skip_serializing_if = "chasm_model::config::BarLayout::is_default"
+    )]
+    pub status_bar: chasm_model::config::BarLayout,
+    /// `status_bar.usage.style`, how the status bar draws plan usage.
     #[serde(
         default,
         skip_serializing_if = "chasm_model::config::UsageMeters::is_default"
@@ -498,6 +505,7 @@ mod tests {
             option_as_meta: false,
             copy_on_select: true,
             padding_color: Default::default(),
+            status_bar: Default::default(),
             usage_meters: Default::default(),
             project_icons: true,
             project_icon_size: project_icon_size(),

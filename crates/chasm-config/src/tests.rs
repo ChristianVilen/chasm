@@ -167,7 +167,8 @@ fn every_key_is_read() {
          retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
          terminal:\n  shell: {}\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  padding_color: extend-always\n  remain_on_exit: true\n  copy_on_select: false\n\
          worktree:\n  hook_timeout: 2m\n  cleanup:\n    idle_after: 3d\n    disposable: [target, .cache]\n\
-         ui:\n  text_size: 17\n  usage_meters: stacked\n  inactive_pane_opacity: 0.8\n  window_decorations: server\n",
+         ui:\n  text_size: 17\n  inactive_pane_opacity: 0.8\n  window_decorations: server\n\
+         status_bar:\n  usage: {{ style: stacked }}\n",
         serde_json::to_string(&shell).unwrap()
     ));
     assert_eq!(c.editor.command.as_deref(), Some("zed --new-window"));
@@ -194,8 +195,8 @@ fn every_key_is_read() {
     );
     assert_eq!(c.worktree.cleanup_disposable, ["target", ".cache"]);
     assert_eq!(c.ui.text_size, 17);
-    assert_eq!(c.ui.usage_meters, UsageMeters::Stacked);
-    assert_eq!(config("").ui.usage_meters, UsageMeters::Columns);
+    assert_eq!(c.status_bar.usage_style, UsageMeters::Stacked);
+    assert_eq!(config("").status_bar.usage_style, UsageMeters::Columns);
     assert_eq!(c.ui.inactive_pane_opacity, 0.8);
     assert_eq!(c.ui.window_decorations, WindowDecorations::Server);
     assert_eq!(config("").ui.window_decorations, WindowDecorations::Client);
@@ -299,8 +300,8 @@ fn wrong_values_of_each_kind_are_errors() {
             "ui.text_size: expected a text size from 11 to 22, not \"14.5\"",
         ),
         (
-            "ui: { usage_meters: rings }",
-            "ui.usage_meters: expected columns or stacked, not \"rings\"",
+            "status_bar: { usage: { style: rings } }",
+            "status_bar.usage.style: expected columns or stacked, not \"rings\"",
         ),
         (
             "ui: { window_decorations: none }",
@@ -707,20 +708,66 @@ fn show_writes_the_editor_as_set() {
 }
 
 #[test]
-fn status_bar_items_switched_off_are_listed_by_file_name() {
-    assert!(config("").status_bar.off.is_empty());
-    let parsed = parse("status_bar: { off: [disk.sh, 'my disk.py'] }\n");
+fn the_status_bar_has_what_its_lists_name() {
+    let layout = |text: &str| config(text).status_bar.layout();
+    assert!(layout("").is_default());
+    // No value is no list; an empty one is.
+    assert!(layout("status_bar:\n  left:\n").is_default());
+    assert_eq!(layout("status_bar: { left: [] }").left, []);
+
+    let parsed = parse("status_bar:\n  left: [agents, 'my disk.py', ./clock]\n");
     assert_eq!(parsed.diagnostics, []);
     let config = parsed.config.as_ref().unwrap();
-    assert_eq!(config.status_bar.off, ["disk.sh", "my disk.py"]);
     let shown = show(config, &parsed);
-    let row = shown.iter().find(|s| s.key == "status_bar.off").unwrap();
-    assert_eq!(row.value, "[disk.sh, \"my disk.py\"]");
-    for bad in ["disk.sh", "[a/b]", "[{}]"] {
-        let parsed = parse(&format!("status_bar: {{ off: {bad} }}\n"));
-        assert_eq!(parsed.diagnostics.len(), 1, "{bad}");
-        assert!(parsed.config.unwrap().status_bar.off.is_empty());
-    }
+    let value = |key| &shown.iter().find(|s| s.key == key).unwrap().value;
+    assert_eq!(
+        value("status_bar.left"),
+        "[agents, \"my disk.py\", ./clock]"
+    );
+    assert_eq!(value("status_bar.right"), "[update, usage]");
+    let not_a_list = parse("status_bar: { left: agents }\n");
+    assert_eq!(
+        rendered(&not_a_list),
+        ["config.yaml:1: status_bar.left: expected a list, not a scalar"]
+    );
+    assert!(not_a_list.config.unwrap().status_bar.layout().is_default());
+}
+
+#[test]
+fn a_wrong_name_in_the_status_bar_costs_only_itself() {
+    let parsed = parse(
+        "status_bar:\n  left:\n    - agents\n    - memroy\n    - a/b.sh\n    - disk.sh\n    \
+         - agents\n  right:\n    - usage\n    - disk.sh\n    - [x]\n",
+    );
+    let layout = parsed.config.as_ref().unwrap().status_bar.layout();
+    let names = |side: &[BarEntry]| show_entries(side);
+    assert_eq!(names(&layout.left), "[agents, disk.sh]");
+    assert_eq!(names(&layout.right), "[usage]");
+    assert_eq!(parsed.source("status_bar.left"), Source::File);
+    let problems = rendered(&parsed);
+    assert_eq!(problems.len(), 5, "{problems:#?}");
+    assert!(problems[0].starts_with(
+        "config.yaml:4: status_bar.left: nothing is called \"memroy\": Chasm's own are connection,"
+    ));
+    assert!(problems[1].starts_with("config.yaml:5: status_bar.left: \"a/b.sh\" isn't"));
+    assert_eq!(
+        problems[2],
+        "config.yaml:7: status_bar.left: agents is already in status_bar.left"
+    );
+    assert_eq!(
+        problems[3],
+        "config.yaml:10: status_bar.right: disk.sh is already in status_bar.left"
+    );
+    assert!(problems[4].starts_with("config.yaml:11: status_bar.right: expected a name such as"));
+
+    // A channel's list replaces the file's for its side.
+    let parsed = parse(
+        "status_bar: { left: [a.sh], right: [b.sh] }\nchannels:\n  dev-x:\n    status_bar: { right: [a.sh] }\n",
+    );
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:4: channels.dev-x.status_bar.right: a.sh is already in status_bar.left"]
+    );
 }
 
 #[test]

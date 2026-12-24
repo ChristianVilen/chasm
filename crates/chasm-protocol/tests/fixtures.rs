@@ -456,6 +456,8 @@ fn fixtures_cover_every_variant() {
             variants::<chasm_protocol::StatusItemState>(),
         ),
         ("StatusItemAct", variants::<chasm_protocol::StatusItemAct>()),
+        ("BarMove", variants::<model::config::BarMove>()),
+        ("BarSide", variants::<model::config::BarSide>()),
         ("Shape", variants::<model::status_bar::Shape>()),
         ("Art", variants::<model::status_bar::Art>()),
         // `Area` and `Start`, the defaults, are never written.

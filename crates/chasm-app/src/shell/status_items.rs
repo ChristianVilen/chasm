@@ -1,17 +1,26 @@
-//! The user's own status bar items: bringing them up to date with chasmd,
-//! and what a click, their menu and a broken one's card ask for.
+//! What is in the status bar: bringing the user's own items up to date with
+//! chasmd, and what a click, a menu and a broken item's card ask for.
 
+use chasm_config::{BarEntry, BarMove};
 use chasm_protocol::StatusItemAct;
 
 use super::*;
 use crate::sidebar::menu::StatusPick;
-use crate::status_bar::items::{Asked, Failure};
+use crate::status_bar::bar::{Asked, Failure};
+use crate::status_bar::label;
 
-/// An action on an item on its way to chasmd, and the item's name.
+/// An action on its way to chasmd, and what the thing in the bar it is
+/// about is called.
 pub(super) struct StatusActing {
     id: ActionId,
     name: String,
-    act: StatusItemAct,
+    act: Act,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Item(StatusItemAct),
+    TurnOff,
 }
 
 /// The most of a program's stderr a prompt quotes, in characters.
@@ -45,55 +54,76 @@ impl Shell {
             return;
         };
         let connected = hub.state().connected();
-        if self.status_items.read(cx).has(rows, connected) {
+        if self.status_bar.read(cx).has(rows, connected) {
             return;
         }
         let rows = rows.clone();
-        self.status_items
-            .update(cx, |items, cx| items.set(&rows, connected, cx));
+        self.status_bar
+            .update(cx, |bar, cx| bar.set_items(&rows, connected, cx));
     }
 
-    pub(super) fn status_item_asked(&mut self, asked: &Asked, cx: &mut Context<Self>) {
+    pub(super) fn status_bar_asked(&mut self, asked: &Asked, cx: &mut Context<Self>) {
         match asked {
             Asked::Act { file, act } => self.act_on_status_item(file, act.clone(), cx),
-            Asked::Menu { file, at } => {
-                self.open_menu_at(MenuTarget::StatusItem(file.clone()), *at, cx)
+            Asked::Menu { entry, at } => {
+                self.open_menu_at(MenuTarget::StatusBar(entry.clone()), *at, cx)
             }
             Asked::Fix(failure) => self.ask_to_fix(failure, cx),
         }
     }
 
-    pub(super) fn status_item_picked(
+    pub(super) fn status_bar_picked(
         &mut self,
-        file: &str,
+        entry: BarEntry,
         pick: StatusPick,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match pick {
-            StatusPick::Open => {
-                let row = self.status_items.read(cx).row(file);
+        match (pick, entry.program()) {
+            (StatusPick::Open, Some(file)) => {
+                let row = self.status_bar.read(cx).row(file);
                 if let Some(path) = row.map(|r| r.path.clone()) {
                     self.edit_file(path.into(), None, None, cx);
                 }
             }
-            StatusPick::Restart => self.act_on_status_item(file, StatusItemAct::Restart {}, cx),
-            StatusPick::TurnOff => {
-                self.act_on_status_item(file, StatusItemAct::Switch { on: false }, cx)
+            (StatusPick::Restart, Some(file)) => {
+                self.act_on_status_item(file, StatusItemAct::Restart {}, cx)
+            }
+            (StatusPick::Open | StatusPick::Restart, None) => {}
+            (StatusPick::TurnOff, _) => {
+                let action = Action::ArrangeStatusBar {
+                    entry: entry.clone(),
+                    to: BarMove::Hide {},
+                };
+                self.act_on_status_bar(&entry, action, Act::TurnOff, cx)
+            }
+            (StatusPick::Settings, _) => {
+                self.open_settings_at(crate::settings::Section::StatusBar, window, cx)
             }
         }
     }
 
     fn act_on_status_item(&mut self, file: &str, act: StatusItemAct, cx: &mut Context<Self>) {
+        let action = Action::StatusItem {
+            file: file.to_owned(),
+            act: act.clone(),
+        };
+        let entry = BarEntry::Program(file.to_owned());
+        self.act_on_status_bar(&entry, action, Act::Item(act), cx)
+    }
+
+    fn act_on_status_bar(
+        &mut self,
+        entry: &BarEntry,
+        action: Action,
+        act: Act,
+        cx: &mut Context<Self>,
+    ) {
         if !self.hub.read(cx).state().connected() {
             return self.hint("chasmd isn't connected.", cx);
         }
-        let row = self.status_items.read(cx).row(file);
-        let name = row.map_or(file, |r| r.name()).to_owned();
-        let file = file.to_owned();
-        let asked = act.clone();
-        let id = (self.hub).update(cx, |hub, _| {
-            hub.act(Action::StatusItem { file, act: asked })
-        });
+        let name = label(entry);
+        let id = (self.hub).update(cx, |hub, _| hub.act(action));
         self.status_acting.push(StatusActing { id, name, act });
     }
 
@@ -106,17 +136,18 @@ impl Shell {
         match &acked.result {
             ActResult::Rejected { reason } => {
                 let what = match act {
-                    StatusItemAct::Click { .. } => format!("{name} didn't get the click"),
-                    StatusItemAct::Restart {} => format!("Couldn't restart {name}"),
-                    StatusItemAct::Switch { on: true } => format!("Couldn't turn on {name}"),
-                    StatusItemAct::Switch { on: false } => format!("Couldn't turn off {name}"),
-                    StatusItemAct::Remove {} => format!("Couldn't remove {name}"),
+                    Act::Item(StatusItemAct::Click { .. }) => {
+                        format!("{name} didn't get the click")
+                    }
+                    Act::Item(StatusItemAct::Restart {}) => format!("Couldn't restart {name}"),
+                    Act::Item(StatusItemAct::Remove {}) => format!("Couldn't remove {name}"),
+                    Act::TurnOff => format!("Couldn't turn off {name}"),
                 };
                 self.notice = Some(Notice::Failed(format!("{what}: {}", describe(reason))));
                 cx.notify();
             }
             // It is gone from the bar, and this says from where it returns.
-            ActResult::Done { .. } if act == StatusItemAct::Switch { on: false } => {
+            ActResult::Done { .. } if act == Act::TurnOff => {
                 self.toast(
                     format!("Turned off {name}. Turn it on again in Settings."),
                     None,
@@ -157,7 +188,7 @@ impl Shell {
         let key = &event.keystroke;
         if key.key == "escape"
             && !key.modifiers.modified()
-            && self.status_items.update(cx, |items, cx| items.escape(cx))
+            && self.status_bar.update(cx, |bar, cx| bar.escape(cx))
         {
             cx.stop_propagation();
         }
@@ -169,6 +200,7 @@ mod tests {
     use std::cell::Cell;
 
     use chasm_client::Event;
+    use chasm_config::BarLayout;
     use chasm_model::status_bar::read;
     use chasm_protocol::{
         Op, ServerMsg, StatusItemRow, StatusItemState, SubId, Topic, TopicSnapshot,
@@ -206,12 +238,17 @@ mod tests {
         }
     }
 
-    /// A connected shell whose status bar items are `rows`.
+    /// A connected shell whose status bar items are `rows`, at the left of
+    /// the bar after what is there usually.
     fn shell_with(
         cx: &mut TestAppContext,
         rows: Vec<StatusItemRow>,
     ) -> (Entity<Shell>, &mut VisualTestContext) {
         let (shell, cx) = mount(cx);
+        let listed = rows.iter().map(|row| BarEntry::Program(row.file.clone()));
+        let mut layout = BarLayout::default();
+        layout.left.extend(listed);
+        arrange(&shell, layout, cx);
         let hub = shell.read_with(cx, |s, _| s.hub.clone());
         let index = hub.read_with(cx, |h, _| h.handle(&Topic::Index {}).unwrap());
         let handle = hub.read_with(cx, |h, _| h.handle(&Topic::StatusBar {}).unwrap());
@@ -238,6 +275,27 @@ mod tests {
         (shell, cx)
     }
 
+    fn arrange(shell: &Entity<Shell>, layout: BarLayout, cx: &mut VisualTestContext) {
+        shell.update(cx, |shell, cx| {
+            shell.bar_layout = layout;
+            shell.refresh_status(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn layout(left: &str, right: &str) -> BarLayout {
+        let side = |names: &str| {
+            names
+                .split_whitespace()
+                .map(|n| n.parse().unwrap())
+                .collect()
+        };
+        BarLayout {
+            left: side(left),
+            right: side(right),
+        }
+    }
+
     fn change(shell: &Entity<Shell>, seq: u64, row: StatusItemRow, cx: &mut VisualTestContext) {
         let hub = shell.read_with(cx, |s, _| s.hub.clone());
         let handle = hub.read_with(cx, |h, _| h.handle(&Topic::StatusBar {}).unwrap());
@@ -261,13 +319,67 @@ mod tests {
     }
 
     #[gpui::test]
-    fn without_anything_to_show_the_bar_makes_no_room(cx: &mut TestAppContext) {
+    fn an_item_shows_while_it_has_something_to_say_and_is_listed(cx: &mut TestAppContext) {
         let (shell, cx) = shell_with(cx, vec![item("quiet.sh", r#"{"bar": []}"#)]);
-        shell.read_with(cx, |s, cx| assert!(!s.status_bar.read(cx).has_items()));
         assert!(cx.debug_bounds("status-item-quiet.sh").is_none());
         change(&shell, 1, item("quiet.sh", r#"{"bar": ["9 GB"]}"#), cx);
-        shell.read_with(cx, |s, cx| assert!(s.status_bar.read(cx).has_items()));
         assert!(cx.debug_bounds("status-item-quiet.sh").is_some());
+        arrange(&shell, BarLayout::default(), cx);
+        assert!(cx.debug_bounds("status-item-quiet.sh").is_none());
+    }
+
+    #[gpui::test]
+    fn what_is_in_the_bar_stands_as_the_config_lists_it(cx: &mut TestAppContext) {
+        let rows = ["a.sh", "b.sh", "c.sh"].map(|file| item(file, r#"{"bar": ["item"]}"#));
+        let (shell, cx) = shell_with(cx, rows.into());
+        let order = |cx: &mut VisualTestContext| {
+            let mut found: Vec<_> = [
+                "status-part-connection",
+                "status-part-agents",
+                "status-item-a.sh",
+                "status-item-b.sh",
+                "status-item-c.sh",
+            ]
+            .into_iter()
+            .filter_map(|name| Some((cx.debug_bounds(name)?, name)))
+            .collect();
+            found.sort_by(|a, b| a.0.left().partial_cmp(&b.0.left()).unwrap());
+            found
+        };
+        let names = |found: &[(gpui::Bounds<gpui::Pixels>, &'static str)]| {
+            found.iter().map(|(_, name)| *name).collect::<Vec<_>>()
+        };
+        arrange(&shell, layout("c.sh agents a.sh", "b.sh connection"), cx);
+        let found = order(cx);
+        assert_eq!(
+            names(&found),
+            [
+                "status-item-c.sh",
+                "status-part-agents",
+                "status-item-a.sh",
+                "status-item-b.sh",
+                "status-part-connection"
+            ]
+        );
+        // As far from the window's one side as from the other.
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let ends = (found[0].0.left(), width - found[4].0.right());
+        assert!((ends.0 - ends.1).abs() <= px(1.), "{ends:?}");
+        assert!(found[2].0.right() + px(100.) < found[3].0.left());
+
+        // A lost connection shows though the config doesn't list it.
+        arrange(&shell, layout("a.sh", ""), cx);
+        assert_eq!(names(&order(cx)), ["status-item-a.sh"]);
+        let hub = shell.read_with(cx, |s, _| s.hub.clone());
+        hub.update(cx, |hub, cx| {
+            let gone = Event::State(chasm_client::ConnState::Disconnected);
+            hub.apply_events(vec![gone], cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            names(&order(cx)),
+            ["status-part-connection", "status-item-a.sh"]
+        );
     }
 
     #[gpui::test]
@@ -283,8 +395,8 @@ mod tests {
         cx.run_until_parked();
         let drawn = |cx: &mut VisualTestContext| {
             shell.read_with(cx, |s, cx| {
-                let items = s.status_items.read(cx);
-                let [a, load, z] = ["a.sh", "load.py", "z.sh"].map(|f| items.renders(f));
+                let bar = s.status_bar.read(cx);
+                let [a, load, z] = ["a.sh", "load.py", "z.sh"].map(|f| bar.renders(f));
                 (BAR.with(Cell::get), a, z, load)
             })
         };
@@ -451,16 +563,52 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_right_click_offers_three_things(cx: &mut TestAppContext) {
+    fn a_right_click_turns_off_what_it_is_on(cx: &mut TestAppContext) {
         let (shell, cx) = shell_with(cx, vec![item("buildbox.py", r#"{"bar": ["x"]}"#)]);
-        let at = cx.debug_bounds("status-item-buildbox.py").unwrap().center();
-        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
-        cx.run_until_parked();
+        for (on, expected) in [
+            (
+                "status-item-buildbox.py",
+                &[
+                    "Open program",
+                    "Restart",
+                    "Turn off",
+                    "",
+                    "Status bar settings",
+                ][..],
+            ),
+            (
+                "status-part-connection",
+                &["Turn off", "", "Status bar settings"],
+            ),
+        ] {
+            let at = cx.debug_bounds(on).unwrap().center();
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+            cx.run_until_parked();
+            shell.update(cx, |shell, cx| {
+                let menu = shell.menu.take().expect("no menu");
+                let items = shell.menu_items(&menu, cx).unwrap();
+                let labels: Vec<_> = items.iter().map(|i| i.label.to_string()).collect();
+                assert_eq!(labels, expected);
+            });
+        }
         shell.update(cx, |shell, cx| {
-            let menu = shell.menu.as_ref().expect("no menu");
-            let items = shell.menu_items(menu, cx).unwrap();
-            let labels: Vec<_> = items.iter().map(|i| i.label.to_string()).collect();
-            assert_eq!(labels, ["Open program", "Restart", "Turn off"]);
+            let entry = BarEntry::Part(chasm_config::BarPart::Connection);
+            let action = Action::ArrangeStatusBar {
+                entry: entry.clone(),
+                to: BarMove::Hide {},
+            };
+            shell.act_on_status_bar(&entry, action, Act::TurnOff, cx);
+            let acked = Acked {
+                id: shell.status_acting[0].id,
+                result: ActResult::Rejected {
+                    reason: Rejection::CannotWriteConfig {
+                        reason: "no room".into(),
+                    },
+                },
+            };
+            assert!(shell.status_item_acked(&acked, cx));
+            let said = shell.notice.clone().map(Notice::into_text);
+            assert!(said.unwrap().starts_with("Couldn't turn off Connection: "));
         });
     }
 

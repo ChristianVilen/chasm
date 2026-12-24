@@ -68,9 +68,29 @@ fn items_complete_from_the_folder() {
     for file in ["buildbox.py", "disk", "leaf.svg", ".hidden", "disk~"] {
         std::fs::write(folder.join(file), "").unwrap();
     }
-    let out = command(home.path(), &["--", "chasm", "statusbar", "check", ""])
-        .env("COMPLETE", "fish")
-        .output()
-        .unwrap();
-    assert_eq!(text(&out), "exit Some(0)\nbuildbox.py\ndisk\n");
+    let complete = |line: &[&str]| {
+        let args = [&["--", "chasm", "statusbar"], line].concat();
+        let mut chasm = command(home.path(), &args);
+        text(&chasm.env("COMPLETE", "fish").output().unwrap())
+    };
+    let programs = "exit Some(0)\nbuildbox.py\ndisk\n";
+    assert_eq!(complete(&["check", ""]), programs);
+    // Chasm's own can be put in the bar and taken out.
+    let out = complete(&["off", ""]);
+    let names: Vec<_> = (out.lines().skip(1))
+        .map(|line| line.split('\t').next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "connection",
+            "agents",
+            "memory",
+            "pull_request",
+            "update",
+            "usage",
+            "buildbox.py",
+            "disk"
+        ]
+    );
 }

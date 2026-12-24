@@ -3,6 +3,7 @@ use std::io::BufReader;
 use std::os::unix::fs::PermissionsExt;
 
 use chasm_core::ipc::IpcStream;
+use chasm_model::config::BarSide;
 use chasm_model::status_bar::{Shape, words};
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{ServerMsg, wire};
@@ -54,8 +55,12 @@ impl Bar {
         self.home.path().join("statusbar")
     }
 
-    /// Saves `text` as a file of the folder, replacing it whole.
+    /// Saves `text` as a file of the folder, replacing it whole, and lists
+    /// it for the bar if it is new.
     fn save(&self, file: &str, text: &str, mode: u32) {
+        if !self.folder().join(file).exists() {
+            self.arrange(file, BarMove::Show { side: None });
+        }
         fs::create_dir_all(self.folder()).unwrap();
         let temp = self.home.path().join("saving");
         fs::write(&temp, text).unwrap();
@@ -67,9 +72,14 @@ impl Bar {
         self.save(file, &format!("#!/bin/sh\n{text}\n"), 0o755);
     }
 
-    fn off(&self, files: &str) {
-        let text = format!("status_bar:\n  off: [{files}]\n");
-        fs::write(self.home.path().join("config.yaml"), text).unwrap();
+    /// Moves `file` in the config's status bar.
+    fn arrange(&self, file: &str, to: BarMove) {
+        let path = self.home.path().join("config.yaml");
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let entry = BarEntry::Program(file.to_owned());
+        let text =
+            chasm_config::with_status_bar(&text, "test-items", self.home.path(), &entry, &to);
+        fs::write(path, text.unwrap()).unwrap();
         self.settings.reload();
         self.bar.look();
     }
@@ -339,7 +349,7 @@ fn a_program_ends_with_chasmd() {
 }
 
 #[test]
-fn an_edit_a_restart_the_switch_and_a_removal_each_end_the_program() {
+fn an_edit_a_restart_leaving_the_bar_and_a_removal_each_end_the_program() {
     let bar = Bar::new();
     let home = bar.home.path().to_owned();
     bar.program("disk.sh", &leaving_one(&home, "one"));
@@ -367,7 +377,7 @@ fn an_edit_a_restart_the_switch_and_a_removal_each_end_the_program() {
     gone(pids);
     pids = new;
 
-    bar.off("other.py, disk.sh");
+    bar.arrange("disk.sh", BarMove::Hide {});
     client.wait("it to be off", |c| {
         c.row("disk.sh").state == StatusItemState::Off {}
     });
@@ -375,7 +385,8 @@ fn an_edit_a_restart_the_switch_and_a_removal_each_end_the_program() {
     gone(pids);
     assert!(bar.restart("disk.sh").is_err());
     assert!(bar.click("disk.sh", "x").is_err());
-    bar.off("other.py");
+    let right = Some(BarSide::Right);
+    bar.arrange("disk.sh", BarMove::Show { side: right });
     client.wait_shows("disk.sh", "two");
     pids = [bar.pid("pid"), bar.pid("child")];
 
@@ -403,6 +414,7 @@ fn a_folder_made_later_is_found_and_only_programs_in_it_are_items() {
     bar.save("helper.py", "import json\n", 0o644);
     fs::create_dir(bar.folder().join("data")).unwrap();
     std::os::unix::fs::symlink("up.sh", bar.folder().join("link")).unwrap();
+    bar.arrange("link", BarMove::Show { side: None });
     bar.save(
         "forgot.sh",
         "#!/bin/sh\necho '{\"bar\": [\"yes\"]}'; exec sleep 600\n",

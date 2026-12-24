@@ -116,6 +116,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::AddProjectRoot { .. }
         | Action::RemoveProjectRoot { .. }
         | Action::StatusItem { .. }
+        | Action::ArrangeStatusBar { .. }
         | Action::RecheckHarnesses {}
         | Action::Layout(_) => ActionTarget::Global,
     }
@@ -197,6 +198,9 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         }
         Action::StatusItem { .. } => Route::Detached(|shared, _, action| {
             crate::status_bar::act(shared, action).map(|()| None)
+        }),
+        Action::ArrangeStatusBar { .. } => Route::Detached(|shared, _, action| {
+            crate::status_bar::arrange(shared, action).map(|()| None)
         }),
         Action::RecheckHarnesses {} => Route::Detached(|shared, _, _| {
             crate::harness::recheck_logins(shared);

@@ -1,6 +1,8 @@
-//! The Status bar section's list of the user's own items: one line for
-//! each program in the `statusbar` folder, with how its item looks now,
-//! how the program is doing, a switch, and a menu.
+//! The Status bar section's list of what stands in the bar: a line for each
+//! of Chasm's own parts and of the programs in the `statusbar` folder, those
+//! at the bar's left, those at its right and those not in it. A line has a
+//! switch and moves by dragging; a program's also says how its item looks
+//! now and how the program is doing, and has a menu.
 //!
 //! Programs run while something holds [`Topic::StatusBar`], so the page
 //! holds it only while the section shows.
@@ -9,27 +11,29 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chasm_client::View;
-use chasm_config::Setting;
+use chasm_config::{BarEntry, BarLayout, BarMove, BarPart, BarSide};
 use chasm_model::status_bar::words;
 use chasm_protocol::{
     ActResult, Action, AppConfig, StatusItemAct, StatusItemRow, StatusItemState, Topic,
 };
+use chasm_ui::fade::Hover;
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FontWeight, Global, IntoElement, RenderOnce, Rgba,
-    SharedString, Subscription, Task, Window, canvas, div, prelude::*,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Global, IntoElement, RenderOnce,
+    Rgba, SharedString, Stateful, Subscription, Task, Window, canvas, div, prelude::*,
 };
 
-use super::{Away, SettingsEvent, SettingsPage, button, group_heading, lock_reason, stop, toggle};
+use super::{Away, SettingsEvent, SettingsPage, button, lock_reason, problem, stop, toggle};
 use crate::dev_control::maybe_target;
 use crate::icons::{Icon, icon};
+use crate::status_bar::label;
 use crate::status_bar::pieces::{PictureView, Place};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Lease, SyncHub};
 
-/// The list of programs that are switched off.
-const OFF: &str = "status_bar.off";
+/// The settings the list writes.
+pub(super) const KEYS: &[&str] = &["status_bar.left", "status_bar.right"];
 
 const ABOUT: &str = "Small programs that show anything you like in the status bar: whether a server is up, how full a disk is, how far a long job has come. An agent can write one for you.";
 
@@ -114,115 +118,138 @@ fn changes_in(states: impl Iterator<Item = StatusItemState>, now: i64) -> Option
         .map(|ms| Duration::from_millis(ms.unsigned_abs()))
 }
 
-/// The switches the user has flipped and chasmd hasn't followed yet, by
-/// file. One change of an item is on its way at a time, as chasmd may
-/// finish two in either order, and the last click is sent once it is
-/// answered. Kept apart from the page, which may close before that.
+/// What one of Chasm's own parts shows.
+fn about(part: BarPart) -> &'static str {
+    match part {
+        BarPart::Connection => "The connection to chasmd. A lost one always shows.",
+        BarPart::Agents => "How many agents are live",
+        BarPart::Memory => "What Chasm and its agents use",
+        BarPart::PullRequest => "The pull request of the worktree you are in",
+        BarPart::Update => "Shows when there is a new version",
+        BarPart::Usage => "How much of each provider's plan is used",
+    }
+}
+
+/// Where `entry` goes when it takes the place `at` on `side`, counted
+/// without it.
+fn to_place(layout: &BarLayout, entry: &BarEntry, side: BarSide, at: usize) -> BarMove {
+    let mut others = layout.side(side).iter().filter(|e| *e != entry);
+    BarMove::To {
+        side,
+        before: others.nth(at).cloned(),
+    }
+}
+
+/// Where a step up, or down, takes the entry at `at` on `side`: to its
+/// neighbour's place, and from the end of a side into the other.
+fn step(layout: &BarLayout, side: BarSide, at: usize, down: bool) -> Option<BarMove> {
+    let entry = &layout.side(side)[at];
+    let to = |side, at| Some(to_place(layout, entry, side, at));
+    match (side, down) {
+        (_, false) if at > 0 => to(side, at - 1),
+        (_, true) if at + 1 < layout.side(side).len() => to(side, at + 1),
+        (BarSide::Left, true) => to(BarSide::Right, 0),
+        (BarSide::Right, false) => to(BarSide::Left, layout.left.len()),
+        _ => None,
+    }
+}
+
+/// A line while it is dragged to another place.
+#[derive(Clone)]
+struct EntryDrag(BarEntry);
+
+/// The moves the user has made that the config may not say yet, in their
+/// order. One is on its way at a time, as chasmd may finish two in either
+/// order. Kept apart from the page, which may close before that.
 #[derive(Default)]
-struct Switches {
-    changing: HashMap<String, Change>,
-    refused: HashMap<String, String>,
+struct Moves {
+    all: Vec<(BarEntry, BarMove)>,
+    /// How many of them chasmd has made.
+    made: usize,
+    sending: bool,
+    refused: HashMap<BarEntry, String>,
 }
 
-struct Change {
-    /// What the last click asked for.
-    want: bool,
-    /// What chasmd was asked for last.
-    sent: bool,
-    /// chasmd did what it was asked; the item's state will say so.
-    done: bool,
-}
+struct GlobalMoves(Entity<Moves>);
 
-struct GlobalSwitches(Entity<Switches>);
+impl Global for GlobalMoves {}
 
-impl Global for GlobalSwitches {}
-
-/// How long after chasmd did what it was asked the items may still say
+/// How long after chasmd did what it was asked the config may still say
 /// otherwise.
 pub(crate) const SETTLE: Duration = Duration::from_secs(3);
 
-impl Switches {
+impl Moves {
     fn global(cx: &mut App) -> Entity<Self> {
-        if let Some(global) = cx.try_global::<GlobalSwitches>() {
+        if let Some(global) = cx.try_global::<GlobalMoves>() {
             return global.0.clone();
         }
-        let switches = cx.new(|_| Self::default());
-        cx.set_global(GlobalSwitches(switches.clone()));
-        switches
+        let moves = cx.new(|_| Self::default());
+        cx.set_global(GlobalMoves(moves.clone()));
+        moves
     }
 
     fn read(cx: &App) -> Option<&Self> {
-        (cx.try_global::<GlobalSwitches>()).map(|global| global.0.read(cx))
+        (cx.try_global::<GlobalMoves>()).map(|global| global.0.read(cx))
     }
 
-    fn flip(&mut self, file: String, on: bool, cx: &mut Context<Self>) {
-        self.refused.remove(&file);
-        match self.changing.get_mut(&file) {
-            Some(change) if !change.done => change.want = on,
-            _ => self.send(file, on, cx),
+    /// `layout`, the config's, with the user's moves. One it has already is
+    /// made again to no effect.
+    fn over(&self, layout: &BarLayout) -> BarLayout {
+        (self.all.iter()).fold(layout.clone(), |layout, (entry, to)| {
+            layout.moved(entry, to)
+        })
+    }
+
+    fn make(&mut self, entry: BarEntry, to: BarMove, cx: &mut Context<Self>) {
+        self.refused.remove(&entry);
+        self.all.push((entry, to));
+        if !self.sending {
+            self.send(cx);
         }
         cx.notify();
     }
 
-    fn send(&mut self, file: String, on: bool, cx: &mut Context<Self>) {
-        let change = Change {
-            want: on,
-            sent: on,
-            done: false,
+    /// Sends the first chasmd hasn't made.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let Some((entry, to)) = self.all.get(self.made).cloned() else {
+            return;
         };
-        self.changing.insert(file.clone(), change);
-        let action = Action::StatusItem {
-            file: file.clone(),
-            act: StatusItemAct::Switch { on },
-        };
+        self.sending = true;
         let this = cx.weak_entity();
         SyncHub::global(cx).update(cx, |hub, _| {
-            hub.act_then(action, this, move |this, _, result, cx| {
-                this.answered(file, result, cx)
+            let action = Action::ArrangeStatusBar { entry, to };
+            hub.act_then(action, this, |this, _, result, cx| {
+                this.answered(result, cx)
             })
         });
     }
 
-    fn answered(&mut self, file: String, result: ActResult, cx: &mut Context<Self>) {
-        let Some(change) = self.changing.get_mut(&file) else {
-            return;
-        };
-        if change.want != change.sent {
-            let want = change.want;
-            return self.send(file, want, cx);
-        }
+    fn answered(&mut self, result: ActResult, cx: &mut Context<Self>) {
+        self.sending = false;
         match result {
             ActResult::Rejected { reason } => {
-                self.changing.remove(&file);
+                let (entry, _) = self.all.remove(self.made);
                 let why = crate::actions::draft::describe(&reason);
-                self.refused.insert(file, why);
+                self.refused.insert(entry, why);
             }
-            ActResult::Done { .. } => {
-                change.done = true;
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(SETTLE).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.changing.get(&file).is_some_and(|c| c.done) {
-                            this.changing.remove(&file);
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
+            ActResult::Done { .. } => self.made += 1,
         }
+        self.send(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let _ = this.update(cx, |this, cx| this.settle(cx));
+        })
+        .detach();
         cx.notify();
     }
 
-    /// Lets go of the switches chasmd has followed, now that the items
-    /// are as `lines` says.
-    fn settle(&mut self, lines: &[Line]) {
-        self.changing.retain(|file, change| {
-            let on = (lines.iter().find(|l| l.file == *file))
-                .map(|l| !matches!(l.state, StatusItemState::Off {}));
-            !(change.done && on.is_none_or(|on| on == change.want))
-        });
-        (self.refused).retain(|file, _| lines.iter().any(|l| l.file == *file));
+    /// Lets go of the moves once chasmd has made them all.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        if self.made == self.all.len() && self.made > 0 {
+            self.all.clear();
+            self.made = 0;
+            cx.notify();
+        }
     }
 }
 
@@ -396,9 +423,9 @@ impl SettingsPage {
         let lease = (self.hub).update(cx, |hub, cx| hub.acquire(Topic::StatusBar {}, cx));
         let follow = cx.observe(lease.cell(), |this, _, cx| this.read_items(cx));
         self.items.lease = Some((lease, follow));
-        let switches = Switches::global(cx);
-        if self.follows_switches.is_none() {
-            self.follows_switches = Some(cx.observe(&switches, |_, _, cx| cx.notify()));
+        let moves = Moves::global(cx);
+        if self.follows_moves.is_none() {
+            self.follows_moves = Some(cx.observe(&moves, |_, _, cx| cx.notify()));
         }
         self.read_items(cx);
     }
@@ -438,7 +465,6 @@ impl SettingsPage {
         self.items.refused.retain(|file, _| has(file));
         self.items.menu.take_if(|file| !has(file));
         let lines: Vec<Line> = rows.iter().map(Line::of).collect();
-        Switches::global(cx).update(cx, |switches, _| switches.settle(&lines));
         if self.items.lines.as_ref() != Some(&lines) {
             self.items.lines = Some(lines);
             self.tick_items(cx);
@@ -497,89 +523,394 @@ impl SettingsPage {
         });
     }
 
-    /// The user's own items, or without any, what they are and how to get
-    /// one.
-    pub(super) fn status_items(
+    /// Takes in a config that may say what the user has moved.
+    pub(super) fn bar_settled(cx: &mut Context<Self>) {
+        if cx.has_global::<GlobalMoves>() {
+            Moves::global(cx).update(cx, |moves, cx| moves.settle(cx));
+        }
+    }
+
+    /// What is in the bar and what could be, with the way to get more.
+    pub(super) fn status_bar(
         &self,
         config: &AppConfig,
         away: Option<Away>,
         cx: &Context<Self>,
     ) -> Div {
-        let setting = config.settings.iter().find(|s| s.key == OFF);
-        let body = div().flex().flex_col();
-        let body = match self.items.lines.as_deref() {
-            // Nothing is said of the items until chasmd has.
-            None => body,
-            Some([]) => body.child(
+        let moves = Moves::read(cx);
+        let layout =
+            moves.map_or_else(|| config.status_bar.clone(), |m| m.over(&config.status_bar));
+        let settings = |key: &&str| config.settings.iter().find(|s| s.key == **key);
+        let locked = (KEYS.iter().filter_map(settings))
+            .find_map(|setting| lock_reason(away, setting))
+            .or_else(|| {
+                away.map(|away| match away {
+                    Away::Daemon => "chasmd isn't connected.",
+                    Away::File => "config.yaml doesn't read. Fix the file first.",
+                })
+            });
+        let page = Page {
+            layout: &layout,
+            locked,
+            away,
+        };
+        let programs = self.items.lines.iter().flatten();
+        let unlisted: Vec<BarEntry> = (BarPart::ALL.into_iter().map(BarEntry::Part))
+            .chain(programs.map(|line| BarEntry::Program(line.file.clone())))
+            .filter(|entry| !layout.has(entry))
+            .collect();
+        let side = |side: BarSide, title| {
+            let entries = layout.side(side);
+            let lines = entries.iter().enumerate();
+            let lines = lines.map(|(at, entry)| self.bar_line(entry, Some((side, at)), &page, cx));
+            div()
+                .flex()
+                .flex_col()
+                .child(self.bar_heading(title, Some(side), &page, cx))
+                .children(lines)
+        };
+        let card = div()
+            .flex()
+            .flex_col()
+            .rounded(style::radius::R8)
+            .border_1()
+            .border_color(style::border())
+            .bg(style::panel_low())
+            .child(side(BarSide::Left, "LEFT"))
+            .child(
+                side(BarSide::Right, "RIGHT")
+                    .border_t_1()
+                    .border_color(style::border()),
+            )
+            .when(!unlisted.is_empty(), |d| {
+                let lines = unlisted.iter().map(|e| self.bar_line(e, None, &page, cx));
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .border_t_1()
+                        .border_color(style::border())
+                        .child(self.bar_heading("NOT IN THE BAR", None, &page, cx))
+                        .children(lines),
+                )
+            });
+        // The settings the file sets or has wrong, each with its place in
+        // the file and Reset.
+        let written = KEYS.iter().filter_map(|&key| {
+            let setting = config.settings.iter().find(|s| s.key == key)?;
+            let resets = lock_reason(away, setting).is_none();
+            let loud = !self.quiet(key, setting, config);
+            loud.then(|| self.key_line(key, setting, config, resets, cx))
+        });
+        let note = |text: String| {
+            div()
+                .ty(style::ty::CAPTION)
+                .text_color(style::fail())
+                .child(SharedString::from(text))
+        };
+        let problems = KEYS.iter().filter_map(|&key| {
+            let d = problem(&config.diagnostics, key)?;
+            Some(note(match d.line {
+                Some(line) => format!("Line {line}: {}", d.message),
+                None => d.message.clone(),
+            }))
+        });
+        let refused = KEYS.iter().filter_map(|&key| {
+            let why = self.refused_for(key)?;
+            Some(note(format!("Not written: {why}")))
+        });
+        let own = (self.items.lines.as_ref()).map(|lines| self.own_items(lines.is_empty(), cx));
+        div()
+            .flex()
+            .flex_col()
+            .child(
                 div()
-                    .max_w(style::r(460.))
+                    .pb(style::r(10.))
+                    .max_w(style::r(520.))
+                    .ty(style::ty::LABEL)
+                    .text_color(style::muted())
+                    .child("What stands at either end of the bar, in this order. Drag to reorder."),
+            )
+            .child(card)
+            .child(
+                div()
                     .pt(style::r(6.))
                     .flex()
                     .flex_col()
-                    .gap(style::r(6.))
-                    .ty(style::ty::LABEL)
-                    .text_color(style::muted())
-                    .child(ABOUT)
-                    .child(EXAMPLE),
-            ),
-            Some(lines) => {
-                let last = lines.len() - 1;
-                body.children(lines.iter().enumerate().map(|(at, line)| {
-                    self.item_line(line, setting, away, cx)
-                        .when(at < last, |d| d.border_b_1())
-                }))
-            }
-        };
-        let ask =
-            div().pt(style::r(12.)).flex().child(
-                button("settings-item-ask", "Ask an agent")
-                    .debug_selector(|| "settings-item-ask".to_owned())
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                        cx.emit(SettingsEvent::AskForStatusItem)
-                    })),
-            );
-        body.when(self.items.lines.is_some(), |d| {
-            d.child(self.hold("status-ask", ask, cx))
-        })
+                    .gap(style::r(3.))
+                    .children(written)
+                    .children(problems)
+                    .children(refused),
+            )
+            .children(own)
     }
 
-    fn item_line(
+    /// How to get an item of one's own, and what that is for one who has
+    /// `none`.
+    fn own_items(&self, none: bool, cx: &Context<Self>) -> Div {
+        let ask = button("settings-item-ask", "Ask an agent")
+            .debug_selector(|| "settings-item-ask".to_owned())
+            .on_click(
+                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::AskForStatusItem)),
+            );
+        div()
+            .pt(style::r(10.))
+            .pb(style::r(14.))
+            .flex()
+            .flex_col()
+            .gap(style::r(10.))
+            .when(none, |d| {
+                d.child(
+                    div()
+                        .max_w(style::r(520.))
+                        .flex()
+                        .flex_col()
+                        .gap(style::r(6.))
+                        .ty(style::ty::LABEL)
+                        .text_color(style::muted())
+                        .child(
+                            div()
+                                .ty(style::ty::UI)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(style::text())
+                                .child("Add something of your own"),
+                        )
+                        .child(ABOUT)
+                        .child(EXAMPLE),
+                )
+            })
+            .child(self.hold("status-ask", div().flex().child(ask), cx))
+    }
+
+    /// The heading over the lines of `side`, or over those not in the bar.
+    /// A line dropped on it goes first there, or out of the bar.
+    fn bar_heading(
         &self,
-        line: &Line,
-        setting: Option<&Setting>,
-        away: Option<Away>,
+        title: &'static str,
+        side: Option<BarSide>,
+        page: &Page,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let layout = page.layout.clone();
+        let empty = side.is_some_and(|side| layout.side(side).is_empty());
+        div()
+            .id(title)
+            .h(style::r(26.))
+            .px(style::r(10.))
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .whitespace_nowrap()
+            .ty(style::ty::MICRO)
+            .text_color(style::faint())
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .when(empty, |d| d.child("Nothing"))
+            .when(page.locked.is_none(), |d| {
+                d.drag_over::<EntryDrag>(|s, _, _, _| s.bg(style::hover()))
+                    .on_drop(cx.listener(move |_, drag: &EntryDrag, _, cx| {
+                        let to = match side {
+                            Some(side) => to_place(&layout, &drag.0, side, 0),
+                            None => BarMove::Hide {},
+                        };
+                        make(&drag.0, to, cx);
+                    }))
+            })
+    }
+
+    /// The line of `entry`, which has the `place` in the bar.
+    fn bar_line(
+        &self,
+        entry: &BarEntry,
+        place: Option<(BarSide, usize)>,
+        page: &Page,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let name = entry.to_string();
+        let on = place.is_some();
+        let locked = page.locked;
+        let group = SharedString::from(format!("settings-bar-{name}"));
+        let line = (entry.program())
+            .and_then(|file| (self.items.lines.iter().flatten()).find(|l| l.file == file));
+        let flips = entry.clone();
+        let switch = toggle(&format!("bar-switch-{name}"), on, locked.is_some())
+            .when_some(locked, |d, why| {
+                d.tooltip(move |_, cx| crate::tooltip::text(why, cx))
+            })
+            .when(locked.is_none(), |d| {
+                d.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    let to = match on {
+                        true => BarMove::Hide {},
+                        false => BarMove::Show { side: None },
+                    };
+                    make(&flips, to, cx);
+                }))
+            });
+        let away = page.away == Some(Away::Daemon);
+        let drag = EntryDrag(entry.clone());
+        let (onto, layout) = (entry.clone(), page.layout.clone());
+        self.hold(&group, div().id(group.clone()), cx)
+            .debug_selector({
+                let group = group.clone();
+                move || group.to_string()
+            })
+            .children(maybe_target(|| group.clone()))
+            .group(group.clone())
+            .relative()
+            .py(style::r(8.))
+            .pl(style::r(4.))
+            .pr(style::r(10.))
+            .flex()
+            .items_start()
+            .gap(style::r(8.))
+            .border_t_1()
+            .border_color(style::border())
+            .child(Hover::probe(group.clone()))
+            .child(self.mover(&name, place, page, &group, cx))
+            .child(self.bar_line_about(entry, line, on, cx))
+            .child(
+                div()
+                    .flex_none()
+                    .h(style::r(24.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(8.))
+                    .children(line.map(|line| self.item_menu(line, on, away, cx)))
+                    .child(switch),
+            )
+            .when(locked.is_none(), |d| {
+                d.cursor_grab()
+                    .on_drag(drag, |drag, _, _, cx| {
+                        cx.new(|_| crate::sidebar::DragChip(label(&drag.0).into()))
+                    })
+                    .drag_over::<EntryDrag>(|s, _, _, _| s.bg(style::hover()))
+                    .on_drop(cx.listener(move |_, drag: &EntryDrag, _, cx| {
+                        if drag.0 == onto {
+                            return;
+                        }
+                        let to = match place {
+                            Some((side, at)) => to_place(&layout, &drag.0, side, at),
+                            None => BarMove::Hide {},
+                        };
+                        make(&drag.0, to, cx);
+                    }))
+            })
+            .into_any_element()
+    }
+
+    /// A line's grip, and in its place while the pointer is on the line,
+    /// buttons that move it a place up or down.
+    fn mover(
+        &self,
+        name: &str,
+        place: Option<(BarSide, usize)>,
+        page: &Page,
+        group: &SharedString,
         cx: &Context<Self>,
     ) -> Div {
-        let file = &line.file;
-        let switches = Switches::read(cx);
-        let on = (switches.and_then(|s| s.changing.get(file)))
-            .map_or(!matches!(line.state, StatusItemState::Off {}), |c| c.want);
-        let locked = match setting {
-            Some(setting) => lock_reason(away, setting),
-            None => away.map(|away| match away {
-                Away::Daemon => "chasmd isn't connected.",
-                Away::File => "config.yaml doesn't read. Fix the file first.",
-            }),
+        let place = place.filter(|_| page.locked.is_none());
+        let button = |down: bool| {
+            let moved = place.and_then(|(side, at)| {
+                let to = step(page.layout, side, at, down)?;
+                Some((page.layout.side(side)[at].clone(), to))
+            });
+            let Some((entry, to)) = moved else {
+                return div().h(style::r(12.)).into_any_element();
+            };
+            let (dir, tip, glyph) = match down {
+                false => ("up", "Move up", Icon::ChevronUp),
+                true => ("down", "Move down", Icon::ChevronDown),
+            };
+            let id = format!("settings-bar-{dir}-{name}");
+            let selector = id.clone();
+            let button = div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || selector.clone())
+                .relative()
+                .children(maybe_target(|| id))
+                .w(style::r(18.))
+                .h(style::r(12.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(style::radius::R4)
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover()))
+                .tooltip(move |_, cx| crate::tooltip::text(tip, cx))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    make(&entry, to.clone(), cx);
+                }))
+                .child(icon(glyph, style::icon::I12).text_color(style::muted()));
+            Hover::revealed(button, group).into_any_element()
         };
+        div()
+            .relative()
+            .flex_none()
+            .w(style::r(18.))
+            .h(style::r(24.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(page.locked.is_some(), |d| d.invisible())
+                    .when(place.is_some(), |d| {
+                        d.group_hover(group.clone(), |s| s.invisible())
+                    })
+                    .child(icon(Icon::Grip, style::icon::I12).text_color(style::faint())),
+            )
+            .child(button(false))
+            .child(button(true))
+    }
+
+    /// What a line says of `entry`: its name and what it is, or for a
+    /// program, whose `line` is there unless its file is gone, how it does.
+    fn bar_line_about(
+        &self,
+        entry: &BarEntry,
+        line: Option<&Line>,
+        on: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let key = entry.to_string();
         let note = |at: String, tone: Rgba, text: String| {
             div()
+                .max_w_full()
                 .min_w_0()
                 .ty(style::ty::CAPTION)
                 .text_color(tone)
-                .child(Cut::new(format!("settings-status-{at}-{file}"), text))
+                .child(Cut::new(format!("settings-status-{at}-{key}"), text))
         };
-        let refused = (switches.and_then(|s| s.refused.get(file)))
-            .map(|why| format!("Not switched: {why}"))
+        let (tone, words, more) = match (entry, line) {
+            (BarEntry::Part(part), _) => (style::muted(), about(*part).to_owned(), None),
+            (_, Some(line)) => {
+                let words = state_words(&line.state, crate::sidebar::now_ms());
+                match &line.state {
+                    StatusItemState::Failed { error, stderr, .. } => {
+                        let more = stderr.as_ref().map(|stderr| format!("{error}\n{stderr}"));
+                        (style::fail(), words, more)
+                    }
+                    // One switched on a moment ago.
+                    StatusItemState::Off {} if on => (style::muted(), String::new(), None),
+                    _ => (style::muted(), words, None),
+                }
+            }
+            (_, None) if self.items.lines.is_none() => (style::muted(), String::new(), None),
+            (_, None) => {
+                let gone = format!("There is no {} in the statusbar folder", entry_file(entry));
+                (style::fail(), gone, None)
+            }
+        };
+        let file = entry.program().unwrap_or_default();
+        let refused = (Moves::read(cx).and_then(|moves| moves.refused.get(entry)))
+            .map(|why| format!("Not changed: {why}"))
             .or_else(|| self.items.refused.get(file).cloned());
-        let (tone, stderr) = match &line.state {
-            StatusItemState::Failed { error, stderr, .. } => (
-                style::fail(),
-                stderr.as_ref().map(|stderr| format!("{error}\n{stderr}")),
-            ),
-            _ => (style::muted(), None),
-        };
-        let words = state_words(&line.state, crate::sidebar::now_ms());
-        let about = div()
+        div()
             .flex_1()
             .min_w_0()
             .flex()
@@ -589,8 +920,9 @@ impl SettingsPage {
             .child(
                 div()
                     .max_w_full()
+                    .min_h(style::r(24.))
                     .flex()
-                    // The state goes below a name it doesn't fit beside.
+                    // What it says goes below a name it doesn't fit beside.
                     .flex_wrap()
                     .items_center()
                     .gap_x(style::r(8.))
@@ -599,11 +931,10 @@ impl SettingsPage {
                             .max_w_full()
                             .min_w_0()
                             .ty(style::ty::UI)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(style::text())
+                            .text_color(if on { style::text() } else { style::muted() })
                             .child(Cut::new(
-                                format!("settings-status-name-{file}"),
-                                line.name.clone(),
+                                format!("settings-status-name-{key}"),
+                                label(entry),
                             )),
                     )
                     .child(
@@ -613,54 +944,24 @@ impl SettingsPage {
                             .ty_beside(style::ty::LABEL, style::ty::UI, cx)
                             .text_color(tone)
                             .child(
-                                Cut::new(format!("settings-status-state-{file}"), words)
-                                    .more(stderr),
+                                Cut::new(format!("settings-status-state-{key}"), words).more(more),
                             ),
                     ),
             )
             .children(self.items.pictures.get(file).map(|(picture, words)| {
                 OnTheBar::new(
-                    format!("settings-status-picture-{file}"),
+                    format!("settings-status-picture-{key}"),
                     picture.clone(),
                     words.clone(),
                 )
             }))
-            .children((line.warnings.iter().enumerate()).map(|(at, warning)| {
-                note(format!("warning-{at}"), style::wait(), warning.clone()).max_w_full()
-            }))
-            .children(
-                refused.map(|why| note("refused".to_owned(), style::fail(), why).max_w_full()),
-            );
-        let flips = file.clone();
-        let switch = toggle(&format!("item-switch-{file}"), on, locked.is_some())
-            .children(maybe_target(|| format!("settings-item-switch-{file}")))
-            .when_some(locked, |d, why| {
-                d.tooltip(move |_, cx| crate::tooltip::text(why, cx))
-            })
-            .when(locked.is_none(), |d| {
-                d.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    let file = flips.clone();
-                    Switches::global(cx).update(cx, |s, cx| s.flip(file, !on, cx));
+            .children(line.map(|line| {
+                let warnings = line.warnings.iter().enumerate();
+                div().max_w_full().children(warnings.map(|(at, warning)| {
+                    note(format!("warning-{at}"), style::wait(), warning.clone())
                 }))
-            });
-        self.hold(&format!("status-{file}"), div(), cx)
-            .children(maybe_target(|| format!("settings-item-{file}")))
-            .py(style::r(11.))
-            .flex()
-            .items_start()
-            .gap(style::r(16.))
-            .border_color(style::border())
-            .child(about)
-            .child(
-                div()
-                    .flex_none()
-                    .h(style::r(22.))
-                    .flex()
-                    .items_center()
-                    .gap(style::r(8.))
-                    .child(self.item_menu(line, on, away == Some(Away::Daemon), cx))
-                    .child(switch),
-            )
+            }))
+            .children(refused.map(|why| note("refused".to_owned(), style::fail(), why)))
     }
 
     /// The button at the end of an item's line and the menu it opens.
@@ -738,11 +1039,25 @@ impl SettingsPage {
             )
             .children(menu.map(|m| div().absolute().bottom_0().right_0().child(m)))
     }
+}
 
-    /// The heading over the user's own items.
-    pub(super) fn items_heading() -> Div {
-        group_heading("Your own items", false)
-    }
+/// What every line of the list goes by.
+struct Page<'a> {
+    /// What is in the bar, the user's last moves among it.
+    layout: &'a BarLayout,
+    /// Why it can't be changed.
+    locked: Option<&'static str>,
+    away: Option<Away>,
+}
+
+/// Makes a move of the user's.
+fn make(entry: &BarEntry, to: BarMove, cx: &mut Context<SettingsPage>) {
+    let entry = entry.clone();
+    Moves::global(cx).update(cx, |moves, cx| moves.make(entry, to, cx));
+}
+
+fn entry_file(entry: &BarEntry) -> &str {
+    entry.program().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -885,7 +1200,7 @@ mod tests {
         // How plan usage is drawn is set here, and an agent can be asked.
         publish(&hub, 900, &[], cx);
         assert!(
-            cx.debug_bounds("settings-ui.usage_meters-columns")
+            cx.debug_bounds("settings-status_bar.usage.style-columns")
                 .is_some()
         );
         assert!(cx.debug_bounds("settings-item-ask").is_some());
@@ -893,57 +1208,159 @@ mod tests {
         assert_eq!(holders(cx), 0);
     }
 
-    /// Off, on and off again before chasmd has answered: one change is on
-    /// its way at a time, and the last click is the last one sent, though
-    /// the page closed meanwhile.
+    const WITH_DISK: &str = "status_bar:\n  right: [disk.py, usage]\n";
+
+    /// What was asked of the bar, in order.
+    fn moves(hub: &Entity<SyncHub>, cx: &mut VisualTestContext) -> Vec<(String, BarMove)> {
+        hub.read_with(cx, |hub, _| {
+            (hub.acted().iter())
+                .filter_map(|(_, a)| match a {
+                    Action::ArrangeStatusBar { entry, to } => Some((entry.to_string(), to.clone())),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn hide() -> BarMove {
+        BarMove::Hide {}
+    }
+
+    fn show() -> BarMove {
+        BarMove::Show { side: None }
+    }
+
+    /// Off and on again before chasmd has answered: one change is on its
+    /// way at a time, and the last click is the last one sent, though the
+    /// page closed meanwhile.
     #[gpui::test]
     fn quick_switching_ends_as_the_last_click_said(cx: &mut TestAppContext) {
-        const SWITCH: &str = "settings-item-switch-disk.py";
+        const SWITCH: &str = "settings-bar-switch-disk.py";
         let (page, hub, cx) = shown(cx);
+        publish_config(&hub, WITH_DISK, 2, cx);
         page.update(cx, |page, cx| page.show(Section::StatusBar, cx));
         publish(&hub, 900, &[("disk.py", on())], cx);
-        let to = |on| StatusItemAct::Switch { on };
         for _ in 0..2 {
             click(SWITCH, cx);
         }
-        assert_eq!(acts(&hub, cx), [to(false)]);
+        let disk = |to| ("disk.py".to_owned(), to);
+        assert_eq!(moves(&hub, cx), [disk(hide())]);
         page.update(cx, |page, cx| page.show(Section::Sidebar, cx));
         answer(&hub, DONE, cx);
-        assert_eq!(acts(&hub, cx), [to(false), to(true)]);
+        assert_eq!(moves(&hub, cx), [disk(hide()), disk(show())]);
         answer(&hub, DONE, cx);
-        assert_eq!(acts(&hub, cx).len(), 2);
+        assert_eq!(moves(&hub, cx).len(), 2);
+    }
+
+    /// The bar as the page shows it, the user's last moves among it.
+    fn bar(page: &Entity<SettingsPage>, cx: &mut VisualTestContext) -> String {
+        page.read_with(cx, |page, cx| {
+            let config = &page.config(cx).unwrap().status_bar;
+            let layout = Moves::read(cx).unwrap().over(config);
+            let names =
+                |side: &[BarEntry]| side.iter().map(BarEntry::to_string).collect::<Vec<_>>();
+            format!(
+                "{} | {}",
+                names(&layout.left).join(" "),
+                names(&layout.right).join(" ")
+            )
+        })
     }
 
     #[gpui::test]
-    fn a_refused_switch_goes_back_and_says_why(cx: &mut TestAppContext) {
-        const SWITCH: &str = "settings-item-switch-disk.py";
+    fn a_refused_move_goes_back_and_says_why(cx: &mut TestAppContext) {
+        const SWITCH: &str = "settings-bar-switch-disk.py";
         let (page, hub, cx) = shown(cx);
+        publish_config(&hub, "status_bar:\n  left: []\n  right: [disk.py]\n", 2, cx);
         page.update(cx, |page, cx| page.show(Section::StatusBar, cx));
         publish(&hub, 900, &[("disk.py", on())], cx);
         click(SWITCH, cx);
-        let wants = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                let switches = Switches::read(cx).unwrap();
-                (
-                    switches.changing.get("disk.py").map(|c| c.want),
-                    switches.refused.get("disk.py").cloned(),
-                )
-            })
-        };
-        assert_eq!(wants(cx), (Some(false), None));
+        assert_eq!(bar(&page, cx), " | ");
         let reason = Rejection::CannotWriteConfig {
             reason: "the file is read-only".into(),
         };
         answer(&hub, ActResult::Rejected { reason }, cx);
-        let (want, why) = wants(cx);
-        assert_eq!(want, None);
-        assert!(why.unwrap().contains("the file is read-only"));
-        // The next click starts over, and holds until the item agrees.
+        assert_eq!(bar(&page, cx), " | disk.py");
+        let refused = |cx: &mut VisualTestContext| {
+            let disk = BarEntry::Program("disk.py".into());
+            cx.update(|_, cx| Moves::read(cx).unwrap().refused.get(&disk).cloned())
+        };
+        assert!(refused(cx).unwrap().contains("the file is read-only"));
+        // The next click starts over, and holds until the config agrees.
         click(SWITCH, cx);
         answer(&hub, DONE, cx);
-        assert_eq!(wants(cx), (Some(false), None));
-        publish(&hub, 901, &[("disk.py", StatusItemState::Off {})], cx);
-        assert_eq!(wants(cx), (None, None));
+        assert_eq!((bar(&page, cx).as_str(), refused(cx)), (" | ", None));
+        publish_config(&hub, "status_bar:\n  left: []\n  right: []\n", 3, cx);
+        assert!(cx.update(|_, cx| Moves::read(cx).unwrap().all.is_empty()));
+        assert_eq!(bar(&page, cx), " | ");
+    }
+
+    #[test]
+    fn a_line_steps_through_both_sides() {
+        let entry = |name: &str| name.parse::<BarEntry>().unwrap();
+        let layout = BarLayout {
+            left: vec![entry("agents"), entry("a.sh")],
+            right: vec![entry("usage")],
+        };
+        let stepped = |side, at, down| {
+            let to = step(&layout, side, at, down)?;
+            let next = layout.moved(&layout.side(side)[at], &to);
+            let names =
+                |side: &[BarEntry]| side.iter().map(BarEntry::to_string).collect::<Vec<_>>();
+            Some(format!(
+                "{} | {}",
+                names(&next.left).join(" "),
+                names(&next.right).join(" ")
+            ))
+        };
+        use BarSide::{Left, Right};
+        for (side, at, down, want) in [
+            (Left, 0, false, None),
+            (Left, 0, true, Some("a.sh agents | usage")),
+            (Left, 1, false, Some("a.sh agents | usage")),
+            (Left, 1, true, Some("agents | a.sh usage")),
+            (Right, 0, false, Some("agents a.sh usage | ")),
+            (Right, 0, true, None),
+        ] {
+            assert_eq!(
+                stepped(side, at, down).as_deref(),
+                want,
+                "{side:?} {at} {down}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_line_dragged_onto_another_takes_its_place(cx: &mut TestAppContext) {
+        let (page, hub, cx) = shown(cx);
+        publish_config(
+            &hub,
+            "status_bar:\n  left: [agents, a.sh]\n  right: [usage]\n",
+            2,
+            cx,
+        );
+        page.update(cx, |page, cx| page.show(Section::StatusBar, cx));
+        publish(&hub, 900, &[("a.sh", on())], cx);
+        let mut drag = |from: &'static str, to: &'static str| {
+            let [from, to] = [from, to].map(|id| {
+                let line = cx.debug_bounds(id).expect(id);
+                gpui::point(line.left() + gpui::px(60.), line.top() + gpui::px(12.))
+            });
+            cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::default());
+            for at in [from + gpui::point(gpui::px(6.), gpui::px(6.)), to] {
+                cx.simulate_mouse_move(at, gpui::MouseButton::Left, Modifiers::default());
+            }
+            cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            bar(&page, cx)
+        };
+        const AGENTS: &str = "settings-bar-agents";
+        const DISK: &str = "settings-bar-a.sh";
+        const USAGE: &str = "settings-bar-usage";
+        assert_eq!(drag(AGENTS, DISK), "a.sh agents | usage");
+        assert_eq!(drag(DISK, USAGE), "agents | a.sh usage");
+        // Onto one that isn't in the bar.
+        assert_eq!(drag(USAGE, "settings-bar-memory"), "agents | a.sh");
     }
 
     /// Tab and Return reach an item's menu, and Escape closes the menu
@@ -951,6 +1368,7 @@ mod tests {
     #[gpui::test]
     fn the_menu_works_from_the_keyboard(cx: &mut TestAppContext) {
         let (page, hub, cx) = shown(cx);
+        publish_config(&hub, WITH_DISK, 2, cx);
         page.update_in(cx, |page, window, cx| {
             page.show(Section::StatusBar, cx);
             window.focus(&page.focus, cx);

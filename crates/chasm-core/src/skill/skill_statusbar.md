@@ -2,15 +2,16 @@
 
 A status bar item is a small program you save in one folder. It prints one line
 of JSON whenever its item should look different, and Chasm draws that line in
-the user's status bar. Chasm finds a new or changed file by itself, starts it
-and keeps it running while the app is open.
+the user's status bar. Chasm keeps the program running while it is in the bar
+and the app is open, and starts it again when its file changes.
 
 1. Write the program into the folder `chasm statusbar path` prints. Give it a
    short name for what it shows, such as `buildbox.py`, a `#!` line and
    `chmod +x`. Start from the closest of the programs below.
-2. Run `chasm statusbar check buildbox.py` and fix what it says. Give this
-   command a tool call of its own, with no `chmod` or `cd` before it: only then
-   does the user get a card for the item in the chat.
+2. Run `chasm statusbar on buildbox.py`, which puts it in the bar and says how
+   it looks, and fix what it says. Give this command a tool call of its own,
+   with no `chmod` or `cd` before it: only then does the user get a card for
+   the item in the chat.
 3. Tell the user what the item shows, when it is hidden, and its file.
 
 If the user's request leaves out a limit or an interval, choose one and say
@@ -263,12 +264,13 @@ while True:
 ## Check it
 
 ```sh
-chasm statusbar check buildbox.py      # after every save
+chasm statusbar on buildbox.py         # the first time
+chasm statusbar check buildbox.py      # after every later save
 echo '{"bar": ["81%"]}' | chasm statusbar check -   # one line, without running anything
 ```
 
-`check` waits up to 15 seconds for the program's first line. It then says in
-words what is in the bar and the card, as you can't see them yourself.
+`on` and `check` wait up to 15 seconds for the program's first line. They then
+say in words what is in the bar and the card, as you can't see them yourself.
 
 - **`drawn`**: compare the words with what the user asked for. Fix every
   warning: what it names was left out or changed. If the first line only says
@@ -281,13 +283,31 @@ Try every click too, unless it would change something the user hasn't asked
 for.
 
 ```sh
-chasm statusbar                         # every item and its state
+chasm statusbar                         # what is in the bar, in order, then what isn't
 chasm statusbar show buildbox           # what it draws now; --json for its values
 chasm statusbar click buildbox wake     # as a click in the bar
 chasm statusbar restart buildbox
-chasm statusbar off buildbox            # also on
+chasm statusbar off buildbox            # out of the bar, and its program stops
 chasm statusbar remove buildbox         # moves the program to the trash
 ```
 
-Switch off or remove an item only when the user asks. To change one, edit its
-file: Chasm starts it again at once.
+Take an item out of the bar or remove it only when the user asks. To change
+one, edit its file: Chasm starts it again at once.
+
+## The order, and Chasm's own parts
+
+The user's `config.yaml` (`chasm config path` prints where it is) lists what
+is in the bar, from left to right on each side. To move something, move its
+name; to hide it, take it out.
+
+```yaml
+status_bar:
+  left: [connection, agents, memory, pull_request, buildbox.py]
+  right: [disk.sh, update, usage]
+```
+
+A bare word is a part of Chasm's own: `connection`, `agents`, `memory`,
+`pull_request`, `update` or `usage`. `on` and `off` take those too, and
+`on disk.sh --right` puts an item on the right. A program whose file has no
+extension is written `./clock`. Without these lists the bar has Chasm's own
+parts as above.

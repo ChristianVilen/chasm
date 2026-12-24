@@ -60,7 +60,7 @@ use std::time::Duration;
 
 use chasm_model::{AgentMode, Harness};
 
-pub use crate::edit::{with_project_root, with_setting, with_status_item};
+pub use crate::edit::{with_project_root, with_setting, with_status_bar};
 pub use crate::editor::{Editor, Fill, Place, Template};
 pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::hidden::{HarnessOf, HiddenSource};
@@ -77,11 +77,11 @@ pub use crate::themes::Themes;
 pub mod worktree;
 use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
-    CustomColors, CustomTerminal, CustomTheme, Diagnostic, GhosttyTerminal, GithubAction,
-    GithubLevel, Lock, NotificationSound, NotificationSounds, OutsideProcesses, PaddingColor,
-    PopupScope, Rgb, SYNTAX_ROLES, Script, Setting, Severity, SidebarSort, SoundPlatform, Source,
-    SpinnerColor, SpinnerStyle, TerminalColors, TerminalFont, TerminalThemeSetting, ThemeId,
-    ThemeSetting, UsageMeters,
+    BarEntry, BarLayout, BarMove, BarPart, BarSide, CustomColors, CustomTerminal, CustomTheme,
+    Diagnostic, GhosttyTerminal, GithubAction, GithubLevel, Lock, NotificationSound,
+    NotificationSounds, OutsideProcesses, PaddingColor, PopupScope, Rgb, SYNTAX_ROLES, Script,
+    Setting, Severity, SidebarSort, SoundPlatform, Source, SpinnerColor, SpinnerStyle,
+    TerminalColors, TerminalFont, TerminalThemeSetting, ThemeId, ThemeSetting, UsageMeters,
 };
 
 /// Names the config file instead of the default location.
@@ -267,9 +267,6 @@ pub struct Ui {
     /// size from this unless a terminal has focus, and ⌘0 goes back to
     /// it. Default 14.
     pub text_size: u8,
-    /// `ui.usage_meters`: how the status bar draws each provider's plan
-    /// usage. Default columns.
-    pub usage_meters: UsageMeters,
     /// `ui.project_icons`: whether projects have icons beside their names in
     /// the sidebar. Without them each folds by its chevron, whatever
     /// `sidebar.hide_project_chevrons` says. Default `true`.
@@ -370,20 +367,45 @@ pub struct Sidebar {
     pub hide_project_chevrons: bool,
 }
 
-/// `status_bar`: the user's own items in the app's status bar.
+/// `status_bar`: what stands in the app's status bar. What the two lists
+/// name is in the bar, in that order, and nothing else is, nor does a
+/// program run that neither names.
+///
+/// ```yaml
+/// status_bar:
+///   left: [connection, agents, memory, pull_request, buildbox.py]
+///   right: [disk.sh, update, usage]
+///   usage:
+///     style: stacked
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusBar {
-    /// `status_bar.off`: the file names of programs in the `statusbar`
-    /// folder beside the config file whose items are switched off: they
-    /// don't run and the bar doesn't show them. A name no file there has
-    /// does nothing. Switching an item off in the app writes it. Default
-    /// none.
-    ///
-    /// ```yaml
-    /// status_bar:
-    ///   off: [disk.sh]
-    /// ```
-    pub off: Vec<String>,
+    /// `status_bar.left`: names of Chasm's own parts and of programs in the
+    /// `statusbar` folder beside the config file ([`BarEntry`]). Default,
+    /// as `None`: `[connection, agents, memory, pull_request]`, without
+    /// those `status_bar.right` lists.
+    pub left: Option<Vec<BarEntry>>,
+    /// `status_bar.right`: as `status_bar.left`. Default `[update, usage]`,
+    /// without those the left lists.
+    pub right: Option<Vec<BarEntry>>,
+    /// `status_bar.usage.style`: how `usage` draws each provider's plan
+    /// usage. Default columns.
+    pub usage_style: UsageMeters,
+}
+
+impl StatusBar {
+    /// What the file lists for `side`.
+    pub fn side(&self, side: BarSide) -> Option<&[BarEntry]> {
+        match side {
+            BarSide::Left => self.left.as_deref(),
+            BarSide::Right => self.right.as_deref(),
+        }
+    }
+
+    /// What stands in the bar.
+    pub fn layout(&self) -> BarLayout {
+        BarLayout::of(self.side(BarSide::Left), self.side(BarSide::Right))
+    }
 }
 
 /// `github`: each project's new issues and pull requests in the sidebar, and
@@ -735,7 +757,6 @@ impl Default for Config {
                 light_theme: Ui::DEFAULT_LIGHT_THEME,
                 dark_theme: Ui::DEFAULT_DARK_THEME,
                 text_size: Ui::DEFAULT_TEXT_SIZE,
-                usage_meters: UsageMeters::default(),
                 project_icons: true,
                 project_icon_size: Ui::DEFAULT_PROJECT_ICON_SIZE,
                 spinner: SpinnerStyle::default(),
@@ -943,6 +964,7 @@ fn parse_inner(
         diagnostics: Vec::new(),
         binding_lines: BTreeMap::new(),
         font_lines: None,
+        bar_lines: Default::default(),
         github_actions: Default::default(),
         profile_lines: Default::default(),
         fonts,
@@ -964,6 +986,7 @@ fn parse_inner(
     }
     merge.resolve_github_actions();
     merge.check_bindings();
+    merge.check_status_bar();
     let follow = merge.config.terminal.theme == TerminalThemeSetting::Ghostty;
     let ghostty = env.and_then(ghostty::read);
     let mut watch = match env {
@@ -987,6 +1010,8 @@ fn parse_inner(
             let path: Vec<&str> = key.path.split('.').collect();
             more || match key.path {
                 "project_roots" => edit::roots_unwritable(text, root.as_ref(), home),
+                "status_bar.left" => edit::bar_unwritable(text, root.as_ref(), BarSide::Left),
+                "status_bar.right" => edit::bar_unwritable(text, root.as_ref(), BarSide::Right),
                 _ => edit::unwritable(text, root.as_ref(), &path),
             }
         })
@@ -1418,20 +1443,6 @@ const KEYS: &[Key] = &[
         default: "",
     },
     Key {
-        path: "ui.usage_meters",
-        set: |c, n, _| {
-            let text = scalar(n, "columns or stacked")?;
-            c.ui.usage_meters = match text.trim() {
-                "columns" => UsageMeters::Columns,
-                "stacked" => UsageMeters::Stacked,
-                _ => return Err(format!("expected columns or stacked, not {text:?}")),
-            };
-            Ok(())
-        },
-        get: |c| Some(c.ui.usage_meters.as_str().to_owned()),
-        default: "",
-    },
-    Key {
         path: "ui.project_icons",
         set: |c, n, _| {
             c.ui.project_icons = boolean(n)?;
@@ -1674,12 +1685,35 @@ const KEYS: &[Key] = &[
         default: "",
     },
     Key {
-        path: "status_bar.off",
+        path: STATUS_BAR[0],
         set: |c, n, _| {
-            c.status_bar.off = names(n)?;
+            c.status_bar.left = Some(bar_entries(n)?.0.into_iter().map(|(e, _)| e).collect());
             Ok(())
         },
-        get: |c| Some(edit::flow(&c.status_bar.off)),
+        get: |c| Some(show_entries(&c.status_bar.layout().left)),
+        default: "",
+    },
+    Key {
+        path: STATUS_BAR[1],
+        set: |c, n, _| {
+            c.status_bar.right = Some(bar_entries(n)?.0.into_iter().map(|(e, _)| e).collect());
+            Ok(())
+        },
+        get: |c| Some(show_entries(&c.status_bar.layout().right)),
+        default: "",
+    },
+    Key {
+        path: "status_bar.usage.style",
+        set: |c, n, _| {
+            let text = scalar(n, "columns or stacked")?;
+            c.status_bar.usage_style = match text.trim() {
+                "columns" => UsageMeters::Columns,
+                "stacked" => UsageMeters::Stacked,
+                _ => return Err(format!("expected columns or stacked, not {text:?}")),
+            };
+            Ok(())
+        },
+        get: |c| Some(c.status_bar.usage_style.as_str().to_owned()),
         default: "",
     },
     Key {
@@ -1755,6 +1789,14 @@ const KEYS: &[Key] = &[
         default: "consult-llm's call log and running calls",
     },
 ];
+
+/// The lists of the status bar's sides, the left one first.
+const STATUS_BAR: [&str; 2] = ["status_bar.left", "status_bar.right"];
+
+fn show_entries(entries: &[BarEntry]) -> String {
+    let names: Vec<_> = entries.iter().map(BarEntry::to_string).collect();
+    edit::flow(&names)
+}
 
 /// Sets `harness`'s `agents.default_mode` from `node`, one of its modes.
 fn set_mode(c: &mut Config, harness: Harness, node: &Node) -> Result<(), String> {
@@ -1879,6 +1921,9 @@ struct Merge<'a> {
     binding_lines: BTreeMap<(Table, String), Written>,
     /// The label and item lines of the `terminal.font_family` in force.
     font_lines: Option<(String, Vec<u32>)>,
+    /// The label of each of [`STATUS_BAR`] in force and what it names, each
+    /// with its line.
+    bar_lines: [Option<(String, BarNames)>; 2],
     /// The lists of [`sections::GITHUB_ACTIONS`] in force, each with its
     /// label and layer, read once every layer's `agents.presets` is in.
     github_actions: [Option<(Node, String, Source)>; 2],
@@ -1942,6 +1987,9 @@ impl Merge<'_> {
                         if key.path == TerminalFont::FAMILY_KEY {
                             self.note_font_family(&entry.value, &shown);
                         }
+                        if let Some(side) = STATUS_BAR.iter().position(|k| *k == key.path) {
+                            self.note_status_bar(side, &entry.value, &shown);
+                        }
                     }
                     Err(message) => self.diagnostics.push(Diagnostic::error(
                         Some(entry.value.line),
@@ -1999,6 +2047,35 @@ impl Merge<'_> {
         }
     }
 
+    /// Reports the names in one of [`STATUS_BAR`] that name nothing, which
+    /// the rest of the list does without.
+    fn note_status_bar(&mut self, side: usize, value: &Node, label: &str) {
+        let Ok((entries, problems)) = bar_entries(value) else {
+            return;
+        };
+        for (line, message) in problems {
+            self.error(line, label, message);
+        }
+        self.bar_lines[side] = Some((label.to_owned(), entries));
+    }
+
+    /// Reports what the status bar's lists name again: it is in the bar
+    /// where it is named first.
+    fn check_status_bar(&mut self) {
+        let mut first: Vec<(BarEntry, String)> = Vec::new();
+        for (label, entries) in std::mem::take(&mut self.bar_lines).into_iter().flatten() {
+            for (entry, line) in entries {
+                match first.iter().find(|(e, _)| *e == entry) {
+                    Some((_, at)) => {
+                        let message = format!("{entry} is already in {at}");
+                        self.error(line, &label, message);
+                    }
+                    None => first.push((entry, label.clone())),
+                }
+            }
+        }
+    }
+
     fn warn(&mut self, entry: &Entry, key: &str, message: &str) {
         self.diagnostics.push(Diagnostic {
             severity: Severity::Warning,
@@ -2052,6 +2129,27 @@ fn names(node: &Node) -> Result<Vec<String>, String> {
             Ok(name)
         })
         .collect()
+}
+
+/// What a list of the status bar names, each with its line.
+type BarNames = Vec<(BarEntry, u32)>;
+
+/// What the list `node` names, and what is wrong with its other items, by
+/// line.
+fn bar_entries(node: &Node) -> Result<(BarNames, Vec<(u32, String)>), String> {
+    const EXPECTED: &str = "a name such as agents or disk.sh";
+    let Kind::Seq(items) = &node.kind else {
+        return Err(format!("expected a list, not {}", node.kind_name()));
+    };
+    let (mut entries, mut problems) = (Vec::new(), Vec::new());
+    for item in items {
+        let entry = scalar(item, EXPECTED).and_then(|text| text.trim().parse());
+        match entry {
+            Ok(entry) => entries.push((entry, item.line)),
+            Err(message) => problems.push((item.line, message)),
+        }
+    }
+    Ok((entries, problems))
 }
 
 /// A list of harnesses, each named once, with at least one.

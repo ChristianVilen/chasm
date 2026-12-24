@@ -3,11 +3,12 @@
 //! plan the agents' providers report used. [`BarState`] is derived from
 //! the shell's inputs when they change; the bar draws only when it does.
 
-pub mod items;
+pub mod bar;
 pub mod pieces;
 
 use chasm_client::ConnState;
 use chasm_config::UsageMeters;
+use chasm_model::config::{BarEntry, BarLayout, BarPart, BarSide};
 use chasm_model::{Harness, PlanSpan, PlanWindow};
 use chasm_protocol::{Account, DaemonPhase, HarnessUsage, PullRequest, WorktreeRef};
 use chasm_ui::float::Floats as _;
@@ -18,6 +19,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, relative,
 };
 
+pub use self::bar::StatusBar;
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
@@ -44,8 +46,130 @@ pub struct BarState {
     pub processes_open: bool,
     /// What the updater has to say.
     pub update: Option<crate::updates::Item>,
-    /// The user has items of their own to show: they get what room is left.
-    pub items: bool,
+    /// What the config lists for the bar.
+    pub layout: BarLayout,
+}
+
+/// Something of Chasm's own in the bar: a part the config can list, or a
+/// problem that shows whatever it lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Own {
+    Part(BarPart),
+    /// Agents start without Chasm's skill.
+    NoSkill,
+}
+
+impl Own {
+    const ALL: [Self; 7] = [
+        Self::Part(BarPart::Connection),
+        Self::Part(BarPart::Agents),
+        Self::Part(BarPart::Memory),
+        Self::Part(BarPart::PullRequest),
+        Self::Part(BarPart::Update),
+        Self::Part(BarPart::Usage),
+        Self::NoSkill,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Part(part) => part.as_str(),
+            Self::NoSkill => "no-skill",
+        }
+    }
+
+    fn part(self) -> Option<BarPart> {
+        match self {
+            Self::Part(part) => Some(part),
+            Self::NoSkill => None,
+        }
+    }
+
+    /// The room beside its text in the shade it gets under the pointer.
+    fn inset(self) -> gpui::Rems {
+        match self {
+            Self::Part(BarPart::Memory) => style::space::S5,
+            Self::Part(BarPart::Update) => style::space::S7,
+            _ => gpui::rems(0.),
+        }
+    }
+}
+
+/// What `entry` is called where the user reads of it.
+pub fn label(entry: &BarEntry) -> String {
+    let part = match entry {
+        BarEntry::Program(file) => return chasm_protocol::item_name(file).to_owned(),
+        BarEntry::Part(part) => part,
+    };
+    match part {
+        BarPart::Connection => "Connection",
+        BarPart::Agents => "Agents",
+        BarPart::Memory => "Memory",
+        BarPart::PullRequest => "Pull request",
+        BarPart::Update => "Update",
+        BarPart::Usage => "Usage",
+    }
+    .to_owned()
+}
+
+/// What one of [`Own`] shows.
+#[derive(Clone, Debug, PartialEq)]
+enum Shown {
+    /// With the channel to name beside it.
+    Connection(Conn, Option<String>),
+    Agents(usize),
+    /// Whether the Processes popover is open.
+    Memory(crate::resources::StatusItem, bool),
+    PullRequest(Box<PullRequest>),
+    NoSkill(String),
+    Update(crate::updates::Item),
+    Usage(Vec<Meter>, UsageMeters),
+}
+
+/// Something with a place in the bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Slot {
+    Own(Own),
+    /// The user's item of this program.
+    Item(String),
+}
+
+impl BarState {
+    /// What `own` shows now, if anything.
+    fn shown(&self, own: Own) -> Option<Shown> {
+        match own {
+            Own::Part(BarPart::Connection) => {
+                Some(Shown::Connection(self.conn, self.channel.clone()))
+            }
+            Own::Part(BarPart::Agents) => self.live.map(Shown::Agents),
+            Own::Part(BarPart::Memory) => {
+                (self.resources.clone()).map(|item| Shown::Memory(item, self.processes_open))
+            }
+            Own::Part(BarPart::PullRequest) => {
+                self.pr.clone().map(|pr| Shown::PullRequest(Box::new(pr)))
+            }
+            Own::Part(BarPart::Update) => self.update.clone().map(Shown::Update),
+            Own::Part(BarPart::Usage) => (!self.meters.is_empty())
+                .then(|| Shown::Usage(self.meters.clone(), self.usage_meters)),
+            Own::NoSkill => self.plugin_problem.clone().map(Shown::NoSkill),
+        }
+    }
+
+    /// What has a place at the left of the bar and at its right, each from
+    /// its left. A problem has one though the config lists none for it.
+    fn slots(&self) -> [Vec<Slot>; 2] {
+        let connection = BarEntry::Part(BarPart::Connection);
+        let unlisted = self.conn.is_trouble() && !self.layout.has(&connection);
+        let of = |entry: &BarEntry| match entry {
+            BarEntry::Part(part) => Slot::Own(Own::Part(*part)),
+            BarEntry::Program(file) => Slot::Item(file.clone()),
+        };
+        let left = (unlisted.then_some(&connection).into_iter())
+            .chain(self.layout.side(BarSide::Left))
+            .map(of)
+            .chain([Slot::Own(Own::NoSkill)]);
+        let right = self.layout.side(BarSide::Right).iter().map(of);
+        [left.collect(), right.collect()]
+    }
 }
 
 /// A click on the resources item, at `x`: the Processes popover.
@@ -109,6 +233,12 @@ impl Conn {
             Self::Unavailable => ("chasmd unavailable", Some("Read-only")),
             Self::Superseded => ("Update installed", Some("Restart Chasm")),
         }
+    }
+
+    /// Whether something is wrong, which the bar says even if it isn't to
+    /// say how the connection is.
+    fn is_trouble(self) -> bool {
+        !matches!(self, Self::Connecting | Self::Connected | Self::Syncing)
     }
 
     /// Whether the app is getting there on its own: a spinner, not a dot.
@@ -213,11 +343,10 @@ pub struct Inputs<'a> {
     pub plugin_problem: Option<&'a str>,
     pub resources: Option<crate::resources::StatusItem>,
     pub processes_open: bool,
-    /// `ui.usage_meters`.
+    /// `status_bar.usage.style`.
     pub usage_meters: UsageMeters,
     pub update: Option<crate::updates::Item>,
-    /// The user's own items have something to show.
-    pub items: bool,
+    pub layout: &'a BarLayout,
     pub now_ms: i64,
 }
 
@@ -240,7 +369,7 @@ pub fn derive(i: &Inputs) -> BarState {
         plugin_problem: i.plugin_problem.map(str::to_owned),
         resources: i.resources.clone(),
         processes_open: i.processes_open,
-        items: i.items,
+        layout: i.layout.clone(),
     }
 }
 
@@ -304,173 +433,112 @@ pub fn next_reset(usage: &[HarnessUsage], now_ms: i64) -> Option<i64> {
         .min()
 }
 
-pub struct StatusBar {
-    state: BarState,
-    room: items::Room,
+/// One of [`Own`] in the bar.
+struct PartView {
+    shown: Shown,
 }
 
-impl gpui::EventEmitter<OpenProcesses> for StatusBar {}
-impl gpui::EventEmitter<OpenUpdate> for StatusBar {}
+impl gpui::EventEmitter<OpenProcesses> for PartView {}
+impl gpui::EventEmitter<OpenUpdate> for PartView {}
 
-impl StatusBar {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+impl PartView {
+    fn new(shown: Shown, cx: &mut Context<Self>) -> Self {
         style::observe_theme_colors(cx).detach();
-        Self {
-            state: BarState::default(),
-            room: items::Room::default(),
-        }
+        Self { shown }
     }
 
-    /// Where the bar has room for the user's own items.
-    pub fn room(&self) -> items::Room {
-        self.room.clone()
-    }
-
-    /// Shows `state`, drawing the bar again only if it changed.
-    pub fn show(&mut self, state: BarState, cx: &mut Context<Self>) {
-        if self.state != state {
-            self.state = state;
+    fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        if self.shown != shown {
+            self.shown = shown;
             cx.notify();
         }
     }
-
-    /// Whether it leaves room for the user's own items.
-    pub fn has_items(&self) -> bool {
-        self.state.items
-    }
-
-    #[cfg(test)]
-    pub fn state(&self) -> &BarState {
-        &self.state
-    }
-
-    /// The bar's box, which the shell lays out without drawing it.
-    pub fn frame() -> gpui::StyleRefinement {
-        let mut d = div().w_full().h(style::height::H26).flex_none();
-        d.style().clone()
-    }
 }
 
-impl Render for StatusBar {
+impl Render for PartView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         tests::RENDERS.with(|n| n.set(n.get() + 1));
-        let s = &self.state;
-        let (state, note) = s.conn.label();
-        let glyph = if s.conn.pending() {
-            crate::icons::status_icon(
-                crate::icons::Icon::StatusRunning,
-                style::icon::I10,
-                s.conn.tone(),
-            )
-        } else {
-            div()
-                .size(style::r(7.))
-                .rounded_full()
-                .bg(s.conn.tone())
-                .into_any_element()
-        };
-        let conn = div()
+        let part = div()
             .flex_none()
             .flex()
             .items_center()
-            .gap(style::space::S7)
-            // The dot and the spinner share a box, so the words stay put.
-            .child(crate::icons::beside_text(
-                div()
-                    .size(style::icon::I10)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(glyph),
-                style::ty::CAPTION,
-                cx,
-            ))
-            .child(
-                div()
-                    .text_color(match s.conn {
-                        Conn::Connected => style::muted(),
-                        other => other.tone(),
-                    })
-                    .child(state),
-            )
-            .children(note)
-            .children(s.channel.as_deref().map(channel_tag));
-        let mut bar = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(style::space::S10)
-            .pl(style::r(13.))
-            .pr(style::space::S6)
-            .border_t_1()
-            .border_color(style::border())
-            .bg(style::panel())
             .text_color(style::faint())
             .ty(style::ty::CAPTION)
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .child(conn);
-        if let Some(live) = s.live {
-            bar = bar
-                .child(sep())
-                .child(div().flex_none().child(format!("{live} live")));
-        }
-        if let Some(item) = &s.resources {
-            bar = bar
-                .child(sep())
-                .child(resources_item(item, s.processes_open, cx));
-        }
-        if let Some(pr) = &s.pr {
-            bar = bar.child(sep()).child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S5)
-                    .child("PR")
-                    .child(sidebar::pr_badge("status-pr", pr, false)),
-            );
-        }
-        if let Some(problem) = &s.plugin_problem {
-            let tip = SharedString::from(format!(
-                "Agents start without Chasm's skill, so they don't know the \
-                 Chasm command: {problem}"
-            ));
-            bar = bar.child(sep()).child(
-                div()
-                    .id("plugin-problem")
-                    .flex_none()
-                    .text_color(style::wait())
-                    .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-                    .child("No chasm skill"),
-            );
-        }
-        if s.items {
-            bar = bar.child(items::room(&self.room));
-        } else if s.update.is_some() || !s.meters.is_empty() {
-            bar = bar.child(div().flex_1());
-        }
-        if let Some(item) = &s.update {
-            bar = bar.child(update_item(item, cx));
-            if !s.meters.is_empty() {
-                bar = bar.child(sep());
+            .whitespace_nowrap();
+        match &self.shown {
+            Shown::Connection(conn, channel) => {
+                part.child(connection(*conn, channel.as_deref(), cx))
             }
+            Shown::Agents(live) => part.child(format!("{live} live")),
+            Shown::Memory(item, open) => part.child(resources_item(item, *open, cx)),
+            Shown::PullRequest(pr) => part
+                .gap(style::space::S5)
+                .child("PR")
+                .child(sidebar::pr_badge("status-pr", pr, false)),
+            Shown::NoSkill(problem) => {
+                let tip = SharedString::from(format!(
+                    "Agents start without Chasm's skill, so they don't know the \
+                     Chasm command: {problem}"
+                ));
+                part.child(
+                    div()
+                        .id("plugin-problem")
+                        .text_color(style::wait())
+                        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+                        .child("No chasm skill"),
+                )
+            }
+            Shown::Update(item) => part.child(update_item(item, cx)),
+            Shown::Usage(meters, bars) => part
+                .gap(style::space::S12)
+                .children(meters.iter().map(|m| meter_view(m, *bars, cx))),
         }
-        if !s.meters.is_empty() {
-            let bars = s.usage_meters;
-            bar = bar.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S12)
-                    .pr(style::space::S7)
-                    .children(s.meters.iter().map(|m| meter_view(m, bars, cx))),
-            );
-        }
-        crate::titlebar::fit_corners(bar)
     }
+}
+
+/// How the app is connected to chasmd, and the channel it runs on.
+fn connection(conn: Conn, channel: Option<&str>, cx: &App) -> Div {
+    let (state, note) = conn.label();
+    let glyph = if conn.pending() {
+        crate::icons::status_icon(
+            crate::icons::Icon::StatusRunning,
+            style::icon::I10,
+            conn.tone(),
+        )
+    } else {
+        div()
+            .size(style::r(7.))
+            .rounded_full()
+            .bg(conn.tone())
+            .into_any_element()
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S7)
+        // The dot and the spinner share a box, so the words stay put.
+        .child(crate::icons::beside_text(
+            div()
+                .size(style::icon::I10)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph),
+            style::ty::CAPTION,
+            cx,
+        ))
+        .child(
+            div()
+                .text_color(match conn {
+                    Conn::Connected => style::muted(),
+                    other => other.tone(),
+                })
+                .child(state),
+        )
+        .children(note)
+        .children(channel.map(channel_tag))
 }
 
 /// The app, service and tracked work share one entry. The warning belongs
@@ -478,7 +546,7 @@ impl Render for StatusBar {
 fn resources_item(
     item: &crate::resources::StatusItem,
     open: bool,
-    cx: &mut Context<StatusBar>,
+    cx: &mut Context<PartView>,
 ) -> impl IntoElement {
     use crate::icons::Icon;
     use chasm_protocol::MemoryPressure;
@@ -522,9 +590,8 @@ fn resources_item(
         .child(pieces::label(item.total.clone(), style::text2()))
 }
 
-/// The updater's item, at the right before the meters, so it comes and
-/// goes without moving the items at the left.
-fn update_item(item: &crate::updates::Item, cx: &mut Context<StatusBar>) -> impl IntoElement {
+/// The updater's item.
+fn update_item(item: &crate::updates::Item, cx: &mut Context<PartView>) -> impl IntoElement {
     use crate::updates::{Glyph, Tone};
     let (color, hover_bg, hover_fg) = match item.tone {
         Tone::Accent => (
@@ -985,7 +1052,8 @@ pub(crate) mod tests {
     use crate::sync::state::tests::welcome;
 
     thread_local! {
-        /// How many times a status bar rendered on this thread.
+        /// How many times something of Chasm's own in a status bar rendered
+        /// on this thread.
         pub static RENDERS: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -1090,7 +1158,7 @@ pub(crate) mod tests {
                 processes_open: false,
                 usage_meters: Default::default(),
                 update: None,
-                items: false,
+                layout: &BarLayout::default(),
                 now_ms: 0,
             })
         };
@@ -1148,7 +1216,7 @@ pub(crate) mod tests {
                 processes_open: false,
                 usage_meters: Default::default(),
                 update: None,
-                items: false,
+                layout: &BarLayout::default(),
                 now_ms: 0,
             })
         };

@@ -12,6 +12,10 @@
             "place": "split-right"
           },
           "text_size": 14,
+          "status_bar": {
+            "left": ["agents", "./clock"],
+            "right": ["disk.sh", "usage"]
+          },
           "github_issue_actions": [
             {
               "name": "Triage",

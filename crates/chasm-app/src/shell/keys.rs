@@ -1062,14 +1062,22 @@ impl Shell {
         cx.notify();
     }
 
-    /// Shows the settings page at the project roots.
-    pub(super) fn open_project_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the settings page at `section`.
+    pub(super) fn open_settings_at(
+        &mut self,
+        section: crate::settings::Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_settings(window, cx);
         if let Some(open) = &self.settings {
-            open.view.update(cx, |page, cx| {
-                page.show(crate::settings::Section::Projects, cx)
-            });
+            open.view.update(cx, |page, cx| page.show(section, cx));
         }
+    }
+
+    /// Shows the settings page at the project roots.
+    pub(super) fn open_project_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(crate::settings::Section::Projects, window, cx);
     }
 
     /// Opens the settings' project roots with the root sheet over them.

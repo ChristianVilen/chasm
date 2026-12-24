@@ -640,7 +640,9 @@ pub struct Shell {
     /// The text size: `ui.text_size` from chasmd's config, and the offset
     /// ⌘= and ⌘- keep in the display state, the same for every profile.
     text_size: TextSize,
-    /// `ui.usage_meters` from chasmd's config.
+    /// `status_bar` from chasmd's config: what stands in the bar, and how
+    /// it draws plan usage.
+    bar_layout: chasm_config::BarLayout,
     usage_meters: chasm_config::UsageMeters,
     /// The terminals' size: `terminal.font_size`, and the offset ⌘= and ⌘-
     /// keep in the display state when a terminal has focus.
@@ -748,10 +750,9 @@ pub struct Shell {
     pub(crate) project_icons: sidebar::project_icon::ProjectIcons,
     /// The window's bottom bar, drawn only when what it shows changes.
     status_bar: Entity<StatusBar>,
-    /// The user's own items, drawn over the room the bar leaves them.
-    status_items: Entity<status_bar::items::Items>,
+    /// The user's own items in it.
     status_topic: Lease,
-    /// Actions on them that chasmd hasn't answered.
+    /// Actions on what is in it that chasmd hasn't answered.
     status_acting: Vec<status_items::StatusActing>,
     /// When a plan usage window next resets, and the wait for it.
     status_reset: Option<(i64, Task<()>)>,
@@ -991,18 +992,8 @@ impl Shell {
         .detach();
         let crash = crash_banner::CrashNotice::scan(paths.crashes_dir());
         let status_bar = cx.new(StatusBar::new);
-        let room = status_bar.read(cx).room();
-        let status_items = cx.new(|_| status_bar::items::Items::new(room));
-        cx.subscribe(&status_items, |this: &mut Self, _, asked, cx| {
-            this.status_item_asked(asked, cx)
-        })
-        .detach();
-        // The bar makes room once there is something to show, which a
-        // failure is only after a while.
-        cx.observe(&status_items, |this, items, cx| {
-            if items.read(cx).any() != this.status_bar.read(cx).has_items() {
-                this.refresh_status(cx);
-            }
+        cx.subscribe(&status_bar, |this: &mut Self, _, asked, cx| {
+            this.status_bar_asked(asked, cx)
         })
         .detach();
         cx.subscribe_in(
@@ -1156,6 +1147,7 @@ impl Shell {
             pending_insert: None,
             folds: Folds::default(),
             text_size: TextSize::default(),
+            bar_layout: Default::default(),
             usage_meters: Default::default(),
             terminal_size: TerminalSize::default(),
             visits: Visits::default(),
@@ -1204,7 +1196,6 @@ impl Shell {
             sidebar_rev: 0,
             project_icons: Default::default(),
             status_bar,
-            status_items,
             status_topic,
             status_acting: Vec::new(),
             status_reset: None,
@@ -1425,7 +1416,7 @@ impl Shell {
             processes_open: self.processes.is_some(),
             usage_meters: self.usage_meters,
             update: crate::updates::Updates::try_global(cx).and_then(|u| u.read(cx).item()),
-            items: self.status_items.read(cx).any(),
+            layout: &self.bar_layout,
             now_ms,
         });
         let reset = status_bar::next_reset(usage, now_ms);
@@ -1648,6 +1639,9 @@ impl Shell {
             }),
         );
         let idle_stop = sidebar::IdleStop(view.config.as_ref().and_then(|c| c.idle_stop_secs));
+        self.bar_layout = (view.config.as_ref())
+            .map(|c| c.status_bar.clone())
+            .unwrap_or_default();
         self.usage_meters = (view.config.as_ref())
             .map(|c| c.usage_meters)
             .unwrap_or_default();
@@ -5029,8 +5023,7 @@ impl Shell {
         self.project_icons
             .refresh(&self.model, self.sidebar_rev, window, cx);
         let covered = self.sidebar_covered();
-        self.status_items
-            .update(cx, |items, _| items.cover(covered));
+        self.status_bar.update(cx, |bar, _| bar.cover(covered));
         let items = self.menu.as_ref().and_then(|m| self.menu_items(m, cx));
         // A menu whose target went, or whose choices changed under it,
         // closes rather than act on what it no longer shows.
@@ -5261,14 +5254,9 @@ impl Shell {
                     .child(pane)
                     .children(toasts),
             )
-            .child(chasm_ui::float::cached(
-                self.status_bar.clone(),
-                StatusBar::frame(),
-                window,
-                cx,
-            ))
-            // After the bar, whose room for them is known by then.
-            .children((self.status_items.read(cx).any()).then(|| self.status_items.clone()))
+            // Keeps its own caches, which one around it would have drawn
+            // again with it.
+            .child(self.status_bar.clone())
             .child(spinners)
             // Before the menu, which opens over it.
             .children(github)
@@ -5971,6 +5959,7 @@ pub(crate) mod tests {
             option_as_meta: false,
             copy_on_select: true,
             padding_color: Default::default(),
+            status_bar: Default::default(),
             usage_meters: Default::default(),
             project_icons: true,
             project_icon_size: chasm_config::Ui::DEFAULT_PROJECT_ICON_SIZE,

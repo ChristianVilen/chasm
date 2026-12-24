@@ -1,17 +1,17 @@
-//! The user's own items in the status bar, after Chasm's own at its left:
-//! which of them fit, the card each opens on hover, and how one looks whose
-//! program broke off.
+//! The bar itself: what the config lists for its two sides, laid out from
+//! either end, which of the user's own items fit between, the card each
+//! opens on hover, and how one looks whose program broke off.
 //!
-//! [`StatusBar`](super::StatusBar) leaves them [`room`], and the shell draws
-//! [`Items`] over it as a view beside the bar: a view that changes has those
-//! it is in draw again, so inside the bar an item that prints ten times a
-//! second would draw all of the bar as often.
+//! Each thing in it is a view of its own, drawn from the cache while it
+//! stays as it is: an item that prints ten times a second has the bar laid
+//! out as often, but nothing else in it drawn. The bar itself must not be
+//! drawn from a cache, as GPUI has all that is in a cached view draw again
+//! with it.
 
-use std::cell::Cell;
-use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
+use chasm_model::config::BarEntry;
 use chasm_model::status_bar::Piece;
 use chasm_protocol::{StatusItemAct, StatusItemRow, StatusItemState};
 use chasm_ui::float::Floats as _;
@@ -20,11 +20,12 @@ use gpui::{
     ElementId, Entity, EventEmitter, FontWeight, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, Pixels, Point, Render, SharedString, Size, Stateful, StatefulInteractiveElement,
-    Style, Styled, Subscription, Task, Window, anchored, canvas, deferred, div, point, prelude::*,
-    px, size,
+    Style, Styled, Subscription, Task, Window, anchored, deferred, div, point, prelude::*, px,
+    size,
 };
 
 use super::pieces::{Clicked, PictureView, Place};
+use super::{BarState, OpenProcesses, OpenUpdate, Own, PartView, Slot};
 use crate::icons::{Icon, beside_text, icon};
 use crate::sidebar::peek::DWELL;
 use crate::style::{self, Typed as _};
@@ -39,34 +40,23 @@ const GRACE: Duration = Duration::from_millis(200);
 const TICK: Duration = Duration::from_secs(20);
 /// An item's greatest width, in design pixels.
 const MAX_WIDTH: f32 = 240.;
+/// The room beside what is at either end of the bar, in design pixels.
+const END: f32 = 13.;
 /// How much room must be left over, in design pixels, for a folded item to
 /// come back: one that gets a little wider and narrower doesn't have the
 /// others come and go.
 const SLACK: f32 = 24.;
 
-/// Where the bar has room for the items, as last laid out.
-pub type Room = Rc<Cell<Option<Bounds<Pixels>>>>;
-
-/// The room the bar leaves for the items: all that is left between what is
-/// at its left and at its right.
-pub fn room(room: &Room) -> impl IntoElement + use<> {
-    let room = room.clone();
-    canvas(move |bounds, _, _| room.set(Some(bounds)), |_, _, _, _| {})
-        .flex_1()
-        .min_w_0()
-        .h_full()
-}
-
-/// What the user asked of an item, for the shell to do.
+/// What the user asked of what is in the bar, for the shell to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
     Act {
         file: String,
         act: StatusItemAct,
     },
-    /// The item's menu, at that place in the window.
+    /// The menu of what is there, at that place in the window.
     Menu {
-        file: String,
+        entry: BarEntry,
         at: Point<Pixels>,
     },
     /// A chat about the item's failure.
@@ -152,15 +142,24 @@ impl Health {
     }
 }
 
+/// The size a view takes by itself at this size of the rem; `None` once it
+/// changed.
+type Natural = Option<(Pixels, Size<Pixels>)>;
+
+/// One of Chasm's own, while it has something to show.
+struct OwnPart {
+    view: Entity<PartView>,
+    size: Natural,
+    _view: [Subscription; 3],
+}
+
 struct Item {
     row: StatusItemRow,
     health: Health,
     /// Until its health is to be looked at again.
     wait: Option<Task<()>>,
     bar: Entity<PictureView>,
-    /// The size of `bar` as drawn at this size of the rem; `None` once it
-    /// changed.
-    size: Option<(Pixels, Size<Pixels>)>,
+    size: Natural,
     _bar: [Subscription; 2],
 }
 
@@ -190,6 +189,10 @@ impl Item {
     fn name(&self) -> SharedString {
         self.row.name().to_owned().into()
     }
+
+    fn entry(&self) -> BarEntry {
+        BarEntry::Program(self.row.file.clone())
+    }
 }
 
 /// What a card tells of.
@@ -213,8 +216,8 @@ struct Card {
     /// an item before it changed its width. It counts as on it until it
     /// moves.
     slid: Option<Point<Pixels>>,
-    /// Its left edge, which stays as what opened it slides, and the right
-    /// end of the bar's room it was placed by.
+    /// Its left edge, which stays as what opened it slides, and the bar's
+    /// right end it was placed by.
     left: Option<(Pixels, Pixels)>,
     /// An item's own pieces.
     pieces: Entity<PictureView>,
@@ -222,10 +225,12 @@ struct Card {
     _tick: Task<()>,
 }
 
-pub struct Items {
+pub struct StatusBar {
+    state: BarState,
+    own: HashMap<Own, OwnPart>,
+    /// The user's own items that aren't off.
     items: Vec<Item>,
     connected: bool,
-    room: Room,
     /// How many of those with something to show the bar shows, while not
     /// all fit.
     kept: Option<usize>,
@@ -238,25 +243,93 @@ pub struct Items {
     covered: bool,
 }
 
-impl EventEmitter<Asked> for Items {}
+impl EventEmitter<Asked> for StatusBar {}
+impl EventEmitter<OpenProcesses> for StatusBar {}
+impl EventEmitter<OpenUpdate> for StatusBar {}
 
-impl Items {
-    pub fn new(room: Room) -> Self {
-        Self {
+/// Something in the bar as it is laid out.
+struct Drawn {
+    what: What,
+    size: Size<Pixels>,
+    /// The room it keeps at its own sides, which the bar's end leaves out.
+    inset: Pixels,
+}
+
+#[derive(Clone, Copy)]
+enum What {
+    Own(Own),
+    /// The user's, by its place among the items.
+    Item(usize),
+}
+
+/// What is put at a place of the bar's row.
+enum Put<'a> {
+    Separator,
+    Drawn(&'a Drawn),
+    /// How many items don't fit.
+    Count,
+}
+
+impl StatusBar {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        style::observe_theme_colors(cx).detach();
+        let mut bar = Self {
+            state: BarState::default(),
+            own: HashMap::new(),
             items: Vec::new(),
             connected: false,
-            room,
             kept: None,
             card: None,
             resting: None,
             leaving: None,
             covered: false,
+        };
+        bar.take_state(cx);
+        bar
+    }
+
+    /// Shows `state`, drawing only what changed in it.
+    pub fn show(&mut self, state: BarState, cx: &mut Context<Self>) {
+        if self.state != state {
+            self.state = state;
+            self.take_state(cx);
+            cx.notify();
         }
     }
 
-    /// Whether any item has something to show in the bar.
-    pub fn any(&self) -> bool {
-        self.items.iter().any(|i| i.look() != Look::Nothing)
+    #[cfg(test)]
+    pub fn state(&self) -> &BarState {
+        &self.state
+    }
+
+    fn take_state(&mut self, cx: &mut Context<Self>) {
+        for own in Own::ALL {
+            let Some(shown) = self.state.shown(own) else {
+                self.own.remove(&own);
+                continue;
+            };
+            if let Some(part) = self.own.get(&own) {
+                part.view.update(cx, |view, cx| view.show(shown, cx));
+                continue;
+            }
+            let view = cx.new(|cx| PartView::new(shown, cx));
+            let drawn = cx.observe(&view, move |this: &mut Self, _, cx| {
+                if let Some(part) = this.own.get_mut(&own) {
+                    part.size = None;
+                    cx.notify();
+                }
+            });
+            let processes = cx.subscribe(&view, |_, _, e: &OpenProcesses, cx| {
+                cx.emit(OpenProcesses { x: e.x })
+            });
+            let update = cx.subscribe(&view, |_, _, _: &OpenUpdate, cx| cx.emit(OpenUpdate));
+            let part = OwnPart {
+                view,
+                size: None,
+                _view: [drawn, processes, update],
+            };
+            self.own.insert(own, part);
+        }
     }
 
     /// The item of the program `file`, unless it is off or gone.
@@ -284,7 +357,7 @@ impl Items {
 
     /// Takes in the items as chasmd has them, and whether it is there to
     /// keep them up to date.
-    pub fn set(
+    pub fn set_items(
         &mut self,
         rows: &BTreeMap<String, StatusItemRow>,
         connected: bool,
@@ -485,7 +558,7 @@ impl Items {
         self.leaving = None;
     }
 
-    /// Closes the card for Escape; whether one was open.
+    /// Closes the card, as Escape does; whether one was open.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         let open = self.card.is_some();
         self.close();
@@ -504,96 +577,191 @@ impl Items {
         }
     }
 
-    /// Lays out what the bar has room for, and the open card.
-    fn lay_out(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(room) = self.room.get() else {
-            return Vec::new();
-        };
+    /// Lays out what the bar shows in `bounds`, and the open card.
+    fn lay_out(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let rem = window.rem_size();
         let gap = style::space::S10.to_pixels(rem);
         let line = style::border::HAIRLINE;
-        let shown: Vec<usize> = (0..self.items.len())
-            .filter(|&i| self.items[i].look() != Look::Nothing)
-            .collect();
-        let sizes: Vec<Size<Pixels>> = (shown.iter())
-            .map(|&i| self.measure(i, window, cx))
-            .collect();
-        let widths: Vec<Pixels> = sizes.iter().map(|s| s.width).collect();
-        let more = |n: usize| text().child(format!("+{n}"));
-        let more_width = natural(more(shown.len()), window, cx).width;
-        let fits = Fit {
-            widths: &widths,
-            more: more_width,
-            before: line + gap,
-            between: gap,
+        let sides = self.state.slots().map(|slots| {
+            let drawn = slots.iter().filter_map(|slot| self.drawn(slot, window, cx));
+            drawn.collect::<Vec<_>>()
+        });
+        let items = |side: &[Drawn]| {
+            let widths = side
+                .iter()
+                .map(|d| (d.size.width, matches!(d.what, What::Item(_))));
+            widths.collect::<Vec<_>>()
         };
+        let [left, right] = [items(&sides[0]), items(&sides[1])];
+        let count = left.iter().chain(&right).filter(|(_, item)| *item).count();
+        let more = |n: usize| text().child(format!("+{n}"));
+        let fits = Fit {
+            left: &left,
+            right: &right,
+            more: natural(more(count), window, cx).width,
+            between: gap + line + gap,
+            apart: gap + gap,
+        };
+        let end = style::r(END).to_pixels(rem);
+        let from = bounds.left() + end - sides[0].first().map_or(Pixels::ZERO, |d| d.inset);
+        let to = bounds.right() - end + sides[1].last().map_or(Pixels::ZERO, |d| d.inset);
         let slack = style::r(SLACK).to_pixels(rem);
-        let kept = fits.choose(room.size.width, slack, self.kept);
-        let folded = shown.len() - kept;
+        let kept = fits.choose(to - from, slack, self.kept);
+        let folded = count - kept;
         self.kept = (folded > 0).then_some(kept);
 
-        let mut out = Vec::new();
-        let mut x = room.left();
-        // Where the open card belongs.
-        let mut at = None;
-        let mut put = |el: AnyElement, width: Pixels, window: &mut Window, cx: &mut App| {
-            let left = x;
-            for (mut el, width) in [(separator(), line), (el, width)] {
-                let scale = window.scale_factor();
-                let origin = point(px((f32::from(x) * scale).round() / scale), room.top());
-                let space = size(width, room.size.height).map(AvailableSpace::Definite);
-                el.layout_as_root(space, window, cx);
-                el.prepaint_at(origin, window, cx);
-                out.push(el);
-                x += width + gap;
+        // Too little room even to say how many there are.
+        let counted = folded > 0 && (kept > 0 || fits.need(0) <= to - from);
+        let shown = fits.shown(kept);
+        let mut row: Vec<(Pixels, Pixels, Put)> = Vec::new();
+        let mut x = from;
+        for (at_left, side, shown) in [(true, &sides[0], &shown[0]), (false, &sides[1], &shown[1])]
+        {
+            let mut puts: Vec<(Pixels, Put)> = (shown.iter().map(|&i| &side[i]))
+                .map(|drawn| (drawn.size.width, Put::Drawn(drawn)))
+                .collect();
+            if at_left && counted {
+                puts.push((fits.more, Put::Count));
             }
-            left + line + gap
-        };
-        let open = self.card.as_ref().map(|c| c.of.clone());
-        for (&i, &size) in shown.iter().zip(&sizes).take(kept) {
-            let item = &self.items[i];
-            let el = self.in_bar(item, size, cx).into_any_element();
-            let left = put(el, size.width, window, cx);
-            if open == Some(Of::Item(item.row.file.clone())) {
-                at = Some((left, size.width));
+            if !at_left {
+                // From the bar's end, but never over what is at its left.
+                x = x.max(to - fits.row(puts.iter().map(|(width, _)| *width)));
+            }
+            let any = !puts.is_empty();
+            for (nth, (width, put)) in puts.into_iter().enumerate() {
+                if nth > 0 {
+                    row.push((x + gap, line, Put::Separator));
+                    x += fits.between;
+                }
+                row.push((x, width, put));
+                x += width;
+            }
+            if any {
+                x += fits.apart;
             }
         }
-        // Too little room even to say how many there are.
-        if folded > 0 && (kept > 0 || fits.need(0) <= room.size.width) {
-            let el = more(folded)
-                .id("status-more")
-                .debug_selector(|| "status-more".to_owned())
-                .relative()
-                .h_full()
-                .cursor_pointer()
-                .hover(|s| s.text_color(style::text()))
-                .on_hover(cx.listener(|this, on: &bool, window, cx| {
-                    this.hovered(Of::Rest, *on, window, cx)
-                }))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.card.as_ref().is_none_or(|c| c.of != Of::Rest) {
-                        this.open(Of::Rest, cx);
+
+        let open = self.card.as_ref().map(|c| c.of.clone());
+        let mut out = Vec::new();
+        // Where the open card belongs.
+        let mut at = None;
+        for (x, width, put) in row {
+            let mut el = match put {
+                Put::Separator => separator(),
+                Put::Count => {
+                    if open == Some(Of::Rest) {
+                        at = Some((x, width));
                     }
-                }))
-                .children(crate::dev_control::maybe_target(|| "status-more"));
-            let left = put(el.into_any_element(), more_width, window, cx);
-            if open == Some(Of::Rest) {
-                at = Some((left, more_width));
-            }
+                    self.count(more(folded), cx).into_any_element()
+                }
+                Put::Drawn(drawn) => match drawn.what {
+                    What::Own(own) => self.own_in_bar(own, drawn.size, cx).into_any_element(),
+                    What::Item(i) => {
+                        let item = &self.items[i];
+                        if open == Some(Of::Item(item.row.file.clone())) {
+                            at = Some((x, width));
+                        }
+                        self.in_bar(item, drawn.size, cx).into_any_element()
+                    }
+                },
+            };
+            let scale = window.scale_factor();
+            let origin = point(px((f32::from(x) * scale).round() / scale), bounds.top());
+            let space = size(width, bounds.size.height).map(AvailableSpace::Definite);
+            el.layout_as_root(space, window, cx);
+            el.prepaint_at(origin, window, cx);
+            out.push(el);
         }
         match (at, open) {
             (Some((left, width)), Some(of)) if self.has_card(&of) => {
-                let item = Bounds::new(point(left, room.top()), size(width, room.size.height));
-                let left = self.follow(item, room.right(), window.mouse_position());
-                let folded: Vec<usize> = shown[kept..].to_vec();
-                let card = self.card_over(&of, &folded, room.top(), window, cx);
-                out.push(place_card(card, point(left, room.top()), window, cx));
+                let item = Bounds::new(point(left, bounds.top()), size(width, bounds.size.height));
+                let left = self.follow(item, bounds.right(), window.mouse_position());
+                let folded: Vec<usize> = (sides.iter().zip(&shown))
+                    .flat_map(|(side, shown)| {
+                        let left_out = |(i, _): &(usize, &Drawn)| !shown.contains(i);
+                        side.iter()
+                            .enumerate()
+                            .filter(left_out)
+                            .map(|(_, d)| d.what)
+                    })
+                    .filter_map(|what| match what {
+                        What::Item(i) => Some(i),
+                        What::Own(_) => None,
+                    })
+                    .collect();
+                let card = self.card_over(&of, &folded, bounds.top(), window, cx);
+                out.push(place_card(card, point(left, bounds.top()), window, cx));
             }
             // What it tells of went, or is told of elsewhere now.
             (_, Some(_)) => self.close(),
             _ => {}
         }
         out
+    }
+
+    /// What `slot` shows now, and how large.
+    fn drawn(&mut self, slot: &Slot, window: &mut Window, cx: &mut App) -> Option<Drawn> {
+        let rem = window.rem_size();
+        match slot {
+            Slot::Own(own) => {
+                let part = self.own.get_mut(own)?;
+                let view = &part.view;
+                Some(Drawn {
+                    what: What::Own(*own),
+                    size: measured(&mut part.size, || text().child(view.clone()), window, cx),
+                    inset: own.inset().to_pixels(rem),
+                })
+            }
+            Slot::Item(file) => {
+                let at = self.items.iter().position(|i| i.row.file == *file)?;
+                (self.items[at].look() != Look::Nothing).then(|| Drawn {
+                    what: What::Item(at),
+                    size: self.measure(at, window, cx),
+                    inset: Pixels::ZERO,
+                })
+            }
+        }
+    }
+
+    /// One of Chasm's own in the bar, `size` large.
+    fn own_in_bar(&self, own: Own, size: Size<Pixels>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = SharedString::from(format!("status-part-{}", own.name()));
+        let (selector, target) = (id.to_string(), id.clone());
+        let view = self.own.get(&own).map(|part| cached(&part.view, size));
+        let entry = own.part().map(BarEntry::Part);
+        entry
+            .map_or_else(text, |entry| self.with_menu(text(), entry, cx))
+            .id(id)
+            .debug_selector(move || selector)
+            .relative()
+            .h_full()
+            .children(view)
+            .children(crate::dev_control::maybe_target(|| target))
+    }
+
+    /// The count of the items that don't fit, which opens their card.
+    fn count(&self, count: Div, cx: &mut Context<Self>) -> Stateful<Div> {
+        count
+            .id("status-more")
+            .debug_selector(|| "status-more".to_owned())
+            .relative()
+            .h_full()
+            .cursor_pointer()
+            .hover(|s| s.text_color(style::text()))
+            .on_hover(
+                cx.listener(|this, on: &bool, window, cx| this.hovered(Of::Rest, *on, window, cx)),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.card.as_ref().is_none_or(|c| c.of != Of::Rest) {
+                    this.open(Of::Rest, cx);
+                }
+            }))
+            .children(crate::dev_control::maybe_target(|| "status-more"))
     }
 
     /// Takes in where what opened the card is now, with the pointer at
@@ -615,18 +783,15 @@ impl Items {
 
     /// How large item `i` is in the bar.
     fn measure(&mut self, i: usize, window: &mut Window, cx: &mut App) -> Size<Pixels> {
-        let rem = window.rem_size();
         let item = &mut self.items[i];
-        let natural = match (item.look(), item.size) {
-            (Look::Picture, Some((at, size))) if at == rem => size,
-            (Look::Picture, _) => {
-                let size = natural(text().child(item.bar.clone()), window, cx);
-                item.size = Some((rem, size));
-                size
+        let natural = match item.look() {
+            Look::Picture => {
+                let bar = &item.bar;
+                measured(&mut item.size, || text().child(bar.clone()), window, cx)
             }
             _ => natural(name(item, self.connected, cx), window, cx),
         };
-        let most = style::r(MAX_WIDTH).to_pixels(rem);
+        let most = style::r(MAX_WIDTH).to_pixels(window.rem_size());
         size(natural.width.min(most), natural.height)
     }
 
@@ -638,14 +803,9 @@ impl Items {
         let target = id.clone();
         let content = match item.look() {
             Look::Name => name(item, self.connected, cx).into_any_element(),
-            _ => {
-                let mut frame = div().flex_none().w(size.width).h(size.height);
-                AnyView::from(item.bar.clone())
-                    .cached(frame.style().clone())
-                    .into_any_element()
-            }
+            _ => cached(&item.bar, size),
         };
-        self.with_menu(text(), item, cx)
+        self.with_menu(text(), item.entry(), cx)
             .id(id)
             .debug_selector(move || selector)
             .relative()
@@ -658,15 +818,14 @@ impl Items {
             .children(crate::dev_control::maybe_target(|| target))
     }
 
-    fn with_menu(&self, el: Div, item: &Item, cx: &mut Context<Self>) -> Div {
-        let file = item.row.file.clone();
+    fn with_menu(&self, el: Div, entry: BarEntry, cx: &mut Context<Self>) -> Div {
         el.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 this.close();
                 cx.emit(Asked::Menu {
-                    file: file.clone(),
+                    entry: entry.clone(),
                     at: e.position,
                 });
                 cx.notify();
@@ -737,7 +896,7 @@ impl Items {
             Look::Picture => text().child(item.bar.clone()).into_any_element(),
             _ => warning(cx).into_any_element(),
         };
-        self.with_menu(div(), item, cx)
+        self.with_menu(div(), item.entry(), cx)
             .id(id)
             .debug_selector(move || selector)
             .flex()
@@ -831,7 +990,7 @@ fn on(rows: &BTreeMap<String, StatusItemRow>) -> impl Iterator<Item = &StatusIte
     (rows.values()).filter(|r| r.state != StatusItemState::Off {})
 }
 
-fn click(file: &str, clicked: &Clicked, cx: &mut Context<Items>) {
+fn click(file: &str, clicked: &Clicked, cx: &mut Context<StatusBar>) {
     cx.emit(Asked::Act {
         file: file.to_owned(),
         act: StatusItemAct::Click {
@@ -887,6 +1046,30 @@ fn name(item: &Item, connected: bool, cx: &App) -> Div {
         .child(item.name())
 }
 
+/// `view` drawn from the cache in a box of `size`.
+fn cached<V: Render>(view: &Entity<V>, size: Size<Pixels>) -> AnyElement {
+    let mut frame = div().flex_none().w(size.width).h(size.height);
+    (AnyView::from(view.clone()).cached(frame.style().clone())).into_any_element()
+}
+
+/// The size `el` takes by itself, which `known` holds until it changes.
+fn measured(
+    known: &mut Natural,
+    el: impl FnOnce() -> Div,
+    window: &mut Window,
+    cx: &mut App,
+) -> Size<Pixels> {
+    let rem = window.rem_size();
+    match *known {
+        Some((at, size)) if at == rem => size,
+        _ => {
+            let size = natural(el(), window, cx);
+            *known = Some((rem, size));
+            size
+        }
+    }
+}
+
 /// The size `el` takes by itself.
 fn natural(el: Div, window: &mut Window, cx: &mut App) -> Size<Pixels> {
     let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
@@ -920,33 +1103,71 @@ fn place_card(
     layer
 }
 
-/// The widths that decide how many items the bar shows.
+/// The widths that decide how many of the user's items the bar shows. All
+/// of Chasm's own stay.
 struct Fit<'a> {
-    widths: &'a [Pixels],
-    /// The width of the count of those that don't fit.
+    /// What is at either side, from its left, and whether it is an item.
+    left: &'a [(Pixels, bool)],
+    right: &'a [(Pixels, bool)],
+    /// The width of the count of those that don't fit, which ends the left.
     more: Pixels,
-    /// The separator before each, and the gap after it.
-    before: Pixels,
+    /// Between two neighbours, and at least between the sides.
     between: Pixels,
+    apart: Pixels,
 }
 
 impl Fit<'_> {
-    /// The room that the first `n` items take, with the count of the rest.
+    /// What each side shows with `n` items: those at the left go first, the
+    /// last before the others, then those at the right from its inner end.
+    fn shown(&self, n: usize) -> [Vec<usize>; 2] {
+        let count = |side: &[(Pixels, bool)]| side.iter().filter(|(_, item)| *item).count();
+        let of_right = n.min(count(self.right));
+        let kept = |side: &[(Pixels, bool)], items: std::ops::Range<usize>| {
+            let mut nth = 0;
+            let keep = |&(_, (_, item)): &(usize, &(Pixels, bool))| {
+                nth += usize::from(*item);
+                !item || items.contains(&(nth - 1))
+            };
+            side.iter()
+                .enumerate()
+                .filter(keep)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let right = count(self.right);
+        [
+            kept(self.left, 0..n - of_right),
+            kept(self.right, right - of_right..right),
+        ]
+    }
+
+    /// The width of things side by side.
+    fn row(&self, widths: impl Iterator<Item = Pixels>) -> Pixels {
+        widths.enumerate().fold(Pixels::ZERO, |total, (i, width)| {
+            let between = if i > 0 { self.between } else { Pixels::ZERO };
+            total + between + width
+        })
+    }
+
+    /// The room it all takes with `n` items and the count of the rest.
     fn need(&self, n: usize) -> Pixels {
-        let more = (n < self.widths.len()).then_some(self.more);
-        let mut total = Pixels::ZERO;
-        for (i, &width) in self.widths[..n].iter().chain(&more).enumerate() {
-            if i > 0 {
-                total += self.between;
-            }
-            total += self.before + width;
+        let [left, right] = self.shown(n);
+        let more = (n < self.items()).then_some(self.more);
+        let left = self.row(left.iter().map(|&i| self.left[i].0).chain(more));
+        let right = self.row(right.iter().map(|&i| self.right[i].0));
+        match left > Pixels::ZERO && right > Pixels::ZERO {
+            true => left + self.apart + right,
+            false => left + right,
         }
-        total
+    }
+
+    fn items(&self) -> usize {
+        (self.left.iter().chain(self.right).filter(|(_, item)| *item)).count()
     }
 
     /// The most items that fit in `room`.
     fn most(&self, room: Pixels) -> usize {
-        (0..=self.widths.len())
+        (0..=self.items())
             .rev()
             .find(|&n| self.need(n) <= room)
             .unwrap_or(0)
@@ -965,15 +1186,24 @@ impl Fit<'_> {
     }
 }
 
-impl Render for Items {
+impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        Strip(cx.entity())
+        let bar = div()
+            .w_full()
+            .h(style::height::H26)
+            .flex_none()
+            .border_t_1()
+            .border_color(style::border())
+            .bg(style::panel())
+            .overflow_hidden()
+            .child(Strip(cx.entity()));
+        crate::titlebar::fit_corners(bar)
     }
 }
 
-/// Draws the items in the bar's room, wherever it is itself: how many there
-/// are is known only once the bar is laid out.
-struct Strip(Entity<Items>);
+/// What is in the bar: which of the items fit is known only once the bar is
+/// laid out.
+struct Strip(Entity<StatusBar>);
 
 impl IntoElement for Strip {
     type Element = Self;
@@ -1003,7 +1233,7 @@ impl Element for Strip {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let style = Style {
-            position: gpui::Position::Absolute,
+            size: size(gpui::relative(1.).into(), gpui::relative(1.).into()),
             ..Style::default()
         };
         (window.request_layout(style, None, cx), ())
@@ -1013,12 +1243,12 @@ impl Element for Strip {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        self.0.update(cx, |items, cx| items.lay_out(window, cx))
+        (self.0).update(cx, |bar, cx| bar.lay_out(bounds, window, cx))
     }
 
     fn paint(
@@ -1035,10 +1265,10 @@ impl Element for Strip {
             part.paint(window, cx);
         }
         if self.0.read(cx).awaits_move() {
-            let items = self.0.downgrade();
+            let bar = self.0.downgrade();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
-                    let _ = items.update(cx, |items, cx| items.moved(e.position, cx));
+                    let _ = bar.update(cx, |bar, cx| bar.moved(e.position, cx));
                 }
             });
         }
@@ -1049,45 +1279,58 @@ impl Element for Strip {
 mod tests {
     use super::*;
 
-    const fn fit(widths: &[Pixels]) -> Fit<'_> {
+    const ITEM: (Pixels, bool) = (px(50.), true);
+    const OWN: (Pixels, bool) = (px(100.), false);
+
+    const fn fit<'a>(left: &'a [(Pixels, bool)], right: &'a [(Pixels, bool)]) -> Fit<'a> {
         Fit {
-            widths,
+            left,
+            right,
             more: px(20.),
-            before: px(10.),
             between: px(10.),
+            apart: px(20.),
         }
     }
 
     #[test]
-    fn items_that_do_not_fit_fold_from_the_right() {
-        let widths = [px(50.); 4];
-        let fit = fit(&widths);
-        // Four take 4 × 60 and three gaps.
-        assert_eq!(fit.need(4), px(270.));
-        assert_eq!(fit.choose(px(270.), px(24.), None), 4);
-        // Three with the count: 3 × 60, 30 and three gaps.
-        assert_eq!(fit.choose(px(269.), px(24.), None), 3);
-        assert_eq!(fit.choose(px(239.), px(24.), None), 2);
+    fn items_fold_from_the_middle_of_the_bar_and_chasms_own_stay() {
+        let (left, right) = ([OWN, ITEM, ITEM], [ITEM, OWN, ITEM]);
+        let fit = fit(&left, &right);
+        assert_eq!(fit.shown(4), [vec![0, 1, 2], vec![0, 1, 2]]);
+        // Those at the left first, its last before the other.
+        assert_eq!(fit.shown(3), [vec![0, 1], vec![0, 1, 2]]);
+        assert_eq!(fit.shown(2), [vec![0], vec![0, 1, 2]]);
+        // Then those at the right, the inner one first.
+        assert_eq!(fit.shown(1), [vec![0], vec![1, 2]]);
+        assert_eq!(fit.shown(0), [vec![0], vec![1]]);
+        // 220 at either side, and what is between them.
+        assert_eq!(fit.need(4), px(460.));
+        // The count takes the place of an item: 100 + 50 + 20.
+        assert_eq!(fit.need(3), px(190. + 20. + 220.));
+        assert_eq!(fit.need(0), px(130. + 20. + 100.));
+        assert_eq!(fit.choose(px(460.), px(24.), None), 4);
+        assert_eq!(fit.choose(px(459.), px(24.), None), 3);
         assert_eq!(fit.choose(px(0.), px(24.), None), 0);
     }
 
     #[test]
     fn a_folded_item_comes_back_only_with_room_to_spare() {
-        let widths = [px(50.); 4];
-        let fit = fit(&widths);
-        assert_eq!(fit.choose(px(270.), px(24.), Some(3)), 3);
-        assert_eq!(fit.choose(px(293.), px(24.), Some(3)), 3);
-        assert_eq!(fit.choose(px(294.), px(24.), Some(3)), 4);
+        let widths = [ITEM; 4];
+        let fit = fit(&widths, &[]);
+        assert_eq!(fit.need(4), px(230.));
+        assert_eq!(fit.choose(px(230.), px(24.), Some(3)), 3);
+        assert_eq!(fit.choose(px(253.), px(24.), Some(3)), 3);
+        assert_eq!(fit.choose(px(254.), px(24.), Some(3)), 4);
         // Fewer fit at once, however many were shown.
-        assert_eq!(fit.choose(px(180.), px(24.), Some(3)), 2);
+        assert_eq!(fit.choose(px(140.), px(24.), Some(3)), 2);
     }
 
     #[test]
     fn a_count_wider_than_the_item_it_stands_for_never_overflows() {
-        let widths = [px(50.), px(5.)];
-        let fit = fit(&widths);
-        // All take 85; the first and the count 100.
-        assert_eq!(fit.choose(px(85.), px(24.), Some(1)), 2);
+        let widths = [ITEM, (px(5.), true)];
+        let fit = fit(&widths, &[]);
+        // All take 65; the first and the count 80.
+        assert_eq!(fit.choose(px(65.), px(24.), Some(1)), 2);
     }
 
     fn row(state: StatusItemState, printed_ms: i64) -> StatusItemRow {

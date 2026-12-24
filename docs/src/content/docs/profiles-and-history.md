@@ -73,7 +73,7 @@ The right side of the bottom status bar shows live plan usage meters for the **a
 - **At a glance**: Each provider displays compact bars for its active rate-limit windows (such as 5-hour and weekly windows). Bars stay neutral while you're on pace, turn amber when usage is ahead of the time elapsed in the window, and turn red at 90% or above.
 - **Detailed tooltip**: Hover over any meter to see exact percentages, a tick mark showing how much of each window has passed, reset times, and a pace projection (either when you'll run out at your current rate or roughly how much allowance will remain at reset). Under the provider's name it shows the account the usage belongs to, with its plan when the harness records one, as read from the harness's own login files; nothing is shown for an API-key login.
 - **Stays current automatically**: Claude Code and Antigravity usage is polled in the background as well as after turns, so meters reflect activity even from sessions outside Chasm.
-- **Bar style**: Set `ui.usage_meters` in `config.yaml` to `columns` (vertical bars, default) or `stacked` (horizontal bars with a percentage readout).
+- **Bar style**: Set `status_bar.usage.style` in `config.yaml` to `columns` (vertical bars, default) or `stacked` (horizontal bars with a percentage readout).
 
 ## Session history & search
 
@@ -139,5 +139,5 @@ Sessions started by background tools like `consult-llm` are hidden from History 
 ## Next steps
 
 - Learn how to launch, fork, and rewind agent sessions in [Agents](/agents/).
-- See all `profiles`, `ui.usage_meters`, and `history` options in [Configuration](/configuration/).
+- See all `profiles`, `status_bar`, and `history` options in [Configuration](/configuration/).
 - New to Chasm? Start with [Getting Started](/getting-started/).

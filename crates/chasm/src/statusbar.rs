@@ -1,7 +1,8 @@
-//! `chasm statusbar`: the user's own status bar items, each a program in
-//! the `statusbar` folder beside the config file. chasmd runs the programs
-//! while a client follows them, as the app does and as these commands do
-//! for as long as they take.
+//! `chasm statusbar`: what stands in the status bar, and the user's own
+//! items in it, each a program in the `statusbar` folder beside the config
+//! file. chasmd runs those the config lists for the bar while a client
+//! follows them, as the app does and as these commands do for as long as
+//! they take.
 
 use std::collections::BTreeMap;
 use std::io::BufRead as _;
@@ -11,10 +12,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use chasm_client::{TopicHandle, View};
+use chasm_config::{BarEntry, BarLayout, BarMove, BarPart, BarSide};
 use chasm_core::channel::ChannelPaths;
 use chasm_core::clock::now_ms;
 use chasm_model::status_bar::{MAX_LINE, MAX_SVG, Picture, read, words};
-use chasm_protocol::{ActResult, Action, StatusItemAct, StatusItemRow, StatusItemState, Topic};
+use chasm_protocol::{
+    ActResult, Action, StatusItemAct, StatusItemRow, StatusItemState, Topic, item_name,
+};
 use serde_json::{Value, json};
 
 use crate::agent::digest::age;
@@ -48,7 +52,8 @@ pub struct Statusbar {
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// List the items: name, state, what each shows and how old that is
+    /// List what is in the status bar, in its order, then what isn't: side,
+    /// name, state, and what an item shows and how old that is
     List {
         /// Print each item as a JSON object, one per line
         #[arg(long)]
@@ -74,11 +79,19 @@ enum Command {
     },
     /// End an item's program and start it again
     Restart { item: String },
-    /// Switch an item on again
-    On { item: String },
-    /// Switch an item off: its program stops and it leaves the bar
+    /// Put an item in the status bar, and check it as `check` does. Or one
+    /// of Chasm's own: connection, agents, memory, pull_request, update or
+    /// usage
+    On {
+        item: String,
+        /// At the right of the bar rather than the left
+        #[arg(long)]
+        right: bool,
+    },
+    /// Take an item, or one of Chasm's own, out of the status bar. An
+    /// item's program stops
     Off { item: String },
-    /// Move an item's program to the trash
+    /// Take an item out of the status bar and move its program to the trash
     Remove { item: String },
     /// Click a piece of an item as in the bar, by the id its program gave it
     Click { item: String, id: String },
@@ -94,13 +107,20 @@ pub fn run(paths: &ChannelPaths, args: Statusbar) -> Result<ExitCode> {
         Command::Check { item } => {
             let drawn = match item.as_str() {
                 "-" => check_line()?,
-                item => check(paths, item)?,
+                item => {
+                    let mut items = Items::open(paths)?;
+                    let row = items.find(item)?;
+                    check(&mut items, row.file)?
+                }
             };
             return Ok(crate::exit_code(drawn));
         }
         Command::Restart { item } => act(paths, &item, StatusItemAct::Restart {}, "restarted")?,
-        Command::On { item } => act(paths, &item, StatusItemAct::Switch { on: true }, "on")?,
-        Command::Off { item } => act(paths, &item, StatusItemAct::Switch { on: false }, "off")?,
+        Command::On { item, right } => {
+            let side = right.then_some(BarSide::Right);
+            return Ok(crate::exit_code(turn_on(paths, &item, side)?));
+        }
+        Command::Off { item } => turn_off(paths, &item)?,
         Command::Remove { item } => {
             act(paths, &item, StatusItemAct::Remove {}, "moved to the trash")?;
         }
@@ -120,6 +140,15 @@ pub fn folder() -> Result<PathBuf> {
     let config = chasm_config::path_from_process().context("there is no home directory")?;
     let config = std::path::absolute(config)?;
     Ok(config.with_file_name("statusbar"))
+}
+
+/// What the config lists for the bar.
+fn layout(paths: &ChannelPaths) -> Result<BarLayout> {
+    let path = chasm_config::path_from_process().context("there is no home directory")?;
+    let home = chasm_core::os::home_dir().context("there is no home directory")?;
+    let parsed = chasm_config::load(&path, paths.channel.as_str(), Path::new(&home));
+    let config = parsed.config.context("the config file doesn't read")?;
+    Ok(config.status_bar.layout())
 }
 
 type Rows = BTreeMap<String, StatusItemRow>;
@@ -167,6 +196,8 @@ impl<'a> Items<'a> {
     fn find(&mut self, name: &str) -> Result<StatusItemRow> {
         let folder = folder()?;
         let name = inside(&folder, name);
+        // As the config has one without an extension.
+        let name = name.strip_prefix("./").unwrap_or(name);
         let saved = file_called(&folder, name);
         if let Some(file) = &saved {
             let end = Instant::now() + STARTED;
@@ -193,11 +224,63 @@ impl<'a> Items<'a> {
             file: file.to_owned(),
             act,
         };
+        self.ask(file, action)
+    }
+
+    fn arrange(&mut self, entry: &BarEntry, to: BarMove) -> Result<()> {
+        let action = Action::ArrangeStatusBar {
+            entry: entry.clone(),
+            to,
+        };
+        self.ask(&entry.to_string(), action)
+    }
+
+    fn ask(&mut self, about: &str, action: Action) -> Result<()> {
         match self.chasmd.act(action)? {
-            ActResult::Rejected { reason } => bail!("{file}: {}", crate::fmt::rejection(&reason)),
+            ActResult::Rejected { reason } => bail!("{about}: {}", crate::fmt::rejection(&reason)),
             _ => Ok(()),
         }
     }
+}
+
+/// The part of Chasm's own that `name` is, as in the config.
+fn part(name: &str) -> Option<BarEntry> {
+    let part = BarPart::ALL.into_iter().find(|p| p.as_str() == name);
+    part.map(BarEntry::Part)
+}
+
+/// Puts what `name` names in the bar; `false` if it is an item that doesn't
+/// work.
+fn turn_on(paths: &ChannelPaths, name: &str, side: Option<BarSide>) -> Result<bool> {
+    let mut items = Items::open(paths)?;
+    let show = BarMove::Show { side };
+    if let Some(part) = part(name) {
+        items.arrange(&part, show)?;
+        println!("{part}: on");
+        return Ok(true);
+    }
+    let file = items.find(name)?.file;
+    items.arrange(&BarEntry::Program(file.clone()), show)?;
+    let end = Instant::now() + STARTED;
+    items.wait(end, |rows| {
+        (rows.get(&file)).is_none_or(|row| row.state != StatusItemState::Off {})
+    })?;
+    check(&mut items, file)
+}
+
+fn turn_off(paths: &ChannelPaths, name: &str) -> Result<()> {
+    let mut items = Items::open(paths)?;
+    let entry = match part(name) {
+        Some(part) => part,
+        None => match items.find(name) {
+            Ok(row) => BarEntry::Program(row.file),
+            // The bar may list one whose program is gone.
+            Err(e) => name.parse().map_err(|_| e)?,
+        },
+    };
+    items.arrange(&entry, BarMove::Hide {})?;
+    println!("{entry}: off");
+    Ok(())
 }
 
 /// `name`, or the file's name alone where it is a path into `folder`.
@@ -252,6 +335,13 @@ pub fn files(folder: &Path) -> Vec<String> {
     files
 }
 
+/// The files that can be items, each with no description, for completions.
+pub fn programs() -> Option<Vec<(String, String)>> {
+    let files = files(&folder().ok()?).into_iter();
+    let programs = files.filter(|file| !file.ends_with(".svg"));
+    Some(programs.map(|file| (file, String::new())).collect())
+}
+
 /// The one file in `folder` that `name` names, whether it is an item or not.
 fn file_called(folder: &Path, name: &str) -> Option<String> {
     let mut files = files(folder);
@@ -274,26 +364,70 @@ fn has_answered(row: &StatusItemRow) -> bool {
 }
 
 fn list(paths: &ChannelPaths, json: bool) -> Result<()> {
+    let layout = layout(paths)?;
     let mut items = Items::open(paths)?;
     let end = Instant::now() + STARTED;
     items.wait(end, |rows| rows.values().all(has_answered))?;
     let rows = items.rows().context("lost the connection to chasmd")?;
     if rows.is_empty() && !json {
-        eprintln!("no status bar items yet; `chasm skill statusbar` says how to make one");
+        eprintln!("no items of your own yet; `chasm skill statusbar` says how to make one");
     }
     let now = now_ms();
-    for row in rows.values() {
+    for (side, entry) in listed(&layout, rows) {
+        let row = entry.program().and_then(|file| rows.get(file));
         match json {
-            true => println!("{}", to_json(row)),
-            false => println!("{}", summary(row, now)),
+            true => println!("{}", listed_json(side, &entry, row)),
+            false => println!("{}", summary(side, &entry, row, now)),
         }
     }
     Ok(())
 }
 
-/// One line of `list`: name, state, what it shows and its age, apart by tabs.
-fn summary(row: &StatusItemRow, now: i64) -> String {
-    let shows = match row.picture.as_deref() {
+/// What is in the bar from left to right, then what could be.
+fn listed(layout: &BarLayout, rows: &Rows) -> Vec<(Option<BarSide>, BarEntry)> {
+    let side = |side| {
+        layout
+            .side(side)
+            .iter()
+            .map(move |e| (Some(side), e.clone()))
+    };
+    let parts = BarPart::ALL.into_iter().map(BarEntry::Part);
+    let programs = rows.keys().map(|file| BarEntry::Program(file.clone()));
+    side(BarSide::Left)
+        .chain(side(BarSide::Right))
+        .chain(
+            (parts.chain(programs))
+                .filter(|entry| !layout.has(entry))
+                .map(|entry| (None, entry)),
+        )
+        .collect()
+}
+
+fn side_name(side: Option<BarSide>) -> Option<&'static str> {
+    side.map(|side| match side {
+        BarSide::Left => "left",
+        BarSide::Right => "right",
+    })
+}
+
+/// What `entry` is or does, with the `row` of a program that is there.
+fn entry_state(entry: &BarEntry, row: Option<&StatusItemRow>) -> &'static str {
+    match (entry, row) {
+        (BarEntry::Part(_), _) => "built-in",
+        (_, Some(row)) => state_name(&row.state),
+        (_, None) => "missing",
+    }
+}
+
+/// One line of `list`: side, name, state, what it shows and its age, apart
+/// by tabs.
+fn summary(
+    side: Option<BarSide>,
+    entry: &BarEntry,
+    row: Option<&StatusItemRow>,
+    now: i64,
+) -> String {
+    let shows = match row.and_then(|row| row.picture.as_deref()) {
         None => "-".to_owned(),
         Some(picture) if picture.bar.is_empty() => "hidden".to_owned(),
         Some(picture) => match words(&picture.bar) {
@@ -301,12 +435,23 @@ fn summary(row: &StatusItemRow, now: i64) -> String {
             words => words,
         },
     };
-    let printed = row.printed_ms.map_or("-".to_owned(), |ms| age(now - ms));
-    format!(
-        "{}\t{}\t{shows}\t{printed}",
-        row.name(),
-        state_name(&row.state)
-    )
+    let printed = row.and_then(|row| row.printed_ms);
+    let printed = printed.map_or("-".to_owned(), |ms| age(now - ms));
+    let side = side_name(side).unwrap_or("-");
+    let state = entry_state(entry, row);
+    format!("{side}\t{entry}\t{state}\t{shows}\t{printed}")
+}
+
+/// One line of `list --json`.
+fn listed_json(side: Option<BarSide>, entry: &BarEntry, row: Option<&StatusItemRow>) -> Value {
+    let mut out = match (row, entry) {
+        (Some(row), _) => to_json(row),
+        (None, BarEntry::Part(part)) => json!({ "name": part.as_str() }),
+        (None, BarEntry::Program(file)) => json!({ "name": item_name(file), "file": file }),
+    };
+    out["state"] = json!(entry_state(entry, row));
+    out["side"] = json!(side_name(side));
+    out
 }
 
 fn state_name(state: &StatusItemState) -> &'static str {
@@ -343,7 +488,7 @@ fn show(paths: &ChannelPaths, name: &str, json: bool) -> Result<()> {
             again_ms: Some(_), ..
         } => "failed, being tried again".to_owned(),
         StatusItemState::Failed { .. } => "failed, tried again once the file changes".to_owned(),
-        StatusItemState::Off {} => "off".to_owned(),
+        StatusItemState::Off {} => "off, as it isn't in the status bar".to_owned(),
     };
     println!("{}: {state}", row.file);
     println!("program: {}", row.path);
@@ -470,10 +615,9 @@ fn look(row: &StatusItemRow, saved_ms: i64, now: i64) -> Look {
     }
 }
 
-fn check(paths: &ChannelPaths, name: &str) -> Result<bool> {
-    let mut items = Items::open(paths)?;
-    let first = items.find(name)?;
-    let file = first.file;
+/// Waits for what the program `file` prints and says how it looks; `false`
+/// if it doesn't work.
+fn check(items: &mut Items, file: String) -> Result<bool> {
     let end = Instant::now() + FIRST_LINE;
     let mut printed: Option<Instant> = None;
     let drawn = loop {
@@ -503,7 +647,10 @@ fn check(paths: &ChannelPaths, name: &str) -> Result<bool> {
     println!("{}", verdict_line(&file, drawn));
     match (&row.state, drawn) {
         (StatusItemState::Off {}, _) => {
-            println!("it is switched off: `chasm statusbar on {file}` switches it on");
+            println!(
+                "it isn't in the status bar, so its program doesn't run: `chasm statusbar on \
+                 {file}` puts it there"
+            );
         }
         (StatusItemState::Running { .. }, false) => {
             println!(
@@ -718,18 +865,63 @@ mod tests {
 
     #[test]
     fn a_list_line_says_what_is_seen() {
+        let program = BarEntry::Program("a.py".into());
+        let left = Some(BarSide::Left);
         let shown = |line| {
             let state = StatusItemState::Waiting { again_ms: 0 };
-            summary(&row("a.py", state, Some((line, 0))), 3000)
+            let row = row("a.py", state, Some((line, 0)));
+            summary(left, &program, Some(&row), 3000)
         };
-        assert_eq!(shown(r#"{"bar": ["up"]}"#), "a\twaiting\tup\t3s");
-        assert_eq!(shown(r#"{"bar": []}"#), "a\twaiting\thidden\t3s");
+        assert_eq!(shown(r#"{"bar": ["up"]}"#), "left\ta.py\twaiting\tup\t3s");
+        assert_eq!(shown(r#"{"bar": []}"#), "left\ta.py\twaiting\thidden\t3s");
         assert_eq!(
             shown(r#"{"bar": [{"dot": "red"}]}"#),
-            "a\twaiting\tred dot\t3s"
+            "left\ta.py\twaiting\tred dot\t3s"
         );
         let off = row("a.py", StatusItemState::Off {}, None);
-        assert_eq!(summary(&off, 0), "a\toff\t-\t-");
+        assert_eq!(summary(None, &program, Some(&off), 0), "-\ta.py\toff\t-\t-");
+        assert_eq!(
+            summary(left, &program, None, 0),
+            "left\ta.py\tmissing\t-\t-"
+        );
+        let memory = part("memory").unwrap();
+        let line = summary(Some(BarSide::Right), &memory, None, 0);
+        assert_eq!(line, "right\tmemory\tbuilt-in\t-\t-");
+        assert_eq!(
+            listed_json(None, &memory, None),
+            json!({"name": "memory", "state": "built-in", "side": null})
+        );
+    }
+
+    #[test]
+    fn a_list_has_the_bar_in_its_order_and_then_the_rest() {
+        let rows: Rows = ["a.sh", "b.sh"]
+            .map(|file| (file.to_owned(), running(file)))
+            .into();
+        let names = |names: &str| -> Vec<BarEntry> {
+            names.split(' ').map(|name| name.parse().unwrap()).collect()
+        };
+        let layout = BarLayout {
+            left: names("agents b.sh gone.sh"),
+            right: names("usage connection"),
+        };
+        let listed: Vec<_> = (listed(&layout, &rows).into_iter())
+            .map(|(side, entry)| format!("{} {entry}", side_name(side).unwrap_or("-")))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                "left agents",
+                "left b.sh",
+                "left gone.sh",
+                "right usage",
+                "right connection",
+                "- memory",
+                "- pull_request",
+                "- update",
+                "- a.sh"
+            ]
+        );
     }
 
     #[test]

@@ -234,10 +234,13 @@ impl Shell {
                     ctx,
                 ))
             }
-            MenuTarget::StatusItem(file) => {
-                self.status_items.read(cx).row(file)?;
+            MenuTarget::StatusBar(entry) => {
+                let bar = self.status_bar.read(cx);
+                if let Some(file) = entry.program() {
+                    bar.row(file)?;
+                }
                 let connected = self.hub.read(cx).state().connected();
-                Some(menu::status_item_menu(connected))
+                Some(menu::status_bar_menu(entry.program().is_some(), connected))
             }
             MenuTarget::Sort => Some(menu::sort_menu(self.sidebar_order().sort)),
             MenuTarget::Terminal {
@@ -397,9 +400,9 @@ impl Shell {
                             ) => this.open_changed_file(&file.absolute(), file.line, how, cx),
                             _ => {}
                         },
-                        menu::Pick::StatusItem(pick) => {
-                            if let Some(MenuTarget::StatusItem(file)) = target {
-                                this.status_item_picked(&file, pick, cx);
+                        menu::Pick::StatusBar(pick) => {
+                            if let Some(MenuTarget::StatusBar(entry)) = target {
+                                this.status_bar_picked(entry, pick, window, cx);
                             }
                         }
                         menu::Pick::RemoveWorktree => {

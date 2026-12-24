@@ -1459,6 +1459,7 @@ fn decide(
         | Action::AddProjectRoot { .. }
         | Action::RemoveProjectRoot { .. }
         | Action::StatusItem { .. }
+        | Action::ArrangeStatusBar { .. }
         | Action::RecheckHarnesses {}
         | Action::MoveProjectProfile { .. }
         | Action::AssignPlaceProfile { .. } => {

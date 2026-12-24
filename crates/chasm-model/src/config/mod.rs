@@ -4,6 +4,7 @@ mod custom_theme;
 pub mod editor;
 pub mod keys;
 pub mod popups;
+mod status_bar;
 mod theme_id;
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ pub use custom_theme::{CustomColors, CustomTerminal, CustomTheme, Rgb, SYNTAX_RO
 pub use editor::{Editor, Fill, Place, Template};
 pub use keys::{KeyBinding, Keys, nearest};
 pub use popups::{Dim, Dims, Dir, POPUP_SHELL_PRESET, Paste, Popup, SizeSpec};
+pub use status_bar::{BarEntry, BarLayout, BarMove, BarPart, BarSide};
 pub use theme_id::ThemeId;
 
 /// Default value of `ui.inactive_pane_opacity`.
@@ -283,8 +285,8 @@ impl Default for TerminalFont {
     }
 }
 
-/// The values of `ui.usage_meters`. Either way a provider has one bar for
-/// each window it reports, the five-hour one before the weekly one.
+/// The values of `status_bar.usage.style`. Either way a provider has one bar
+/// for each window it reports, the five-hour one before the weekly one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UsageMeters {
     /// `columns`: upright bars side by side that fill from the bottom,

@@ -323,7 +323,7 @@ const APPEARANCE: &[Group] = &[Group {
 const STATUS_BAR: &[Group] = &[Group {
     title: None,
     rows: &[row(
-        "ui.usage_meters",
+        "status_bar.usage.style",
         "Plan usage meters",
         "How the status bar draws each provider's plan usage.",
         Control::Segments(&[("columns", "Columns"), ("stacked", "Stacked")]),
@@ -669,7 +669,7 @@ pub struct SettingsPage {
     roots: Roots,
     /// The user's status bar items, while their section shows.
     items: status_bar::Items,
-    follows_switches: Option<Subscription>,
+    follows_moves: Option<Subscription>,
     /// Counts sound previews, the latest the one to play.
     preview_seq: u64,
     /// The focus of what the page draws, by name: see [`Self::handle`].
@@ -745,7 +745,7 @@ impl SettingsPage {
             config_rev: 0,
             roots: Roots::default(),
             items: Default::default(),
-            follows_switches: None,
+            follows_moves: None,
             preview_seq: 0,
             handles: RefCell::default(),
             keyed: HashSet::new(),
@@ -843,7 +843,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn on_workspace_update(&mut self, cx: &App) -> bool {
+    fn on_workspace_update(&mut self, cx: &mut Context<Self>) -> bool {
         let current = self.config(cx);
         if current == self.last_config.as_ref() {
             return false;
@@ -864,6 +864,7 @@ impl SettingsPage {
             }
         }
         self.reconcile_pending(cx);
+        Self::bar_settled(cx);
         true
     }
 
@@ -1340,11 +1341,10 @@ impl SettingsPage {
                     self.hold("notifications.banners", banners_row(banners, cx), cx)
                 }))
             })
-            .children(groups)
             .when(section == Section::StatusBar, |d| {
-                d.child(Self::items_heading())
-                    .child(self.status_items(config, away, cx))
+                d.child(self.status_bar(config, away, cx))
             })
+            .children(groups)
             .when(section.groups().is_empty(), |d| {
                 d.child(self.listed(config, cx))
             })
@@ -2876,7 +2876,7 @@ mod tests {
         let found = |key: &str| problem(&[wrong(key)], "ui.text_size").is_some();
         assert!(found("ui.text_size"));
         assert!(found("channels.dev-a.ui.text_size"));
-        assert!(!found("ui.usage_meters"));
+        assert!(!found("ui.inactive_pane_opacity"));
         assert!(!whole_file(&[wrong("ui.text_size")]));
     }
 
@@ -2893,6 +2893,7 @@ mod tests {
             .flat_map(|s| s.rows())
             .map(|r| r.key)
             .chain(agents::KEYS.iter().copied())
+            .chain(status_bar::KEYS.iter().copied())
             .collect();
         let rows = keys.len();
         keys.sort();
@@ -2922,7 +2923,8 @@ mod tests {
             option_as_meta: cfg.terminal.option_as_meta,
             copy_on_select: cfg.terminal.copy_on_select,
             padding_color: cfg.terminal.padding_color,
-            usage_meters: cfg.ui.usage_meters,
+            status_bar: cfg.status_bar.layout(),
+            usage_meters: cfg.status_bar.usage_style,
             project_icons: cfg.ui.project_icons,
             project_icon_size: cfg.ui.project_icon_size,
             spinner: cfg.ui.spinner,

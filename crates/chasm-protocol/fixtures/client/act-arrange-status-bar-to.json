@@ -1,0 +1,16 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7EB05",
+    "action": {
+      "ArrangeStatusBar": {
+        "entry": "./clock",
+        "to": {
+          "To": {
+            "side": "Left",
+            "before": "pull_request"
+          }
+        }
+      }
+    }
+  }
+}

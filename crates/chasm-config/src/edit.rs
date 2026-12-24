@@ -2,17 +2,22 @@
 //! one line changed, or the missing keys added at the end of their
 //! section, every other line, comment and blank kept as it was.
 //!
-//! Only block mappings are edited, and the `project_roots` list, written
-//! as a block list or a flow list on one line. A setting the file spells
+//! Only block mappings are edited, and the lists `project_roots` and those
+//! of `status_bar`, written as a block list or a flow list on one line. A
+//! setting the file spells
 //! another way, in a flow mapping (`agents: {…}`) or a block scalar, is
 //! refused rather than rewritten; so is an edit the running channel's
 //! entry would override, and one after which the file doesn't read back
 //! as the document it was with only that key changed, as when it holds
 //! YAML the line editor misreads.
 
+mod status_bar;
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+pub(crate) use self::status_bar::bar_unwritable;
+pub use self::status_bar::with_status_bar;
 use crate::yaml::{self, Entry, Kind, Node};
 use crate::{Parsed, Source, ThemeId, Themes, expand_home};
 
@@ -35,56 +40,6 @@ pub fn with_setting(
         ),
         None => None,
     };
-    with_value(text, channel, home, themes, key, value)
-}
-
-const STATUS_ITEMS_OFF: &str = "status_bar.off";
-
-/// `text` with the status bar item whose program is `file` switched off, or
-/// on again: added to `status_bar.off` or taken out of it, the list's other
-/// names kept. The key goes with its last name. Checked as [`with_setting`]
-/// checks its edit.
-pub fn with_status_item(
-    text: &str,
-    channel: &str,
-    home: &Path,
-    file: &str,
-    on: bool,
-) -> Result<String, String> {
-    let Some(config) = crate::parse(text, channel, home).config else {
-        return Err(format!(
-            "{STATUS_ITEMS_OFF} can't be written: the file doesn't read"
-        ));
-    };
-    let mut off = config.status_bar.off;
-    if off.iter().any(|name| name == file) != on {
-        return Ok(text.to_owned());
-    }
-    match on {
-        true => off.retain(|name| name != file),
-        false => off.push(file.to_owned()),
-    }
-    let value = (!off.is_empty()).then(|| {
-        let items = off.iter().map(|name| list_item(name).1).collect();
-        let node = Node {
-            line: 0,
-            kind: Kind::Seq(items),
-        };
-        (flow(&off), node)
-    });
-    with_value(text, channel, home, &[], STATUS_ITEMS_OFF, value)
-}
-
-/// [`with_setting`] for a value as the file writes it and the node that
-/// reads as.
-fn with_value(
-    text: &str,
-    channel: &str,
-    home: &Path,
-    themes: &[ThemeId],
-    key: &str,
-    value: Option<(String, Node)>,
-) -> Result<String, String> {
     let Some(spec) = crate::KEYS.iter().find(|k| k.path == key) else {
         return Err(format!("{key} isn't a setting chasm writes"));
     };
@@ -485,9 +440,9 @@ pub(crate) fn set_scalar(text: &str, path: &[&str], value: &str) -> Result<Strin
     unreachable!("a path has keys")
 }
 
-/// `text` without the line of the scalar at the dotted `path`, and
-/// without the sections that leaves with nothing in them; `None` if no
-/// line sets it. A section that still holds a comment, or has one on its
+/// `text` without the line of the scalar at the dotted `path`, or without
+/// the lines of a block list there, and without the sections that leaves
+/// with nothing in them; `None` if no line sets it. A section that still holds a comment, or has one on its
 /// own line, stays.
 pub(crate) fn unset_scalar(text: &str, path: &[&str]) -> Result<Option<String>, String> {
     let mut lines = split(text);
@@ -504,11 +459,15 @@ pub(crate) fn unset_scalar(text: &str, path: &[&str]) -> Result<Option<String>, 
         };
         let end = section_end(&lines, at, hi);
         if depth + 1 == path.len() {
-            let nested = content(&lines[at + 1..end]).next().is_some();
+            let last = match list_form(&lines, path, true) {
+                Some(ListForm::Block { items, .. }) => items.last().copied(),
+                _ => None,
+            };
+            let nested = last.is_none() && content(&lines[at + 1..end]).next().is_some();
             if nested || (inline.starts_with(FORMS) && !one_line_list(inline)) {
                 return refused();
             }
-            lines.remove(at);
+            lines.drain(at..=last.unwrap_or(at));
             // Innermost first, so a removal moves no line still to check.
             for &parent in parents.iter().rev() {
                 let end = section_end(&lines, parent, lines.len());
@@ -609,11 +568,9 @@ struct RootsEdit {
     roots: Option<Vec<PathBuf>>,
 }
 
-/// How the file writes `project_roots`, and the lines and bytes an edit
-/// touches.
-enum RootsForm {
-    /// No key: a new one goes at the end of the file, indented as the
-    /// file's keys are.
+/// How the file writes a list, and the lines and bytes an edit touches.
+enum ListForm {
+    /// No key: a new one is indented as its section's keys are.
     Unset { indent: usize },
     /// The key on line `at` with no value, `~` or `null`.
     Bare { at: usize },
@@ -688,11 +645,11 @@ fn edit_roots(
 
     let mut lines = split(text);
     let nl = ending(text);
-    let form = roots_form(&lines, value.is_some()).ok_or_else(roots_refused)?;
+    let form = list_form(&lines, &[ROOTS], value.is_some()).ok_or_else(roots_refused)?;
     let count = match &form {
-        RootsForm::Unset { .. } | RootsForm::Bare { .. } => 0,
-        RootsForm::Block { items, .. } => items.len(),
-        RootsForm::Flow { items, .. } => items.len(),
+        ListForm::Unset { .. } | ListForm::Bare { .. } => 0,
+        ListForm::Block { items, .. } => items.len(),
+        ListForm::Flow { items, .. } => items.len(),
     };
     if count != items.len() {
         return Err(roots_refused());
@@ -704,13 +661,13 @@ fn edit_roots(
             expected.push(node.clone());
             roots.push(path.to_owned());
             match form {
-                RootsForm::Unset { indent } => {
+                ListForm::Unset { indent } => {
                     let pad = " ".repeat(indent);
                     let added = format!("{pad}{ROOTS}:{nl}{pad}  - {written}{nl}");
                     let end = file_end(&lines);
                     lines.insert(end, added);
                 }
-                RootsForm::Bare { at } => {
+                ListForm::Bare { at } => {
                     let line = &lines[at];
                     let (_, comment) = split_comment(after_key(line));
                     let item = format!("{}  - {written}{nl}", " ".repeat(indent_of(line)));
@@ -720,12 +677,12 @@ fn edit_roots(
                     };
                     lines.insert(at + 1, item);
                 }
-                RootsForm::Block { indent, items, .. } => {
+                ListForm::Block { indent, items, .. } => {
                     let last = *items.last().expect("a block list has items");
                     let item = format!("{}- {written}{nl}", " ".repeat(indent));
                     lines.insert(last + 1, item);
                 }
-                RootsForm::Flow {
+                ListForm::Flow {
                     at,
                     open,
                     close,
@@ -745,16 +702,16 @@ fn edit_roots(
             expected.remove(index);
             roots.remove(index);
             match form {
-                RootsForm::Block { at, items, .. } if items.len() == 1 => {
+                ListForm::Block { at, items, .. } if items.len() == 1 => {
                     lines.drain(at..=items[0]);
                 }
-                RootsForm::Block { items, .. } => {
+                ListForm::Block { items, .. } => {
                     lines.remove(items[index]);
                 }
-                RootsForm::Flow { at, items, .. } if items.len() == 1 => {
+                ListForm::Flow { at, items, .. } if items.len() == 1 => {
                     lines.remove(at);
                 }
-                RootsForm::Flow { at, items, .. } => {
+                ListForm::Flow { at, items, .. } => {
                     // The item and the comma after it, or before the last.
                     let cut = match items.get(index + 1) {
                         Some(next) => items[index].start..next.start,
@@ -762,7 +719,7 @@ fn edit_roots(
                     };
                     lines[at].replace_range(cut, "");
                 }
-                RootsForm::Unset { .. } | RootsForm::Bare { .. } => {
+                ListForm::Unset { .. } | ListForm::Bare { .. } => {
                     unreachable!("a list with no items holds no directory")
                 }
             }
@@ -792,21 +749,29 @@ fn edit_roots(
     }))
 }
 
-/// How `lines` write the top-level `project_roots`, which the document
-/// has if `held`; `None` for a form the list editor doesn't edit.
-fn roots_form(lines: &[String], held: bool) -> Option<RootsForm> {
-    let (found, indent) = find_key(lines, 0, lines.len(), ROOTS);
-    let Some(at) = found else {
-        // A key spelled a way the line editor doesn't find would be added
-        // a second time.
-        return (!held).then_some(RootsForm::Unset {
-            indent: indent.unwrap_or(0),
-        });
-    };
+/// How `lines` write the list at `path`, which the document has if `held`;
+/// `None` for a form the list editor doesn't edit.
+fn list_form(lines: &[String], path: &[&str], held: bool) -> Option<ListForm> {
+    let (mut lo, mut hi, mut found) = (0, lines.len(), None);
+    for key in path {
+        if let Some(section) = found {
+            (lo, hi) = (section + 1, section_end(lines, section, hi));
+        }
+        let (at, indent) = find_key(lines, lo, hi, key);
+        if at.is_none() {
+            // A key spelled a way the line editor doesn't find would be
+            // added a second time.
+            return (!held).then_some(ListForm::Unset {
+                indent: indent.unwrap_or(0),
+            });
+        }
+        found = at;
+    }
+    let at = found?;
     let own = indent_of(&lines[at]);
     let (inline, _) = split_comment(after_key(&lines[at]));
     // The lines under the key, items at its own indent among them.
-    let under: Vec<usize> = ((at + 1)..lines.len())
+    let under: Vec<usize> = ((at + 1)..hi)
         .take_while(|&i| {
             let line = &lines[i];
             is_blank_or_comment(line) || indent_of(line) > own || dash_item(line).is_some()
@@ -815,7 +780,7 @@ fn roots_form(lines: &[String], held: bool) -> Option<RootsForm> {
         .collect();
     if inline.starts_with('[') {
         let (open, close, items) = flow_items(&lines[at])?;
-        return under.is_empty().then_some(RootsForm::Flow {
+        return under.is_empty().then_some(ListForm::Flow {
             at,
             open,
             close,
@@ -826,7 +791,7 @@ fn roots_form(lines: &[String], held: bool) -> Option<RootsForm> {
         return None;
     }
     let Some(&first) = under.first() else {
-        return Some(RootsForm::Bare { at });
+        return Some(ListForm::Bare { at });
     };
     let indent = indent_of(&lines[first]);
     let block = inline.is_empty()
@@ -834,7 +799,7 @@ fn roots_form(lines: &[String], held: bool) -> Option<RootsForm> {
             let item = dash_item(&lines[i]);
             indent_of(&lines[i]) == indent && item.is_some_and(|v| !v.starts_with(ITEM_FORMS))
         });
-    block.then_some(RootsForm::Block {
+    block.then_some(ListForm::Block {
         at,
         indent,
         items: under,
@@ -1099,10 +1064,24 @@ mod tests {
     }
 
     #[test]
-    fn a_list_under_the_key_is_refused() {
-        let roots = ["project_roots"];
-        assert!(set_scalar("project_roots:\n  - ~/code\n", &roots, "x").is_err());
-        assert!(unset_scalar("project_roots:\n  - ~/code\n", &roots).is_err());
+    fn a_list_under_the_key_is_taken_out_but_not_written_over() {
+        let left = ["status_bar", "left"];
+        let list = "status_bar:\n  left:\n    # mine\n    - a.sh  # first\n    - b.sh\n";
+        assert!(set_scalar(list, &left, "x").is_err());
+        assert_eq!(unset_scalar(list, &left).unwrap().unwrap(), "");
+        let more = format!("{list}  # the other end\n  right: [usage]\nui:\n  theme: nord\n");
+        assert_eq!(
+            unset_scalar(&more, &left).unwrap().unwrap(),
+            "status_bar:\n  # the other end\n  right: [usage]\nui:\n  theme: nord\n"
+        );
+        // Its items may stand as far in as the key.
+        let flush = "project_roots:\n- ~/code\n- ~/src\nui:\n  theme: nord\n";
+        assert_eq!(
+            unset_scalar(flush, &["project_roots"]).unwrap().unwrap(),
+            "ui:\n  theme: nord\n"
+        );
+        let maps = "a:\n  - b: 1\n    c: 2\n";
+        assert!(unset_scalar(maps, &["a"]).is_err());
     }
 
     #[test]
@@ -1155,45 +1134,6 @@ mod tests {
     }
 
     #[test]
-    fn a_status_bar_item_is_switched_off_and_on() {
-        let home = Path::new("/home/u");
-        let with = |text: &str, file, on| with_status_item(text, "stable", home, file, on);
-        let off = with("editor: zed\n", "disk.sh", false).unwrap();
-        assert_eq!(off, "editor: zed\nstatus_bar:\n  off: [disk.sh]\n");
-        // Names stay, whether or not a file has them, and so does a comment.
-        let two = with("status_bar:\n  off: [gone.py]  # mine\n", "disk.sh", false);
-        assert_eq!(
-            two.unwrap(),
-            "status_bar:\n  off: [gone.py, disk.sh]  # mine\n"
-        );
-        let text = "status_bar:\n  off: [a.py, b.py, a.py]\n";
-        assert_eq!(
-            with(text, "a.py", true).unwrap(),
-            "status_bar:\n  off: [b.py]\n"
-        );
-        // The key goes with its last name, and its section with it.
-        assert_eq!(with(&off, "disk.sh", true).unwrap(), "editor: zed\n");
-        // Nothing to change changes nothing, in any form.
-        let block = "status_bar:\n  off:\n    - a.py\n";
-        assert_eq!(with(block, "a.py", false).unwrap(), block);
-        assert_eq!(with(block, "b.py", true).unwrap(), block);
-        assert!(with(block, "b.py", false).is_err());
-        let channel = "channels:\n  stable:\n    status_bar: { off: [a.py] }\n";
-        assert!(with(channel, "a.py", true).is_err());
-        // Names YAML would read as something else are quoted.
-        for name in ["my disk.sh", "a,b", "#1", "yes: no", "[x]", "~", "12"] {
-            let text = with("", name, false).unwrap();
-            let config = crate::parse(&text, "stable", home).config.unwrap();
-            assert_eq!(config.status_bar.off, [name], "{text}");
-            let text = with(&text, "disk.sh", false).unwrap();
-            assert_eq!(
-                with(&text, name, true).unwrap().trim_end(),
-                "status_bar:\n  off: [disk.sh]"
-            );
-        }
-    }
-
-    #[test]
     fn a_one_line_agent_order_is_writable() {
         let home = Path::new("/home/u");
         let lock = |text: &str| {
@@ -1227,16 +1167,16 @@ mod tests {
             "ui:\n  text_size: 14 # big\nagents:\n  idle_stop: off\n"
         );
         assert_eq!(with(text, "ui.text_size", None).unwrap(), "");
-        assert_eq!(with(text, "ui.usage_meters", None).unwrap(), text);
+        assert_eq!(with(text, "ui.inactive_pane_opacity", None).unwrap(), text);
         // A wrong value in the file can be replaced or taken out.
-        let wrong = "ui:\n  text_size: huge\n  usage_meters: stacked\n";
+        let wrong = "ui:\n  text_size: huge\n  inactive_pane_opacity: 0.8\n";
         assert_eq!(
             with(wrong, "ui.text_size", Some("12")).unwrap(),
-            "ui:\n  text_size: 12\n  usage_meters: stacked\n"
+            "ui:\n  text_size: 12\n  inactive_pane_opacity: 0.8\n"
         );
         assert_eq!(
             with(wrong, "ui.text_size", None).unwrap(),
-            "ui:\n  usage_meters: stacked\n"
+            "ui:\n  inactive_pane_opacity: 0.8\n"
         );
         // A value the key doesn't take, one that isn't a plain scalar and
         // a key that isn't one of the fixed ones are refused.
@@ -1268,7 +1208,7 @@ mod tests {
             (size.value.as_str(), size.source, size.line, size.lock),
             ("16", Source::File, Some(1), Some(Lock::Form))
         );
-        assert_eq!(row("ui.usage_meters").lock, Some(Lock::Form));
+        assert_eq!(row("ui.inactive_pane_opacity").lock, Some(Lock::Form));
         assert_eq!(row("agents.idle_stop").lock, Some(Lock::Form));
         let auto = row("agents.auto_continue");
         assert_eq!(
@@ -1347,7 +1287,7 @@ mod tests {
             size(other, Some("16")).unwrap(),
             format!("{other}ui:\n  text_size: 16\n")
         );
-        let inside = "ui:\n  usage_meters: stacked\n  note: |-\n    zed\n    # literal\n";
+        let inside = "ui:\n  inactive_pane_opacity: 0.8\n  note: |-\n    zed\n    # literal\n";
         assert_eq!(size(inside, Some("16")).unwrap_err(), form);
         // A key spelled a way the line editor doesn't find would be
         // added a second time, and a reset would do nothing.
@@ -1379,8 +1319,10 @@ mod tests {
     fn a_reset_keeps_a_section_s_comments() {
         let unset = |text: &str| unset_scalar(text, &["ui", "text_size"]).unwrap().unwrap();
         assert_eq!(
-            unset("ui:\n  text_size: 14\n  # usage_meters: stacked\nagents:\n  idle_stop: 1h\n"),
-            "ui:\n  # usage_meters: stacked\nagents:\n  idle_stop: 1h\n"
+            unset(
+                "ui:\n  text_size: 14\n  # inactive_pane_opacity: 0.8\nagents:\n  idle_stop: 1h\n"
+            ),
+            "ui:\n  # inactive_pane_opacity: 0.8\nagents:\n  idle_stop: 1h\n"
         );
         assert_eq!(
             unset("ui: # appearance\n  text_size: 14\n"),

@@ -1,7 +1,8 @@
 //! The card where an agent made one of the user's status bar items: the
 //! item as it looks now, and Remove.
 //!
-//! An agent that made an item checks it with `chasm statusbar check NAME`.
+//! An agent that made an item puts it in the bar with `chasm statusbar on
+//! NAME`, which checks it, as `chasm statusbar check NAME` does by itself.
 //! The last check of an item in a turn that drew it shows as the card.
 //!
 //! A card reads the items the app follows for its status bar and never
@@ -51,7 +52,7 @@ pub(super) fn item_checked(body: &ItemBody) -> Option<&str> {
 }
 
 /// Whether the last command of `command`, a line or a script, is a
-/// `chasm statusbar check`.
+/// `chasm statusbar on` or `chasm statusbar check`.
 fn ends_in_check(command: &str) -> bool {
     let line = command.trim().lines().next_back().unwrap_or_default();
     let last = line.trim().trim_end_matches(';');
@@ -62,7 +63,7 @@ fn ends_in_check(command: &str) -> bool {
     let chasm = words.next().map(|program| program.rsplit('/').next());
     chasm == Some(Some("chasm"))
         && words.next() == Some("statusbar")
-        && words.next() == Some("check")
+        && matches!(words.next(), Some("on" | "check"))
         && !last.contains(['&', '|', '<', '>', '`', '$', '('])
 }
 
@@ -96,6 +97,7 @@ enum Listed {
     #[default]
     Unknown,
     On,
+    /// The bar doesn't have it.
     Off,
     Failed(String),
     Gone,
@@ -122,7 +124,7 @@ impl Listed {
             (Self::Unknown, _) => ("Added to your status bar".to_owned(), false),
             (_, Some(Removal::Refused(why))) => (format!("Not removed: {why}"), true),
             (Self::On, _) => ("In your status bar".to_owned(), true),
-            (Self::Off, _) => ("Switched off in Settings".to_owned(), true),
+            (Self::Off, _) => ("Not in your status bar".to_owned(), true),
             (Self::Failed(error), _) => (format!("Failed: {error}"), true),
         }
     }
@@ -222,10 +224,7 @@ impl RenderOnce for Card {
         let (says, removes) = listed.words(removal.as_ref());
         let bad = matches!(removal, Some(Removal::Refused(_))) && removes
             || matches!(listed, Listed::Failed(_));
-        let name = match file.rsplit_once('.') {
-            Some((name, _)) if !name.is_empty() => name.to_owned(),
-            _ => file.clone(),
-        };
+        let name = chasm_protocol::item_name(&file).to_owned();
         let remove = (removes && self.can_act).then(|| {
             let (chat, file) = (self.chat.clone(), file.clone());
             let target = file.clone();
@@ -380,6 +379,7 @@ mod tests {
             "cd /Users/me/code && chasm statusbar check disk",
             "chmod +x disk.py && chasm statusbar check disk.py",
             "chmod +x disk.py; chasm statusbar check disk.py;",
+            "chasm statusbar on disk.py --right",
             "cat > disk.py <<'EOF'\nprint(1)\nEOF\nchmod +x disk.py\nchasm statusbar check disk.py\n",
         ] {
             assert_eq!(item_checked(&call(command, DRAWN)), Some("disk.py"));

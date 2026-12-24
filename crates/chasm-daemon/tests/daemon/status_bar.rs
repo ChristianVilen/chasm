@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use chasm_client::{TopicHandle, View};
+use chasm_model::config::{BarEntry, BarMove, BarPart, BarSide};
 use chasm_model::status_bar::words;
 use chasm_protocol::{
     ActResult, Action, Rejection, StatusItemAct, StatusItemRow, StatusItemState, Topic,
@@ -62,8 +63,15 @@ fn wait_gone(pids: [i32; 2]) {
     });
 }
 
+fn arrange(entry: &str, to: BarMove) -> Action {
+    Action::ArrangeStatusBar {
+        entry: entry.parse().unwrap(),
+        to,
+    }
+}
+
 #[test]
-fn an_item_is_shown_clicked_switched_and_removed() {
+fn an_item_is_shown_clicked_moved_and_removed() {
     let mut live = Live::with_config(&[], &[], "# mine\neditor: zed\n");
     let trash = live.env.home.path().join("trash");
     fs::create_dir(&trash).unwrap();
@@ -82,9 +90,22 @@ fn an_item_is_shown_clicked_switched_and_removed() {
         reason: Rejection::NotFound {},
     };
     assert_eq!(app.act(act(StatusItemAct::Restart {})), not_found);
+    let show = || arrange("disk.sh", BarMove::Show { side: None });
+    assert_eq!(app.act(show()), not_found);
 
-    // The folder comes after the client.
+    // The folder comes after the client, and a program there runs once it
+    // is put in the bar.
     save(&live, "disk.sh", &program("81%"));
+    let is_off = |app: &App| {
+        row(app, handle, "disk.sh").is_some_and(|row| row.state == StatusItemState::Off {})
+    };
+    app.wait("the item", is_off);
+    let config = || fs::read_to_string(live.env.config_path()).unwrap();
+    let done = |acked: ActResult| assert!(matches!(acked, ActResult::Done { .. }), "{acked:?}");
+    done(app.act(show()));
+    let listed = "# mine\neditor: zed\nstatus_bar:\n  \
+                  left: [connection, agents, memory, pull_request, disk.sh]\n";
+    assert_eq!(config(), listed);
     wait_shows(&mut app, handle, "disk.sh", "81%");
     let click = || act(StatusItemAct::Click { id: "more".into() });
     assert!(matches!(app.act(click()), ActResult::Done { .. }));
@@ -99,16 +120,20 @@ fn an_item_is_shown_clicked_switched_and_removed() {
     wait_gone(old);
 
     let old = pids(&live);
-    let off = app.act(act(StatusItemAct::Switch { on: false }));
-    assert!(matches!(off, ActResult::Done { .. }), "{off:?}");
-    let config = || fs::read_to_string(live.env.config_path()).unwrap();
-    assert_eq!(
-        config(),
-        "# mine\neditor: zed\nstatus_bar:\n  off: [disk.sh]\n"
-    );
-    app.wait("it to be off", |app| {
-        row(app, handle, "disk.sh").is_some_and(|row| row.state == StatusItemState::Off {})
-    });
+    // Moved, it runs on.
+    let to = BarMove::To {
+        side: BarSide::Right,
+        before: Some(BarEntry::Part(BarPart::Usage)),
+    };
+    done(app.act(arrange("disk.sh", to)));
+    let moved = "# mine\neditor: zed\nstatus_bar:\n  \
+                 left: [connection, agents, memory, pull_request]\n  \
+                 right: [update, disk.sh, usage]\n";
+    assert_eq!(config(), moved);
+    assert!(old.iter().all(|pid| support::alive(*pid)));
+    done(app.act(arrange("disk.sh", BarMove::Hide {})));
+    assert_eq!(config(), "# mine\neditor: zed\n");
+    app.wait("it to be off", is_off);
     wait_gone(old);
     assert!(matches!(
         app.act(click()),
@@ -116,16 +141,11 @@ fn an_item_is_shown_clicked_switched_and_removed() {
             reason: Rejection::BadStatusItem { .. }
         }
     ));
-    app.act(act(StatusItemAct::Switch { on: true }));
-    assert_eq!(config(), "# mine\neditor: zed\n");
-    wait_shows(&mut app, handle, "disk.sh", "81%");
-
-    // By hand in the config file, too.
-    live.env.write_config("status_bar:\n  off: [disk.sh]\n");
-    app.wait("it to be off", |app| {
-        row(app, handle, "disk.sh").is_some_and(|row| row.state == StatusItemState::Off {})
-    });
-    live.env.write_config("status_bar:\n  off: [gone.py]\n");
+    // One of Chasm's own, and by hand in the config file.
+    done(app.act(arrange("memory", BarMove::Hide {})));
+    let without = "# mine\neditor: zed\nstatus_bar:\n  left: [connection, agents, pull_request]\n";
+    assert_eq!(config(), without);
+    (live.env).write_config("status_bar:\n  right: [disk.sh, gone.py]\n");
     wait_shows(&mut app, handle, "disk.sh", "81%");
 
     let old = pids(&live);
@@ -133,8 +153,11 @@ fn an_item_is_shown_clicked_switched_and_removed() {
     assert!(matches!(removed, ActResult::Done { .. }), "{removed:?}");
     app.wait("it to go", |app| row(app, handle, "disk.sh").is_none());
     assert!(trash.join("disk.sh").exists());
-    assert_eq!(config(), "status_bar:\n  off: [gone.py]\n");
+    assert_eq!(config(), "status_bar:\n  right: [gone.py]\n");
     wait_gone(old);
+    // One whose program is gone can still leave the bar.
+    done(app.act(arrange("gone.py", BarMove::Hide {})));
+    assert_eq!(config(), "status_bar:\n  right: []\n");
 }
 
 /// A program that has to be killed is gone by the time chasmd is, so the
@@ -144,6 +167,7 @@ fn programs_end_before_chasmd_does() {
     let mut live = Live::new(&[]);
     let deaf = format!("trap '' TERM\n{}\nwhile :; do sleep 1; done", program("up"));
     save(&live, "deaf.sh", &deaf);
+    live.env.write_config("status_bar: { left: [deaf.sh] }\n");
     let mut app = App::new(&live);
     let handle = app.subscribe(Topic::StatusBar {});
     wait_shows(&mut app, handle, "deaf.sh", "up");

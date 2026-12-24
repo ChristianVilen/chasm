@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime};
 
 use chasm_config::{Config, Diagnostic, Parsed, Setting};
 use chasm_model::ActionId;
+use chasm_model::config::{BarEntry, BarMove};
 use chasm_protocol::{Action, AppConfig, Rejection};
 
 use crate::Shared;
@@ -180,7 +181,8 @@ impl Settings {
             option_as_meta: current.config.terminal.option_as_meta,
             copy_on_select: current.config.terminal.copy_on_select,
             padding_color: current.config.terminal.padding_color,
-            usage_meters: current.config.ui.usage_meters,
+            status_bar: current.config.status_bar.layout(),
+            usage_meters: current.config.status_bar.usage_style,
             project_icons: current.config.ui.project_icons,
             project_icon_size: current.config.ui.project_icon_size,
             spinner: current.config.ui.spinner,
@@ -229,11 +231,10 @@ impl Settings {
         })
     }
 
-    /// Switches the status bar item of `file` on or off in the file, and
-    /// reads the file again.
-    fn status_item(&self, file: &str, on: bool) -> Result<Change, String> {
+    /// Moves `entry` in the file's status bar, and reads the file again.
+    fn status_bar(&self, entry: &BarEntry, to: &BarMove) -> Result<Change, String> {
         self.edit(|text, channel, home| {
-            chasm_config::with_status_item(text, channel, home, file, on)
+            chasm_config::with_status_bar(text, channel, home, entry, to)
         })
     }
 
@@ -447,14 +448,14 @@ pub(crate) fn project_root(
     Ok(())
 }
 
-/// Switches the status bar item of `file` on or off in the file, and
-/// publishes the file as read again.
-pub(crate) fn switch_status_item(
+/// Moves `entry` in the file's status bar, and publishes the file as read
+/// again.
+pub(crate) fn arrange_status_bar(
     shared: &Arc<Shared>,
-    file: &str,
-    on: bool,
+    entry: &BarEntry,
+    to: &BarMove,
 ) -> Result<(), Rejection> {
-    let changed = (shared.settings.status_item(file, on))
+    let changed = (shared.settings.status_bar(entry, to))
         .map_err(|reason| Rejection::CannotWriteConfig { reason })?;
     applied(shared, changed);
     Ok(())

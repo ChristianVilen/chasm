@@ -1,6 +1,6 @@
 //! The user's own status bar items: keeps the programs in the `statusbar`
 //! folder beside the config file running, and serves what they print as the
-//! `StatusBar` topic.
+//! `StatusBar` topic. Only those the config lists for the bar run.
 //!
 //! One thread owns the items. Programs run while a connection holds the
 //! topic and [`Times::linger`] longer, so an app that restarts finds them as
@@ -35,6 +35,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chasm_model::config::{BarEntry, BarMove};
 use chasm_model::status_bar::{MAX_LINE, MAX_TEXT, read};
 use chasm_protocol::{
     Action, Key, Op, Rejection, Row, StatusItemAct, StatusItemRow, StatusItemState, SubId,
@@ -174,6 +175,12 @@ impl StatusBar {
         self.tell(Msg::Look { done: None });
     }
 
+    /// [`StatusBar::look`], done once the rows say it, so an action is
+    /// answered after them.
+    fn look_now(&self) {
+        let _ = self.ask::<()>(|done| Msg::Look { done: Some(done) });
+    }
+
     /// Tells the thread once there is a folder, if it waits for one. Called
     /// again and again by the config file's watcher.
     pub fn look_for_folder(&self, settings: &Settings) {
@@ -217,21 +224,12 @@ pub(crate) fn act(shared: &Arc<Shared>, action: &Action) -> Result<(), Rejection
         unreachable!("only StatusItem comes here");
     };
     let bar = shared.status_bar();
-    let dir = shared.settings.status_bar_dir();
-    let dir = dir.ok_or(Rejection::NotFound {})?;
-    let folder = folder::Reader::default().read(&dir).unwrap_or_default();
-    if !folder.items.contains_key(file) {
-        return Err(Rejection::NotFound {});
-    }
+    let path = program_path(shared, file).ok_or(Rejection::NotFound {})?;
     let bad = |reason| Rejection::BadStatusItem { reason };
     let told = |ask: &dyn Fn(Sender<Result<(), String>>) -> Msg| {
         (bar.ask(ask)
             .unwrap_or_else(|_| Err("Chasm is stopping".to_owned())))
         .map_err(bad)
-    };
-    // So the rows say so before the action is answered.
-    let look = || {
-        let _ = bar.ask::<()>(|done| Msg::Look { done: Some(done) });
     };
     match act {
         StatusItemAct::Click { id } => told(&|reply| Msg::Click {
@@ -243,23 +241,42 @@ pub(crate) fn act(shared: &Arc<Shared>, action: &Action) -> Result<(), Rejection
             file: file.clone(),
             reply,
         }),
-        StatusItemAct::Switch { on } => {
-            config::switch_status_item(shared, file, *on)?;
-            look();
-            Ok(())
-        }
         StatusItemAct::Remove {} => {
-            crate::history_delete::trash(&dir.join(file)).map_err(bad)?;
-            // Or a new program of that name would be off from the start. A
-            // file that can't take it is no reason to fail: the program is
-            // gone.
-            if let Err(e) = config::switch_status_item(shared, file, true) {
-                eprintln!("chasmd: {file} stays in status_bar.off: {e:?}");
+            crate::history_delete::trash(&path).map_err(bad)?;
+            // Or a new program of that name would run at once. A file that
+            // can't take it is no reason to fail: the program is gone.
+            let entry = BarEntry::Program(file.clone());
+            if let Err(e) = config::arrange_status_bar(shared, &entry, &BarMove::Hide {}) {
+                eprintln!("chasmd: {file} stays in the config's status_bar: {e:?}");
             }
-            look();
+            bar.look_now();
             Ok(())
         }
     }
+}
+
+/// Carries out `ArrangeStatusBar`.
+pub(crate) fn arrange(shared: &Arc<Shared>, action: &Action) -> Result<(), Rejection> {
+    let Action::ArrangeStatusBar { entry, to } = action else {
+        unreachable!("only ArrangeStatusBar comes here");
+    };
+    if let Some(file) = entry.program()
+        && !shared.settings.config().status_bar.layout().has(entry)
+        && program_path(shared, file).is_none()
+    {
+        return Err(Rejection::NotFound {});
+    }
+    config::arrange_status_bar(shared, entry, to)?;
+    shared.status_bar().look_now();
+    Ok(())
+}
+
+/// The path of the program `file` in the `statusbar` folder, if it is
+/// there.
+fn program_path(shared: &Shared, file: &str) -> Option<PathBuf> {
+    let dir = shared.settings.status_bar_dir()?;
+    let folder = folder::Reader::default().read(&dir).ok()?;
+    folder.items.contains_key(file).then(|| dir.join(file))
 }
 
 /// `e` without the number the system gives it.
@@ -527,11 +544,11 @@ impl Worker {
 
     /// Has the items follow `folder` and the config.
     fn follow(&mut self, now: Instant) {
-        let off = &self.settings.config().status_bar.off;
+        let layout = self.settings.config().status_bar.layout();
         for (file, found) in &self.folder.items {
             let item = (self.items.entry(file.clone()))
                 .or_insert_with(|| Item::new(file, self.starter.dir.as_deref()));
-            item.place(Some(found), off.contains(file), now);
+            item.place(Some(found), !layout.has_program(file), now);
         }
         for (file, item) in &mut self.items {
             if !self.folder.items.contains_key(file) {
@@ -577,6 +594,7 @@ fn snapshot(items: &BTreeMap<String, Item>) -> TopicSnapshot {
 struct Item {
     /// `None` once its file is gone, while its program ends.
     found: Option<Found>,
+    /// The config doesn't list it for the bar.
     off: bool,
     row: StatusItemRow,
     /// The row as clients have it.
@@ -633,8 +651,8 @@ impl Item {
         }
     }
 
-    /// Follows its file, which is gone with `None`, and its switch. A
-    /// change of either ends its program, and starts it if it can run.
+    /// Follows its file, which is gone with `None`, and whether the bar has
+    /// it. A change of either ends its program, and starts it if it can run.
     fn place(&mut self, found: Option<&Found>, off: bool, now: Instant) {
         if self.found.as_ref() == found && self.off == off {
             return;
@@ -677,7 +695,7 @@ impl Item {
 
     fn restart(&mut self, now: Instant) -> Result<(), String> {
         if self.off {
-            return Err("it is switched off".to_owned());
+            return Err("it isn't in the status bar".to_owned());
         }
         if let Some(problem) = self.found.as_ref().and_then(|f| f.problem.clone()) {
             return Err(problem);

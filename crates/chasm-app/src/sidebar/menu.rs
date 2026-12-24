@@ -29,7 +29,7 @@ use crate::style;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     /// Does that to the status bar item the menu is of.
-    StatusItem(StatusPick),
+    StatusBar(StatusPick),
     Act(SessionId, FocusOp),
     /// Does that to each session, as one batch that one undo undoes.
     ActAll(Vec<SessionId>, FocusOp),
@@ -259,17 +259,20 @@ pub enum MenuTarget {
     Commit(crate::changes::CommitMenu),
     /// The sidebar's order, at its sort button.
     Sort,
-    /// One of the user's own status bar items, by its program's file.
-    StatusItem(String),
+    /// Something in the status bar.
+    StatusBar(chasm_config::BarEntry),
 }
 
-/// What the menu of one of the user's status bar items does.
+/// What the menu of something in the status bar does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusPick {
     /// Opens its program in the editor.
     Open,
     Restart,
+    /// Takes it out of the bar.
     TurnOff,
+    /// Shows the settings of the bar.
+    Settings,
 }
 
 /// What besides its row decides a session's items.
@@ -1473,17 +1476,30 @@ fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
     ]
 }
 
-/// The menu of one of the user's status bar items.
-pub fn status_item_menu(can_act: bool) -> Vec<MenuItem<Pick>> {
+/// The menu of something in the status bar: one of the user's own items if
+/// `own`, else one of Chasm's.
+pub fn status_bar_menu(own: bool, can_act: bool) -> Vec<MenuItem<Pick>> {
     let act = |label: &str, pick| match can_act {
-        true => item(label.to_owned(), None, Pick::StatusItem(pick)),
-        false => disabled(label.to_owned(), None, Pick::StatusItem(pick)),
+        true => item(label.to_owned(), None, Pick::StatusBar(pick)),
+        false => disabled(label.to_owned(), None, Pick::StatusBar(pick)),
     };
-    vec![
-        item("Open program", None, Pick::StatusItem(StatusPick::Open)),
-        act("Restart", StatusPick::Restart),
+    let mut items = Vec::new();
+    if own {
+        items.extend([
+            item("Open program", None, Pick::StatusBar(StatusPick::Open)),
+            act("Restart", StatusPick::Restart),
+        ]);
+    }
+    items.extend([
         act("Turn off", StatusPick::TurnOff),
-    ]
+        separator(),
+        item(
+            "Status bar settings",
+            None,
+            Pick::StatusBar(StatusPick::Settings),
+        ),
+    ]);
+    items
 }
 
 /// A terminal's menu: a link's items first when it opened on one, Copy

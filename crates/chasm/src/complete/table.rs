@@ -69,6 +69,8 @@ pub enum Values {
     Topic,
     /// A status bar item by its program's file.
     StatusItem,
+    /// One of those, or of Chasm's own parts of the bar.
+    StatusEntry,
     /// What can be clicked in the status bar item named.
     StatusPiece,
     /// For `chasm ctl act`: what a session's live state names.
@@ -156,6 +158,7 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
         (["ctl", ..], "session") => Session,
         (["ctl", "watch"], "topic") => Topic,
 
+        (["statusbar", "on" | "off"], "item") => StatusEntry,
         (["statusbar", _], "item") => StatusItem,
         (["statusbar", "click"], "id") => StatusPiece,
 

@@ -13,8 +13,7 @@ use serde::{Deserialize, Serialize};
 /// A program in the `statusbar` folder and its item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatusItemRow {
-    /// The program's file name, `cachy.py`, which no other item has. The
-    /// bar shows the items in its order.
+    /// The program's file name, `cachy.py`, which no other item has.
     pub file: String,
     /// The program's absolute path.
     pub path: String,
@@ -34,12 +33,18 @@ pub struct StatusItemRow {
 }
 
 impl StatusItemRow {
-    /// What the item is called: its file's name without the extension.
+    /// What the item is called.
     pub fn name(&self) -> &str {
-        match self.file.rsplit_once('.') {
-            Some((name, _)) if !name.is_empty() => name,
-            _ => &self.file,
-        }
+        item_name(&self.file)
+    }
+}
+
+/// What the item of the program `file` is called: the file's name without
+/// the extension.
+pub fn item_name(file: &str) -> &str {
+    match file.rsplit_once('.') {
+        Some((name, _)) if !name.is_empty() => name,
+        _ => file,
     }
 }
 
@@ -63,7 +68,8 @@ pub enum StatusItemState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         again_ms: Option<i64>,
     },
-    /// Switched off in the config file, so its program doesn't run.
+    /// The config file doesn't list it for the bar, so its program doesn't
+    /// run.
     Off {},
 }
 
@@ -74,9 +80,7 @@ pub enum StatusItemAct {
     Click { id: String },
     /// Ends its program and starts it again at once.
     Restart {},
-    /// Switches the item off in the config file, or on again.
-    Switch { on: bool },
-    /// Moves its program to the trash.
+    /// Moves its program to the trash, and takes it out of the bar.
     Remove {},
 }
 

@@ -59,7 +59,6 @@ ui:
   spinner: spinner           # working-agent animation style
   spinner_color: green       # working indicator only: named theme colour or #rrggbb
   inactive_pane_opacity: 0.62 # 0 to 1 (default: 0.62); 1 disables dimming on split panes
-  usage_meters: columns      # columns or stacked
   project_icons: true        # false hides the projects' icons in the sidebar
   window_decorations: client # Linux and Windows: client (default) or server
 
@@ -69,12 +68,17 @@ sidebar:
   hide_project_chevrons: false # true hides the chevrons; click a project's icon to fold it (no effect without project icons)
 ```
 
-Your own [status bar items](/status-bar/) are programs in the `statusbar` folder beside `config.yaml`. List the file names of those that shouldn't run:
+Choose what is in the [status bar](/status-bar/), and in which order:
 
 ```yaml
 status_bar:
-  off: [buildbox.py]         # default: none; `chasm statusbar on|off` edits this
+  left: [connection, agents, memory, pull_request]
+  right: [update, usage]
+  usage:
+    style: columns           # columns or stacked
 ```
+
+These are the defaults. Your own items go in the same lists by their file names, such as `buildbox.py`. A side you leave out keeps its usual parts.
 
 On Linux, Chasm draws its own title bar buttons, border, rounded corners and shadow by default. Set `ui.window_decorations: server` to use your desktop's title bar and frame instead, as on KDE Plasma with Breeze. On Windows, Chasm hides the system title bar by default and draws minimize, maximize and close buttons in its top row. Windows still handles dragging, double-click to maximize, the window menu and snap layouts there. Set `ui.window_decorations: server` to keep the Windows title bar. The `CHASM_WINDOW_DECORATIONS` environment variable (`client` or `server`) overrides the setting. Chasm reads both when it starts, so restart it after changing either. Desktops that only support one kind, such as GNOME, which has no server-side decorations, use that kind whatever you set.
 

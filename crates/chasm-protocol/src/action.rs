@@ -981,12 +981,20 @@ pub enum Action {
     RemoveProjectRoot { path: String },
     /// Does `act` to the user's status bar item whose program is `file`.
     /// Rejected as `NotFound` when the `statusbar` folder has no such
-    /// program, as `BadStatusItem` for a click while it doesn't run or a
-    /// file that can't be moved, and as `CannotWriteConfig` for a config
-    /// file that can't take the switch.
+    /// program, and as `BadStatusItem` for a click while it doesn't run or
+    /// a file that can't be moved.
     StatusItem {
         file: String,
         act: crate::StatusItemAct,
+    },
+    /// Moves `entry` in the status bar, in or out of it, by writing the
+    /// config file's `status_bar.left` and `status_bar.right`, the rest of
+    /// the file kept as it is. Rejected as `NotFound` for a program neither
+    /// in the `statusbar` folder nor in the bar, and as `CannotWriteConfig`
+    /// for a file that can't take it.
+    ArrangeStatusBar {
+        entry: chasm_model::config::BarEntry,
+        to: chasm_model::config::BarMove,
     },
     /// Looks again at whether each harness's agents can start, in every
     /// profile, as after installing or updating one, and publishes the

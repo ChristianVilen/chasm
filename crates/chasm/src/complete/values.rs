@@ -189,10 +189,10 @@ impl Ask<'_> {
                     .collect()
             }
             // From the folder: asking chasmd would start the programs.
-            Values::StatusItem => (crate::statusbar::files(&crate::statusbar::folder().ok()?))
-                .into_iter()
-                .filter(|file| !file.ends_with(".svg"))
-                .map(|file| (file, String::new()))
+            Values::StatusItem => crate::statusbar::programs()?,
+            Values::StatusEntry => (chasm_config::BarPart::ALL.into_iter())
+                .map(|part| (part.as_str().to_owned(), "Chasm's own".to_owned()))
+                .chain(crate::statusbar::programs()?)
                 .collect(),
             Values::StatusPiece => {
                 let name = self.line.value("item")?;
