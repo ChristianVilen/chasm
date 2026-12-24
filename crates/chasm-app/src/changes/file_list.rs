@@ -478,6 +478,7 @@ impl ChangesView {
             _ => None,
         };
         Some(FileTarget {
+            whole: self.whole_label(index),
             discards: self.file_discards(index),
             ..FileTarget::at(root, root, path, diff)
         })

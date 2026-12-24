@@ -539,6 +539,15 @@ impl Shell {
                                 });
                             }
                         }
+                        menu::Pick::OpenWhole => {
+                            if let Some(MenuTarget::File(file)) = &target
+                                && let Some(view) = this.shown_changes().cloned()
+                            {
+                                view.update(cx, |view, cx| {
+                                    view.open_target_whole(file, window, cx)
+                                });
+                            }
+                        }
                         menu::Pick::OpenDiff => {
                             if let Some(MenuTarget::File(file)) = target
                                 && let Some((session, prompt)) = file.turn

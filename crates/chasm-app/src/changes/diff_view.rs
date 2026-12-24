@@ -519,6 +519,7 @@ impl ChangesView {
                     .child(path),
             )
             .children(self.discard_file_button(place, index, &group, cx))
+            .children(self.open_whole_button(place, index, &group, cx))
             .child(self.copy_path_button(index, &group, cx))
             .when(commented > 0, |d| {
                 d.child(

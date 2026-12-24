@@ -36,6 +36,8 @@ pub struct FileTarget {
     pub exists: bool,
     /// Its uncommitted changes show, which can be discarded.
     pub discards: Option<crate::changes::Discards>,
+    /// What opening it whole in the changes panel does, where that can.
+    pub whole: Option<&'static str>,
 }
 
 impl FileTarget {
@@ -60,6 +62,7 @@ impl FileTarget {
             turn: None,
             line: None,
             discards: None,
+            whole: None,
         }
     }
 
@@ -83,6 +86,7 @@ impl FileTarget {
             line,
             exists: path.exists(),
             discards: None,
+            whole: None,
         }
     }
 

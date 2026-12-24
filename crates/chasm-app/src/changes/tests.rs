@@ -11,6 +11,7 @@ mod drafts;
 mod file_list;
 mod reading;
 mod timeline;
+mod whole;
 
 fn worktree() -> WorktreeRef {
     WorktreeRef {

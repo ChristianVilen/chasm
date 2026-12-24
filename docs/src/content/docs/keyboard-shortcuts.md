@@ -147,7 +147,7 @@ These work while the Changes panel has focus.
 | Show / hide the file list | `F` |
 | Refer to the selection in the chat | `A` |
 | Copy the commit's hash | `Y` |
-| Open the whole file, or go back to its diff | `O` |
+| Open the whole file (Markdown opens rendered), or go back to the diff | `O` |
 | Scroll the diff | `PageUp` / `PageDown` or `⇧Space` / `Space` |
 | Top / end of the diff | `Home` / `End` |
 | Undo the last discard or rebase | `⌘Z` (macOS) / `Ctrl+Z` (Linux/Windows) |

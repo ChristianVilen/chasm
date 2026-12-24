@@ -36,6 +36,8 @@ pub enum Pick {
     /// Discards the uncommitted changes of the worktree's file at that
     /// path, or all of them.
     Discard(WorktreeRef, Option<String>),
+    /// Opens the menu's changed file whole in the changes panel.
+    OpenWhole,
     /// Opens the session.
     Show(SessionId),
     /// Hands the session over to an agent of that harness.
@@ -1511,7 +1513,16 @@ pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> 
         true => item(label.to_owned(), None, Pick::OpenIn(how)),
         false => disabled(label.to_owned(), gone(), Pick::OpenIn(how)),
     };
-    let mut items = vec![item("Copy path", None, Pick::Copy(file.path.clone()))];
+    let mut items = Vec::new();
+    if let Some(label) = file.whole {
+        let key = crate::changes::WHOLE_KEY.to_owned();
+        items.push(match file.exists {
+            true => item(label, Some(key), Pick::OpenWhole),
+            false => disabled(label, gone(), Pick::OpenWhole),
+        });
+        items.push(separator());
+    }
+    items.push(item("Copy path", None, Pick::Copy(file.path.clone())));
     if !file.is_absolute() {
         items.push(item(
             "Copy absolute path",
@@ -2188,6 +2199,7 @@ pub(crate) mod tests {
             line: None,
             exists: true,
             discards: None,
+            whole: None,
         };
         let items = file_menu(&file);
         assert_eq!(items[0].action, Some(Pick::Copy("src/a.rs".into())));
@@ -2213,6 +2225,35 @@ pub(crate) mod tests {
                 ("Open in editor".into(), false),
                 (crate::open_in::REVEAL.into(), false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_file_listed_in_the_changes_opens_whole_from_the_top_of_its_menu() {
+        let mut file = crate::file_actions::FileTarget {
+            exists: true,
+            whole: Some("Show rendered"),
+            ..crate::file_actions::FileTarget::at("/w", "/w", "a.md", None)
+        };
+        let first = |file: &_| {
+            let first = file_menu(file).remove(0);
+            let detail = first.detail.map(|d| d.to_string());
+            (first.label.to_string(), detail, first.action, first.enabled)
+        };
+        let label = || "Show rendered".to_owned();
+        assert_eq!(
+            first(&file),
+            (label(), Some("O".into()), Some(Pick::OpenWhole), true)
+        );
+        file.exists = false;
+        assert_eq!(
+            first(&file),
+            (
+                label(),
+                Some("missing".into()),
+                Some(Pick::OpenWhole),
+                false
+            )
         );
     }
 

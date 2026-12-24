@@ -49,12 +49,14 @@ mod toolbar;
 mod tray;
 pub mod tree;
 mod tree_split;
+mod whole;
 
 pub use self::acting::{Discards, GitUndo, Standing, rebased};
 pub use self::kept::KeptComments;
 pub use self::prefs::ChangesPrefs;
 pub use self::timeline::CommitMenu;
 pub use self::tree_split::TreeShare;
+pub(crate) use self::whole::WHOLE_KEY;
 
 use crate::style::Pressable;
 use chasm_ui::tip::Beside as _;
@@ -548,6 +550,8 @@ pub struct ChangesView {
     going: Option<(String, Goal)>,
     /// The file shown in place of the changes.
     viewing: Option<Viewing>,
+    /// The diff as it was before that file went over it.
+    behind: Option<whole::Behind>,
     /// What the panel showed, in order, for back and forward; it always
     /// has the place shown, at `place`.
     places: Vec<Place>,
@@ -724,6 +728,7 @@ impl ChangesView {
             nudged: 0,
             going: None,
             viewing: None,
+            behind: None,
             places: vec![Place::Changes],
             place: 0,
             find: None,
@@ -1263,6 +1268,9 @@ impl ChangesView {
         if let Some(reading) = &mut reading {
             reading.rename(&renamed);
         }
+        if let Some(behind) = &mut self.behind {
+            behind.rename(&renamed);
+        }
         for (old, new) in &renamed {
             if let Some(patch) = self.patches.remove(old) {
                 self.patches.insert(new.clone(), patch);
@@ -1638,6 +1646,9 @@ impl ChangesView {
             _ => None,
         };
         self.follow_lines(path, old.as_ref(), rows.as_deref());
+        if let Some(rows) = &rows {
+            self.follow_behind(path, rows);
+        }
         // Its rows may have changed in place.
         if let Some(items) = self.relist_file(index) {
             self.list.remeasure_items(items);
@@ -2290,7 +2301,7 @@ impl Render for ChangesView {
                 // Esc closes the find bar first.
                 match this.find.is_some() {
                     true => this.close_find(window, cx),
-                    false if this.step_back(cx) => {}
+                    false if this.step_back(window, cx) => {}
                     false => cx.emit(ChangesEvent::Close),
                 }
             }))

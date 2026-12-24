@@ -299,6 +299,9 @@ impl ChangesView {
 
     /// Notes where the place shown is scrolled to, before leaving it.
     fn leave(&mut self) {
+        if self.viewing.is_none() {
+            return self.note_behind();
+        }
         // The row of the source a rendered file's top block starts on.
         let top = match self.rendered() {
             Some(rendered) => rendered.top_line().map(|line| line as usize - 1),
@@ -362,7 +365,11 @@ impl ChangesView {
         if !self.can_step(forward) {
             return false;
         }
+        let from_diff = self.viewing.is_none();
         self.leave();
+        if let Some(behind) = self.behind.as_mut().filter(|_| from_diff) {
+            behind.from_diff = true;
+        }
         self.place = match forward {
             true => self.place + 1,
             false => self.place - 1,
@@ -379,9 +386,10 @@ impl ChangesView {
         self.place = 0;
         self.file_menu = false;
         self.drop_find(cx);
-        if was {
+        if was && !self.uncover() {
             self.relist();
         }
+        self.behind = None;
         cx.notify();
     }
 
@@ -394,8 +402,12 @@ impl ChangesView {
                 self.viewing = None;
                 self.going = None;
                 // Every file again, where only the file's diff showed.
-                self.relist();
-                if self.all_files
+                let back = self.uncover();
+                if !back {
+                    self.relist();
+                }
+                if !back
+                    && self.all_files
                     && let Some(index) = self.selected
                     && let Some(at) = self.items.iter().position(|i| *i == Item::Header(index))
                 {
@@ -777,7 +789,7 @@ impl ChangesView {
     /// Shows the file's lines, or its diff on the branch, at the line the
     /// other had at the top.
     pub(super) fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        let line = self.file_in_view().and_then(|(_, line, _)| line);
+        let line = (self.line_left()).or_else(|| self.file_in_view().and_then(|(_, line, _)| line));
         let Some(viewing) = self.viewing.as_mut() else {
             return;
         };

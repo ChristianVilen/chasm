@@ -60,6 +60,19 @@ impl Reading {
         }
     }
 
+    /// Follows the lines of the file at `path`, `rows` being where each row
+    /// of its patch went: one that is gone is taken for the nearest left.
+    pub(super) fn follow(&mut self, path: &str, rows: &[Option<usize>]) {
+        let now = |row: usize| {
+            let (before, after) = rows.split_at(row.min(rows.len()));
+            let near = (after.iter().flatten().next()).or(before.iter().rev().flatten().next());
+            near.copied()
+        };
+        for spot in self.spots.iter_mut().filter(|s| s.path == path) {
+            spot.rows = spot.rows.map(|row| row.and_then(now));
+        }
+    }
+
     /// The file `view` shows nearest to where the one at `path` was.
     pub(super) fn nearest(&self, view: &ChangesView, path: &str) -> Option<usize> {
         view.nearest_file(path, &self.files)

@@ -102,7 +102,7 @@ fn listed() -> [(&'static str, Vec<String>); 14] {
         ),
         ("Refer to what is selected", keys(&["A"])),
         ("Copy the commit's hash", keys(&["Y"])),
-        ("Open the whole file", keys(&["O"])),
+        ("Open the whole file", keys(&[WHOLE_KEY])),
         ("Go to a line", vec![chasm_config::display_key("ctrl-g")]),
         ("Back to everything, then close", keys(&["esc"])),
     ]
@@ -151,7 +151,7 @@ impl ChangesView {
                     cx.emit(ChangesEvent::Copy(commit.oid))
                 }
             }))
-            .on_action(cx.listener(|this, _: &WholeFile, _, cx| this.toggle_whole(cx)))
+            .on_action(cx.listener(|this, _: &WholeFile, window, cx| this.toggle_whole(window, cx)))
             .on_action(cx.listener(|this, _: &NextArea, _, cx| this.step_area(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousArea, _, cx| this.step_area(false, cx)))
             .on_action(cx.listener(|this, _: &Enter, _, cx| this.enter_area(cx)))
@@ -285,13 +285,12 @@ impl ChangesView {
         cx.notify();
     }
 
-    fn toggle_whole(&mut self, cx: &mut Context<Self>) {
+    fn toggle_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.viewing.is_some() {
-            return self.show_changes(cx);
+            return self.close_whole(window, cx);
         }
-        let file = (self.current().filter(|_| self.keys_apply())).and_then(|i| self.files().get(i));
-        if let Some(path) = file.filter(|f| f.status != 'D').map(|f| f.path.clone()) {
-            self.open_file(path, None, cx);
+        if let Some(index) = self.current().filter(|_| self.keys_apply()) {
+            self.open_whole(index, window, cx);
         }
     }
 
@@ -314,9 +313,17 @@ impl ChangesView {
 
     /// Takes one step back from what is over or in place of the branch's
     /// changes; false when they show as they are.
-    pub(in crate::changes) fn step_back(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(in crate::changes) fn step_back(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.timeline.keys_open {
             self.show_keys(false, cx);
+            return true;
+        }
+        if self.viewing.is_some() && self.behind.as_ref().is_some_and(|b| b.from_diff) {
+            self.close_whole(window, cx);
             return true;
         }
         let back = self.steps_back();
