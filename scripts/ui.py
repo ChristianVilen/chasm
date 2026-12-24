@@ -13,6 +13,7 @@ import re
 import runpy
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -351,6 +352,24 @@ def staging(runs, steps):
                 shutil.rmtree(stage)
 
 
+def refuse_redirected(runs):
+    """Fails if `runs`, where staging is deleted and captures are published,
+    is led out of this checkout. Only `target` itself may be a link, as the
+    worker's build cache makes it, and only to a directory that is this
+    user's alone to write."""
+    target = runs.absolute().parent
+    ok = not runs.is_symlink() and target.parent.resolve() == target.parent
+    if ok and target.is_symlink():
+        try:
+            info = target.stat()
+        except OSError:
+            ok = False
+        else:
+            ok = (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                  and not info.st_mode & 0o022)
+    require(ok, "redirected UI runs directory")
+
+
 def worker(out, cases):
     require(sys.platform == "linux" and os.getenv("RROUTE_SIDE") == "remote",
             "worker requires remote Linux")
@@ -361,7 +380,7 @@ def worker(out, cases):
         os.environ.pop(key, None)
     signal.signal(signal.SIGALRM, interrupt)
     os.environ["CARGO_TARGET_DIR"] = str(Path.cwd() / "target")
-    require(out.parent.resolve() == out.parent.absolute(), "redirected UI runs directory")
+    refuse_redirected(out.parent)
     out.parent.mkdir(parents=True, exist_ok=True)
     require(not out.exists(), "run already exists")
     steps = []

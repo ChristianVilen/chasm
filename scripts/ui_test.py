@@ -537,6 +537,42 @@ perl -e 'print(($SIG{PIPE} // "") eq "IGNORE" ? "ignored" : "default", "\\n")'
             self.worker(link / "unique")
         self.assertFalse(self.out.exists())
 
+    def test_worker_accepts_linked_target_of_its_own(self):
+        root = self.out.parent.resolve()
+        cache = root / "cache"
+        cache.mkdir(mode=0o755)
+        checkout = root / "checkout"
+        checkout.mkdir()
+        target = checkout / "target"
+        runs = target / "ui-runs"
+        target.symlink_to(cache)
+        ui.refuse_redirected(runs)
+        with patch.object(ui, "capture_cases"):
+            self.worker(runs / "unique")
+        self.assertTrue((cache / "ui-runs" / "unique" / "worker.json").exists())
+
+        def refused(path):
+            with self.assertRaisesRegex(ui.Failure, "redirected UI runs"):
+                ui.refuse_redirected(path)
+
+        # A directory others can write to, or that another user owns.
+        cache.chmod(0o777)
+        refused(runs)
+        cache.chmod(0o755)
+        with patch.object(ui.os, "getuid", return_value=os.getuid() + 1):
+            refused(runs)
+        # The runs themselves led elsewhere, inside a linked target too.
+        (cache / "ui-runs").rename(cache / "other")
+        runs.symlink_to(cache / "other")
+        refused(runs)
+        runs.unlink()
+        # A link above the target, and one that leads nowhere.
+        (root / "alias").symlink_to(checkout)
+        refused(root / "alias" / "target" / "ui-runs")
+        target.unlink()
+        target.symlink_to(root / "missing")
+        refused(runs)
+
     def test_failed_recovery_preserves_state_and_blocks_capture(self):
         checkout = ui.hashlib.sha256(ui.os.fsencode(Path.cwd())).hexdigest()
         root = self.out.parent / "scratch"
