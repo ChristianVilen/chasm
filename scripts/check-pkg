@@ -2,12 +2,37 @@
 # Usage: scripts/check-pkg PACKAGE...
 #
 # Lints and tests only the given packages, reusing `just check`'s builds.
+# Clippy runs beside the tests, in a target directory of its own. Both run to
+# their end, and clippy's output follows the tests'.
 set -euo pipefail
 (($#)) || { echo "usage: scripts/check-pkg PACKAGE..." >&2; exit 2; }
 cd "$(dirname "$0")/.."
 packages=()
 for package in "$@"; do packages+=(-p "$package"); done
+
+lint_log=$(mktemp)
+lint=
+# shellcheck disable=SC2329 # called by the trap
+cleanup() {
+  [[ -z $lint ]] || kill "$lint" 2>/dev/null || true
+  rm -f "$lint_log"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
 scripts/clippy --all-targets --locked "${packages[@]}" \
-  -- -D warnings -D clippy::all
-exec scripts/nextest --target-dir target/test --all-targets \
-  --locked --no-fail-fast --status-level fail "${packages[@]}"
+  -- -D warnings -D clippy::all >"$lint_log" 2>&1 &
+lint=$!
+tests_status=0
+scripts/nextest --target-dir target/test --all-targets \
+  --locked --no-fail-fast --status-level fail "${packages[@]}" || tests_status=$?
+lint_status=0
+wait "$lint" || lint_status=$?
+lint=
+
+echo "check-pkg: clippy:" >&2
+cat "$lint_log" >&2
+((lint_status == 0)) || echo "check-pkg: clippy failed (exit $lint_status)" >&2
+((tests_status == 0)) || echo "check-pkg: tests failed (exit $tests_status)" >&2
+exit "$((lint_status ? lint_status : tests_status))"
