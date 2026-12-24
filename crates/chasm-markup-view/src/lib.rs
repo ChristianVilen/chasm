@@ -816,11 +816,13 @@ impl<'a> Renderer<'a> {
         let Some((colors, lang)) = colors else {
             return self.plain(text).into_any_element();
         };
+        let trailing = self.leaf();
         highlight::Code {
+            at: self.leaves,
             lang: SharedString::from(lang.to_owned()),
             text: SharedString::from(text.to_owned()),
             colors: colors.clone(),
-            trailing: self.leaf(),
+            trailing,
             select: self.select(),
             fade: self.fade(),
         }

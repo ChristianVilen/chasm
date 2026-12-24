@@ -6,6 +6,7 @@
 //! notified once they are ready, and draw it highlighted from then on. Code
 //! in a monospaced font takes the same room either way, so nothing moves.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -36,7 +37,8 @@ impl Global for HighlightCache {}
 
 struct Entry {
     state: State,
-    used: u64,
+    /// When it was last drawn, by the cache's clock.
+    used: Rc<Cell<u64>>,
     /// The code cut into its tokens in the colors last drawn in, shared
     /// by every draw in them.
     drawn: Option<(SyntaxColors, Rc<[Segment]>)>,
@@ -82,7 +84,7 @@ impl HighlightCache {
         cache.clock += 1;
         let clock = cache.clock;
         if let Some(entry) = cache.entries.get_mut(&key) {
-            entry.used = clock;
+            entry.used.set(clock);
             return match &entry.state {
                 State::Ready(tokens) => Lookup::Ready(tokens.clone()),
                 State::Pending(_) => Lookup::Pending,
@@ -90,7 +92,7 @@ impl HighlightCache {
         }
         let entry = Entry {
             state: State::Pending(Vec::new()),
-            used: clock,
+            used: Rc::new(Cell::new(clock)),
             drawn: None,
         };
         cache.entries.insert(key.clone(), entry);
@@ -139,27 +141,43 @@ impl HighlightCache {
         }
     }
 
-    /// `text` in `lang` cut into `tokens`, its tokens, in `colors`: the
+    /// `code` cut into `tokens`, its tokens, or whole if it has none: the
     /// segments drawn last if they were in the same colors.
-    fn highlighted(
-        lang: &SharedString,
-        text: &SharedString,
-        tokens: &Tokens,
-        colors: &SyntaxColors,
-        cx: &mut App,
-    ) -> Rc<[Segment]> {
+    fn drawn(code: &Code, tokens: Option<&Tokens>, cx: &mut App) -> Drawn {
+        let Code {
+            lang, text, colors, ..
+        } = code;
         let cache = cx.default_global::<Self>();
-        let Some(entry) = cache.entries.get_mut(&(lang.clone(), text.clone())) else {
-            return highlighted(text, tokens, colors).into();
+        let entry = cache.entries.get_mut(&(lang.clone(), text.clone()));
+        let kept = (entry.as_ref())
+            .and_then(|e| e.drawn.as_ref())
+            .filter(|(drawn_in, _)| drawn_in == colors)
+            .map(|(_, segments)| segments.clone());
+        let segments = kept.unwrap_or_else(|| match tokens {
+            Some(tokens) => highlighted(text, tokens, colors).into(),
+            None => Rc::new([plain(text.clone())]),
+        });
+        let used = match entry {
+            Some(entry) => {
+                entry.drawn = Some((colors.clone(), segments.clone()));
+                entry.used.clone()
+            }
+            None => Rc::default(),
         };
-        if let Some((drawn_in, segments)) = &entry.drawn
-            && drawn_in == colors
-        {
-            return segments.clone();
+        Drawn {
+            lang: lang.clone(),
+            text: text.clone(),
+            colors: colors.clone(),
+            segments,
+            used,
         }
-        let segments: Rc<[Segment]> = highlighted(text, tokens, colors).into();
-        entry.drawn = Some((colors.clone(), segments.clone()));
-        segments
+    }
+
+    /// Notes that code whose entry's `used` this is was drawn now.
+    fn touch(used: &Cell<u64>, cx: &mut App) {
+        let cache = cx.default_global::<Self>();
+        cache.clock += 1;
+        used.set(cache.clock);
     }
 
     /// Past [`CAPACITY`] classified entries, drops the least recently
@@ -168,14 +186,14 @@ impl HighlightCache {
     fn evict(&mut self) {
         let mut used: Vec<u64> = (self.entries.values())
             .filter(|e| matches!(e.state, State::Ready(_)))
-            .map(|e| e.used)
+            .map(|e| e.used.get())
             .collect();
         if used.len() <= CAPACITY {
             return;
         }
         used.sort_unstable();
         let cutoff = used[used.len() / 4];
-        (self.entries).retain(|_, e| matches!(e.state, State::Pending(_)) || e.used > cutoff);
+        (self.entries).retain(|_, e| matches!(e.state, State::Pending(_)) || e.used.get() > cutoff);
     }
 }
 
@@ -186,9 +204,28 @@ pub fn stats(cx: &mut App) -> (usize, usize) {
     (cache.jobs, cache.notified)
 }
 
+/// Code as an element last drew it, which it draws again without looking
+/// its whole text up.
+struct Drawn {
+    lang: SharedString,
+    text: SharedString,
+    colors: SyntaxColors,
+    segments: Rc<[Segment]>,
+    used: Rc<Cell<u64>>,
+}
+
+impl Drawn {
+    fn is(&self, code: &Code) -> bool {
+        self.lang == code.lang && self.text == code.text && self.colors == code.colors
+    }
+}
+
 /// `text`, code in `lang`, highlighted in `colors` once its tokens are
 /// known and plain until then.
 pub(crate) struct Code {
+    /// Which of its body's texts it is, so what was drawn there last is
+    /// found again.
+    pub at: usize,
     pub lang: SharedString,
     pub text: SharedString,
     pub colors: SyntaxColors,
@@ -211,7 +248,7 @@ impl Element for Code {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        None
+        Some(ElementId::named_usize("highlighted-code", self.at))
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -220,23 +257,31 @@ impl Element for Code {
 
     fn request_layout(
         &mut self,
-        _: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, (AnyElement, bool)) {
-        let lookup = HighlightCache::lookup(&self.lang, &self.text, cx);
-        let pending = matches!(lookup, Lookup::Pending);
-        let segments: Rc<[Segment]> = match lookup {
-            Lookup::Ready(Some(tokens)) => {
-                HighlightCache::highlighted(&self.lang, &self.text, &tokens, &self.colors, cx)
-            }
-            Lookup::Ready(None) => Rc::new([plain(self.text.clone())]),
-            // Words shape once however often they repeat, where whole
-            // lines would each shape anew.
-            Lookup::Pending => words(&self.text).into(),
-        };
-        let mut text = InlineText::new_joined(segments, self.text.clone())
+        let id = id.expect("code has an id");
+        let (segments, pending) =
+            window.with_element_state(id, |last: Option<Option<Drawn>>, _| {
+                if let Some(drawn) = last.flatten().filter(|d| d.is(self)) {
+                    HighlightCache::touch(&drawn.used, cx);
+                    return ((drawn.segments.clone(), false), Some(drawn));
+                }
+                match HighlightCache::lookup(&self.lang, &self.text, cx) {
+                    Lookup::Ready(tokens) => {
+                        let drawn = HighlightCache::drawn(self, tokens.as_ref(), cx);
+                        ((drawn.segments.clone(), false), Some(drawn))
+                    }
+                    // Words shape once however often they repeat, where whole
+                    // lines would each shape anew.
+                    Lookup::Pending => ((words(&self.text).into(), true), None),
+                }
+            });
+        let text = InlineText::new_joined(segments, self.text.clone());
+        let text = if pending { text } else { text.keep_shape() };
+        let mut text = text
             .selectable(self.select.take())
             .trailing(self.trailing.take())
             .fade(self.fade.take())
@@ -379,6 +424,44 @@ mod tests {
         cx.run_until_parked();
     }
 
+    struct Blocks(markup::Document);
+
+    impl gpui::Render for Blocks {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            crate::render(&self.0, &crate::MarkupStyle::github(true), "body", None)
+        }
+    }
+
+    #[gpui::test]
+    fn code_on_screen_is_looked_up_only_once_it_changes(cx: &mut gpui::TestAppContext) {
+        let doc = |second: &str| {
+            let first = "fn a() { let x = 1; }";
+            markup::github::parse(&format!("```rust\n{first}\n```\n\n```rust\n{second}\n```"))
+        };
+        let (view, cx) = cx.add_window_view(|_, _| Blocks(doc("fn b() {}")));
+        cx.run_until_parked();
+        // Forgotten, code looked up again would be classified again.
+        let forget = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let cache = cx.default_global::<HighlightCache>();
+                cache.entries.clear();
+                cache.jobs
+            })
+        };
+        let jobs = forget(cx);
+        assert_eq!(jobs, 2);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(forget(cx), jobs);
+        // Of two blocks, only the one whose text changed is.
+        view.update(cx, |view, cx| {
+            view.0 = doc("fn b() { let y = 2; }");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(forget(cx), jobs + 1);
+    }
+
     #[gpui::test]
     fn drawing_again_in_the_same_colors_shares_the_segments(cx: &mut gpui::TestAppContext) {
         let lang = SharedString::from("rust");
@@ -390,7 +473,16 @@ mod tests {
                 let Lookup::Ready(Some(tokens)) = HighlightCache::lookup(&lang, &text, cx) else {
                     panic!("not highlighted");
                 };
-                HighlightCache::highlighted(&lang, &text, &tokens, &colors(hue), cx)
+                let code = Code {
+                    at: 0,
+                    lang: lang.clone(),
+                    text: text.clone(),
+                    colors: colors(hue),
+                    select: None,
+                    trailing: None,
+                    fade: None,
+                };
+                HighlightCache::drawn(&code, Some(&tokens), cx).segments
             })
         };
         let first = draw(0.1, cx);

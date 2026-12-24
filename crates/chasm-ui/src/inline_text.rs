@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyTooltip, AnyView, App, AvailableSpace, BorderStyle, Bounds, Corners, CursorStyle,
-    DispatchPhase, Edges, Element, ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox,
+    DispatchPhase, Edges, Element, ElementId, Font, FontStyle, FontWeight, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, ShapedLineCursor, SharedString, Size,
     StrikethroughStyle, TextAlign, TextRun, TransformationMatrix, UnderlineStyle, WhiteSpace,
@@ -37,6 +37,8 @@ pub struct InlineText {
     inherit_cursor: bool,
     trailing: Option<Trailing>,
     fade: Option<Fade>,
+    /// Whether its shaping is kept between frames.
+    keeps: bool,
     laid: Rc<RefCell<Option<Laid>>>,
 }
 
@@ -248,8 +250,17 @@ impl InlineText {
             inherit_cursor: false,
             trailing: None,
             fade: None,
+            keeps: false,
             laid: Rc::default(),
         }
+    }
+
+    /// Shapes the text once for as long as it is drawn, rather than in
+    /// every frame. For long texts whose segments are the same `Rc` in each
+    /// frame; others are shaped anew.
+    pub fn keep_shape(mut self) -> Self {
+        self.keeps = true;
+        self
     }
 
     /// [`Self::new`] for segments whose texts join to `text`, which then
@@ -395,10 +406,36 @@ struct Piece {
     closes: bool,
 }
 
+/// The text style a text was shaped in.
+#[derive(Clone, PartialEq)]
+struct Look {
+    font: Font,
+    font_size: Pixels,
+    line_height: Pixels,
+    color: Hsla,
+    align: TextAlign,
+    nowrap: bool,
+    blank_line: Option<Pixels>,
+    hanging: Pixels,
+}
+
+/// Lines and what they were broken for: the width, and whether words may
+/// be cut to fit it.
+type Broken = Rc<RefCell<Option<((Option<Pixels>, bool), Rc<Vec<Line>>)>>>;
+
+/// What an [`InlineText`] that keeps its shaping has from the last frame.
+/// Holding the segments, no others can take their address.
+struct Kept {
+    segments: Rc<[Segment]>,
+    look: Look,
+    shaped: Rc<Shaped>,
+    broken: Broken,
+}
+
 struct Laid {
     shaped: Rc<Shaped>,
     wrap: Option<Pixels>,
-    lines: Vec<Line>,
+    lines: Rc<Vec<Line>>,
     /// The line the trailing box is on and its left edge in it.
     trail: Option<(usize, Pixels)>,
 }
@@ -411,12 +448,32 @@ pub struct Hitboxes {
     links: Vec<(Hitbox, Bounds<Pixels>, Link)>,
 }
 
+impl InlineText {
+    /// The surrounding text style it is shaped in.
+    fn look(&self, window: &Window) -> Look {
+        let style = window.text_style();
+        let rem = window.rem_size();
+        let font_size = style.font_size.to_pixels(rem);
+        Look {
+            font: style.font(),
+            font_size,
+            line_height: window.pixel_snap(style.line_height.to_pixels(font_size.into(), rem)),
+            color: style.color,
+            align: style.text_align,
+            nowrap: style.white_space == WhiteSpace::Nowrap,
+            blank_line: self.blank_line,
+            hanging: self.hanging,
+        }
+    }
+}
+
 impl Element for InlineText {
     type RequestLayoutState = ();
     type PrepaintState = Hitboxes;
 
     fn id(&self) -> Option<ElementId> {
-        None
+        let at = Rc::as_ptr(&self.segments).cast::<u8>() as usize;
+        (self.keeps).then(|| ElementId::named_usize("inline-text", at))
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -425,14 +482,29 @@ impl Element for InlineText {
 
     fn request_layout(
         &mut self,
-        _: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut shaped = shape(&self.segments, self.blank_line, window, cx);
-        shaped.hanging = self.hanging;
-        let shaped = Rc::new(shaped);
+        let look = self.look(window);
+        let (shaped, broken) = match id {
+            Some(id) => window.with_element_state(id, |kept: Option<Kept>, window| {
+                let kept = kept
+                    .filter(|k| Rc::ptr_eq(&k.segments, &self.segments) && k.look == look)
+                    .unwrap_or_else(|| Kept {
+                        segments: self.segments.clone(),
+                        shaped: Rc::new(shape(&self.segments, &look, window, cx)),
+                        look,
+                        broken: Broken::default(),
+                    });
+                ((kept.shaped.clone(), kept.broken.clone()), kept)
+            }),
+            None => {
+                let shaped = shape(&self.segments, &look, window, cx);
+                (Rc::new(shaped), Broken::default())
+            }
+        };
         let laid = self.laid.clone();
         let trailing = self.trailing.as_ref().map(|t| (t.gap, t.size.width));
         let last = std::cell::Cell::new(None);
@@ -456,8 +528,17 @@ impl Element for InlineText {
                 {
                     return size;
                 }
-                let mut lines = break_lines(&shaped, wrap, cut);
-                let trail = trailing.map(|t| place_trailing(&mut lines, &shaped, wrap, t));
+                let mut broken = broken.borrow_mut();
+                let mut lines = match &*broken {
+                    Some((key, lines)) if *key == (wrap, cut) => lines.clone(),
+                    _ => {
+                        let lines = Rc::new(break_lines(&shaped, wrap, cut));
+                        *broken = Some(((wrap, cut), lines.clone()));
+                        lines
+                    }
+                };
+                let trail =
+                    trailing.map(|t| place_trailing(Rc::make_mut(&mut lines), &shaped, wrap, t));
                 let size = size_of(&lines, &shaped);
                 laid.replace(Some(Laid {
                     shaped: shaped.clone(),
@@ -505,11 +586,13 @@ impl Element for InlineText {
             return hitboxes;
         };
         if !laid.shaped.nowrap && laid.wrap != Some(bounds.size.width) {
-            laid.lines = break_lines(&laid.shaped, Some(bounds.size.width), true);
+            let lines = break_lines(&laid.shaped, Some(bounds.size.width), true);
+            laid.lines = Rc::new(lines);
             laid.wrap = Some(bounds.size.width);
             let wrap = laid.wrap;
             laid.trail = (self.trailing.as_ref()).map(|t| {
-                place_trailing(&mut laid.lines, &laid.shaped, wrap, (t.gap, t.size.width))
+                let lines = Rc::make_mut(&mut laid.lines);
+                place_trailing(lines, &laid.shaped, wrap, (t.gap, t.size.width))
             });
         }
         // Placed now rather than in paint, so what's beside the text can
@@ -912,19 +995,16 @@ fn paint_chip(
     }
 }
 
-fn shape(
-    segments: &[Segment],
-    blank_line: Option<Pixels>,
-    window: &mut Window,
-    cx: &App,
-) -> Shaped {
-    let style = window.text_style();
-    let rem = window.rem_size();
-    let font_size = style.font_size.to_pixels(rem);
-    let line_height = window.pixel_snap(style.line_height.to_pixels(font_size.into(), rem));
-    let base_font = style.font();
+fn shape(segments: &[Segment], look: &Look, window: &mut Window, cx: &App) -> Shaped {
+    let Look {
+        font: base_font,
+        font_size,
+        line_height,
+        ..
+    } = look;
+    let (font_size, line_height) = (*font_size, *line_height);
     let text_system = cx.text_system();
-    let font_id = text_system.resolve_font(&base_font);
+    let font_id = text_system.resolve_font(base_font);
     let ascent = text_system.ascent(font_id, font_size);
     // The text system gives descent below the baseline as negative.
     let descent = -text_system.descent(font_id, font_size);
@@ -982,7 +1062,7 @@ fn shape(
             let run = TextRun {
                 len: text.len(),
                 font: font.clone(),
-                color: segment.color.unwrap_or(style.color),
+                color: segment.color.unwrap_or(look.color),
                 background_color: None,
                 underline: segment.underline.then_some(UnderlineStyle {
                     thickness: px(1.),
@@ -1020,10 +1100,10 @@ fn shape(
         trailing_breaks: breaks,
         line_height,
         baseline: (line_height - ascent - descent) / 2. + ascent,
-        blank_line: blank_line.unwrap_or(line_height),
-        align: style.text_align,
-        nowrap: style.white_space == WhiteSpace::Nowrap,
-        hanging: px(0.),
+        blank_line: look.blank_line.unwrap_or(line_height),
+        align: look.align,
+        nowrap: look.nowrap,
+        hanging: look.hanging,
         reach,
     }
 }
@@ -1129,14 +1209,14 @@ impl Item<'_> {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Line {
     frags: Vec<Frag>,
     /// Width without trailing spaces.
     width: Pixels,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Frag {
     piece: usize,
     range: Range<usize>,
@@ -1692,6 +1772,55 @@ mod tests {
             (10 * 8..=12 * 8).contains(&painted),
             "{painted} fragments painted"
         );
+    }
+
+    /// Code whose segments and shaping are kept, in `color`.
+    struct KeptCode {
+        segments: Rc<[Segment]>,
+        color: Hsla,
+        width: f32,
+    }
+
+    impl Render for KeptCode {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .w(px(self.width))
+                .text_size(px(12.))
+                .line_height(px(20.))
+                .text_color(self.color)
+                .child(InlineText::new(self.segments.clone()).keep_shape())
+        }
+    }
+
+    #[gpui::test]
+    fn kept_text_is_shaped_again_only_once_it_would_look_different(cx: &mut gpui::TestAppContext) {
+        let segments: Rc<[Segment]> = code(5).into();
+        let (view, cx) = cx.add_window_view(|_, _| KeptCode {
+            segments,
+            color: gpui::red(),
+            width: 400.,
+        });
+        cx.run_until_parked();
+        let shaped = |change: fn(&mut KeptCode), cx: &mut gpui::VisualTestContext| {
+            SHAPED.with(|n| n.set(0));
+            PAINTED.with(|n| n.set(0));
+            view.update(cx, |view, cx| {
+                change(view);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            (SHAPED.with(Cell::get), PAINTED.with(Cell::get))
+        };
+        let (again, whole) = shaped(|_| {}, cx);
+        assert_eq!(again, 0);
+        // Narrower, words are cut into more fragments but not shaped.
+        let (again, cut) = shaped(|v| v.width = 20., cx);
+        assert_eq!(again, 0);
+        assert!(cut > whole, "{cut} fragments painted, {whole} before");
+        assert_eq!(shaped(|v| v.width = 400., cx), (0, whole));
+        assert_eq!(shaped(|v| v.color = gpui::blue(), cx).0, 5 * 8);
+        assert_eq!(shaped(|v| v.segments = code(6).into(), cx).0, 6 * 8);
+        assert_eq!(shaped(|_| {}, cx).0, 0);
     }
 
     #[test]
