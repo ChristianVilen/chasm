@@ -595,7 +595,7 @@ pub fn choose(config: &chasm_config::Editor, target: Target) -> Result<Planned, 
 }
 
 /// Runs `argv` as a process of its own. Blocks for up to [`LAUNCH_WAIT`],
-/// so run it on a thread of its own; the error names the command that
+/// so run it off the main thread; the error names the command that
 /// failed.
 pub fn launch(argv: &[OsString]) -> Result<(), String> {
     let name = shown(argv);

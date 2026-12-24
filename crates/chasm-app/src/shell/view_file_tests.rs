@@ -261,6 +261,10 @@ fn an_executable_is_viewed_and_edited_and_never_run(cx: &mut TestAppContext) {
         let edited = shell.update(cx, |shell, _| std::mem::take(&mut shell.edited));
         assert_eq!(edited, [(script.clone(), Some(3))], "{editor}");
         assert_eq!(!REVEALED.take().is_empty(), revealed, "{editor}");
+        // The editor that isn't there was started, and the bar says it failed.
+        let hint = shell.update(cx, |shell, _| shell.hint.take());
+        let failed = hint.is_some_and(|(text, _)| text.contains("didn't start"));
+        assert_eq!(failed, !revealed, "{editor}");
     }
     assert_eq!(cx.opened_url(), None);
 }

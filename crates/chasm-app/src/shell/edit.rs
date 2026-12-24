@@ -252,10 +252,9 @@ impl Shell {
             Some(c) => format!("Set editor in {} to the command to use.", c.path),
             None => "Set editor in Chasm's config.yaml to the command to use.".to_owned(),
         };
-        let (done, opened) = async_channel::bounded(1);
-        std::thread::spawn(move || done.send_blocking(open_in::launch(&argv)));
+        let opened = cx.background_spawn(async move { open_in::launch(&argv) });
         cx.spawn(async move |this, cx| {
-            if let Ok(Err(why)) = opened.recv().await {
+            if let Err(why) = opened.await {
                 let _ = this.update(cx, |this, cx| this.hint(format!("{why}. {to_set}"), cx));
             }
         })

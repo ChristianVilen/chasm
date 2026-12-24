@@ -898,8 +898,9 @@ fn pump(cx: &mut Context<TerminalPane>) -> (impl Fn() + Send + Sync + 'static, T
     let (wake, woken) = async_channel::bounded::<()>(1);
     // The deterministic scheduler cannot receive wakes from the viewer's
     // OS thread. Tests with a connected viewer pump its updates explicitly.
-    #[cfg(windows)]
-    if cx.is_test() {
+    // `is_test` alone would also stop headless demos, which run on gpui's
+    // test platform and need the wakes.
+    if cfg!(any(test, feature = "test-support")) && cx.is_test() {
         woken.close();
     }
     let task = cx.spawn(async move |this, cx| {
