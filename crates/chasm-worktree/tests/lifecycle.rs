@@ -331,7 +331,7 @@ impl Sandbox {
             on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
-        plan.run(token, NOW, &mut ctx, &mut |_| {})
+        plan.run(token, None, NOW, &mut ctx, &mut |_| {})
     }
 }
 

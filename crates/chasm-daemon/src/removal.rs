@@ -1109,6 +1109,12 @@ pub(crate) fn changes_before_stop(
     Ok(changes)
 }
 
+/// What [`archive_and_close`] found.
+pub(crate) struct Settled {
+    /// Something of chasm's ran there, or may have.
+    pub ran: bool,
+}
+
 /// Archives the worktree's agents, mid-turn or not, and closes its
 /// terminals, in one transaction by the removal `op`; then waits until
 /// their runs have ended and nothing is left of them, or `stop` is set.
@@ -1118,7 +1124,7 @@ pub(crate) fn archive_and_close(
     path: &Path,
     stop: &AtomicBool,
     on_line: &mut dyn FnMut(&str),
-) -> Result<(), StepError> {
+) -> Result<Settled, StepError> {
     let sql = |e: rusqlite::Error| StepError::failed(e.to_string());
     if stop.load(Ordering::Relaxed) {
         return Err(stopped("stopped before anything was archived"));
@@ -1217,7 +1223,11 @@ pub(crate) fn archive_and_close(
     if !archived.is_empty() || !closed.is_empty() || !discarded.is_empty() {
         shared.publish(GlobalMsg::Workspace);
     }
-    drain(shared, &inv, &doomed, stop)
+    drain(shared, &inv, &doomed, stop)?;
+    let ran = !inv.terminals.is_empty()
+        || inv.agents.iter().any(|a| a.run.is_some())
+        || !doomed.is_empty();
+    Ok(Settled { ran })
 }
 
 fn stopped(message: &str) -> StepError {

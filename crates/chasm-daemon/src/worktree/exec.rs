@@ -1,4 +1,5 @@
 use super::*;
+use crate::removal::Settled;
 
 /// How an operation's run ended.
 pub(super) enum Outcome {
@@ -445,9 +446,16 @@ pub(super) fn steps(
             // Before stopping anything: what runs there is what was shown.
             on_step(0);
             let now = inspect::inspect(tools, &project, &plan.path).and_then(|found| {
-                crate::removal::inspection(shared, &op.project, found, Some(op.id), token.caller)
+                let now = crate::removal::inspection(
+                    shared,
+                    &op.project,
+                    found.clone(),
+                    Some(op.id),
+                    token.caller,
+                )?;
+                Ok((found, now))
             });
-            let now = match now {
+            let (found, now) = match now {
                 Ok(now) => now,
                 Err(e) => {
                     return Outcome::Failed {
@@ -506,22 +514,27 @@ pub(super) fn steps(
                     };
                 }
             }
-            if let Err(e) = crate::removal::archive_and_close(
+            let found = match crate::removal::archive_and_close(
                 shared,
                 op.id,
                 &plan.path,
                 stop.flag(),
                 ctx.on_line,
             ) {
-                return Outcome::Failed {
-                    step: 0,
-                    // Their not stopping in time is this stage's failure.
-                    failure: match e.kind {
-                        FailKind::Stopped => step_failure(WorktreeStage::Settle, e),
-                        _ => failure(WorktreeStage::Settle, e.message, e.exit_code),
-                    },
-                };
-            }
+                // Until it was stopped, what ran there may have written.
+                Ok(Settled { ran: true }) => None,
+                Ok(Settled { ran: false }) => Some(found),
+                Err(e) => {
+                    return Outcome::Failed {
+                        step: 0,
+                        // Their not stopping in time is this stage's failure.
+                        failure: match e.kind {
+                            FailKind::Stopped => step_failure(WorktreeStage::Settle, e),
+                            _ => failure(WorktreeStage::Settle, e.message, e.exit_code),
+                        },
+                    };
+                }
+            };
             let mut on_step = |index: usize| on_step(index + 1);
             // Processes the user saw were let stay only if allowed: one that
             // left and came back is a change.
@@ -533,7 +546,7 @@ pub(super) fn steps(
             {
                 git.processes.clear();
             }
-            match plan.run(&git, now_ms(), &mut ctx, &mut on_step) {
+            match plan.run(&git, found, now_ms(), &mut ctx, &mut on_step) {
                 Ok(removed) => {
                     if let Err(e) = shared.db().execute(
                         "INSERT INTO checkout_history(project_id,path,branch,removed) VALUES (?1,?2,?3,1)

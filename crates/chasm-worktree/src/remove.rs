@@ -206,16 +206,19 @@ impl RemovePlan {
     }
 
     /// Runs the removal if the worktree still matches `token`, calling
-    /// `on_step` as each step starts.
+    /// `on_step` as each step starts. `found` is the worktree as just
+    /// inspected, if nothing of chasm's ran in it to be stopped since; it is
+    /// inspected without. What changes after is found by the last check.
     pub fn run(
         &self,
         token: &Token,
+        found: Option<Inspection>,
         now_ms: i64,
         ctx: &mut StepCtx<'_>,
         on_step: &mut dyn FnMut(usize),
     ) -> Result<Removed, RemoveError> {
         let tools = ctx.tools;
-        match self.steps_run(token, now_ms, ctx, on_step) {
+        match self.steps_run(token, found, now_ms, ctx, on_step) {
             Err(RemoveError::Failed {
                 step,
                 error,
@@ -280,6 +283,7 @@ impl RemovePlan {
     fn steps_run(
         &self,
         token: &Token,
+        mut found: Option<Inspection>,
         now_ms: i64,
         ctx: &mut StepCtx<'_>,
         on_step: &mut dyn FnMut(usize),
@@ -301,8 +305,11 @@ impl RemovePlan {
             };
             match step {
                 RemoveStep::Check => {
-                    let now = inspect::inspect(tools, &project, &self.path)
-                        .map_err(|e| failed(StepError::failed(e), &None))?;
+                    let now = match found.take() {
+                        Some(found) => found,
+                        None => inspect::inspect(tools, &project, &self.path)
+                            .map_err(|e| failed(StepError::failed(e), &None))?,
+                    };
                     let mut changes = match &now.token {
                         Some(now) => token.changes(now),
                         None => unkept(&now.submodules, &now.nested),
