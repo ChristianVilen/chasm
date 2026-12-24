@@ -1596,9 +1596,9 @@ impl Palette {
             .when(!bound.direct, |d| {
                 d.child(
                     div()
-                        .ty(style::ty::CAPTION)
                         .text_color(style::faint())
-                        .child(self.prefix.clone()),
+                        .child(self.prefix.clone())
+                        .beside(style::ty::CAPTION, style::ty::UI),
                 )
             })
             .child(keycap(label, mine))
@@ -1663,26 +1663,30 @@ impl Palette {
             _ if item.run == Run::Watches => div()
                 .flex_none()
                 .debug_selector(|| "palette-watches-paused".to_owned())
-                .ty(style::ty::CAPTION)
                 .text_color(style::faint())
-                .children(paused),
+                .children(paused)
+                .beside(style::ty::CAPTION, style::ty::UI)
+                .into_any_element(),
             Some(why) => div()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .ty(style::ty::CAPTION)
                 .text_color(style::faint())
-                .child(why.clone()),
+                .child(why.clone())
+                .beside(style::ty::CAPTION, style::ty::UI)
+                .into_any_element(),
             None if item.keys.is_empty() => div()
                 .flex_none()
-                .ty(style::ty::CAPTION)
                 .text_color(style::faint())
-                .child("no key"),
+                .child("no key")
+                .beside(style::ty::CAPTION, style::ty::UI)
+                .into_any_element(),
             None => div()
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap(style::r(8.))
-                .children(item.keys.iter().take(2).map(|k| self.cap(k))),
+                .children(item.keys.iter().take(2).map(|k| self.cap(k)))
+                .into_any_element(),
         };
         let tip = key_tip(item, &self.prefix, &self.file);
         let end = div()
@@ -1720,9 +1724,9 @@ impl Palette {
                 d.child(
                     div()
                         .flex_none()
-                        .ty(style::ty::CAPTION)
                         .text_color(style::faint())
-                        .child(item.group.label()),
+                        .child(item.group.label())
+                        .beside(style::ty::CAPTION, style::ty::UI),
                 )
             })
             .child(end)
@@ -1773,9 +1777,9 @@ impl Palette {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .ty(style::ty::CAPTION.mono())
                     .text_color(style::text2())
-                    .child(SharedString::from(port.command.clone())),
+                    .child(SharedString::from(port.command.clone()))
+                    .beside(style::ty::CAPTION.mono(), style::ty::UI.mono()),
             )
             .child(
                 div()
@@ -1784,9 +1788,9 @@ impl Palette {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
-                    .child(SharedString::from(port.owner.clone())),
+                    .child(SharedString::from(port.owner.clone()))
+                    .beside(style::ty::CAPTION, style::ty::UI.mono()),
             )
     }
 
@@ -1833,13 +1837,13 @@ impl Palette {
                     .child(
                         div()
                             .flex_none()
-                            .ty(style::ty::CAPTION.mono())
                             .text_color(if job.runaway {
                                 style::fail()
                             } else {
                                 style::muted()
                             })
-                            .child(SharedString::from(job.figures.clone())),
+                            .child(SharedString::from(job.figures.clone()))
+                            .beside(style::ty::CAPTION.mono(), style::ty::UI),
                     ),
             )
             .child(
@@ -1909,7 +1913,6 @@ impl Palette {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .ty(style::ty::CAPTION)
                             .text_color(if watch.warns {
                                 style::wait()
                             } else {
@@ -1917,6 +1920,7 @@ impl Palette {
                             })
                             .child(SharedString::from(watch.status.clone()))
                             .tooltip(move |_, cx| crate::tooltip::text(detail.clone(), cx))
+                            .beside(style::ty::CAPTION, style::ty::UI)
                     }),
             )
             .child(

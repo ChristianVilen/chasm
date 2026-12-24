@@ -2178,6 +2178,18 @@ impl Chooser {
                 },
             ),
         };
+        // The role whose baseline all the row's text shares.
+        let base = style::ty::UI;
+        // A worktree is named by its branch, a shell's tab by what it runs.
+        let named = if row.verb.is_some() || row.target.is_action() || project {
+            base
+        } else if !tab || row.glyph.is_none() || picker {
+            style::ty::CODE
+        } else {
+            base
+        };
+        // Why nothing can be made there, in words.
+        let worded = unusable || described;
         let count = match (tab, row.tabs) {
             (true, _) if row.panes > 1 => Some(format!("{} panes", row.panes)),
             (false, Some(0)) => Some("no tabs".to_owned()),
@@ -2223,11 +2235,11 @@ impl Chooser {
                         .w(style::r(10.))
                         .flex()
                         .justify_end()
-                        .ty(style::ty::CAPTION.mono())
                         .text_color(style::muted())
                         .child(SharedString::from(
                             row.number.map(|n| n.to_string()).unwrap_or_default(),
-                        )),
+                        ))
+                        .beside(style::ty::CAPTION.mono(), base),
                 )
             })
             .child(
@@ -2250,35 +2262,21 @@ impl Chooser {
                         style::text()
                     })
                     .map(|d| {
-                        // A worktree is named by its branch, a shell's tab
-                        // by what it runs; a project to make by its name,
-                        // after what picking it does.
+                        // A project to make goes by its name, after what
+                        // picking it does.
                         if let Some(verb) = row.verb {
                             let name = div().child(SharedString::from(row.title.clone()));
                             let name = match unusable {
-                                true => name.ty(style::ty::CODE),
-                                false => name.font_weight(FontWeight::SEMIBOLD),
+                                true => name.beside(style::ty::CODE, base),
+                                false => name.font_weight(FontWeight::SEMIBOLD).beside(base, base),
                             };
-                            return d
-                                .flex()
-                                .gap(style::r(5.))
-                                .ty(style::ty::UI)
-                                .child(verb)
-                                .child(name);
+                            return d.flex().gap(style::r(5.)).child(verb).child(name);
                         }
-                        if row.target.is_action() {
-                            d.ty(style::ty::UI).text_color(style::text2())
-                        } else if project {
-                            d.ty(style::ty::UI).font_weight(FontWeight::SEMIBOLD)
-                        } else if !tab || row.glyph.is_none() || picker {
-                            d.ty(style::ty::CODE)
-                        } else {
-                            d.ty(style::ty::UI)
-                        }
+                        d.when(row.target.is_action(), |d| d.text_color(style::text2()))
+                            .when(project, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .child(marks(&row.title, hit.map(|h| &h.title)))
                     })
-                    .when(row.verb.is_none(), |d| {
-                        d.child(marks(&row.title, hit.map(|h| &h.title)))
-                    }),
+                    .beside(named, base),
             )
             .child(
                 div()
@@ -2287,17 +2285,24 @@ impl Chooser {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    // Why nothing can be made there, in words.
-                    .map(|d| match unusable || described {
-                        true => d.ty(style::ty::CAPTION).text_color(style::muted()),
-                        false => d.ty(style::ty::CAPTION.mono()).text_color(style::faint()),
+                    .text_color(if worded {
+                        style::muted()
+                    } else {
+                        style::faint()
                     })
                     // The switcher says where a project resumes.
                     .when(!tab && !switch, |d| {
                         d.child(marks(&row.path, hit.map(|h| &h.path)))
                     })
                     .when(switch, |d| d.child(SharedString::from(row.detail.clone())))
-                    .when(orphan, |d| d.child(SharedString::from(row.detail.clone()))),
+                    .when(orphan, |d| d.child(SharedString::from(row.detail.clone())))
+                    .beside(
+                        match worded {
+                            true => style::ty::CAPTION,
+                            false => style::ty::CAPTION.mono(),
+                        },
+                        base,
+                    ),
             )
             .children(
                 row.pr
@@ -2310,9 +2315,9 @@ impl Chooser {
             .children(count.map(|c| {
                 div()
                     .flex_none()
-                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child(SharedString::from(c))
+                    .beside(style::ty::CAPTION, base)
             }))
             .children(
                 crate::dev_control::maybe_target(|| match &row.target {
@@ -2326,9 +2331,9 @@ impl Chooser {
             .children(said.map(|t| {
                 div()
                     .flex_none()
-                    .ty(style::ty::CAPTION)
                     .text_color(if live { style::run() } else { style::faint() })
                     .child(SharedString::from(t))
+                    .beside(style::ty::CAPTION, base)
             }))
     }
 }
