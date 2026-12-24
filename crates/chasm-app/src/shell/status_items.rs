@@ -382,6 +382,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_item_that_prints_the_same_again_draws_nothing(cx: &mut TestAppContext) {
+        let row = |line: &str, printed_ms: i64| StatusItemRow {
+            printed_ms: Some(printed_ms),
+            ..item("a.sh", line)
+        };
+        let (one, two) = (r#"{"bar": ["1"]}"#, r#"{"bar": ["2"]}"#);
+        let (shell, cx) = shell_with(cx, vec![row(one, 1)]);
+        let drawn = Rc::new(Cell::new(0));
+        let bar = shell.read_with(cx, |s, _| s.status_bar.clone());
+        let count = drawn.clone();
+        let _watch = cx.update(|_, cx| cx.observe(&bar, move |_, _| count.set(count.get() + 1)));
+        change(&shell, 1, row(one, 2), cx);
+        change(&shell, 2, row(one, 3), cx);
+        assert_eq!(drawn.get(), 0, "the same line had the bar drawn");
+        change(&shell, 3, row(two, 4), cx);
+        assert!(drawn.get() > 0, "a new line didn't");
+
+        // One that is turned off goes at once.
+        drawn.set(0);
+        let off = StatusItemRow {
+            state: StatusItemState::Off {},
+            ..row(two, 4)
+        };
+        change(&shell, 4, off, cx);
+        assert!(drawn.get() > 0);
+        assert!(cx.debug_bounds("status-item-a.sh").is_none());
+    }
+
+    #[gpui::test]
     fn a_changing_item_leaves_the_bar_and_its_neighbours_alone(cx: &mut TestAppContext) {
         let rows = vec![
             item("a.sh", r#"{"bar": [{"dot": "green"}, "a"]}"#),

@@ -158,6 +158,8 @@ struct Item {
     health: Health,
     /// Until its health is to be looked at again.
     wait: Option<Task<()>>,
+    /// What it drew when the bar last took it in, and whether that was faint.
+    seen: Option<(Look, bool)>,
     bar: Entity<PictureView>,
     size: Natural,
     _bar: [Subscription; 2],
@@ -383,10 +385,13 @@ impl StatusBar {
             }
             self.items.push(item);
         }
+        // For the others, `settle` tells whether what they show changed.
+        if reconnected || !old.is_empty() {
+            cx.notify();
+        }
         for file in changed {
             self.settle(&file, cx);
         }
-        cx.notify();
     }
 
     fn item(row: &StatusItemRow, cx: &mut Context<Self>) -> Item {
@@ -403,6 +408,7 @@ impl StatusBar {
             row: row.clone(),
             health: Health::default(),
             wait: None,
+            seen: None,
             bar,
             size: None,
             _bar: [drawn, clicks],
@@ -424,6 +430,9 @@ impl StatusBar {
             })
         });
         let faint = !self.connected || item.health.trouble().is_some();
+        let seen = Some((item.look(), faint));
+        // The picture itself says when it changed.
+        let mut changed = std::mem::replace(&mut item.seen, seen) != seen;
         let pieces = item.row.picture.as_ref().map_or(&[][..], |p| &p.bar);
         item.bar.update(cx, |bar, cx| bar.show(pieces, faint, cx));
         if let Some(card) = &self.card
@@ -431,8 +440,11 @@ impl StatusBar {
         {
             let pieces = item.card();
             (card.pieces).update(cx, |card, cx| card.show(pieces, faint, cx));
+            changed = true;
         }
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
 
     fn has_card(&self, of: &Of) -> bool {
