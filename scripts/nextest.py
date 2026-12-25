@@ -11,6 +11,10 @@ same runs queued, so parallel agents share the slots rather than the CPU. A
 run that starts while other slots are held also runs its tests on its share
 of the cores, unless the caller chose how many tests run at once.
 
+Builds go to target/test, which every check uses, so a run on one package and
+the checks reuse each other's work. CARGO_TARGET_DIR or `--target-dir` names
+another directory.
+
 The build step also builds, into the same target directory, the workspace
 binaries that the selected packages' tests spawn: the fixtures of
 .config/nextest.toml's setup scripts. Each is copied to a path
@@ -130,7 +134,7 @@ def build_fixtures(args: list[str]) -> int:
         # Tests then build with a release profile; the setup scripts build
         # the fixtures in their own target directory.
         return 0
-    default_target = os.environ.get("CARGO_TARGET_DIR") or ROOT / "target"
+    default_target = os.environ["CARGO_TARGET_DIR"]
     target_dir = Path((option_values(args, {"--target-dir"}) or [default_target])[-1])
     # The profile the tests build with, so the fixtures share their build.
     profile = (option_values(args, {"--cargo-profile"}) or ["test"])[-1]
@@ -231,6 +235,9 @@ def pin_build_id() -> None:
 def main() -> int:
     args = sys.argv[1:]
     pin_build_id()
+    # An environment variable, so that a `--target-dir` argument still wins.
+    if not os.environ.get("CARGO_TARGET_DIR"):
+        os.environ["CARGO_TARGET_DIR"] = str(ROOT / "target/test")
     slots = int(os.environ.get("CHASM_TEST_SLOTS") or "3")
     before_dashdash = args[: args.index("--")] if "--" in args else args
     if {"-h", "--help", "--no-run"} & set(before_dashdash):

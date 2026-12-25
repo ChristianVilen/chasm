@@ -31,16 +31,15 @@ MAX_DEPTH = 5
 
 REASON = {
     "test": (
-        "Run tests through `scripts/nextest --target-dir target/test -p PACKAGE "
-        "[--lib | --test NAME] [-E 'test(/pattern/)']`, or `just check-pkg PACKAGE`. "
+        "Run tests through `scripts/nextest -p PACKAGE [--lib | --test NAME] "
+        "[-E 'test(/pattern/)']`, or `just check-pkg PACKAGE`. "
         "They route to the Linux check machine and reuse `just check`'s builds "
         "(see AGENTS.md). Run doctests with `scripts/route-check exec "
         "--exclude history -- cargo test --doc -p PACKAGE`."
     ),
     "nextest": (
-        "Run nextest through `scripts/nextest --target-dir target/test ...`, "
-        "which routes to the Linux check machine and shares its test slots "
-        "(see AGENTS.md)."
+        "Run nextest through `scripts/nextest ...`, which routes to the Linux "
+        "check machine and shares its test slots (see AGENTS.md)."
     ),
     "clippy": (
         "Run clippy through `scripts/clippy ...`, or `just check-pkg PACKAGE`; "
