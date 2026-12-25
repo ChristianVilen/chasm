@@ -13,7 +13,7 @@ use chasm_fake::claude;
 use chasm_model::{Item, LiveState};
 use chasm_run::run_dir;
 
-use super::{Env, TIMEOUT, shim_bin};
+use super::{Env, TIMEOUT, shim_bin, wait_until};
 
 /// A chasmd that starts claude as fake-claude playing the scripts in
 /// `fake`, and kills what it started when dropped.
@@ -350,15 +350,31 @@ impl Live {
         })
     }
 
+    /// A new session of a fake-claude that has taken its script. The scripts
+    /// go to the processes in the order they ask, so one started later
+    /// can't get this one's.
     pub fn new_session(&self) -> (String, String) {
-        match self.new_session_response() {
+        let (session_id, run_id, pid) = match self.new_session_response() {
             Response::SessionStarted {
                 session_id,
                 run_id,
-                state: RunState::Attached { .. },
-            } => (session_id, run_id),
+                state: RunState::Attached { child_pid },
+            } => (session_id, run_id, child_pid),
             other => panic!("{other:?}\n{}", self.log()),
-        }
+        };
+        let recorded = |n: usize| -> Option<i64> {
+            let record = fs::read(self.fake.path().join(format!("record-{n}"))).ok()?;
+            serde_json::from_slice::<serde_json::Value>(&record).unwrap()["pid"].as_i64()
+        };
+        wait_until("the session's fake-claude to take its script", || {
+            (0..)
+                .map_while(|n| {
+                    let claimed = self.fake.path().join(format!("claimed-{n}")).exists();
+                    claimed.then(|| recorded(n))
+                })
+                .any(|recorded| recorded == Some(pid.into()))
+        });
+        (session_id, run_id)
     }
 
     pub fn send(&self, session: &str, json: &str) -> Response {
