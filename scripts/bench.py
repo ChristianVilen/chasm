@@ -3,6 +3,8 @@
 Runs chasmd and chasm-app, built with the `perf` profile, on a disposable
 `bench-*` channel against a fixture generated from a seed, and records frame
 times, CPU, memory, startup, cache rebuild and reconnect times as JSON.
+`rewind` measures rewinding one long session in the app instead, on a
+fixture of its own (`RewindBench`).
 
 The fixture: 8 git projects with 60 worktrees; 144 sessions whose fake
 claude printed a seeded transcript and exited (4 of them over 5000 timeline
@@ -178,7 +180,7 @@ class Env:
         ]
 
 
-def build(profile: str, app: bool = True) -> None:
+def build(profile: str, app: bool = True, features: str = "dev-control") -> None:
     # Two builds, as scripts/demo-app does: one with chasm-app would unify
     # the GPUI graph's dependency features into chasmd's.
     cargo = ["cargo", "build", "--profile", profile]
@@ -190,7 +192,7 @@ def build(profile: str, app: bool = True) -> None:
         return
     cmd = [*cargo, "-p", "chasm-app"]
     if profile != "dev":
-        cmd += ["--features", "dev-control"]
+        cmd += ["--features", features]
     subprocess.run(cmd, cwd=ROOT, check=True)
 
 
@@ -605,9 +607,9 @@ class App:
     """chasm-app with frame measurement and dev control, its stderr read
     into timestamped lines."""
 
-    def __init__(self, env: Env, log_path: Path):
+    def __init__(self, env: Env, log_path: Path, **extra: str):
         self.env = env
-        e = dict(env.env, CHASM_DEV_CONTROL="1", ZED_MEASUREMENTS="1")
+        e = dict(env.env, CHASM_DEV_CONTROL="1", ZED_MEASUREMENTS="1", **extra)
         self.log = log_path.open("a")
         self.lines: list[tuple[float, str]] = []
         self.cond = threading.Condition()
@@ -1899,6 +1901,270 @@ def cmd_daemon(args) -> None:
             teardown(env)
 
 
+# ---------------------------------------------------------------------------
+# Rewinding a long session
+
+# The session `rewind` measures: this many runs of this many turns, and in
+# all, about this much output of its agent and this much transcript.
+REWIND_RUNS = 5
+REWIND_TURNS = 24
+REWIND_OUT_MB = 300
+REWIND_TRANSCRIPT_MB = 160
+# How long its agent takes to exit once it gets SIGTERM.
+REWIND_EXIT_MS = 500
+
+
+def rewind_script(sid: str, cwd: Path, rng: random.Random, run: int, first: bool) -> str:
+    """A run of the session: each turn takes a prompt chasm sends, prints
+    many tool calls, changes a file and appends the prompt and its reply to
+    the transcript as claude does."""
+    script = Script(sid, str(cwd), rng)
+    script.n = run * 1_000_000
+    steps: list[str] = []
+    transcript = f"$FAKE_CLAUDE_DIR/projects/-p/{sid}.jsonl"
+    parent = f"bulk-{run}" if first else f"reply-{run - 1}-{REWIND_TURNS - 1}"
+    calls = 20
+    size = REWIND_OUT_MB * 1_000_000 // (REWIND_RUNS * REWIND_TURNS * calls)
+    if first:
+        parent = "bulk-last"
+    for turn in range(REWIND_TURNS):
+        uuid = f"00000000-0000-4000-8000-{run * 1000 + turn:012d}"
+        reply = f"reply-{run}-{turn}"
+        steps.append(f"### prompt {uuid}")
+        script.lines = []
+        script.emit({
+            "type": "system", "subtype": "init", "cwd": str(cwd), "session_id": sid,
+            "tools": ["Bash", "Read", "Edit"], "model": "claude-haiku-5-5",
+            "permissionMode": "default", "uuid": f"init-{run}-{turn}",
+        })
+        script.emit({
+            "type": "user", "message": {"role": "user", "content": f"Prompt {run}-{turn}"},
+            "session_id": sid, "parent_tool_use_id": None, "uuid": uuid, "isReplay": True,
+        })
+        for _ in range(calls):
+            script.tool("Bash", {"command": f"cat {rng.choice(WORDS)}.log"},
+                        "\n".join(script.words(12, 12) for _ in range(size // 80)))
+        script.assistant({"type": "text", "text": script.words(20, 60)})
+        script.emit({
+            "type": "result", "subtype": "success", "is_error": False, "result": "",
+            "terminal_reason": "completed", "stop_reason": "end_turn", "num_turns": 1,
+            "session_id": sid,
+        })
+        entries = [
+            {"type": "user", "sessionId": sid, "uuid": uuid, "parentUuid": parent,
+             "message": {"role": "user", "content": f"Prompt {run}-{turn}"}},
+            {"type": "assistant", "sessionId": sid, "uuid": reply, "parentUuid": uuid,
+             "message": {"role": "assistant", "stop_reason": "end_turn",
+                         "content": [{"type": "text", "text": "done"}]}},
+        ]
+        parent = reply
+        steps += [f"### append {transcript} {json.dumps(e, separators=(',', ':'))}"
+                  for e in entries]
+        steps.append(f"### write {cwd / 'notes.txt'} {json.dumps(f'{run}-{turn}')}")
+        steps += script.lines
+    if run + 1 < REWIND_RUNS:
+        steps.append("### exit 0")
+    else:
+        steps.append("### eof")
+    return "\n".join(steps) + "\n"
+
+
+class RewindBench(Bench):
+    """Rewinds a long session in the app, from its keys to what is drawn."""
+
+    def make(self, seed: int) -> None:
+        env, rng = self.env, random.Random(seed)
+        env.fake.mkdir(parents=True)
+        self.repo = repo = env.state / "atlas"
+        git("init", "-q", "-b", "main", str(repo))
+        (repo / "notes.txt").write_text("before")
+        git("-C", str(repo), "add", ".")
+        git("-C", str(repo), "-c", "user.name=bench", "-c", "user.email=bench@example.invalid",
+            "commit", "-q", "-m", "initial commit")
+        sid = sid_for(rng)
+        for run in range(REWIND_RUNS):
+            (env.fake / f"script-{run}").write_text(rewind_script(sid, repo, rng, run, run == 0))
+        # Every rewound run is a fork that answers by itself.
+        (env.fake / "script-default").write_text("### respond\n")
+        transcript = env.fake / "projects" / "-p" / f"{sid}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        words = [" ".join(rng.choice(WORDS) for _ in range(2500)) for _ in range(20)]
+        with transcript.open("w") as f:
+            parent, written, n = None, 0, 0
+            while written < REWIND_TRANSCRIPT_MB * 1_000_000:
+                uuid = f"bulk-{n}"
+                n += 1
+                written += f.write(json.dumps({
+                    "type": "user", "sessionId": sid, "uuid": uuid, "parentUuid": parent,
+                    "message": {"role": "user", "content": [{
+                        "type": "tool_result", "tool_use_id": f"t{n}",
+                        "content": words[n % len(words)]}]},
+                }) + "\n")
+                parent = uuid
+            f.write(json.dumps({
+                "type": "assistant", "sessionId": sid, "uuid": "bulk-last", "parentUuid": parent,
+                "message": {"role": "assistant", "stop_reason": "end_turn", "content": []},
+            }) + "\n")
+        fake = env.state / "claude"
+        # Asked to end, it takes a while, as claude does.
+        fake.write_text(f"#!/usr/bin/env bash\n"
+                        f"trap 'sleep {REWIND_EXIT_MS / 1000}; exit 143' TERM\n"
+                        f"FAKE_CLAUDE_DIR={env.fake} {env.bin / 'fake-claude'} \"$@\" <&0 &\n"
+                        f"wait $!\n")
+        fake.chmod(0o755)
+        env.chasm("ctl", "start")
+        env.chasm("ctl", "project", "add", str(repo))
+        out = env.chasm("ctl", "session", "new", "--cwd", str(repo))
+        self.session = re.search(r"^session=(\S+)", out, re.M).group(1)
+        for run in range(REWIND_RUNS):
+            for turn in range(REWIND_TURNS):
+                env.chasm("ctl", "act", "send", self.session, f"Prompt {run}-{turn}")
+                self.wait_last(run + 1, turn + 1)
+        runs = env.data_dir / "sessions" / self.session
+        self.results["fixture"] = {
+            "transcript_mb": round(transcript.stat().st_size / 1e6, 1),
+            "runs_mb": round(sum(p.stat().st_size for p in runs.rglob("out.bin*")) / 1e6, 1),
+            "items": sum(line.startswith("#") for line in
+                         env.chasm("ctl", "timeline", self.session).splitlines()),
+        }
+        log(f"fixture: {json.dumps(self.results['fixture'])}")
+
+    def wait_last(self, run: int, n: int, timeout: float = 15) -> None:
+        """Waits until turn N of the session's run RUN ended, and, after its
+        last but in the last run, the run too."""
+        ends = n == REWIND_TURNS and run < REWIND_RUNS
+        deadline = time.monotonic() + timeout
+        while True:
+            live = json.loads(self.env.chasm("ctl", "live", self.session))
+            last = live.get("last_turn") or {}
+            if "Idle" in json.dumps(live["turn"]) and last == {"run": run, "n": n} and (
+                    not ends or "Ended" in live["run"]):
+                return
+            if time.monotonic() > deadline:
+                die(f"turn {n} of run {run} did not end: {json.dumps(live)[:400]}")
+            time.sleep(0.02)
+
+    def db(self, sql: str, *args) -> list:
+        with sqlite3.connect(f"file:{self.env.data_dir / 'chasm.sqlite'}?mode=ro", uri=True,
+                             timeout=5) as db:
+            return db.execute(sql, args).fetchall()
+
+    def seen(self, target: str, t0: float) -> float:
+        """Ms from T0 until TARGET is on screen."""
+        deadline = time.monotonic() + 30
+        while True:
+            answer = self.app.control(f"wait-id {target}", check=False)
+            if not answer.startswith("error"):
+                return round((time.monotonic() - t0) * 1000, 1)
+            if time.monotonic() > deadline:
+                die(f"{target} did not show: {answer}")
+
+    def rewind_once(self, up: int, at_once: bool = False) -> dict:
+        """Opens the dock on the UP-th latest prompt, rewinds to it, and
+        sends the prompt it drafts: as soon as it shows if AT_ONCE, or once
+        the agent cut off is gone."""
+        app = self.app
+        records = len(list(self.env.fake.glob("record-*")))
+        rewinds = self.db("SELECT COUNT(*) FROM session_rewinds")[0][0]
+        app.control("keys escape")
+        t0 = time.monotonic()
+        app.control("keys escape " + " ".join(["up"] * up))
+        out = {"open_to_preview": self.seen("rewind-files-too", t0)}
+        time.sleep(0.3)
+        t0, wall0 = time.monotonic(), time.time() * 1000
+        app.control("type 0 enter")
+        # The composer is back with the prompt, and the transcript ends in
+        # the rewind's notice: each is waited for on its own connection.
+        times: dict[str, float] = {}
+
+        def watch(name: str, target: str) -> None:
+            times[name] = self.seen(target, t0)
+
+        watchers = [threading.Thread(target=watch, args=a) for a in
+                    (("enter_to_draft", "composer-send"), ("enter_to_cut", "undo-rewind"))]
+        for w in watchers:
+            w.start()
+        while self.db("SELECT COUNT(*) FROM session_rewinds")[0][0] == rewinds:
+            time.sleep(0.002)
+        out["enter_to_commit"] = round((time.monotonic() - t0) * 1000, 1)
+        for w in watchers:
+            w.join()
+        out |= times
+        if at_once:
+            app.control("type 0 enter")
+            started = self.next_run(records, 10)
+            out["enter_to_next_agent"] = started and round((started - t0) * 1000, 1)
+            return out
+        while self.db("SELECT COUNT(*) FROM sessions s LEFT JOIN runs r ON "
+                      "r.session_id = s.session_id AND r.run_id = s.current_run "
+                      "WHERE s.session_id = ? AND r.ended_at IS NULL", self.session)[0][0]:
+            time.sleep(0.002)
+        out["enter_to_agent_exit"] = round((time.monotonic() - t0) * 1000, 1)
+        time.sleep(0.5)
+        t0 = time.monotonic()
+        app.control("type 0 enter")
+        started = self.next_run(records, 30) or die("the next run did not start")
+        out["send_to_agent_start"] = round((started - t0) * 1000, 1)
+        return out
+
+    def next_run(self, records: int, timeout: float) -> float | None:
+        """When an agent after the first RECORDS started, if it did."""
+        deadline = time.monotonic() + timeout
+        while len(list(self.env.fake.glob("record-*"))) == records:
+            if time.monotonic() > deadline:
+                return None
+            time.sleep(0.002)
+        return time.monotonic()
+
+    def run_rewinds(self, n: int) -> None:
+        self.app = App(self.env, self.out / "app.log", CHASM_DEV_TARGETS="1")
+        self.app.wait_line(r"^chasm-app: ready on channel ")
+        self.app.control("size 1360x860")
+        self.show_session(self.session)
+        time.sleep(2)
+        runs = []
+        for i in range(n):
+            # The first is to the latest prompt, the others further back.
+            runs.append(self.rewind_once(1 + i))
+            log(f"rewind {i + 1}: {json.dumps(runs[-1])}")
+            self.wait_turn(self.session, False, 30)
+            time.sleep(1)
+        # The user has the prompt back and sends it without a pause.
+        self.results["at_once"] = self.rewind_once(2, at_once=True)
+        log(f"sent at once: {json.dumps(self.results['at_once'])}")
+        self.results["rewind"] = runs
+
+
+def cmd_rewind(args) -> None:
+    if args.build:
+        build(args.profile, features="dev-control,demo-capture")
+    out = Path(args.out or ROOT / "target" / "bench" / ("rewind-" + time.strftime("%Y%m%d-%H%M%S")))
+    out.mkdir(parents=True, exist_ok=True)
+    state = Path(tempfile.mkdtemp(prefix="chasm-bench-")).resolve()
+    os.umask(0o077)
+    env = Env(state, args.profile, Path(args.bin).resolve() if args.bin else None)
+    # The machine's own config, its profiles among it, stays out of it.
+    (state / "config").write_text("")
+    env.env["CHASM_CONFIG"] = str(state / "config")
+    bench = RewindBench(env, {}, out, False, True)
+    try:
+        t0 = time.monotonic()
+        bench.make(args.seed)
+        log(f"set up in {time.monotonic() - t0:.1f} s")
+        bench.run_rewinds(args.count)
+        path = out / "bench.json"
+        path.write_text(json.dumps(bench.results, indent=1) + "\n")
+        print(path)
+    finally:
+        log_file = env.data_dir / "chasmd.log"
+        if log_file.exists():
+            shutil.copy(log_file, out / "chasmd.log")
+        if args.keep:
+            log(f"kept the fixture in {state}")
+        else:
+            teardown(env, bench.app)
+
+
 def cmd_fixture(args) -> None:
     state = Path(args.state)
     state.mkdir(parents=True, exist_ok=True)
@@ -2239,6 +2505,16 @@ def main() -> None:
     dm.add_argument("--bin", metavar="DIR", help="run the chasm binaries in DIR instead of "
                     "target/<profile>, such as another checkout's, to compare builds")
     dm.set_defaults(func=cmd_daemon)
+    rw = sub.add_parser("rewind", help="rewind a long session in the app: opening the dock, the "
+                        "rewind and the next prompt (Linux, headless)")
+    rw.add_argument("--seed", type=int, default=1)
+    rw.add_argument("--count", type=int, default=4, help="rewinds to measure (4)")
+    rw.add_argument("--out", help="directory for bench.json and logs (target/bench/rewind-<time>)")
+    rw.add_argument("--no-build", dest="build", action="store_false")
+    rw.add_argument("--keep", action="store_true", help="leave the fixture and chasmd running")
+    rw.add_argument("--bin", metavar="DIR", help="run the binaries in DIR instead of "
+                    "target/<profile>")
+    rw.set_defaults(func=cmd_rewind)
     f = sub.add_parser("fixture", help="set up the fixture in an empty STATE and leave it running")
     f.add_argument("state")
     f.add_argument("--seed", type=int, default=1)

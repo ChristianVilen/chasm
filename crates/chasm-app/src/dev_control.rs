@@ -902,9 +902,17 @@ struct Probe {
 
 impl gpui::Global for Probe {}
 
+/// With [`ENV`], draws the named targets in an optimized build too when `1`,
+/// for a benchmark that waits for what is on screen (`scripts/bench rewind`).
+pub const TARGETS: &str = "CHASM_DEV_TARGETS";
+
 /// Keep the extra elements out of the optimized builds used to time frames.
 pub fn targets_enabled() -> bool {
-    cfg!(debug_assertions) && enabled()
+    static TARGETED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    enabled()
+        && *TARGETED.get_or_init(|| {
+            cfg!(debug_assertions) || std::env::var_os(TARGETS).is_some_and(|v| v == "1")
+        })
 }
 
 /// Runs `build` only when dev-control targets are enabled.
@@ -981,7 +989,7 @@ async fn wait_for_target(
     cx: &mut AsyncApp,
 ) -> Result<Bounds<Pixels>> {
     if !targets_enabled() {
-        bail!("named targets require a debug build with dev control");
+        bail!("named targets require a debug build with dev control, or {TARGETS}=1");
     }
     poll_target(id, cx.background_executor().clone(), || {
         window.update(cx, |_, window, cx| {

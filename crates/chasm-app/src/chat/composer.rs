@@ -2042,6 +2042,12 @@ impl ChatView {
                 .flatten();
             send_button("send", label, primary, enabled.then(style::accent), press)
                 .debug_selector(move || label.to_owned())
+                .relative()
+                .children(
+                    enabled
+                        .then(|| crate::dev_control::maybe_target(|| "composer-send"))
+                        .flatten(),
+                )
                 .when(enabled, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| this.send(mode, cx)))
                 })

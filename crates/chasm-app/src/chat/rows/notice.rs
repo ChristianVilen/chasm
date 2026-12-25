@@ -22,6 +22,8 @@ impl ChatView {
                 return button.invisible().into_any_element();
             }
             button
+                .relative()
+                .children(crate::dev_control::maybe_target(|| "undo-rewind"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.actions.update(cx, |a, cx| {
                         a.act(
