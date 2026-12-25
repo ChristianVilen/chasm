@@ -86,7 +86,15 @@ impl Shell {
     /// chips and the status bar; drawn again only where it shows.
     pub(super) fn jobs_changed(&mut self, cx: &mut Context<Self>) {
         let jobs = match self.hub.read(cx).view(&self.jobs) {
-            Some((View::Jobs(s), _)) => Some(Rc::new(JobsSnapshot::clone(s))),
+            Some((View::Jobs(s), _)) => {
+                let mut s = JobsSnapshot::clone(s);
+                if !self.host.id().is_local() {
+                    // They name the server's own router.
+                    let ports = s.jobs.iter_mut().flat_map(|j| &mut j.ports);
+                    ports.for_each(|p| p.named_url = None);
+                }
+                Some(Rc::new(s))
+            }
             _ => None,
         };
         let now = sidebar::now_ms();
@@ -619,6 +627,12 @@ impl Shell {
         let stop = self.stop_callback(cx);
         let model = self.model.clone();
         let shell = cx.entity_id();
+        let me = cx.entity().downgrade();
+        let open_port = (!self.host.id().is_local()).then(|| -> res::OpenServerPort {
+            Rc::new(move |port, cx| {
+                let _ = me.update(cx, |this, cx| this.open_server_page(port, cx));
+            })
+        });
         let Some(open) = &mut self.processes else {
             return false;
         };
@@ -630,7 +644,7 @@ impl Shell {
             let w = section.group.clone();
             let view = match old.iter().position(|(o, _)| *o == w) {
                 Some(at) => old.swap_remove(at).1,
-                None => cx.new(|cx| TableView::new(shell, cx)),
+                None => cx.new(|cx| TableView::new(shell, open_port.clone(), cx)),
             };
             view.update(cx, |t, cx| t.set(s, &model, section, stop.clone(), cx));
             open.tables.push((w, view));

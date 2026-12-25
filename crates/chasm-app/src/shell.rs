@@ -83,6 +83,7 @@ mod replay;
 mod search_files;
 #[cfg(test)]
 mod search_files_tests;
+mod server_ports;
 mod session_commands;
 mod setup;
 #[cfg(test)]
@@ -2703,6 +2704,9 @@ impl Shell {
                 self.ui_dirty = true;
                 self.save_ui_state(cx);
                 cx.notify();
+            }
+            SidebarEvent::OpenPort(port) => {
+                self.open_server_page(port, cx);
             }
             SidebarEvent::DragOver(at) => self.project_dragged(at, cx),
             SidebarEvent::DropProject(project, fallback) => {
@@ -5850,6 +5854,12 @@ pub(crate) enum WindowEvent {
     SettingsClosed,
     ClearSettingsReturn,
     RefreshStatus,
+    /// Says `text` in the host shown, which may be another than the one it
+    /// is about: for a while, or if something `failed`, until dismissed.
+    Say {
+        text: String,
+        failed: bool,
+    },
 }
 
 impl gpui::EventEmitter<WindowEvent> for Shell {}
@@ -6281,6 +6291,17 @@ impl Root {
             }
             WindowEvent::RefreshStatus => {
                 cx.notify();
+            }
+            WindowEvent::Say { text, failed } => {
+                self.active_shell()
+                    .clone()
+                    .update(cx, |s, cx| match failed {
+                        true => {
+                            s.notice = Some(Notice::Failed(text.clone()));
+                            cx.notify();
+                        }
+                        false => s.toast(text.clone(), None, cx),
+                    });
             }
         }
     }

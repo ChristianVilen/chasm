@@ -12,6 +12,7 @@ use gpui::{App, AppContext as _, Context, Modifiers, SharedString, Window};
 use super::Shell;
 use super::chosen::{ActsOn, CHOSEN_HIDDEN};
 use super::keys::{OverHistory, over_history};
+use super::server_ports::PortUse;
 use crate::palette::{self, Item, List, Palette, PaletteEvent, Run as Chosen, State};
 use crate::prefix::{Cmd, Held};
 use crate::sidebar::model::AgentRow;
@@ -393,8 +394,10 @@ impl Shell {
         let Some(jobs) = crate::resources::Latest::get_for(self.host.id(), cx) else {
             return Vec::new();
         };
+        let server = self.server_ports(cx);
         (crate::resources::Ports::every(&jobs).into_iter())
             .map(|(port, job)| palette::PortItem {
+                place: (server.as_ref()).map(|s| s.place(port.listener.port)),
                 target: port,
                 command: job.command.clone(),
                 owner: match &job.owner {
@@ -611,9 +614,15 @@ impl Shell {
                     {
                         this.toast("Port changed. Choose a port again.", None, cx);
                     }
-                    PaletteEvent::Port(port, ..)
-                        if this.host.id().is_local() && port.target.can_open() =>
-                    {
+                    PaletteEvent::Port(port, ..) if !this.host.id().is_local() => {
+                        let number = port.target.listener.port;
+                        let then = match port.target.can_open() {
+                            true => PortUse::Open(crate::remote_ports::page(number)),
+                            false => PortUse::CopyHost,
+                        };
+                        this.use_port(number, then, cx);
+                    }
+                    PaletteEvent::Port(port, ..) if port.target.can_open() => {
                         crate::dev_control::open_url(&port.target.external_url(), cx)
                     }
                     PaletteEvent::Port(port, ..) => {
@@ -621,11 +630,7 @@ impl Shell {
                         if !crate::dev_control::enabled() {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                         }
-                        if !this.host.id().is_local() {
-                            this.toast(format!("Copied {text} (remote port)"), None, cx);
-                        } else {
-                            this.toast(format!("Copied {text}"), None, cx);
-                        }
+                        this.toast(format!("Copied {text}"), None, cx);
                     }
                     PaletteEvent::Stop(job, ..) => {
                         this.stop_job(job.pid, job.start_us, job.command.clone(), cx)

@@ -159,6 +159,7 @@ struct Tree<'a> {
     shown: &'a Shown,
     folds: &'a Folds,
     view: gpui::WeakEntity<TableView>,
+    open_port: Option<&'a OpenServerPort>,
 }
 
 impl Tree<'_> {
@@ -230,7 +231,11 @@ impl Tree<'_> {
             .child(name(label, depth > 0. && !owner).flex_1())
             .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
         if depth > 0. && !owner {
-            line = line.children(ports(&self.shared, jobs.iter().copied(), true));
+            let links = match self.open_port {
+                Some(open) => PortLinks::Server(open),
+                None => PortLinks::Here,
+            };
+            line = line.children(ports(&self.shared, jobs.iter().copied(), links));
         }
         if depth > 0.
             && let Some(stop) = &self.shown.stop
@@ -355,6 +360,9 @@ pub struct TableView {
     height: Rc<Cell<Option<Pixels>>>,
     /// The view the popover is drawn in, told when the height changes.
     parent: EntityId,
+    /// Opens a port of the server whose jobs it lists; `None` for this
+    /// machine's.
+    open_port: Option<OpenServerPort>,
 }
 
 struct Shown {
@@ -451,7 +459,11 @@ impl TableKey {
 impl TableView {
     /// A table whose spinners a [`crate::icons::Spinners`] with its
     /// entity as a scope draws, so that they turn without drawing it.
-    pub fn new(parent: EntityId, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        parent: EntityId,
+        open_port: Option<OpenServerPort>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let scope = cx.entity_id();
         cx.on_release(move |_, cx| crate::icons::forget_spin_scope(scope, cx))
             .detach();
@@ -461,6 +473,7 @@ impl TableView {
             folds: Folds::default(),
             height: Rc::new(Cell::new(None)),
             parent,
+            open_port,
         }
     }
 
@@ -502,6 +515,7 @@ impl Render for TableView {
             shown: w,
             folds: &self.folds,
             view: cx.entity().downgrade(),
+            open_port: self.open_port.as_ref(),
         };
         let (height, parent) = (self.height.clone(), self.parent);
         let content = div()
@@ -660,7 +674,7 @@ mod tests {
     #[gpui::test]
     fn a_table_draws_again_only_when_what_it_shows_changes(cx: &mut TestAppContext) {
         let model = Rc::new(SidebarModel::default());
-        let view = cx.new(|cx| TableView::new(cx.entity_id(), cx));
+        let view = cx.new(|cx| TableView::new(cx.entity_id(), None, cx));
         let notified = Rc::new(Cell::new(0));
         let n = notified.clone();
         cx.update(|cx| cx.observe(&view, move |_, _| n.set(n.get() + 1)).detach());

@@ -1255,6 +1255,8 @@ pub fn remember(recent: &mut Vec<String>, name: &str) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortItem {
     pub target: crate::resources::LinePort,
+    /// Where it is, for a server's.
+    pub place: Option<String>,
     /// The command listening.
     pub command: String,
     /// Whose it is: an agent's name, a shell, or outside Chasm.
@@ -2028,10 +2030,15 @@ impl Palette {
         let text = match list {
             List::Ports => {
                 let port = &self.ports[i];
-                if port.target.can_open() {
-                    format!("Opens {}", port.target.external_url())
-                } else {
-                    format!("Copies {} · not a web page", port.target.raw_host())
+                match (port.target.can_open(), &port.place) {
+                    (true, None) => format!("Opens {}", port.target.external_url()),
+                    (true, Some(place)) => format!("Opens {place}"),
+                    (false, None) => {
+                        format!("Copies {} · not a web page", port.target.raw_host())
+                    }
+                    (false, Some(place)) => {
+                        format!("Copies its address on this machine · {place} · not a web page")
+                    }
                 }
             }
             List::Jobs => format!("Stops {} and what it started", self.jobs[i].command),
@@ -2612,6 +2619,7 @@ mod tests {
                 worktree: None,
                 job: (1, 0),
             },
+            place: None,
             command: command.into(),
             owner: owner.into(),
         };

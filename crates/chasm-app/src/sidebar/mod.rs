@@ -187,6 +187,8 @@ pub enum SidebarEvent {
     /// The + of a project's heading.
     OpenBranch(ProjectId),
     CloseShell(TerminalId),
+    /// A web page's port on a server: opens it on this machine.
+    OpenPort(u16),
     ToggleFold(ProjectId),
     /// Folds or unfolds the workers of the lead with this session.
     ToggleWorkers(SessionId),
@@ -370,6 +372,8 @@ pub struct Props<'a> {
     pub chips: &'a crate::resources::Chips,
     /// The ports lines show.
     pub ports: &'a crate::resources::Ports,
+    /// The server they are on; `None` for this machine.
+    pub server: Option<&'a crate::remote_ports::ServerPorts>,
     /// The lines of processes Chasm didn't start.
     pub strays: &'a crate::resources::Strays,
     /// The key that opens a project, as the empty sidebar names it.

@@ -14,8 +14,8 @@
 //! - A `file://` URL naming a file opens as a file reference; any other
 //!   opens with the system.
 //! - From a server's terminal, a public web or mail address opens in the
-//!   system browser. A path or an address that means the server itself,
-//!   such as `localhost`, is copied.
+//!   system browser, as does a web address of the server itself, such as
+//!   `localhost`, by way of a port of this machine. A path is copied.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -51,8 +51,11 @@ pub(super) enum LinkRoute {
     },
     /// A path printed by a remote terminal: copied only, never opened locally.
     CopyRemotePath(String),
-    /// A URL of the server itself (loopback or `file://`), or one no
-    /// browser opens: copied only, never opened against the desktop.
+    /// A web page on the server itself, opened through a port of this
+    /// machine.
+    ServerPage(String),
+    /// A `file://` URL of the server, or one no browser opens: copied only,
+    /// never opened against the desktop.
     CopyRemoteUrl(String),
 }
 
@@ -72,6 +75,7 @@ impl LinkRoute {
             Self::System(_) => "Open in the system browser".into(),
             Self::Worktree { label, .. } => format!("Switch to worktree {label}").into(),
             Self::CopyRemotePath(_) => "Copy remote path".into(),
+            Self::ServerPage(_) => "Open in the system browser".into(),
             Self::CopyRemoteUrl(_) => "Copy remote URL".into(),
         }
     }
@@ -308,10 +312,7 @@ impl Shell {
         };
         let Some(route) = route_for_host(self.host.id(), target, inverted, &place) else {
             if is_remote {
-                self.hint(
-                    "Remote paths and local-only URLs aren't opened locally.",
-                    cx,
-                );
+                self.hint("This link can't be opened from a server.", cx);
             }
             return;
         };
@@ -353,6 +354,9 @@ impl Shell {
                 }
                 self.show_in_browser(session, url, window, cx);
             }
+            LinkRoute::ServerPage(url) => {
+                self.open_own_url(&url, cx);
+            }
             LinkRoute::System(url) => crate::dev_control::open_url(&url, cx),
             LinkRoute::Worktree { worktree, .. } => self.select_worktree(worktree, cx),
         }
@@ -360,8 +364,8 @@ impl Shell {
 }
 
 /// Routes a terminal link respecting host provenance: remote terminals open
-/// public URLs, but never stat local disk or open paths, `file://`, or
-/// loopback URLs on the desktop.
+/// public URLs, and web pages of their server through a port of this
+/// machine, but never stat local disk or open paths or `file://`.
 pub(super) fn route_for_host(
     host: &crate::hosts::HostId,
     target: &LinkTarget,
@@ -372,6 +376,9 @@ pub(super) fn route_for_host(
         return match target {
             LinkTarget::Url(url) if super::link_policy::opens_from_remote(url) => {
                 Some(LinkRoute::System(url.clone()))
+            }
+            LinkTarget::Url(url) if crate::remote_ports::own_port(url).is_some() => {
+                Some(LinkRoute::ServerPage(url.clone()))
             }
             LinkTarget::Url(url) => Some(LinkRoute::CopyRemoteUrl(url.clone())),
             LinkTarget::Path { path, .. } => Some(LinkRoute::CopyRemotePath(path.clone())),
@@ -619,7 +626,18 @@ mod tests {
                 false,
                 &place
             ),
-            Some(LinkRoute::CopyRemoteUrl("http://127.0.0.1:5173/app".into()))
+            Some(LinkRoute::ServerPage("http://127.0.0.1:5173/app".into()))
+        );
+        assert_eq!(
+            route_for_host(
+                &remote,
+                &LinkTarget::Url("file:///home/dev/index.html".into()),
+                false,
+                &place
+            ),
+            Some(LinkRoute::CopyRemoteUrl(
+                "file:///home/dev/index.html".into()
+            ))
         );
         assert_eq!(
             route_for_host(

@@ -90,6 +90,29 @@ pub struct EditFile {
 
 impl gpui::EventEmitter<EditFile> for ChatView {}
 
+/// The chat asks its host to open this address, which names its server
+/// itself.
+pub struct OpenServerPage(pub String);
+
+impl gpui::EventEmitter<OpenServerPage> for ChatView {}
+
+/// A link to a web page on the server `chat` runs on.
+fn server_page(url: &str, chat: WeakEntity<ChatView>) -> Link {
+    let tip = SharedString::from(url.to_owned());
+    let page = url.to_owned();
+    Link::Action(Rc::new(LinkAction {
+        target: tip.clone(),
+        open: Box::new(move |_, cx| {
+            chat.update(cx, |_, cx| cx.emit(OpenServerPage(page.clone())))
+                .ok();
+        }),
+        tooltip: Box::new(move |_, cx| {
+            crate::tooltip::text(format!("Open {tip} on the server"), cx)
+        }),
+        menu: None,
+    }))
+}
+
 /// The click on a file link that opens it in the editor.
 pub const EDIT_CLICK: &str = chasm_editor::by_platform!("⌘-click", "Ctrl-click");
 
@@ -692,10 +715,16 @@ impl ChatView {
                 return false;
             }
             let tables = style::table_tools(self.tables.clone(), self.zoom);
-            let allow_url: Rc<dyn Fn(&str) -> bool> =
-                Rc::new(|u| !crate::shell::link_policy::is_local_only_url(u));
+            let chat = cx.weak_entity();
+            let url_link: chasm_markup_view::UrlLink = Rc::new(move |url| {
+                if crate::remote_ports::own_port(url).is_some() {
+                    return Some(server_page(url, chat.clone()));
+                }
+                (!crate::shell::link_policy::is_local_only_url(url))
+                    .then(|| Link::Url(url.to_owned().into()))
+            });
             let remote_style = |mut markup: MarkupStyle| {
-                markup.allow_url = Some(allow_url.clone());
+                markup.url_link = Some(url_link.clone());
                 Rc::new(markup)
             };
             let reply = |mut markup: MarkupStyle| {

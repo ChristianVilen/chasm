@@ -500,7 +500,7 @@ impl EventEmitter<FocusRequested> for ChatView {}
 
 pub use commit_links::{CommitMenuRequested, OpenCommit};
 pub(crate) use file_links::local_document_links;
-pub use file_links::{EditFile, OpenFile, ViewFile};
+pub use file_links::{EditFile, OpenFile, OpenServerPage, ViewFile};
 pub(crate) use file_links::{open_externally, opens_externally};
 pub use file_mention::{MentionMenu, OpenMentioned};
 pub use found_message::FoundMessage;

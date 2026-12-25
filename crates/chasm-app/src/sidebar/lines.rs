@@ -769,19 +769,25 @@ pub(super) fn ports_badge(
         },
         _ => menu::MenuTarget::Jobs(jobs),
     };
-    let is_remote = !cx.props.host.is_local();
+    let server = cx.props.server;
     let mut tip: Vec<String> = ports
         .iter()
-        .map(|p| match p.listener.web {
-            Some(true) if is_remote => format!("{} · remote web port", p.raw_host()),
-            Some(true) => format!("{} · a web page", p.external_url()),
-            Some(false) => format!("{} · not a web page", p.raw_host()),
-            None => p.raw_host(),
+        .map(|p| {
+            let (page, host) = match server {
+                Some(server) => {
+                    let place = server.place(p.listener.port);
+                    (place.clone(), place)
+                }
+                None => (p.external_url(), p.raw_host()),
+            };
+            match p.listener.web {
+                Some(true) => format!("{page} · a web page"),
+                Some(false) => format!("{host} · not a web page"),
+                None => host,
+            }
         })
         .collect();
-    tip.push(if is_remote {
-        "Click to view or copy remote port".to_owned()
-    } else if first.is_web() {
+    tip.push(if first.is_web() {
         "Click to open · Right-click for more options".to_owned()
     } else {
         "Click to open or copy".to_owned()
@@ -795,6 +801,7 @@ pub(super) fn ports_badge(
     let (on_click, on_right) = (cx.on_event.clone(), cx.on_event.clone());
     let (click_target, right_target) = (target.clone(), target);
     let number = first.listener.port;
+    let is_remote = server.is_some();
     let badge = div()
         .id(SharedString::from(format!("ports-{id}")))
         .flex_none()
@@ -805,7 +812,9 @@ pub(super) fn ports_badge(
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_click(move |event: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            if !is_remote && first.is_web() {
+            if first.is_web() && is_remote {
+                on_click(SidebarEvent::OpenPort(number), window, cx);
+            } else if first.is_web() {
                 crate::dev_control::open_url(&first.external_url(), cx);
             } else {
                 on_click(

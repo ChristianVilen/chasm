@@ -74,6 +74,8 @@ pub(super) struct SidebarInputs {
     pub chips: crate::resources::Chips,
     /// The ports its lines show.
     pub ports: crate::resources::Ports,
+    /// The server they are on, and where they are forwarded to.
+    pub server: Option<crate::remote_ports::ServerPorts>,
     /// The lines of processes Chasm didn't start it shows.
     pub strays: crate::resources::Strays,
     /// What the agent whose hover card shows uses, while it runs.
@@ -885,6 +887,7 @@ impl Shell {
             width: self.sidebar_width,
             chips: self.chips.clone(),
             ports: self.ports.clone(),
+            server: self.server_ports(cx),
             strays: self.strays.clone(),
             peek_memory,
             profile: self.profile_button(),
@@ -1339,6 +1342,7 @@ impl Rows {
             idle_stop: self.idle_stop,
             chips: &inputs.chips,
             ports: &inputs.ports,
+            server: inputs.server.as_ref(),
             strays: &inputs.strays,
             open_key: inputs.open_key.as_deref(),
             reveal: self.reveal.as_ref(),

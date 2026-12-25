@@ -374,6 +374,10 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(&chat, |this, _, page: &chat::OpenServerPage, cx| {
+            this.open_own_url(&page.0, cx);
+        })
+        .detach();
         cx.subscribe(&chat, |this, chat, removed: &chat::QueuedRemoved, cx| {
             let action = super::toasts::ToastAction::RestoreQueued {
                 session: chat.read(cx).session(),

@@ -23,7 +23,23 @@ use super::model::{AgentRow, ProjectGroup};
 use super::project_icon::Automatic;
 use crate::actions::focus::{FocusOp, UndoOffer};
 use crate::icons::Icon;
+use crate::remote_ports::ServerPorts;
 use crate::style;
+
+/// What a menu does with a server's port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortPick {
+    /// Opens its page in the browser of this machine.
+    Open,
+    /// Copies its page's address, as it works on this machine.
+    CopyUrl,
+    /// Copies `localhost:PORT`, as it works on this machine.
+    CopyHost,
+    /// Makes it reachable on this machine.
+    Forward,
+    /// Stops that.
+    Stop,
+}
 
 /// What a menu item does, to which session or project.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +181,8 @@ pub enum Pick {
     OpenUrl(String),
     /// Opens the local page in the browser beside the session's chat.
     OpenBeside(SessionId, String),
+    /// Does that with the port of the server the menu is of.
+    ServerPort(u16, PortPick),
     /// Puts the text on the clipboard.
     Copy(String),
     /// Puts a diff on the clipboard.
@@ -1409,6 +1427,7 @@ pub fn process_menu(
     all: &[chasm_protocol::Job],
     job: &chasm_protocol::Job,
     scope: Option<WorktreeRef>,
+    server: Option<&ServerPorts>,
     can_act: bool,
     now_ms: i64,
 ) -> Vec<MenuItem<Pick>> {
@@ -1436,7 +1455,7 @@ pub fn process_menu(
     let ports = crate::resources::ordered(crate::resources::line_ports(job, &shared).collect());
     if !ports.is_empty() {
         items.push(separator());
-        items.extend(port_items(&ports));
+        items.extend(port_items(&ports, server));
     }
     let pick = Pick::DismissRunaway {
         pid: job.pid,
@@ -1482,6 +1501,7 @@ pub fn jobs_menu(
     all: &[chasm_protocol::Job],
     jobs: &[&chasm_protocol::Job],
     scope: Option<WorktreeRef>,
+    server: Option<&ServerPorts>,
 ) -> Vec<MenuItem<Pick>> {
     let mut items = Vec::new();
     let shared = crate::resources::shared_ports(all);
@@ -1492,7 +1512,8 @@ pub fn jobs_menu(
             .collect(),
     );
     for job in jobs {
-        let actions = port_items(ports.iter().filter(|p| p.job == (job.pid, job.start_us)));
+        let own = ports.iter().filter(|p| p.job == (job.pid, job.start_us));
+        let actions = port_items(own, server);
         if !actions.is_empty() {
             items.push(heading(job.command.clone()));
             items.extend(actions);
@@ -1507,12 +1528,17 @@ pub fn jobs_menu(
 
 /// What a job's menu offers for each port it listens on: a web page
 /// opens or its URL copies, anything else copies as `localhost:PORT`, and
-/// one not yet probed offers both.
+/// one not yet probed offers both. A `server`'s are forwarded for it.
 fn port_items<'a>(
     ports: impl IntoIterator<Item = &'a crate::resources::LinePort>,
+    server: Option<&ServerPorts>,
 ) -> Vec<MenuItem<Pick>> {
     let mut items = Vec::new();
     for p in ports {
+        if let Some(server) = server {
+            items.extend(server_port_items(p, server));
+            continue;
+        }
         let host = p.raw_host();
         if !p.can_open() {
             items.push(item(
@@ -1544,8 +1570,53 @@ fn port_items<'a>(
     items
 }
 
+/// What a menu offers for a port of `server`.
+fn server_port_items(p: &crate::resources::LinePort, server: &ServerPorts) -> Vec<MenuItem<Pick>> {
+    let port = p.listener.port;
+    let pick = |pick| Pick::ServerPort(port, pick);
+    let local = server.local(port);
+    let here = local.map(|local| format!("localhost:{local}"));
+    let mut items = Vec::new();
+    if p.can_open() {
+        items.push(item(format!("Open :{port}"), here, pick(PortPick::Open)));
+        let detail = Some(format!(":{port}"));
+        items.push(item("Copy URL", detail, pick(PortPick::CopyUrl)));
+    } else if let Some(here) = here {
+        let detail = Some(format!("{} :{port}", server.server));
+        items.push(item(
+            format!("Copy {here}"),
+            detail,
+            pick(PortPick::CopyHost),
+        ));
+    } else {
+        items.push(item(
+            format!("Forward :{port} to this machine"),
+            Some("not a web page".into()),
+            pick(PortPick::Forward),
+        ));
+    }
+    if local.is_some() {
+        items.push(stop_forwarding(port));
+    }
+    items
+}
+
+fn stop_forwarding(port: u16) -> MenuItem<Pick> {
+    item(
+        format!("Stop forwarding :{port}"),
+        None,
+        Pick::ServerPort(port, PortPick::Stop),
+    )
+}
+
 /// What a link in a terminal's menu offers.
 fn link_menu(uri: &str, remote: bool) -> Vec<MenuItem<Pick>> {
+    if remote && crate::remote_ports::own_port(uri).is_some() {
+        return vec![
+            item("Open Link", None, Pick::OpenUrl(uri.to_owned())),
+            item("Copy remote URL", None, Pick::Copy(uri.to_owned())),
+        ];
+    }
     if remote && !crate::shell::link_policy::opens_from_remote(uri) {
         let is_file = uri
             .get(..5)
@@ -1838,6 +1909,7 @@ pub fn remote_host_menu(
     name: &str,
     destination: &str,
     status: &crate::hosts::HostStatus,
+    forwarded: &[chasm_client::tunnel::Forwarded],
     can_act: bool,
 ) -> Vec<MenuItem<Pick>> {
     use crate::hosts::HostStatus;
@@ -1899,6 +1971,15 @@ pub fn remote_host_menu(
         ),
         Icon::Sliders,
     ));
+    if !forwarded.is_empty() {
+        items.push(separator());
+        // Here too, as a port's own menu goes when nothing listens on it.
+        items.extend(forwarded.iter().map(|f| {
+            let mut stop = stop_forwarding(f.remote);
+            stop.detail = Some(format!("localhost:{}", f.local).into());
+            stop
+        }));
+    }
     if !destination.is_empty() {
         items.push(separator());
         items.push(item(
@@ -2628,7 +2709,7 @@ pub(crate) mod tests {
         }))
         .unwrap();
         let labels = |job: &chasm_protocol::Job| {
-            process_menu(&[], job, None, true, 0)
+            process_menu(&[], job, None, None, true, 0)
                 .iter()
                 .map(|i| i.label.to_string())
                 .collect::<Vec<_>>()
@@ -2644,7 +2725,7 @@ pub(crate) mod tests {
             port(9229, Some(false)),
             port(8000, None),
         ];
-        let items = process_menu(&[], &job, None, true, 0);
+        let items = process_menu(&[], &job, None, None, true, 0);
         let picks: Vec<_> = items.iter().filter_map(|i| i.action.clone()).collect();
         let labels = labels(&job);
         let at = |l: &str| labels.iter().position(|x| x == l).unwrap();
@@ -2665,6 +2746,7 @@ pub(crate) mod tests {
         job.ports[0].named_url = Some(origin.into());
         let actions = port_items(
             &crate::resources::line_ports(&job, &Default::default()).collect::<Vec<_>>(),
+            None,
         )
         .into_iter()
         .filter_map(|i| i.action)
@@ -2679,7 +2761,7 @@ pub(crate) mod tests {
             path: "/other".into(),
         });
         let all = [job.clone(), outside];
-        let menu = process_menu(&all, &job, None, true, 0);
+        let menu = process_menu(&all, &job, None, None, true, 0);
         let urls: Vec<_> = menu
             .into_iter()
             .filter_map(|i| match i.action? {
@@ -2690,8 +2772,8 @@ pub(crate) mod tests {
         assert_eq!(urls, [origin, origin]);
         let mut unnamed = job.clone();
         unnamed.ports[0].named_url = None;
-        assert_eq!(jobs_menu(&all, &[&unnamed], None).len(), 1);
-        let combined = jobs_menu(&[other.clone(), job.clone()], &[&other, &job], None);
+        assert_eq!(jobs_menu(&all, &[&unnamed], None, None).len(), 1);
+        let combined = jobs_menu(&[other.clone(), job.clone()], &[&other, &job], None, None);
         assert_eq!(
             combined
                 .iter()
@@ -2726,6 +2808,7 @@ pub(crate) mod tests {
             &[],
             &job(serde_json::json!({"Command": {}}), 1),
             None,
+            None,
             true,
             0,
         );
@@ -2744,6 +2827,7 @@ pub(crate) mod tests {
             &[],
             &job(serde_json::json!({"Command": {}}), 3),
             None,
+            None,
             false,
             0,
         );
@@ -2754,6 +2838,7 @@ pub(crate) mod tests {
         let runtime = process_menu(
             &[],
             &job(serde_json::json!({"Runtime": {}}), 1),
+            None,
             None,
             true,
             0,
@@ -3259,7 +3344,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_servers_public_link_opens_and_its_own_address_is_copied() {
+    fn a_servers_web_links_open_and_its_files_are_copied() {
         let first = |uri: &str| {
             terminal_menu(Some(uri), false, true, true)[0]
                 .action
@@ -3268,7 +3353,64 @@ pub(crate) mod tests {
         let public = "https://example.com/docs".to_owned();
         assert_eq!(first(&public), Some(Pick::OpenUrl(public.clone())));
         let own = "http://localhost:3000/".to_owned();
-        assert_eq!(first(&own), Some(Pick::Copy(own.clone())));
+        assert_eq!(first(&own), Some(Pick::OpenUrl(own.clone())));
+        let copied = &terminal_menu(Some(&own), false, true, true)[1];
+        assert_eq!(copied.label, "Copy remote URL");
+        assert_eq!(copied.action, Some(Pick::Copy(own)));
+        assert_eq!(
+            first("file:///home/dev/index.html"),
+            Some(Pick::Copy("/home/dev/index.html".into()))
+        );
+    }
+
+    #[test]
+    fn a_server_s_ports_open_copy_forward_and_stop() {
+        let port = |port, web| crate::resources::LinePort {
+            listener: chasm_protocol::Port {
+                port,
+                web,
+                named_url: None,
+            },
+            raw_available: true,
+            worktree: None,
+            job: (1, 0),
+        };
+        let ports = [port(5173, Some(true)), port(5432, Some(false))];
+        let shown = |server: &ServerPorts| {
+            (port_items(&ports, Some(server)).into_iter())
+                .map(|i| (i.label.to_string(), i.action.unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let mut server = ServerPorts {
+            server: "build-box".into(),
+            forwarded: Vec::new(),
+        };
+        let web = |pick| Pick::ServerPort(5173, pick);
+        let database = |pick| Pick::ServerPort(5432, pick);
+        assert_eq!(
+            shown(&server),
+            [
+                ("Open :5173".into(), web(PortPick::Open)),
+                ("Copy URL".into(), web(PortPick::CopyUrl)),
+                (
+                    "Forward :5432 to this machine".into(),
+                    database(PortPick::Forward)
+                ),
+            ]
+        );
+        server.forwarded = [(5173, 5174), (5432, 5432)]
+            .map(|(remote, local)| chasm_client::tunnel::Forwarded { remote, local })
+            .to_vec();
+        assert_eq!(
+            shown(&server),
+            [
+                ("Open :5173".into(), web(PortPick::Open)),
+                ("Copy URL".into(), web(PortPick::CopyUrl)),
+                ("Stop forwarding :5173".into(), web(PortPick::Stop)),
+                ("Copy localhost:5432".into(), database(PortPick::CopyHost)),
+                ("Stop forwarding :5432".into(), database(PortPick::Stop)),
+            ]
+        );
     }
 
     #[test]
@@ -4020,7 +4162,14 @@ pub(crate) mod tests {
         use crate::hosts::{HostStatus, ServerId};
         let sid = ServerId::parse("srv-build").unwrap();
 
-        let ready = remote_host_menu(&sid, "build", "dev@build.lan", &HostStatus::Ready, true);
+        let ready = remote_host_menu(
+            &sid,
+            "build",
+            "dev@build.lan",
+            &HostStatus::Ready,
+            &[],
+            true,
+        );
         assert!(ready.iter().any(|i| i.label.as_ref() == "Open project…"
             && i.enabled
             && i.action == Some(Pick::OpenRemoteProject(sid.clone()))));
@@ -4043,6 +4192,7 @@ pub(crate) mod tests {
             "build",
             "dev@build.lan",
             &HostStatus::ExplicitlyDisconnected,
+            &[],
             false,
         );
         let open = disconnected

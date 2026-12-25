@@ -57,6 +57,7 @@ mod rebase_busy;
 mod reconnect;
 mod relaunch;
 mod remote_launch;
+mod remote_ports;
 mod remove_worktree;
 mod resources;
 mod root_sheet;

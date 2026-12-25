@@ -138,11 +138,6 @@ impl PortForwarder {
         }
     }
 
-    /// Connects the way `config` says from the next connection on.
-    pub fn set_config(&self, config: SshConfig) {
-        self.inner.lock().config = config;
-    }
-
     /// Forwards `remote` if something listens on it, or tells the port it
     /// is forwarded to already. Blocks while it connects.
     pub fn open(&self, remote: u16) -> Result<Forwarded, ForwardError> {

@@ -96,6 +96,7 @@ impl Shell {
                     &jobs.jobs,
                     job,
                     scope,
+                    self.server_ports(cx).as_ref(),
                     can_act,
                     sidebar::now_ms(),
                 ))
@@ -112,9 +113,12 @@ impl Shell {
                 let first = listed.first()?.worktree.as_ref();
                 let same = listed.iter().all(|j| j.worktree.as_ref() == first);
                 let scope = live_scope(&jobs, first.filter(|_| same));
+                let server = self.server_ports(cx);
+                let server = server.as_ref();
+                let now = sidebar::now_ms();
                 Some(match listed.as_slice() {
-                    [one] => menu::process_menu(&jobs.jobs, one, scope, can_act, sidebar::now_ms()),
-                    _ => menu::jobs_menu(&jobs.jobs, &listed, scope),
+                    [one] => menu::process_menu(&jobs.jobs, one, scope, server, can_act, now),
+                    _ => menu::jobs_menu(&jobs.jobs, &listed, scope, server),
                 })
             }
             MenuTarget::NeedsYou(project) => {
@@ -332,6 +336,7 @@ impl Shell {
                     &name,
                     &destination,
                     &status,
+                    &entry.forwards().map(|f| f.list()).unwrap_or_default(),
                     can_act,
                 ))
             }
@@ -577,16 +582,21 @@ impl Shell {
                             this.open_beside_chat(session, url, window, cx)
                         }
                         menu::Pick::OpenUrl(url) => {
-                            if !this.host.id().is_local()
-                                && crate::shell::link_policy::is_local_only_url(&url)
-                            {
-                                this.toast(format!("Copied {url} (remote loopback)"), None, cx);
-                                if !crate::dev_control::enabled() {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(url));
-                                }
-                            } else {
+                            if !this.open_own_url(&url, cx) {
                                 crate::dev_control::open_url(&url, cx)
                             }
+                        }
+                        menu::Pick::ServerPort(port, pick) => {
+                            // A server's heading has a menu while another
+                            // machine shows.
+                            let of = match &target {
+                                Some(MenuTarget::RemoteHost(id)) => id.clone(),
+                                _ => match this.host.id().remote_id() {
+                                    Some(id) => id.clone(),
+                                    None => return,
+                                },
+                            };
+                            this.port_picked(&of, port, pick, cx)
                         }
                         menu::Pick::Copy(text) => this.copy(text, cx),
                         menu::Pick::CopyMessage(text) => {

@@ -863,6 +863,7 @@ impl Render for MultiSidebar {
                         idle_stop,
                         chips: &inputs.chips,
                         ports: &inputs.ports,
+                        server: inputs.server.as_ref(),
                         strays: &inputs.strays,
                         open_key: inputs.open_key.as_deref(),
                         reveal: None,

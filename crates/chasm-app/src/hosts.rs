@@ -22,6 +22,7 @@ use chasm_client::ssh::{
     AliasOutcome, AliasRegistry, HostIdentity, SshConfig, SshConnector, SshHandle, SshOptions,
     SshTransport,
 };
+use chasm_client::tunnel::PortForwarder;
 use chasm_client::{ConnState, Connector, IdentityMismatch, Incompatible};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
@@ -32,6 +33,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::actions::Actions;
+use crate::remote_ports::Forwards;
 use crate::servers::{ServerRunner, SshServerRunner};
 use crate::sync::SyncHub;
 
@@ -624,6 +626,8 @@ pub struct HostEntry {
     last_connection: u64,
     last_status: HostStatus,
     remote_update: RemoteUpdate,
+    /// Opens the server's ports on this machine; `None` for this one.
+    forwards: Option<Arc<dyn Forwards>>,
     _subs: Vec<Subscription>,
 }
 
@@ -669,9 +673,20 @@ impl HostEntry {
         HostStatus::from_hub(self.handle.hub.read(cx))
     }
 
+    /// What opens the server's ports on this machine.
+    pub fn forwards(&self) -> Option<Arc<dyn Forwards>> {
+        self.forwards.clone()
+    }
+
     /// What the registry is doing about the server's version.
     pub fn remote_update(&self) -> &RemoteUpdate {
         &self.remote_update
+    }
+
+    fn end_forwards(&self) {
+        if let Some(forwards) = &self.forwards {
+            forwards.end();
+        }
     }
 
     pub fn display_name(&self) -> &str {
@@ -1217,6 +1232,7 @@ impl HostRegistry {
         self.persist_records(&candidate)?;
         let entry = self.remotes.remove(id).expect("checked contains_key");
         entry.handle.revoke();
+        entry.end_forwards();
         entry.hub().update(cx, |hub, cx| {
             hub.set_explicitly_disconnected(true, cx);
             hub.pause();
@@ -1350,6 +1366,8 @@ impl HostRegistry {
         self.persist_records(&candidate)?;
         let old = self.remotes.remove(id).expect("checked contains_key");
         old.handle.revoke();
+        // Another store may be another machine.
+        old.end_forwards();
         old.hub().update(cx, |h, cx| {
             h.set_explicitly_disconnected(true, cx);
             h.pause();
@@ -1414,6 +1432,9 @@ impl HostRegistry {
             h.set_explicitly_disconnected(true, cx);
             h.pause();
         });
+        if let Some(forwards) = self.remotes.get(id).and_then(HostEntry::forwards) {
+            forwards.suspend();
+        }
         cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
         cx.notify();
         Ok(())
@@ -1448,6 +1469,9 @@ impl HostRegistry {
                 h.retry(cx);
             }
         });
+        if let Some(forwards) = self.remotes.get(id).and_then(HostEntry::forwards) {
+            forwards.resume();
+        }
         cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
         cx.notify();
         Ok(())
@@ -1547,6 +1571,12 @@ impl HostRegistry {
         Some(record.ssh_config())
     }
 
+    /// Puts `forwards` in place of what opens the server's ports.
+    #[cfg(test)]
+    pub fn set_forwards(&mut self, id: &ServerId, forwards: Arc<dyn Forwards>) {
+        self.remotes.get_mut(id).expect("a server").forwards = Some(forwards);
+    }
+
     /// Sends bridge-level wake probes on all connected remote SSH handles.
     pub fn probe_wake_all(&self) {
         for entry in self.remotes.values() {
@@ -1559,6 +1589,9 @@ impl HostRegistry {
             }
             if let Some(ssh) = &entry.ssh {
                 ssh.probe_wake();
+            }
+            if let Some(forwards) = &entry.forwards {
+                forwards.probe();
             }
         }
     }
@@ -1876,6 +1909,10 @@ impl HostRegistry {
         let previous = std::mem::replace(&mut entry.last_status, status.clone());
         if reconnected {
             entry.last_connection = connection;
+            // The server is back: its ports needn't wait their turn.
+            if let Some(forwards) = &entry.forwards {
+                forwards.retry();
+            }
             if let Some(record) = &mut entry.record {
                 record.last_synced_ms = Some(chrono::Utc::now().timestamp_millis());
                 let _ = self.persist();
@@ -1908,6 +1945,13 @@ fn build_entry(
 ) -> HostEntry {
     let last_status = HostStatus::from_hub(hub.read(cx));
     let last_connection = hub.read(cx).state().connection();
+    let forwards = record.as_ref().map(|record| {
+        let forwards = PortForwarder::new(record.ssh_config());
+        if record.explicitly_disconnected {
+            forwards.suspend();
+        }
+        Arc::new(forwards) as Arc<dyn Forwards>
+    });
     let observe_id = host_id.clone();
     let sub = cx.observe(&hub, move |this, _, cx| {
         this.hub_observed(&observe_id, cx);
@@ -1926,6 +1970,7 @@ fn build_entry(
         last_connection,
         last_status,
         remote_update: RemoteUpdate::default(),
+        forwards,
         _subs: vec![sub],
     }
 }
