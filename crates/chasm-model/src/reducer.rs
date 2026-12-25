@@ -518,6 +518,11 @@ impl State {
                         work: WorkClock::start(ev.at_ms),
                     };
                     self.live.last_turn = Some(turn);
+                    // It tries the provider anew: if the limit an earlier
+                    // run ran into still holds, it is reported again.
+                    if (self.live.rate_limit_rejection.as_ref()).is_some_and(|ep| ep.run != run) {
+                        self.live.rate_limit_rejection = None;
+                    }
                     self.live.last_worked_ms = None;
                     self.live.last_turn_error = None;
                     self.live.last_turn_end = None;
@@ -963,7 +968,9 @@ impl State {
                     .tasks
                     .iter()
                     .any(|t| t.status == TaskStatus::Running);
+                let limit = self.limit_after(&outcome);
                 self.close_run(Some(ev.at_ms), &mut out);
+                self.live.rate_limit_rejection = limit;
                 let notice = match &outcome {
                     // The conversation goes on in the next run as if it
                     // hadn't ended: nothing in it marks the stop.
@@ -996,6 +1003,28 @@ impl State {
             }
         }
         out
+    }
+
+    /// The running run's rejection, if the session waits for it still once
+    /// the run ends with `outcome`: its reset is known, no turn is cut short
+    /// or went through since, and the run wasn't stopped for good or rewound.
+    fn limit_after(&self, outcome: &RunOutcome) -> Option<RateLimitEpisode> {
+        let waits = matches!(self.live.turn, TurnState::Idle {})
+            && match outcome {
+                RunOutcome::Exited { .. }
+                | RunOutcome::Interrupted { .. }
+                | RunOutcome::Restarted {}
+                | RunOutcome::IdleStopped {} => true,
+                RunOutcome::Stopped {}
+                | RunOutcome::Rewound { .. }
+                | RunOutcome::SpawnFailed { .. } => false,
+            };
+        (self.live.rate_limit_rejection.clone()).filter(|episode| {
+            let went_through = self.live.last_turn_end.as_ref().is_some_and(|end| {
+                end.since_ms > episode.since_ms && matches!(end.outcome, TurnOutcome::Completed {})
+            });
+            waits && !went_through && episode.resets_at_ms.is_some()
+        })
     }
 
     // Account telemetry and background tasks can continue during backoff.
@@ -1148,6 +1177,17 @@ impl State {
                 self.close_run(None, out);
             }
             _ => {}
+        }
+        // A run chasm restarts waits for the limit as the one before it did;
+        // any other is started to go on.
+        if !matches!(
+            &self.live.run,
+            RunState::Ended {
+                outcome: RunOutcome::Restarted {},
+                ..
+            }
+        ) {
+            self.live.rate_limit_rejection = None;
         }
         self.live.run = RunState::Running { run };
         self.live.turn = TurnState::Idle {};

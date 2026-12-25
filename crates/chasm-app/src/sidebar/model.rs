@@ -593,7 +593,14 @@ impl AgentRow {
     pub(crate) fn waited_limit(&self) -> Option<super::limit::Limit> {
         let resting = self.disposition.is_none()
             && !self.needs_you
-            && self.status == (SessionStatus::Idle {})
+            && matches!(
+                self.status,
+                SessionStatus::Idle {}
+                    | SessionStatus::Ended {
+                        starting: false,
+                        ..
+                    }
+            )
             && self.queued == 0
             && self.subagents.is_empty();
         super::limit::Limit::of(None, self.usage_limit.filter(|_| resting))

@@ -2078,10 +2078,80 @@ fn rate_limit_rejections_form_episodes_of_their_run() {
     let third = f.live().rate_limit_rejection.clone().unwrap();
     assert_ne!(third.offset, second.offset);
 
-    // The run's end ends it, and a closed run's evidence can't reopen it.
+    // With no reset time known the run's end ends it, and a closed run's
+    // evidence can't reopen it.
     f.ev(run_ended());
     assert_eq!(f.live().rate_limit_rejection, None);
     f.ev_in(1, rate_limit("rejected", None));
+    assert_eq!(f.live().rate_limit_rejection, None);
+}
+
+/// A run whose turn a rejection resetting at 90 000 failed.
+fn limited_run() -> Fold {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    f.ev(rate_limit("rejected", Some(90_000)));
+    let message = "limit".into();
+    f.ev(turn_ended(1, 1, TurnOutcome::Error { message }));
+    assert!(f.live().limited_turn().is_some());
+    f
+}
+
+fn run_ended_as(outcome: RunOutcome) -> CanonicalEvent {
+    CanonicalEvent::RunEnded { outcome }
+}
+
+#[test]
+fn a_rejection_of_known_reset_outlasts_its_run() {
+    for outcome in [
+        RunOutcome::Exited {
+            status: Some(1),
+            signal: None,
+        },
+        RunOutcome::Interrupted {
+            reason: crate::InterruptReason::HostRestart,
+        },
+        RunOutcome::IdleStopped {},
+        RunOutcome::Restarted {},
+    ] {
+        let restarted = outcome == RunOutcome::Restarted {};
+        let mut f = limited_run();
+        let episode = f.live().rate_limit_rejection.clone();
+        f.ev(run_ended_as(outcome));
+        assert_eq!(f.live().rate_limit_rejection, episode);
+        assert!(f.live().limited_turn().is_some());
+
+        // A run chasm restarted waits on; any other is there to go on.
+        f.ev(run_started(2));
+        assert_eq!(f.live().limited_turn().is_some(), restarted);
+        assert_eq!(f.live().rate_limit_rejection.is_some(), restarted);
+        // Its turn finds out whether the limit still holds.
+        f.ev(turn_started(2, 1, prompt()));
+        assert_eq!(f.live().rate_limit_rejection, None);
+    }
+
+    let mut f = limited_run();
+    f.ev(run_ended_as(RunOutcome::Stopped {}));
+    assert_eq!(f.live().rate_limit_rejection, None, "stopped for good");
+
+    // Allowed again before the reset, reported or shown by a turn.
+    let mut f = limited_run();
+    f.ev(rate_limit("allowed", None));
+    f.ev(run_ended());
+    assert_eq!(f.live().rate_limit_rejection, None);
+    let mut f = limited_run();
+    f.ev(turn_started(1, 2, prompt()));
+    f.ev(turn_ended(1, 2, TurnOutcome::Completed {}));
+    f.ev(run_ended());
+    assert_eq!(f.live().rate_limit_rejection, None);
+
+    // A turn cut short lost something the limit doesn't account for.
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    f.ev(rate_limit("rejected", Some(90_000)));
+    f.ev(run_ended());
     assert_eq!(f.live().rate_limit_rejection, None);
 }
 

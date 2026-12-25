@@ -652,10 +652,14 @@ fn assert_invariants(state: &State, committed: &Rows) {
     match live.run {
         RunState::Running { run } => {
             assert!(live_requests.iter().all(|r| r.run == run));
-            assert!(live.rate_limit_rejection.iter().all(|e| e.run == run));
+            let idle = live.turn == TurnState::Idle {};
+            assert!(
+                (live.rate_limit_rejection.iter())
+                    .all(|e| e.run == run || (e.run < run && idle && e.resets_at_ms.is_some()))
+            );
         }
         _ => {
-            assert_eq!(live.rate_limit_rejection, None);
+            assert!((live.rate_limit_rejection.iter()).all(|e| e.resets_at_ms.is_some()));
             assert!(state.open.is_empty());
             assert_eq!(live.turn, TurnState::Idle {});
             assert!(live.tasks.iter().all(|t| t.status != TaskStatus::Running));

@@ -1406,6 +1406,9 @@ impl Actor {
             self.stale.retain(|s| *s != id);
             self.catch_up_retry.remove(&id);
             self.working.remove(&id);
+            if let Some(shared) = self.setup.shared.upgrade() {
+                shared.limited.set(id, false);
+            }
             if let Some(old) = self.index.sessions.remove(&id) {
                 if old.title.is_some()
                     && old.side_chat_of.is_none()
@@ -1651,6 +1654,10 @@ impl Actor {
         let auto_continue = self.setup.settings.config().agents.auto_continue;
         let entry = self.sessions.get_mut(&id).expect("tracked");
         entry.facts.auto_continue = auto_continue && !entry.disposition.set_aside();
+        if let Some(shared) = self.setup.shared.upgrade() {
+            let waits = entry.facts.limit.is_some_and(|limit| limit.continuable);
+            shared.limited.set(id, waits);
+        }
         self.attention.reconcile(
             id,
             now,

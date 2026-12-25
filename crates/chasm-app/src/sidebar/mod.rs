@@ -3322,6 +3322,13 @@ mod tests {
         assert_eq!((label.text, label.color), (says.clone(), style::soft()));
         assert_eq!(super::detail(&row), Some(says.clone()));
 
+        // The end of its process changes nothing of that.
+        let mut ended = row.clone();
+        ended.status = super::model::ended_status();
+        assert_eq!(agent_glyph(Some(&ended)), agent_glyph(Some(&row)));
+        assert_eq!(status_label(Some(&ended), true, None).text, says);
+        assert_eq!(super::detail(&ended), Some(says.clone()));
+
         // An unread turn keeps its glyph; the header says what it waits for.
         let mut unread = row.clone();
         unread.last_turn_failed = false;

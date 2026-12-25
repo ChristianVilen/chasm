@@ -972,7 +972,7 @@ pub(crate) fn store_receipt(
 }
 
 /// Whether a run of `session` can start now, in its profile.
-fn startable_now(
+pub(crate) fn startable_now(
     tx: &Connection,
     config: &chasm_config::Config,
     session: &str,

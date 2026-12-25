@@ -435,8 +435,7 @@ pub(crate) fn owed(
 
 /// `outcome`, a failure by a usage limit saying when the limit resets.
 fn with_reset(live: &LiveState, outcome: &TurnOutcome, now_ms: i64) -> TurnOutcome {
-    let reset = (live.rate_limit_rejection.as_ref())
-        .and_then(|ep| crate::auto_continue::failed(live, ep.run))
+    let reset = (live.limited_turn())
         .map(|(_, reset)| reset)
         .filter(|reset| now_ms < *reset);
     match (outcome, reset) {

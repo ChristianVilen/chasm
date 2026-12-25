@@ -155,7 +155,7 @@ agents:
     codex: bypassPermissions
     opencode: default        # default (Build) or plan
   idle_stop: 1h              # stop idle agent processes to free memory (or off)
-  auto_continue: true        # continue turns a usage limit stopped once it resets
+  auto_continue: true        # continue turns a usage limit stopped once it resets, even if the agent exited
   direnv: true               # load allowed .envrc files when starting agents
   hide_older_models:
     claude: false            # true shows only the newest version per Claude family

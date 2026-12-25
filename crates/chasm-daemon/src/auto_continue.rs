@@ -9,26 +9,29 @@
 //! most once, as `auto_continues` records in the transaction that queues
 //! the prompt.
 //!
+//! The run may have ended meanwhile, as when the machine restarted: the
+//! prompt then resumes the session in a new run, as the user's would.
+//!
 //! It isn't continued if the user sent anything since the rejection or a
 //! prompt waits, a turn runs or a request is open, the session is archived
-//! or snoozed, its run is being stopped, or the reset is more than
+//! or snoozed, its run was stopped by the user, or the reset is more than
 //! [`MAX_LATE`] past, as for a machine that slept through it. Sessions are
 //! continued at most one per [`STAGGER`], so many limits resetting at once
 //! don't all ask the provider in the same moment.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
 use chasm_model::{
-    ActionId, ChasmSource, LiveState, PromptSource, RateLimitEpisode, RunSeq, RunState,
-    TurnOutcome, TurnState,
+    ActionId, ChasmSource, LiveState, PromptSource, RateLimitEpisode, RunOutcome, RunSeq, RunState,
+    SessionId,
 };
 use chasm_protocol::SendMode;
-use rusqlite::{OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::command::{Writable, writable};
-use crate::source::parse_run;
 use crate::{Shared, disposition};
 
 /// What chasm sends.
@@ -138,38 +141,57 @@ fn ms(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The rejection episode of run `run` that failed its latest turn, with a
-/// known reset, if one did; `run` still running and waiting for a prompt.
-pub(crate) fn failed(live: &LiveState, run: RunSeq) -> Option<(&RateLimitEpisode, i64)> {
-    let ep = live.rate_limit_rejection.as_ref()?;
-    let reset = ep.resets_at_ms?;
-    if ep.run != run
-        || live.run != (RunState::Running { run })
-        || !matches!(live.turn, TurnState::Idle {})
-        || !live.open_requests.is_empty()
-    {
-        return None;
-    }
-    let end = live.last_turn_end.as_ref()?;
-    let failed = end.turn.run == run
-        && Some(end.turn) <= live.last_turn
-        && end.at_ms >= ep.since_ms
-        && matches!(end.outcome, TurnOutcome::Error { .. });
-    failed.then_some((ep, reset))
-}
-
-/// The rejection episode of run `run` whose failed turn is due to be
-/// continued at `now`, if one is.
-fn due(live: &LiveState, run: RunSeq, now: i64) -> Option<&RateLimitEpisode> {
-    let (ep, reset) = failed(live, run)?;
+/// The rejection episode whose failed turn is due to be continued at
+/// `now`, if one is.
+fn due(live: &LiveState, now: i64) -> Option<&RateLimitEpisode> {
+    let (ep, reset) = live.limited_turn()?;
     let window = reset.saturating_add(ms(SLACK))..latest(reset);
     window.contains(&now).then_some(ep)
 }
 
-/// Whether run `run` waits at `now` for chasm to continue the turn its
+/// Whether the session waits at `now` for chasm to continue the turn its
 /// rate limit failed, before or once that is due.
-pub(crate) fn pending(live: &LiveState, run: RunSeq, now: i64) -> bool {
-    failed(live, run).is_some_and(|(_, reset)| now < latest(reset))
+pub(crate) fn pending(live: &LiveState, now: i64) -> bool {
+    (live.limited_turn()).is_some_and(|(_, reset)| now < latest(reset))
+}
+
+/// Whether the latest run was stopped, or is being stopped, for anything
+/// but chasm's own idling, restart or rewind of it; `stopped` are the runs
+/// a stop was asked for ([`crate::stop::stopped_runs`]).
+pub(crate) fn stopped(live: &LiveState, stopped: &[RunSeq]) -> bool {
+    match &live.run {
+        RunState::NotStarted {} => false,
+        RunState::Running { run } => stopped.contains(run),
+        RunState::Ended { run, outcome, .. } => {
+            stopped.contains(run)
+                && !matches!(
+                    outcome,
+                    RunOutcome::IdleStopped {}
+                        | RunOutcome::Restarted {}
+                        | RunOutcome::Rewound { .. }
+                )
+        }
+    }
+}
+
+/// The sessions whose failed turn waits to be continued, as their rows were
+/// last built: where a pass looks for those whose run has ended, without
+/// reading every session there ever was.
+#[derive(Default)]
+pub struct Waiting(Mutex<BTreeSet<String>>);
+
+impl Waiting {
+    pub(crate) fn set(&self, session: SessionId, waits: bool) {
+        let mut sessions = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match waits {
+            true => sessions.insert(session.to_string()),
+            false => sessions.remove(&session.to_string()),
+        };
+    }
+
+    fn sessions(&self) -> BTreeSet<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 /// Until when a turn its rate limit failed, resetting at `reset`, may
@@ -192,11 +214,10 @@ pub fn pass(shared: &Arc<Shared>, now_ms: Option<i64>) -> Result<Option<String>,
     else {
         return Ok(None);
     };
-    let candidates = crate::idle_stop::candidates(&shared.db()).map_err(|e| e.to_string())?;
-    for (session, run) in candidates {
-        let Some(seq) = parse_run(&run) else {
-            continue;
-        };
+    let running = crate::idle_stop::candidates(&shared.db()).map_err(|e| e.to_string())?;
+    let mut candidates = shared.limited.sessions();
+    candidates.extend(running.into_iter().map(|(session, _)| session));
+    for session in candidates {
         // One session's trouble doesn't hold back the others.
         let live = match shared.engine().live(&session) {
             Ok(live) => live,
@@ -205,10 +226,10 @@ pub fn pass(shared: &Arc<Shared>, now_ms: Option<i64>) -> Result<Option<String>,
                 continue;
             }
         };
-        if due(&live, seq, now).is_none() {
+        if due(&live, now).is_none() {
             continue;
         }
-        match continue_turn(shared, &session, &run, seq, now) {
+        match continue_turn(shared, &session, now) {
             Ok(true) => {
                 pace.record(now_ms.unwrap_or_else(crate::now_ms));
                 return Ok(Some(session));
@@ -223,13 +244,7 @@ pub fn pass(shared: &Arc<Shared>, now_ms: Option<i64>) -> Result<Option<String>,
 /// Queues [`TEXT`] to `session`, whose turn a rate limit failed, unless
 /// it was continued already or anything says it shouldn't be: whether it
 /// was.
-fn continue_turn(
-    shared: &Arc<Shared>,
-    session: &str,
-    run_id: &str,
-    run: RunSeq,
-    now: i64,
-) -> Result<bool, String> {
+fn continue_turn(shared: &Arc<Shared>, session: &str, now: i64) -> Result<bool, String> {
     let sql = |e: rusqlite::Error| e.to_string();
     if !shared.state().session_blockers(session).is_empty() || shared.resuming(session) {
         return Ok(false);
@@ -239,9 +254,13 @@ fn continue_turn(
     // after the mark is one this read may not show yet.
     let mark = crate::idle_stop::writes_mark(&shared.db(), session).map_err(sql)?;
     let live = shared.engine().live(session)?;
-    let Some(ep) = due(&live, run, now) else {
+    let Some(ep) = due(&live, now) else {
         return Ok(false);
     };
+    let (RunState::Running { run } | RunState::Ended { run, .. }) = live.run else {
+        return Ok(false);
+    };
+    let run_id = &run.to_string();
     // The attention cause the episode raises, so one row per episode.
     let cause = format!("limit:{session}:{}:{}", ep.run, ep.offset);
     {
@@ -263,9 +282,8 @@ fn continue_turn(
                 "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 \
                  AND (status = 'queued' OR queued_at >= ?2)) \
                  OR EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 \
-                 AND status = 'pending' AND kind IN ('user', 'raw')) \
-                 OR EXISTS (SELECT 1 FROM stop_intents WHERE session_id = ?1 AND run_id = ?3)",
-                rusqlite::params![session, ep.since_ms, run_id],
+                 AND status = 'pending' AND kind IN ('user', 'raw'))",
+                rusqlite::params![session, ep.since_ms],
                 |r| r.get(0),
             )
             .map_err(sql)?;
@@ -278,10 +296,11 @@ fn continue_turn(
             || crate::worktree::holds(&tx, session).map_err(sql)?
             || crate::removal::holds_session(&tx, session).map_err(sql)?
             || crate::rewind::stepping(&tx, session).map_err(sql)?
-            || !matches!(
-                writable(&tx, &st, session, run).map_err(sql)?,
-                Writable::Yes(_)
+            || stopped(
+                &live,
+                &crate::stop::stopped_runs(&tx, session).map_err(sql)?,
             )
+            || !takes_prompt(shared, &tx, &st, session, &live.run).map_err(sql)?
         {
             return Ok(false);
         }
@@ -315,9 +334,38 @@ fn continue_turn(
     Ok(true)
 }
 
+/// Whether a prompt queued now goes to `run`, the latest `session` showed,
+/// or, once that has ended, resumes the session from it.
+fn takes_prompt(
+    shared: &Shared,
+    tx: &Connection,
+    st: &crate::State,
+    session: &str,
+    run: &RunState,
+) -> rusqlite::Result<bool> {
+    match run {
+        RunState::NotStarted {} => Ok(false),
+        RunState::Running { run } => {
+            Ok(matches!(writable(tx, st, session, *run)?, Writable::Yes(_)))
+        }
+        RunState::Ended { run, .. } => {
+            let run = run.to_string();
+            let current: Option<String> = tx.query_row(
+                "SELECT current_run FROM sessions WHERE session_id = ?1",
+                [session],
+                |r| r.get(0),
+            )?;
+            Ok(current.as_ref() == Some(&run)
+                && crate::seal::ended(tx, session, &run)?.is_some()
+                && !crate::stop::unfinished(tx, session, &run)?
+                && crate::command::startable_now(tx, &shared.settings.config(), session)?.is_ok())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use chasm_model::{TurnEnd, TurnId};
+    use chasm_model::{TurnEnd, TurnId, TurnOutcome, TurnState};
 
     use super::*;
 
@@ -353,12 +401,29 @@ mod tests {
     fn a_failed_turn_is_due_from_just_after_the_reset() {
         let run = RunSeq(2);
         let live = limited(run);
-        assert!(due(&live, run, RESET).is_none());
+        assert!(due(&live, RESET).is_none());
         let from = RESET + ms(SLACK);
-        assert!(due(&live, run, from - 1).is_none());
-        assert_eq!(due(&live, run, from).map(|ep| ep.offset), Some(7));
-        assert!(due(&live, run, RESET + ms(MAX_LATE)).is_none());
-        assert!(due(&live, RunSeq(3), from).is_none(), "another run");
+        assert!(due(&live, from - 1).is_none());
+        assert_eq!(due(&live, from).map(|ep| ep.offset), Some(7));
+        assert!(due(&live, RESET + ms(MAX_LATE)).is_none());
+
+        // Whether its run still runs, or another took its place without a
+        // turn, makes no difference.
+        let mut live = limited(run);
+        live.run = RunState::Running { run: RunSeq(3) };
+        assert!(due(&live, from).is_some(), "restarted");
+        live.run = RunState::Ended {
+            run,
+            outcome: RunOutcome::Exited {
+                status: Some(0),
+                signal: None,
+            },
+            at_ms: 40,
+            cut_turn: None,
+            cut_tasks: false,
+        };
+        assert!(due(&live, from).is_some(), "ended");
+        assert!(due(&live, RESET + ms(MAX_LATE)).is_none());
     }
 
     /// Only a turn that failed after the rejection, and is the latest, is
@@ -370,16 +435,16 @@ mod tests {
 
         let mut live = limited(run);
         live.last_turn_end.as_mut().unwrap().outcome = TurnOutcome::Completed {};
-        assert!(due(&live, run, now).is_none(), "it completed");
+        assert!(due(&live, now).is_none(), "it completed");
 
         let mut live = limited(run);
         live.last_turn_end.as_mut().unwrap().at_ms = 19;
-        assert!(due(&live, run, now).is_none(), "it ended before");
+        assert!(due(&live, now).is_none(), "it ended before");
 
         // A turn a refused steer superseded ends before the steer's turn.
         let mut live = limited(run);
         live.last_turn = Some(TurnId { run, n: 2 });
-        assert!(due(&live, run, now).is_some(), "a refused steer came later");
+        assert!(due(&live, now).is_some(), "a refused steer came later");
 
         let mut live = limited(run);
         live.turn = TurnState::Running {
@@ -388,11 +453,11 @@ mod tests {
             since_ms: now,
             work: chasm_model::WorkClock::start(now),
         };
-        assert!(due(&live, run, now).is_none(), "a turn runs");
+        assert!(due(&live, now).is_none(), "a turn runs");
 
         let mut live = limited(run);
         live.rate_limit_rejection.as_mut().unwrap().resets_at_ms = None;
-        assert!(due(&live, run, now).is_none(), "no reset time");
+        assert!(due(&live, now).is_none(), "no reset time");
     }
 
     #[test]

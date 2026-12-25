@@ -85,11 +85,11 @@ fn veto(live: &LiveState, run: RunSeq, now: i64, continuing: bool) -> Option<&'s
     if live
         .rate_limit_rejection
         .as_ref()
-        .is_some_and(|ep| ep.run == run && ep.active_at(now))
+        .is_some_and(|ep| ep.active_at(now))
     {
         return Some("it waits for a rate limit to reset");
     }
-    if continuing && crate::auto_continue::pending(live, run, now) {
+    if continuing && crate::auto_continue::pending(live, now) {
         return Some("chasm is to continue the turn its rate limit failed");
     }
     None
@@ -115,7 +115,6 @@ fn shell_recent(activity: Option<ShellActivity>, now: i64, period: i64) -> bool 
 /// [`crate::auto_continue`] time to continue it.
 fn idle_since(live: &LiveState, session: &str, run: RunSeq, seen: &Seen, now: i64) -> i64 {
     let reset = (live.rate_limit_rejection.as_ref())
-        .filter(|ep| ep.run == run)
         .and_then(|ep| ep.resets_at_ms)
         .unwrap_or(i64::MIN);
     turn_idle_since(live, session, run, seen, now).max(reset)

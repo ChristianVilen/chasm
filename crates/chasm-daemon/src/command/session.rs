@@ -678,10 +678,8 @@ pub(super) fn stop_agent(
     let limited = live
         .rate_limit_rejection
         .as_ref()
-        .is_some_and(|ep| ep.run == seq && ep.active_at(now));
-    if limited
-        || (seen.is_some_and(|s| s.continuing) && crate::auto_continue::pending(live, seq, now))
-    {
+        .is_some_and(|ep| ep.active_at(now));
+    if limited || (seen.is_some_and(|s| s.continuing) && crate::auto_continue::pending(live, now)) {
         return busy(BusyReason::Turn {});
     }
     // No stop is recorded for the run, so the request is either accepted or

@@ -200,7 +200,7 @@ pub struct Daemon {
 ///      single `LineFeed`)
 ///    - `resuming` (brief set membership checks; `resume::Permit` holds the
 ///      entry, not the mutex)
-///    - `sizes`, `unlisted`
+///    - `sizes`, `unlisted`, `limited`
 ///    - `continue_pace` (`Pace::state` mutex is a leaf lock, released before
 ///      DB/actor work; however, `Pace::begin` waits on `in_flight` while
 ///      another pass runs DB/actor I/O, so `auto_continue::pass` must never be
@@ -257,6 +257,8 @@ pub struct Shared {
     pub(crate) idle_seen: idle_stop::Seen,
     /// When the next session may be continued after a rate limit.
     pub(crate) continue_pace: auto_continue::Pace,
+    /// The sessions a rate limit failed a turn of.
+    pub(crate) limited: auto_continue::Waiting,
     /// Bounded worker pools for fetch and ctl scheduling domains.
     pub(crate) pools: pool::Pools,
     /// Single deadline timer thread for refused shim writes.
@@ -460,6 +462,7 @@ impl Daemon {
             scheduling: scheduler::Busy::default(),
             watch_checks: Default::default(),
             continue_pace: auto_continue::Pace::default(),
+            limited: auto_continue::Waiting::default(),
             pools: pool::Pools::default(),
             retries: Arc::default(),
             patches: Default::default(),

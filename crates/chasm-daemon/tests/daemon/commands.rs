@@ -7879,6 +7879,244 @@ fn turns_a_rate_limit_failed_are_continued_once_it_resets() {
     assert_eq!(auto_continue(reset + slack + 60_000), None);
 }
 
+/// How the first of [`limited_runs`] ends.
+#[derive(Clone, Copy)]
+enum LimitedEnd {
+    Exits,
+    Hangs,
+}
+
+/// A run whose only turn a rate limit fails, and the run that continues it.
+fn limited_runs(end: LimitedEnd) -> [String; 2] {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let transcript = format!("$FAKE_CLAUDE_DIR/projects/-tmp-project/{SID}.jsonl");
+    let first = limited_script(None, None)
+        .replace(r#""cwd":"/tmp""#, r#""cwd":"/tmp/project""#)
+        .replace(
+            &replay(&u(1), "go"),
+            &format!(
+                "{}\n### append {transcript} {}",
+                replay(&u(1), "go"),
+                format_args!(r#"{{"type":"user","sessionId":"{SID}","uuid":"{}"}}"#, u(1)),
+            ),
+        );
+    let first = match end {
+        LimitedEnd::Exits => first.replace("### hang\n", "### exit 1\n"),
+        LimitedEnd::Hangs => first,
+    };
+    let text = chasm_daemon::auto_continue::TEXT;
+    let second = format!(
+        "### args --resume {SID}\n>>> {}\n{}\n{}\n{}\n### hang\n",
+        user_line(&u(2), text),
+        replay(&u(2), text),
+        assistant("msg_2", "continuing"),
+        result()
+    );
+    [first, second]
+}
+
+fn auto_continue(live: &Live, now_ms: i64) -> Option<String> {
+    match live.ctl(chasm_client::ctl::Request::AutoContinue {
+        now_ms: Some(now_ms),
+    }) {
+        chasm_client::ctl::Response::AutoContinued(session) => session,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Starts a session whose turn the limit fails.
+fn start_limited(live: &Live, app: &mut App) -> SessionId {
+    let (session_id, _) = live.new_session();
+    live.sent(&session_id, INIT);
+    let session: SessionId = session_id.parse().unwrap();
+    assert_eq!(app.act(send(session, "go", SendMode::Queue)), done(None));
+    session
+}
+
+/// Waits for `session`'s row to show it waiting for the limit with its
+/// process gone, asking nothing of the user.
+fn waits_without_process(live: &Live, app: &mut App, session: SessionId) {
+    let index = app.subscribe(Topic::Index {});
+    let mut row = None;
+    app.wait("the row to show the limit with no process", |app| {
+        row = app.summary(index, session);
+        row.as_ref().is_some_and(|s| {
+            s.usage_limit.is_some()
+                && matches!(s.status, chasm_protocol::SessionStatus::Ended { .. })
+        })
+    });
+    let row = row.unwrap();
+    assert_eq!(
+        row.usage_limit,
+        Some(chasm_protocol::UsageLimit {
+            resets_at_ms: LIMIT_RESETS_AT * 1000,
+            continues: true,
+        }),
+        "{}",
+        live.log()
+    );
+    assert_eq!(row.effective_attention, None);
+}
+
+/// Checks that chasm continues `session` in a new run once the limit has
+/// reset, not before, and once.
+fn continues_in_a_new_run(live: &Live, session: SessionId) {
+    let session_id = session.to_string();
+    let due = LIMIT_RESETS_AT * 1000 + 10_000;
+    assert_eq!(auto_continue(live, due - 1), None, "too soon");
+    assert_eq!(auto_continue(live, due).as_ref(), Some(&session_id));
+    assert_eq!(auto_continue(live, due + 5_000), None, "twice");
+    wait_until("the continued turn to end", || {
+        let state = live.live_state(&session_id);
+        state.run == chasm_model::RunState::Running { run: RunSeq(2) }
+            && state.last_turn_end.is_some_and(|end| {
+                end.turn.run == RunSeq(2) && end.outcome == chasm_model::TurnOutcome::Completed {}
+            })
+    });
+    assert_eq!(live.live_state(&session_id).rate_limit_rejection, None);
+    assert_eq!(auto_continue(live, due + 60_000), None, "again");
+}
+
+/// A limit's wait outlasts its agent's exit and a chasmd that starts again
+/// with nothing cached.
+#[test]
+fn a_limited_turn_is_continued_after_its_agent_exited() {
+    let [first, second] = limited_runs(LimitedEnd::Exits);
+    let mut live = Live::new(&[&first, &second]);
+    let mut app = App::new(&live);
+    let session = start_limited(&live, &mut app);
+    waits_without_process(&live, &mut app, session);
+    drop(app);
+
+    live.kill9();
+    let dir = &live.env.paths.data_dir;
+    fs::remove_file(dir.join("cache.sqlite")).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(dir.join(format!("cache.sqlite{suffix}")));
+    }
+    live.start();
+    let mut app = App::new(&live);
+    waits_without_process(&live, &mut app, session);
+    continues_in_a_new_run(&live, session);
+}
+
+/// A machine that restarts takes chasmd, the shim and the agent with it;
+/// the limit is waited out all the same.
+#[test]
+fn a_limited_turn_is_continued_after_a_reboot() {
+    let [first, second] = limited_runs(LimitedEnd::Hangs);
+    let mut live = Live::new(&[&first, &second]);
+    let mut app = App::new(&live);
+    let session = start_limited(&live, &mut app);
+    let session_id = session.to_string();
+    wait_until("the limit to fail the turn", || {
+        live.live_state(&session_id).limited_turn().is_some()
+    });
+    drop(app);
+
+    live.kill9();
+    let dir = live.dir(&session_id, "1");
+    let mut child: session_dir::ChildInfo = session_dir::read_json(&dir, session_dir::CHILD)
+        .unwrap()
+        .unwrap();
+    let shim = chasm_run::sample::proc(child.pid).unwrap().ppid;
+    for pid in [shim, child.pid] {
+        // SAFETY: both are this test's own processes.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        wait_until("a process to die", || !support::alive(pid));
+    }
+    child.boot_uuid = "00000000-0000-0000-0000-000000000000".into();
+    session_dir::write_json_atomic(&dir, session_dir::CHILD, &child).unwrap();
+    live.start();
+
+    assert!(matches!(
+        live.live_state(&session_id).run,
+        chasm_model::RunState::Ended {
+            outcome: chasm_model::RunOutcome::Interrupted {
+                reason: chasm_model::InterruptReason::HostRestart
+            },
+            ..
+        }
+    ));
+    let mut app = App::new(&live);
+    waits_without_process(&live, &mut app, session);
+    continues_in_a_new_run(&live, session);
+}
+
+/// With no process left, a session is continued under the rules of one
+/// that has: not once the user stopped it or sent anything, not while it
+/// is archived or snoozed, nor long after the reset.
+#[test]
+fn a_limited_turn_of_an_ended_run_is_left_alone_as_a_running_one_is() {
+    let [exits, continued] = limited_runs(LimitedEnd::Exits);
+    let [hangs, _] = limited_runs(LimitedEnd::Hangs);
+    let prompted = continued.replace(chasm_daemon::auto_continue::TEXT, "again");
+    let live = Live::new(&[&hangs, &exits, &prompted, &exits, &continued]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+
+    let stopped = start_limited(&live, &mut app);
+    app.wait("the limit", |app| {
+        app.summary(index, stopped)
+            .is_some_and(|s| s.usage_limit.is_some())
+    });
+    assert!(matches!(
+        live.ctl(chasm_client::ctl::Request::StopRun {
+            session_id: stopped.to_string(),
+            run_id: "1".into(),
+        }),
+        chasm_client::ctl::Response::StopRequested(_)
+    ));
+    app.wait("the stopped agent to wait for nothing", |app| {
+        app.summary(index, stopped).is_some_and(|s| {
+            s.usage_limit.is_none()
+                && matches!(
+                    s.status,
+                    chasm_protocol::SessionStatus::Ended { stopped: true, .. }
+                )
+        })
+    });
+
+    // The prompt's turn went through, so the provider allows it again.
+    let sent = start_limited(&live, &mut app);
+    waits_without_process(&live, &mut app, sent);
+    assert_eq!(app.act(send(sent, "again", SendMode::Queue)), done(None));
+    app.wait("the prompt's turn to end the wait", |app| {
+        app.summary(index, sent).is_some_and(|s| {
+            s.status == chasm_protocol::SessionStatus::Idle {}
+                && s.completed
+                && s.usage_limit.is_none()
+        })
+    });
+
+    let session = start_limited(&live, &mut app);
+    waits_without_process(&live, &mut app, session);
+    let reset = LIMIT_RESETS_AT * 1000;
+    let due = reset + 10_000;
+    let late = reset + chasm_daemon::auto_continue::MAX_LATE.as_millis() as i64;
+    assert_eq!(auto_continue(&live, late), None, "too late");
+    assert_eq!(
+        app.act(Action::Snooze {
+            session,
+            until: chasm_protocol::SnoozeUntil::UntilNeeded {},
+        }),
+        done(None)
+    );
+    assert_eq!(auto_continue(&live, due), None, "snoozed");
+    assert_eq!(app.act(Action::Wake { session }), done(None));
+    assert_eq!(
+        app.act(Action::Archive {
+            session,
+            force: false,
+        }),
+        done(None)
+    );
+    assert_eq!(auto_continue(&live, due), None, "archived");
+    assert_eq!(app.act(Action::Restore { session }), done(None));
+    waits_without_process(&live, &mut app, session);
+    continues_in_a_new_run(&live, session);
+}
+
 /// An idle stop isn't activity: the session's row keeps its time when
 /// chasmd starts again and projects the stop without its cache.
 #[test]

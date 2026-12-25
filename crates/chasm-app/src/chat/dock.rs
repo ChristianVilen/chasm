@@ -79,7 +79,8 @@ fn retry_status(wait: &chasm_model::RetryWait, now: i64) -> (String, Option<i64>
 
 /// The usage limit the line above the composer tells of, and when that
 /// changes: as the `Index` has it (`indexed`), which knows whether chasmd
-/// continues the session, else as `state` does.
+/// continues the session, else as `state` does while the agent runs: only
+/// the `Index` knows whether the user stopped one that has ended.
 fn usage_limit(
     state: &LiveState,
     indexed: Option<Limit>,
@@ -87,7 +88,8 @@ fn usage_limit(
 ) -> Option<(Limit, Option<i64>)> {
     let episode = state.rate_limit_rejection.as_ref()?;
     let limit = indexed.or_else(|| {
-        episode.active_at(now).then_some(Limit {
+        let runs = matches!(state.run, RunState::Running { .. });
+        (runs && episode.active_at(now)).then_some(Limit {
             resets_at_ms: episode.resets_at_ms,
             continues: false,
             needs_you: episode.resets_at_ms.is_none(),
@@ -3264,6 +3266,25 @@ mod rate_limit_tests {
             Some(("Usage limit · resets 14:30".into(), Some(reset)))
         );
         assert_eq!(line(&state, None, reset), None);
+        // Once the agent has ended, only the index tells of it.
+        let mut ended = state.clone();
+        ended.run = RunState::Ended {
+            run: RunSeq(1),
+            outcome: chasm_model::RunOutcome::Exited {
+                status: Some(0),
+                signal: None,
+            },
+            at_ms: now,
+            cut_turn: None,
+            cut_tasks: false,
+        };
+        assert_eq!(line(&ended, None, now), None);
+        let waits = Limit {
+            resets_at_ms: Some(reset),
+            continues: true,
+            needs_you: false,
+        };
+        assert!(line(&ended, Some(waits), now).is_some());
         for unknown in [None, Some(i64::MAX)] {
             assert_eq!(
                 line(&limited(now, unknown), None, now),

@@ -284,7 +284,7 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
 /// Deletes the records of rate-limit continuations made before `cutoff`,
 /// except those of a session's current run, whose episode may still be
 /// seen again: a record only stops an episode being continued twice, and
-/// an episode of a run other than the current one is never offered.
+/// the prompt that continued it starts a turn that ends an earlier run's.
 fn auto_continues(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
     tx.execute(
         &format!(

@@ -133,6 +133,10 @@ pub struct SessionFacts {
     pub auto_continue: bool,
 }
 
+/// How long after its reset a usage limit still needs the user in a session
+/// whose agent has no process.
+const ENDED_LIMIT_SHOWN: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
 /// A cause of attention, in force until `until_ms` if that is known.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cause {
@@ -246,7 +250,7 @@ impl SessionFacts {
             limit: live.rate_limit_rejection.as_ref().and_then(|ep| {
                 Some(Limit {
                     resets_at_ms: ep.resets_at_ms?,
-                    continuable: crate::auto_continue::failed(live, ep.run).is_some(),
+                    continuable: live.limited_turn().is_some(),
                 })
             }),
             auto_continue: false,
@@ -364,7 +368,12 @@ impl SessionFacts {
         if let (Some(limit), Some(ep)) = (&mut self.limit, &live.rate_limit_rejection) {
             limit.continuable &= control.prompted_ms.is_none_or(|at| at < ep.since_ms)
                 && control.queued.is_empty()
-                && !control.stopped.contains(&ep.run);
+                && !crate::auto_continue::stopped(live, &control.stopped);
+        }
+        // Who stopped the agent for good waits for nothing.
+        if user_stopped {
+            self.limit = None;
+            self.causes.retain(|c| !c.is_limit_over());
         }
         // A prompt on its way goes on from the limit.
         if !control.queued.is_empty() {
@@ -641,8 +650,7 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
         after_limit: false,
     };
     // The turn a limit of known reset failed waits for it.
-    let waits = (live.rate_limit_rejection.as_ref())
-        .is_some_and(|ep| crate::auto_continue::failed(live, ep.run).is_some());
+    let waits = live.limited_turn().is_some();
     let mut causes: Vec<Cause> = live
         .open_requests
         .iter()
@@ -657,7 +665,15 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
     if let Some(episode) = &live.rate_limit_rejection
         && (waits || episode.resets_at_ms.is_none())
     {
+        // An agent that is gone was left at some point: its limit isn't
+        // the user's to act on for ever.
+        let until_ms = match live.run {
+            RunState::Ended { .. } => (episode.resets_at_ms)
+                .map(|reset| reset.saturating_add(ENDED_LIMIT_SHOWN.as_millis() as i64)),
+            _ => None,
+        };
         causes.push(Cause {
+            until_ms,
             after_limit: waits,
             ..cause(
                 AttentionReason::RateLimited {
@@ -704,7 +720,11 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
             | RunOutcome::Rewound { .. } => None,
         };
         if let Some((reason, what)) = failed {
-            causes.push(cause(reason, format!("run:{session}:{run}:{what}"), *at_ms));
+            // What a limit's wait lost shows once the wait is over.
+            causes.push(Cause {
+                after_limit: waits,
+                ..cause(reason, format!("run:{session}:{run}:{what}"), *at_ms)
+            });
         }
     }
     let mut completion = None;
@@ -2254,6 +2274,42 @@ mod tests {
         assert_eq!(done.usage_limit_at(999), waits(false));
         assert_eq!(done.effective_at(999), None);
         assert_eq!(done.effective_at(1_000), None);
+
+        // The end of its process changes nothing of the wait, whatever it
+        // took along, unless the user asked for it.
+        let mut gone = live.clone();
+        gone.run = RunState::Ended {
+            run,
+            outcome: RunOutcome::Exited {
+                status: None,
+                signal: Some(15),
+            },
+            at_ms: 200,
+            cut_turn: None,
+            cut_tasks: true,
+        };
+        let waiting = facts(&gone, &control(Some(turn(1))), true);
+        for now in [200, 1_000, latest - 1] {
+            assert_eq!(waiting.effective_at(now), None);
+            assert_eq!(waiting.usage_limit_at(now), waits(true));
+        }
+        // Never continued, as when the machine was off, it needs the user,
+        // but not for ever.
+        let over = waiting.effective_at(latest).unwrap();
+        assert_eq!(over.cause_id, format!("limit:{s}:1:640"));
+        let shown = 1_000 + ENDED_LIMIT_SHOWN.as_millis() as i64;
+        let limit = |now| {
+            (waiting.in_force_at(now))
+                .any(|e| matches!(e.reason, AttentionReason::RateLimited { .. }))
+        };
+        assert!(limit(shown - 1) && !limit(shown));
+        let stopped = Control {
+            stopped: vec![run],
+            ..control(Some(turn(1)))
+        };
+        let stopped = facts(&gone, &stopped, true);
+        assert_eq!(stopped.usage_limit_at(200), None);
+        assert_eq!(stopped.effective_at(latest), None);
 
         // With no reset time there is nothing to wait for.
         live.rate_limit_rejection.as_mut().unwrap().resets_at_ms = None;

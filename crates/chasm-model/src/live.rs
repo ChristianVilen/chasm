@@ -152,9 +152,12 @@ pub struct LiveState {
     /// used, kept across runs: a report without it leaves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_usage: Option<PlanUsage>,
-    /// The running run's provider rate-limit rejection, until the provider
-    /// allows requests again or the run ends. Whether its reset time has
-    /// passed is for the reader to judge.
+    /// The provider's latest rate-limit rejection, until the provider allows
+    /// requests again. One whose reset time is known outlasts the end of its
+    /// run, unless the user or a rewind stopped it, until a later run could
+    /// find otherwise: one started for anything but a restart by chasm, or
+    /// a turn of one. Whether its reset time has passed is for the reader to
+    /// judge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit_rejection: Option<RateLimitEpisode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -546,6 +549,25 @@ pub struct TurnEnd {
     #[serde(default)]
     pub since_ms: i64,
     pub at_ms: i64,
+}
+
+impl LiveState {
+    /// The rejection that failed the latest turn and when it resets, if one
+    /// of known reset did and the session waits for a prompt since, whether
+    /// or not its run still runs.
+    pub fn limited_turn(&self) -> Option<(&RateLimitEpisode, i64)> {
+        let episode = self.rate_limit_rejection.as_ref()?;
+        let reset = episode.resets_at_ms?;
+        let end = self.last_turn_end.as_ref()?;
+        let failed = !matches!(self.run, RunState::NotStarted {})
+            && matches!(self.turn, TurnState::Idle {})
+            && self.open_requests.is_empty()
+            && end.turn.run == episode.run
+            && Some(end.turn) <= self.last_turn
+            && end.at_ms >= episode.since_ms
+            && matches!(end.outcome, TurnOutcome::Error { .. });
+        failed.then_some((episode, reset))
+    }
 }
 
 /// Consecutive rejections of one run by the provider's rate limit.
