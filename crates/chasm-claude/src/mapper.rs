@@ -171,6 +171,10 @@ impl RunMapper for Mapper {
         }
     }
 
+    fn ends_plainly(&self) -> bool {
+        true
+    }
+
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
         Mapper::end(self, outcome)
     }

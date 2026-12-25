@@ -516,7 +516,7 @@ pub(in crate::publish) mod tests {
             state: "{}".into(),
         };
         writer
-            .commit(SESSION, std::sync::Arc::new(rows), at, true)
+            .commit(SESSION, std::sync::Arc::new(rows), at, None, true)
             .recv()
             .unwrap()
             .unwrap();

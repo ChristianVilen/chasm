@@ -5,7 +5,10 @@
 //! decodes the run the prompt went to up to the prompt's write, ends it as
 //! [`RunOutcome::Rewound`], and skips the runs after it up to the one that
 //! was current then. Nothing is deleted, so a projection rebuilt from
-//! scratch shows the same timeline, and an undo only deletes the row.
+//! scratch shows the same timeline, and an undo only deletes the row. The
+//! actor needn't decode it all again: it goes back to the
+//! [`crate::cache::Mark`] kept before the prompt, and shows the run ended
+//! there while its agent still exits.
 //!
 //! The agent goes on from before the prompt: the next run continues the
 //! agent's session at the entry before the prompt's
@@ -134,6 +137,8 @@ pub(crate) struct Cuts {
     /// The rewinds, oldest first, with what each did to the files: all of
     /// them a projection shows that can change, so what it is keyed by.
     pub key: Vec<(ActionId, RewoundFiles)>,
+    /// Where each of them cut the evidence.
+    at: Vec<(RunSeq, u64)>,
     cuts: BTreeMap<RunSeq, Cut>,
     /// Runs none of whose evidence is kept: after the first, through the
     /// second.
@@ -153,6 +158,7 @@ impl Cuts {
         let mut cuts = Self::default();
         for r in rows {
             cuts.key.push((r.action, r.files.clone()));
+            cuts.at.push((r.cut_run, r.cut_seq));
             let cut = Cut {
                 seq: r.cut_seq,
                 outcome: RunOutcome::Rewound {
@@ -174,6 +180,30 @@ impl Cuts {
             }
         }
         cuts
+    }
+
+    /// Up to where the evidence kept is what a projection with the rewinds
+    /// `key` was decoded from: the earliest cut of a rewind only one of
+    /// them has. `None` if they are the same, or it isn't known; `was` are
+    /// the cuts of `key`, if they are.
+    pub fn same_up_to(
+        &self,
+        key: &[(ActionId, RewoundFiles)],
+        was: Option<&Self>,
+    ) -> Option<(RunSeq, u64)> {
+        let place = |action: ActionId| {
+            [Some(self), was]
+                .into_iter()
+                .flatten()
+                .find_map(|c| Some(c.at[c.key.iter().position(|(a, _)| *a == action)?]))
+        };
+        let gone = key.iter().filter(|r| !self.key.contains(r));
+        let new = self.key.iter().filter(|r| !key.contains(r));
+        gone.chain(new)
+            .map(|(action, _)| place(*action))
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .min()
     }
 
     /// Whether none of `run`'s evidence is kept.

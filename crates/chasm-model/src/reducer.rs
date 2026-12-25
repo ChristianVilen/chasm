@@ -331,6 +331,21 @@ impl State {
         self.open.iter().map(|o| (o.seq, &o.item))
     }
 
+    /// Every item given out that a later event may still change, in the
+    /// form it was last given: the open ones, and those that ended and can
+    /// still be completed or filled. No other item changes again.
+    pub fn unsettled(&self) -> impl Iterator<Item = (ItemSeq, &Item)> {
+        (self.open.iter())
+            .chain(self.interrupted.values())
+            .chain(self.reports.values())
+            .map(|o| (o.seq, &o.item))
+    }
+
+    /// The ordinal the next new item takes.
+    pub fn next_item(&self) -> ItemSeq {
+        ItemSeq(self.next_seq)
+    }
+
     /// Where the rows begin whose IDs [`State::restore_closed`] takes, for
     /// a state restored from its serialized form.
     pub fn closed_from(&self) -> Option<ItemSeq> {

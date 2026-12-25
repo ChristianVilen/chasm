@@ -11,6 +11,10 @@
 //! is streaming (the reducer's watermark), so the rows committed with it
 //! are every item up to it in its final form, apart from items that may
 //! still change, which the checkpointed state holds.
+//!
+//! Earlier checkpoints are kept as [`Mark`]s, where a rewind may take the
+//! session back to: it then goes on from one ([`Writer::go_back`]) instead
+//! of decoding every run again.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -23,6 +27,7 @@ use std::time::Duration;
 
 use chasm_model::reducer::ItemSeq;
 use chasm_model::{Item, ItemBody, ItemId, RunSeq, ScopeId};
+use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub const CACHE_FILE: &str = "cache.sqlite";
@@ -30,7 +35,7 @@ pub const CACHE_FILE: &str = "cache.sqlite";
 /// The projection's version. Raise it whenever the mapper, the reducer or
 /// the session engine would make other items or state from the same
 /// evidence: the cache of an older version is dropped and rebuilt.
-pub const PROJECTION_VERSION: u32 = 41;
+pub const PROJECTION_VERSION: u32 = 42;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -57,7 +62,24 @@ CREATE TABLE projection_meta (
   run_ended  INTEGER NOT NULL,
   state      TEXT NOT NULL
 );
+-- Where each session's projection can go back to: its state there, the
+-- items before `next_item` being as they were, but for those it holds.
+CREATE TABLE projection_marks (
+  session_id TEXT NOT NULL,
+  run        INTEGER NOT NULL,
+  before_seq INTEGER NOT NULL,       -- the run's next obs_seq, or MARK_END
+  next_item  INTEGER NOT NULL,
+  state      BLOB NOT NULL,          -- its JSON, zstd-compressed
+  PRIMARY KEY (session_id, run, before_seq)
+);
 ";
+
+/// `projection_marks.before_seq` of a mark after the run's end.
+const MARK_END: i64 = i64::MAX;
+
+/// The marks of each kind kept of a session, the latest: those within its
+/// runs, and those after one.
+const MARKS_KEPT: usize = 16;
 
 /// The version the cache is keyed by: [`PROJECTION_VERSION`], and on a dev
 /// channel also the build, since a dev build may change the projection
@@ -162,6 +184,86 @@ pub struct Checkpoint {
     pub ended: bool,
     /// The engine's state at that point, as JSON.
     pub state: String,
+}
+
+/// Where a projection stood earlier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub at: MarkAt,
+    /// The ordinal the next new item took.
+    pub next_item: ItemSeq,
+    /// The engine's state there, as [`Checkpoint::state`].
+    pub state: String,
+}
+
+/// The place of a [`Mark`] in a session's evidence, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MarkAt {
+    pub run: RunSeq,
+    /// The `obs_seq` all of the run's evidence before is decoded, and none
+    /// from it on; `None` once the run's end is applied.
+    before: Before,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Before {
+    Seq(u64),
+    /// Past the run's end.
+    Next,
+}
+
+impl MarkAt {
+    /// Right before the evidence numbered `seq` of `run`.
+    pub fn before(run: RunSeq, seq: u64) -> Self {
+        Self {
+            run,
+            before: Before::Seq(seq),
+        }
+    }
+
+    /// After the end of `run`.
+    pub fn end(run: RunSeq) -> Self {
+        Self {
+            run,
+            before: Before::Next,
+        }
+    }
+
+    fn column(self) -> i64 {
+        match self.before {
+            Before::Seq(seq) => seq as i64,
+            Before::Next => MARK_END,
+        }
+    }
+}
+
+fn unpacked(state: &[u8]) -> std::io::Result<String> {
+    std::io::read_to_string(zstd::Decoder::new(state)?)
+}
+
+/// The latest mark of `session` at `at`, or after the end of a run before
+/// `at`'s: those [`Writer::go_back`] can take it to for `at`.
+pub fn mark_for(conn: &Connection, session: &str, at: MarkAt) -> rusqlite::Result<Option<Mark>> {
+    conn.query_row(
+        "SELECT run, before_seq, next_item, state FROM projection_marks \
+         WHERE session_id = ?1 AND (run = ?2 AND before_seq = ?3 OR run < ?2 AND before_seq = ?4) \
+         ORDER BY run DESC LIMIT 1",
+        params![session, at.run.0, at.column(), MARK_END],
+        |r| {
+            let run = RunSeq(r.get(0)?);
+            Ok(Mark {
+                at: match r.get(1)? {
+                    MARK_END => MarkAt::end(run),
+                    seq => MarkAt::before(run, seq as u64),
+                },
+                next_item: ItemSeq(r.get::<_, i64>(2)? as u64),
+                state: unpacked(r.get_ref(3)?.as_blob()?).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(3, Type::Blob, e.into())
+                })?,
+            })
+        },
+    )
+    .optional()
 }
 
 pub fn checkpoint(conn: &Connection, session: &str) -> rusqlite::Result<Option<Checkpoint>> {
@@ -378,12 +480,24 @@ enum Cmd {
         session: String,
         rows: Batch,
         checkpoint: Checkpoint,
+        /// Where to keep the checkpoint as a [`Mark`] too, with the
+        /// ordinal of the next item.
+        mark: Option<(MarkAt, ItemSeq)>,
         /// Every earlier commit of the session was answered when it was
         /// sent, so it holds every row a failed one didn't write.
         settled: bool,
         done: Sender<Result<(), String>>,
     },
-    /// Deletes the session's items and checkpoint; with `gone`, the
+    /// Takes the session back to where `mark` stands: deletes its items and
+    /// marks after it, and sets `rows` and the checkpoint.
+    GoBack {
+        session: String,
+        mark: (MarkAt, ItemSeq),
+        rows: Vec<(ItemSeq, Item)>,
+        checkpoint: Checkpoint,
+        done: Sender<Result<(), String>>,
+    },
+    /// Deletes the session's items, marks and checkpoint; with `gone`, the
     /// session's later commits are dropped.
     Clear {
         session: String,
@@ -415,13 +529,14 @@ impl Writer {
 
     /// Queues a commit of `rows` with the session's checkpoint, in one
     /// transaction, and answers whether it was written; `settled` if every
-    /// earlier commit of the session was answered. A stopped writer drops
-    /// the answer.
+    /// earlier commit of the session was answered. With `mark`, the
+    /// checkpoint is kept as one too. A stopped writer drops the answer.
     pub fn commit(
         &self,
         session: &str,
         rows: Batch,
         checkpoint: Checkpoint,
+        mark: Option<(MarkAt, ItemSeq)>,
         settled: bool,
     ) -> Receiver<Result<(), String>> {
         let (done, answer) = mpsc::channel();
@@ -429,10 +544,35 @@ impl Writer {
             session: session.to_owned(),
             rows,
             checkpoint,
+            mark,
             settled,
             done,
         });
         answer
+    }
+
+    /// Takes the session back to the mark at `mark`, whose next item is
+    /// given: its later items and marks go, `rows` are set in place of
+    /// what they became since, and `checkpoint` is where it stands, all in
+    /// one transaction.
+    pub fn go_back(
+        &self,
+        session: &str,
+        mark: (MarkAt, ItemSeq),
+        rows: Vec<(ItemSeq, Item)>,
+        checkpoint: Checkpoint,
+    ) -> Result<(), String> {
+        let (done, answer) = mpsc::channel();
+        let cmd = Cmd::GoBack {
+            session: session.to_owned(),
+            mark,
+            rows,
+            checkpoint,
+            done,
+        };
+        let stopped = || "the cache writer has stopped".to_owned();
+        self.tx.send(cmd).map_err(|_| stopped())?;
+        answer.recv().map_err(|_| stopped())?
     }
 
     /// Deletes the session's items and checkpoint.
@@ -493,6 +633,10 @@ fn write_loop(mut conn: Connection, rx: Receiver<Cmd>) {
                         "DELETE FROM projection_meta WHERE session_id = ?1",
                         [&session],
                     )?;
+                    conn.execute(
+                        "DELETE FROM projection_marks WHERE session_id = ?1",
+                        [&session],
+                    )?;
                     conn.execute_batch("COMMIT")
                 });
                 if cleared.is_err() {
@@ -500,17 +644,34 @@ fn write_loop(mut conn: Connection, rx: Receiver<Cmd>) {
                 }
                 let _ = done.send(cleared.map_err(|e| e.to_string()));
             }
+            Cmd::GoBack {
+                session,
+                mark,
+                rows,
+                checkpoint,
+                done,
+            } => {
+                let went = if gone.contains(&session) {
+                    Err("the session is gone".into())
+                } else if failed.contains(&session) {
+                    Err("an earlier commit of the session failed".into())
+                } else {
+                    go_back(&mut conn, &session, mark, &rows, &checkpoint)
+                };
+                let _ = done.send(went);
+            }
             Cmd::Commit {
                 session,
                 rows,
                 checkpoint,
+                mark,
                 settled,
                 done,
             } => {
                 let written = if gone.contains(&session) {
                     Ok(())
                 } else if settled || !failed.contains(&session) {
-                    commit(&mut conn, &session, &rows, &checkpoint)
+                    commit(&mut conn, &session, &rows, &checkpoint, mark)
                 } else {
                     Err("an earlier commit of the session failed".into())
                 };
@@ -531,27 +692,101 @@ fn commit(
     session: &str,
     rows: &[(ItemSeq, Item)],
     checkpoint: &Checkpoint,
+    mark: Option<(MarkAt, ItemSeq)>,
 ) -> Result<(), String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    {
-        let mut upsert = tx
-            .prepare_cached(
-                "INSERT OR REPLACE INTO timeline_items (session_id, seq, item_id, scope, item) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )
+    put(&tx, session, rows, checkpoint)?;
+    if let Some((at, next_item)) = mark {
+        set_mark(&tx, session, at, next_item, &checkpoint.state).map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+fn go_back(
+    conn: &mut Connection,
+    session: &str,
+    (at, next_item): (MarkAt, ItemSeq),
+    rows: &[(ItemSeq, Item)],
+    checkpoint: &Checkpoint,
+) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM timeline_items WHERE session_id = ?1 AND seq >= ?2",
+        params![session, next_item.0 as i64],
+    )
+    .and_then(|_| {
+        tx.execute(
+            "DELETE FROM projection_marks \
+             WHERE session_id = ?1 AND (run, before_seq) > (?2, ?3)",
+            params![session, at.run.0, at.column()],
+        )
+    })
+    .map_err(|e| e.to_string())?;
+    put(&tx, session, rows, checkpoint)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Keeps the state `state` as the mark at `at`, and only the latest
+/// [`MARKS_KEPT`] of its kind.
+fn set_mark(
+    tx: &Connection,
+    session: &str,
+    at: MarkAt,
+    next_item: ItemSeq,
+    state: &str,
+) -> rusqlite::Result<()> {
+    let state = zstd::bulk::compress(state.as_bytes(), 1)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+    tx.prepare_cached(
+        "INSERT OR REPLACE INTO projection_marks (session_id, run, before_seq, next_item, state) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?
+    .execute(params![
+        session,
+        at.run.0,
+        at.column(),
+        next_item.0 as i64,
+        state
+    ])?;
+    tx.prepare_cached(
+        "DELETE FROM projection_marks WHERE rowid IN ( \
+           SELECT rowid FROM projection_marks \
+           WHERE session_id = ?1 AND (before_seq = ?2) = ?3 \
+           ORDER BY run DESC, before_seq DESC LIMIT -1 OFFSET ?4)",
+    )?
+    .execute(params![
+        session,
+        MARK_END,
+        at.column() == MARK_END,
+        MARKS_KEPT as i64
+    ])
+    .map(drop)
+}
+
+/// Upserts `rows` and sets the session's checkpoint.
+fn put(
+    tx: &Connection,
+    session: &str,
+    rows: &[(ItemSeq, Item)],
+    checkpoint: &Checkpoint,
+) -> Result<(), String> {
+    let mut upsert = tx
+        .prepare_cached(
+            "INSERT OR REPLACE INTO timeline_items (session_id, seq, item_id, scope, item) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .map_err(|e| e.to_string())?;
+    for (seq, item) in rows {
+        let json = serde_json::to_string(item).map_err(|e| e.to_string())?;
+        upsert
+            .execute(params![
+                session,
+                seq.0 as i64,
+                item.id.as_str(),
+                scope_key(&item.scope),
+                json
+            ])
             .map_err(|e| e.to_string())?;
-        for (seq, item) in rows {
-            let json = serde_json::to_string(item).map_err(|e| e.to_string())?;
-            upsert
-                .execute(params![
-                    session,
-                    seq.0 as i64,
-                    item.id.as_str(),
-                    scope_key(&item.scope),
-                    json
-                ])
-                .map_err(|e| e.to_string())?;
-        }
     }
     tx.execute(
         "INSERT OR REPLACE INTO projection_meta (session_id, run, out_offset, run_ended, state) \
@@ -564,8 +799,8 @@ fn commit(
             checkpoint.state
         ],
     )
-    .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())
+    .map(drop)
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -604,12 +839,13 @@ mod tests {
             state: "{}".into(),
         };
         let rows: Batch = Arc::new((0..3).map(|n| (ItemSeq(n as u64), item(n))).collect());
-        let first = writer.commit("S", rows.clone(), at.clone(), true);
+        let first = writer.commit("S", rows.clone(), at.clone(), None, true);
         // A later commit of the same ordinal replaces the row.
         let second = writer.commit(
             "S",
             Arc::new(vec![(ItemSeq(1), item(9))]),
             at.clone(),
+            None,
             false,
         );
         assert_eq!(first.recv().unwrap(), Ok(()));
@@ -713,9 +949,9 @@ mod tests {
             (ItemSeq(2), note.clone()),
             (ItemSeq(3), item(6)),
         ];
-        let done = writer.commit("S", Arc::new(rows), at.clone(), true);
+        let done = writer.commit("S", Arc::new(rows), at.clone(), None, true);
         done.recv().unwrap().unwrap();
-        let other = writer.commit("T", Arc::new(vec![(ItemSeq(0), item(1))]), at, true);
+        let other = writer.commit("T", Arc::new(vec![(ItemSeq(0), item(1))]), at, None, true);
         other.recv().unwrap().unwrap();
         let db = open_reader(&path).unwrap();
         let (changed, late) = (item(8), item(9));

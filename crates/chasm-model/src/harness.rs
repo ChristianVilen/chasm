@@ -509,6 +509,13 @@ pub trait RunMapper: Send {
         None
     }
 
+    /// Whether [`RunMapper::end`] tells no more than that the run ended,
+    /// and that it started if it hadn't, whatever the evidence before. A
+    /// run can then be ended without decoding it again.
+    fn ends_plainly(&self) -> bool {
+        false
+    }
+
     /// Ends the run as `outcome`, after its last evidence.
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent>;
 }

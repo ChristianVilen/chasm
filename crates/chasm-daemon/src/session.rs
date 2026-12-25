@@ -81,7 +81,7 @@ use chasm_run::session_dir::InRecord;
 use chasm_shim_protocol::ShimKind;
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::cache::{self, Checkpoint};
+use crate::cache::{self, Checkpoint, MarkAt};
 use crate::harness::Observer;
 use crate::merge::{Merge, Mode, Write};
 use crate::projector::Projector;
@@ -945,6 +945,13 @@ fn inputs(
     changes
 }
 
+/// Whether `write` is a prompt, as harnesses whose runs can be cut inside
+/// ([`Projector::can_be_cut`]) take them. One that only looks like it costs
+/// a mark.
+fn is_prompt(write: &Write) -> bool {
+    memchr::memmem::find(&write.payload, br#""type":"user""#).is_some()
+}
+
 /// A commit sent to the cache writer.
 struct InFlight {
     answer: Receiver<Result<(), String>>,
@@ -988,6 +995,9 @@ struct Actor {
     observer: Option<Box<dyn Observer>>,
     /// Until when the agent's files are watched after its run ended.
     settle_until: Option<Instant>,
+    /// A prompt was written to the agent during the turn running: it may
+    /// start the next one, which a rewind to it then cuts at.
+    steered: bool,
     /// What the session's rewinds keep of its evidence, once loaded.
     cuts: crate::rewind::Cuts,
     /// The session's moves, as last read ([`crate::moves`]).
@@ -1042,6 +1052,7 @@ impl Actor {
             waiting: false,
             observer: None,
             settle_until: None,
+            steered: false,
             cuts: Default::default(),
             moves: Vec::new(),
             title_offered: false,
@@ -1372,7 +1383,9 @@ impl Actor {
                 }
             }
             Msg::Ended { run } => {
-                if let Err(e) = self.reach(run, true) {
+                // The latter captures one a rewind ended before its agent
+                // exited.
+                if let Err(e) = self.reach(run, true).and_then(|()| self.catch_up()) {
                     eprintln!("chasmd: session {}: {e}", self.session);
                 }
             }
@@ -1769,14 +1782,13 @@ impl Actor {
         let restored = checkpoint.map(|c| {
             let cache = self.cache.as_ref().unwrap();
             let ids = |from| cache::ids(cache, &session, from).map_err(|e| e.to_string());
-            Projector::restore(driver, &c.state, ids).and_then(|p| {
-                // Decoded before a rewind, its undo, or its files' outcome.
-                if p.rewinds() == cuts.key {
-                    Ok(p)
-                } else {
-                    Err("its rewinds changed".to_owned())
-                }
-            })
+            let projector = Projector::restore(driver, &c.state, ids)?;
+            if projector.rewinds() == cuts.key {
+                return Ok(projector);
+            }
+            // Decoded before a rewind, its undo, or its files' outcome.
+            self.go_back(driver, &cuts, projector.rewinds())?
+                .ok_or_else(|| "its rewinds changed".to_owned())
         });
         let fresh = !matches!(restored, Some(Ok(_)));
         let mut projector = match restored {
@@ -1853,6 +1865,40 @@ impl Actor {
         self.show_moves()
     }
 
+    /// Takes the cached projection, decoded with the rewinds `key`, back to
+    /// the latest mark before the first evidence that `cuts` keeps
+    /// otherwise, and returns the projector there; `None` if no mark is.
+    fn go_back(
+        &mut self,
+        driver: &'static dyn crate::harness::HarnessDriver,
+        cuts: &crate::rewind::Cuts,
+        key: &[(ActionId, chasm_model::RewoundFiles)],
+    ) -> Result<Option<Projector>, String> {
+        let was = Some(&self.cuts).filter(|was| was.key == key);
+        let Some((run, seq)) = cuts.same_up_to(key, was) else {
+            return Ok(None);
+        };
+        // A mark inside a run is one to end the run at: to decode more of
+        // it, as once the rewind is undone, takes a mapper that saw it all.
+        let ends = cuts.cut(run).is_some_and(|cut| cut.seq == seq);
+        let at = MarkAt::before(run, if ends { seq } else { 0 });
+        self.cache()?;
+        let (cache, session) = (self.cache.as_ref().unwrap(), &self.session);
+        let Some(mark) = cache::mark_for(cache, session, at).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let back = crate::projector::go_back(&mark.state, cuts.key.clone(), mark.at == at)?;
+        let state = back.checkpoint.state.clone();
+        self.engine.writer.go_back(
+            session,
+            (mark.at, mark.next_item),
+            back.items,
+            back.checkpoint,
+        )?;
+        let ids = |from| cache::ids(cache, session, from).map_err(|e| e.to_string());
+        Projector::restore(driver, &state, ids).map(Some)
+    }
+
     fn load_moves(&mut self) -> Result<(), String> {
         let session = self.session.clone();
         self.moves = crate::moves::of_session(self.db()?, &session)
@@ -1890,12 +1936,16 @@ impl Actor {
     }
 
     /// Projects the session again from its evidence, as its rewinds keep
-    /// it now, and gives its timeline subscriptions the new timeline.
+    /// it now, as far back as that differs, and gives its timeline
+    /// subscriptions the new timeline.
     fn reproject(&mut self) -> Result<(), String> {
         if self.projector.is_none() {
             return self.load();
         }
-        // Its commits land before the cache is cleared.
+        let session = self.session.clone();
+        let rewound = crate::rewind::Cuts::load(self.db()?, &session)
+            .map(|cuts| cuts.key != self.projector().rewinds());
+        // Its commits land before the cache is changed.
         self.engine.writer.flush();
         self.settle();
         self.in_flight.clear();
@@ -1907,12 +1957,18 @@ impl Actor {
         self.dirty = false;
         self.observer = None;
         self.settle_until = None;
+        self.steered = false;
         self.publish.pause();
-        let projected = self
-            .engine
-            .writer
-            .clear(&self.session)
-            .map_err(|e| format!("cannot clear its cache: {e}"))
+        // With the rewinds it was decoded with, something else it starts
+        // from changed. With others, loading it goes back as far as they
+        // say.
+        let projected = rewound
+            .and_then(|rewound| match rewound {
+                true => Ok(()),
+                false => (self.engine.writer)
+                    .clear(&self.session)
+                    .map_err(|e| format!("cannot clear its cache: {e}")),
+            })
             .and_then(|()| self.catch_up())
             .and_then(|()| {
                 // The run still going, if a rewind kept it.
@@ -2028,7 +2084,9 @@ impl Actor {
         }
     }
 
-    /// Walks the ordered runs up to the first kept run without a recorded end.
+    /// Walks the ordered runs up to the first kept run without a recorded
+    /// end, which ends here all the same if a rewind cut it right where
+    /// this stands: nothing its agent still does is kept.
     fn catch_up(&mut self) -> Result<(), String> {
         self.load()?;
         for run in self.runs()? {
@@ -2037,6 +2095,9 @@ impl Actor {
                 continue;
             }
             let Some(end) = self.recorded_end(run)? else {
+                if cursor.run == Some(run) && self.projector().is_cut() {
+                    self.end_cut(run)?;
+                }
                 break;
             };
             if cursor.run != Some(run) {
@@ -2048,6 +2109,17 @@ impl Actor {
                 }
                 self.begin(run);
             } else if cursor.ended {
+                // A rewind may have ended it before its agent exited.
+                if self.cuts.cut(run).is_some() {
+                    self.db()?;
+                    let db = self.db.as_ref().unwrap();
+                    let recorded =
+                        crate::claude_jsonl::is_recorded(db, &self.session, &run.to_string())
+                            .map_err(|e| e.to_string())?;
+                    if !recorded {
+                        self.capture(run, end)?;
+                    }
+                }
                 continue;
             }
             self.finish_recorded(run, end)?;
@@ -2087,6 +2159,7 @@ impl Actor {
             )
         });
         self.settle_until = None;
+        self.steered = false;
         self.io = Some(RunIo::new(run));
     }
 
@@ -2100,6 +2173,10 @@ impl Actor {
     }
 
     fn finish_recorded(&mut self, run: RunSeq, end: End) -> Result<(), String> {
+        if self.projector().is_cut() {
+            self.capture(run, end)?;
+            return self.end_cut(run);
+        }
         let (tail, _) = self.read(run, None, true)?;
         let source = self.engine.source.clone();
         let session = self.session.clone();
@@ -2113,24 +2190,8 @@ impl Actor {
             self.apply(offset, tail.as_record(), true)?;
         }
         // Recorded before the end is committed, so a run the cache has
-        // ended always has its transcript recorded. A run that never
-        // started left none of its own.
-        let provider = match end {
-            End::SpawnFailed => None,
-            _ => self.projector().live().provider_session.clone(),
-        };
-        if self.observer.is_some() {
-            self.settle_until = Some(Instant::now() + SETTLE);
-        }
-        let config = self.engine.settings.config();
-        self.projector().driver().capture(
-            self.db()?,
-            &source,
-            &config,
-            &session,
-            run,
-            provider.as_deref(),
-        )?;
+        // ended as recorded always has its transcript recorded.
+        self.capture(run, end)?;
         let last_ms = {
             let io = self.io_mut(run);
             // The ended run's logs aren't followed; a later attribution
@@ -2139,6 +2200,9 @@ impl Actor {
             io.in_log = Follower::default();
             io.last_ms
         };
+        if cut.is_some() {
+            return self.end_cut(run);
+        }
         // When the end was recorded, which a failed or lost run's output
         // doesn't tell.
         let ended_ms = seal::ended_ms(self.db()?, &session, &run.to_string())
@@ -2150,20 +2214,53 @@ impl Actor {
             seal::detail(self.db()?, &session, &run.to_string()).map_err(|e| e.to_string())?;
         let harness =
             crate::harness::session_harness(self.db()?, &session).map_err(|e| e.to_string())?;
-        let (outcome, at_ms) = match cut {
-            Some(cut) => (cut.outcome, cut.at_ms.max(last_ms)),
-            None => (
-                outcome(end, by_chasm, detail, harness),
-                last_ms.max(ended_ms),
-            ),
-        };
+        self.end_as(
+            run,
+            outcome(end, by_chasm, detail, harness),
+            last_ms.max(ended_ms),
+        )
+    }
+
+    /// Ends the current run where a rewind cut it, all kept of it decoded.
+    /// Its agent may still be exiting: [`Self::capture`] waits for that.
+    fn end_cut(&mut self, run: RunSeq) -> Result<(), String> {
+        let cut = self.cuts.cut(run).cloned().ok_or("no rewind cut the run")?;
+        // By what is kept alone, so it is the same whenever it is decoded.
+        let at_ms = cut.at_ms.max(self.projector().last_activity_ms());
+        self.end_as(run, cut.outcome, at_ms)
+    }
+
+    fn end_as(&mut self, run: RunSeq, outcome: RunOutcome, at_ms: i64) -> Result<(), String> {
+        if self.observer.is_some() {
+            self.settle_until = Some(Instant::now() + SETTLE);
+        }
         self.waiting = false;
         let changes = self.projector.as_mut().expect("loaded").end(outcome, at_ms);
         self.collect(&changes);
         self.dirty = true;
         self.show_moves()?;
-        self.commit();
+        self.mark(MarkAt::end(run));
         Ok(())
+    }
+
+    /// Records the transcript of the current run as the agent left it, once
+    /// the run's end is recorded.
+    fn capture(&mut self, run: RunSeq, end: End) -> Result<(), String> {
+        // A run that never started left none of its own.
+        let provider = match end {
+            End::SpawnFailed => None,
+            _ => self.projector().live().provider_session.clone(),
+        };
+        let config = self.engine.settings.config();
+        let (source, session) = (self.engine.source.clone(), self.session.clone());
+        self.projector().driver().capture(
+            self.db()?,
+            &source,
+            &config,
+            &session,
+            run,
+            provider.as_deref(),
+        )
     }
 
     /// Decodes the current run's complete lines from the cursor to `to`, or
@@ -2263,7 +2360,7 @@ impl Actor {
             self.collect(&changes);
             return Ok(false);
         }
-        let Some(writes) = io.merge.before(obs_seq, mode) else {
+        let Some(mut writes) = io.merge.before(obs_seq, mode) else {
             self.io = Some(io);
             self.waiting = true;
             return Ok(false);
@@ -2280,6 +2377,12 @@ impl Actor {
             Mode::Live => io.merge.after(limit, mode),
             Mode::Final => Vec::new(),
         };
+        if writes.iter().any(is_prompt) {
+            self.io = Some(io);
+            self.feed(&std::mem::take(&mut writes));
+            io = self.io.take().expect("fed from");
+        }
+        let running = self.turn_runs();
         let db = self.db.as_ref().unwrap();
         let projector = self.projector.as_mut().expect("loaded");
         let mut attribute = |event: &mut CanonicalEvent, via: Option<u128>| {
@@ -2295,9 +2398,16 @@ impl Actor {
                 projector.oversized(offset, len, at_ms, obs_seq)
             }
         });
-        changes.extend(inputs(projector, &after, &mut attribute));
         self.io = Some(io);
         self.collect(&changes);
+        if running && !self.turn_runs() && std::mem::take(&mut self.steered) {
+            // A prompt sent during the turn may start the next: a rewind
+            // to it keeps all of this one.
+            if let Some(obs_seq) = obs_seq {
+                self.mark(MarkAt::before(run, obs_seq + 1));
+            }
+        }
+        self.feed(&after);
         if mode == Mode::Live {
             self.repo_changes(&changes);
         }
@@ -2332,17 +2442,37 @@ impl Actor {
             .cut(run)
             .map_or(u64::MAX, |c| c.seq.saturating_sub(1));
         let writes = io.merge.after(limit, mode);
-        let db = self.db.as_ref().unwrap();
-        let projector = self.projector.as_mut().expect("loaded");
-        let changes = inputs(projector, &writes, &mut |event, via| {
-            attribute(event, &mut io, &source, &session, db, via)
-        });
         self.io = Some(io);
         if !writes.is_empty() {
-            self.collect(&changes);
+            self.feed(&writes);
             self.uncommitted += 1;
         }
         Ok(())
+    }
+
+    /// Decodes the writes `writes` to the current run's agent, with a mark
+    /// before each prompt, for a rewind to it.
+    fn feed(&mut self, writes: &[Write]) {
+        for write in writes {
+            if is_prompt(write) {
+                let run = self.projector().cursor().run.expect("a run");
+                self.mark(MarkAt::before(run, write.obs_seq));
+                self.steered |= self.turn_runs();
+            }
+            let mut io = self.io.take().expect("the run's");
+            let (source, session) = (self.engine.source.clone(), self.session.clone());
+            let db = self.db.as_ref().unwrap();
+            let projector = self.projector.as_mut().expect("loaded");
+            let changes = inputs(projector, std::slice::from_ref(write), &mut |event, via| {
+                attribute(event, &mut io, &source, &session, db, via)
+            });
+            self.io = Some(io);
+            self.collect(&changes);
+        }
+    }
+
+    fn turn_runs(&self) -> bool {
+        matches!(self.projector().live().turn, TurnState::Running { .. })
     }
 
     /// The time of the line ending at `end` and its number: its `out.idx`
@@ -2461,15 +2591,29 @@ impl Actor {
     /// Commits the items since the last commit with a checkpoint, if no
     /// item is streaming.
     fn commit(&mut self) {
+        self.commit_as(None);
+    }
+
+    /// Commits as [`Self::commit`] does, keeping where the session stands
+    /// as the mark at `at`, if a rewind can take it back there.
+    fn mark(&mut self, at: MarkAt) {
+        let p = self.projector();
+        if p.cursor().ended || p.can_be_cut() {
+            self.commit_as(Some(at));
+        }
+    }
+
+    fn commit_as(&mut self, mark: Option<MarkAt>) {
         self.settle();
         let Some(p) = &self.projector else { return };
         let cursor = p.cursor();
         let (Some(run), true) = (cursor.run, p.at_watermark()) else {
             return;
         };
-        if !self.dirty && self.uncommitted == 0 && self.pending.is_empty() {
+        if mark.is_none() && !self.dirty && self.uncommitted == 0 && self.pending.is_empty() {
             return;
         }
+        let mark = mark.map(|at| (at, p.next_item()));
         let checkpoint = Checkpoint {
             run,
             offset: cursor.offset,
@@ -2478,10 +2622,10 @@ impl Actor {
         };
         let rows: cache::Batch = Arc::new(std::mem::take(&mut self.pending).into_iter().collect());
         let settled = self.in_flight.is_empty();
-        let answer = self
-            .engine
-            .writer
-            .commit(&self.session, rows.clone(), checkpoint, settled);
+        let answer =
+            self.engine
+                .writer
+                .commit(&self.session, rows.clone(), checkpoint, mark, settled);
         self.in_flight.push_back(InFlight { answer, rows });
         self.uncommitted = 0;
         self.dirty = false;
@@ -3250,6 +3394,316 @@ mod tests {
         );
     }
 
+    /// A session's evidence as its shims write it, one step at a time.
+    struct Script {
+        dir: PathBuf,
+        out: u64,
+        seq: u64,
+    }
+
+    impl Script {
+        fn run(engine: &Engine, run: u32) -> Self {
+            let dir = engine.source.dir(SESSION, RunSeq(run));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self {
+                dir,
+                out: 0,
+                seq: 0,
+            }
+        }
+
+        fn append(&self, file: &str, bytes: &[u8]) {
+            use std::io::Write as _;
+            let path = self.dir.join(file);
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            file.write_all(bytes).unwrap();
+        }
+
+        /// The agent prints `line`: its `obs_seq`.
+        fn line(&mut self, line: serde_json::Value) -> u64 {
+            use chasm_run::session_dir::{OUT, OUT_IDX};
+            let line = format!("{line}\n");
+            self.append(OUT, line.as_bytes());
+            self.out += line.len() as u64;
+            self.seq += 1;
+            self.append(OUT_IDX, &index_frame(self.out, self.seq));
+            self.seq
+        }
+
+        /// The prompt `text` is written to the agent: its `obs_seq`.
+        fn prompt(&mut self, text: &str) -> u64 {
+            use chasm_run::session_dir::IN_LOG;
+            let payload = serde_json::json!({
+                "type": "user", "uuid": text,
+                "message": {"role": "user", "content": text},
+            });
+            let at = self.seq + 1;
+            let records = [
+                InRecord::Accepted {
+                    req_id: at.into(),
+                    epoch: 1,
+                    out_offset: self.out,
+                    obs_seq: at,
+                    wall_ms: at,
+                    payload: format!("{payload}\n").into_bytes(),
+                },
+                InRecord::Written {
+                    req_id: at.into(),
+                    obs_seq: at + 1,
+                },
+            ];
+            for r in &records {
+                self.append(IN_LOG, &chasm_shim_protocol::encode_msg(r).unwrap());
+            }
+            self.seq += 2;
+            at
+        }
+
+        fn echo(&mut self, text: &str) {
+            self.line(serde_json::json!({
+                "type": "user", "isReplay": true, "uuid": text, "message": {"content": text}
+            }));
+        }
+
+        fn init(&mut self) {
+            self.line(serde_json::json!({
+                "type": "system", "subtype": "init", "cwd": "/work", "session_id": "s-1",
+                "tools": [], "model": "claude-haiku-5-5", "permissionMode": "default",
+            }));
+        }
+
+        fn call(&mut self, id: &str) {
+            self.line(serde_json::json!({
+                "type": "assistant", "parent_tool_use_id": null,
+                "message": {"id": format!("m-{id}"), "role": "assistant", "content": [
+                    {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "ls"}},
+                ]},
+            }));
+        }
+
+        fn result(&mut self, id: &str) {
+            self.line(serde_json::json!({
+                "type": "user", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": id, "content": "a"},
+                ]},
+            }));
+        }
+
+        fn done(&mut self) -> u64 {
+            self.line(serde_json::json!({
+                "type": "result", "subtype": "success", "is_error": false, "result": "",
+                "num_turns": 1, "session_id": "s-1",
+            }))
+        }
+    }
+
+    /// Two runs of a session, projected as they go on: plain turns, a
+    /// prompt that joins a turn, one that starts the turn after the one it
+    /// was sent in, and a tool call its turn leaves open. Returns where a
+    /// rewind to each prompt cuts.
+    fn two_runs(engine: &Arc<Engine>, live: &mut Actor) -> Vec<(u32, u64)> {
+        let mut cuts = Vec::new();
+        for run in 1..=2 {
+            let mut s = Script::run(engine, run);
+            let mut show = |s: &mut Script| {
+                live.written(RunSeq(run)).unwrap();
+                s.seq
+            };
+            let name = |n: u32| format!("p{run}-{n}");
+            cuts.push((run, s.prompt(&name(1))));
+            show(&mut s);
+            s.init();
+            s.echo(&name(1));
+            s.call(&name(1));
+            show(&mut s);
+            s.result(&name(1));
+            s.done();
+            show(&mut s);
+
+            cuts.push((run, s.prompt(&name(2))));
+            s.echo(&name(2));
+            s.call(&name(2));
+            show(&mut s);
+            cuts.push((run, s.prompt(&name(3))));
+            show(&mut s);
+            s.echo(&name(3));
+            s.result(&name(2));
+            // Sent before the turn's end, it starts the next.
+            s.prompt(&name(4));
+            show(&mut s);
+            cuts.push((run, s.done() + 1));
+            show(&mut s);
+            s.echo(&name(4));
+            s.call(&name(4));
+            s.done();
+            show(&mut s);
+
+            cuts.push((run, s.prompt(&name(5))));
+            s.echo(&name(5));
+            s.done();
+            show(&mut s);
+            if run == 1 {
+                record_end(live, run);
+                live.catch_up().unwrap();
+            }
+        }
+        cuts
+    }
+
+    /// Records rewind `n` of the session, which cuts at `at`.
+    fn insert_rewind(actor: &mut Actor, n: u32, (run, seq): (u32, u64)) {
+        let id = ActionId(ulid::Ulid(u128::from(n)));
+        (actor.db().unwrap())
+            .execute(
+                "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
+                 cut_run, cut_seq, after_run, files, created_at) \
+                 VALUES (?1, ?2, 'p', 'text', ?3, ?4, '2', '{\"Kept\":{}}', 5000)",
+                rusqlite::params![id.to_string(), SESSION, run.to_string(), seq as i64],
+            )
+            .unwrap();
+    }
+
+    fn delete_rewind(actor: &mut Actor, n: u32) {
+        let id = ActionId(ulid::Ulid(u128::from(n)));
+        (actor.db().unwrap())
+            .execute(
+                "DELETE FROM session_rewinds WHERE action_id = ?1",
+                [id.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let to = to.join(entry.file_name());
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                copy_dir(&entry.path(), &to);
+            } else if kind.is_file() {
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+
+    type Shown = (Vec<(ItemSeq, Item)>, LiveState, Option<Checkpoint>);
+
+    fn shown(actor: &mut Actor) -> Shown {
+        let items = actor.timeline(None, 1000).unwrap();
+        actor.commit();
+        actor.engine.writer.flush();
+        let kept = cache::checkpoint(actor.cache().unwrap(), SESSION).unwrap();
+        (items, actor.projector().live().clone(), kept)
+    }
+
+    /// What a projection of the session in `home` made from nothing shows.
+    fn from_scratch(home: &Path) -> Shown {
+        let copy = tempfile::tempdir().unwrap();
+        copy_dir(home, copy.path());
+        let engine = engine(copy.path());
+        engine.writer.clear(SESSION).unwrap();
+        let mut actor = actor(&engine);
+        actor.catch_up().unwrap();
+        actor.written(RunSeq(2)).unwrap();
+        shown(&mut actor)
+    }
+
+    /// Rewound to any prompt, in either run, and undone, in one step or
+    /// several, the session shows what decoding all of it anew does.
+    #[test]
+    fn a_session_taken_back_shows_what_it_does_decoded_from_scratch() {
+        let count = {
+            let home = tempfile::tempdir().unwrap();
+            let engine = engine(home.path());
+            two_runs(&engine, &mut actor(&engine)).len()
+        };
+        for at in 0..count {
+            let home = tempfile::tempdir().unwrap();
+            let engine = engine(home.path());
+            let mut live = actor(&engine);
+            let cuts = two_runs(&engine, &mut live);
+            record_end(&mut live, 2);
+            live.catch_up().unwrap();
+            let whole = shown(&mut live);
+            assert_eq!(whole, from_scratch(home.path()));
+
+            let (run, seq) = cuts[at];
+            insert_rewind(&mut live, 1, (run, seq));
+            // Straight from the mark before the prompt.
+            engine.writer.flush();
+            let place = MarkAt::before(RunSeq(run), seq);
+            let mark = cache::mark_for(live.cache().unwrap(), SESSION, place).unwrap();
+            assert_eq!(mark.map(|m| m.at), Some(place), "{:?}", cuts[at]);
+            live.reproject().unwrap();
+            let once = shown(&mut live);
+            assert_eq!(once, from_scratch(home.path()), "to {:?}", cuts[at]);
+
+            // Further back, by one that only a reload finds.
+            if let Some(before) = at.checked_sub(1) {
+                insert_rewind(&mut live, 2, cuts[before]);
+                live = actor(&engine);
+                assert_eq!(shown(&mut live), from_scratch(home.path()));
+                delete_rewind(&mut live, 2);
+                live.reproject().unwrap();
+                assert_eq!(shown(&mut live), once);
+            }
+            delete_rewind(&mut live, 1);
+            live.reproject().unwrap();
+            assert_eq!(shown(&mut live), whole, "undone from {:?}", cuts[at]);
+        }
+    }
+
+    /// The timeline shows the cut while the agent still exits, and drops
+    /// what it prints then; its transcript is recorded once it is gone.
+    #[test]
+    fn a_cut_shows_before_its_agent_exits() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let mut live = actor(&engine);
+        let cuts = two_runs(&engine, &mut live);
+        let recorded = |actor: &mut Actor| {
+            crate::claude_jsonl::is_recorded(actor.db().unwrap(), SESSION, "2").unwrap()
+        };
+        insert_rewind(&mut live, 1, *cuts.last().unwrap());
+        live.reproject().unwrap();
+        let early = shown(&mut live);
+        assert!(matches!(
+            early.1.run,
+            RunState::Ended {
+                run: RunSeq(2),
+                outcome: RunOutcome::Rewound { .. },
+                ..
+            }
+        ));
+        assert!(!recorded(&mut live));
+
+        let dir = engine.source.dir(SESSION, RunSeq(2));
+        let mut late = Script {
+            out: std::fs::metadata(dir.join(chasm_run::session_dir::OUT))
+                .unwrap()
+                .len(),
+            dir,
+            seq: 1000,
+        };
+        late.call("late");
+        live.written(RunSeq(2)).unwrap();
+        assert_eq!(shown(&mut live), early);
+        // chasmd restarts before it is gone.
+        let mut live = actor(&engine);
+        live.catch_up().unwrap();
+        assert!(!recorded(&mut live));
+        record_end(&mut live, 2);
+        live.handle(Msg::Ended { run: RunSeq(2) });
+        assert!(recorded(&mut live));
+        assert_eq!(shown(&mut live), early);
+        assert_eq!(from_scratch(home.path()), early);
+    }
+
     /// Catching up on dropped lines with the session unloaded, as a failed
     /// reprojection leaves it, loads it first instead of panicking.
     #[test]
@@ -3312,7 +3766,7 @@ mod tests {
         };
         let commit = |engine: &Engine| {
             (engine.writer)
-                .commit(SESSION, Arc::default(), checkpoint(), true)
+                .commit(SESSION, Arc::default(), checkpoint(), None, true)
                 .recv()
                 .unwrap()
                 .unwrap();
@@ -3326,7 +3780,7 @@ mod tests {
         // Another session's commits still land.
         let other = "01M91M5TCT9HJRT52DHQ2HS1QF";
         (engine.writer)
-            .commit(other, Arc::default(), checkpoint(), true)
+            .commit(other, Arc::default(), checkpoint(), None, true)
             .recv()
             .unwrap()
             .unwrap();

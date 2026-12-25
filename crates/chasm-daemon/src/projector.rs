@@ -69,6 +69,41 @@ struct Saved {
     /// The session's moves the timeline shows ([`crate::moves`]).
     #[serde(default)]
     moves: Vec<ActionId>,
+    /// A rewind cut the current run right here: it only has to end, for
+    /// which it needs no mapper ([`RunMapper::ends_plainly`]).
+    #[serde(default)]
+    cut: bool,
+}
+
+/// A projection taken back to a [`crate::cache::Mark`].
+pub(crate) struct WentBack {
+    pub checkpoint: crate::cache::Checkpoint,
+    /// The items that changed since the mark, or could have, as they were.
+    pub items: Vec<(ItemSeq, Item)>,
+}
+
+/// The checkpoint of a session taken back to a mark's `state`, to go on
+/// with the rewinds `rewinds`; `cut` if the last of them cuts the mark's
+/// run there.
+pub(crate) fn go_back(
+    state: &str,
+    rewinds: Vec<(ActionId, RewoundFiles)>,
+    cut: bool,
+) -> Result<WentBack, String> {
+    let mut saved: Saved = serde_json::from_str(state).map_err(|e| e.to_string())?;
+    saved.rewinds = rewinds;
+    saved.cut = cut;
+    Ok(WentBack {
+        checkpoint: crate::cache::Checkpoint {
+            run: saved.run.ok_or("a mark before any run")?,
+            offset: saved.offset,
+            ended: saved.ended,
+            state: serde_json::to_string(&saved).expect("the projection serializes"),
+        },
+        items: (saved.reducer.unsettled())
+            .map(|(seq, item)| (seq, item.clone()))
+            .collect(),
+    })
 }
 
 /// One session's projection. See the module docs.
@@ -205,7 +240,23 @@ impl Projector {
 
     /// Whether the mapper of an unended run has to be rebuilt first.
     pub fn needs_warm(&self) -> bool {
-        self.saved.run.is_some() && !self.saved.ended && self.mapper.is_none()
+        self.saved.run.is_some() && !self.saved.ended && !self.saved.cut && self.mapper.is_none()
+    }
+
+    /// Whether its run ends right here, cut by a rewind.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.saved.cut
+    }
+
+    /// Whether a rewind can take the session back to where this stands, in
+    /// the middle of a run.
+    pub(crate) fn can_be_cut(&self) -> bool {
+        self.at_watermark() && self.mapper.as_ref().is_some_and(|m| m.ends_plainly())
+    }
+
+    /// The ordinal the next new item takes.
+    pub(crate) fn next_item(&self) -> ItemSeq {
+        self.saved.reducer.next_item()
     }
 
     /// Decodes the runs it begins from now on with `driver`'s mappers.
@@ -220,6 +271,7 @@ impl Projector {
         self.saved.offset = 0;
         self.saved.obs_seq = 0;
         self.saved.ended = false;
+        self.saved.cut = false;
         self.mapper = Some(self.driver.mapper(run));
     }
 
@@ -367,10 +419,14 @@ impl Projector {
             self.saved.last_activity_ms = self.saved.last_activity_ms.max(at_ms);
         }
         let driver = self.driver;
-        let events = self
+        let mut events = self
             .mapper
             .get_or_insert_with(|| driver.mapper(run))
             .end(outcome);
+        // A mapper that decoded none of a cut run doesn't know it started.
+        if self.saved.cut && self.live().run == (chasm_model::RunState::Running { run }) {
+            events.retain(|e| !matches!(e, CanonicalEvent::RunStarted { .. }));
+        }
         let ev = Evidence {
             pos: SpoolPos {
                 run,
@@ -382,6 +438,7 @@ impl Projector {
         };
         let changes = self.apply(run, &ev, events, None, &mut |_, _| {});
         self.saved.ended = true;
+        self.saved.cut = false;
         self.mapper = None;
         changes
     }
