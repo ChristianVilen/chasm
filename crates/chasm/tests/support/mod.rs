@@ -115,6 +115,9 @@ impl Chasm {
                 // Watches look for their checking model's program without
                 // the harness's override.
                 ("CHASM_WATCH_BIN", claude.clone().into()),
+                // Titles too, and would ask the user's own agent. That call
+                // outlives chasmd, writing to `home`.
+                ("CHASM_TITLE_BIN", "".into()),
                 ("CHASM_CLAUDE_BIN", claude.into()),
             ],
             repo,
