@@ -98,6 +98,9 @@ pub struct Segment {
     pub italic: bool,
     /// Font size relative to the surrounding text.
     pub scale: Option<f32>,
+    /// How far its baseline is above the line's, relative to the
+    /// surrounding font size; below it if negative.
+    pub rise: f32,
     pub color: Option<Hsla>,
     pub strike: bool,
     pub underline: bool,
@@ -395,6 +398,8 @@ struct Piece {
     /// Offset of the piece's text in the segments' text joined together.
     start: usize,
     line: ShapedLine,
+    /// How far its baseline is above the line's.
+    rise: Pixels,
     /// Line breaks between the previous piece and this one.
     breaks: usize,
     /// Width a chip adds before and after the text: border, padding, icon.
@@ -696,6 +701,7 @@ impl Element for InlineText {
             for frag in &line.frags {
                 let piece = &shaped.pieces[frag.piece];
                 let segment = &self.segments[piece.segment];
+                let baseline = baseline - piece.rise;
                 let whole = frag.range.start == 0 && frag.range.end == piece.line.len();
                 let cut;
                 let split;
@@ -1031,7 +1037,7 @@ fn shape(segments: &[Segment], look: &Look, window: &mut Window, cx: &App) -> Sh
             font.style = FontStyle::Italic;
         }
         let size = font_size * segment.scale.unwrap_or(1.);
-        reach = reach.max(size - font_size);
+        reach = reach.max(size - font_size + (font_size * segment.rise).abs());
         if let Some(chip) = &segment.chip {
             let icon = chip.icon.as_ref().map_or(px(0.), |i| i.size);
             reach = reach.max(chip.border_width() + chip.pad_top.max(chip.pad_bottom) + icon);
@@ -1087,6 +1093,7 @@ fn shape(segments: &[Segment], look: &Look, window: &mut Window, cx: &App) -> Sh
                 segment: ix,
                 start,
                 line,
+                rise: font_size * segment.rise,
                 breaks: std::mem::take(&mut breaks),
                 lead,
                 trail,
