@@ -1743,13 +1743,17 @@ fn decide(
 }
 
 /// Why `session` takes no prompt now, if it doesn't: it is archived, or a
-/// run of it is being stopped, which a prompt would only wait behind.
+/// run of it is being stopped, which a prompt would only wait behind. One
+/// a rewind stops is waited behind: the session goes on in a new run
+/// ([`composer::resume_mark`]), unless the stop fails.
 fn fenced(tx: &Connection, session: &str) -> rusqlite::Result<Option<Rejection>> {
-    Ok(if disposition::is_archived(tx, session)? {
-        Some(Rejection::Archived {})
-    } else if stop::pending(tx, session)?.is_some() {
-        Some(Rejection::StopPending {})
-    } else {
-        None
-    })
+    if disposition::is_archived(tx, session)? {
+        return Ok(Some(Rejection::Archived {}));
+    }
+    let Some(stop) = stop::pending(tx, session)? else {
+        return Ok(None);
+    };
+    let waits = matches!(stop.state, chasm_protocol::StopState::Stopping {})
+        && crate::rewind::stops(tx, session, stop.run)?;
+    Ok((!waits).then_some(Rejection::StopPending {}))
 }

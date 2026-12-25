@@ -875,16 +875,20 @@ pub(crate) fn queue_system_prompt(
 }
 
 /// The run a prompt sent to `session` now asks to be resumed from: its
-/// current run, if it has ended or is being stopped for idling.
+/// current run, if it has ended or is being stopped for idling or by a
+/// rewind.
 pub(super) fn resume_mark(tx: &Connection, session: &str) -> rusqlite::Result<Option<String>> {
     let current = session_row(tx, session)?.and_then(|(_, run)| run);
-    Ok(match current {
-        Some(run)
-            if seal::ended(tx, session, &run)?.is_some()
-                || stop::is_idle_stop(tx, session, &run)? =>
-        {
-            Some(run)
-        }
-        _ => None,
-    })
+    let Some(run) = current else {
+        return Ok(None);
+    };
+    let going = seal::ended(tx, session, &run)?.is_some()
+        || stop::is_idle_stop(tx, session, &run)?
+        || match crate::source::parse_run(&run) {
+            Some(seq) => {
+                stop::is_stopped(tx, session, seq)? && crate::rewind::stops(tx, session, seq)?
+            }
+            None => false,
+        };
+    Ok(going.then_some(run))
 }

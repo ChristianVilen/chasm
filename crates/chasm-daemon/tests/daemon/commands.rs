@@ -3931,6 +3931,63 @@ impl Rewinding {
     }
 }
 
+/// The cut and the draft show while the agent is still exiting, and a
+/// prompt sent then goes to the next run, forked before the one cut.
+#[test]
+fn a_prompt_sent_while_a_rewind_s_agent_exits_starts_the_next_run() {
+    const FORKED: &str = "9b1e7c2d-0a4f-4c3e-8e21-5d7a3f6b0c18";
+    let mut r = Rewinding::new(
+        |file| {
+            let turns = rewind_turns(SID, &["first", "second", "third"], 1, file, "");
+            vec![
+                // It takes until it is killed to go.
+                format!("### ignore-term\n{}", turns.replace("### eof", "### hang")),
+                format!(
+                    "### args --resume {SID} --fork-session --resume-session-at msg_2-u\n{}",
+                    rewind_turns(FORKED, &["again"], 4, file, "msg_2-u")
+                ),
+            ]
+        },
+        &[],
+    );
+    let to = r.prompt("third");
+    let rewound = r.app.act(Action::Rewind {
+        session: r.session,
+        to,
+        files: false,
+    });
+    assert_eq!(rewound, done(None));
+    let ended = |live: &Live, id: &str| {
+        (live.env.db())
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM runs WHERE session_id = ?1 AND run_id = '1' \
+                 AND ended_at IS NOT NULL)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(r.rewound().len(), 1);
+    assert_eq!(user_texts(&r.live.timeline(&r.id)), ["first", "second"]);
+    assert_eq!(draft_text(&r.live, &r.id), "third");
+    let sent = r.app.act(send(r.session, "again", SendMode::Queue));
+    assert_eq!(sent, done(None));
+    assert!(!ended(&r.live, &r.id), "it shows before the agent is gone");
+    wait_until("the next run's turn", || {
+        let state = r.live.live_state(&r.id);
+        state.turn == TurnState::Idle {}
+            && state
+                .last_turn
+                .is_some_and(|t| t.run == RunSeq(2) && t.n == 1)
+    });
+    assert!(ended(&r.live, &r.id));
+    assert_eq!(
+        user_texts(&r.live.timeline(&r.id)),
+        ["first", "second", "again"]
+    );
+    assert_eq!(r.rewound().len(), 1);
+}
+
 /// What a rewind did to the files is part of what the cached timeline is
 /// keyed by: an outcome recorded after the timeline was cached shows.
 #[test]

@@ -8,7 +8,8 @@
 //! scratch shows the same timeline, and an undo only deletes the row. The
 //! actor needn't decode it all again: it goes back to the
 //! [`crate::cache::Mark`] kept before the prompt, and shows the run ended
-//! there while its agent still exits.
+//! there while its agent still exits. A prompt sent meanwhile waits for
+//! that ([`stops`]).
 //!
 //! The agent goes on from before the prompt: the next run continues the
 //! agent's session at the entry before the prompt's
@@ -120,6 +121,12 @@ pub(crate) fn latest(db: &Connection, session: &str) -> rusqlite::Result<Option<
         row,
     )
     .optional()
+}
+
+/// Whether a stop of `run` is the one `session`'s latest rewind made: what
+/// comes next goes to a new run, from before the prompt rewound to.
+pub(crate) fn stops(db: &Connection, session: &str, run: RunSeq) -> rusqlite::Result<bool> {
+    Ok(latest(db, session)?.is_some_and(|r| r.after_run == run))
 }
 
 /// Where a run cut by a rewind ends.
