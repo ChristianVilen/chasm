@@ -573,6 +573,10 @@ pub struct ProjectRow {
     /// couldn't be.
     #[serde(default, skip_serializing_if = "is_default")]
     pub worktrees_unread: bool,
+    /// chasmd hasn't looked for `images` since it started, so that none are
+    /// listed doesn't mean there are none. False once it has, or couldn't.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub images_unread: bool,
 }
 
 /// An icon the user chose for a project.

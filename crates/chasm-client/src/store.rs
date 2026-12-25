@@ -13,7 +13,8 @@
 //!
 //! A view survives disconnects and resets, so the UI keeps showing the last
 //! state while a new snapshot is on its way; [`TopicState::is_current`]
-//! tells whether it is live.
+//! tells whether it is live. An `Index` keeps what a chasmd that started has
+//! yet to read even once its snapshot is here; see [`kept`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -26,6 +27,8 @@ use chasm_protocol::{
 };
 
 use crate::core::{ConnState, Event, TopicHandle};
+
+mod kept;
 
 #[derive(Debug, Default)]
 pub struct Store {
@@ -426,7 +429,11 @@ impl TopicState {
                     self.building = true;
                     return Ok(true);
                 }
-                self.view = snapshot_view(&self.topic, body, &epoch_ok)?;
+                let mut view = snapshot_view(&self.topic, body, &epoch_ok)?;
+                if let (View::Index(old), View::Index(new)) = (&self.view, &mut view) {
+                    kept::snapshot(old, new);
+                }
+                self.view = view;
                 self.layout_revs = match &self.view {
                     View::Workspace(view) => view.revs(),
                     _ => HashMap::new(),
@@ -450,6 +457,10 @@ impl TopicState {
                     self.layout_revs = revs;
                     return Ok(true);
                 }
+                let ops = match &self.view {
+                    View::Index(rows) => kept::delta(rows, ops),
+                    _ => ops,
+                };
                 let scope = scope_of(&self.topic);
                 // A single op fails before changing anything.
                 let mut undo = (ops.len() > 1).then(Vec::new);

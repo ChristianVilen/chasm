@@ -917,14 +917,14 @@ pub(super) fn former_card(card: &focus::FormerCard, cx: &Ctx) -> Div {
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .text_color(style::muted())
-                        .when(!available, |d| d.line_through())
+                        .when(!available && !card.unread, |d| d.line_through())
                         .child(SharedString::from(label.to_owned()))
                         .ty(style::ty::CAPTION.mono()),
                 )
-                .child(
+                .children((!card.unread).then(|| {
                     time_label(state.to_owned(), style::faint(), style::ty::CAPTION.mono())
-                        .ml_auto(),
-                )
+                        .ml_auto()
+                }))
                 .id(SharedString::from(format!(
                     "former-{}-{path}",
                     card.worktree.project.0

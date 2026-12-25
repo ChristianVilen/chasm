@@ -738,6 +738,7 @@ mod tests {
             IndexRow::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                images_unread: false,
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
@@ -808,6 +809,7 @@ mod tests {
             IndexRow::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                images_unread: false,
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "master".into(),

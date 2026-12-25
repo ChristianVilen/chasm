@@ -300,6 +300,8 @@ pub struct FormerCard<'a> {
     pub removed: Option<GoneWorktree>,
     pub origin: Option<&'a chasm_protocol::FormerCheckout>,
     pub branch: Option<String>,
+    /// chasmd has yet to read the project's worktrees, so it may be there.
+    pub unread: bool,
 }
 
 impl<'a> FocusProject<'a> {
@@ -712,6 +714,7 @@ fn former_card<'m, 'a>(
             removed: None,
             origin: None,
             branch: None,
+            unread: false,
         })
 }
 
@@ -1014,6 +1017,7 @@ impl<'a> FocusModel<'a> {
                     .into_values()
                     .filter(|card| !card.lines.is_empty() || card.removed.is_some())
                     .map(|mut card| {
+                        card.unread = group.worktrees_unread;
                         card.origin = group.former.iter().find(|f| f.path == card.worktree.path);
                         card.branch = card
                             .origin
@@ -1363,6 +1367,7 @@ mod tests {
             Row::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                images_unread: false,
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
@@ -2130,6 +2135,7 @@ mod tests {
             Row::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                images_unread: false,
                 profile: None,
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
@@ -2699,6 +2705,7 @@ mod tests {
             Row::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                images_unread: false,
                 profile: None,
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
@@ -2791,6 +2798,7 @@ mod tests {
                 Row::Project(ProjectRow {
                     former: Vec::new(),
                     worktrees_unread: false,
+                    images_unread: false,
                     id: ProjectId("r".into()),
                     name: "omega".into(),
                     root: "/o".into(),

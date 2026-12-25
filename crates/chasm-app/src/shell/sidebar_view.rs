@@ -1904,6 +1904,7 @@ pub(super) mod tests {
         let mut rows = vec![Row::Project(ProjectRow {
             former: Vec::new(),
             worktrees_unread: false,
+            images_unread: false,
             profile: None,
             id: project.clone(),
             name: "acme".into(),
@@ -3057,6 +3058,7 @@ pub(super) mod tests {
             all_rows.push(Row::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                images_unread: false,
                 profile: None,
                 id: pid.clone(),
                 name: format!("proj-{i:02}"),

@@ -144,10 +144,11 @@ pub enum GlobalMsg {
     Unreadable(ProjectId),
     /// One project's stored row changed (e.g. its custom display name).
     RereadProject(ProjectId),
-    /// The images found in a project's repository.
+    /// The images found in a project's repository; `None` if it couldn't be
+    /// searched, which leaves those known.
     Images {
         project: ProjectId,
-        images: Vec<ProjectImage>,
+        images: Option<Vec<ProjectImage>>,
     },
     /// What the daemon row reports of chasmd itself may have changed.
     Daemon,
@@ -789,6 +790,8 @@ impl Actor {
                 for mut row in rows {
                     self.set_github(&mut row);
                     row.worktrees_unread = true;
+                    // A folder project's are never looked for.
+                    row.images_unread = row.kind.is_git();
                     let (id, root) = (row.id.clone(), row.root.clone());
                     self.index.projects.insert(row.id.clone(), row);
                     // A registered project is read whatever else is listed;

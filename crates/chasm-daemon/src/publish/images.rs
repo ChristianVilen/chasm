@@ -31,18 +31,17 @@ pub(super) fn spawn(tools: Tools, global: Sender<GlobalMsg>) -> Sender<Checkout>
             if read.get(&checkout.project) == Some(&checkout) {
                 continue;
             }
-            match chasm_catalog::images::images(&tools, &checkout.root, &checkout.name) {
-                Ok(found) => {
-                    let images = found.into_iter().map(row).collect();
-                    let project = checkout.project.clone();
-                    if global.send(GlobalMsg::Images { project, images }).is_err() {
-                        return;
-                    }
-                }
-                Err(e) => eprintln!(
-                    "chasmd: cannot look for images in {}: {e}",
-                    checkout.root.display()
-                ),
+            let found = chasm_catalog::images::images(&tools, &checkout.root, &checkout.name)
+                .inspect_err(|e| {
+                    eprintln!(
+                        "chasmd: cannot look for images in {}: {e}",
+                        checkout.root.display()
+                    )
+                });
+            let images = (found.ok()).map(|found| found.into_iter().map(row).collect());
+            let project = checkout.project.clone();
+            if global.send(GlobalMsg::Images { project, images }).is_err() {
+                return;
             }
             read.insert(checkout.project.clone(), checkout);
         }

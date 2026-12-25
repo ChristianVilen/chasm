@@ -1330,6 +1330,7 @@ pub(crate) mod tests {
         Row::Project(ProjectRow {
             former: Vec::new(),
             worktrees_unread: false,
+            images_unread: false,
             profile: None,
             id: ProjectId(id.into()),
             name: name.into(),

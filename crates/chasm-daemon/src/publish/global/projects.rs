@@ -41,6 +41,7 @@ impl Actor {
         // Read after the row, on a thread of their own.
         if let Some(old) = &old_row {
             row.images.clone_from(&old.images);
+            row.images_unread = old.images_unread && row.kind.is_git();
         }
         let old_paths: BTreeSet<String> = (self.index.worktrees.keys())
             .filter(|(p, _)| *p == row.id)
@@ -168,6 +169,7 @@ impl Actor {
         row.former.clone_from(&known.former);
         row.images.clone_from(&known.images);
         row.worktrees_unread = known.worktrees_unread;
+        row.images_unread = known.images_unread;
         if *known == row {
             return None;
         }
@@ -190,18 +192,23 @@ impl Actor {
     /// nothing more is to come.
     pub(super) fn unreadable(&mut self, id: &ProjectId) {
         if let Some(row) = self.index.projects.get_mut(id)
-            && std::mem::take(&mut row.worktrees_unread)
+            && (row.worktrees_unread || row.images_unread)
         {
+            row.worktrees_unread = false;
+            row.images_unread = false;
             let op = Op::Upsert(Box::new(Row::Project(row.clone())));
             self.push(vec![op]);
         }
     }
 
-    pub(super) fn images(&mut self, project: &ProjectId, images: Vec<ProjectImage>) {
+    pub(super) fn images(&mut self, project: &ProjectId, images: Option<Vec<ProjectImage>>) {
         if let Some(row) = self.index.projects.get_mut(project)
-            && row.images != images
+            && (row.images_unread || images.as_ref().is_some_and(|i| row.images != *i))
         {
-            row.images = images;
+            row.images_unread = false;
+            if let Some(images) = images {
+                row.images = images;
+            }
             let op = Op::Upsert(Box::new(Row::Project(row.clone())));
             self.push(vec![op]);
         }
