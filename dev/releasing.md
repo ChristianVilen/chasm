@@ -148,7 +148,7 @@ it is pushed, merge the release into `main` in the main checkout and push
 that, then delete the release branch and remove the release checkout:
 
 ```sh
-git merge --no-edit vX.Y.Z && git push origin main
+git merge -m "release vX.Y.Z" vX.Y.Z && git push origin main
 git push origin --delete release-vX.Y.Z
 git worktree remove ../chasm__worktrees/release-vX.Y.Z
 ```

@@ -106,7 +106,7 @@ if [[ -n "$branch" ]]; then
 else
   echo "  git push origin $tag"
   echo "then, in the main checkout, merge it into main and push that:"
-  echo "  git merge --no-edit $tag && git push origin main"
+  echo "  git merge -m \"release $tag\" $tag && git push origin main"
 fi
 echo "The tag starts the three platform runs; publication follows by itself."
 echo "To be woken when they fail or have all passed, once the tag is pushed:"
