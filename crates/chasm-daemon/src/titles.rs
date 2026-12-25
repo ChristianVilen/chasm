@@ -412,6 +412,8 @@ pub(crate) fn ask(
         run.stop_at_cap();
         run.kill_group_at_exit();
     }
+    #[cfg(test)]
+    let timeout = test_limit::started(timeout);
     let status = run
         .wait_until(timeout, stop)
         .map_err(|e| AskError::Failed(e.to_string()))?;
@@ -436,6 +438,37 @@ pub(crate) fn ask(
             eof: false,
         }),
         None => Err(AskError::TimedOut),
+    }
+}
+
+/// Lets a test decide when a started program's time runs out, so that how
+/// fast the machine starts programs doesn't.
+#[cfg(test)]
+pub(crate) mod test_limit {
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    type Limit = Box<dyn FnMut(Duration) -> Duration>;
+
+    thread_local! {
+        static LIMIT: RefCell<Option<Limit>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `f`, asking `limit` about each program that a check or a
+    /// one-shot call starts on this thread: given the time the program has
+    /// left, how long it gets.
+    pub(crate) fn with<R>(
+        limit: impl FnMut(Duration) -> Duration + 'static,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        LIMIT.set(Some(Box::new(limit)));
+        let out = f();
+        LIMIT.set(None);
+        out
+    }
+
+    pub(crate) fn started(left: Duration) -> Duration {
+        LIMIT.with_borrow_mut(|limit| limit.as_mut().map_or(left, |limit| limit(left)))
     }
 }
 

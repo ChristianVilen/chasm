@@ -484,6 +484,8 @@ fn lookup(
     run.kill_group_at_exit();
     // Starting may have taken a while.
     let timeout = deadline.saturating_duration_since(Instant::now());
+    #[cfg(test)]
+    let timeout = crate::titles::test_limit::started(timeout);
     let status = run
         .wait_until(timeout, cancel)
         .map_err(|e| Some(failed(WatchStage::Lookup {}, format!("{name}: {e}"))))?;
@@ -1251,6 +1253,37 @@ mod tests {
         false
     }
 
+    /// Runs `check`, whose time runs out as soon as the program it starts
+    /// after `before` others has written a pid to the file `pid`. However
+    /// slowly programs start, that one hangs when the time is up. The
+    /// outcome, and how long the check took to end after that.
+    fn timed_out(check: &Check, before: usize, pid: PathBuf) -> (Option<Outcome>, Duration) {
+        let deadline = Instant::now() + DEADLINE;
+        let up = std::rc::Rc::new(std::cell::Cell::new(None));
+        let mut started = 0;
+        let limit = {
+            let up = up.clone();
+            move |left: Duration| {
+                assert!(left <= DEADLINE, "{left:?} is more than the check has");
+                started += 1;
+                if started <= before {
+                    return left;
+                }
+                while !std::fs::read_to_string(&pid).is_ok_and(|pid| pid.ends_with('\n')) {
+                    assert!(Instant::now() < deadline, "the program didn't start");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                up.set(Some(Instant::now()));
+                Duration::from_millis(1)
+            }
+        };
+        let out = crate::titles::test_limit::with(limit, || {
+            super::check(check, deadline, &AtomicBool::new(false))
+        });
+        let up = up.get().expect("the program never started");
+        (out, up.elapsed())
+    }
+
     #[test]
     fn a_hanging_source_times_out_with_its_descendants_killed() {
         let f = Fixture::new();
@@ -1260,14 +1293,9 @@ mod tests {
             &format!("sleep 300 & echo $! > '{}'; wait", pid.display()),
         );
         let check = f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN));
-        let start = Instant::now();
-        let out = super::check(
-            &check,
-            Instant::now() + Duration::from_secs(2),
-            &AtomicBool::new(false),
-        );
+        let (out, took) = timed_out(&check, 0, pid);
         assert_eq!(out, Some(Outcome::TimedOut(WatchStage::Lookup {})));
-        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(took < Duration::from_secs(10), "{took:?}");
         assert!(wait_dead(&f.read("child.pid")), "descendant survived");
     }
 
@@ -1301,11 +1329,8 @@ mod tests {
         let exe = f.feed("issues", &feed2());
         let judge = f.judge("sleep 300");
         let check = f.check(vec![(source("issues"), exe)], judge);
-        let out = super::check(
-            &check,
-            Instant::now() + Duration::from_secs(2),
-            &AtomicBool::new(false),
-        );
+        // The lookup runs first.
+        let (out, _) = timed_out(&check, 1, f.path("judge.log.pid"));
         assert_eq!(out, Some(Outcome::TimedOut(WatchStage::Model {})));
         assert!(wait_dead(&f.read("judge.log.pid")));
     }
