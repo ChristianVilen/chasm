@@ -554,6 +554,32 @@ fn close_plan(
     }
 }
 
+/// Whether a SIGSTOP sent to `pid` has taken effect. `kill` returns before
+/// it has: until the thread that takes the signal is scheduled, the others
+/// go on running, and each stops only on its way out of the kernel.
+fn all_threads_stopped(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    return fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .all(|task| {
+            // The state follows the name, which is in parentheses. A thread
+            // that ended meanwhile was still running.
+            fs::read_to_string(task.unwrap().path().join("stat")).is_ok_and(|stat| {
+                stat.rsplit_once(')')
+                    .is_some_and(|(_, rest)| rest.trim_start().starts_with('T'))
+            })
+        });
+    #[cfg(not(target_os = "linux"))]
+    {
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "state=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        assert!(ps.status.success(), "no process {pid}");
+        ps.stdout.trim_ascii_start().starts_with(b"T")
+    }
+}
+
 fn project_close_rechecks_second_approval(queued: bool) {
     use chasm_client::View;
     use chasm_protocol::Topic;
@@ -608,7 +634,9 @@ fn project_close_rechecks_second_approval(queued: bool) {
         let pid = chasm_run::sample::proc(child.pid).unwrap().ppid;
         assert!(pid > 1);
         assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
-        Paused(pid)
+        let paused = Paused(pid);
+        wait_until("the shim to stop", || all_threads_stopped(pid));
+        paused
     });
     done(app.act(Action::Approve {
         session,
