@@ -1345,6 +1345,21 @@ pub fn complete_path(query: &str) -> Option<String> {
     (done != query).then_some(done)
 }
 
+/// `query`, a typed path, completed to `dir` and a separator, if `dir` is
+/// further along it. What was typed stays as it is, a leading `~` too.
+fn complete_to(query: &str, dir: &str, home: Option<&Path>) -> Option<String> {
+    let query = query.trim_start();
+    let typed = match (query.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.starts_with(std::path::is_separator) => {
+            format!("{}{rest}", crate::paths::trim_dir(&home.to_string_lossy()))
+        }
+        _ => query.to_owned(),
+    };
+    let separator = typed.chars().rfind(|&c| std::path::is_separator(c))?;
+    let rest = dir.strip_prefix(&typed).filter(|rest| !rest.is_empty())?;
+    Some(format!("{query}{rest}{separator}"))
+}
+
 /// The rows that match `query`, by index, in order: each of its words is
 /// somewhere in a row's project, branch, tab name or path, in any case.
 pub fn filter(rows: &[Row], query: &str) -> Vec<usize> {
@@ -2445,9 +2460,23 @@ impl Chooser {
         cx.notify();
     }
 
-    /// Completes a typed path, as a shell's ⇥ does. The directory is read
-    /// off the UI thread; typed on meanwhile, or once a project is being
-    /// made, the query keeps what it has.
+    /// The query completed to the directory of the row highlighted, if that
+    /// is further along the path typed.
+    fn completed_to_selected(&self, query: &str, remote: bool) -> Option<String> {
+        let row = self.rows.get(*self.shown.get(self.selected)?)?;
+        let dir = match &row.target {
+            Target::OpenRepo(path) => path,
+            Target::NewShell(worktree) => &worktree.path,
+            _ => return None,
+        };
+        let home = crate::paths::home_dir().filter(|_| !remote);
+        complete_to(query, dir, home.as_deref())
+    }
+
+    /// Completes a typed path: as a shell's ⇥ does, and to the row
+    /// highlighted where that gets no further or the user moved to it. The
+    /// directory is read off the UI thread; typed on meanwhile, or once a
+    /// project is being made, the query keeps what it has.
     fn complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self.picker.as_ref() else {
             return;
@@ -2456,6 +2485,12 @@ impl Chooser {
             return;
         }
         let query = self.query.read(cx).text().to_owned();
+        let to_row = self.completed_to_selected(&query, picker.remote.is_some());
+        let moved = self.selected != self.best;
+        let pick = move |shared: Option<String>| match moved {
+            true => to_row.or(shared),
+            false => shared.or(to_row),
+        };
         if let Some(remote) = picker.remote.as_ref() {
             let target_dir = remote_query_dir(query.trim());
             let browsed = remote.browsed.as_ref().and_then(|cache| {
@@ -2468,7 +2503,7 @@ impl Chooser {
                     .ok()
                     .map(|(_, p, e)| (cache.requested.clone(), p.clone(), e.clone()))
             });
-            if let Some(done) = remote_complete_from_entries(&query, browsed.as_ref()) {
+            if let Some(done) = pick(remote_complete_from_entries(&query, browsed.as_ref())) {
                 self.query.update(cx, |editor, cx| {
                     editor.replace_all(&done, cx);
                     editor.select_range(done.len()..done.len(), cx);
@@ -2482,7 +2517,7 @@ impl Chooser {
             async move { complete_path(&query) }
         });
         self.completing = Some(cx.spawn_in(window, async move |this, cx| {
-            let Some(done) = read.await else {
+            let Some(done) = pick(read.await) else {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
@@ -4282,6 +4317,54 @@ mod tests {
         );
         assert_eq!(complete_path(&format!("{root}/x")), None);
         assert_eq!(complete_path("checkle"), None);
+    }
+
+    #[test]
+    fn a_path_completes_to_a_directory_further_along_it() {
+        let home = Some(Path::new("/home/dev"));
+        let to = |query: &str, dir: &str| complete_to(query, dir, home);
+        let done = Some("/home/dev/todoapp/".to_owned());
+        assert_eq!(to("/home/dev/", "/home/dev/todoapp"), done);
+        assert_eq!(to("/home/dev/to", "/home/dev/todoapp"), done);
+        assert_eq!(to("~/to", "/home/dev/todoapp"), Some("~/todoapp/".into()));
+        // The directory typed, one beside it and a name lead nowhere.
+        assert_eq!(to("/home/dev/", "/home/dev"), None);
+        assert_eq!(to("/home/dev/x", "/home/dev/todoapp"), None);
+        assert_eq!(to("todo", "/home/dev/todoapp"), None);
+    }
+
+    #[gpui::test]
+    fn tab_completes_the_folder_highlighted_where_no_name_is_shared(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let (chooser, cx) = open_picker(cx);
+        let entry = |name: &str| chasm_protocol::DirectoryEntry {
+            name: name.into(),
+            path: format!("/home/dev/{name}"),
+        };
+        chooser.update_in(cx, |c, window, cx| {
+            c.picker.as_mut().unwrap().remote = Some(RemoteBrowse {
+                server_id: crate::hosts::ServerId::parse("srv-build").ok(),
+                host_name: "build".into(),
+                browsed: Some(RemoteBrowseCache {
+                    requested: "/home/dev".into(),
+                    result: Ok((
+                        "/home/dev".into(),
+                        Some("/home".into()),
+                        vec![entry("projects"), entry("todoapp")],
+                    )),
+                }),
+                browse_req: None,
+                validate_req: None,
+                validated: None,
+            });
+            c.query.update(cx, |q, cx| q.replace_all("/home/dev/", cx));
+            c.refilter(cx);
+            c.selected = (c.shown.iter())
+                .position(|&ix| c.rows[ix].title == "todoapp")
+                .unwrap();
+            c.complete(window, cx);
+            assert_eq!(c.query.read(cx).text(), "/home/dev/todoapp/");
+        });
     }
 
     /// A hub that never connects, and the picker's bindings.
