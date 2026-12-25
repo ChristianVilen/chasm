@@ -20,7 +20,9 @@
 //! terminal's commands are every member of its run but its shells waiting
 //! at a prompt (its own, one started in it and their prompts' workers),
 //! wherever they work, short of prompt helpers ([`prompt_helper`]) and the
-//! command asking ([`asking`]). The
+//! command asking ([`asking`]). An agent's tasks leave out that command
+//! likewise ([`asking_task`]): Claude lists even a foreground one as a task
+//! once it has run about 3 s. The
 //! token a client passes back is [`RemoveToken`]: the git token with only
 //! those other processes, and the agents and terminals shown. So a
 //! process of chasm's left after they are stopped is new to the check
@@ -38,10 +40,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_model::{SessionId, TerminalId, TurnState};
+use chasm_model::{
+    ItemBody, SessionId, TaskId, TaskKind, TaskState, TaskStatus, TerminalId, TurnState,
+};
 use chasm_protocol::{
-    Action, Hold, MergeEvidence, PrHead, PrState, ProjectId, UnpushedCommit, WorktreeAgent,
-    WorktreeAgentState, WorktreeInspection, WorktreeProcess, WorktreeTerminal, WorktreeUpstream,
+    Action, Hold, JobOwner, MergeEvidence, PrHead, PrState, ProjectId, UnpushedCommit,
+    WorktreeAgent, WorktreeAgentState, WorktreeInspection, WorktreeProcess, WorktreeTerminal,
+    WorktreeUpstream,
 };
 use chasm_run::session_dir::{self, CHILD, ChildInfo};
 use chasm_run::{procs, run_dir, sample};
@@ -51,6 +56,7 @@ use chasm_worktree::{FailKind, StepError, Token};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
+use crate::jobs::classify;
 use crate::publish::global::GlobalMsg;
 use crate::{Shared, disposition, layout, now_ms, seal, stop, terminal};
 
@@ -161,7 +167,8 @@ pub(crate) struct RemoveToken {
     /// start time.
     pub terminals: Vec<(TerminalId, Vec<(i32, u64)>)>,
     /// Who asked for the inspection. The removal's own checks leave it out
-    /// of what its terminal runs too, so they compare like with like.
+    /// of what its terminal or agent runs too, so they compare like with
+    /// like.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<Caller>,
 }
@@ -267,7 +274,7 @@ fn inventory(db: &Connection, path: &Path) -> rusqlite::Result<Inventory> {
 /// Who a run's processes belong to.
 #[derive(Clone, Copy)]
 enum Owner {
-    Agent,
+    Agent(SessionId),
     /// A terminal; `true` for its shell itself.
     Terminal(TerminalId, bool),
 }
@@ -302,7 +309,8 @@ fn members_of(shared: &Shared, inv: &Inventory) -> (HashMap<i32, Owner>, bool) {
     };
     for agent in &inv.agents {
         if let Some(run) = &agent.last_run {
-            add(agent.session.to_string(), run, false, &|_| Owner::Agent);
+            let session = agent.session;
+            add(session.to_string(), run, false, &|_| Owner::Agent(session));
         }
     }
     for term in &inv.terminals {
@@ -473,9 +481,9 @@ fn prompt_helper(name: &str) -> bool {
     })
 }
 
-/// `caller` and its ancestors in the terminal it runs in, by pid: the
-/// command that asks isn't work that removing the worktree interrupts.
-/// Empty if it is gone or runs in none of the terminals `owners` has.
+/// `caller` and its ancestors in the terminal or agent it runs in, by pid:
+/// the command that asks isn't work that removing the worktree interrupts.
+/// Empty if it is gone or `owners` doesn't have it.
 fn asking(caller: Option<Caller>, owners: &HashMap<i32, Owner>) -> HashSet<i32> {
     asking_in(caller, owners, |pid| {
         sample::proc(pid).map(|p| (p.ppid, p.start_us))
@@ -489,24 +497,66 @@ fn asking_in(
     read: impl Fn(i32) -> Option<(i32, u64)>,
 ) -> HashSet<i32> {
     let mut found = HashSet::new();
-    let terminal = |pid| match owners.get(&pid) {
-        Some(Owner::Terminal(id, _)) => Some(*id),
-        _ => None,
+    let home_of = |pid| {
+        owners.get(&pid).map(|owner| match owner {
+            Owner::Agent(session) => JobOwner::Agent { session: *session },
+            Owner::Terminal(terminal, _) => JobOwner::Terminal {
+                terminal: *terminal,
+            },
+        })
     };
     let Some((mut pid, start_us)) = caller else {
         return found;
     };
-    let Some(home) = terminal(pid) else {
+    let Some(home) = home_of(pid) else {
         return found;
     };
     if read(pid).is_none_or(|(_, start)| start != start_us) {
         return found;
     }
-    while terminal(pid) == Some(home) && found.insert(pid) {
+    while home_of(pid).as_ref() == Some(&home) && found.insert(pid) {
         let Some((parent, _)) = read(pid) else { break };
         pid = parent;
     }
     found
+}
+
+/// Which of `tasks`, those of `session`'s agent, is the command the
+/// processes `asking` are part of: the only running one whose tool call ran
+/// what one of them runs. With two alike, one may be other work, so neither.
+fn asking_task(
+    shared: &Shared,
+    session: SessionId,
+    tasks: &[TaskState],
+    asking: &HashSet<i32>,
+) -> Result<Option<TaskId>, String> {
+    let Ok(mut args) = sample::ArgsReader::new() else {
+        return Ok(None);
+    };
+    let commands: HashSet<String> = (asking.iter())
+        .filter_map(|&pid| args.args(pid))
+        .map(|args| classify::whole_command(&args))
+        .collect();
+    let mut found = None;
+    for task in tasks {
+        if task.status != TaskStatus::Running || task.kind != TaskKind::Bash {
+            continue;
+        }
+        let Some(item) = task.item.clone() else {
+            continue;
+        };
+        let item = shared.engine().item(&session.to_string(), item)?;
+        let Some(ItemBody::ToolCall { input, .. }) = item.map(|i| i.body) else {
+            continue;
+        };
+        let ran = input["command"].as_str().map(classify::one_line);
+        if ran.is_some_and(|ran| commands.contains(&ran))
+            && found.replace(task.id.clone()).is_some()
+        {
+            return Ok(None);
+        }
+    }
+    Ok(found)
 }
 
 /// What chasm has in the worktree at `path`, without the command `caller`
@@ -521,6 +571,10 @@ pub(crate) fn chasm_in(
         .map_err(|e| e.to_string())?;
     let (owners, members_complete) = members_of(shared, &inv);
     let asking = asking(caller, &owners);
+    let asking_agent = match caller.and_then(|(pid, _)| owners.get(&pid)) {
+        Some(Owner::Agent(session)) if !asking.is_empty() => Some(*session),
+        _ => None,
+    };
     let mut agents = Vec::new();
     // Each agent's queued prompts, by the action that queued them.
     let mut queues = Vec::new();
@@ -545,10 +599,15 @@ pub(crate) fn chasm_in(
         } else {
             WorktreeAgentState::Idle {}
         };
+        let own = match asking_agent == Some(agent.session) {
+            true => asking_task(shared, agent.session, &live.tasks, &asking)
+                .map_err(|e| format!("cannot read agent {}: {e}", agent.session))?,
+            false => None,
+        };
         let tasks = live
             .tasks
             .iter()
-            .filter(|t| t.status == chasm_model::TaskStatus::Running)
+            .filter(|t| t.status == TaskStatus::Running && Some(&t.id) != own.as_ref())
             .map(|t| t.description.clone())
             .collect();
         agents.push(WorktreeAgent {
@@ -596,7 +655,7 @@ pub(crate) fn chasm_in(
         let mut prompt = || {
             (args.as_mut())
                 .and_then(|r| r.args(pid))
-                .is_some_and(|a| crate::jobs::classify::interactive(&a))
+                .is_some_and(|a| classify::interactive(&a))
         };
         if is_shell(&process.name) && (shell || prompt()) {
             continue;
@@ -1342,23 +1401,26 @@ mod tests {
     }
 
     #[test]
-    fn the_asking_command_is_itself_and_its_ancestors_in_its_terminal() {
+    fn the_asking_command_is_itself_and_its_ancestors_in_its_terminal_or_agent() {
         let id = || TerminalId(ulid::Ulid::generate());
         let (mine, other) = (id(), id());
+        let agent = SessionId(ulid::Ulid::generate());
         // Shell 10 runs make 11, which runs chasm 12 and sleep 13; 20 is
-        // another terminal's, 1 no one's.
+        // another terminal's, 1 no one's. Agent 30 runs chasm 31.
         let owners = HashMap::from([
             (10, Owner::Terminal(mine, true)),
             (11, Owner::Terminal(mine, false)),
             (12, Owner::Terminal(mine, false)),
             (13, Owner::Terminal(mine, false)),
             (20, Owner::Terminal(other, false)),
-            (30, Owner::Agent),
+            (30, Owner::Agent(agent)),
+            (31, Owner::Agent(agent)),
         ]);
         let read = |pid| {
             let parent = match pid {
                 12 | 13 => 11,
                 11 => 10,
+                31 => 30,
                 _ => 1,
             };
             Some((parent, 7))
@@ -1366,7 +1428,7 @@ mod tests {
         let asking = |caller| asking_in(caller, &owners, read);
         assert_eq!(asking(Some((12, 7))), HashSet::from([10, 11, 12]));
         assert_eq!(asking(Some((12, 8))), HashSet::new(), "a reused pid");
-        assert_eq!(asking(Some((30, 7))), HashSet::new(), "an agent's");
+        assert_eq!(asking(Some((31, 7))), HashSet::from([30, 31]));
         assert_eq!(asking(Some((99, 7))), HashSet::new(), "outside chasm");
         assert_eq!(asking(None), HashSet::new());
     }

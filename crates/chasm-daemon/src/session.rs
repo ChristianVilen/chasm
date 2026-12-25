@@ -173,6 +173,7 @@ enum Msg {
         reply: Sender<Result<Vec<(ItemSeq, Item)>, String>>,
     },
     UserMessages(Sender<Result<Vec<Item>, String>>),
+    Item(chasm_model::ItemId, Sender<Result<Option<Item>, String>>),
     Live(Sender<Result<Snapshot, String>>),
     /// Decode every run whose end is recorded, report the facts, answer
     /// whether the decoding failed, and exit if nothing keeps the actor.
@@ -721,6 +722,15 @@ impl Engine {
     /// reading the rest of it.
     pub(crate) fn user_messages(&self, session: &str) -> Result<Vec<Item>, String> {
         self.ask(session, Msg::UserMessages)?
+    }
+
+    /// The session's item `id`, in flight or committed.
+    pub(crate) fn item(
+        &self,
+        session: &str,
+        id: chasm_model::ItemId,
+    ) -> Result<Option<Item>, String> {
+        self.ask(session, |reply| Msg::Item(id, reply))?
     }
 
     /// Projects every run of the session whose end is recorded and reports
@@ -1403,6 +1413,13 @@ impl Actor {
             }
             Msg::UserMessages(reply) => {
                 let _ = reply.send(self.user_messages());
+            }
+            Msg::Item(id, reply) => {
+                let item = self.catch_up().and_then(|()| {
+                    let (_, items) = self.split().ok_or("its cache can't be read")?;
+                    Ok(items.item(&id)?.map(std::borrow::Cow::into_owned))
+                });
+                let _ = reply.send(item);
             }
             Msg::Mcp(run, servers) => self.publish.mcp = Some((run, servers)),
             Msg::Live(reply) => {

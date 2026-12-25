@@ -497,11 +497,26 @@ pub(crate) fn stray_seeds(
 /// Longest characters a command keeps.
 const COMMAND_CHARS: usize = 200;
 
+/// The command a process runs, as [`whole_command`] has it, cut after
+/// [`COMMAND_CHARS`].
+pub(crate) fn command_line(args: &[String]) -> String {
+    let line = whole_command(args);
+    match line.char_indices().nth(COMMAND_CHARS) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line,
+    }
+}
+
+/// `command` on one line: its line breaks and runs of whitespace collapse
+/// to spaces.
+pub(crate) fn one_line(command: &str) -> String {
+    command.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The command a process runs, as the user would type it: a shell's `-c`
 /// script, a Claude tool call's command without the shell setup Claude
-/// wraps it in, or the program's name and its arguments. It reads on one
-/// line: a script's line breaks and runs of whitespace collapse to spaces.
-pub(crate) fn command_line(args: &[String]) -> String {
+/// wraps it in, or the program's name and its arguments, on [`one_line`].
+pub(crate) fn whole_command(args: &[String]) -> String {
     let program = args.first().map_or("", |a| basename(a));
     let line = match args {
         [_, flag, script, ..] if is_shell(program) && is_c_flag(flag) => {
@@ -517,11 +532,7 @@ pub(crate) fn command_line(args: &[String]) -> String {
             line
         }
     };
-    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(COMMAND_CHARS) {
-        Some((at, _)) => format!("{}…", &line[..at]),
-        None => line,
-    }
+    one_line(&line)
 }
 
 /// The program a process runs, by name: a script's for an interpreter,
@@ -567,8 +578,8 @@ fn claude_command(script: &str) -> Option<String> {
         let end = rest.find('\'')?;
         out.push_str(&rest[..end]);
         rest = &rest[end + 1..];
-        // `'\''` puts a quote inside the quotes.
-        match rest.strip_prefix("\\''") {
+        // `'"'"'` or `'\''` puts a quote inside the quotes.
+        match (rest.strip_prefix("\"'\"'")).or_else(|| rest.strip_prefix("\\''")) {
             Some(after) => {
                 out.push('\'');
                 rest = after;
@@ -1069,6 +1080,12 @@ mod tests {
         assert_eq!(
             command_line(&args(&["/opt/homebrew/bin/zsh", "-c", claude])),
             "pnpm dev --port 5173 && echo 'done'"
+        );
+        let quoted = "source /Users/me/.claude/shell-snapshots/snapshot-zsh-1-x.sh 2>/dev/null \
+            || true && eval 'echo '\"'\"'it is'\"'\"' done' && pwd -P >| /tmp/claude-1-cwd";
+        assert_eq!(
+            command_line(&args(&["/bin/zsh", "-c", quoted])),
+            "echo 'it is' done"
         );
         assert_eq!(
             command_line(&args(&["/bin/zsh", "-lc", "cargo test"])),

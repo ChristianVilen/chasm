@@ -2546,6 +2546,136 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
     assert!(Path::new(&path).exists());
 }
 
+/// A worktree with `agents` idle agents that answer prompts.
+fn with_responders(name: &str, agents: usize) -> (Fixture, App, Vec<SessionId>) {
+    let fx = Fixture::with_scripts(30_000, &vec!["### respond"; agents]);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create(name, false)));
+    let sessions = (0..agents)
+        .map(|_| {
+            match app.act(Action::NewSession {
+                parent: None,
+                harness: chasm_model::Harness::Claude,
+                cwd: fx.path(name).to_str().unwrap().to_owned(),
+                resume: None,
+                fork: false,
+                ask_approvals: false,
+            }) {
+                ActResult::Done {
+                    created: Some(Created::Session { session }),
+                    ..
+                } => session,
+                other => panic!("{other:?}"),
+            }
+        })
+        .collect();
+    (fx, app, sessions)
+}
+
+/// Has `session`'s agent run `sleep seconds` in a shell, by the fake's
+/// `how`, and waits for its task; the sleep's pid. No other process may
+/// sleep as long.
+fn sleeps(fx: &Fixture, app: &mut App, session: SessionId, how: &str, seconds: u32) -> i32 {
+    done(&app.act(Action::Send {
+        session,
+        text: format!("{how} sleep {seconds}; true"),
+        attachments: Vec::new(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    }));
+    let pid = std::cell::Cell::new(0);
+    wait_until("the agent's sleep", || {
+        pid.set(
+            *pids_running(&format!("sleep {seconds}"))
+                .first()
+                .unwrap_or(&0),
+        );
+        pid.get() != 0
+    });
+    let command = format!("sleep {seconds}; true");
+    wait_until("its task", || {
+        let live = fx.live.live_state(&session.to_string());
+        (live.tasks.iter()).any(|t| {
+            t.description == command
+                && t.status == chasm_model::TaskStatus::Running
+                && t.backgrounded == (how == "background")
+        })
+    });
+    pid.get()
+}
+
+/// The removal of `shown` as the process `asker` asks for it, having
+/// inspected the worktree before any of its agents had a task.
+fn asked_by(
+    asker: i32,
+    worktree: WorktreeRef,
+    shown: chasm_protocol::WorktreeInspection,
+) -> Action {
+    let mut token: serde_json::Value = serde_json::from_str(&shown.token.unwrap()).unwrap();
+    let start_us = chasm_run::sample::start_us(asker).unwrap();
+    token["caller"] = serde_json::json!([asker, start_us]);
+    for agent in token["agents"].as_array_mut().unwrap() {
+        agent["tasks"] = serde_json::json!([]);
+    }
+    Action::RemoveWorktree {
+        worktree,
+        token: token.to_string(),
+        delete_branch: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
+    }
+}
+
+/// Seconds to sleep that no other test, nor another run of this one, uses.
+fn own_seconds(n: u32) -> u32 {
+    std::process::id() * 10 + n
+}
+
+/// Claude lists a command as a task only once it has run a while, so the
+/// one that asks may be listed between the inspection and the removal.
+#[test]
+fn the_agents_command_that_asks_is_no_new_task() {
+    for (n, how) in [(1, "run"), (2, "background")] {
+        let (fx, mut app, agents) = with_responders("asks", 1);
+        let asker = sleeps(&fx, &mut app, agents[0], how, own_seconds(n));
+        let shown = inspect(&mut app, fx.worktree("asks"));
+        assert_eq!(shown.agents[0].tasks.len(), 1, "no one asks: {shown:?}");
+        removed(&app.act(asked_by(asker, fx.worktree("asks"), shown)));
+        assert!(!fx.path("asks").exists(), "{how}");
+    }
+}
+
+#[test]
+fn another_agents_command_is_a_new_task_even_in_the_foreground() {
+    let (fx, mut app, agents) = with_responders("two", 2);
+    let asker = sleeps(&fx, &mut app, agents[0], "background", own_seconds(3));
+    sleeps(&fx, &mut app, agents[1], "run", own_seconds(4));
+    let shown = inspect(&mut app, fx.worktree("two"));
+    let (changes, now) = changed(app.act(asked_by(asker, fx.worktree("two"), shown)));
+    assert_eq!(changes, ["an agent started a task"]);
+    let tasks: Vec<_> = now.agents.iter().flat_map(|a| &a.tasks).collect();
+    assert_eq!(tasks, [&format!("sleep {}; true", own_seconds(4))]);
+    assert!(!archived(&fx, agents[1]), "nothing was stopped");
+}
+
+#[test]
+fn what_else_the_asking_agent_runs_is_a_new_task() {
+    let (fx, mut app, agents) = with_responders("more", 1);
+    let asker = sleeps(&fx, &mut app, agents[0], "background", own_seconds(5));
+    sleeps(&fx, &mut app, agents[0], "background", own_seconds(6));
+    let shown = inspect(&mut app, fx.worktree("more"));
+    let (changes, now) = changed(app.act(asked_by(asker, fx.worktree("more"), shown)));
+    assert_eq!(changes, ["an agent started a task"]);
+    assert_eq!(
+        now.agents[0].tasks,
+        [format!("sleep {}; true", own_seconds(6))]
+    );
+    assert!(!archived(&fx, agents[0]), "nothing was stopped");
+}
+
 #[test]
 fn a_terminals_command_counts_wherever_it_works() {
     let fx = Fixture::new(30_000);

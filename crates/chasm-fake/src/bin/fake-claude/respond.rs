@@ -42,15 +42,18 @@
 //!   the context window.
 //! - `run COMMAND`: runs COMMAND in a shell as a Bash call that needs no
 //!   approval, shows its output, then completes. As claude's Bash calls
-//!   do, the shell runs in a session of its own.
+//!   do, the shell runs in a session of its own. Once it has run for
+//!   [`FOREGROUND_TASK`], or a file `task` is in `FAKE_CLAUDE_DIR`, which
+//!   it deletes, the call is a `local_bash` task in the foreground until
+//!   it ends, as claude's is.
 //! - `background COMMAND`: starts COMMAND likewise as a Bash call run in
 //!   the background, a `local_bash` task, and completes at once. A
 //!   `stop_task` control request for the task ends its session with
 //!   SIGTERM and reports the task stopped, as does closing stdin. Once COMMAND ends by itself
 //!   and no turn is open, a turn starts without a prompt, as claude's
 //!   does, to say so.
-//! - `land COMMAND`: writes a report, starts COMMAND as `background` does,
-//!   and once a file `went` is in `FAKE_CLAUDE_DIR`, which it deletes, or
+//! - `land COMMAND`: writes a report and starts COMMAND as `background`
+//!   does, both in one message, and once a file `went` is in `FAKE_CLAUDE_DIR`, which it deletes, or
 //!   COMMAND ended, says that it runs and completes. If COMMAND fails, the
 //!   turn that starts for its end runs it again likewise, without a report.
 //! - `think`: works through four Bash calls with thinking between them,
@@ -381,6 +384,10 @@ struct Agent<'a, W: Write> {
     /// task and whether it succeeded.
     ended: VecDeque<(String, bool)>,
 }
+
+/// How long a foreground Bash call runs before it is a task: claude 2.1's
+/// took 3.04 to 3.6 s.
+const FOREGROUND_TASK: Duration = Duration::from_secs(3);
 
 /// How long `/compact` takes.
 const COMPACT_PAUSE: std::time::Duration = std::time::Duration::from_millis(2_500);
@@ -999,7 +1006,7 @@ impl<W: Write> Agent<'_, W> {
                 let mut sh = std::process::Command::new("sh");
                 sh.args(["-c", command]).current_dir(&self.cwd);
                 chasm_core::os::detach(&mut sh);
-                let out = sh.output();
+                let out = self.foreground(sh, command, &tool);
                 let (text, error) = match out {
                     Ok(o) => (
                         String::from_utf8_lossy(&[o.stdout, o.stderr].concat())
@@ -1018,7 +1025,8 @@ impl<W: Write> Agent<'_, W> {
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
-                self.background(&command);
+                let tool = self.background_call(&command);
+                self.background(&tool, &command);
                 self.text("Started.");
                 self.success();
             }
@@ -1027,8 +1035,10 @@ impl<W: Write> Agent<'_, W> {
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
-                self.text("## Report\n\nFixed it; its test passes.");
-                self.land(command, "It runs in the background; nothing landed yet.");
+                let input = json!({"command": command, "run_in_background": true});
+                let report = "## Report\n\nFixed it; its test passes.";
+                let tool = self.text_and_tool_use(report, "Bash", input);
+                self.land(tool, command, "It runs in the background; nothing landed yet.");
             }
             "agents" => {
                 let mut specs: Vec<&str> = text.split_whitespace().skip(1).collect();
@@ -1518,6 +1528,21 @@ impl<W: Write> Agent<'_, W> {
         id
     }
 
+    /// One message with `text` and a tool call, a frame for each block as
+    /// claude sends them; returns the call's id.
+    fn text_and_tool_use(&mut self, text: &str, name: &str, input: Value) -> String {
+        let message = format!("msg_{}", self.next());
+        let tool = format!("toolu_{}", self.next());
+        let blocks = [
+            json!({"type": "text", "text": text}),
+            json!({"type": "tool_use", "id": tool, "name": name, "input": input}),
+        ];
+        for block in blocks {
+            self.assistant_frame(&message, json!([block]));
+        }
+        tool
+    }
+
     /// An assistant message with one tool call whose input streams in
     /// over `over`, in claude's frames, then the whole message; returns
     /// the call's id.
@@ -1701,10 +1726,61 @@ impl<W: Write> Agent<'_, W> {
         }
     }
 
-    /// Runs `command` in the background; returns its task.
-    fn background(&mut self, command: &str) -> String {
+    /// Runs `sh`, the Bash call `tool` of `command`, to its end, telling of
+    /// it as a task once it is one.
+    fn foreground(
+        &mut self,
+        mut sh: std::process::Command,
+        command: &str,
+        tool: &str,
+    ) -> std::io::Result<std::process::Output> {
+        let child = sh
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        let (tx, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(child.wait_with_output()));
+        let now =
+            std::env::var_os("FAKE_CLAUDE_DIR").map(|dir| std::path::Path::new(&dir).join("task"));
+        let started = Instant::now();
+        let mut task = None;
+        let out = loop {
+            match ended.recv_timeout(Duration::from_millis(10)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                out => break out.expect("the command's thread answers"),
+            }
+            if task.is_none()
+                && (started.elapsed() >= FOREGROUND_TASK
+                    || (now.as_ref()).is_some_and(|now| std::fs::remove_file(now).is_ok()))
+            {
+                let id = format!("b{}", self.next());
+                self.emit(json!({"type": "system", "subtype": "task_started",
+                    "task_id": id, "tool_use_id": tool, "description": command,
+                    "task_type": "local_bash", "is_backgrounded": false,
+                    "session_id": self.sid}));
+                task = Some(id);
+            }
+        };
+        if let Some(task) = task {
+            let ok = out.as_ref().is_ok_and(|out| out.status.success());
+            self.emit(json!({"type": "system", "subtype": "task_notification",
+                "task_id": task, "tool_use_id": tool,
+                "status": if ok { "completed" } else { "failed" },
+                "output_file": "", "summary": command, "session_id": self.sid}));
+        }
+        out
+    }
+
+    /// The call that runs `command` in the background; returns its id.
+    fn background_call(&mut self, command: &str) -> String {
         let input = json!({"command": command, "run_in_background": true});
-        let tool = self.tool_use("Bash", input);
+        self.tool_use("Bash", input)
+    }
+
+    /// Runs `command`, asked for by the call `tool`, in the background;
+    /// returns its task.
+    fn background(&mut self, tool: &str, command: &str) -> String {
         let mut sh = std::process::Command::new("sh");
         sh.args(["-c", command])
             .current_dir(&self.cwd)
@@ -1721,17 +1797,17 @@ impl<W: Write> Agent<'_, W> {
                     "task_type": "local_bash", "is_backgrounded": true,
                     "session_id": self.sid}));
                 let note = format!("Command running in background with ID: {task}.");
-                self.tool_result(&tool, &note, false);
+                self.tool_result(tool, &note, false);
             }
-            Err(e) => self.tool_result(&tool, &e.to_string(), true),
+            Err(e) => self.tool_result(tool, &e.to_string(), true),
         }
         task
     }
 
-    /// The part of a `land` turn that runs `command`, and its end, `last`
-    /// its last words.
-    fn land(&mut self, command: String, last: &str) {
-        let task = self.background(&command);
+    /// The part of a `land` turn that runs `command`, asked for by the call
+    /// `tool`, and its end, `last` its last words.
+    fn land(&mut self, tool: String, command: String, last: &str) {
+        let task = self.background(&tool, &command);
         let went =
             std::env::var_os("FAKE_CLAUDE_DIR").map(|dir| std::path::Path::new(&dir).join("went"));
         while !(went.as_ref()).is_some_and(|went| std::fs::remove_file(went).is_ok())
@@ -1823,7 +1899,8 @@ impl<W: Write> Agent<'_, W> {
             self.init();
             if !ok && let Some((_, command)) = self.landing.take_if(|(t, _)| *t == task) {
                 self.text("It failed, for no reason of mine.");
-                self.land(command, "It runs again; nothing landed yet.");
+                let tool = self.background_call(&command);
+                self.land(tool, command, "It runs again; nothing landed yet.");
                 continue;
             }
             let text = "The background command ended.";
@@ -2075,10 +2152,16 @@ impl<W: Write> Agent<'_, W> {
     }
 
     fn assistant(&mut self, content: Value) {
+        let id = format!("msg_{}", self.next());
+        self.assistant_frame(&id, content);
+    }
+
+    /// A frame of the assistant message `id`.
+    fn assistant_frame(&mut self, id: &str, content: Value) {
         let n = self.next();
         let usage = self.usage();
         let message = json!({"type": "assistant", "message": {
-            "model": self.model, "id": format!("msg_{n}"), "type": "message",
+            "model": self.model, "id": id, "type": "message",
             "role": "assistant", "content": content, "usage": usage,
         }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("msg_{n}-u")});
         self.record(&message);

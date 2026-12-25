@@ -1425,6 +1425,29 @@ fn a_worker_s_merge_is_reported_to_its_parent() {
     );
 }
 
+/// A worker's own merge, run in the foreground, is listed as a task of its
+/// just before the removal it asks for, which still goes ahead.
+#[test]
+fn a_foreground_merge_that_becomes_a_task_removes_its_worktree() {
+    let chasm = Chasm::start("merge-task", 2);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
+    let merge = format!(
+        "run touch fix; git add fix; git -c user.name=t -c user.email=t@t commit -q -m fix; \
+         '{}' worktree merge | while read -r line; do \
+         case $line in removing*) touch '{}/task';; esac; done",
+        support::chasm_bin().display(),
+        chasm.fake.path().display(),
+    );
+    let out = chasm
+        .command(&["agent", "new", "--branch", "kid", &merge])
+        .env("CHASM_SESSION", &ids(&chasm)[0])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let read = read_until(&chasm, "proj", "merged its worktree");
+    assert!(read.contains("worktree removed"), "{read}");
+}
+
 /// Waits in `pre_merge` for the test's `verdict`, having told the fake
 /// agent's `land` turn that the merge is under way.
 const JUDGED_MERGE: &str = r#"pre_merge:
@@ -1515,8 +1538,8 @@ const MERGED: &str = ") merged its worktree, sent through chasm.]";
 const FINISHED: &str = "[Agent kid finished its turn, sent through chasm.]";
 
 /// A merge run in the background lands once the turn that ran it ended:
-/// its report carries the report written before it and what followed, and
-/// that turn's own held report never comes.
+/// its report carries the report written in the message that ran it and
+/// what followed, and that turn's own held report never comes.
 #[test]
 fn a_background_merge_is_reported_once_with_the_workers_words() {
     let chasm = landing("land", 1, "", "");

@@ -117,7 +117,7 @@ impl Items<'_> {
         self.observed?.scope(scope)
     }
 
-    fn item(&self, id: &ItemId) -> Result<Option<Cow<'_, Item>>, String> {
+    pub(crate) fn item(&self, id: &ItemId) -> Result<Option<Cow<'_, Item>>, String> {
         if let Some((_, item)) = self.newer(id) {
             return Ok(Some(Cow::Borrowed(item)));
         }
