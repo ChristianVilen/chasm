@@ -32,9 +32,21 @@ fn alone(home: &Path, dir: &Path) -> Command {
     cmd
 }
 
+/// Gives `cmd` as long to look values up as a busy machine may need, rather
+/// than the moment a prompt can spare.
+fn patient(mut cmd: Command) -> Command {
+    cmd.env("CHASM_COMPLETE_WAIT_MS", "60000");
+    cmd
+}
+
 /// The values `cmd` offers for the last of `words`, each with its
 /// description, as fish reads them.
-fn described(mut cmd: Command, words: &[&str]) -> Vec<(String, String)> {
+fn described(cmd: Command, words: &[&str]) -> Vec<(String, String)> {
+    in_time(patient(cmd), words)
+}
+
+/// [`described`], in the time `cmd` allows.
+fn in_time(mut cmd: Command, words: &[&str]) -> Vec<(String, String)> {
     let out = cmd
         .env("COMPLETE", "fish")
         .args(["--", "chasm"])
@@ -168,7 +180,7 @@ fn bash_gets_what_it_replaces_quoted() {
     let (home, dir) = empty();
     std::fs::create_dir(dir.path().join("my app")).unwrap();
     let tab = |line: &str, words: &[&str], word: &str, kind: &str| {
-        let out = alone(home.path(), dir.path())
+        let out = patient(alone(home.path(), dir.path()))
             .env("COMPLETE", "bash")
             .env("_CHASM_LINE", line)
             .env("_CHASM_POINT", line.len().to_string())
@@ -229,8 +241,8 @@ fn a_chasmd_that_does_not_answer_is_given_up_on() {
     let chasm = Chasm::prepare("tab-mute", 0);
     let _mute = std::os::unix::net::UnixListener::bind(&chasm.socket).unwrap();
     let began = Instant::now();
-    let found = offered(chasm.command(&[]), &["agent", "read", ""]);
-    assert_eq!(found, Vec::<String>::new());
+    let found = in_time(chasm.command(&[]), &["agent", "read", ""]);
+    assert_eq!(found, Vec::new());
     assert!(
         began.elapsed() < Duration::from_secs(3),
         "{:?}",

@@ -34,6 +34,9 @@ pub use shell::ShellName;
 
 /// How long one Tab may spend looking values up.
 const WAIT: Duration = Duration::from_millis(500);
+/// Another [`WAIT`], in milliseconds, honoured only in a debug build: what is
+/// found then doesn't depend on how fast the machine is.
+const WAIT_ENV: &str = "CHASM_COMPLETE_WAIT_MS";
 /// The longest description, in characters.
 const HELP_MAX: usize = 70;
 /// The ID of the candidate that marks the word as a positional's, whether
@@ -166,9 +169,17 @@ impl Completer {
     }
 }
 
+/// [`WAIT`], or [`WAIT_ENV`]'s.
+fn wait() -> Duration {
+    (std::env::var(WAIT_ENV).ok())
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|ms| ms.parse().ok())
+        .map_or(WAIT, Duration::from_millis)
+}
+
 /// How long is left to look values up.
 fn left() -> Duration {
-    WAIT.saturating_sub(STARTED.elapsed())
+    wait().saturating_sub(STARTED.elapsed())
 }
 
 /// What `look` finds in the time left, on a thread of its own so that
