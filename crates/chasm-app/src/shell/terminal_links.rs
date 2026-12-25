@@ -213,7 +213,7 @@ impl Shell {
         worktree: Option<&WorktreeRef>,
         cx: &App,
     ) -> Option<(SessionId, String)> {
-        if cfg!(windows) {
+        if !browser::available() {
             return None;
         }
         let named = |session: SessionId| {
@@ -254,6 +254,25 @@ impl Shell {
             let shell = shell.read(cx);
             route(target, inverted, &shell.link_place(id, cx)).map(|r| r.hint())
         })
+    }
+
+    /// Goes to `url` in the browser of `session`, whose chat shows,
+    /// opening it if it is closed. The changes panel would hide it, so it
+    /// gives way.
+    pub(super) fn show_in_browser(
+        &mut self,
+        session: SessionId,
+        url: chasm_protocol::BrowserUrl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_changes(cx);
+        let open = chasm_protocol::OpenBrowser {
+            session,
+            split: None,
+            url: Some(url),
+        };
+        self.request_browser(&open, window, cx);
     }
 
     /// Opens the link terminal `id` was ⌘-clicked on, where its hint
@@ -298,12 +317,7 @@ impl Shell {
                 } else {
                     self.show(Selection::Agent(session), cx);
                 }
-                let open = chasm_protocol::OpenBrowser {
-                    session,
-                    split: None,
-                    url: Some(url),
-                };
-                self.request_browser(&open, window, cx);
+                self.show_in_browser(session, url, window, cx);
             }
             LinkRoute::System(url) => crate::dev_control::open_url(&url, cx),
             LinkRoute::Worktree { worktree, .. } => self.select_worktree(worktree, cx),

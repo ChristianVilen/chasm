@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use chasm_markup_view::{Disclosure, Fold, MarkupStyle, Part, Preview, SelectBody};
+use chasm_markup_view::{Disclosure, ExplicitLink, Fold, MarkupStyle, Part, Preview, SelectBody};
 use chasm_ui::inline_text::{Link, LinkAction};
 use gpui::{ImgResourceLoader, ObjectFit, Resource, WeakEntity, img};
 use markup::{Block, Length, Picture};
@@ -123,7 +123,11 @@ fn front_matter_end(lines: &[String]) -> Option<usize> {
 
 impl Rendered {
     /// A view of the file at `absolute`, its blocks yet to be read.
-    pub fn new(absolute: &Path, cx: &mut Context<ChangesView>) -> Self {
+    pub fn new(
+        absolute: &Path,
+        web_links: Option<ExplicitLink>,
+        cx: &mut Context<ChangesView>,
+    ) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         let selection = code_selection(&list, cx);
         QuoteUi::watch(&selection, |view| &mut view.quote, cx);
@@ -134,7 +138,7 @@ impl Rendered {
             texts: Vec::new(),
             list,
             selection,
-            style: file_style(absolute, &folds, cx),
+            style: file_style(absolute, &folds, web_links, cx),
             front_style: Rc::new(front_markup()),
             folds,
         }
@@ -142,8 +146,13 @@ impl Rendered {
 
     /// Rebuilds the cached Markdown style and find highlights for the active
     /// colour scheme without reloading file blocks or disturbing scroll state.
-    pub fn restyle(&mut self, absolute: &Path, cx: &mut Context<ChangesView>) {
-        self.style = file_style(absolute, &self.folds, cx);
+    pub fn restyle(
+        &mut self,
+        absolute: &Path,
+        web_links: Option<ExplicitLink>,
+        cx: &mut Context<ChangesView>,
+    ) {
+        self.style = file_style(absolute, &self.folds, web_links, cx);
         self.front_style = Rc::new(front_markup());
         style::refresh_found_colors(&self.selection, cx);
     }
@@ -370,9 +379,17 @@ fn slug(text: &str) -> String {
         .collect()
 }
 
-fn file_style(absolute: &Path, folds: &Folds, cx: &Context<ChangesView>) -> Rc<MarkupStyle> {
+fn file_style(
+    absolute: &Path,
+    folds: &Folds,
+    web_links: Option<ExplicitLink>,
+    cx: &Context<ChangesView>,
+) -> Rc<MarkupStyle> {
     let dir = absolute.parent().map(Path::to_path_buf).unwrap_or_default();
-    Rc::new(file_markup(dir, folds.clone(), cx.weak_entity()))
+    Rc::new(MarkupStyle {
+        web_link: web_links,
+        ..file_markup(dir, folds.clone(), cx.weak_entity())
+    })
 }
 
 /// The chat's Markdown, with links and images resolved from `dir`, the
@@ -484,6 +501,7 @@ fn link(target: &str, dir: &Path, panel: &WeakEntity<ChangesView>) -> Option<Lin
     if let Some(anchor) = target.strip_prefix('#') {
         let anchor = anchor.to_owned();
         return Some(Link::Action(Rc::new(LinkAction {
+            shift: false,
             target: shown,
             open: Box::new(move |_, cx| {
                 panel
@@ -500,6 +518,7 @@ fn link(target: &str, dir: &Path, panel: &WeakEntity<ChangesView>) -> Option<Lin
         return None;
     }
     Some(Link::Action(Rc::new(LinkAction {
+        shift: false,
         target: shown,
         open: Box::new(move |_, cx| {
             let Ok(meta) = std::fs::metadata(&path) else {
@@ -544,6 +563,7 @@ fn image(
     let revealed = path.clone();
     // Revealing an image that can't show must never launch it.
     let link = Link::Action(Rc::new(LinkAction {
+        shift: false,
         target: target.clone(),
         open: Box::new(move |_, cx| crate::shell::reveal(&revealed, cx)),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),

@@ -361,6 +361,8 @@ pub struct ChatView {
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
     markup_plain: Rc<MarkupStyle>,
+    /// For a plan awaiting approval, whose web links open with the system.
+    markup_plan: Rc<MarkupStyle>,
     /// The room the replies' tables have, which each list says before it
     /// draws a row, and how the user chose to see each.
     tables: chasm_markup_view::Tables,
@@ -371,6 +373,8 @@ pub struct ChatView {
     markup_thought_plain: Rc<MarkupStyle>,
     /// The workspace and optional source listing used by the markup styles.
     links_for: Option<file_links::LinkContext>,
+    /// Opens the web links the chat draws; without it the system does.
+    web_links: Option<chasm_markup_view::ExplicitLink>,
     /// The image files inline code and words of replies cite, as the
     /// markup styles link them.
     cited_images: Option<file_links::CitedImages>,
@@ -866,6 +870,7 @@ impl ChatView {
             swapped: std::cell::Cell::new(None),
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
+            markup_plan: Rc::new(style::chat_markup(true, zoom)),
             tables: chasm_markup_view::Tables::default(),
             reveals: reveal::Reveals::default(),
             #[cfg(test)]
@@ -881,6 +886,7 @@ impl ChatView {
             markup_thought: Rc::new(style::thought_markup(true, zoom)),
             markup_thought_plain: Rc::new(style::thought_markup(false, zoom)),
             links_for: None,
+            web_links: None,
             cited_images: None,
             zoom,
             mono: style::code_mono(),

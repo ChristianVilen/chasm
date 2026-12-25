@@ -997,14 +997,24 @@ static void die_with_parent(gpointer unused) {
         _exit(1);
 }
 
+static char *find_broadwayd(void) {
+    return g_file_test(CHASM_BROADWAYD, G_FILE_TEST_IS_EXECUTABLE)
+               ? g_strdup(CHASM_BROADWAYD)
+               : g_find_program_in_path("broadwayd");
+}
+
+// Before 2.52, WebKit's sandboxed web process opens a display of its own,
+// and the sandbox keeps it from the private one.
+static gboolean webkit_too_old(void) {
+    return webkit_get_major_version() * 1000 + webkit_get_minor_version() < 2052;
+}
+
 // Starts broadwayd on display :0 of the private XDG_RUNTIME_DIR, its web
 // side on a socket file there, and waits until GDK can connect. It is the
 // one beside the GTK 3 this was built with, or else the one on PATH.
 static void start_broadway(void) {
     const char *dir = g_getenv("XDG_RUNTIME_DIR");
-    g_autofree char *program = g_file_test(CHASM_BROADWAYD, G_FILE_TEST_IS_EXECUTABLE)
-                                   ? g_strdup(CHASM_BROADWAYD)
-                                   : g_find_program_in_path("broadwayd");
+    g_autofree char *program = find_broadwayd();
     if (!program)
         fatal("GTK 3's broadwayd is missing from " CHASM_BROADWAYD
               " and PATH (libgtk-3-bin on Ubuntu)");
@@ -1127,6 +1137,11 @@ int main(int argc, char **argv) {
         printf("chasm-webkit %s\n", CHASM_BUILD_ID);
         return 0;
     }
+    // Whether a page could show, without starting one.
+    if (argc == 2 && !strcmp(argv[1], "--check")) {
+        g_autofree char *broadwayd = find_broadwayd();
+        return webkit_too_old() || !broadwayd;
+    }
     if (fcntl(FD, F_SETFD, FD_CLOEXEC) < 0)
         return 2;
     signal(SIGPIPE, SIG_IGN);
@@ -1135,9 +1150,7 @@ int main(int argc, char **argv) {
     if (!build || strcmp(build, CHASM_BUILD_ID))
         fatal("the page helper is from another build of chasm; quit and reopen chasm");
     g_unsetenv("CHASM_WEBKIT_BUILD");
-    // Before 2.52, WebKit's sandboxed web process opens a display of its
-    // own, and the sandbox keeps it from the private one.
-    if (webkit_get_major_version() * 1000 + webkit_get_minor_version() < 2052) {
+    if (webkit_too_old()) {
         g_autofree char *message =
             g_strdup_printf("WebKitGTK %u.%u is too old; the page needs 2.52 or later",
                             webkit_get_major_version(), webkit_get_minor_version());

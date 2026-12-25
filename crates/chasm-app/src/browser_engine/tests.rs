@@ -274,6 +274,23 @@ fn browser_engine_runs_only_the_helper_beside_a_moved_app() {
 }
 
 #[test]
+fn a_helper_that_cannot_start_shows_no_pages() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let helper = |name: &str, script: &str| {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        path
+    };
+    // What the dynamic loader exits with when WebKitGTK is missing.
+    assert!(!passes_check(&helper("missing", "#!/bin/sh\nexit 127\n")));
+    assert!(!passes_check(&tmp.path().join("none")));
+    let checked = "#!/bin/sh\n[ \"$1\" = --check ]\n";
+    assert!(passes_check(&helper("fine", checked)));
+}
+
+#[test]
 fn browser_engine_startup_failures_say_why() {
     use std::io::Write;
     let tmp = tempfile::tempdir().unwrap();

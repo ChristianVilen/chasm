@@ -302,8 +302,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ChatView> {
+        let links = Self::web_links(super::web_links::LinkFrom::Chat(session), cx);
         let chat = cx.new(|cx| {
             let mut chat = ChatView::new(session, mode, window, cx);
+            chat.set_web_links(links);
             chat.resume_transcript(departure, unread);
             chat
         });

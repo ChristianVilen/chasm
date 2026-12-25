@@ -307,6 +307,7 @@ fn video_link(target: SharedString, path: PathBuf, chat: Option<WeakEntity<ChatV
     let tip: SharedString = path.display().to_string().into();
     let menu = chat.map(|chat| file_menu(chat, vec![path.clone()], None));
     Link::Action(Rc::new(LinkAction {
+        shift: false,
         target,
         open: Box::new(move |_, cx| video::open(&path, cx)),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
@@ -405,6 +406,7 @@ fn document_link(
         file_menu(chat, paths.collect(), None)
     });
     Link::Action(Rc::new(LinkAction {
+        shift: false,
         target,
         open: Box::new(move |window, cx| {
             let Some(path) = std::iter::once(&path)
@@ -464,6 +466,7 @@ fn image_link(
     let paths = std::iter::once(path.clone()).chain(fallback.clone());
     let menu = file_menu(chat.clone(), paths.collect(), None);
     Link::Action(Rc::new(LinkAction {
+        shift: false,
         target: target.clone(),
         open: Box::new(move |window, cx| {
             let Some(path) = std::iter::once(&path)
@@ -541,6 +544,7 @@ fn file_link(
     };
     let menu = (chat.clone()).map(|chat| file_menu(chat, vec![path.clone()], line));
     Link::Action(Rc::new(LinkAction {
+        shift: false,
         target,
         open: Box::new(move |window, cx| {
             let Some(viewable) = viewable(&path) else {
@@ -642,6 +646,25 @@ impl ChatView {
             .collect()
     }
 
+    /// Has `links` open the web links the chat draws. Set before the chat
+    /// first draws.
+    pub fn set_web_links(&mut self, links: ExplicitLink) {
+        self.web_links = Some(links);
+    }
+
+    /// The styles whose web links the app opens, and a plan's.
+    #[cfg(test)]
+    pub(crate) fn web_link_styles(&self) -> ([&MarkupStyle; 5], &MarkupStyle) {
+        let linked = [
+            &*self.markup,
+            &*self.markup_plain,
+            &*self.markup_thought,
+            &*self.markup_thought_plain,
+            &*self.markup_prompt,
+        ];
+        (linked, &self.markup_plan)
+    }
+
     /// The worktree the chat's session is in.
     pub(super) fn worktree(&self) -> Option<WorktreeRef> {
         (self.facts.as_ref())
@@ -715,6 +738,7 @@ impl ChatView {
             markup.file_links = links.clone();
             markup.link_card = Some(cards.clone());
             markup.explicit_link = Some(documents.clone());
+            markup.web_link = self.web_links.clone();
             markup.image = Some(images.clone());
             Rc::new(markup)
         };
@@ -725,10 +749,19 @@ impl ChatView {
         };
         self.markup = reply(style::chat_markup(true, self.zoom));
         self.markup_plain = reply(style::chat_markup(false, self.zoom));
+        self.markup_plan = Rc::new(MarkupStyle {
+            tables: Some(tables.clone()),
+            file_links: links.clone(),
+            link_card: Some(cards.clone()),
+            explicit_link: Some(documents.clone()),
+            image: Some(images.clone()),
+            ..style::chat_markup(true, self.zoom)
+        });
         self.markup_thought = styled(style::thought_markup(true, self.zoom));
         self.markup_thought_plain = styled(style::thought_markup(false, self.zoom));
         let mut prompt = style::prompt_markup(self.zoom);
         prompt.image = Some(images);
+        prompt.web_link = self.web_links.clone();
         self.markup_prompt = Rc::new(prompt);
         true
     }
@@ -899,6 +932,7 @@ fn indexed_link(
     let me = me.clone();
     let tip = edit_tip(&shown);
     Some(Link::Action(Rc::new(LinkAction {
+        shift: false,
         target: shown,
         open: Box::new(move |window, cx| {
             if edit_click(window, cx) {

@@ -74,6 +74,7 @@ pub(in crate::chat) fn previews(
         let target = gpui::SharedString::from(src.to_owned());
         // Revealing an unsupported file must never launch it.
         let link = Link::Action(Rc::new(LinkAction {
+            shift: false,
             target: target.clone(),
             open: Box::new(move |_, cx| crate::shell::reveal(&path, cx)),
             tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),

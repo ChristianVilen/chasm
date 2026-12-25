@@ -528,7 +528,11 @@ impl ChangesView {
         });
         self.show_viewing(path, local, absolute, line, top, task, picture, cx);
         if markdown && let Some(viewing) = &mut self.viewing {
-            viewing.rendered = Some(rendered::Rendered::new(&viewing.absolute, cx));
+            viewing.rendered = Some(rendered::Rendered::new(
+                &viewing.absolute,
+                self.web_links.clone(),
+                cx,
+            ));
         }
     }
 

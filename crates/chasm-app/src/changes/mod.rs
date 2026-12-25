@@ -412,6 +412,8 @@ pub struct ChangesView {
     agents: HashMap<SessionId, String>,
     /// The chat of the selected agent.
     chat: Option<gpui::WeakEntity<crate::chat::ChatView>>,
+    /// Opens a rendered file's web links; without it the system does.
+    web_links: Option<chasm_markup_view::ExplicitLink>,
     /// The scopes shown before, the latest last, and the commit read ahead.
     kept: Vec<Kept>,
     /// The commit a step on leads to, read before it is stepped to.
@@ -615,6 +617,11 @@ impl Focusable for ChangesView {
 }
 
 impl ChangesView {
+    /// Has `links` open the web links of the files rendered from now on.
+    pub fn set_web_links(&mut self, links: chasm_markup_view::ExplicitLink) {
+        self.web_links = Some(links);
+    }
+
     pub fn new(actions: Entity<Actions>, cx: &mut Context<Self>) -> Self {
         let hub = SyncHub::global(cx);
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
@@ -665,6 +672,7 @@ impl ChangesView {
             timeline_share: prefs.timeline_share,
             agents: HashMap::new(),
             chat: None,
+            web_links: None,
             kept: Vec::new(),
             ahead: None,
             listing: Listing::Loading,
@@ -2252,7 +2260,7 @@ impl ChangesView {
         if let Some(viewing) = self.viewing.as_mut() {
             style::refresh_found_colors(&viewing.selection, cx);
             if let Some(rendered) = viewing.rendered.as_mut() {
-                rendered.restyle(&viewing.absolute, cx);
+                rendered.restyle(&viewing.absolute, self.web_links.clone(), cx);
             }
         }
     }

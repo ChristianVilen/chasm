@@ -13,7 +13,7 @@ Out of the box, terminals support:
 
 - **Deep scrollback:** retains up to 100,000 lines of scrollback history by default (configurable in [Configuration](/configuration/)).
 - **Scrollback search:** search across both the live screen and scrollback history with case-sensitivity and regex toggles.
-- **Clickable links and paths:** click URLs to open them in your browser, or click file paths from compiler errors and stack traces (like `src/main.rs:12:5`) to jump straight to that file and line.
+- **Clickable links and paths:** `⌘`-click (`Ctrl`-click on Linux/Windows) a URL to open it in your browser, or a file path from a compiler error or stack trace (like `src/main.rs:12:5`) to jump straight to that file and line. Local pages, such as `http://localhost:5173`, open in [Chasm's browser](/agents/#browser-previews-and-annotations) beside an agent of the same tab or worktree; add `Shift` to open them in your system browser.
 - **Copy on select:** selecting text copies it to your clipboard automatically (can be toggled in [Configuration](/configuration/)).
 
 ## Tabs and nested splits

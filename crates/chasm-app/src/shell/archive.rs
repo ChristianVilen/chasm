@@ -78,8 +78,10 @@ impl Shell {
         self.history = None;
         self.settings = None;
         self.diagnostics = None;
+        let links = Self::web_links(super::web_links::LinkFrom::Chat(session), cx);
         let chat = cx.new(|cx| {
             let mut chat = ChatView::new(session, chat::Mode::Suspended, window, cx);
+            chat.set_web_links(links);
             chat.set_archived(cx);
             chat
         });

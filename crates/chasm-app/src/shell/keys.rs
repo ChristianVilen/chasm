@@ -994,7 +994,12 @@ impl Shell {
         let hub = self.hub.clone();
         let model = self.all.clone();
         let profile = self.profile.clone().filter(|_| self.all.multi());
-        let view = cx.new(|cx| HistoryBrowser::new(hub, model, profile, results, window, cx));
+        let links = Self::web_links(super::web_links::LinkFrom::History, cx);
+        let view = cx.new(|cx| {
+            let mut view = HistoryBrowser::new(hub, model, profile, results, window, cx);
+            view.set_web_links(links);
+            view
+        });
         let events = cx.subscribe_in(
             &view,
             window,
@@ -1106,8 +1111,10 @@ impl Shell {
         }
         let changes = self.changes.get_or_insert_with(|| {
             let kept = crate::kept::take_comments(cx);
+            let links = Self::web_links(super::web_links::LinkFrom::Changes, cx);
             let view = cx.new(|cx| {
                 let mut view = ChangesView::new(Actions::global(cx), cx);
+                view.set_web_links(links);
                 view.restore_comments(kept.unwrap_or_default());
                 view
             });

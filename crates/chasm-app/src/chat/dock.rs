@@ -676,7 +676,7 @@ impl ChatView {
                     if (plan || mcp.is_some()) && (input.is_object() || input.is_null()) {
                         (
                             GENERIC_VERB,
-                            Review::new(input, plan.then_some(&self.markup))
+                            Review::new(input, plan.then_some(&self.markup_plan))
                                 .map(IntoElement::into_any_element),
                         )
                     } else {

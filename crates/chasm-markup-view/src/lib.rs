@@ -139,6 +139,9 @@ pub struct MarkupStyle {
     /// code and link targets (see [`markup::file_links`]). Called with the
     /// text and whether it is a word of plain text; `None` links no files.
     pub file_links: Option<FileLinks>,
+    /// Resolves web and mail links the app opens itself. `None`, for all
+    /// or for one, leaves them to the system.
+    pub web_link: Option<ExplicitLink>,
     /// Resolves explicit link destinations left over after web, mail and
     /// source-file links.
     pub explicit_link: Option<ExplicitLink>,
@@ -550,6 +553,7 @@ impl MarkupStyle {
                 caution: c(0xd1242fff, 0xf85149ff),
             },
             file_links: None,
+            web_link: None,
             explicit_link: None,
             image: None,
             image_rows: false,
@@ -1431,7 +1435,9 @@ impl<'a> Renderer<'a> {
             };
             run = span.link.as_deref().zip(carded.clone());
             let link = match span.link.as_deref() {
-                Some(url) if is_openable(url) => Some(Link::Url(url.to_owned().into())),
+                Some(url) if is_openable(url) => (style.web_link.as_ref())
+                    .and_then(|resolve| resolve(url))
+                    .or_else(|| Some(Link::Url(url.to_owned().into()))),
                 Some(_) if fallback.is_some() => fallback,
                 Some(_) if carded.is_some() => carded,
                 Some(url) => files
@@ -3080,6 +3086,7 @@ mod tests {
                 .contains(&cite.path.as_str())
                 .then(|| {
                     Link::Action(std::rc::Rc::new(LinkAction {
+                        shift: false,
                         target: cite.path.into(),
                         open: Box::new(|_, _| {}),
                         tooltip: Box::new(|_, _| unreachable!()),
@@ -3150,6 +3157,7 @@ mod tests {
                     labels.borrow_mut().push(text.to_owned());
                     let render: super::RenderPreview = Box::new(|_, _| None);
                     let link = Link::Action(std::rc::Rc::new(LinkAction {
+                        shift: false,
                         target: target.to_owned().into(),
                         open: Box::new(|_, _| {}),
                         tooltip: Box::new(|_, _| unreachable!()),

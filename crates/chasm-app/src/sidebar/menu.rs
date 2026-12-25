@@ -157,6 +157,8 @@ pub enum Pick {
     },
     /// Opens the URL in the browser.
     OpenUrl(String),
+    /// Opens the local page in the browser beside the session's chat.
+    OpenBeside(SessionId, String),
     /// Puts the text on the clipboard.
     Copy(String),
     /// Puts a diff on the clipboard.
@@ -246,6 +248,11 @@ pub enum MenuTarget {
         id: chasm_model::TerminalId,
         link: Option<String>,
         selection: bool,
+    },
+    /// A web link in a chat, and the session whose browser can show it.
+    WebLink {
+        url: String,
+        browser: Option<SessionId>,
     },
     /// A changed file, where one is listed.
     File(crate::file_actions::FileTarget),
@@ -1474,6 +1481,26 @@ fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
         item("Open Link", None, Pick::OpenUrl(uri.to_owned())),
         item("Copy Link", None, Pick::Copy(uri.to_owned())),
     ]
+}
+
+/// What a web link in a chat offers: Chasm's browser, beside `browser`'s
+/// chat, only where it can show the page.
+pub fn web_link_menu(url: &str, browser: Option<SessionId>) -> Vec<MenuItem<Pick>> {
+    let beside = browser.map(|session| {
+        let pick = Pick::OpenBeside(session, url.to_owned());
+        item("Open in Chasm's browser", None, pick)
+    });
+    beside
+        .into_iter()
+        .chain([
+            item(
+                "Open in the system browser",
+                None,
+                Pick::OpenUrl(url.to_owned()),
+            ),
+            item("Copy link", None, Pick::Copy(url.to_owned())),
+        ])
+        .collect()
 }
 
 /// The menu of something in the status bar: one of the user's own items if

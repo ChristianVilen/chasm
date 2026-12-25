@@ -231,6 +231,8 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         // Every key binding: the editor's first, so the app's win in its
         // context.
         shell::init(cx);
+        #[cfg(target_os = "linux")]
+        browser_engine::warm();
         menu_bar::init(cx);
         chat::attachments::init(paths.clone(), cx);
         sync::SyncHub::init(paths.clone(), cx);

@@ -142,6 +142,9 @@ pub struct LinkAction {
     /// What the link opens, which also tells its tooltip from another's.
     pub target: SharedString,
     pub open: OpenLink,
+    /// A Shift-click opens it too, elsewhere, rather than extend the text
+    /// selection to it.
+    pub shift: bool,
     pub tooltip: BuildTip,
     /// Opens the link's menu at the pointer on a right-click, instead of
     /// whatever the text around it offers.
@@ -836,6 +839,22 @@ impl Element for InlineText {
                             cx.stop_propagation();
                             cx.default_global::<LinkTip>().over = None;
                             menu(event.position, window, cx);
+                        }
+                    });
+                }
+                if action.shift {
+                    let hitbox = hitbox.clone();
+                    let state = self.select.as_ref().map(|select| select.state.clone());
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble
+                            && event.button == MouseButton::Left
+                            && event.modifiers.shift
+                            && hitbox.is_hovered(window)
+                        {
+                            cx.stop_propagation();
+                            if let Some(state) = &state {
+                                state.update(cx, |state, cx| state.clear(cx));
+                            }
                         }
                     });
                 }
@@ -1631,6 +1650,73 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| view);
         cx.run_until_parked();
         (PAINTED.with(Cell::get), CUT.with(Cell::get))
+    }
+
+    /// Two links a Shift-click opens, one under the other.
+    struct ShiftLinks(
+        gpui::Entity<crate::selectable::TextSelection>,
+        Rc<Cell<u32>>,
+    );
+
+    impl Render for ShiftLinks {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let line = |ix: usize, shift: bool| {
+                let opened = self.1.clone();
+                let link = Link::Action(Rc::new(LinkAction {
+                    shift,
+                    target: "page".into(),
+                    open: Box::new(move |_, _| opened.set(opened.get() + 1)),
+                    tooltip: Box::new(|_, _| unreachable!()),
+                    menu: None,
+                }));
+                let select = Select {
+                    state: self.0.clone(),
+                    key: (0, ix),
+                    color: gpui::black(),
+                    registry: None,
+                };
+                let segment = Segment {
+                    text: "a linked page".into(),
+                    link: Some(link),
+                    ..Segment::default()
+                };
+                gpui::div()
+                    .h(px(20.))
+                    .child(InlineText::new(vec![segment]).selectable(Some(select)))
+            };
+            crate::selectable::area(&self.0, cx)
+                .text_size(px(12.))
+                .line_height(px(20.))
+                .child(line(0, true))
+                .child(line(1, false))
+        }
+    }
+
+    #[gpui::test]
+    fn a_shift_click_opens_a_link_that_takes_it_and_selects_to_others(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, Modifiers};
+        let opened = Rc::new(Cell::new(0));
+        let state = cx.new(crate::selectable::TextSelection::new);
+        let (_, cx) = cx.add_window_view(|_, _| ShiftLinks(state.clone(), opened.clone()));
+        let click = |x: f32, y: f32, modifiers, cx: &mut gpui::VisualTestContext| {
+            let at = point(px(x), px(y));
+            cx.simulate_mouse_move(at, None, modifiers);
+            cx.simulate_click(at, modifiers);
+            cx.run_until_parked();
+        };
+        // The click leaves an anchor a Shift-click would select from.
+        click(4., 10., Modifiers::none(), cx);
+        assert_eq!(opened.get(), 1);
+        click(40., 10., Modifiers::shift(), cx);
+        assert_eq!(opened.get(), 2);
+        assert!(state.read_with(cx, |s, _| s.range().is_none()));
+
+        click(4., 10., Modifiers::none(), cx);
+        click(40., 30., Modifiers::shift(), cx);
+        assert_eq!(opened.get(), 3);
+        assert!(state.read_with(cx, |s, _| s.range().is_some()));
     }
 
     #[gpui::test]

@@ -23,7 +23,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use chasm_protocol::BrowserUrl;
@@ -70,6 +70,35 @@ fn helper_path() -> io::Result<PathBuf> {
     let built = built_helper()?;
     let exe = chasm_core::executable()?;
     resolve_helper(&exe, built)
+}
+
+/// Whether the helper can show a page with the libraries installed here.
+/// The first call runs it to see, so [`warm`] makes that one off the main
+/// thread; a WebKitGTK installed later counts after a restart.
+pub(crate) fn available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| helper_path().is_ok_and(|helper| passes_check(&helper)))
+}
+
+/// Finds out whether pages can show, for [`available`] to tell at once.
+pub(crate) fn warm() {
+    let _ = std::thread::Builder::new()
+        .name("browser-engine-check".into())
+        .spawn(available);
+}
+
+fn passes_check(helper: &Path) -> bool {
+    let mut command = Command::new(helper);
+    // The dynamic loader sees the environment pages run with.
+    command.arg("--check").env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    let quiet = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    quiet.status().is_ok_and(|status| status.success())
 }
 
 fn resolve_helper(exe: &Path, built: &Path) -> io::Result<PathBuf> {

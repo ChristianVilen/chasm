@@ -142,6 +142,27 @@ const AGENT_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 /// past that it says only how many more there were.
 const MAX_TOLD: usize = 10;
 
+/// Whether a page can show here: this build has a browser and the
+/// libraries it needs are installed.
+#[cfg(not(test))]
+pub(super) fn available() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::browser_engine::available();
+    #[cfg(not(target_os = "linux"))]
+    cfg!(target_os = "macos")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Stands in for what the machine running the tests has.
+    pub(super) static MISSING: Cell<bool> = const { Cell::new(cfg!(windows)) };
+}
+
+#[cfg(test)]
+pub(super) fn available() -> bool {
+    !MISSING.get()
+}
+
 pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", OpenAddress, Some("BrowserAddress > Editor")),

@@ -317,6 +317,8 @@ pub struct HistoryBrowser {
     markup: Rc<chasm_markup_view::MarkupStyle>,
     /// For prompts' bubbles.
     prompt_markup: Rc<chasm_markup_view::MarkupStyle>,
+    /// Opens the preview's web links; without it the system does.
+    web_links: Option<chasm_markup_view::ExplicitLink>,
     /// The text zoom, mono family, and theme colour revision the markup styles
     /// are for.
     zoom: f32,
@@ -448,6 +450,7 @@ impl HistoryBrowser {
             missing: false,
             markup: Rc::new(style::chat_markup(true, zoom)),
             prompt_markup: Rc::new(style::prompt_markup(zoom)),
+            web_links: None,
             zoom,
             mono: style::code_mono(),
             color_revision: style::ColorRevision::current(cx),
@@ -469,6 +472,29 @@ impl HistoryBrowser {
             this.ask(cx);
         }
         this
+    }
+
+    /// Has `links` open the preview's web links.
+    pub fn set_web_links(&mut self, links: chasm_markup_view::ExplicitLink) {
+        self.web_links = Some(links);
+        self.restyle();
+    }
+
+    fn restyle(&mut self) {
+        let linked = |mut markup: chasm_markup_view::MarkupStyle| {
+            markup.web_link = self.web_links.clone();
+            Rc::new(markup)
+        };
+        let markup = linked(style::chat_markup(true, self.zoom));
+        let prompt_markup = linked(style::prompt_markup(self.zoom));
+        (self.markup, self.prompt_markup) = (markup, prompt_markup);
+    }
+
+    /// The chasm session whose conversation the preview shows, if it has
+    /// an agent.
+    pub fn previewed_session(&self) -> Option<SessionId> {
+        let shown = &self.preview.as_ref()?.key;
+        self.hits.iter().find(|hit| key(hit) == *shown)?.session
     }
 
     pub fn missing(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
@@ -2274,8 +2300,7 @@ impl Render for HistoryBrowser {
         if metrics_changed || colors_changed {
             self.zoom = zoom;
             self.mono = mono;
-            self.markup = Rc::new(style::chat_markup(true, zoom));
-            self.prompt_markup = Rc::new(style::prompt_markup(zoom));
+            self.restyle();
             if metrics_changed && let Some(preview) = &self.preview {
                 preview.list.remeasure();
             }

@@ -90,6 +90,7 @@ mod unread_worktrees_tests;
 mod view_file_tests;
 #[cfg(test)]
 mod watch_tests;
+mod web_links;
 #[cfg(test)]
 mod worker_row_tests;
 mod worktree_log;

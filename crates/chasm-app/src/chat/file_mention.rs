@@ -297,6 +297,7 @@ pub fn segments(
     .zoomed(zoom);
     let tip: SharedString = look.tip.clone().into();
     let link = Link::Action(std::rc::Rc::new(LinkAction {
+        shift: false,
         target: tip.clone(),
         open,
         tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),

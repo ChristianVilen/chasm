@@ -252,6 +252,7 @@ impl Shell {
                 let in_pane = self.terminal_pane_on_screen(*id).is_some();
                 Some(menu::terminal_menu(link.as_deref(), *selection, in_pane))
             }
+            MenuTarget::WebLink { url, browser } => Some(menu::web_link_menu(url, *browser)),
             MenuTarget::File(file) => Some(menu::file_menu(file)),
             MenuTarget::Commit(of) => {
                 let project = of.commit.as_ref().map(|c| &c.worktree.project);
@@ -535,6 +536,9 @@ impl Shell {
                         menu::Pick::Focus(None) => this.set_focused(false, cx),
                         menu::Pick::Processes(scope) => this.open_processes(scope, window, cx),
                         menu::Pick::OpenUrl(url) => crate::dev_control::open_url(&url, cx),
+                        menu::Pick::OpenBeside(session, url) => {
+                            this.open_beside_chat(session, url, window, cx)
+                        }
                         menu::Pick::Copy(text) => this.copy(text, cx),
                         menu::Pick::CopyMessage(text) => {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
