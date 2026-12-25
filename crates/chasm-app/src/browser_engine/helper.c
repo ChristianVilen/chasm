@@ -59,6 +59,11 @@ static struct {
     double zoom;
 } size = {800, 600, 800, 600, 1};
 static guint buttons;
+// Counts the scales `show` gave the page: the one it has now, the one WebKit
+// says it has drawn, and the one the window's surface shows. The surface's
+// own size can't tell, as 640x400 points at one pixel each and 320x200 at
+// two have the same pixels.
+static guint scale_now, scale_rendered, scale_painted;
 
 static void stop_broadway(void);
 static void remove_runtime(void);
@@ -171,7 +176,9 @@ static uint8_t *bgra(cairo_surface_t *surface, int *w, int *h) {
 
 static gboolean send_frame(gpointer unused) {
     frame_timer = 0;
-    if (!visible || awaiting_ack || !dirty)
+    // A page not yet drawn at the scale last shown sends nothing, so
+    // chasm-app keeps the frame it has. `drawn` sends the first that is.
+    if (!visible || awaiting_ack || !dirty || scale_painted != scale_now)
         return G_SOURCE_REMOVE;
     // A surface GTK hasn't yet given the size last shown would be drawn at
     // the wrong size. The page paints once it has, which sends it.
@@ -206,6 +213,64 @@ static void schedule_frame(void) {
 static gboolean damaged(GtkWidget *widget, GdkEvent *event, gpointer unused) {
     dirty = TRUE;
     schedule_frame();
+    return FALSE;
+}
+
+// --- Drawing at a new scale -------------------------------------------------
+
+// Whether GTK has laid the page out at the size it was last shown at,
+// which it does after the show.
+static gboolean laid_out(void) {
+    GtkAllocation at;
+    gtk_widget_get_allocation(GTK_WIDGET(web), &at);
+    return at.width == size.pixel_width && at.height == size.pixel_height;
+}
+
+// Settles in the second animation frame from now. WebKit starts one only
+// once its compositor has taken the frame before, which has whatever
+// reached the page before this script did.
+static const char TWO_FRAMES[] =
+    "await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))";
+
+static void page_rendered(GObject *source, GAsyncResult *result, gpointer data) {
+    g_autoptr(JSCValue) value =
+        webkit_web_view_call_async_javascript_function_finish(web, result, NULL);
+    // A document that went away answers nothing; the next one is asked as it
+    // commits.
+    if (!value || GPOINTER_TO_UINT(data) != scale_now)
+        return;
+    scale_rendered = scale_now;
+    // WebKit's frame may still wait for GTK to paint it, or be on the
+    // surface already with no paint to come.
+    gtk_widget_queue_draw(GTK_WIDGET(web));
+}
+
+static void size_arrived(GObject *source, GAsyncResult *result, gpointer data) {
+    g_autoptr(JSCValue) value =
+        webkit_web_view_call_async_javascript_function_finish(web, result, NULL);
+    if (value && GPOINTER_TO_UINT(data) == scale_now)
+        webkit_web_view_call_async_javascript_function(web, TWO_FRAMES, -1, NULL, "chasm", NULL,
+                                                       NULL, page_rendered, data);
+}
+
+// Asks the page to say when it has drawn at the scale last shown, if it
+// hasn't, once its size is on the way too. WebKit sends the page a size only
+// once it has answered the one before, so an empty script goes first,
+// answered after that size. A new size alone waits for nothing, so the page
+// keeps up as its pane is dragged.
+static void await_drawing(void) {
+    if (visible && scale_rendered != scale_now && laid_out())
+        webkit_web_view_call_async_javascript_function(web, "", -1, NULL, "chasm", NULL, NULL,
+                                                       size_arrived, GUINT_TO_POINTER(scale_now));
+}
+
+// GTK painted the page, with WebKit's newest frame.
+static gboolean drawn(GtkWidget *widget, cairo_t *cr, gpointer unused) {
+    if (scale_painted != scale_now && scale_rendered == scale_now) {
+        scale_painted = scale_now;
+        dirty = TRUE;
+        schedule_frame();
+    }
     return FALSE;
 }
 
@@ -324,14 +389,6 @@ static gboolean capturable(void) {
            local(webkit_web_view_get_uri(web));
 }
 
-// Whether GTK has laid the page out at the size it was last shown at,
-// which it does after the show, as a capture must.
-static gboolean laid_out(void) {
-    GtkAllocation at;
-    gtk_widget_get_allocation(GTK_WIDGET(web), &at);
-    return at.width == size.pixel_width && at.height == size.pixel_height;
-}
-
 static void start_freeze(Freeze *f) {
     // What changed while it waited fails it, as it would have once started.
     if (f->done || f->generation != generation || !capturable()) {
@@ -368,6 +425,7 @@ static void freeze(uint32_t id, const char *script, size_t len) {
 }
 
 static void allocated(GtkWidget *widget, GdkRectangle *at, gpointer unused) {
+    await_drawing();
     if (!freezing && queued && laid_out()) {
         Freeze *next = queued;
         queued = NULL;
@@ -591,8 +649,11 @@ static void show(int w, int h, double scale) {
         pw = (int)(w * zoom);
         ph = (int)(h * zoom);
     }
+    gboolean changed = FALSE;
     if (w != size.width || h != size.height || zoom != size.zoom) {
         generation++;
+        if (zoom != size.zoom)
+            scale_now++;
         size.width = w;
         size.height = h;
         size.pixel_width = pw;
@@ -601,7 +662,7 @@ static void show(int w, int h, double scale) {
         webkit_web_view_set_zoom_level(web, zoom);
         gtk_widget_set_size_request(GTK_WIDGET(web), pw, ph);
         gtk_window_resize(GTK_WINDOW(window), pw, ph);
-        dirty = TRUE;
+        dirty = changed = TRUE;
     }
     if (!visible) {
         visible = TRUE;
@@ -609,7 +670,10 @@ static void show(int w, int h, double scale) {
         if (focused)
             focus(TRUE);
         dirty = TRUE;
+        changed = TRUE;
     }
+    if (changed)
+        await_drawing();
     schedule_frame();
 }
 
@@ -687,6 +751,8 @@ static void uri_changed(GObject *object, GParamSpec *spec, gpointer unused) {
 
 static void load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer unused) {
     const char *uri = webkit_web_view_get_uri(web);
+    if (event == WEBKIT_LOAD_COMMITTED)
+        await_drawing();
     if (event == WEBKIT_LOAD_STARTED) {
         generation++;
         blocked = failed = refused = FALSE;
@@ -1101,6 +1167,7 @@ static WebKitWebView *create_view(void) {
 
     g_signal_connect(view, "decide-policy", G_CALLBACK(decide), NULL);
     g_signal_connect_after(view, "size-allocate", G_CALLBACK(allocated), NULL);
+    g_signal_connect_after(view, "draw", G_CALLBACK(drawn), NULL);
     g_signal_connect(view, "load-changed", G_CALLBACK(load_changed), NULL);
     g_signal_connect(view, "load-failed", G_CALLBACK(load_failed), NULL);
     g_signal_connect(view, "notify::uri", G_CALLBACK(uri_changed), NULL);

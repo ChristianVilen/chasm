@@ -740,14 +740,21 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
         ));
 
         // A page that keeps its pixels but halves its points shows only
-        // when it has drawn at the new scale.
+        // when it has drawn at the new scale, however long its script
+        // keeps it from drawing.
         h.engine.show(640, 400, 1.);
         h.wait_frame("the page at 640x400", |b| sized(b, 640, 400));
+        let spin =
+            "const end = performance.now() + 300; while (performance.now() < end); return ''";
+        let spun = h.engine.run(spin, true);
         h.engine.show(320, 200, 2.);
         let start = Instant::now();
         let first = loop {
-            if let Some(frame) = h.engine.take_frame() {
-                break frame;
+            // One sent before the helper heard of the change says so by its
+            // size in points.
+            match h.engine.take_frame() {
+                Some(frame) if (frame.width, frame.height) != (640, 400) => break frame,
+                _ => {}
             }
             assert!(start.elapsed() < WAIT, "no frame at twice the pixels");
             std::thread::sleep(Duration::from_millis(5));
@@ -757,6 +764,7 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
             near(&first.bitmap, 260, 240, ORANGE),
             "a frame from before the zoom"
         );
+        assert!(futures_lite::future::block_on(spun.recv()).unwrap().is_ok());
 
         // A page too large for its scale draws at as many pixels as the
         // helper allows, the same scale both ways.
