@@ -1640,8 +1640,22 @@ pub fn item(
         Item::Snoozed { n, edge } => {
             row.child(body_part(edge).child(snoozed_row(focus, focus.snoozed[n], cx)))
         }
-        // The main area says what the window waits for.
-        Item::Empty if !props.loaded && props.cold_empty_message.is_none() => row,
+        // Of this machine, the main area says what the window waits for.
+        Item::Empty
+            if !props.loaded && props.cold_empty_message.is_none() && props.host.is_local() =>
+        {
+            row
+        }
+        // Nothing loads from a host that isn't connected; its message says why.
+        Item::Empty if !props.loaded && props.cold_empty_message.is_none() => row.child(
+            div()
+                .px(style::r(14.))
+                .py(style::r(26.))
+                .text_center()
+                .ty(style::ty::UI)
+                .text_color(style::faint())
+                .child("Loading…"),
+        ),
         Item::Empty => match props.cold_empty_message {
             Some(msg) => row.child(
                 div()
