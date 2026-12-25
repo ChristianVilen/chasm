@@ -2789,18 +2789,38 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.terminal_focused(window, cx) {
-            self.step_terminal_size(larger, cx);
-        } else {
-            self.step_text_size(larger, cx);
+        let terminal = self.terminal_focused(window, cx);
+        if !self.host.id().is_local() {
+            return cx.emit(WindowEvent::StepSize { terminal, larger });
+        }
+        if let Some(said) = self.step_size_of(terminal, larger, cx) {
+            self.hint(said, cx);
+        }
+    }
+
+    /// Steps the terminals' size or the UI's text, which are of this
+    /// machine for every host, and gives what to say of it.
+    fn step_size_of(
+        &mut self,
+        terminal: bool,
+        larger: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        match terminal {
+            true => self.step_terminal_size(larger, cx),
+            false => self.step_text_size(larger, cx),
         }
     }
 
     /// [`Self::step_text_size`] for the terminals' size, which the UI's
     /// text size leaves alone.
-    fn step_terminal_size(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+    fn step_terminal_size(
+        &mut self,
+        larger: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         if !self.host.id().is_local() || !self.workspace_loaded {
-            return;
+            return None;
         }
         let next = match larger {
             Some(up) => self.terminal_size.step(up),
@@ -2813,7 +2833,7 @@ impl Shell {
                 "smallest"
             };
             let size = self.terminal_size.size();
-            return self.hint(format!("Terminal size {size}pt, the {limit}"), cx);
+            return Some(format!("Terminal size {size}pt, the {limit}"));
         };
         if next != self.terminal_size {
             self.terminal_size = next;
@@ -2821,17 +2841,17 @@ impl Shell {
             self.display_dirty = true;
             self.save_display_state(cx);
         }
-        self.hint(format!("Terminal size {}pt", next.size()), cx);
+        Some(format!("Terminal size {}pt", next.size()))
     }
 
     /// ⌘= (`Some(true)`), ⌘- (`Some(false)`) or ⌘0 (`None`): the text
-    /// size a step larger, smaller or back at `ui.text_size`, stored, and
-    /// said for a moment.
-    fn step_text_size(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+    /// size a step larger, smaller or back at `ui.text_size`, and stored.
+    /// Gives what to say of it.
+    fn step_text_size(&mut self, larger: Option<bool>, cx: &mut Context<Self>) -> Option<String> {
         // Until the workspace is in, neither the size to step from nor the
         // state to keep it in is known.
         if !self.host.id().is_local() || !self.workspace_loaded {
-            return;
+            return None;
         }
         let next = match larger {
             Some(up) => self.text_size.step(up),
@@ -2844,7 +2864,7 @@ impl Shell {
                 "smallest"
             };
             let percent = self.text_size.percent();
-            return self.hint(format!("Text size {percent}%, the {limit}"), cx);
+            return Some(format!("Text size {percent}%, the {limit}"));
         };
         if next != self.text_size {
             self.text_size = next;
@@ -2852,7 +2872,7 @@ impl Shell {
             self.display_dirty = true;
             self.save_display_state(cx);
         }
-        self.hint(format!("Text size {}%", next.percent()), cx);
+        Some(format!("Text size {}%", next.percent()))
     }
 
     /// Turns focus mode on or off, to be stored.
@@ -5792,6 +5812,12 @@ pub(crate) enum WindowEvent {
     EditProgram(String),
     /// Opens a chat on this machine to repair a broken status bar item.
     FixStatusItem(status_bar::bar::Failure),
+    /// Steps the size of the terminals or the UI's text, asked for in the
+    /// host shown.
+    StepSize {
+        terminal: bool,
+        larger: Option<bool>,
+    },
     OpenSettings(SettingsRequest),
     SettingsClosed,
     ClearSettingsReturn,
@@ -6161,6 +6187,15 @@ impl Root {
                 let _ = self.activate_host(HostId::Local, window, cx);
                 let shell = self.shell().clone();
                 shell.update(cx, |s, cx| s.ask_to_fix(failure, cx));
+            }
+            WindowEvent::StepSize { terminal, larger } => {
+                let said = self
+                    .shell()
+                    .clone()
+                    .update(cx, |s, cx| s.step_size_of(*terminal, *larger, cx));
+                if let Some(said) = said {
+                    self.active_shell().update(cx, |s, cx| s.hint(said, cx));
+                }
             }
             WindowEvent::OpenSettings(req) => {
                 self.open_settings_on_local(req.clone(), window, cx);
@@ -8516,7 +8551,29 @@ pub(crate) mod tests {
         let shown_conn = remote_shell.read_with(cx, |s, cx| s.status_bar.read(cx).state().conn);
         assert_eq!(shown_conn, crate::status_bar::Conn::Connected);
 
-        // So are its layout, its items and what is done to them.
+        // The size keys change this machine's sizes, and say so here.
+        let zoom = cx.update(|cx| theme::zoom(cx));
+        local_shell.update(cx, |s, _| s.workspace_loaded = true);
+        for terminal in [false, true] {
+            remote_shell.update(cx, |_, cx| {
+                cx.emit(super::WindowEvent::StepSize {
+                    terminal,
+                    larger: Some(true),
+                });
+            });
+            cx.run_until_parked();
+            let said = remote_shell.read_with(cx, |s, _| {
+                s.hint.as_ref().map(|(text, _)| text.to_string()).unwrap()
+            });
+            let of = if terminal { "Terminal" } else { "Text" };
+            assert!(said.starts_with(&format!("{of} size ")), "{said}");
+        }
+        assert!(cx.update(|cx| theme::zoom(cx)) > zoom);
+        local_shell.read_with(cx, |s, _| {
+            assert_eq!((s.text_size.offset, s.terminal_size.offset), (1, 1));
+        });
+
+        // The bar's layout, its items and what is done to them are local too.
         let entry = chasm_config::BarEntry::Program("load.py".into());
         local_shell.update(cx, |s, cx| {
             s.bar_layout.left = vec![entry.clone()];
