@@ -8,8 +8,8 @@ this process exits, however it exits. CHASM_TEST_SLOTS=0 runs without one.
 
 Tests of many runs at once flake on timing and run slower in total than the
 same runs queued, so parallel agents share the slots rather than the CPU. A
-run that starts while other slots are held also runs its tests on its share
-of the cores, unless the caller chose how many tests run at once.
+run that starts while other slots are held also gets only its share of two
+tests for each core, unless the caller chose how many tests run at once.
 
 Builds go to target/test, which every check uses, so a run on one package and
 the checks reuse each other's work. CARGO_TARGET_DIR or `--target-dir` names
@@ -309,8 +309,13 @@ def keep_report(before: bool = False) -> None:
 
 
 def share_cores(args: list[str], slots: int) -> list[str]:
-    """`--test-threads` for this run's share of the cores among the slots held
-    now, if others are held and neither `args` nor the environment says."""
+    """`--test-threads` for this run's share among the slots held now, if
+    others are held and neither `args` nor the environment says.
+
+    The share is of twice the cores, as the slow tests mostly wait: a run of
+    chasmd's tests on every core of a 32-core machine keeps 12 of them busy.
+    A run gets no more than it would alone.
+    """
     chosen = {"-j", "--test-threads"}
     before_dashdash = args[: args.index("--")] if "--" in args else args
     if os.environ.get("NEXTEST_TEST_THREADS") or any(
@@ -321,7 +326,8 @@ def share_cores(args: list[str], slots: int) -> list[str]:
     held = sum(1 for path in slot_paths(slots) if is_held(path))
     if held <= 1:
         return []
-    return ["--test-threads", str(max(2, (os.cpu_count() or 2) // held))]
+    cores = os.cpu_count() or 2
+    return ["--test-threads", str(max(2, min(cores, 2 * cores // held)))]
 
 
 def is_held(path: Path) -> bool:
