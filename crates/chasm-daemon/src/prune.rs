@@ -299,8 +299,8 @@ fn auto_continues(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
 }
 
 /// Deletes the records of reports made before `cutoff`: a turn is reported
-/// only within [`crate::report::RECENT`] of its end, which the retention
-/// outlasts.
+/// only within [`crate::report::RECENT`] of its end, its agent's last
+/// activity or [`crate::report::WORK_WAIT`], which the retention outlasts.
 fn reports(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
     tx.execute(
         &format!(

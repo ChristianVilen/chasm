@@ -373,6 +373,41 @@ fn a_turn_a_background_subagent_will_wake_is_reported_once_the_agent_is_done() {
     assert!(!read.contains("Started."), "{read}");
 }
 
+/// A background command that outlasts the wait for it is reported once it
+/// does, also by a chasmd that restarted meanwhile, and its outcome once
+/// it ends.
+#[test]
+fn a_background_command_that_outlasts_its_wait_is_reported_across_a_restart() {
+    let mut chasm = Chasm::prepare("report-outlasts", 2);
+    chasm.vars.push(("CHASM_TEST_WORK_WAIT_MS", "15000".into()));
+    chasm.up();
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done worker"]);
+    let boss = ids(&chasm)[0].clone();
+    let over = chasm.fake.path().join("over");
+    let task = format!(
+        "background while [ ! -e '{}' ]; do sleep 0.1; done",
+        over.display()
+    );
+    let began = std::time::Instant::now();
+    let out = chasm
+        .command(&["agent", "send", "--report", "proj/2", &task])
+        .env("CHASM_SESSION", &boss)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let read = read_until(&chasm, "proj/2", "Started.");
+    assert!(read.contains("Started."), "{read}");
+
+    chasm.ok(&["ctl", "restart"]);
+    let finished = "[Agent proj finished its turn, sent through chasm.]";
+    let read = read_all_until(&chasm, "proj/1", &[finished, "Started."]);
+    assert!(began.elapsed().as_secs() >= 15, "{read}");
+    std::fs::write(over, "").unwrap();
+    let read = read_all_until(&chasm, "proj/1", &["The background command ended."]);
+    assert_eq!(read.matches(finished).count(), 2, "{read}");
+}
+
 /// Without `--report`, an agent's message is reported back only from an
 /// agent it started.
 #[test]

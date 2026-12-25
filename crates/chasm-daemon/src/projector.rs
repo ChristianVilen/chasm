@@ -464,6 +464,9 @@ impl Projector {
             attribute(&mut event, via);
             let previous = self.live().last_turn;
             let running = matches!(self.live().turn, TurnState::Running { .. });
+            let left_work = matches!(event, CanonicalEvent::TurnStarted { .. })
+                && self.driver.wakes_for_tasks()
+                && crate::report::left_work(self.live());
             let updates = self.saved.reducer.apply(ev, event);
             let live = self.saved.reducer.live();
             if live.last_turn != previous
@@ -473,7 +476,11 @@ impl Projector {
                 // the work of the one that left it running.
                 && !matches!(cause, chasm_model::TurnCause::Task { .. })
             {
-                self.saved.report.start(*turn);
+                if left_work {
+                    self.saved.report.go_on(*turn);
+                } else {
+                    self.saved.report.start(*turn);
+                }
             }
             // Include items closed by the end itself, but not late updates
             // that arrive once the turn has already been reported.
@@ -481,6 +488,13 @@ impl Projector {
                 for change in &updates {
                     self.saved.report.record(change);
                 }
+            }
+            let live = self.saved.reducer.live();
+            if let Some(end) = &live.last_turn_end
+                && self.driver.wakes_for_tasks()
+                && crate::report::left_work(live)
+            {
+                self.saved.report.hold(end.at_ms);
             }
             changes.extend(updates);
         }
