@@ -80,6 +80,12 @@ setup = ["chasmd", "chasm-shim", "fake-claude", "chasm"]
 filter = "package(chasm) & binary(config)"
 setup = "chasm"
 
+# A test that hangs fails by name after three minutes. Until its run ends, it
+# holds one of the machine's test slots (scripts/nextest.py), and the other
+# runs get fewer threads. The slowest tests take about ten seconds.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 # GitHub Actions' runners have few cores and noisy neighbours, which some
 # timing-bound tests feel; a test that passes on a retry is reported as
 # flaky rather than failing the run. The JUnit report names those tests, for
