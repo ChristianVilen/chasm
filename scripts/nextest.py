@@ -15,6 +15,10 @@ Builds go to target/test, which every check uses, so a run on one package and
 the checks reuse each other's work. CARGO_TARGET_DIR or `--target-dir` names
 another directory.
 
+Selected packages are built together with chasm-check-features, so that every
+selection builds their dependencies with the same features and reuses what the
+others built; see that crate's Cargo.toml.
+
 The build step also builds, into the same target directory, the workspace
 binaries that the selected packages' tests spawn: the fixtures of
 .config/nextest.toml's setup scripts. Each is copied to a path
@@ -42,6 +46,7 @@ from pathlib import Path
 POLL_SECONDS = 0.5
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_SCRIPT = "scripts/build-test-fixture"
+FEATURES_PACKAGE = "chasm-check-features"
 
 # The options of `nextest run` that choose what is built, which the build
 # step passes on; the second set takes a value. The build step only saves
@@ -92,6 +97,17 @@ def option_values(args: list[str], names: set[str]) -> list[str]:
         elif any(len(n) == 2 and arg.startswith(n) and len(arg) > 2 for n in names):
             values.append(arg[2:])
     return values
+
+
+def with_shared_features(args: list[str]) -> list[str]:
+    """`args`, selecting chasm-check-features too if they select packages, none
+    of them a GPUI crate, which build with other features."""
+    before_dashdash = args[: args.index("--")] if "--" in args else args
+    packages = set(option_values(before_dashdash, {"-p", "--package"}))
+    gpui = set((ROOT / "scripts/lib/gpui-packages").read_text().split())
+    if not packages or packages & (gpui | {FEATURES_PACKAGE}):
+        return args
+    return ["-p", FEATURES_PACKAGE, *args]
 
 
 def fixtures(args: list[str]) -> dict[str, tuple[str, str]]:
@@ -147,6 +163,7 @@ def build_fixtures(args: list[str]) -> int:
     for flag in ("--locked", "--frozen", "--offline"):
         if flag in args:
             cmd.append(flag)
+    cmd += ["-p", FEATURES_PACKAGE]
     for package, binary in sorted(set(wanted.values())):
         cmd += ["-p", package, "--bin", binary]
     status, output = run(cmd, capture=True)
@@ -233,7 +250,7 @@ def pin_build_id() -> None:
 
 
 def main() -> int:
-    args = sys.argv[1:]
+    args = with_shared_features(sys.argv[1:])
     pin_build_id()
     # An environment variable, so that a `--target-dir` argument still wins.
     if not os.environ.get("CARGO_TARGET_DIR"):

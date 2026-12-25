@@ -7,6 +7,11 @@ command = ["cargo", "fmt", "--all", "--", "--check"]
 name = "no-gpui"
 command = ["scripts/check-no-gpui"]
 
+# Selections of packages share their dependencies' builds.
+[[check]]
+name = "shared-features"
+command = ["scripts/check-features", "--locked"]
+
 [[check]]
 name = "bundle-files"
 command = ["scripts/check-bundle", "--locked"]
@@ -140,6 +145,7 @@ command = ["python3", "-I", "scripts/test-claude-cargo-guard"]
 name = "readonly"
 checks = [
   "no-gpui",
+  "shared-features",
   "text-roles",
   "harness-dirs",
   "bundle-files",

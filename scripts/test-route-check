@@ -10,7 +10,7 @@ repo=$work/repo bin=$work/bin
 mkdir -p "$repo/scripts/lib" "$repo/subdir" "$work/outside" "$bin"
 cp "$here"/{route-check,routed.py,check-command,prepare-check.py,changed-packages,bless} \
   "$here"/{nextest,clippy,clippy-darwin} "$repo/scripts/"
-cp "$here/lib/route-direct.sh" "$repo/scripts/lib/"
+cp "$here"/lib/{route-direct.sh,shared-features.sh,gpui-packages} "$repo/scripts/lib/"
 for tool in bash git dirname python3 env awk cat grep sort rm sed mktemp chmod mkdir sleep; do
   ln -s "$(command -v "$tool")" "$bin/"
 done
@@ -102,8 +102,12 @@ expect "$repo"$'\nlocal\n'"$repo"$'\ncaller value\n--\narg with spaces' \
 # scripts/clippy, without a client.
 config=$'\ncheck\nclippy\n--config\nprofile.dev.package.libsqlite3-sys.opt-level=0'
 lint=$repo/target/clippy$config
-expect "$repo"$'\nlocal\n'"$lint"$'\n-p\npkg one\n--\n-D\nwarnings' \
+shared=$'\n-p\nchasm-check-features'
+expect "$repo"$'\nlocal\n'"$lint$shared"$'\n-p\npkg one\n--\n-D\nwarnings' \
   scripts/clippy -p 'pkg one' -- -D warnings
+# A selection of packages gets the crate that has them share builds, unless
+# it has a GPUI crate.
+expect "$repo"$'\nlocal\n'"$lint"$'\n-p\npkg\n-p\nchasm-ui' scripts/clippy -p pkg -p chasm-ui
 expect "$repo"$'\nunset\n'"$lint" env RROUTE=0 scripts/clippy
 for side in local remote; do
   expect "$repo"$'\n'"$side"$'\n'"$lint" env RROUTE_SIDE=$side scripts/clippy
@@ -111,7 +115,7 @@ done
 reject env RROUTE=1 scripts/clippy
 reject env RROUTE=1 scripts/clippy-darwin
 darwin=$'\n--target\naarch64-apple-darwin\n--target-dir\n'$repo/target/clippy-darwin
-expect "$repo"$'\nlocal\n'"$lint$darwin"$'\n-p\npkg' scripts/clippy-darwin -p pkg
+expect "$repo"$'\nlocal\n'"$lint$shared$darwin"$'\n-p\npkg' scripts/clippy-darwin -p pkg
 status=0
 scripts/clippy fail >/dev/null || status=$?
 [[ $status == 101 ]] || { echo "FAIL: clippy's exit code became $status" >&2; exit 1; }

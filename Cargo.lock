@@ -1062,6 +1062,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-check-features"
+version = "0.1.10"
+dependencies = [
+ "cc",
+ "chasm-build",
+ "chrono",
+ "crc32fast",
+ "digest 0.11.3",
+ "fastrand",
+ "getrandom 0.4.3",
+ "hashbrown 0.17.1",
+ "http",
+ "httparse",
+ "libc",
+ "memchr",
+ "mio",
+ "num-traits",
+ "once_cell",
+ "percent-encoding",
+ "proc-macro2",
+ "quote",
+ "rand 0.10.4",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_core",
+ "serde_json",
+ "smallvec",
+ "syn 3.0.9",
+ "thiserror 2.0.21",
+ "ulid",
+]
+
+[[package]]
 name = "chasm-claude"
 version = "0.1.10"
 dependencies = [

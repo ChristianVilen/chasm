@@ -34,7 +34,7 @@ base=$(git merge-base HEAD "$ref")
 } | while IFS= read -r path; do
   case $path in
     Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/* | .config/* | \
-      vendor/* | scripts/build-test-fixture | scripts/nextest | scripts/nextest.py)
+      crates/chasm-check-features/* | vendor/* | scripts/build-test-fixture | scripts/nextest | scripts/nextest.py)
       echo all
       ;;
     crates/*/*)

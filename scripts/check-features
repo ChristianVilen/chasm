@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Fails if selecting one default member builds a dependency with other
+features than all of them together do, though chasm-check-features is selected
+too. Checks of single packages then stop reusing other checks' builds.
+
+usage: scripts/check-features [CARGO_ARG]...
+"""
+
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SHARED = "chasm-check-features"
+# Only Linux checks single packages.
+TARGET = "x86_64-unknown-linux-gnu"
+
+
+def tree(*args):
+    cmd = ["cargo", "tree", "--target", TARGET, "--prefix", "none", "--color", "never"]
+    done = subprocess.run([*cmd, *args, *sys.argv[1:]], cwd=ROOT, capture_output=True, text=True)
+    if done.returncode != 0:
+        sys.exit(done.stderr)
+    return {line.removesuffix(" (*)") for line in done.stdout.splitlines() if line}
+
+
+def built(*packages):
+    """Each dependency and its features, as (name and version, features)."""
+    select = [arg for package in packages for arg in ("-p", package)]
+    lines = tree(*select, "--edges", "normal,build,dev", "--format", "{p}|{f}")
+    return {tuple(re.sub(r" \([^|]*\)", "", line).split("|")) for line in lines}
+
+
+def main():
+    members = sorted(line.split()[0] for line in tree("--depth", "0", "--format", "{p}"))
+    every = built()
+    with ThreadPoolExecutor(8) as pool:
+        alone = dict(zip(members, pool.map(lambda member: built(SHARED, member), members)))
+    missing = {}
+    for member, crates in alone.items():
+        for crate, features in crates - every:
+            wanted = [set(f.split(",")) for c, f in every if c == crate]
+            closest = min((w - set(features.split(",")) for w in wanted), key=len, default=set())
+            missing.setdefault((crate, ",".join(sorted(closest))), []).append(member)
+    for (crate, features), selected in sorted(missing.items()):
+        print(
+            f"error: crates/{SHARED}/Cargo.toml: add {crate} with the features {features}"
+            f" (or to [build-dependencies], if it is there already); they go missing with"
+            f" -p {selected[0]}",
+            file=sys.stderr,
+        )
+    return bool(missing)
+
+
+sys.exit(main())
