@@ -473,6 +473,8 @@ pub(crate) struct Prompt<'a> {
     pub action: ActionId,
     /// The run it was written to.
     pub run: RunSeq,
+    /// The `obs_seq` of the write.
+    pub seq: u64,
     /// The bytes the shim accepted for the prompt.
     pub payload: &'a [u8],
 }

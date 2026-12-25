@@ -16,6 +16,7 @@ use memchr::memmem;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
+use self::transcript::{Found, Transcript};
 use super::{Choice, ForkAt, HarnessDriver, Launch, Observer, Reply};
 use crate::Shared;
 use crate::claude_jsonl;
@@ -31,6 +32,7 @@ pub const CLAUDE_BIN_ENV: &str = "CHASM_CLAUDE_BIN";
 const RESULT_KEY: &str = r#""type":"result""#;
 
 mod title;
+mod transcript;
 
 pub(crate) struct Claude;
 
@@ -463,12 +465,12 @@ impl HarnessDriver for Claude {
         let ForkAt::Reply(at) = at else {
             return Ok(());
         };
-        match entry_at(&path, at)? {
-            Entry::Loaded => Ok(()),
-            Entry::Compacted => Err(
+        match Entries::open(path)?.find(at)? {
+            Some(found) if !found.compacted => Ok(()),
+            Some(_) => Err(
                 "the conversation was compacted since, and Claude can't go back past that".into(),
             ),
-            Entry::Missing => Err("Claude's transcript no longer has that point".into()),
+            None => Err("Claude's transcript no longer has that point".into()),
         }
     }
 
@@ -481,17 +483,16 @@ impl HarnessDriver for Claude {
         native: &str,
         prompt: &super::Prompt<'_>,
     ) -> Result<Option<String>, String> {
-        let path = own_transcript(shared, session, native)?;
-        let entry = entry(&path, &prompt.action.user_uuid())?
+        let mut entries = Entries::open(own_transcript(shared, session, native)?)?;
+        let prompt = entries
+            .find(&prompt.action.user_uuid())?
             .ok_or("the agent's transcript has no entry for that prompt")?;
         // Continuing at the entry before it leaves the prompt out.
-        let Some(before) = entry["parentUuid"].as_str() else {
+        let Some(before) = prompt.entry["parentUuid"].as_str() else {
             return Ok(None);
         };
-        Ok(match entry_at(&path, before)? {
-            Entry::Loaded => Some(before.to_owned()),
-            Entry::Compacted | Entry::Missing => None,
-        })
+        let loaded = entries.find(before)?.is_some_and(|e| !e.compacted);
+        Ok(loaded.then(|| before.to_owned()))
     }
 
     /// Claude takes a prompt sent during a turn into it at the next tool
@@ -504,12 +505,13 @@ impl HarnessDriver for Claude {
         native: &str,
         prompt: &super::Prompt<'_>,
     ) -> Result<Option<super::OwnTurn>, String> {
-        let path = own_transcript(shared, session, native)?;
+        let mut entries = Entries::open(own_transcript(shared, session, native)?)?;
         let uuid = prompt.action.user_uuid();
-        if !follows_finished_turn(&uuid, |uuid| entry(&path, uuid))? {
+        let entry = |uuid: &str| Ok(entries.find(uuid)?.map(|found| found.entry));
+        if !follows_finished_turn(&uuid, entry)? {
             return Ok(None);
         }
-        let from = turn_before_ends(shared, session, prompt.run, &uuid)
+        let from = turn_before_ends(shared, session, prompt, &uuid)
             .map_err(|e| format!("cannot read run {}: {e}", prompt.run))?;
         Ok(Some(super::OwnTurn { from }))
     }
@@ -782,62 +784,23 @@ fn rule_string(rule: &chasm_model::PermissionRule) -> String {
     }
 }
 
-/// Where an entry is in a Claude transcript, for a fork at it.
-#[derive(Debug, PartialEq, Eq)]
-enum Entry {
-    /// After the newest compaction: what Claude loads, so it can fork there.
-    Loaded,
-    /// Before a compaction, which Claude no longer loads.
-    Compacted,
-    Missing,
+/// Lookups in the transcript at a path, their errors said.
+struct Entries {
+    path: PathBuf,
+    transcript: Transcript<std::fs::File>,
 }
 
-/// Where the entry `uuid` of the transcript read from `reader` is.
-fn fork_entry(reader: impl std::io::BufRead, uuid: &str) -> std::io::Result<Entry> {
-    let mut found = Entry::Missing;
-    for line in reader.lines() {
-        let line = line?;
-        // A cheap look first: most entries are neither.
-        let named = line.contains(uuid);
-        if !named && (found != Entry::Loaded || !line.contains("compact_boundary")) {
-            continue;
-        }
-        let entry: Value = serde_json::from_str(&line).unwrap_or_default();
-        if entry["uuid"].as_str() == Some(uuid) {
-            found = Entry::Loaded;
-        } else if found == Entry::Loaded
-            && entry["type"] == "system"
-            && entry["subtype"] == "compact_boundary"
-            && entry["isSidechain"] != true
-        {
-            found = Entry::Compacted;
-        }
+impl Entries {
+    fn open(path: PathBuf) -> Result<Self, String> {
+        let transcript = Transcript::open(&path).map_err(|e| unreadable(&path, &e))?;
+        Ok(Self { path, transcript })
     }
-    Ok(found)
-}
 
-/// Where the entry `uuid` of the transcript at `path` is.
-fn entry_at(path: &Path, uuid: &str) -> Result<Entry, String> {
-    std::fs::File::open(path)
-        .and_then(|file| fork_entry(std::io::BufReader::new(file), uuid))
-        .map_err(|e| unreadable(path, &e))
-}
-
-/// The entry `uuid` of the transcript at `path`.
-fn entry(path: &Path, uuid: &str) -> Result<Option<Value>, String> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(path).map_err(|e| unreadable(path, &e))?;
-    for line in std::io::BufReader::new(file).lines() {
-        let line = line.map_err(|e| unreadable(path, &e))?;
-        if !line.contains(uuid) {
-            continue;
-        }
-        let entry: Value = serde_json::from_str(&line).unwrap_or_default();
-        if entry["uuid"].as_str() == Some(uuid) {
-            return Ok(Some(entry));
-        }
+    fn find(&mut self, uuid: &str) -> Result<Option<Found>, String> {
+        self.transcript
+            .find(uuid)
+            .map_err(|e| unreadable(&self.path, &e))
     }
-    Ok(None)
 }
 
 /// That the transcript at `path`, which the log names, can't be read.
@@ -855,7 +818,7 @@ const NOTES_AFTER_A_TURN: usize = 32;
 /// tool, or the user interrupted it.
 fn follows_finished_turn(
     prompt: &str,
-    entry: impl Fn(&str) -> Result<Option<Value>, String>,
+    mut entry: impl FnMut(&str) -> Result<Option<Value>, String>,
 ) -> Result<bool, String> {
     let Some(mut at) = entry(prompt)?.filter(|e| e["type"] == "user") else {
         return Ok(false);
@@ -886,21 +849,38 @@ fn follows_finished_turn(
     Ok(false)
 }
 
-/// The `obs_seq` after the last turn result of run `run` before Claude
-/// echoes the prompt `uuid`.
+/// The `obs_seq` after the last turn result Claude gives between taking
+/// `prompt` and echoing it as `uuid`, if it gives one.
 fn turn_before_ends(
     shared: &Shared,
     session: &str,
-    run: RunSeq,
+    prompt: &super::Prompt<'_>,
     uuid: &str,
 ) -> std::io::Result<Option<u64>> {
     let source = shared.engine().source();
+    let run = prompt.run;
+    // Where the lines numbered after the prompt's write begin.
+    let (mut log, mut from, mut start) = (Default::default(), 0, 0);
+    loop {
+        let (mut read, mut after) = (0, false);
+        let end = source.visit_idx(session, run, &mut log, from, 4096, &mut |r| {
+            read += 1;
+            after |= r.obs_seq > prompt.seq;
+            if !after {
+                start = r.out_offset;
+            }
+        })?;
+        if after || read == 0 {
+            break;
+        }
+        from = end.valid_len;
+    }
     // Where the result's line ends, once one was seen.
     let mut result = None;
     let mut echoed = false;
-    let mut end = 0;
+    let mut end = start;
     let mut line = Vec::new();
-    source.read_out(session, run, 0, None, &mut |_, chunk| {
+    source.read_out(session, run, start, None, &mut |_, chunk| {
         for part in chunk.split_inclusive(|&b| b == b'\n') {
             if echoed {
                 break;
@@ -927,7 +907,7 @@ fn turn_before_ends(
     let Some(result) = result.filter(|_| echoed) else {
         return Ok(None);
     };
-    let (mut log, mut from, mut seq) = (Default::default(), 0, None);
+    let mut seq = None;
     while seq.is_none() {
         let mut read = 0;
         let end = source.visit_idx(session, run, &mut log, from, 4096, &mut |r| {
@@ -1097,17 +1077,19 @@ mod tests {
             r#"{"type":"user","uuid":"u3","parentUuid":"b2"}"#,
         ]
         .join("\n");
-        let at = |uuid| fork_entry(transcript.as_bytes(), uuid).unwrap();
-        assert_eq!(at("a1"), Entry::Compacted);
-        assert_eq!(at("a2"), Entry::Compacted);
-        assert_eq!(at("b2"), Entry::Loaded);
-        assert_eq!(at("u3"), Entry::Loaded);
-        assert_eq!(at("zz"), Entry::Missing);
+        let compacted = |text: &str, uuid| {
+            Transcript::new(std::io::Cursor::new(text), text.len() as u64)
+                .find(uuid)
+                .unwrap()
+                .map(|found| found.compacted)
+        };
+        assert_eq!(compacted(&transcript, "a1"), Some(true));
+        assert_eq!(compacted(&transcript, "a2"), Some(true));
+        assert_eq!(compacted(&transcript, "b2"), Some(false));
+        assert_eq!(compacted(&transcript, "u3"), Some(false));
+        assert_eq!(compacted(&transcript, "zz"), None);
         let uncompacted = transcript.lines().take(4).collect::<Vec<_>>().join("\n");
-        assert_eq!(
-            fork_entry(uncompacted.as_bytes(), "a1").unwrap(),
-            Entry::Loaded
-        );
+        assert_eq!(compacted(&uncompacted, "a1"), Some(false));
     }
 
     /// A prompt starts a turn where the entry before it, past what hooks

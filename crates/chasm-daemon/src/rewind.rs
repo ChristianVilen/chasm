@@ -355,17 +355,26 @@ fn written(
         })
 }
 
+/// A prompt that started a turn a later one joined.
+struct Starter {
+    /// Its place in the timeline.
+    at: usize,
+    action: ActionId,
+    run: RunSeq,
+    seq: u64,
+    payload: Vec<u8>,
+}
+
 /// The prompt that started the turn the prompt after `before` joined: the
 /// latest of them chasm sent to an idle agent, or that started a turn all
-/// the same, passing over others that joined it too. Its place in
-/// `before`, action, run and write.
+/// the same, passing over others that joined it too.
 fn starter(
     shared: &Shared,
     driver: &dyn crate::harness::HarnessDriver,
     session: &str,
     provider: &str,
     before: &[chasm_model::Item],
-) -> Result<(usize, ActionId, RunSeq, Vec<u8>), Rejection> {
+) -> Result<Starter, Rejection> {
     let cannot = || Rejection::CannotRewind {
         reason: STEERED.to_owned(),
     };
@@ -393,7 +402,7 @@ fn starter(
         let run = parse_run(&run).ok_or_else(|| Rejection::Internal {
             message: format!("bad run {run}"),
         })?;
-        let (_, payload) = match written(shared, session, run, &intent) {
+        let (seq, payload) = match written(shared, session, run, &intent) {
             Ok(found) => found,
             Err(_) if !started_turn => continue,
             Err(e) => return Err(e),
@@ -402,6 +411,7 @@ fn starter(
             let prompt = crate::harness::Prompt {
                 action,
                 run,
+                seq,
                 payload: &payload,
             };
             let own = driver
@@ -411,7 +421,13 @@ fn starter(
                 continue;
             }
         }
-        return Ok((at, action, run, payload));
+        return Ok(Starter {
+            at,
+            action,
+            run,
+            seq,
+            payload,
+        });
     }
     Err(cannot())
 }
@@ -507,6 +523,7 @@ pub(crate) fn target(
     let own = crate::harness::Prompt {
         action: *prompt,
         run: cut_run,
+        seq: cut_seq,
         payload: &payload,
     };
     // One sent as a turn ended started the next: the rest of the turn
@@ -531,10 +548,11 @@ pub(crate) fn target(
         false => Some(starter(shared, driver, &id, &provider, &items[..at])?),
     };
     let fork_at = match &joined {
-        Some((_, action, run, payload)) => crate::harness::Prompt {
-            action: *action,
-            run: *run,
-            payload,
+        Some(starter) => crate::harness::Prompt {
+            action: starter.action,
+            run: starter.run,
+            seq: starter.seq,
+            payload: &starter.payload,
         },
         None => own,
     };
@@ -542,9 +560,9 @@ pub(crate) fn target(
         .rewind_point(shared, &id, &provider, &fork_at)
         .map_err(|reason| Rejection::CannotRewind { reason })?;
     let (catch_up, carry_from) = match (&joined, &resume_at) {
-        (Some((from, action, ..)), Some(_)) => (
-            crate::carry::has_conversation(&items[*from..at]),
-            Some(*action),
+        (Some(starter), Some(_)) => (
+            crate::carry::has_conversation(&items[starter.at..at]),
+            Some(starter.action),
         ),
         // Afresh, the agent has none of the conversation kept: a handed
         // over session's, say, rewound to its first prompt, or one the
