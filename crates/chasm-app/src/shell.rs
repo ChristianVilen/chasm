@@ -71,6 +71,7 @@ mod profiles;
 #[cfg(test)]
 mod project_icon_tests;
 mod projects;
+mod read_along;
 mod rebase;
 #[cfg(test)]
 mod redraw_tests;
@@ -779,6 +780,8 @@ pub struct Shell {
     /// The machine shown when the project picker, since moved to this one,
     /// was opened.
     picker_from: Option<HostId>,
+    /// Turns that ended in a chat the user reads, by session.
+    reading_along: HashMap<SessionId, read_along::ReadAlong>,
     /// The sidebar and the layer turning its spinners, created by the
     /// first render, which has the shell's entity.
     sidebar: Option<(Entity<SidebarView>, Entity<Spinners>)>,
@@ -1263,6 +1266,7 @@ impl Shell {
             chosen_worktrees: Default::default(),
             refocus: None,
             picker_from: None,
+            reading_along: HashMap::new(),
             sidebar: None,
             setups: setup::Setups::default(),
             moves: moving::Moves::default(),
@@ -1436,7 +1440,15 @@ impl Shell {
             .flatten();
         let revision = hub.state().archive_revision();
         let reuse = self.loaded && self.archive_revision == revision;
-        let model = SidebarModel::rebuild(rows.values(), reuse.then_some(&self.all.archived));
+        let read_along = self.read_along(rows.values(), cx);
+        let unmarked: HashMap<&Key, Row> = (rows.iter())
+            .filter_map(|(key, row)| Some((key, read_along::without_mark(row, &read_along)?)))
+            .collect();
+        let model = SidebarModel::rebuild(
+            (rows.iter()).map(|(key, row)| unmarked.get(key).unwrap_or(row)),
+            reuse.then_some(&self.all.archived),
+        );
+        self.set_reading_along(read_along, cx);
         self.archive_revision = revision;
         if let Some(server_id) = remote_synced
             && let Some(reg) = HostRegistry::try_global(cx)

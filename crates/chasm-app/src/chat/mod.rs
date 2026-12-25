@@ -1496,6 +1496,14 @@ impl ChatView {
         self.suppress_auto_seen = false;
     }
 
+    /// Whether a turn that ends now is marked seen, with the window key.
+    pub(crate) fn marks_seen(&self, cx: &App) -> bool {
+        let hub = self.hub.read(cx);
+        self.mode == Mode::Active
+            && (hub.host().is_local()
+                || !self.suppress_auto_seen && hub.state().connection() == self.seen_connection)
+    }
+
     /// Marks the session seen once its latest turn is over while the chat
     /// is active in the key window.
     fn mark_seen(&mut self, window: &Window, cx: &mut Context<Self>) {
