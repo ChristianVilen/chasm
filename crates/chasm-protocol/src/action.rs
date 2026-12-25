@@ -1129,8 +1129,9 @@ pub enum Action {
     /// Takes back rewind `rewind`, the session's latest, while no prompt
     /// was sent since: the timeline and the agent's conversation are as
     /// they were, and files it restored go back to how it found them.
-    /// `AlreadyResolved` once a prompt was sent since, or a later rewind
-    /// was made.
+    /// A prompt still queued because its resume was blocked stays queued,
+    /// and `resume_blocked` says how it goes. `CannotRewind`, with the
+    /// reason, once a prompt was sent since or a later rewind was made.
     UndoRewind {
         session: SessionId,
         rewind: ActionId,
@@ -1387,7 +1388,8 @@ pub enum Rejection {
     CannotMove {
         reason: String,
     },
-    /// The session can't be rewound to that prompt, for `reason`.
+    /// The session can't be rewound to that prompt, or the rewind can't be
+    /// undone, for `reason`.
     CannotRewind {
         reason: String,
     },

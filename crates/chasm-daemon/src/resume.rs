@@ -164,7 +164,18 @@ fn resume_from(
     let live = shared.engine().live(session)?;
     // A rewind's continuation holds until a run names a session of its
     // own, as a fork's does.
-    let rewound = crate::rewind::pending(&shared.db(), session)?;
+    let mut rewound = crate::rewind::pending(&shared.db(), session)?;
+    // One the agent can't be forked for any more, as after a compaction
+    // since, starts it afresh with the conversation kept.
+    let mut refresh = None;
+    if let Some(Continue::Fork { provider, at }) = &rewound
+        && let Err(reason) =
+            driver.fork_check(shared, &profile, session, provider, ForkAt::Reply(at))
+    {
+        eprintln!("chasmd: session {session}: its rewind starts the agent afresh: {reason}");
+        refresh = crate::rewind::afresh(shared, session)?;
+        rewound = Some(Continue::Afresh);
+    }
     // A fork whose runs ended before the agent named a session of its own
     // forks the source again.
     let mut fork = match (&rewound, &live.provider_session) {
@@ -210,16 +221,11 @@ fn resume_from(
             format!("the side chat starts afresh with the context it carries: {reason}"),
             None,
         ),
-        Some(sid) if let Some(Continue::Fork { at, .. }) = &rewound => {
-            match driver.fork_check(shared, &profile, session, sid, ForkAt::Reply(at)) {
-                Ok(()) => (
-                    Check::Match,
-                    "the agent goes on from before the prompt rewound to".to_owned(),
-                    None,
-                ),
-                Err(reason) => (Check::Unavailable, reason, None),
-            }
-        }
+        Some(_) if matches!(rewound, Some(Continue::Fork { .. })) => (
+            Check::Match,
+            "the agent goes on from before the prompt rewound to".to_owned(),
+            None,
+        ),
         None if rewound == Some(Continue::Afresh) => (
             Check::Match,
             "the session was rewound to where the agent starts afresh; the new run opens a session"
@@ -254,7 +260,7 @@ fn resume_from(
         ),
         Some(sid) => driver.resume_check(shared, session, sid)?,
     };
-    let attempt = |db: &rusqlite::Connection, new_run: Option<&str>| {
+    let attempt = |db: &rusqlite::Connection, new_run: Option<&str>, detail: &str| {
         db.execute(
             "INSERT INTO resume_attempts (session_id, from_run, new_run, provider_session_id, \
              check_result, detail, live_len, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -273,7 +279,14 @@ fn resume_from(
         .map_err(|e| format!("cannot record the resume: {e}"))
     };
     if !matches!(check, Check::Match | Check::Restored) {
-        attempt(&shared.db(), None)?;
+        // Shown by the prompt that waits: what is gone may come back.
+        let detail = match check {
+            Check::Unavailable => {
+                format!("{detail}. If that can't be put right, start a new session")
+            }
+            _ => detail,
+        };
+        attempt(&shared.db(), None, &detail)?;
         // The session's `Live` says why; for a prompt, once its mark is
         // cleared, so that a retry the user sees it for isn't cleared too.
         if !matches!(trigger, Trigger::Prompt { .. }) {
@@ -352,13 +365,16 @@ fn resume_from(
             )
             .map_err(|e| e.to_string())?;
         }
+        if let Some(refresh) = &refresh {
+            refresh.record(tx).map_err(|e| e.to_string())??;
+        }
         // Prompts waiting for a resume from `from_run` get this one.
         tx.execute(
             "UPDATE prompts SET resume_from = NULL WHERE session_id = ?1 AND resume_from = ?2",
             params![session, from_run],
         )
         .map_err(|e| e.to_string())?;
-        attempt(tx, Some(&run_id))
+        attempt(tx, Some(&run_id), &detail)
     };
     let cwd = PathBuf::from(cwd);
     let owner = launch::worktree_of(shared, &cwd, &profile.id);
@@ -389,12 +405,19 @@ fn resume_from(
                     Err(launch::NotStarted::Fenced(_)) => return Ok(Resumed::Fenced),
                     Err(other) => return Err(other.into()),
                 }
+                if refresh.is_some() {
+                    shared.engine().rewound(session);
+                }
                 shared.engine().control_changed(session);
                 return Err(e);
             }
             Err(launch::NotStarted::Failed(e)) => return Err(e),
         },
     };
+    // The rewind's notice says what the agent gets.
+    if refresh.is_some() {
+        shared.engine().rewound(session);
+    }
     shared.engine().control_changed(session);
     Ok(Resumed::Started {
         run_id,

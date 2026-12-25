@@ -1944,6 +1944,351 @@ fn a_rewind_to_a_steer_forks_claude_before_its_turn_and_carries_the_turn() {
     assert!(!prompt.contains("steered"), "{prompt}");
 }
 
+/// A line appending an entry to the transcript of [`SID`], as claude does:
+/// a message with `stop` as its stop reason, or a note of a `system` entry.
+fn transcript_entry(kind: &str, uuid: &str, parent: &str, stop: Option<&str>) -> String {
+    let (kind, subtype) = kind.split_once(':').unwrap_or((kind, ""));
+    let mut entry = serde_json::json!({
+        "type": kind,
+        "sessionId": SID,
+        "uuid": uuid,
+        "parentUuid": Some(parent).filter(|p| !p.is_empty()),
+    });
+    if !subtype.is_empty() {
+        entry["subtype"] = subtype.into();
+    }
+    if let Some(stop) = stop {
+        entry["message"] = serde_json::json!({ "stop_reason": stop });
+    }
+    format!("### append $FAKE_CLAUDE_DIR/projects/-p/{SID}.jsonl {entry}\n")
+}
+
+/// The first run of a session that gets "before", then "start", and "steer"
+/// while "start" works, which goes on as `rest`.
+fn steered_run(rest: &str) -> String {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let mut s = format!(">>> {}\n", user_line(&u(1), "before"));
+    s += &format!("{}\n{}\n", system_init(), replay(&u(1), "before"));
+    s += &transcript_entry("user", &u(1), "", None);
+    s += &transcript_entry("assistant", "msg_1-u", &u(1), Some("end_turn"));
+    s += &format!("{}\n{}\n", assistant("msg_1", "did before"), result());
+    s += &format!(">>> {}\n", user_line(&u(2), "start"));
+    s += &format!("{}\n", replay(&u(2), "start"));
+    s += &transcript_entry("user", &u(2), "msg_1-u", None);
+    s += &transcript_entry("assistant", "msg_2-u", &u(2), Some("tool_use"));
+    s += &format!("{}\n", assistant("msg_2", "working on start"));
+    s += &format!(">>> {}\n", user_line(&u(3), "steer"));
+    s + rest + "### eof\n"
+}
+
+/// What [`steered_run`] goes on with where the steer joins the turn.
+fn joins(compacted: bool) -> String {
+    let steer = "00000000-0000-4000-8000-000000000003";
+    let mut s = format!("{}\n", replay(steer, "steer"));
+    s += &transcript_entry("user", steer, "msg_2-u", None);
+    let mut parent = steer;
+    if compacted {
+        s += &transcript_entry("system:compact_boundary", "b-u", "", None);
+        parent = "b-u";
+    }
+    s += &transcript_entry("assistant", "msg_3-u", parent, Some("end_turn"));
+    s + &format!("{}\n{}\n", assistant("msg_3", "steered"), result())
+}
+
+/// A run that takes prompt "again" after `args`, in session `sid`.
+fn again_run(args: &str, sid: &str) -> String {
+    let u = "00000000-0000-4000-8000-000000000004";
+    let of = |line: String| line.replace(SID, sid);
+    format!(
+        "{args}### prompt {u}\n{}\n{}\n{}\n{}\n### eof\n",
+        of(system_init()),
+        of(replay(u, "again")),
+        of(assistant("msg_4", "again done")),
+        of(result()),
+    )
+}
+
+/// A session whose first run was a [`steered_run`], idle again after
+/// `turns` turns, and its prompt "steer".
+fn steered(live: &Live, app: &mut App, turns: u32) -> (SessionId, chasm_model::ItemId) {
+    let session = new_session(live, app);
+    let id = session.to_string();
+    let idle_after = |n: u32| {
+        let state = live.live_state(&id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+    };
+    assert_eq!(
+        app.act(send(session, "before", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the first turn to end", || idle_after(1));
+    assert_eq!(app.act(send(session, "start", SendMode::Queue)), done(None));
+    wait_until("the second turn to work", || {
+        says(&live.timeline(&id), "working on start")
+    });
+    assert_eq!(app.act(send(session, "steer", SendMode::Steer)), done(None));
+    wait_until("the agent to be idle", || idle_after(turns));
+    let steer = live
+        .timeline(&id)
+        .into_iter()
+        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "steer"))
+        .map(|(_, i)| i.id)
+        .unwrap();
+    (session, steer)
+}
+
+/// Whether the agent said `reply`.
+fn says(items: &[(u64, Item)], reply: &str) -> bool {
+    items
+        .iter()
+        .any(|(_, i)| matches!(&i.body, ItemBody::AssistantText { text, .. } if text == reply))
+}
+
+/// Rewinds `session` to `to` and waits for its run to end.
+fn rewind_to(
+    live: &Live,
+    app: &mut App,
+    session: SessionId,
+    to: chasm_model::ItemId,
+) -> chasm_model::ActionId {
+    let rewind = chasm_client::new_action_id();
+    let action = Action::Rewind {
+        session,
+        to,
+        files: false,
+    };
+    assert_eq!(app.act_as(rewind, action), done(None));
+    wait_until("the rewound run to end", || {
+        let db = live.env.db();
+        let stopping: bool = db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM stop_intents WHERE session_id = ?1 \
+                 AND completed_ms IS NULL)",
+                [session.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        !stopping
+            && matches!(
+                live.live_state(&session.to_string()).run,
+                chasm_model::RunState::Ended { .. }
+            )
+    });
+    rewind
+}
+
+/// Waits for "again" to have run its turn; the line the agent got for it.
+fn again_ran(live: &Live, session: SessionId) -> String {
+    let id = session.to_string();
+    wait_until("the next turn to end", || {
+        says(&live.timeline(&id), "again done") && live.live_state(&id).turn == TurnState::Idle {}
+    });
+    accepted(live, &id, "2")
+        .into_iter()
+        .map(|(_, payload)| String::from_utf8(payload).unwrap())
+        .find(|p| p.contains("again"))
+        .unwrap()
+}
+
+/// The arguments claude's second run started with.
+fn second_args(live: &Live) -> String {
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(live.fake.path().join("record-1")).unwrap()).unwrap();
+    record["args"].to_string()
+}
+
+fn rewind_preview(
+    app: &mut App,
+    session: SessionId,
+    to: &chasm_model::ItemId,
+) -> chasm_protocol::RewindPreview {
+    match app.fetch(FetchReq::RewindPreview {
+        session,
+        to: to.clone(),
+    }) {
+        Ok(FetchBody::RewindPreview { preview }) => preview,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Leaves "again" queued in `session` with its resume blocked, as a rewind
+/// to before a compaction used to; returns the prompt.
+fn block_queued(live: &Live, session: SessionId) -> chasm_model::ActionId {
+    let prompt = chasm_client::new_action_id();
+    let id = session.to_string();
+    let db = live.env.db();
+    db.execute(
+        "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
+         VALUES (?1, ?2, 'again', 'queue', 'queued', 1)",
+        [&prompt.to_string(), &id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO resume_attempts (session_id, from_run, check_result, detail, created_at) \
+         VALUES (?1, '1', 'unavailable', 'it was compacted', 1)",
+        [&id],
+    )
+    .unwrap();
+    prompt
+}
+
+const STEER_FORK: &str = "9b1e7c2d-0a4f-4c3e-8e21-5d7a3f6b0c18";
+
+/// A prompt sent while the agent wrote its last reply starts the next turn,
+/// though chasm sent it into the one running: a rewind goes back to right
+/// before it, past a compaction in the turn before, with that turn's reply
+/// kept and nothing to carry.
+#[test]
+fn a_rewind_to_a_prompt_sent_as_a_turn_ended_keeps_that_turn() {
+    let steer = "00000000-0000-4000-8000-000000000003";
+    let mut rest = transcript_entry("system:compact_boundary", "b-u", "", None);
+    rest += &transcript_entry("assistant", "msg_3-u", "b-u", Some("end_turn"));
+    rest += &transcript_entry("system:stop_hook_summary", "hook-u", "msg_3-u", None);
+    rest += &format!("{}\n{}\n", assistant("msg_3", "start is done"), result());
+    rest += &format!("{}\n{}\n", system_init(), replay(steer, "steer"));
+    rest += &transcript_entry("user", steer, "hook-u", None);
+    rest += &transcript_entry("assistant", "msg_5-u", steer, Some("end_turn"));
+    rest += &format!("{}\n{}\n", assistant("msg_5", "steered"), result());
+    let fork = again_run(
+        &format!("### args --resume {SID} --fork-session --resume-session-at hook-u\n"),
+        STEER_FORK,
+    );
+    let live = Live::new(&[&steered_run(&rest), &fork]);
+    let mut app = App::new(&live);
+    let (session, steer) = steered(&live, &mut app, 3);
+    let id = session.to_string();
+    let preview = rewind_preview(&mut app, session, &steer);
+    assert_eq!((preview.refused.as_deref(), preview.prompts), (None, 1));
+    assert!(!preview.joined_turn && !preview.context, "{preview:?}");
+
+    rewind_to(&live, &mut app, session, steer);
+    let shown = live.timeline(&id);
+    assert_eq!(user_texts(&shown), ["before", "start"]);
+    assert!(says(&shown, "start is done"), "{shown:?}");
+    assert!(!says(&shown, "steered"), "{shown:?}");
+    assert_eq!(draft_text(&live, &id), "steer");
+
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    let prompt = again_ran(&live, session);
+    assert!(!prompt.contains("<earlier-conversation>"), "{prompt}");
+}
+
+/// Claude can't go back to before a compaction, so a rewind to a steer into
+/// a turn compacted since starts it afresh, as its preview says, and the
+/// next prompt carries all of the conversation kept.
+#[test]
+fn a_rewind_to_before_a_compaction_starts_claude_afresh() {
+    let live = Live::new(&[&steered_run(&joins(true)), &again_run("", STEER_FORK)]);
+    let mut app = App::new(&live);
+    let (session, steer) = steered(&live, &mut app, 2);
+    let preview = rewind_preview(&mut app, session, &steer);
+    assert_eq!(preview.refused, None);
+    assert!(preview.context && !preview.joined_turn, "{preview:?}");
+
+    rewind_to(&live, &mut app, session, steer);
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    let prompt = again_ran(&live, session);
+    assert!(!second_args(&live).contains("--resume"));
+    for kept in ["starting it afresh", "User: before", "User: start"] {
+        assert!(prompt.contains(kept), "{kept}: {prompt}");
+    }
+    assert!(!prompt.contains("steered"), "{prompt}");
+    assert_eq!(
+        live.live_state(&session.to_string())
+            .provider_session
+            .as_deref(),
+        Some(STEER_FORK)
+    );
+}
+
+/// A chat rewound to a point Claude has compacted away since, its prompt
+/// left queued by a blocked resume, goes on with Send now: Claude starts
+/// afresh with the conversation kept, and the notice says so.
+#[test]
+fn a_chat_stuck_after_a_rewind_goes_on_afresh() {
+    let live = Live::new(&[&steered_run(&joins(false)), &again_run("", STEER_FORK)]);
+    let mut app = App::new(&live);
+    let (session, steer) = steered(&live, &mut app, 2);
+    let id = session.to_string();
+    let preview = rewind_preview(&mut app, session, &steer);
+    assert!(preview.joined_turn && !preview.context, "{preview:?}");
+    rewind_to(&live, &mut app, session, steer);
+
+    let jsonl = live.fake.path().join(format!("projects/-p/{SID}.jsonl"));
+    let mut transcript = fs::read_to_string(&jsonl).unwrap();
+    transcript += "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"b-u\",\"parentUuid\":null}\n";
+    fs::write(&jsonl, transcript).unwrap();
+    let prompt = block_queued(&live, session);
+    assert_eq!(
+        app.act(Action::SendQueuedNow { session, prompt }),
+        done(None)
+    );
+    let prompt = again_ran(&live, session);
+    assert!(!second_args(&live).contains("--resume"));
+    // All of it, not only the turn the steer joined.
+    assert!(prompt.contains("User: before"), "{prompt}");
+    assert!(prompt.contains("User: start"), "{prompt}");
+    assert_eq!(
+        user_texts(&live.timeline(&id)),
+        ["before", "start", "again"]
+    );
+}
+
+/// A rewind whose next prompt couldn't be sent is undone with that prompt
+/// still queued: it stays there, the chat says why, and Send now sends it
+/// to the whole conversation. One about to go holds the undo off, which
+/// says so.
+#[test]
+fn a_rewind_is_undone_with_a_blocked_prompt_queued() {
+    let resumed = again_run(&format!("### args --resume {SID}\n"), SID);
+    let live = Live::new(&[&steered_run(&joins(false)), &resumed]);
+    let mut app = App::new(&live);
+    let (session, steer) = steered(&live, &mut app, 2);
+    let id = session.to_string();
+    let rewind = rewind_to(&live, &mut app, session, steer);
+    let prompt = block_queued(&live, session);
+
+    let mark = |run: Option<&str>| {
+        live.env
+            .db()
+            .execute(
+                "UPDATE prompts SET resume_from = ?1 WHERE action_id = ?2",
+                rusqlite::params![run, prompt.to_string()],
+            )
+            .unwrap();
+    };
+    mark(Some("0"));
+    let refused = app.act(Action::UndoRewind { session, rewind });
+    assert!(
+        matches!(
+            &refused,
+            ActResult::Rejected { reason: Rejection::CannotRewind { reason } }
+                if reason.contains("a queued prompt is about to go")
+        ),
+        "{refused:?}"
+    );
+    mark(None);
+
+    let handle = app.subscribe(Topic::Live { session });
+    assert_eq!(app.act(Action::UndoRewind { session, rewind }), done(None));
+    wait_until("the undo to show", || {
+        user_texts(&live.timeline(&id)) == ["before", "start", "steer"]
+    });
+    assert_eq!(draft_text(&live, &id), "");
+    app.wait("why the prompt waits", |app| {
+        app.live(handle).is_some_and(|l| {
+            l.queued.len() == 1
+                && (l.resume_blocked.as_deref()).is_some_and(|w| w.contains("rewind was undone"))
+        })
+    });
+    assert_eq!(
+        app.act(Action::SendQueuedNow { session, prompt }),
+        done(None)
+    );
+    let prompt = again_ran(&live, session);
+    assert!(!prompt.contains("<earlier-conversation>"), "{prompt}");
+}
+
 /// The script of a run playing turns `prompts`, numbered from `first`,
 /// each writing `file` and appending to the transcript as claude does.
 fn rewind_turns(sid: &str, prompts: &[&str], first: u32, file: &Path, parent: &str) -> String {
@@ -3143,7 +3488,9 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     // Too late to undo now.
     assert_eq!(
         app.act(Action::UndoRewind { session, rewind }),
-        rejected(Rejection::AlreadyResolved {})
+        rejected(Rejection::CannotRewind {
+            reason: "the rewind can't be undone: a prompt was sent since".into()
+        })
     );
 
     // Once it can't be undone, retention deletes the checkpoints of the

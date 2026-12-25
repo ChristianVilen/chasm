@@ -525,7 +525,7 @@ pub(super) fn current_run(
 /// The detail of the session's last resume attempt from its current run,
 /// if that attempt was blocked: a resume that starts moves the current run
 /// on.
-pub(super) fn resume_blocked(db: &Connection, session: &str) -> rusqlite::Result<Option<String>> {
+pub(crate) fn resume_blocked(db: &Connection, session: &str) -> rusqlite::Result<Option<String>> {
     let last: Option<(Option<String>, String)> = db
         .prepare_cached(
             "SELECT a.new_run, a.detail FROM resume_attempts a JOIN sessions s \

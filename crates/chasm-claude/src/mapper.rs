@@ -18,7 +18,7 @@ use crate::tools;
 /// The text Claude Code writes as a user message when the user interrupts
 /// a turn: `[Request interrupted by user]`, or `... for tool use]` when a
 /// tool call was cut off. The turn's result says the same.
-const INTERRUPTED: &str = "[Request interrupted by user";
+pub const INTERRUPTED: &str = "[Request interrupted by user";
 
 /// The start of the error result Claude Code gives a tool call the user
 /// interrupted, for frames without `tool_result_meta`. A tool chasm denied

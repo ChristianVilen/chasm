@@ -204,7 +204,8 @@ pub struct LiveSnapshot {
     #[serde(default)]
     pub outbox: Vec<OutboxRow>,
     /// Why the last resume from the session's current run, which has
-    /// ended, was blocked, such as by a transcript changed outside Chasm.
+    /// ended, was blocked, such as by a transcript changed outside Chasm,
+    /// and what can be done, for the user.
     /// Prompts queued meanwhile wait until a resume is tried again, as
     /// sending one now does.
     #[serde(default, skip_serializing_if = "Option::is_none")]

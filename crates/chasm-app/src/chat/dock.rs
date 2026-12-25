@@ -1789,9 +1789,7 @@ impl ChatView {
                             .pb(style::space::S6)
                             .ty(style::ty::CAPTION)
                             .text_color(style::muted())
-                            .child(SharedString::from(format!(
-                                "Can't resume the agent: {why}. Send now tries again."
-                            ))),
+                            .child(SharedString::from(format!("Not sent: {why}."))),
                     )
                 })
                 .children(waiting.iter().enumerate().map(|(i, q)| {

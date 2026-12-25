@@ -12,6 +12,7 @@ use chasm_model::{
     ActionId, AgentMode, CommandKind, Request, RunMapper, RunSeq, TaskId, TurnCause,
 };
 use chasm_protocol::QuestionAnswer;
+use memchr::memmem;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -462,17 +463,17 @@ impl HarnessDriver for Claude {
         let ForkAt::Reply(at) = at else {
             return Ok(());
         };
-        let file = std::fs::File::open(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        match fork_entry(std::io::BufReader::new(file), at)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?
-        {
+        match entry_at(&path, at)? {
             Entry::Loaded => Ok(()),
-            Entry::Compacted => Err(format!("{} was compacted after entry {at}", path.display())),
-            Entry::Missing => Err(format!("{} has no entry {at}", path.display())),
+            Entry::Compacted => Err(
+                "the conversation was compacted since, and Claude can't go back past that".into(),
+            ),
+            Entry::Missing => Err("Claude's transcript no longer has that point".into()),
         }
     }
 
+    /// The entry before the prompt's, or `None` where Claude no longer
+    /// loads it: a compaction came after it.
     fn rewind_point(
         &self,
         shared: &Shared,
@@ -480,31 +481,37 @@ impl HarnessDriver for Claude {
         native: &str,
         prompt: &super::Prompt<'_>,
     ) -> Result<Option<String>, String> {
-        use std::io::BufRead;
-        let prompt = &prompt.action.user_uuid();
-        let path = transcript(
-            shared,
-            &crate::profile::of_session_now(shared, session)?,
-            session,
-            native,
-        )?;
-        let file = std::fs::File::open(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        for line in std::io::BufReader::new(file).lines() {
-            let line = line.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            if !line.contains(prompt) {
-                continue;
-            }
-            let entry: Value = serde_json::from_str(&line).unwrap_or_default();
-            if entry["uuid"].as_str() == Some(prompt) {
-                // Continuing at the entry before it leaves the prompt out.
-                return Ok(entry["parentUuid"].as_str().map(str::to_owned));
-            }
+        let path = own_transcript(shared, session, native)?;
+        let entry = entry(&path, &prompt.action.user_uuid())?
+            .ok_or("the agent's transcript has no entry for that prompt")?;
+        // Continuing at the entry before it leaves the prompt out.
+        let Some(before) = entry["parentUuid"].as_str() else {
+            return Ok(None);
+        };
+        Ok(match entry_at(&path, before)? {
+            Entry::Loaded => Some(before.to_owned()),
+            Entry::Compacted | Entry::Missing => None,
+        })
+    }
+
+    /// Claude takes a prompt sent during a turn into it at the next tool
+    /// call. With none left it finishes the turn, and the prompt starts
+    /// the next: its entry then follows a finished turn's.
+    fn own_turn(
+        &self,
+        shared: &Shared,
+        session: &str,
+        native: &str,
+        prompt: &super::Prompt<'_>,
+    ) -> Result<Option<super::OwnTurn>, String> {
+        let path = own_transcript(shared, session, native)?;
+        let uuid = prompt.action.user_uuid();
+        if !follows_finished_turn(&uuid, |uuid| entry(&path, uuid))? {
+            return Ok(None);
         }
-        Err(format!(
-            "the agent's transcript has no entry for that prompt ({})",
-            path.display()
-        ))
+        let from = turn_before_ends(shared, session, prompt.run, &uuid)
+            .map_err(|e| format!("cannot read run {}: {e}", prompt.run))?;
+        Ok(Some(super::OwnTurn { from }))
     }
 
     fn capture(
@@ -775,9 +782,6 @@ fn rule_string(rule: &chasm_model::PermissionRule) -> String {
     }
 }
 
-/// Where Claude keeps the transcript of `sid`, a provider session of
-/// `session` in `profile` ([`claude_jsonl::locate`]), put back from the
-/// latest copy if it is gone.
 /// Where an entry is in a Claude transcript, for a fork at it.
 #[derive(Debug, PartialEq, Eq)]
 enum Entry {
@@ -812,6 +816,143 @@ fn fork_entry(reader: impl std::io::BufRead, uuid: &str) -> std::io::Result<Entr
     Ok(found)
 }
 
+/// Where the entry `uuid` of the transcript at `path` is.
+fn entry_at(path: &Path, uuid: &str) -> Result<Entry, String> {
+    std::fs::File::open(path)
+        .and_then(|file| fork_entry(std::io::BufReader::new(file), uuid))
+        .map_err(|e| unreadable(path, &e))
+}
+
+/// The entry `uuid` of the transcript at `path`.
+fn entry(path: &Path, uuid: &str) -> Result<Option<Value>, String> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).map_err(|e| unreadable(path, &e))?;
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line.map_err(|e| unreadable(path, &e))?;
+        if !line.contains(uuid) {
+            continue;
+        }
+        let entry: Value = serde_json::from_str(&line).unwrap_or_default();
+        if entry["uuid"].as_str() == Some(uuid) {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
+/// That the transcript at `path`, which the log names, can't be read.
+fn unreadable(path: &Path, e: &std::io::Error) -> String {
+    eprintln!("chasmd: cannot read {}: {e}", path.display());
+    format!("Claude's transcript can't be read: {e}")
+}
+
+/// How many entries of hooks and notes are looked past for the end of the
+/// turn before a prompt.
+const NOTES_AFTER_A_TURN: usize = 32;
+
+/// Whether the entry `prompt` of a transcript, whose entries `entry`
+/// looks up, comes right after a turn that finished: its reply called no
+/// tool, or the user interrupted it.
+fn follows_finished_turn(
+    prompt: &str,
+    entry: impl Fn(&str) -> Result<Option<Value>, String>,
+) -> Result<bool, String> {
+    let Some(mut at) = entry(prompt)?.filter(|e| e["type"] == "user") else {
+        return Ok(false);
+    };
+    for _ in 0..NOTES_AFTER_A_TURN {
+        let Some(before) = at["parentUuid"].as_str() else {
+            return Ok(false);
+        };
+        let Some(before) = entry(before)? else {
+            return Ok(false);
+        };
+        match before["type"].as_str() {
+            Some("assistant") => {
+                return Ok(before["message"]["stop_reason"]
+                    .as_str()
+                    .is_some_and(|why| !matches!(why, "tool_use" | "pause_turn")));
+            }
+            Some("user") => {
+                let content = &before["message"]["content"];
+                let text = content.as_str().or_else(|| content[0]["text"].as_str());
+                return Ok(text.is_some_and(|t| t.starts_with(chasm_claude::INTERRUPTED)));
+            }
+            Some("system") if before["subtype"] != "compact_boundary" => at = before,
+            Some("attachment") => at = before,
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
+/// The `obs_seq` after the last turn result of run `run` before Claude
+/// echoes the prompt `uuid`.
+fn turn_before_ends(
+    shared: &Shared,
+    session: &str,
+    run: RunSeq,
+    uuid: &str,
+) -> std::io::Result<Option<u64>> {
+    let source = shared.engine().source();
+    // Where the result's line ends, once one was seen.
+    let mut result = None;
+    let mut echoed = false;
+    let mut end = 0;
+    let mut line = Vec::new();
+    source.read_out(session, run, 0, None, &mut |_, chunk| {
+        for part in chunk.split_inclusive(|&b| b == b'\n') {
+            if echoed {
+                break;
+            }
+            line.extend_from_slice(part);
+            end += part.len() as u64;
+            if !line.ends_with(b"\n") {
+                continue;
+            }
+            if memmem::find(&line, br#""result""#).is_some()
+                || memmem::find(&line, uuid.as_bytes()).is_some()
+            {
+                let frame: Value = serde_json::from_slice(&line).unwrap_or_default();
+                if frame["type"] == "result" {
+                    result = Some(end);
+                } else if frame["type"] == "user" && frame["uuid"].as_str() == Some(uuid) {
+                    echoed = true;
+                }
+            }
+            line.clear();
+        }
+        Ok(())
+    })?;
+    let Some(result) = result.filter(|_| echoed) else {
+        return Ok(None);
+    };
+    let (mut log, mut from, mut seq) = (Default::default(), 0, None);
+    while seq.is_none() {
+        let mut read = 0;
+        let end = source.visit_idx(session, run, &mut log, from, 4096, &mut |r| {
+            read += 1;
+            if r.out_offset == result {
+                seq = Some(r.obs_seq + 1);
+            }
+        })?;
+        if read == 0 {
+            break;
+        }
+        from = end.valid_len;
+    }
+    Ok(seq)
+}
+
+/// [`transcript`] of `sid` in the profile `session` has now.
+fn own_transcript(shared: &Shared, session: &str, sid: &str) -> Result<PathBuf, String> {
+    let profile = crate::profile::of_session_now(shared, session)?;
+    transcript(shared, &profile, session, sid)
+}
+
+/// Where Claude keeps the transcript of `sid`, a provider session of
+/// `session` in `profile` ([`claude_jsonl::locate`]), put back from the
+/// latest copy if it is gone.
 fn transcript(
     shared: &Shared,
     profile: &crate::profile::Profile,
@@ -829,7 +970,7 @@ fn transcript(
     let session = session.unwrap_or_default();
     let copy = claude_jsonl::latest(&shared.db(), session, sid)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("the transcript of {sid} is gone, and no run kept a copy"))?;
+        .ok_or("Claude's transcript of the conversation is gone, and Chasm has no copy of it")?;
     match restore(&copy)? {
         // Claude wrote it again meanwhile: what it wrote is the transcript.
         claude_jsonl::Restore::Restored | claude_jsonl::Restore::Present => Ok(copy.source_path),
@@ -850,21 +991,24 @@ pub(super) fn has_transcript(
 /// [`claude_jsonl::restore`] of `copy`, its error said.
 fn restore(copy: &claude_jsonl::Recorded) -> Result<claude_jsonl::Restore, String> {
     claude_jsonl::restore(copy).map_err(|e| {
-        format!(
-            "cannot restore {} from {}: {e}",
+        eprintln!(
+            "chasmd: cannot restore {} from {}: {e}",
             copy.source_path.display(),
             copy.copy_path.display()
-        )
+        );
+        format!("Claude's transcript is gone and can't be put back: {e}")
     })
 }
 
-/// That `copy` is gone or isn't what its run recorded.
+/// That `copy`, which the log names, is gone or isn't what its run
+/// recorded.
 fn mismatch(copy: &claude_jsonl::Recorded) -> String {
-    format!(
-        "the copy {} is not what run {} recorded",
+    eprintln!(
+        "chasmd: the copy {} is not what run {} recorded",
         copy.copy_path.display(),
         copy.run
-    )
+    );
+    "Claude's transcript is gone, and Chasm's copy of it is damaged".to_owned()
 }
 
 /// Checks Claude's transcript of `sid` against the latest copy, restoring
@@ -878,13 +1022,12 @@ fn check(
     let Some(copy) = recorded else {
         return Ok((
             Check::Unavailable,
-            format!("no run kept a copy of the transcript of {sid}"),
+            "Chasm has no copy of Claude's transcript to check it against".to_owned(),
             None,
         ));
     };
     let read = |copy: &claude_jsonl::Recorded| {
-        claude_jsonl::digest(&copy.source_path)
-            .map_err(|e| format!("cannot read {}: {e}", copy.source_path.display()))
+        claude_jsonl::digest(&copy.source_path).map_err(|e| unreadable(&copy.source_path, &e))
     };
     let mut live = read(&copy)?;
     if live.is_none() {
@@ -906,7 +1049,7 @@ fn check(
     match live {
         None => Ok((
             Check::Unavailable,
-            format!("{} went as it was restored", copy.source_path.display()),
+            "Claude's transcript went as Chasm put it back".to_owned(),
             None,
         )),
         Some((len, sha)) if len == copy.len && sha == copy.sha256 => Ok((
@@ -914,16 +1057,22 @@ fn check(
             format!("as run {} left it", copy.run),
             Some(len),
         )),
-        Some((len, _)) => Ok((
-            Check::Diverged,
-            format!(
-                "{} changed since run {} ended ({} bytes then, {len} now)",
+        Some((len, _)) => {
+            eprintln!(
+                "chasmd: session {session}: {} changed since run {} ended ({} bytes then, {len} \
+                 now)",
                 copy.source_path.display(),
                 copy.run,
                 copy.len
-            ),
-            Some(len),
-        )),
+            );
+            Ok((
+                Check::Diverged,
+                "Claude's transcript changed outside Chasm since the last run. Fork the session \
+                 to go on from it as it is now"
+                    .to_owned(),
+                Some(len),
+            ))
+        }
     }
 }
 
@@ -959,6 +1108,36 @@ mod tests {
             fork_entry(uncompacted.as_bytes(), "a1").unwrap(),
             Entry::Loaded
         );
+    }
+
+    /// A prompt starts a turn where the entry before it, past what hooks
+    /// noted, ends one: a reply that calls no tool, or an interrupt.
+    #[test]
+    fn a_prompt_after_a_finished_turn_starts_its_own() {
+        let entries = json!([
+            {"type": "assistant", "uuid": "tool", "message": {"stop_reason": "tool_use"}},
+            {"type": "user", "uuid": "result", "parentUuid": "tool",
+             "message": {"content": [{"type": "tool_result", "content": "ok"}]}},
+            {"type": "assistant", "uuid": "last", "message": {"stop_reason": "end_turn"}},
+            {"type": "system", "subtype": "stop_hook_summary", "uuid": "hook",
+             "parentUuid": "last"},
+            {"type": "user", "uuid": "stopped",
+             "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}},
+            {"type": "system", "subtype": "compact_boundary", "uuid": "boundary",
+             "parentUuid": null},
+        ]);
+        let after = |parent: &str| {
+            let prompt = json!({"type": "user", "uuid": "p", "parentUuid": parent});
+            follows_finished_turn("p", |uuid| {
+                Ok(std::iter::once(&prompt)
+                    .chain(entries.as_array().unwrap())
+                    .find(|e| e["uuid"] == uuid)
+                    .cloned())
+            })
+            .unwrap()
+        };
+        assert!(after("last") && after("hook") && after("stopped"));
+        assert!(!after("tool") && !after("result") && !after("boundary") && !after("gone"));
     }
 
     #[test]

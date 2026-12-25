@@ -335,8 +335,9 @@ pub(crate) trait HarnessDriver: Sync {
     /// Where a new run continues the agent's session `native` of chasm
     /// session `session` to have the conversation before `prompt` and
     /// nothing after: a position for a fork as [`HarnessDriver::fork_check`]
-    /// takes, or `None` to start afresh where the prompt was the first.
-    /// `Err` says why it can't.
+    /// takes, or `None` to start afresh: the prompt was the first, or the
+    /// agent can't load what came before it any more. `Err` says why it
+    /// can't.
     fn rewind_point(
         &self,
         _shared: &Shared,
@@ -345,6 +346,20 @@ pub(crate) trait HarnessDriver: Sync {
         _prompt: &Prompt<'_>,
     ) -> Result<Option<String>, String> {
         Err("the agent can't go back to an earlier prompt".to_owned())
+    }
+
+    /// For `prompt`, which chasm sent while a turn of the agent's session
+    /// `native` ran: whether it started a turn of its own after all, as
+    /// one that reached the agent once that turn had nothing left to do.
+    /// `None` if it joined the turn.
+    fn own_turn(
+        &self,
+        _shared: &Shared,
+        _session: &str,
+        _native: &str,
+        _prompt: &Prompt<'_>,
+    ) -> Result<Option<OwnTurn>, String> {
+        Ok(None)
     }
 
     /// Whether a rewind starts the agent afresh, with no way into its
@@ -460,6 +475,15 @@ pub(crate) struct Prompt<'a> {
     pub run: RunSeq,
     /// The bytes the shim accepted for the prompt.
     pub payload: &'a [u8],
+}
+
+/// The turn a prompt sent while another ran started
+/// ([`HarnessDriver::own_turn`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OwnTurn {
+    /// The `obs_seq` its run's evidence of the turn before ends ahead of,
+    /// if the evidence shows that end.
+    pub from: Option<u64>,
 }
 
 /// How a run starts.

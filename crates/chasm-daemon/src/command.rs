@@ -103,7 +103,7 @@ pub use query::{
     Control, LIVE_FINDING_ITEMS, LIVE_FINDINGS, Sent, Titles, control, index_controls,
     queued_actions, seen, title_over, titles, turn_key,
 };
-pub(crate) use query::{draft, shown_title};
+pub(crate) use query::{draft, resume_blocked, shown_title};
 use routing::{
     ActionTarget, Route, closes_panes, places_terminal, route, target, terminal_changed,
 };

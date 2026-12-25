@@ -391,7 +391,7 @@ fn start_outcome(
         })));
     }
     if let Some(reason) = &live.resume_blocked {
-        return Some(Err(format!("it can't be resumed: {reason}")));
+        return Some(Err(format!("the prompt wasn't sent: {reason}")));
     }
     // A run that failed to start, by `live`, which the index may lag.
     if let RunState::Ended {

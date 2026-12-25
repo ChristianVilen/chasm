@@ -10,7 +10,12 @@
 //! The agent goes on from before the prompt: the next run continues the
 //! agent's session at the entry before the prompt's
 //! ([`HarnessDriver::rewind_point`]), or afresh where the prompt was the
-//! first, until a run names a session of its own (`continued_by`).
+//! first, until a run names a session of its own (`continued_by`). Where
+//! the agent can't go back there, as Claude can't past a compaction, it
+//! starts afresh too, and is owed the conversation kept
+//! ([`crate::carry`]). That is found when the session is rewound or, for a
+//! compaction since, when its next run starts ([`afresh`]): a rewind never
+//! leaves a session that can't go on.
 //!
 //! The files go back, if asked, to the checkpoint taken before the prompt
 //! ([`crate::checkpoints`]), keeping what they were first under an undo ref.
@@ -230,6 +235,41 @@ pub(crate) fn pending(db: &Connection, session: &str) -> Result<Option<Continue>
         }))
 }
 
+/// A pending rewind that is to start the agent afresh, as it can't be
+/// forked where the rewind recorded.
+pub(crate) struct Refresh {
+    action: ActionId,
+    /// There is a conversation to carry.
+    catch_up: bool,
+}
+
+/// The change that starts the agent afresh after `session`'s latest rewind.
+pub(crate) fn afresh(shared: &Shared, session: &str) -> Result<Option<Refresh>, String> {
+    let Some(latest) = latest(&shared.db(), session).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let items = crate::fork::timeline(shared, session).map_err(|e| format!("{e:?}"))?;
+    Ok(Some(Refresh {
+        action: latest.action,
+        catch_up: crate::carry::has_conversation(&items),
+    }))
+}
+
+impl Refresh {
+    /// Records it in `tx`; `Err` if the rewind was undone meanwhile.
+    pub(crate) fn record(&self, tx: &Connection) -> rusqlite::Result<Result<(), String>> {
+        let changed = tx.execute(
+            "UPDATE session_rewinds SET resume_at = NULL, carry_from = NULL, catch_up = ?1 \
+             WHERE action_id = ?2",
+            params![self.catch_up, self.action.to_string()],
+        )?;
+        Ok(match changed {
+            0 => Err(format!("rewind {} was undone", self.action)),
+            _ => Ok(()),
+        })
+    }
+}
+
 /// The prompt a rewind goes back to, found before its transaction.
 #[derive(Clone, Debug)]
 pub(crate) struct Target {
@@ -316,11 +356,14 @@ fn written(
 }
 
 /// The prompt that started the turn the prompt after `before` joined: the
-/// latest of them chasm sent to an idle agent, passing over others that
-/// joined it too. Its place in `before`, action, run and write.
+/// latest of them chasm sent to an idle agent, or that started a turn all
+/// the same, passing over others that joined it too. Its place in
+/// `before`, action, run and write.
 fn starter(
     shared: &Shared,
+    driver: &dyn crate::harness::HarnessDriver,
     session: &str,
+    provider: &str,
     before: &[chasm_model::Item],
 ) -> Result<(usize, ActionId, RunSeq, Vec<u8>), Rejection> {
     let cannot = || Rejection::CannotRewind {
@@ -341,16 +384,33 @@ fn starter(
         else {
             return Err(cannot());
         };
-        if !started_turn {
-            continue;
-        }
         let (Some(run), Some(intent), "dispatched") = (run, intent, status.as_str()) else {
-            return Err(cannot());
+            match started_turn {
+                true => return Err(cannot()),
+                false => continue,
+            }
         };
         let run = parse_run(&run).ok_or_else(|| Rejection::Internal {
             message: format!("bad run {run}"),
         })?;
-        let (_, payload) = written(shared, session, run, &intent)?;
+        let (_, payload) = match written(shared, session, run, &intent) {
+            Ok(found) => found,
+            Err(_) if !started_turn => continue,
+            Err(e) => return Err(e),
+        };
+        if !started_turn {
+            let prompt = crate::harness::Prompt {
+                action,
+                run,
+                payload: &payload,
+            };
+            let own = driver
+                .own_turn(shared, session, provider, &prompt)
+                .map_err(|reason| Rejection::CannotRewind { reason })?;
+            if own.is_none() {
+                continue;
+            }
+        }
         return Ok((at, action, run, payload));
     }
     Err(cannot())
@@ -439,11 +499,28 @@ pub(crate) fn target(
         return Err(cannot("that prompt didn't start a turn"));
     }
     let cut_run = parse_run(&run).ok_or_else(|| internal(format!("bad run {run}")))?;
-    let (cut_seq, payload) = written(shared, &id, cut_run, &intent)?;
+    let (mut cut_seq, payload) = written(shared, &id, cut_run, &intent)?;
     let provider = live
         .provider_session
         .clone()
         .ok_or_else(|| cannot("the agent never named its session"))?;
+    let own = crate::harness::Prompt {
+        action: *prompt,
+        run: cut_run,
+        payload: &payload,
+    };
+    // One sent as a turn ended started the next: the rest of the turn
+    // before, which came after its write, stays.
+    let mut started_turn = started_turn;
+    if !started_turn
+        && !driver.rewinds_afresh()
+        && let Some(turn) = driver
+            .own_turn(shared, &id, &provider, &own)
+            .map_err(|reason| Rejection::CannotRewind { reason })?
+    {
+        started_turn = true;
+        cut_seq = cut_seq.max(turn.from.unwrap_or(0));
+    }
     // A native fork needs a turn boundary: from a prompt that joined a
     // running turn, the agent goes back to before the prompt that started
     // it, and is owed that turn up to the prompt. An agent starting afresh
@@ -451,7 +528,7 @@ pub(crate) fn target(
     // for a steer the agent cleared on interrupt.
     let joined = match started_turn || driver.rewinds_afresh() {
         true => None,
-        false => Some(starter(shared, &id, &items[..at])?),
+        false => Some(starter(shared, driver, &id, &provider, &items[..at])?),
     };
     let fork_at = match &joined {
         Some((_, action, run, payload)) => crate::harness::Prompt {
@@ -459,11 +536,7 @@ pub(crate) fn target(
             run: *run,
             payload,
         },
-        None => crate::harness::Prompt {
-            action: *prompt,
-            run: cut_run,
-            payload: &payload,
-        },
+        None => own,
     };
     let resume_at = driver
         .rewind_point(shared, &id, &provider, &fork_at)
@@ -474,7 +547,8 @@ pub(crate) fn target(
             Some(*action),
         ),
         // Afresh, the agent has none of the conversation kept: a handed
-        // over session's, say, rewound to its first prompt.
+        // over session's, say, rewound to its first prompt, or one the
+        // agent compacted since.
         _ => (
             (driver.rewinds_afresh() || resume_at.is_none())
                 && crate::carry::has_conversation(&items[..at]),
@@ -1283,6 +1357,10 @@ pub(crate) struct PutBack {
     unchanged: bool,
 }
 
+/// Why a prompt that was queued when its rewind was undone waits.
+const QUEUED_AT_UNDO: &str = "the rewind was undone before it went out. Send now sends it to the \
+                              conversation as it was before the rewind";
+
 /// What undoing a rewind leaves to do after its transaction: the refs of
 /// the files it put back to go.
 pub(crate) struct Undone {
@@ -1290,12 +1368,18 @@ pub(crate) struct Undone {
 }
 
 /// The latest rewind of `session`, if it is `rewind` and can be undone:
-/// no prompt was sent since.
+/// no prompt went to the agent since. One still queued that couldn't go,
+/// as its resume was blocked, is no obstacle: it stays queued ([`undo`]).
 fn undoable(
     tx: &Connection,
     session: &str,
     rewind: ActionId,
 ) -> rusqlite::Result<Result<Row, Rejection>> {
+    let cannot = |reason: &str| {
+        Ok(Err(Rejection::CannotRewind {
+            reason: format!("the rewind can't be undone: {reason}"),
+        }))
+    };
     let Some(latest) = latest(tx, session)? else {
         return Ok(Err(Rejection::NotFound {}));
     };
@@ -1306,23 +1390,17 @@ fn undoable(
             params![rewind.to_string(), session],
             |r| r.get(0),
         )?;
-        return Ok(Err(if known {
-            Rejection::AlreadyResolved {}
-        } else {
-            Rejection::NotFound {}
-        }));
+        return match known {
+            true => cannot("the session was rewound again since"),
+            false => Ok(Err(Rejection::NotFound {})),
+        };
     }
     // The files it found are of a worktree the session has left.
     if matches!(latest.files, RewoundFiles::Restored { .. })
         && (crate::moves::of_session(tx, session)?.iter()).any(|m| m.at_ms >= latest.created_at)
     {
-        return Ok(Err(Rejection::AlreadyResolved {}));
+        return cannot("the session moved to another worktree since");
     }
-    let queued: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",
-        [session],
-        |r| r.get(0),
-    )?;
     let current: Option<String> = tx
         .query_row(
             "SELECT current_run FROM sessions WHERE session_id = ?1",
@@ -1331,8 +1409,17 @@ fn undoable(
         )
         .optional()?
         .flatten();
-    if queued || current != Some(latest.after_run.to_string()) {
-        return Ok(Err(Rejection::AlreadyResolved {}));
+    if current != Some(latest.after_run.to_string()) {
+        return cannot("a prompt was sent since");
+    }
+    let (queued, going): (bool, bool) = tx.query_row(
+        "SELECT COUNT(*) > 0, COUNT(resume_from) > 0 FROM prompts \
+         WHERE session_id = ?1 AND status = 'queued'",
+        [session],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if queued && (going || crate::command::resume_blocked(tx, session)?.is_none()) {
+        return cannot("a queued prompt is about to go to the agent. Remove it first");
     }
     // The conversation it went back from is free for another session to
     // continue while the rewind stands; once one has, it is that one's.
@@ -1344,7 +1431,7 @@ fn undoable(
             |r| r.get(0),
         )?;
         if taken {
-            return Ok(Err(Rejection::AlreadyResolved {}));
+            return cannot("another session goes on with the conversation since");
         }
     }
     Ok(Ok(latest))
@@ -1484,8 +1571,10 @@ pub(crate) fn put_back_abandoned(shared: &Shared, put_back: &PutBack) {
     roll_back(shared, &put_back.step);
 }
 
-/// Deletes rewind `rewind` of `session` in `tx`, if it is the latest and
-/// no prompt was sent since, with the files `put_back` put back for it.
+/// Deletes rewind `rewind` of `session` in `tx`, if it can be undone
+/// ([`undoable`]), with the files `put_back` put back for it. A prompt
+/// queued since was written for the conversation as rewound, so it doesn't
+/// go to the whole one by itself: it stays queued, and the chat says so.
 pub(crate) fn undo(
     steps: &Steps,
     tx: &Connection,
@@ -1504,7 +1593,9 @@ pub(crate) fn undo(
     let restored =
         matches!(latest.files, RewoundFiles::Restored { .. }) && latest.undo_ref.is_some();
     if restored != put_back.is_some() {
-        return Ok(Err(Rejection::AlreadyResolved {}));
+        return Ok(Err(Rejection::CannotRewind {
+            reason: "the rewind changed meanwhile. Try again".to_owned(),
+        }));
     }
     // The prompt leaves the draft again, unless it was edited there.
     let sent: Option<(String, String)> = tx
@@ -1533,6 +1624,17 @@ pub(crate) fn undo(
         drafted_attachments(&latest.prompt_text, text, &attachments)
     });
     crate::command::draft_unprepend(tx, session, &latest.prompt_text, &attachments)?;
+    tx.execute(
+        "INSERT INTO resume_attempts (session_id, from_run, check_result, detail, created_at) \
+         SELECT ?1, ?2, 'unavailable', ?3, ?4 WHERE EXISTS \
+         (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",
+        params![
+            session,
+            latest.after_run.to_string(),
+            QUEUED_AT_UNDO,
+            now_ms()
+        ],
+    )?;
     Ok(Ok(Undone { put_back }))
 }
 
@@ -1783,10 +1885,10 @@ mod tests {
         own(session);
         assert!(undoable(&db, session, action).unwrap().is_ok());
         own(other);
-        assert_eq!(
+        assert!(matches!(
             undoable(&db, session, action).unwrap().err(),
-            Some(Rejection::AlreadyResolved {})
-        );
+            Some(Rejection::CannotRewind { .. })
+        ));
     }
 
     /// Undone, a rewind takes out of the draft the note's crop as it put

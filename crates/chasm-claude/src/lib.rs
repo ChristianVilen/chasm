@@ -87,7 +87,7 @@ pub mod protocol;
 mod tools;
 
 pub use commands::initialize_commands;
-pub use mapper::{DECIDED_BY_HOST, Mapper, command_prompt};
+pub use mapper::{DECIDED_BY_HOST, INTERRUPTED, Mapper, command_prompt};
 pub use tools::{content_text, tool_kind};
 
 /// The models Claude's `initialize` answer lists, in its order, as its
