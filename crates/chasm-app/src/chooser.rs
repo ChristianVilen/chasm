@@ -1038,10 +1038,16 @@ fn remote_expected(
     validated: Option<&(String, chasm_protocol::CheckoutValidation)>,
     browsed: Option<&(String, Option<String>, Vec<chasm_protocol::DirectoryEntry>)>,
 ) -> Option<(String, chasm_protocol::CheckoutValidation)> {
-    use chasm_protocol::CheckoutValidation::Missing;
+    use chasm_protocol::CheckoutValidation::{self, Missing};
     let query = query.trim();
     if let Some(answer) = validated.filter(|(path, _)| path == query) {
         return Some(answer.clone());
+    }
+    // A folder is the same one with a slash after it.
+    if let Some((path, answer @ CheckoutValidation::Valid { .. })) = validated
+        && path.trim_end_matches('/') == query.trim_end_matches('/')
+    {
+        return Some((query.to_owned(), answer.clone()));
     }
     let (_, name) = query.rsplit_once('/')?;
     let dir = remote_query_dir(query);
@@ -1167,16 +1173,7 @@ pub(crate) fn remote_path_rows(
                 {
                     continue;
                 }
-                rows.push(Row {
-                    target: Target::OpenRepo(entry.path.clone()),
-                    project: format!("In {dir}"),
-                    glyph: Some((Icon::Folder, style::GlyphTone::Faint)),
-                    title: entry.name.clone(),
-                    detail: entry.path.clone(),
-                    path: entry.path.clone(),
-                    tag: Some(format!("on {host_name}")),
-                    ..Row::default()
-                });
+                rows.push(remote_folder_row(host_name, dir, entry));
             }
         }
     }
@@ -1184,6 +1181,20 @@ pub(crate) fn remote_path_rows(
     // name opens the match.
     rows.extend(create);
     rows
+}
+
+/// A folder the server listed in `dir`.
+fn remote_folder_row(host_name: &str, dir: &str, entry: &chasm_protocol::DirectoryEntry) -> Row {
+    Row {
+        target: Target::OpenRepo(entry.path.clone()),
+        project: format!("In {dir}"),
+        glyph: Some((Icon::Folder, style::GlyphTone::Faint)),
+        title: entry.name.clone(),
+        detail: entry.path.clone(),
+        path: entry.path.clone(),
+        tag: Some(format!("on {host_name}")),
+        ..Row::default()
+    }
 }
 
 /// Offers to make a project at `path`, which the server says is missing,
@@ -1698,8 +1709,46 @@ struct RemoteBrowse {
     host_name: String,
     browse_req: Option<(FetchId, String)>,
     browsed: Option<RemoteBrowseCache>,
+    /// The listing `browsed` took the place of, which has the folder the
+    /// path went into.
+    earlier: Option<RemoteBrowseCache>,
     validate_req: Option<(FetchId, String)>,
     validated: Option<(String, chasm_protocol::CheckoutValidation)>,
+}
+
+impl RemoteBrowse {
+    /// What the server last listed in `dir`, if it is still known.
+    fn listing(
+        &self,
+        dir: &str,
+    ) -> Option<(String, Option<String>, Vec<chasm_protocol::DirectoryEntry>)> {
+        let dir = dir.trim_end_matches('/');
+        let cache = [&self.browsed, &self.earlier]
+            .into_iter()
+            .flatten()
+            .find(|cache| cache.requested.trim_end_matches('/') == dir)?;
+        let (_, parent, entries) = cache.result.as_ref().ok()?;
+        Some((cache.requested.clone(), parent.clone(), entries.clone()))
+    }
+
+    /// The rows for the path typed. One that goes into a folder listed
+    /// keeps that folder's row until the server says what it is, so the
+    /// list doesn't empty in between.
+    fn rows(&self, query: &str) -> Vec<Row> {
+        let browsed = self.listing(remote_query_dir(query.trim()));
+        let validated = remote_expected(query, self.validated.as_ref(), browsed.as_ref());
+        let entered = (validated.is_none())
+            .then(|| query.trim().strip_suffix('/'))
+            .flatten()
+            .and_then(|folder| {
+                let (dir, _, entries) = self.listing(remote_query_dir(folder))?;
+                let name = folder.rsplit_once('/')?.1;
+                let entry = entries.iter().find(|e| e.name == name)?;
+                Some(remote_folder_row(&self.host_name, &dir, entry))
+            });
+        let rows = remote_path_rows(&self.host_name, query, validated.as_ref(), browsed.as_ref());
+        entered.into_iter().chain(rows).collect()
+    }
 }
 
 struct Picker {
@@ -2054,6 +2103,7 @@ impl Chooser {
                 host_name,
                 browse_req: None,
                 browsed: None,
+                earlier: None,
                 validate_req: None,
                 validated: None,
             }),
@@ -2247,6 +2297,7 @@ impl Chooser {
                     Err(FetchError::Internal { message }) => Err(message.clone()),
                     Err(err) => Err(format!("{err:?}")),
                 };
+                remote.earlier = remote.browsed.take();
                 remote.browsed = Some(RemoteBrowseCache { requested, result });
                 self.rebuild_keeping(cx);
                 return;
@@ -2334,23 +2385,8 @@ impl Chooser {
         match &self.picker {
             Some(picker) => {
                 let is_remote = picker.remote.is_some();
-                let remote_rows = picker.remote.as_ref().map_or_else(Vec::new, |r| {
-                    let target_dir = remote_query_dir(query.trim());
-                    let browsed = r.browsed.as_ref().and_then(|cache| {
-                        if cache.requested.trim_end_matches('/') != target_dir.trim_end_matches('/')
-                        {
-                            return None;
-                        }
-                        match &cache.result {
-                            Ok((_, parent, entries)) => {
-                                Some((cache.requested.clone(), parent.clone(), entries.clone()))
-                            }
-                            Err(_) => None,
-                        }
-                    });
-                    let validated = remote_expected(&query, r.validated.as_ref(), browsed.as_ref());
-                    remote_path_rows(&r.host_name, &query, validated.as_ref(), browsed.as_ref())
-                });
+                let remote_rows =
+                    (picker.remote.as_ref()).map_or_else(Vec::new, |r| r.rows(&query));
                 let offers = if is_remote {
                     remote_rows.as_slice()
                 } else {
@@ -2558,17 +2594,7 @@ impl Chooser {
             false => shared.or(to_row),
         };
         if let Some(remote) = picker.remote.as_ref() {
-            let target_dir = remote_query_dir(query.trim());
-            let browsed = remote.browsed.as_ref().and_then(|cache| {
-                if cache.requested.trim_end_matches('/') != target_dir.trim_end_matches('/') {
-                    return None;
-                }
-                cache
-                    .result
-                    .as_ref()
-                    .ok()
-                    .map(|(_, p, e)| (cache.requested.clone(), p.clone(), e.clone()))
-            });
+            let browsed = remote.listing(remote_query_dir(query.trim()));
             if let Some(done) = pick(remote_complete_from_entries(&query, browsed.as_ref())) {
                 self.query.update(cx, |editor, cx| {
                     editor.replace_all(&done, cx);
@@ -4448,6 +4474,7 @@ mod tests {
                     )),
                 }),
                 browse_req: None,
+                earlier: None,
                 validate_req: None,
                 validated: None,
             });
@@ -5092,6 +5119,46 @@ mod offer_tests {
             CheckoutValidation::NotDirectory {},
         );
         assert_eq!(expected("/home/dev/notes", Some(&file)), Some(file.clone()));
+    }
+
+    #[test]
+    fn going_into_a_remote_folder_keeps_its_row() {
+        use chasm_protocol::{CheckoutValidation, DirectoryEntry};
+        let listed = |dir: &str, names: &[&str]| {
+            let entries = (names.iter())
+                .map(|name| DirectoryEntry {
+                    name: (*name).into(),
+                    path: format!("{dir}/{name}"),
+                })
+                .collect();
+            Some(RemoteBrowseCache {
+                requested: dir.into(),
+                result: Ok((dir.into(), None, entries)),
+            })
+        };
+        let targets = |remote: &RemoteBrowse, query: &str| -> Vec<Target> {
+            (remote.rows(query).into_iter().map(|r| r.target)).collect()
+        };
+        let open = |path: &str| Target::OpenRepo(path.into());
+        let app = "/home/dev/todoapp";
+        // ⇥ took `/home/dev/todo`, which is missing, into its one match.
+        let mut remote = RemoteBrowse {
+            server_id: None,
+            host_name: "build".into(),
+            browse_req: None,
+            browsed: listed("/home/dev", &["projects", "todoapp"]),
+            earlier: None,
+            validate_req: None,
+            validated: Some(("/home/dev/todo".into(), CheckoutValidation::Missing {})),
+        };
+        assert_eq!(targets(&remote, "/home/dev/todoapp/"), [open(app)]);
+        // Its own listing may come before the server says what it is.
+        remote.earlier = remote.browsed.take();
+        remote.browsed = listed(app, &["src"]);
+        let both = [open(app), open("/home/dev/todoapp/src")];
+        assert_eq!(targets(&remote, "/home/dev/todoapp/"), both);
+        // Nothing is made up for a folder that wasn't listed.
+        assert_eq!(targets(&remote, "/home/dev/other/"), []);
     }
 
     #[test]
