@@ -768,7 +768,7 @@ impl ChatView {
                 new.stopping = false;
             }
         }
-        let locked = self.mode != Mode::Active || self.launching();
+        let locked = self.composer_locked(cx);
         self.editor
             .update(cx, |editor, cx| editor.set_read_only(locked, cx));
     }
@@ -960,10 +960,21 @@ impl ChatView {
         if !self.can_choose_destination(cx) {
             return false;
         }
-        matches!(
-            self.effective_destination_host(cx),
-            crate::hosts::HostId::Remote(_)
-        )
+        // A draft that stays in its own checkout is sent like any prompt; a
+        // launch would start a second session beside it.
+        self.launch.new.is_some()
+            && matches!(
+                self.effective_destination_host(cx),
+                crate::hosts::HostId::Remote(_)
+            )
+    }
+
+    /// Whether the composer's text can't be edited now.
+    pub(super) fn composer_locked(&self, cx: &App) -> bool {
+        self.mode != Mode::Active
+            || self.launching()
+            || self.remote_launch_in_flight(cx)
+            || self.remote_launch_settled(cx)
     }
 }
 
@@ -1026,8 +1037,8 @@ pub(super) struct SubmissionInput<'a> {
 /// submission.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SubmissionPlan {
-    /// Submit on the active local session directly via `Actions::send`.
-    LocalSameWorktree,
+    /// Send in the draft's own session, on whichever host it is.
+    SameWorktree,
     /// Create a new local worktree via the local shell's `Actions`.
     LocalNewWorktreeHere {
         project: ProjectId,
@@ -1089,6 +1100,12 @@ pub(super) fn plan_submission(
     } else {
         Vec::new()
     };
+    if same_host
+        && let CrossHostTarget::Existing { path, .. } = &input.dest.target
+        && input.source_worktree_path == Some(path.as_str())
+    {
+        return Ok(SubmissionPlan::SameWorktree);
+    }
     let prompt = trimmed.to_owned();
     match &input.dest.host {
         crate::hosts::HostId::Local => match &input.dest.target {
@@ -1112,18 +1129,11 @@ pub(super) fn plan_submission(
                     })
                 }
             }
-            CrossHostTarget::Existing { path, .. } => {
-                if input.source_host.is_local() && input.source_worktree_path == Some(path.as_str())
-                {
-                    Ok(SubmissionPlan::LocalSameWorktree)
-                } else {
-                    Ok(SubmissionPlan::LocalExistingSwitch {
-                        path: path.clone(),
-                        prompt,
-                        attachments: forwarded_attachments,
-                    })
-                }
-            }
+            CrossHostTarget::Existing { path, .. } => Ok(SubmissionPlan::LocalExistingSwitch {
+                path: path.clone(),
+                prompt,
+                attachments: forwarded_attachments,
+            }),
         },
         crate::hosts::HostId::Remote(server_id) => {
             let target = match &input.dest.target {
@@ -1389,7 +1399,7 @@ impl ChatView {
         };
 
         match plan {
-            SubmissionPlan::LocalSameWorktree => {
+            SubmissionPlan::SameWorktree => {
                 self.launch.destination = None;
                 let session = self.session;
                 self.actions.update(cx, |a, cx| {
@@ -3934,6 +3944,13 @@ mod tests {
             });
         };
 
+        // A draft staying in its own checkout on the server is an ordinary send.
+        chat.update(cx, |c, cx| {
+            c.facts = Some(base_facts());
+            assert!(c.can_choose_destination(cx));
+            assert!(!c.should_submit_destination(cx));
+        });
+
         // 1. Remote attachments block cross-host switch to This Mac before dispatch.
         let img = chasm_model::Attachment::Image {
             blob: "a".repeat(64).parse().unwrap(),
@@ -4195,7 +4212,24 @@ mod tests {
             capability_issues: &[],
         })
         .unwrap();
-        assert_eq!(plan_same_local, SubmissionPlan::LocalSameWorktree);
+        assert_eq!(plan_same_local, SubmissionPlan::SameWorktree);
+
+        let same_remote = |path| {
+            plan_submission(SubmissionInput {
+                source_host: &remote_a,
+                dest: &dest(remote_a.clone(), existing.clone()),
+                source_worktree_path: Some(path),
+                prompt: "hi",
+                attachments: std::slice::from_ref(&image),
+                capability_issues: &[],
+            })
+            .unwrap()
+        };
+        assert_eq!(same_remote("/repo"), SubmissionPlan::SameWorktree);
+        assert!(matches!(
+            same_remote("/repo-other"),
+            SubmissionPlan::RemoteLaunch { .. }
+        ));
 
         let plan_local_new_wt = plan_submission(SubmissionInput {
             source_host: &HostId::Local,

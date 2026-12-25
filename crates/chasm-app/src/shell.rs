@@ -6060,6 +6060,20 @@ impl Root {
                                     cx,
                                 );
                             }
+                            // The new session stands for the launch from here.
+                            if let (Some(host), Some(source)) = (origin_host, origin_session)
+                                && let Some(handle) = crate::hosts::HostRegistry::try_global(cx)
+                                    .and_then(|r| r.read(cx).entry(host).map(|e| e.handle()))
+                            {
+                                handle
+                                    .actions()
+                                    .update(cx, |a, cx| a.launched_remotely(*source, cx));
+                            }
+                            if let Some(coord) =
+                                crate::remote_launch::RemoteLaunchCoordinator::try_global(cx)
+                            {
+                                coord.update(cx, |c, cx| c.dismiss(*request_id, cx));
+                            }
                             cx.notify();
                         }
                     },
@@ -8664,6 +8678,84 @@ pub(crate) mod tests {
             assert_eq!(root.active_host(), &remote_id);
         })
         .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_launch_a_server_accepts_leaves_no_card_or_draft(cx: &mut gpui::TestAppContext) {
+        use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
+        use crate::remote_launch::{RemoteLaunchCoordinator, tests as launch_tests};
+        use chasm_client::Event;
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_model::SessionId;
+        use chasm_protocol::{ActResult, Action, Created, LaunchRequestId, LaunchStatus};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test-launch-card").unwrap(), dir.path(), 0);
+        let sid = ServerId::parse("srv-build").unwrap();
+        let host = HostId::Remote(sid.clone());
+        let source: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T801".parse().unwrap();
+        let started: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T802".parse().unwrap();
+        let (reg, coord) = cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            crate::init_window_appearance(cx);
+            chasm_editor::init(cx);
+            chasm_ui::menu::init(cx);
+            chasm_markup_view::init(cx);
+            super::init(cx);
+            let reg = HostRegistry::init_offline(cx);
+            crate::actions::Actions::init(cx);
+            let rec = ServerRecord::new(sid.clone(), "build", "dev@build", "store-b", "stable");
+            reg.update(cx, |r, cx| r.attach_remote_offline(rec, cx).unwrap());
+            let coord = RemoteLaunchCoordinator::init(reg.clone(), cx);
+            (reg, coord)
+        });
+        launch_tests::bring_ready(&reg, &host, "store-b", cx);
+
+        let handle = reg.read_with(cx, |r, _| r.entry(&host).unwrap().handle());
+        let (hub, actions) = (handle.hub().clone(), handle.actions().clone());
+        actions.update(cx, |a, cx| a.edited(source, "build it", cx));
+        let request_id = LaunchRequestId(chasm_client::new_action_id());
+        coord.update(cx, |c, cx| {
+            let launch = launch_tests::make_payload(request_id, "store-b", "stable");
+            c.submit(sid.clone(), launch, Some((host.clone(), source)), None, cx)
+                .unwrap();
+            assert_eq!(c.launches_for(&sid).len(), 1);
+        });
+        let _win = cx.add_window(|window, cx| super::Root::new(paths, window, cx));
+        cx.run_until_parked();
+        let action_id = hub.read_with(cx, |h, _| {
+            (h.acted().iter())
+                .find(|(_, a)| matches!(a, Action::LaunchRemote { .. }))
+                .unwrap()
+                .0
+        });
+        let result = ActResult::Done {
+            created: Some(Created::Launch {
+                request_id,
+                status: Box::new(LaunchStatus::Accepted {
+                    session: started,
+                    prompt: chasm_client::new_action_id(),
+                    worktree: chasm_protocol::WorktreeRef {
+                        project: chasm_protocol::ProjectId("p".into()),
+                        path: "/srv/repo".into(),
+                    },
+                    branch: None,
+                }),
+            }),
+            draft_rev: None,
+        };
+        hub.update(cx, |h, cx| {
+            h.apply_events(vec![Event::Ack { action_id, result }], cx)
+        });
+        cx.run_until_parked();
+
+        coord.read_with(cx, |c, _| {
+            assert!(c.launches_for(&sid).is_empty());
+            assert!(!c.origin_settled(&host, source));
+        });
+        actions.read_with(cx, |a, _| {
+            assert!(a.draft(source).is_none_or(|d| d.is_blank()));
+        });
     }
 
     #[gpui::test]

@@ -763,10 +763,7 @@ impl ChatView {
         if let Some(coord) = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx) {
             cx.observe(&coord, |this, _, cx| {
                 // Unlock the draft editor if a remote launch returned NeedsSetup or Canceled.
-                let locked = this.mode != Mode::Active
-                    || this.launching()
-                    || this.remote_launch_in_flight(cx)
-                    || this.remote_launch_settled(cx);
+                let locked = this.composer_locked(cx);
                 this.editor
                     .update(cx, |editor, cx| editor.set_read_only(locked, cx));
                 this.revalidate_destination(cx);
@@ -1042,6 +1039,10 @@ impl ChatView {
         // A topic another view holds or that lingers already has its view.
         view.live_changed(cx);
         view.index_changed(cx);
+        if view.composer_locked(cx) {
+            view.editor
+                .update(cx, |editor, cx| editor.set_read_only(true, cx));
+        }
         view
     }
 
@@ -1309,7 +1310,7 @@ impl ChatView {
         // The hover listeners are drawn only while the chat is active, so
         // a pointer that left meanwhile would never clear these.
         self.reply_hovered = None;
-        let locked = mode != Mode::Active || self.launching();
+        let locked = self.composer_locked(cx);
         self.editor
             .update(cx, |editor, cx| editor.set_read_only(locked, cx));
         self.complete(true, cx);

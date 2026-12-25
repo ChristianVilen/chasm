@@ -1383,7 +1383,7 @@ fn describe_rejection(reason: &Rejection) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::hosts::ServerRecord;
     use chasm_client::{ConnState, Event};
@@ -1405,7 +1405,11 @@ mod tests {
         ]
     }
 
-    fn make_payload(request_id: LaunchRequestId, store_id: &str, channel: &str) -> RemoteLaunch {
+    pub(crate) fn make_payload(
+        request_id: LaunchRequestId,
+        store_id: &str,
+        channel: &str,
+    ) -> RemoteLaunch {
         RemoteLaunch {
             request_id,
             store_id: store_id.into(),
@@ -1434,7 +1438,7 @@ mod tests {
         }
     }
 
-    fn bring_ready(
+    pub(crate) fn bring_ready(
         reg: &Entity<HostRegistry>,
         host: &HostId,
         store_id: &str,

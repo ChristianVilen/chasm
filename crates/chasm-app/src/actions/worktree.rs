@@ -115,17 +115,30 @@ impl Actions {
             return;
         };
         let Launch { source, sent, .. } = self.launches.remove(&id).unwrap();
-        if matches!(outcome, Outcome::Started(_))
-            && !self.importing(source)
+        if matches!(outcome, Outcome::Started(_)) {
+            self.retire(source, &sent, cx);
+        }
+        cx.emit(Finished { id, outcome });
+    }
+
+    /// Empties and archives the blank session `source`, whose draft a server
+    /// took to start another session with. The composer is locked from the
+    /// launch until then, so the draft is still what was sent.
+    pub fn launched_remotely(&mut self, source: SessionId, cx: &mut Context<Self>) {
+        let sent = self.machine(source).body().clone();
+        self.retire(source, &sent, cx);
+    }
+
+    fn retire(&mut self, source: SessionId, sent: &draft::Body, cx: &mut Context<Self>) {
+        if !self.importing(source)
             && self
                 .machine(source)
-                .clear_if_unchanged(&sent, Instant::now())
+                .clear_if_unchanged(sent, Instant::now())
         {
             self.archive_when_saved.insert(source);
             self.poll(cx);
             cx.notify();
         }
-        cx.emit(Finished { id, outcome });
     }
 
     /// Archive discards the blank session only once chasmd has the empty
