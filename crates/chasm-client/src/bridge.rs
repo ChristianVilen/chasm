@@ -15,6 +15,9 @@
 //!    - [`TAG_PONG`] (`0x03`): bridge-only heartbeat reply with optional
 //!      8-byte little-endian sequence number.
 //!
+//! A `--tunnel` bridge carries TCP streams instead, in the frames of
+//! [`crate::tunnel::mux`], under the same envelope and handshake.
+//!
 //! Because heartbeats are stripped by the bridge and never forwarded onto the
 //! daemon or shim IPC socket, neither `chasmd` nor `chasm-shim` changes wire
 //! format and heartbeat timeout enforcement lives strictly on the bridge.
@@ -119,6 +122,8 @@ pub enum BridgeMode {
     Terminal,
     TransferUpload,
     TransferDownload,
+    /// TCP streams to the server's loopback ports.
+    Tunnel,
 }
 
 /// First frame emitted on stdout when a bridge session is verified and ready.

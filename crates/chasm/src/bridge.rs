@@ -9,6 +9,8 @@
 //!   client stops responding or stalls.
 //! - `chasm bridge --status` performs a read-only probe and prints JSON
 //!   [`BridgeStatus`], working even when `chasmd` speaks a different protocol.
+//! - `chasm bridge --tunnel` verifies the channel's daemon likewise, then
+//!   carries TCP streams the client opens to this machine's loopback ports.
 //! - `chasm bridge --terminal <id> --run <seq>` attaches to the verified
 //!   terminal run's live PTY shim socket on its own stream.
 
@@ -31,6 +33,10 @@ use chasm_client::bridge::{
     hash_file_prefix, hex_lower, is_shutdown_for_upgrade, read_bounded_payload, run_outbox_writer,
     validate_sha256_hex, validate_store_id, validate_transfer_id, write_bulk_frame,
     write_handshake,
+};
+use chasm_client::tunnel::{
+    self,
+    mux::{Limits, Mux},
 };
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_core::daemon::{self, DaemonLock};
@@ -109,6 +115,12 @@ pub(crate) struct BridgeCmd {
         conflicts_with_all = ["status", "terminal", "run", "transfer_upload"]
     )]
     transfer_download: Option<String>,
+    /// Carry TCP streams to this machine's loopback ports.
+    #[arg(
+        long,
+        conflicts_with_all = ["status", "terminal", "run", "transfer_upload", "transfer_download"]
+    )]
+    tunnel: bool,
     /// Expected exact bundle byte length for `--transfer-upload`.
     #[arg(long, requires = "transfer_upload")]
     expected_bytes: Option<u64>,
@@ -207,6 +219,9 @@ pub(crate) fn run(args: BridgeCmd) -> ExitCode {
         );
     }
 
+    if args.tunnel {
+        return run_tunnel(&paths, args.store_id.as_deref(), timing);
+    }
     if let (Some(terminal), Some(run)) = (&args.terminal, &args.run) {
         run_terminal(&paths, args.store_id.as_deref(), terminal, run, timing)
     } else {
@@ -638,6 +653,74 @@ fn run_daemon(
     }
 
     run_forward_loop(ipc, BridgeMode::Daemon, Some(info.store_id), timing)
+}
+
+/// Carries the client's TCP streams until it goes. chasmd is only asked who
+/// it is first, so a restart of it doesn't break them off.
+fn run_tunnel(
+    paths: &ChannelPaths,
+    expected_store_id: Option<&str>,
+    timing: BridgeTiming,
+) -> ExitCode {
+    let info = match verify_endpoint(paths, expected_store_id) {
+        Ok(endpoint) => endpoint.info,
+        Err(code) => return code,
+    };
+    let ready = BridgeHandshake::Ready(BridgeReady {
+        magic: BRIDGE_READY_MAGIC.into(),
+        bridge_protocol: BRIDGE_PROTOCOL,
+        mode: BridgeMode::Tunnel,
+        channel: paths.channel.to_string(),
+        store_id: Some(info.store_id),
+        instance: Some(info.instance),
+        protocol: Some(info.protocol),
+        build_id: Some(chasm_build::BUILD_ID.to_owned()),
+        build_seq: Some(chasm_build::BUILD_SEQ),
+        terminal_id: None,
+        run_id: None,
+        transfer_id: None,
+        total_bytes: None,
+        sha256: None,
+        heartbeat_interval_ms: timing.heartbeat_interval.as_millis() as u64,
+        heartbeat_timeout_ms: timing.heartbeat_timeout.as_millis() as u64,
+    });
+    if let Err(e) = write_handshake(&mut io::stdout().lock(), &ready) {
+        eprintln!("chasm bridge: failed to write ready frame: {e}");
+        return ExitCode::FAILURE;
+    }
+
+    let mux = Mux::server(Limits::for_server());
+    let writer = mux.clone();
+    thread::spawn(move || {
+        let _ = writer.run_writer(io::stdout(), timing.heartbeat_interval);
+        writer.close();
+    });
+    // The client's silence ends the read below, but not a write it leaves
+    // stuck.
+    let watched = mux.clone();
+    thread::spawn(move || {
+        while !watched.stalled(timing.write_timeout) {
+            thread::sleep(Duration::from_secs(1).min(timing.write_timeout));
+        }
+        eprintln!("chasm bridge: peer stalled on stdout write");
+        std::process::exit(i32::from(EXIT_PEER_STALLED));
+    });
+    let ended = tunnel::read_frames(&io::stdin(), &mux, || {
+        mux.deadline(timing.heartbeat_timeout, timing.write_timeout)
+    });
+    mux.close();
+    // Exiting closes the streams' sockets, whatever their threads wait for.
+    match ended {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            eprintln!("chasm bridge: client heartbeat timed out");
+            ExitCode::from(EXIT_HEARTBEAT_TIMEOUT)
+        }
+        Err(e) => {
+            eprintln!("chasm bridge: tunnel: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn verify_daemon_identity(

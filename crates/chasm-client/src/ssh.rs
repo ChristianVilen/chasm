@@ -49,6 +49,8 @@ use crate::terminal::{ShimConnector, Target as TerminalTarget};
 const MAX_STDERR_TAIL: usize = 16 << 10;
 /// Bounded wait for a wake-probe pong before tearing down a half-open stream.
 const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Argument that starts a bridge in [`BridgeMode::Tunnel`].
+const TUNNEL_ARG: &str = "--tunnel";
 /// Grace wait for a bridge child to exit on clean EOF before SIGKILL.
 const CHILD_EXIT_GRACE: Duration = Duration::from_millis(500);
 
@@ -226,6 +228,8 @@ pub enum SshError {
         code: BridgeErrorCode,
         message: String,
     },
+    /// The server's `chasm` is too old for what was asked of it.
+    Outdated,
     Io(io::Error),
 }
 
@@ -236,6 +240,7 @@ impl fmt::Display for SshError {
             Self::Identity(mismatch) => write!(f, "{mismatch}"),
             Self::ProtocolMismatch { message, .. } => write!(f, "protocol mismatch: {message}"),
             Self::Bridge { message, .. } => write!(f, "{message}"),
+            Self::Outdated => f.write_str("the server's chasm is too old for this"),
             Self::Io(err) => write!(f, "{err}"),
         }
     }
@@ -1458,17 +1463,47 @@ fn bridge_args(
         args.push("--run".to_owned());
         args.push(run.to_string());
     }
+    if mode == BridgeMode::Tunnel {
+        args.push(TUNNEL_ARG.to_owned());
+    }
     args
 }
 
-fn open_bridge(
+/// A verified `chasm bridge --tunnel` process and its two ends. Dropping it
+/// ends the process.
+pub(crate) struct TunnelProcess {
+    pub stdin: std::process::ChildStdin,
+    pub stdout: std::process::ChildStdout,
+    pub child: ChildGuard,
+}
+
+pub(crate) fn open_tunnel(config: &SshConfig) -> Result<TunnelProcess, SshError> {
+    config.validate().map_err(SshError::InvalidConfig)?;
+    let (proc, _) = start_bridge(config, BridgeMode::Tunnel, None, None)?;
+    let (child, stdin, stdout) = proc.into_proxy_parts()?;
+    Ok(TunnelProcess {
+        stdin,
+        stdout,
+        child,
+    })
+}
+
+/// Whether a server's `chasm` ended at once because it doesn't know `arg`.
+fn rejects_argument(stderr: &str, arg: &str) -> bool {
+    stderr
+        .lines()
+        .any(|l| l.contains("unexpected argument") && l.contains(arg))
+}
+
+/// Starts `chasm bridge` in `mode` and verifies its handshake.
+fn start_bridge(
     config: &SshConfig,
     mode: BridgeMode,
     terminal: Option<(TerminalId, RunSeq)>,
     handle: Option<SshHandle>,
-) -> Result<(IpcStream, BridgeReady), SshError> {
+) -> Result<(BridgeProcess, BridgeReady), SshError> {
     let args = bridge_args(config, mode, terminal);
-    let mut proc = BridgeProcess::spawn(config, &args, handle.clone())?;
+    let mut proc = BridgeProcess::spawn(config, &args, handle)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let deadline = Instant::now() + config.timing.startup_timeout;
@@ -1490,6 +1525,9 @@ fn open_bridge(
                     detail,
                 }));
             }
+            if mode == BridgeMode::Tunnel && rejects_argument(&stderr, TUNNEL_ARG) {
+                return Err(SshError::Outdated);
+            }
             return Err(SshError::Io(io::Error::new(
                 err.kind(),
                 format!("{err}{}", format_stderr_suffix(&stderr)),
@@ -1501,6 +1539,16 @@ fn open_bridge(
         stop.store(true, Ordering::Release);
         proc.terminate();
     })?;
+    Ok((proc, ready))
+}
+
+fn open_bridge(
+    config: &SshConfig,
+    mode: BridgeMode,
+    terminal: Option<(TerminalId, RunSeq)>,
+    handle: Option<SshHandle>,
+) -> Result<(IpcStream, BridgeReady), SshError> {
+    let (proc, ready) = start_bridge(config, mode, terminal, handle.clone())?;
 
     let (client_stream, proxy_stream) = IpcStream::pair()?;
     let expected_store_id = ready.store_id.clone();
@@ -1622,7 +1670,10 @@ fn validate_handshake(
             }
             match (mode, &config.pinned_store_id, &ready.store_id) {
                 (
-                    BridgeMode::Daemon | BridgeMode::TransferUpload | BridgeMode::TransferDownload,
+                    BridgeMode::Daemon
+                    | BridgeMode::TransferUpload
+                    | BridgeMode::TransferDownload
+                    | BridgeMode::Tunnel,
                     _,
                     None,
                 ) => {
@@ -2106,7 +2157,7 @@ impl BridgeProcess {
     }
 }
 
-struct ChildGuard(Option<Child>);
+pub(crate) struct ChildGuard(Option<Child>);
 
 impl ChildGuard {
     fn new(child: Child) -> Self {

@@ -1,0 +1,194 @@
+//! The loopback port on this machine that stands for a server's.
+
+use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use super::loopback;
+
+/// Ports after the wanted one to try before taking any free one.
+const NEXT_PORTS: u16 = 20;
+/// Added to a port only an administrator may bind, so 80 becomes 8080.
+const UNPRIVILEGED: u16 = 8000;
+/// How long to look for a program answering on a port of this machine.
+const PROBE: Duration = Duration::from_millis(250);
+
+/// A port bound on this machine's loopback addresses: both, or IPv4's alone
+/// on a machine without IPv6.
+pub(super) struct Bound {
+    pub port: u16,
+    listeners: Vec<TcpListener>,
+}
+
+/// Binds `wanted`, or if it is taken here, one near it.
+pub(super) fn bind_near(wanted: u16) -> io::Result<Bound> {
+    let base = match wanted {
+        0..1024 => wanted + UNPRIVILEGED,
+        _ => wanted,
+    };
+    let near = (0..=NEXT_PORTS).filter_map(|n| base.checked_add(n).filter(|p| *p != wanted));
+    for port in std::iter::once(wanted).chain(near) {
+        match bind(port) {
+            Ok(bound) => return Ok(bound),
+            Err(e) if unavailable(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let mut last = io::Error::from(io::ErrorKind::AddrInUse);
+    for _ in 0..NEXT_PORTS {
+        // The system picks one for IPv4; IPv6 may have it taken.
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port();
+        match bind(port) {
+            Ok(bound) => return Ok(bound),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+fn unavailable(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+    )
+}
+
+fn bind(port: u16) -> io::Result<Bound> {
+    // macOS lets a loopback address be bound over a program that listens on
+    // every address, and would then send that program's visitors here.
+    if (loopback(port).iter()).any(|addr| TcpStream::connect_timeout(addr, PROBE).is_ok()) {
+        return Err(io::ErrorKind::AddrInUse.into());
+    }
+    let mut listeners = vec![TcpListener::bind((Ipv4Addr::LOCALHOST, port))?];
+    match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+        Ok(v6) => listeners.push(v6),
+        Err(e) if unavailable(&e) => return Err(e),
+        // This machine has no IPv6.
+        Err(_) => {}
+    }
+    Ok(Bound { port, listeners })
+}
+
+/// Threads accepting on a [`Bound`] port. Dropping it frees the port.
+pub(super) struct Accepting {
+    stop: Arc<AtomicBool>,
+    threads: Vec<(SocketAddr, thread::JoinHandle<()>)>,
+}
+
+impl Accepting {
+    pub fn start(
+        bound: Bound,
+        on_connection: impl Fn(TcpStream) + Clone + Send + 'static,
+    ) -> io::Result<Self> {
+        let mut this = Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            threads: Vec::new(),
+        };
+        for listener in bound.listeners {
+            let addr = listener.local_addr()?;
+            let (stop, on_connection) = (this.stop.clone(), on_connection.clone());
+            let thread = thread::Builder::new()
+                .name("chasm-forward".into())
+                .spawn(move || accept(&listener, &stop, on_connection))?;
+            this.threads.push((addr, thread));
+        }
+        Ok(this)
+    }
+}
+
+fn accept(listener: &TcpListener, stop: &AtomicBool, on_connection: impl Fn(TcpStream)) {
+    loop {
+        let accepted = listener.accept();
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        match accepted {
+            Ok((socket, _)) => on_connection(socket),
+            // Out of descriptors, say: others may be freed soon.
+            Err(_) => thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+impl Drop for Accepting {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        for (addr, thread) in self.threads.drain(..) {
+            // A connection ends the wait for one.
+            if TcpStream::connect_timeout(&addr, PROBE).is_ok() || thread.is_finished() {
+                let _ = thread.join();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// A port free on both addresses, with the next few free too.
+    fn free() -> u16 {
+        loop {
+            let any = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = any.local_addr().unwrap().port();
+            drop(any);
+            if port < 65_000 && (0..4).all(|n| bind(port + n).is_ok()) {
+                return port;
+            }
+        }
+    }
+
+    #[test]
+    fn a_free_port_keeps_its_number_on_both_addresses() {
+        let port = free();
+        let bound = bind_near(port).unwrap();
+        assert_eq!(bound.port, port);
+        for l in &bound.listeners {
+            let addr = l.local_addr().unwrap();
+            assert!(addr.ip().is_loopback());
+            assert_eq!(addr.port(), port);
+        }
+    }
+
+    #[test]
+    fn a_port_taken_on_any_address_gives_the_next() {
+        for taken in ["127.0.0.1", "::1", "0.0.0.0", "::"] {
+            let port = free();
+            let ip: std::net::IpAddr = taken.parse().unwrap();
+            let Ok(_theirs) = TcpListener::bind((ip, port)) else {
+                assert!(ip.is_ipv6(), "{taken}");
+                continue;
+            };
+            assert_ne!(bind_near(port).unwrap().port, port, "{taken}");
+        }
+    }
+
+    #[test]
+    fn a_port_of_the_administrator_moves_up() {
+        // Allowed to an administrator, whom the port then stays the same for.
+        let port = bind_near(81).unwrap().port;
+        assert!(port == 81 || port >= 8081, "{port}");
+    }
+
+    #[test]
+    fn stopping_frees_the_port() {
+        let bound = bind_near(free()).unwrap();
+        let port = bound.port;
+        let (tx, rx) = mpsc::channel();
+        let accepting = Accepting::start(bound, move |s| tx.send(s).unwrap()).unwrap();
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        drop(rx.recv().unwrap());
+        assert_eq!(client.read(&mut [0; 1]).unwrap_or(0), 0);
+        drop(accepting);
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+        assert_eq!(bind_near(port).unwrap().port, port);
+    }
+}

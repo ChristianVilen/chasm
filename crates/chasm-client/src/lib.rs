@@ -13,6 +13,8 @@
 //!   answer.
 //! - [`terminal::Viewer`] attaches to a terminal run's PTY shim directly,
 //!   separately from the chasmd connection.
+//! - [`tunnel::PortForwarder`] opens a server's ports on this machine's
+//!   loopback, over an SSH process of its own.
 //!
 //! A consumer loop:
 //!
@@ -38,6 +40,7 @@ pub mod ctl;
 pub mod ssh;
 mod store;
 pub mod terminal;
+pub mod tunnel;
 
 pub use conn::{
     BACKOFF_MAX, BACKOFF_MIN, CRASH_LIMIT, CRASH_WINDOW, ChannelConnector, Client, Connector,

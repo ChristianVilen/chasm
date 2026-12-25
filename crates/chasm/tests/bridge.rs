@@ -4,6 +4,7 @@
 mod support;
 
 use std::io::{self, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
@@ -19,6 +20,7 @@ use chasm_client::ssh::{
     SshConfig, SshConnector, SshTransport, download_transfer_bundle, open_terminal_stream,
     upload_transfer_bundle,
 };
+use chasm_client::tunnel::{ForwardError, Forwarded, PortForwarder};
 use chasm_client::{Client, Config, Event, IdentityMismatch};
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_core::daemon::{self, DaemonLock};
@@ -128,6 +130,22 @@ fn main() {
         (
             "bridge_bulk_upload_heartbeat_timeout_releases_lock",
             bridge_bulk_upload_heartbeat_timeout_releases_lock,
+        ),
+        (
+            "tunnel_forwards_a_port_and_moves_off_a_taken_one",
+            tunnel_forwards_a_port_and_moves_off_a_taken_one,
+        ),
+        (
+            "tunnel_keeps_its_port_while_the_server_is_away",
+            tunnel_keeps_its_port_while_the_server_is_away,
+        ),
+        (
+            "tunnel_stops_suspends_and_ends",
+            tunnel_stops_suspends_and_ends,
+        ),
+        (
+            "tunnel_says_when_the_server_is_too_old_or_another",
+            tunnel_says_when_the_server_is_too_old_or_another,
         ),
     ];
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1404,4 +1422,267 @@ fn bridge_bulk_upload_heartbeat_timeout_releases_lock() {
     )
     .unwrap();
     assert_eq!(receipt.received_bytes, 5);
+}
+
+/// A server reached through a script in place of `ssh`, which can be cut
+/// off as a network can.
+struct Reached {
+    chasm: Chasm,
+    dir: tempfile::TempDir,
+}
+
+impl Reached {
+    fn start(name: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let reached = Self {
+            chasm: Chasm::start(name, 0),
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let script = reached.dir.path().join("ssh");
+        let text = format!(
+            "#!/bin/sh\ncd '{}' || exit 1\n\
+             if [ -e away ]; then echo 'ssh: connect to host: timed out' >&2; exit 255; fi\n\
+             echo $$ >pid\necho x >>starts\nexec '{}' \"$@\"\n",
+            reached.dir.path().display(),
+            chasm_bin().display(),
+        );
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        reached
+    }
+
+    fn config(&self) -> SshConfig {
+        let mut env = vec![
+            (
+                "HOME".to_owned(),
+                self.chasm.home.path().display().to_string(),
+            ),
+            ("CHASM_CHANNEL".to_owned(), self.chasm.channel.clone()),
+        ];
+        for (k, v) in &self.chasm.vars {
+            env.push(((*k).to_owned(), v.to_string_lossy().into_owned()));
+        }
+        let program = self.dir.path().join("ssh");
+        SshConfig::new(
+            SshTransport::Command {
+                program,
+                args: Vec::new(),
+                env,
+            },
+            &self.chasm.channel,
+        )
+    }
+
+    fn starts(&self) -> usize {
+        std::fs::read_to_string(self.dir.path().join("starts")).map_or(0, |s| s.lines().count())
+    }
+
+    /// Kills the connection's process.
+    fn cut(&self) {
+        let pid = std::fs::read_to_string(self.dir.path().join("pid")).unwrap();
+        let killed = std::process::Command::new("kill")
+            .args(["-9", pid.trim()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+    }
+
+    fn away(&self, away: bool) {
+        let marker = self.dir.path().join("away");
+        match away {
+            true => std::fs::write(marker, "").unwrap(),
+            false => std::fs::remove_file(marker).unwrap(),
+        }
+    }
+}
+
+/// A dev server answering every connection with `word`, until dropped.
+struct DevServer {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DevServer {
+    fn start(port: u16, word: &'static str) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                let _ = socket.unwrap().write_all(word.as_bytes());
+            }
+        });
+        Self {
+            port,
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for DevServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+/// What a visitor of `port` on this machine gets; an error if the
+/// connection breaks off.
+fn visit(port: u16) -> io::Result<String> {
+    let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut got = String::new();
+    socket.read_to_string(&mut got)?;
+    if got.is_empty() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(got)
+}
+
+fn visit_until(port: u16, word: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while visit(port).ok().as_deref() != Some(word) {
+        assert!(Instant::now() < deadline, "{port} never answered {word}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn tunnel_forwards_a_port_and_moves_off_a_taken_one() {
+    let server = Reached::start("tunnel-open");
+    let ports = PortForwarder::new(server.config());
+    assert_eq!(
+        server.starts(),
+        0,
+        "nothing connects before a port is asked for"
+    );
+
+    // The dev server itself has the port here, as this machine stands for
+    // both.
+    let dev = DevServer::start(0, "one");
+    let got = ports.open(dev.port).unwrap();
+    assert_eq!(got.remote, dev.port);
+    assert_ne!(got.local, dev.port);
+    assert_eq!(visit(got.local).unwrap(), "one");
+    assert_eq!(ports.open(dev.port).unwrap(), got, "asked again, it stays");
+
+    let other = DevServer::start(0, "two");
+    let second = ports.open(other.port).unwrap();
+    assert_eq!(visit(second.local).unwrap(), "two");
+    assert_eq!(server.starts(), 1, "both share a connection");
+    let mut both = [got, second];
+    both.sort_by_key(|f| f.remote);
+    assert_eq!(ports.list(), both);
+
+    let free = {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    assert_eq!(ports.open(free), Err(ForwardError::NothingListens));
+    assert_eq!(
+        ports.list().len(),
+        2,
+        "a port nothing listens on isn't kept"
+    );
+}
+
+fn tunnel_keeps_its_port_while_the_server_is_away() {
+    let server = Reached::start("tunnel-away");
+    let ports = PortForwarder::new(server.config());
+    let dev = DevServer::start(0, "before");
+    let Forwarded { remote, local } = ports.open(dev.port).unwrap();
+    assert_eq!(visit(local).unwrap(), "before");
+
+    // The dev server restarts.
+    drop(dev);
+    let asked = Instant::now();
+    assert!(visit(local).is_err());
+    assert!(asked.elapsed() < Duration::from_secs(2));
+    let dev = DevServer::start(remote, "after");
+    assert_eq!(visit(local).unwrap(), "after");
+
+    // The server goes, and stays away a while.
+    server.away(true);
+    server.cut();
+    let gone = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < gone {
+        let asked = Instant::now();
+        assert!(visit(local).is_err());
+        assert!(asked.elapsed() < Duration::from_secs(2), "it hung");
+        assert!(
+            TcpListener::bind((Ipv4Addr::LOCALHOST, local)).is_err(),
+            "another could answer there"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let Err(ForwardError::Unreachable(why)) = ports.open(remote) else {
+        panic!("the server is away");
+    };
+    assert!(why.contains("timed out"), "{why}");
+
+    // It returns.
+    server.away(false);
+    visit_until(local, "after");
+    assert_eq!(ports.list(), [Forwarded { remote, local }]);
+    drop(dev);
+}
+
+fn tunnel_stops_suspends_and_ends() {
+    let server = Reached::start("tunnel-stop");
+    let ports = PortForwarder::new(server.config());
+    let dev = DevServer::start(0, "here");
+    let local = ports.open(dev.port).unwrap().local;
+
+    ports.suspend();
+    assert!(visit(local).is_err());
+    assert_eq!(ports.open(dev.port), Err(ForwardError::Disconnected));
+    assert_eq!(ports.list().len(), 1, "it keeps the port");
+    ports.resume();
+    visit_until(local, "here");
+
+    assert!(ports.stop(dev.port));
+    assert!(!ports.stop(dev.port));
+    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, local)).is_err());
+    assert!(ports.list().is_empty());
+
+    let local = ports.open(dev.port).unwrap().local;
+    ports.end();
+    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, local)).is_err());
+    assert_eq!(ports.open(dev.port), Err(ForwardError::Stopped));
+}
+
+fn tunnel_says_when_the_server_is_too_old_or_another() {
+    let server = Reached::start("tunnel-old");
+    let dev = DevServer::start(0, "here");
+
+    let other = server.config().with_pinned_store_id("0000000000000000");
+    let refused = PortForwarder::new(other).open(dev.port);
+    assert!(
+        matches!(&refused, Err(ForwardError::Unreachable(_))),
+        "{refused:?}"
+    );
+
+    // What a `chasm` from before `--tunnel` prints, after a login banner.
+    let old = "echo 'Welcome!' >&2; \
+               echo \"error: unexpected argument '--tunnel' found\" >&2; exit 2";
+    let config = SshConfig::new(
+        SshTransport::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), old.into()],
+            env: Vec::new(),
+        },
+        &server.chasm.channel,
+    );
+    let asked = Instant::now();
+    assert_eq!(
+        PortForwarder::new(config).open(dev.port),
+        Err(ForwardError::Outdated)
+    );
+    assert!(asked.elapsed() < Duration::from_secs(5));
 }
