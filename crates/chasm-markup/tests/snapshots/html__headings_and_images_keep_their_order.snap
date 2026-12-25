@@ -1,0 +1,25 @@
+---
+source: crates/chasm-markup/tests/html.rs
+expression: "file(\"<h1 align=\\\"center\\\">\\n  <img src=\\\"logo.svg\\\" width=\\\"100\\\"><br>\\n  Name\\n</h1>\\n\\n\\\n         <div align=\\\"center\\\">\\n\\n## Part *two*\\n\\nText\\n\\n\\\n         <img src=\\\"a.png\\\" width=\\\"45%\\\">\\n<img src=\\\"b.png\\\" width=\\\"45%\\\">\\n\\n</div>\\n\\nAfter <hr> rule\\n\\n<hr>\\n\")"
+---
+aligned Center
+  paragraph
+    "logo.svg" -> logo.svg Some(Pixels(100)) x None
+aligned Center
+  heading 1
+    "Name"
+aligned Center
+  heading 2
+    "Part "
+    "two" emph
+aligned Center
+  paragraph
+    "Text"
+aligned Center
+  paragraph
+    "a.png" -> a.png Some(Percent(45)) x None
+    " "
+    "b.png" -> b.png Some(Percent(45)) x None
+paragraph
+  "After\nrule"
+rule

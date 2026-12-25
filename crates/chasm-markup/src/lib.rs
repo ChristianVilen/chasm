@@ -8,6 +8,7 @@ pub mod fences;
 pub mod file_links;
 pub mod github;
 pub mod highlight;
+mod html;
 pub mod quote;
 pub mod terminal;
 
@@ -50,6 +51,45 @@ pub enum Block {
     Rule,
     /// Raw HTML shown as written; it is never interpreted.
     Html(String),
+    /// A block set to the center, right or left, unlike those around it.
+    /// Only files have these and the blocks below, which their HTML makes.
+    Aligned {
+        align: Alignment,
+        block: Box<Block>,
+    },
+    /// A summary that shows and hides the blocks under it.
+    Details {
+        /// Whether they show at first.
+        open: bool,
+        summary: Vec<Span>,
+        blocks: Vec<Block>,
+    },
+    Grid(Grid),
+}
+
+/// A table whose cells hold blocks, or that has no header.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Grid {
+    /// The width each column asks for.
+    pub widths: Vec<Option<Length>>,
+    /// The cells of each row, whose spans add up to the columns.
+    pub rows: Vec<Vec<GridCell>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GridCell {
+    pub header: bool,
+    pub align: Alignment,
+    /// How many columns it is across.
+    pub span: u16,
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Length {
+    Pixels(u32),
+    /// Of the room there is, 1 to 100.
+    Percent(u8),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -117,6 +157,18 @@ pub struct Span {
     pub link: Option<String>,
     /// Image source, independent of the link around its alt text.
     pub image: Option<String>,
+    /// How the image shows, where the document says.
+    pub picture: Option<Box<Picture>>,
+}
+
+/// What HTML says of an image beyond its source.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Picture {
+    pub width: Option<Length>,
+    pub height: Option<Length>,
+    /// The sources to show in its place on a dark and on a light page.
+    pub dark: Option<String>,
+    pub light: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -125,6 +177,25 @@ pub struct SpanStyle {
     pub emph: bool,
     pub strike: bool,
     pub code: bool,
+    /// A key to press.
+    pub kbd: bool,
+    pub sub: bool,
+    pub sup: bool,
+}
+
+impl SpanStyle {
+    /// Both styles at once.
+    fn or(self, other: Self) -> Self {
+        Self {
+            strong: self.strong || other.strong,
+            emph: self.emph || other.emph,
+            strike: self.strike || other.strike,
+            code: self.code || other.code,
+            kbd: self.kbd || other.kbd,
+            sub: self.sub || other.sub,
+            sup: self.sup || other.sup,
+        }
+    }
 }
 
 /// Appends `text` to `out`, extending the last span when its style and link
@@ -146,5 +217,6 @@ fn push_span(out: &mut Vec<Span>, text: &str, style: SpanStyle, link: Option<&st
         style,
         link: link.map(str::to_owned),
         image: None,
+        picture: None,
     });
 }

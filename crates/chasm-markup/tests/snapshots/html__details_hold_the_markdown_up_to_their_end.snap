@@ -1,0 +1,31 @@
+---
+source: crates/chasm-markup/tests/html.rs
+expression: "file(\"<details>\\n<summary>Full <b>list</b> &amp; more</summary>\\n\\n**a**\\n\\n\\\n         | x |\\n|---|\\n| y |\\n\\n<details open><summary><h3>In</h3></summary>\\n\\n- one\\n\\n</details>\\n\\n\\\n         last</details>\\n\\nafter\\n\\n<details>\\n\\nno summary\\n\\n</details>\\n\")"
+---
+details
+  "Full "
+  "list" strong
+  " & more"
+  paragraph
+    "a" strong
+  table [None]
+    header
+      cell
+        "x"
+    row
+      cell
+        "y"
+  details open
+    "In" strong
+    list bullet tight
+      item
+        paragraph
+          "one"
+  paragraph
+    "last"
+paragraph
+  "after"
+details
+  "Details"
+  paragraph
+    "no summary"

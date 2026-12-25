@@ -20,12 +20,12 @@ use gpui::{
 };
 pub use markup::highlight::Token;
 use markup::quote::leaves;
-pub use markup::quote::{Part, parts};
-use markup::{AlertKind, Alignment, Block, Document, List, Span, Table};
+pub use markup::quote::{Fold, Part, folds, parts};
+use markup::{AlertKind, Alignment, Block, Document, Grid, Length, List, Picture, Span, Table};
 
 use chasm_ui::assets::{
     ALERT_CAUTION_ICON, ALERT_IMPORTANT_ICON, ALERT_NOTE_ICON, ALERT_TIP_ICON, ALERT_WARNING_ICON,
-    CHECK_ICON,
+    CHECK_ICON, CHEVRON_DOWN_ICON, CHEVRON_RIGHT_ICON,
 };
 use chasm_ui::fade::Hover;
 use chasm_ui::inline_text::{Chip, Fade, InlineText, Link, Segment, Trailing, is_emoji};
@@ -34,6 +34,8 @@ use chasm_ui::tip::Beside as _;
 
 /// Visual parameters of a markdown body.
 pub struct MarkupStyle {
+    /// Whether the page is dark, which picks among an image's sources.
+    pub dark: bool,
     /// The page background behind the body.
     pub background: Hsla,
     pub font_family: SharedString,
@@ -142,6 +144,11 @@ pub struct MarkupStyle {
     pub explicit_link: Option<ExplicitLink>,
     /// A preview and fallback link for an image in a text leaf.
     pub image: Option<ImagePreview>,
+    /// Sets images next to each other in their text side by side, where
+    /// there is room, rather than one under another.
+    pub image_rows: bool,
+    /// Which details show what they hold. `None` shows it in all.
+    pub disclosure: Option<Disclosure>,
     /// A card under its paragraph for what an explicit link or an image
     /// names, such as a local video, tried before [`Self::image`] and the
     /// other resolvers.
@@ -150,7 +157,19 @@ pub struct MarkupStyle {
 
 /// The link to the file `text` cites, if it cites one that exists.
 pub type FileLinks = Rc<dyn Fn(&str, bool) -> Option<Link>>;
-pub type ImagePreview = Rc<dyn Fn(&str, Option<usize>) -> Option<(RenderPreview, Link)>>;
+/// Its arguments are the image's source, the body it is in and how the
+/// document says it shows.
+pub type ImagePreview =
+    Rc<dyn Fn(&str, Option<usize>, Option<&Picture>) -> Option<(RenderPreview, Link)>>;
+pub type ToggleDetails = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
+/// Which details of a surface show what they hold. Both are called with
+/// the body the details are in and their place among its [`folds`].
+#[derive(Clone)]
+pub struct Disclosure {
+    pub is_open: Rc<dyn Fn(usize, usize) -> bool>,
+    pub toggle: ToggleDetails,
+}
+
 /// The card for a link or image to `target`, given its text and the
 /// body it is in, and the link that opens `target` from its text and its
 /// card.
@@ -378,6 +397,7 @@ impl MarkupStyle {
     /// The space above `block` after `prev` among siblings `gap` apart: none
     /// at the start, wider above headings, and closer between text blocks.
     pub fn gap_before(&self, block: &Block, prev: Option<&Block>, gap: Pixels) -> Pixels {
+        let (block, prev) = (unaligned(block), prev.map(unaligned));
         match block {
             _ if prev.is_none() => px(0.),
             Block::Heading { .. } => self.heading_gap,
@@ -441,6 +461,7 @@ impl MarkupStyle {
             rgba(if dark { dark_hex } else { light }).into()
         };
         Self {
+            dark,
             background: c(0xffffffff, 0x0d1117ff),
             font_family: chasm_ui::tokens::font::ui_font(),
             mono_family: chasm_ui::tokens::font::code_mono(),
@@ -531,6 +552,8 @@ impl MarkupStyle {
             file_links: None,
             explicit_link: None,
             image: None,
+            image_rows: false,
+            disclosure: None,
             link_card: None,
         }
     }
@@ -683,7 +706,8 @@ pub fn ends_in_text(block: &Block, part: Part) -> bool {
         (_, Block::Quote { blocks, .. } | Block::Alert { blocks, .. }) => last(blocks),
         (_, Block::List(list)) => list.items.last().is_some_and(|i| last(&i.blocks)),
         (_, Block::Table(table)) => !table.header.is_empty(),
-        (_, Block::Rule) => false,
+        (_, Block::Aligned { block, .. }) => ends_in_text(block, Part::Block),
+        (_, Block::Rule | Block::Details { .. } | Block::Grid(_)) => false,
     }
 }
 
@@ -721,8 +745,10 @@ struct Renderer<'a> {
     /// The body's id, hashed, which names its tables to
     /// [`MarkupStyle::tables`].
     body_key: u64,
-    /// Tables fitted so far, which numbers the next.
-    tables: usize,
+    /// Details rendered so far, which numbers the next.
+    details: usize,
+    /// How the text being rendered is aligned.
+    align: Alignment,
     /// Font size of the heading whose text is being rendered.
     heading_size: Option<Pixels>,
     select: Option<SelectBody>,
@@ -748,7 +774,8 @@ impl<'a> Renderer<'a> {
             quote_depth: 0,
             alert_depth: 0,
             body_key: 0,
-            tables: 0,
+            details: 0,
+            align: Alignment::None,
             heading_size: None,
             select,
             paragraphs: 0,
@@ -1011,6 +1038,16 @@ impl<'a> Renderer<'a> {
                 .py(style.rule_padding)
                 .child(div().h(style.rule_height).bg(style.rule_color))
                 .into_any_element(),
+            Block::Aligned { align, block } => {
+                let around = std::mem::replace(&mut self.align, *align);
+                let block = self.block(block);
+                self.align = around;
+                aligned(div(), *align).child(block).into_any_element()
+            }
+            Block::Details {
+                summary, blocks, ..
+            } => self.details(summary, blocks),
+            Block::Grid(grid) => self.grid(grid),
             Block::Html(html) => div()
                 .text_color(style.muted_color)
                 .font_family(style.mono_family.clone())
@@ -1019,6 +1056,136 @@ impl<'a> Renderer<'a> {
                 .child(self.plain(html))
                 .into_any_element(),
         }
+    }
+
+    /// A summary with a chevron that a click opens, and what it holds
+    /// while open.
+    fn details(&mut self, summary: &[Span], blocks: &[Block]) -> AnyElement {
+        let style = self.style;
+        let ix = self.details;
+        self.details += 1;
+        let body = self.select.as_ref().map_or(0, |s| s.body);
+        let open = (style.disclosure.as_ref()).is_none_or(|d| (d.is_open)(body, ix));
+        let line = style.text_size * style.line_height;
+        let size = px(11.) * style.zoom;
+        let chevron = if open {
+            CHEVRON_DOWN_ICON
+        } else {
+            CHEVRON_RIGHT_ICON
+        };
+        let text = self.text(summary);
+        let selection = self.select.as_ref().map(|s| s.state.clone());
+        let head = div()
+            .id(self.id())
+            .debug_selector(move || format!("details-{body}-{ix}"))
+            .flex()
+            .gap(px(5.) * style.zoom)
+            .child(
+                div()
+                    .flex_none()
+                    .h(line)
+                    .flex()
+                    .items_center()
+                    .child(svg().path(chevron).size(size).text_color(style.muted_color)),
+            )
+            // Centered, the summary starts at its chevron all the same.
+            .child(aligned(div().min_w_0(), Alignment::Left).child(text))
+            .when(self.align == Alignment::Center, |d| d.justify_center())
+            .when(self.align == Alignment::Right, |d| d.justify_end())
+            .when_some(style.disclosure.clone(), |head, disclosure| {
+                head.role(gpui::Role::Button)
+                    .aria_expanded(open)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        // A click that ends a drag selected text.
+                        if !selection.as_ref().is_some_and(|s| s.read(cx).moved()) {
+                            (disclosure.toggle)(body, ix, window, cx);
+                        }
+                    })
+            });
+        let held = if open {
+            self.blocks(blocks, style.block_gap)
+        } else {
+            self.pass(blocks);
+            Vec::new()
+        };
+        div()
+            .child(head)
+            .when(!held.is_empty(), |d| {
+                d.child(div().pt(style.block_gap).children(held))
+            })
+            .into_any_element()
+    }
+
+    /// Counts what is in `blocks`, which aren't rendered, so that what
+    /// follows is numbered as if they were.
+    fn pass(&mut self, blocks: &[Block]) {
+        for block in blocks {
+            let leaves = leaves(block, Part::Block).len();
+            self.leaves += leaves;
+            if self.select.is_some() {
+                self.paragraphs += leaves;
+            }
+            self.details += folds(block).len();
+        }
+    }
+
+    /// A table of blocks. Its columns take the widths they ask for and
+    /// share the rest evenly, or without any widths or images, are as wide
+    /// as their content.
+    fn grid(&mut self, grid: &Grid) -> AnyElement {
+        let style = self.style;
+        let (pad_x, pad_y) = style.table_cell_padding;
+        let sized = grid.widths.iter().any(Option::is_some)
+            || grid
+                .rows
+                .iter()
+                .flatten()
+                .any(|cell| holds_image(&cell.blocks));
+        // A nested table is as plain as one in a quote.
+        self.quote_depth += 1;
+        let mut rows = Vec::new();
+        for (r, row) in grid.rows.iter().enumerate() {
+            let mut column = 0;
+            let mut cells = Vec::new();
+            for (c, cell) in row.iter().enumerate() {
+                let around = std::mem::replace(&mut self.align, cell.align);
+                let blocks = self.blocks(&cell.blocks, style.text_gap);
+                self.align = around;
+                let span = cell.span as usize;
+                let widths = grid.widths.get(column..column + span).unwrap_or_default();
+                column += span;
+                let held = aligned(div(), cell.align)
+                    .debug_selector(|| format!("grid-cell-{r}-{c}"))
+                    .min_w_0()
+                    .px(pad_x)
+                    .py(pad_y)
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(style.border_color)
+                    .when(r == 0, |d| d.border_t_1())
+                    .when(c == 0, |d| d.border_l_1())
+                    .when(r % 2 == 1, |d| d.bg(style.table_stripe))
+                    .when(cell.header, |d| d.font_weight(style.strong_weight))
+                    .children(blocks);
+                cells.push(match sized {
+                    true => cell_width(held, widths, style.zoom),
+                    false => held.col_span(cell.span),
+                });
+            }
+            rows.push(cells);
+        }
+        self.quote_depth -= 1;
+        let table = div().w_full().min_w_0();
+        if sized {
+            table.children(rows.into_iter().map(|cells| div().flex().children(cells)))
+        } else {
+            table
+                .grid()
+                .grid_cols_max_content(grid.widths.len() as u16)
+                .children(rows.into_iter().flatten())
+        }
+        .into_any_element()
     }
 
     fn code_box(&self) -> gpui::Div {
@@ -1143,8 +1310,7 @@ impl<'a> Renderer<'a> {
         if nested || table.alignments.len() < 2 || table.rows.is_empty() {
             return None;
         }
-        let key = (self.body_key, self.tables);
-        self.tables += 1;
+        let key = (self.body_key, self.leaves);
         let rows = || std::iter::once(&table.header).chain(&table.rows);
         let pieces = rows()
             .enumerate()
@@ -1197,6 +1363,8 @@ impl<'a> Renderer<'a> {
             select,
             trailing,
             fade,
+            align: self.align,
+            row: self.style.image_rows,
         }
         .into_any_element()
     }
@@ -1213,11 +1381,16 @@ impl<'a> Renderer<'a> {
         // The card a run of spans with the same link shows, under its first.
         let mut run: Option<(&str, Link)> = None;
         for (i, span) in spans.iter().enumerate() {
+            let first = segments.len();
             let fallback = span.image.as_deref().and_then(|src| {
                 let own = span.link.as_deref() == Some(src);
+                let picture = span.picture.as_deref();
+                let themed =
+                    picture.and_then(|p| if style.dark { &p.dark } else { &p.light }.as_deref());
+                let src = themed.unwrap_or(src);
                 let (preview, link) = match card(src, &span.text) {
                     Some(card) => card,
-                    None => style.image.as_ref()?(src, body)?,
+                    None => style.image.as_ref()?(src, body, picture)?,
                 };
                 images.push(Image {
                     segment: segments.len(),
@@ -1274,7 +1447,7 @@ impl<'a> Renderer<'a> {
                 strike: span.style.strike,
                 ..Segment::default()
             };
-            if span.style.code {
+            if span.style.code || span.style.kbd {
                 // Code in a heading keeps the heading's size, with less
                 // padding.
                 let heading_code = self.heading_size.map(|size| InlineBox {
@@ -1295,7 +1468,13 @@ impl<'a> Renderer<'a> {
                         Some(_) => Some(style.link_color),
                         None => inline.color,
                     },
-                    chip: Some(inline.chip.clone()),
+                    chip: Some(Chip {
+                        border: match span.style.kbd {
+                            true => Some(style.border_color),
+                            false => inline.chip.border,
+                        },
+                        ..inline.chip.clone()
+                    }),
                     family: Some(style.mono_family.clone()),
                     features: Some(style.mono_features.clone()),
                     link,
@@ -1350,6 +1529,12 @@ impl<'a> Renderer<'a> {
                     at = range.end;
                 }
                 plain(&mut segments, &span.text[at..]);
+            }
+            if span.style.sub || span.style.sup {
+                for segment in &mut segments[first..] {
+                    segment.scale = Some(segment.scale.unwrap_or(1.) * SCRIPT);
+                    segment.rise = if span.style.sub { -0.15 } else { 0.35 };
+                }
             }
         }
         (segments, images)
@@ -1427,6 +1612,61 @@ fn alert_icon(kind: AlertKind) -> &'static str {
         AlertKind::Important => ALERT_IMPORTANT_ICON,
         AlertKind::Warning => ALERT_WARNING_ICON,
         AlertKind::Caution => ALERT_CAUTION_ICON,
+    }
+}
+
+/// The size of a sub- or superscript relative to the text around it.
+const SCRIPT: f32 = 0.8;
+
+/// `element` with its text aligned as `align` says.
+fn aligned(element: Div, align: Alignment) -> Div {
+    match align {
+        Alignment::None => element,
+        Alignment::Left => element.text_left(),
+        Alignment::Center => element.text_center(),
+        Alignment::Right => element.text_right(),
+    }
+}
+
+/// The block `block` aligns, or itself.
+fn unaligned(block: &Block) -> &Block {
+    match block {
+        Block::Aligned { block, .. } => unaligned(block),
+        block => block,
+    }
+}
+
+fn holds_image(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match unaligned(block) {
+        Block::Paragraph(spans) | Block::Heading { spans, .. } => {
+            spans.iter().any(|s| s.image.is_some())
+        }
+        Block::Quote { blocks, .. } | Block::Details { blocks, .. } => holds_image(blocks),
+        Block::List(list) => list.items.iter().any(|item| holds_image(&item.blocks)),
+        Block::Grid(_) => true,
+        _ => false,
+    })
+}
+
+/// `cell` as wide as the columns it is across ask for.
+fn cell_width(cell: Div, widths: &[Option<Length>], zoom: f32) -> Div {
+    let percent = |w: &Option<Length>| match w {
+        Some(Length::Percent(n)) => Some(f32::from(*n) / 100.),
+        _ => None,
+    };
+    let pixels = |w: &Option<Length>| match w {
+        Some(Length::Pixels(n)) => Some(*n as f32),
+        _ => None,
+    };
+    if let Some(part) = widths.iter().map(percent).sum::<Option<f32>>() {
+        cell.w(relative(part))
+    } else if let Some(width) = widths.iter().map(pixels).sum::<Option<f32>>() {
+        cell.w(px(width) * zoom)
+    } else {
+        // A share of what is left for each column.
+        let mut cell = cell.flex_1();
+        cell.style().flex_grow = Some(widths.len().max(1) as f32);
+        cell
     }
 }
 
@@ -1517,6 +1757,9 @@ struct ImageParagraph {
     select: Option<Select>,
     trailing: Option<Trailing>,
     fade: Option<Fade>,
+    align: Alignment,
+    /// Whether its images go side by side.
+    row: bool,
 }
 
 impl RenderOnce for ImageParagraph {
@@ -1577,6 +1820,13 @@ impl RenderOnce for ImageParagraph {
             }
             previews.push(preview);
         }
+        // The spaces between images in a row take no line of their own.
+        if self.row
+            && !previews.is_empty()
+            && (self.segments.iter()).all(|s| s.hidden || s.text.trim().is_empty())
+        {
+            self.segments.iter_mut().for_each(|s| s.hidden = true);
+        }
         let replaced = self.segments.last().is_some_and(|s| s.hidden);
         let text = InlineText::new(self.segments)
             .blank_line(replaced.then_some(px(0.)))
@@ -1589,7 +1839,18 @@ impl RenderOnce for ImageParagraph {
             .flex_col()
             .w_full()
             .child(text)
-            .children(previews)
+            .map(|d| match self.row {
+                true => d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(4.))
+                        .when(self.align == Alignment::Center, |d| d.justify_center())
+                        .when(self.align == Alignment::Right, |d| d.justify_end())
+                        .children(previews),
+                ),
+                false => d.children(previews),
+            })
     }
 }
 

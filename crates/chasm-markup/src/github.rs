@@ -3,9 +3,10 @@
 //! Follows GitHub's comment rendering: single newlines inside a paragraph are
 //! line breaks, HTML comments are hidden, and other HTML is kept literally.
 //! [`parse_file`] renders a file in a repository, such as README.md, where a
-//! single newline is a space. [`parse_reply`] reads what an agent wrote.
+//! single newline is a space and HTML shows as GitHub shows it.
+//! [`parse_reply`] reads what an agent wrote.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -13,6 +14,7 @@ use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
 use comrak::{Arena, Options, parse_document};
 
 use crate::fences::lengthen;
+use crate::html::{Builder, Inline, Rest};
 use crate::{
     AlertKind, Alignment, Block, Document, List, ListItem, Span, SpanStyle, Table, push_span,
 };
@@ -167,24 +169,23 @@ fn prompt_chunks(text: &str) -> Vec<&str> {
 }
 
 /// [`parse`] as GitHub renders a file in a repository: a single newline
-/// inside a paragraph is a space. Hard breaks still break the line.
+/// inside a paragraph is a space, and the HTML that READMEs use shows as
+/// what it stands for. Hard breaks still break the line.
 pub fn parse_file(markdown: &str) -> Document {
-    Walk::new(markdown, " ").document()
+    let blocks = parse_file_lines(markdown);
+    Document {
+        blocks: blocks.into_iter().map(|(_, block)| block).collect(),
+    }
 }
 
 /// [`parse_file`]'s top-level blocks, each with the line of the source it
 /// starts on, counted from 1.
 pub fn parse_file_lines(markdown: &str) -> Vec<(u32, Block)> {
-    let walk = Walk::new(markdown, " ");
+    let mut walk = Walk::new(markdown, " ");
+    walk.file = true;
     let arena = Arena::new();
     let root = parse_document(&arena, markdown, &options(false));
-    let mut out = Vec::new();
-    for node in root.children() {
-        let line = node.data().sourcepos.start.line.max(1) as u32;
-        let blocks = walk.block(node).map(|b| image_paragraphs(vec![b]));
-        out.extend(blocks.into_iter().flatten().map(|b| (line, b)));
-    }
-    out
+    Builder::read(&walk, root)
 }
 
 fn options(prompt: bool) -> Options<'static> {
@@ -199,14 +200,22 @@ fn options(prompt: bool) -> Options<'static> {
 }
 
 /// One conversion of comrak's tree.
-struct Walk<'s> {
-    source: &'s str,
+pub(crate) struct Walk<'s> {
+    pub source: &'s str,
     /// What a single newline inside a paragraph renders as.
     soft_break: &'static str,
     /// Parsing as [`parse_prompt`] does.
     prompt: bool,
+    /// Parsing as [`parse_file`] does.
+    file: bool,
+    /// The HTML elements open around the node being read, outermost first.
+    pub open: RefCell<Vec<String>>,
+    /// What an HTML tag took out of the node being read.
+    pub rest: RefCell<Option<Rest>>,
+    /// Whether tags take nothing out of the node being read.
+    pub whole: Cell<bool>,
     /// Byte offset of each line's start.
-    lines: Vec<usize>,
+    pub lines: Vec<usize>,
     /// Character references decoded so far.
     entities: RefCell<HashMap<String, Option<String>>>,
 }
@@ -217,6 +226,10 @@ impl<'s> Walk<'s> {
             source,
             soft_break,
             prompt: false,
+            file: false,
+            open: RefCell::default(),
+            rest: RefCell::default(),
+            whole: Cell::new(false),
             lines: std::iter::once(0)
                 .chain(source.match_indices('\n').map(|(ix, _)| ix + 1))
                 .collect(),
@@ -366,6 +379,10 @@ impl<'s> Walk<'s> {
     }
 
     fn blocks<'a>(&self, parent: &'a AstNode<'a>) -> Vec<Block> {
+        if self.file {
+            let blocks = Builder::read(self, parent);
+            return blocks.into_iter().map(|(_, block)| block).collect();
+        }
         image_paragraphs(
             parent
                 .children()
@@ -374,7 +391,7 @@ impl<'s> Walk<'s> {
         )
     }
 
-    fn block<'a>(&self, node: &'a AstNode<'a>) -> Option<Block> {
+    pub fn block<'a>(&self, node: &'a AstNode<'a>) -> Option<Block> {
         let block = match &node.data().value {
             // Inline positions are off in a paragraph that starts with link
             // reference definitions, which also show nothing.
@@ -491,27 +508,27 @@ impl<'s> Walk<'s> {
     }
 
     fn spans<'a>(&self, node: &'a AstNode<'a>) -> Vec<Span> {
-        let mut out = Vec::new();
+        let mut out = Inline::default();
         self.collect_spans(node, SpanStyle::default(), None, &mut out);
-        out
+        out.into_spans()
     }
 
-    fn collect_spans<'a>(
+    pub fn collect_spans<'a>(
         &self,
         parent: &'a AstNode<'a>,
         style: SpanStyle,
         link: Option<&str>,
-        out: &mut Vec<Span>,
+        out: &mut Inline,
     ) {
         for node in parent.children() {
             match &node.data().value {
                 // As typed, its character references undecoded; the
                 // paragraph's positions were checked to hold.
                 NodeValue::Text(_) if self.prompt => {
-                    push_span(out, &self.source[self.range(node)], style, link);
+                    out.text(&self.source[self.range(node)], style, link);
                 }
                 NodeValue::Escaped if self.prompt => {
-                    push_span(out, "\\", style, link);
+                    out.text("\\", style, link);
                     self.collect_spans(node, style, link, out)
                 }
                 NodeValue::LineBreak if self.prompt => {
@@ -521,41 +538,39 @@ impl<'s> Walk<'s> {
                     } else {
                         "\n"
                     };
-                    push_span(out, text, style, link);
-                    push_span(out, self.indent_after(node), style, link);
+                    out.text(text, style, link);
+                    out.text(self.indent_after(node), style, link);
                 }
                 NodeValue::SoftBreak if self.prompt => {
-                    push_span(out, "\n", style, link);
-                    push_span(out, self.indent_after(node), style, link);
+                    out.text("\n", style, link);
+                    out.text(self.indent_after(node), style, link);
                 }
                 NodeValue::Emph | NodeValue::Strong if self.prompt && !self.flanked(node) => {
                     let typed = &self.source[self.range(node)];
-                    push_span(out, typed, style, link);
+                    out.text(typed, style, link);
                 }
                 NodeValue::Text(text) => {
-                    push_span(out, text, style, link);
+                    out.text(text, style, link);
                 }
-                NodeValue::SoftBreak | NodeValue::LineBreak => {
-                    let text = match node.data().value {
-                        NodeValue::SoftBreak => self.soft_break,
-                        _ => "\n",
-                    };
-                    push_span(out, text, style, link);
-                }
+                NodeValue::SoftBreak | NodeValue::LineBreak => match node.data().value {
+                    NodeValue::SoftBreak => out.soft_break(self.soft_break, style, link),
+                    _ => out.text("\n", style, link),
+                },
                 NodeValue::Code(code) => {
                     let code_style = SpanStyle {
                         code: true,
                         ..style
                     };
-                    push_span(out, &code.literal, code_style, link);
+                    out.text(&code.literal, code_style, link);
                 }
                 NodeValue::HtmlInline(html) if !self.prompt && is_html_comment(html) => {}
+                NodeValue::HtmlInline(html) if self.file => out.tag(self, html, style, link),
                 // A table row is one line, so a cell breaks lines with `<br>`.
                 NodeValue::HtmlInline(html) if is_line_break_tag(html) && in_table_cell(node) => {
-                    push_span(out, "\n", style, link);
+                    out.text("\n", style, link);
                 }
                 NodeValue::HtmlInline(html) => {
-                    push_span(out, html, style, link);
+                    out.text(html, style, link);
                 }
                 NodeValue::Emph => {
                     let style = SpanStyle {
@@ -579,27 +594,11 @@ impl<'s> Walk<'s> {
                     self.collect_spans(node, style, link, out)
                 }
                 NodeValue::Image(target) => {
-                    let mut alt = Vec::new();
-                    let link = Some(link.unwrap_or(&target.url));
-                    self.collect_spans(node, style, link, &mut alt);
-                    if !alt.is_empty()
-                        && (target.url.starts_with("//")
-                            || (target.url.contains("://") && !target.url.starts_with("file:///")))
-                    {
-                        out.extend(alt);
-                        continue;
-                    }
-                    let text: String = alt.into_iter().map(|s| s.text).collect();
-                    out.push(Span {
-                        text: if text.is_empty() {
-                            target.url.clone()
-                        } else {
-                            text
-                        },
-                        style,
-                        link: link.map(str::to_owned),
-                        image: Some(target.url.clone()),
-                    });
+                    let mut alt = Inline::default();
+                    let (style, link) = out.look(style, link);
+                    let link = link.unwrap_or(&target.url).to_owned();
+                    self.collect_spans(node, style, Some(&link), &mut alt);
+                    out.image(alt.into_spans(), &target.url, style, Some(&link), None);
                 }
                 NodeValue::Link(target) => {
                     let link = Some(link.unwrap_or(&target.url));
@@ -611,7 +610,7 @@ impl<'s> Walk<'s> {
     }
 
     /// `typed` with its character references decoded.
-    fn decoded(&self, typed: &str) -> String {
+    pub fn decoded(&self, typed: &str) -> String {
         let mut out = String::new();
         let mut rest = typed;
         while let Some(amp) = rest.find('&') {
@@ -706,6 +705,10 @@ impl<'s> Walk<'s> {
     /// What a character reference such as `&amp;` stands for, as comrak
     /// decodes it.
     fn decode(&self, reference: &str) -> Option<String> {
+        let name = &reference[1..reference.len() - 1];
+        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'#') {
+            return None;
+        }
         self.entities
             .borrow_mut()
             .entry(reference.to_owned())
@@ -794,11 +797,78 @@ fn image_paragraphs(blocks: Vec<Block>) -> Vec<Block> {
     out
 }
 
+/// The spans of a file's paragraph as paragraphs that end in an image, or
+/// in several side by side, as [`image_paragraphs`] does for one.
+pub(crate) fn image_rows(spans: Vec<Span>) -> Vec<Block> {
+    if spans.iter().all(|s| s.image.is_none()) {
+        return vec![Block::Paragraph(spans)];
+    }
+    let blank = |s: &Span| s.image.is_none() && s.text.trim_matches(' ').is_empty();
+    let mut out = Vec::new();
+    let mut line: Vec<Span> = Vec::new();
+    let mut spans = spans.into_iter().peekable();
+    while let Some(mut span) = spans.next() {
+        if line.is_empty() && !out.is_empty() && span.image.is_none() {
+            let text = span.text.trim_start_matches(' ');
+            span.text = text.strip_prefix('\n').unwrap_or(text).to_owned();
+            if span.text.is_empty() {
+                continue;
+            }
+        }
+        let image = span.image.is_some();
+        line.push(span);
+        if !image {
+            continue;
+        }
+        let space = spans.next_if(blank);
+        if spans.peek().is_some_and(|s| s.image.is_some()) {
+            line.extend(space);
+        } else {
+            out.push(Block::Paragraph(std::mem::take(&mut line)));
+        }
+    }
+    if !line.is_empty() {
+        out.push(Block::Paragraph(line));
+    }
+    out
+}
+
+/// A file's heading, its images before and after its text apart from it. A
+/// heading of nothing but images is one still.
+pub(crate) fn heading_blocks(level: u8, spans: Vec<Span>) -> Vec<Block> {
+    let image = |s: &Span| s.image.is_some();
+    let blank = |s: &Span| s.image.is_none() && s.text.trim().is_empty();
+    if !spans.iter().any(image) || spans.iter().all(|s| image(s) || blank(s)) {
+        return vec![Block::Heading { level, spans }];
+    }
+    let mut out = Vec::new();
+    let mut spans = spans.into_iter().peekable();
+    while spans.peek().is_some() {
+        let mut text = Vec::new();
+        while let Some(span) = spans.next_if(|s| !image(s)) {
+            text.push(span);
+        }
+        crate::html::trim(&mut text);
+        if !text.is_empty() {
+            out.push(Block::Heading { level, spans: text });
+        }
+        let mut images = Vec::new();
+        while let Some(span) = spans.next_if(|s| image(s) || blank(s)) {
+            images.push(span);
+        }
+        if !images.is_empty() {
+            out.extend(image_rows(images));
+        }
+    }
+    out
+}
+
 fn plain(text: String) -> Span {
     Span {
         text,
         style: SpanStyle::default(),
         link: None,
         image: None,
+        picture: None,
     }
 }

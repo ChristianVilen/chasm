@@ -1362,6 +1362,18 @@ impl Line {
                         self.leaf(spans(cell))?;
                     }
                 }
+                Block::Aligned { block, .. } => self.blocks(std::slice::from_ref(block))?,
+                Block::Details {
+                    summary, blocks, ..
+                } => {
+                    self.leaf(spans(summary))?;
+                    self.blocks(blocks)?;
+                }
+                Block::Grid(grid) => {
+                    for cell in grid.rows.iter().flatten() {
+                        self.blocks(&cell.blocks)?;
+                    }
+                }
                 Block::Rule => {}
             }
         }

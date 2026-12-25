@@ -364,6 +364,11 @@ impl ChangesView {
             .map(|(key, ranges)| (key, ranges.into()))
             .collect();
         let at = current.and_then(|i| hits.get(i));
+        if let Some(hit) = at.filter(|_| reveal)
+            && let Some(rendered) = self.rendered()
+        {
+            rendered.reveal(hit.row, hit.para);
+        }
         let pos = at.and_then(|hit| {
             Some(Pos {
                 key: *self.hit_keys(hit, &mut sides).first()?,

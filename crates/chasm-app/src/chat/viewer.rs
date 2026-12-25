@@ -259,6 +259,16 @@ fn spans<'a>(blocks: &'a [markup::Block], out: &mut Vec<&'a markup::Span>) {
                     .chain(table.rows.iter().flatten())
                     .flatten(),
             ),
+            Block::Aligned { block, .. } => self::spans(std::slice::from_ref(block), out),
+            Block::Details {
+                summary, blocks, ..
+            } => {
+                out.extend(summary);
+                self::spans(blocks, out);
+            }
+            Block::Grid(grid) => {
+                (grid.rows.iter().flatten()).for_each(|cell| self::spans(&cell.blocks, out))
+            }
             Block::Code { .. } | Block::Rule | Block::Html(_) => {}
         }
     }

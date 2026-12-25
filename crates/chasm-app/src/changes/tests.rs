@@ -2296,6 +2296,140 @@ fn front_matter_shows_as_the_first_block(cx: &mut TestAppContext) {
     assert_eq!(top(&view, cx), 6);
 }
 
+/// Details in a rendered file open and close by their summary, stay so when
+/// the file is read again, and open for a match, line or heading in them.
+#[gpui::test]
+fn details_open_by_a_click_a_match_a_line_and_a_heading(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("guide.md");
+    let text = "[go](#inner-part)\n\n<details>\n<summary>More</summary>\n\nThe needle.\n\n\
+                <details>\n<summary>Deep</summary>\n\n<h3 align=\"center\">Inner part</h3>\n\n\
+                thread\n\n</details>\n\n</details>\n\nAfter.\n";
+    std::fs::write(&file, text).unwrap();
+    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
+    cx.run_until_parked();
+    let open = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| view.rendered().unwrap().open_details())
+    };
+    assert_eq!(open(cx), [false, false]);
+    assert!(cx.debug_bounds("details-1-1").is_none());
+
+    let summary = cx.debug_bounds("details-1-0").expect("a summary");
+    cx.simulate_click(summary.center(), gpui::Modifiers::none());
+    assert_eq!(open(cx), [true, false]);
+    assert!(cx.debug_bounds("details-1-1").is_some());
+
+    // Read again with more above it, it is still open.
+    std::fs::write(&file, format!("New.\n\n{text}")).unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    assert_eq!(open(cx), [true, false]);
+    let summary = cx.debug_bounds("details-2-0").expect("a summary");
+    cx.simulate_click(summary.center(), gpui::Modifiers::none());
+    assert_eq!(open(cx), [false, false]);
+
+    // Find counts what is hidden, and shows it when it gets there.
+    find(&view, "needle", cx);
+    assert_eq!(count(&view, cx).as_deref(), Some("1/1"));
+    assert_eq!(open(cx), [true, false]);
+    find(&view, "thread", cx);
+    assert_eq!(open(cx), [true, true]);
+
+    let close = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.toggle_details(2, 1, cx);
+            view.toggle_details(2, 0, cx);
+        })
+    };
+    close(cx);
+    assert_eq!(open(cx), [false, false]);
+    view.update(cx, |view, cx| view.go_to_anchor("inner-part", cx));
+    assert_eq!(open(cx), [true, true]);
+
+    close(cx);
+    view.read_with(cx, |view, _| view.rendered().unwrap().scroll_to_line(8));
+    assert_eq!(open(cx), [true, false]);
+}
+
+/// What closed details hide is no part of a selection across them.
+#[gpui::test]
+fn a_selection_leaves_out_what_closed_details_hide(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "Before.\n\n<details>\n<summary>More</summary>\n\nHidden.\n\n</details>\n\nAfter.\n";
+    std::fs::write(dir.path().join("guide.md"), text).unwrap();
+    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
+    cx.run_until_parked();
+    let selected = |cx: &mut VisualTestContext| {
+        let selection = view.read_with(cx, |view, _| view.rendered_selection());
+        selection.update(cx, |s, cx| {
+            let at = |body, offset| selectable::Pos {
+                key: (body, 1),
+                offset,
+            };
+            s.select(at(0, 0), at(2, 6), cx);
+        });
+        cx.run_until_parked();
+        selection.read_with(cx, |s, _| s.selected_text())
+    };
+    assert_eq!(selected(cx), "Before.\nMore\nAfter.");
+    view.update(cx, |view, cx| view.toggle_details(1, 0, cx));
+    assert_eq!(selected(cx), "Before.\nMore\nHidden.\nAfter.");
+    view.update(cx, |view, cx| view.toggle_details(1, 0, cx));
+    assert_eq!(selected(cx), "Before.\nMore\nAfter.");
+}
+
+/// An HTML image is as wide as it says, its height in shape, and centered
+/// where its paragraph is; two share a line, and cells their table.
+#[gpui::test]
+fn html_images_and_tables_take_the_widths_they_ask_for(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let svg = |w: u32, h: u32| {
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"/>")
+    };
+    std::fs::write(dir.path().join("wide.svg"), svg(400, 100)).unwrap();
+    let text = "<p align=\"center\"><img src=\"wide.svg\" width=\"80\"></p>\n\n\
+                <img src=\"wide.svg\" width=\"40\"> <img src=\"wide.svg\" height=\"10\">\n\n\
+                <table><tr><td width=\"25%\">a</td><td width=\"75%\"><img src=\"wide.svg\"></td></tr></table>\n";
+    std::fs::write(dir.path().join("guide.md"), text).unwrap();
+    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
+    for _ in 0..3 {
+        cx.run_until_parked();
+        view.update(cx, |_, cx| cx.notify());
+    }
+    cx.run_until_parked();
+    let near = |a: gpui::Pixels, b: f32| (f32::from(a) - b).abs() < 1.5;
+    let left = cx.debug_bounds("grid-cell-0-0").unwrap();
+    let right = cx.debug_bounds("grid-cell-0-1").unwrap();
+    assert!(
+        near(right.size.width, f32::from(left.size.width) * 3.),
+        "{left:?} {right:?}"
+    );
+    assert_eq!(left.size.height, right.size.height);
+    let image = |n: usize, cx: &mut VisualTestContext| {
+        let name: &'static str = ["file-image-80", "file-image-40", "file-image-h10"][n];
+        cx.debug_bounds(name).unwrap_or_else(|| panic!("{name}"))
+    };
+    let (centered, a, b) = (image(0, cx), image(1, cx), image(2, cx));
+    assert!(
+        near(centered.size.width, 80.) && near(centered.size.height, 20.),
+        "{centered:?}"
+    );
+    let middle = (left.left() + right.right()) / 2.;
+    assert!(
+        near(centered.center().x, middle.into()),
+        "{centered:?} {middle:?}"
+    );
+    assert!(near(a.size.width, 40.) && near(a.size.height, 10.), "{a:?}");
+    assert!(near(b.size.width, 40.) && near(b.size.height, 10.), "{b:?}");
+    assert!(a.top() == b.top() && b.left() > a.right(), "{a:?} {b:?}");
+    let gap = f32::from(a.top() - centered.bottom());
+    assert!(gap < 24., "the space between two images took a line: {gap}");
+}
+
 /// An SVG in a rendered file is read by GPUI itself, compressed or not.
 #[gpui::test]
 fn an_svg_in_rendered_markdown_opens_no_file(cx: &mut TestAppContext) {

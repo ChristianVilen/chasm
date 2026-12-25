@@ -12,16 +12,21 @@
 //! file opens here, `#heading` scrolls to its heading, a web address
 //! opens in the browser. Images show from the file's folder.
 //!
+//! The HTML a README has, such as centered images, tables and details, shows
+//! as GitHub shows it. Details open and close by their summary, stay so when
+//! the file is read again, and open for a match, line or heading in them.
+//!
 //! Front matter at the start of the file is a block of its own, its lines
 //! as written in small muted code.
 
+use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use chasm_markup_view::{MarkupStyle, Part, Preview, SelectBody};
+use chasm_markup_view::{Disclosure, Fold, MarkupStyle, Part, Preview, SelectBody};
 use chasm_ui::inline_text::{Link, LinkAction};
-use gpui::{WeakEntity, img};
-use markup::Block;
+use gpui::{ImgResourceLoader, ObjectFit, Resource, WeakEntity, img};
+use markup::{Block, Length, Picture};
 
 use super::*;
 use crate::chat::quote::{QuoteUi, is_quote_key};
@@ -35,8 +40,12 @@ pub(super) struct Parsed {
     front_matter: bool,
 }
 
+/// Each block's details, `open` being whether they are now.
+type Folds = Rc<RefCell<Vec<Vec<Fold>>>>;
+
 /// A Markdown file's rendered view.
 pub(super) struct Rendered {
+    folds: Folds,
     /// Its top-level blocks, each with the line it starts on.
     blocks: Vec<(u32, Block)>,
     /// Whether the first block is the file's front matter.
@@ -118,21 +127,23 @@ impl Rendered {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         let selection = code_selection(&list, cx);
         QuoteUi::watch(&selection, |view| &mut view.quote, cx);
+        let folds = Folds::default();
         Self {
             blocks: Vec::new(),
             front_matter: false,
             texts: Vec::new(),
             list,
             selection,
-            style: file_style(absolute, cx),
+            style: file_style(absolute, &folds, cx),
             front_style: Rc::new(front_markup()),
+            folds,
         }
     }
 
     /// Rebuilds the cached Markdown style and find highlights for the active
     /// colour scheme without reloading file blocks or disturbing scroll state.
     pub fn restyle(&mut self, absolute: &Path, cx: &mut Context<ChangesView>) {
-        self.style = file_style(absolute, cx);
+        self.style = file_style(absolute, &self.folds, cx);
         self.front_style = Rc::new(front_markup());
         style::refresh_found_colors(&self.selection, cx);
     }
@@ -140,6 +151,13 @@ impl Rendered {
     #[cfg(test)]
     pub(super) fn style(&self) -> &Rc<MarkupStyle> {
         &self.style
+    }
+
+    /// Whether each of the file's details is open.
+    #[cfg(test)]
+    pub(super) fn open_details(&self) -> Vec<bool> {
+        let folds = self.folds.borrow();
+        folds.iter().flatten().map(|fold| fold.open).collect()
     }
 
     /// The item of the block `line` is in.
@@ -159,10 +177,17 @@ impl Rendered {
         self.line_of_item(self.list.logical_scroll_top().item_ix)
     }
 
-    /// Brings the block `line` is in to the top.
+    /// Brings the block `line` is in to the top, opening details it is
+    /// inside.
     pub fn scroll_to_line(&self, line: u32) {
+        let item = self.item_of_line(line);
+        if let Some((start, Block::Details { .. })) = self.blocks.get(item)
+            && line > *start
+        {
+            self.fold(item, 0, true);
+        }
         self.list.scroll_to(ListOffset {
-            item_ix: self.item_of_line(line),
+            item_ix: item,
             offset_in_item: px(0.),
         });
     }
@@ -179,6 +204,21 @@ impl Rendered {
         self.texts = (blocks.iter())
             .map(|(_, block)| chasm_markup_view::part_texts(block, Part::Block))
             .collect();
+        let mut folds: Vec<Vec<Fold>> = (blocks.iter())
+            .map(|(_, block)| chasm_markup_view::folds(block))
+            .collect();
+        if again {
+            // Details are the same ones by their summaries, in order.
+            let mut before: HashMap<String, std::collections::VecDeque<bool>> = HashMap::new();
+            for fold in self.folds.take().into_iter().flatten() {
+                (before.entry(fold.summary).or_default()).push_back(fold.open);
+            }
+            for fold in folds.iter_mut().flatten() {
+                let open = before.get_mut(&fold.summary).and_then(|b| b.pop_front());
+                fold.open = open.unwrap_or(fold.open);
+            }
+        }
+        self.folds.replace(folds);
         self.blocks = blocks;
         self.front_matter = front_matter;
         self.list.reset(self.blocks.len());
@@ -190,6 +230,35 @@ impl Rendered {
                 offset_in_item: if same { top.offset_in_item } else { px(0.) },
             });
         }
+    }
+
+    /// Opens or closes details `ix` of the block of `item`.
+    fn fold(&self, item: usize, ix: usize, open: bool) {
+        let mut folds = self.folds.borrow_mut();
+        let fold = folds.get_mut(item).and_then(|folds| folds.get_mut(ix));
+        if let Some(fold) = fold
+            && fold.open != open
+        {
+            fold.open = open;
+            self.list.remeasure_items(item..item + 1);
+        }
+    }
+
+    /// Opens the details that hide paragraph `para` of `item`, counted
+    /// from 1.
+    pub fn reveal(&self, item: usize, para: usize) {
+        let hiding: Vec<usize> = (self.folds.borrow().get(item).into_iter().flatten())
+            .enumerate()
+            .filter(|(_, fold)| !fold.open && fold.leaves.contains(&(para - 1)))
+            .map(|(ix, _)| ix)
+            .collect();
+        hiding.into_iter().for_each(|ix| self.fold(item, ix, true));
+    }
+
+    /// Whether closed details hide paragraph `para` of `item`.
+    fn hidden(&self, item: usize, para: usize) -> bool {
+        (self.folds.borrow().get(item).into_iter().flatten())
+            .any(|fold| !fold.open && fold.leaves.contains(&(para - 1)))
     }
 
     /// Use the same paragraphs as find, including blocks scrolled through
@@ -208,6 +277,9 @@ impl Rendered {
                 .enumerate()
                 .filter_map(move |(n, text)| {
                     let key = (i, n + 1);
+                    if self.hidden(i, n + 1) {
+                        return None;
+                    }
                     let range = selection.range_in(key, text.len())?;
                     Some((key, text.get(range)?))
                 })
@@ -227,27 +299,60 @@ impl Rendered {
         hits
     }
 
-    /// The item of the heading whose anchor is `anchor`, as GitHub names
-    /// them.
-    fn heading(&self, anchor: &str) -> Option<usize> {
+    /// The item with the heading whose anchor is `anchor`, as GitHub names
+    /// them, and the details in it that hold the heading.
+    fn heading(&self, anchor: &str) -> Option<(usize, Vec<usize>)> {
         let mut seen: HashMap<String, usize> = HashMap::new();
         for (item, (_, block)) in self.blocks.iter().enumerate() {
-            if !matches!(block, Block::Heading { .. }) {
-                continue;
-            }
-            let text = self.texts[item].concat();
-            let slug = slug(&text);
-            let n = seen.entry(slug.clone()).or_default();
-            let named = match *n {
-                0 => slug,
-                n => format!("{slug}-{n}"),
-            };
-            *n += 1;
-            if named == anchor {
-                return Some(item);
+            let mut headings = Vec::new();
+            each_heading(block, &mut 0, &mut Vec::new(), &mut headings);
+            for (text, inside) in headings {
+                let slug = slug(&text);
+                let n = seen.entry(slug.clone()).or_default();
+                let named = match *n {
+                    0 => slug,
+                    n => format!("{slug}-{n}"),
+                };
+                *n += 1;
+                if named == anchor {
+                    return Some((item, inside));
+                }
             }
         }
         None
+    }
+}
+
+/// Adds the text of each heading in `block` to `out`, with the details it
+/// is inside, which `seen` counts and `inside` holds.
+fn each_heading(
+    block: &Block,
+    seen: &mut usize,
+    inside: &mut Vec<usize>,
+    out: &mut Vec<(String, Vec<usize>)>,
+) {
+    let mut each = |blocks: &[Block], inside: &mut Vec<usize>| {
+        (blocks.iter()).for_each(|block| each_heading(block, seen, inside, out));
+    };
+    match block {
+        Block::Heading { spans, .. } => {
+            // An image's text is no part of the anchor.
+            let words = spans.iter().filter(|s| s.image.is_none());
+            out.push((words.map(|s| s.text.as_str()).collect(), inside.clone()));
+        }
+        Block::Aligned { block, .. } => each(std::slice::from_ref(block), inside),
+        Block::Quote { blocks, .. } | Block::Alert { blocks, .. } => each(blocks, inside),
+        Block::List(list) => (list.items.iter()).for_each(|item| each(&item.blocks, inside)),
+        Block::Grid(grid) => {
+            (grid.rows.iter().flatten()).for_each(|cell| each(&cell.blocks, inside))
+        }
+        Block::Details { blocks, .. } => {
+            inside.push(*seen);
+            *seen += 1;
+            (blocks.iter()).for_each(|block| each_heading(block, seen, inside, out));
+            inside.pop();
+        }
+        _ => {}
     }
 }
 
@@ -265,18 +370,31 @@ fn slug(text: &str) -> String {
         .collect()
 }
 
-fn file_style(absolute: &Path, cx: &Context<ChangesView>) -> Rc<MarkupStyle> {
+fn file_style(absolute: &Path, folds: &Folds, cx: &Context<ChangesView>) -> Rc<MarkupStyle> {
     let dir = absolute.parent().map(Path::to_path_buf).unwrap_or_default();
-    Rc::new(file_markup(dir, cx.weak_entity()))
+    Rc::new(file_markup(dir, folds.clone(), cx.weak_entity()))
 }
 
 /// The chat's Markdown, with links and images resolved from `dir`, the
-/// file's folder, and what they open shown by `panel`.
-fn file_markup(dir: PathBuf, panel: WeakEntity<ChangesView>) -> MarkupStyle {
+/// file's folder, what they open shown by `panel`, and its details open
+/// as `folds` says.
+fn file_markup(dir: PathBuf, folds: Folds, panel: WeakEntity<ChangesView>) -> MarkupStyle {
     let mut s = style::chat_markup(true, 1.);
     let images = dir.clone();
+    let view = panel.clone();
     s.explicit_link = Some(Rc::new(move |target| link(target, &dir, &panel)));
-    s.image = Some(Rc::new(move |src, _| image(src, &images)));
+    s.image = Some(Rc::new(move |src, _, picture| image(src, picture, &images)));
+    s.image_rows = true;
+    s.disclosure = Some(Disclosure {
+        is_open: Rc::new(move |item, ix| {
+            let folds = folds.borrow();
+            (folds.get(item).and_then(|folds| folds.get(ix))).is_none_or(|fold| fold.open)
+        }),
+        toggle: Rc::new(move |item, ix, _, cx| {
+            view.update(cx, |view, cx| view.toggle_details(item, ix, cx))
+                .ok();
+        }),
+    });
     s
 }
 
@@ -405,8 +523,13 @@ fn link(target: &str, dir: &Path, panel: &WeakEntity<ChangesView>) -> Option<Lin
     })))
 }
 
-/// An image a file in `dir` shows, at its own size up to the width.
-fn image(src: &str, dir: &Path) -> Option<(chasm_markup_view::RenderPreview, Link)> {
+/// An image a file in `dir` shows, at the size `picture` gives it or its
+/// own, up to the width.
+fn image(
+    src: &str,
+    picture: Option<&Picture>,
+    dir: &Path,
+) -> Option<(chasm_markup_view::RenderPreview, Link)> {
     let (path, None) = locate(src, dir)? else {
         return None;
     };
@@ -426,14 +549,60 @@ fn image(src: &str, dir: &Path) -> Option<(chasm_markup_view::RenderPreview, Lin
         tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
         menu: None,
     }));
-    let render: chasm_markup_view::RenderPreview = Box::new(move |_, _| {
-        path.is_file().then(|| Preview {
-            element: div()
-                .mt(style::space::S4)
-                .max_w_full()
-                .child(img(path).max_w_full()),
-            zoom: None,
-        })
+    let (width, height) = picture.map_or((None, None), |p| (p.width, p.height));
+    let svg = ext == "svg";
+    let render: chasm_markup_view::RenderPreview = Box::new(move |window, cx| {
+        if !path.is_file() {
+            return None;
+        }
+        let shown = |element: gpui::Div| {
+            Some(Preview {
+                element: element.mt(style::space::S4),
+                zoom: None,
+            })
+        };
+        let file = Resource::Path(path.clone().into());
+        let read = match window.use_asset::<ImgResourceLoader>(&file, cx) {
+            None => return shown(div()),
+            Some(read) => read.ok()?,
+        };
+        // GPUI draws an SVG at twice its size.
+        let scale = if svg {
+            gpui::SMOOTH_SVG_SCALE_FACTOR
+        } else {
+            1.
+        };
+        let drawn = read.size(0);
+        let own = (
+            (drawn.width.0 as f32 / scale).max(1.),
+            (drawn.height.0 as f32 / scale).max(1.),
+        );
+        let shape = own.0 / own.1;
+        let picture = img(path).size_full().object_fit(ObjectFit::Contain);
+        let across = match (width, height) {
+            (Some(Length::Percent(n)), _) => {
+                let part = relative(f32::from(n) / 100.);
+                return shown(div().w(part).aspect_ratio(shape).child(picture));
+            }
+            (Some(Length::Pixels(n)), _) => n as f32,
+            (None, Some(Length::Pixels(n))) => n as f32 * shape,
+            _ => own.0,
+        };
+        // Taffy takes the height from the width before capping the width,
+        // so the height has a cap of the same shape.
+        shown(
+            div()
+                .w_full()
+                .max_w(style::r(across))
+                .max_h(style::r(across / shape))
+                .aspect_ratio(shape)
+                .debug_selector(move || match (width, height) {
+                    (Some(Length::Pixels(n)), _) => format!("file-image-{n}"),
+                    (_, Some(Length::Pixels(n))) => format!("file-image-h{n}"),
+                    _ => "file-image".to_owned(),
+                })
+                .child(picture),
+        )
     });
     Some((render, link))
 }
@@ -491,13 +660,33 @@ impl ChangesView {
         cx.notify();
     }
 
+    /// Opens or closes details `ix` of the block of `item`.
+    pub(super) fn toggle_details(&mut self, item: usize, ix: usize, cx: &mut Context<Self>) {
+        let Some(rendered) = self.rendered() else {
+            return;
+        };
+        let open = (rendered.folds.borrow().get(item))
+            .and_then(|folds| folds.get(ix))
+            .is_some_and(|fold| fold.open);
+        rendered.fold(item, ix, !open);
+        rendered.selection.update(cx, |s, cx| {
+            s.clear(cx);
+            // Text now hidden is not to be selected with what is around it.
+            s.forget_body(item..item + 1);
+        });
+        cx.notify();
+    }
+
     /// Scrolls the rendered file to the heading `anchor` names.
     pub(super) fn go_to_anchor(&mut self, anchor: &str, cx: &mut Context<Self>) {
         let Some(rendered) = self.rendered() else {
             return;
         };
         let anchor = markup::file_links::percent_decode(anchor).unwrap_or_else(|| anchor.into());
-        if let Some(item) = rendered.heading(&anchor.to_lowercase()) {
+        if let Some((item, inside)) = rendered.heading(&anchor.to_lowercase()) {
+            inside
+                .into_iter()
+                .for_each(|ix| rendered.fold(item, ix, true));
             rendered.list.scroll_to(ListOffset {
                 item_ix: item,
                 offset_in_item: px(0.),

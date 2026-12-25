@@ -52,8 +52,8 @@ fn markdown_images_in_a_reply(cx: &mut TestAppContext) {
         let revealed = revealed.clone();
         let style = Rc::get_mut(&mut chat.markup).unwrap();
         let images = style.image.take().unwrap();
-        style.image = Some(Rc::new(move |src, body| {
-            let (preview, link) = images(src, body)?;
+        style.image = Some(Rc::new(move |src, body, _| {
+            let (preview, link) = images(src, body, None)?;
             let chasm_ui::inline_text::Link::Action(mut action) = link else {
                 panic!("expected a local image action");
             };

@@ -1,0 +1,45 @@
+---
+source: crates/chasm-markup/tests/html.rs
+expression: "file(\"Press <kbd>Ctrl</kbd>+<kbd>K</kbd>, H<sub>2</sub>O, x<sup>2</sup>, <b>b</b> \\\n         <strong>s</strong> <i>i</i> <em>e</em> <del>d</del> <s>s</s> <code>c&lt;d</code>.\\n\\n\\\n         **bold <i>both</i>** <b>and `code` in it</b> [link <b>text</b>](x.md)\\n\\n\\\n         <a href=\\\"https://a.example?a=1&amp;b=2\\\">site</a> <a href='#top'>top</a> <a name=x>none</a>\\n\\n\\\n         one<br>two<br/>\\nthree <BR />four\\n\")"
+---
+paragraph
+  "Press "
+  "Ctrl" kbd
+  "+"
+  "K" kbd
+  ", H"
+  "2" sub
+  "O, x"
+  "2" sup
+  ", "
+  "b" strong
+  " "
+  "s" strong
+  " "
+  "i" emph
+  " "
+  "e" emph
+  " "
+  "d" strike
+  " "
+  "s" strike
+  " "
+  "c<d" code
+  "."
+paragraph
+  "bold " strong
+  "both" strong+emph
+  " "
+  "and " strong
+  "code" strong+code
+  " in it" strong
+  " "
+  "link " -> x.md
+  "text" strong -> x.md
+paragraph
+  "site" -> https://a.example?a=1&b=2
+  " "
+  "top" -> #top
+  " none"
+paragraph
+  "one\ntwo\nthree\nfour"

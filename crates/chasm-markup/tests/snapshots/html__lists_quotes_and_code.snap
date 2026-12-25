@@ -1,0 +1,35 @@
+---
+source: crates/chasm-markup/tests/html.rs
+expression: "file(\"<ul>\\n<li>one\\n<li><b>two</b>\\n  <ol start=3><li>deep</li></ol>\\n</li>\\n<ul><li>stray</li></ul>\\n</ul>\\n\\n\\\n         <blockquote>\\nquoted <i>text</i>\\n\\n- md\\n\\n</blockquote>\\n\\n\\\n         <pre lang=\\\"sh\\\"><code>a  &lt;b&gt;\\n\\n  <b>c</b>\\n</code></pre>\\n\\n\\\n         | a |\\n|---|\\n| <ul><li>x</li><li>y</li></ul> |\\n\")"
+---
+list bullet tight
+  item
+    paragraph
+      "one"
+  item
+    paragraph
+      "two" strong
+    list ordered start=3 tight
+      item
+        paragraph
+          "deep"
+    list bullet tight
+      item
+        paragraph
+          "stray"
+quote
+  paragraph
+    "quoted "
+    "text" emph
+  list bullet tight
+    item
+      paragraph
+        "md"
+code lang=Some("sh") "a  <b>\n\n  c"
+table [None]
+  header
+    cell
+      "a"
+  row
+    cell
+      "• x\n• y"

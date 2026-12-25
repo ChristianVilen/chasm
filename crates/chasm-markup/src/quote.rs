@@ -52,9 +52,54 @@ pub fn leaves(block: &Block, part: Part) -> Vec<Leaf> {
     walk.out
 }
 
+/// A [`Block::Details`] in a block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fold {
+    /// Its summary's text.
+    pub summary: String,
+    /// Whether it shows its blocks at first.
+    pub open: bool,
+    /// The [`leaves`] of what it hides, by their place in the block's.
+    pub leaves: Range<usize>,
+}
+
+/// The details in `block`, in reading order, each before those in it.
+pub fn folds(block: &Block) -> Vec<Fold> {
+    fn any(blocks: &[Block]) -> bool {
+        blocks.iter().any(has)
+    }
+    fn has(block: &Block) -> bool {
+        match block {
+            Block::Details { .. } => true,
+            Block::Aligned { block, .. } => has(block),
+            Block::Quote { blocks, .. } | Block::Alert { blocks, .. } => any(blocks),
+            Block::List(list) => list.items.iter().any(|item| any(&item.blocks)),
+            Block::Grid(grid) => grid.rows.iter().flatten().any(|cell| any(&cell.blocks)),
+            _ => false,
+        }
+    }
+    if !has(block) {
+        return Vec::new();
+    }
+    let mut walk = Walk::default();
+    walk.block(block);
+    walk.folds
+}
+
+/// The Markdown of all the text in `blocks`.
+pub(crate) fn text(blocks: &[Block]) -> String {
+    let mut walk = Walk::default();
+    blocks.iter().for_each(|block| walk.block(block));
+    let whole: Vec<_> = (walk.out.iter())
+        .map(|leaf| (leaf, 0..leaf.text.len()))
+        .collect();
+    markdown(&whole)
+}
+
 #[derive(Default)]
 struct Walk {
     out: Vec<Leaf>,
+    folds: Vec<Fold>,
     /// Whether each list the walk is in is tight, innermost last.
     tight: Vec<bool>,
     /// Where the content of each list item the walk is in starts,
@@ -93,6 +138,40 @@ impl Walk {
                 }
             }
             Block::Rule => {}
+            Block::Aligned { block, .. } => self.block(block),
+            Block::Details {
+                open,
+                summary,
+                blocks,
+            } => {
+                self.spans(summary);
+                let fold = self.folds.len();
+                self.folds.push(Fold {
+                    summary: self.out.last().map_or(String::new(), |l| l.text.clone()),
+                    open: *open,
+                    leaves: 0..0,
+                });
+                let start = self.out.len();
+                for block in blocks {
+                    self.block(block);
+                }
+                self.folds[fold].leaves = start..self.out.len();
+            }
+            Block::Grid(grid) => {
+                for (r, row) in grid.rows.iter().enumerate() {
+                    for (c, cell) in row.iter().enumerate() {
+                        let mut sep = match (r, c) {
+                            (0, 0) => self.sep.take(),
+                            (_, 0) => Some("\n"),
+                            _ => Some(" | "),
+                        };
+                        for block in &cell.blocks {
+                            self.sep = sep.take().or(self.sep.take());
+                            self.block(block);
+                        }
+                    }
+                }
+            }
         }
     }
 

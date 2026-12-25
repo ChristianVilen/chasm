@@ -67,6 +67,32 @@ fn write_block(out: &mut String, block: &Block, depth: usize) {
         }
         Block::Rule => writeln!(out, "{pad}rule").unwrap(),
         Block::Html(html) => writeln!(out, "{pad}html {html:?}").unwrap(),
+        Block::Aligned { align, block } => {
+            writeln!(out, "{pad}aligned {align:?}").unwrap();
+            write_block(out, block, depth + 1);
+        }
+        Block::Details {
+            open,
+            summary,
+            blocks,
+        } => {
+            let open = if *open { " open" } else { "" };
+            writeln!(out, "{pad}details{open}").unwrap();
+            write_spans(out, summary, depth + 1);
+            write_blocks(out, blocks, depth + 1);
+        }
+        Block::Grid(grid) => {
+            writeln!(out, "{pad}grid {:?}", grid.widths).unwrap();
+            for row in &grid.rows {
+                writeln!(out, "{pad}  row").unwrap();
+                for cell in row {
+                    let header = if cell.header { " header" } else { "" };
+                    let (align, span) = (cell.align, cell.span);
+                    writeln!(out, "{pad}    cell{header} {align:?} span={span}").unwrap();
+                    write_blocks(out, &cell.blocks, depth + 3);
+                }
+            }
+        }
     }
 }
 
@@ -86,6 +112,9 @@ fn write_spans(out: &mut String, spans: &[Span], depth: usize) {
             (style.emph, "emph"),
             (style.strike, "strike"),
             (style.code, "code"),
+            (style.kbd, "kbd"),
+            (style.sub, "sub"),
+            (style.sup, "sup"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -96,6 +125,9 @@ fn write_spans(out: &mut String, spans: &[Span], depth: usize) {
         }
         if let Some(link) = &span.link {
             write!(out, " -> {link}").unwrap();
+        }
+        if let Some(picture) = &span.picture {
+            write!(out, " {:?} x {:?}", picture.width, picture.height).unwrap();
         }
         out.push('\n');
     }

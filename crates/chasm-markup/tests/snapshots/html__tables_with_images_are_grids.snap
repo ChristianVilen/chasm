@@ -1,0 +1,32 @@
+---
+source: crates/chasm-markup/tests/html.rs
+expression: "file(\"<table>\\n  <tr>\\n    <td width=\\\"50%\\\" valign=\\\"top\\\">\\n      <img src=\\\"a.webp\\\" alt=\\\"A\\\" />\\n      \\\n         <br /><sub><strong>One.</strong> Text <code>Esc</code></sub>\\n    </td>\\n    <td width=\\\"50%\\\">\\n\\n\\\n         **markdown** in it\\n\\n- item\\n\\n    </td>\\n  </tr>\\n  <tr><td colspan=2 align=right>wide</tr>\\n  \\\n         <tr><td>short\\n</table>\\n\\nafter\\n\")"
+---
+grid [Some(Percent(50)), Some(Percent(50))]
+  row
+    cell None span=1
+      paragraph
+        "A" -> a.webp
+      paragraph
+        "One." strong+sub
+        " Text " sub
+        "Esc" code+sub
+    cell None span=1
+      paragraph
+        "markdown" strong
+        " in it"
+      list bullet loose
+        item
+          paragraph
+            "item"
+  row
+    cell Right span=2
+      paragraph
+        "wide"
+  row
+    cell None span=1
+      paragraph
+        "short"
+    cell None span=1
+paragraph
+  "after"

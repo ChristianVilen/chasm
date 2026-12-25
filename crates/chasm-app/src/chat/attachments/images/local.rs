@@ -64,7 +64,7 @@ pub(in crate::chat) fn previews(
     cwd: Option<PathBuf>,
     chat: gpui::WeakEntity<ChatView>,
 ) -> ImagePreview {
-    Rc::new(move |src, body| {
+    Rc::new(move |src, body, _| {
         let path = resolve(src, cwd.as_deref())?;
         let preview = Preview {
             path: path.clone(),

@@ -1,0 +1,12 @@
+---
+source: crates/chasm-markup/tests/html.rs
+expression: "file(\"<p align=\\\"center\\\">\\n  <img src=\\\"assets/a.webp\\\" alt=\\\"Shot\\\" />\\n  \\\n         <br /><sub><a href=\\\"#screenshots\\\">More   screenshots\\n below ↓</a></sub>\\n</p>\\n\\n## Next\\n\")"
+---
+aligned Center
+  paragraph
+    "Shot" -> assets/a.webp
+aligned Center
+  paragraph
+    "More screenshots below ↓" sub -> #screenshots
+heading 2
+  "Next"
