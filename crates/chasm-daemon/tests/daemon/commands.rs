@@ -3988,6 +3988,79 @@ fn a_prompt_sent_while_a_rewind_s_agent_exits_starts_the_next_run() {
     assert_eq!(r.rewound().len(), 1);
 }
 
+/// An agent that takes until it is killed to go, rewound to its third
+/// prompt with chasmd stopping at `kill_at`, if any, or killed once the
+/// rewind shows. It starts again with the cache it had, or none with
+/// `lose_cache`, and shows the rewind at once, whether or not the agent is
+/// gone by then.
+fn a_rewind_shows_after_a_crash(kill_at: Option<&'static str>, lose_cache: bool) {
+    let vars: Vec<_> = (kill_at.iter())
+        .map(|at| ("CHASM_TEST_KILL_AT", *at))
+        .collect();
+    let mut r = Rewinding::new(
+        |file| {
+            let turns = rewind_turns(SID, &["first", "second", "third"], 1, file, "");
+            vec![format!(
+                "### ignore-term\n{}",
+                turns.replace("### eof", "### hang")
+            )]
+        },
+        &vars,
+    );
+    let rewind = Action::Rewind {
+        session: r.session,
+        to: r.prompt("third"),
+        files: false,
+    };
+    let action = chasm_client::new_action_id();
+    let shown = if kill_at.is_some() {
+        r.app.client.act_with_id(action, rewind);
+        r.live.wait_exit();
+        None
+    } else {
+        assert_eq!(r.app.act_as(action, rewind), done(None));
+        let shown = r.live.timeline(&r.id);
+        r.live.kill9();
+        Some(shown)
+    };
+    if lose_cache {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(
+                r.live
+                    .env
+                    .paths
+                    .data_dir
+                    .join(format!("cache.sqlite{suffix}")),
+            );
+        }
+    }
+    r.live.vars.retain(|(k, _)| *k != "CHASM_TEST_KILL_AT");
+    drop(std::mem::replace(&mut r.app, App::new(&r.live)));
+    r.live.start();
+
+    let again = r.live.timeline(&r.id);
+    assert_eq!(user_texts(&again), ["first", "second"]);
+    assert_eq!(
+        rewound(&again),
+        [("third".to_owned(), chasm_model::RewoundFiles::Kept {})]
+    );
+    if let Some(shown) = shown {
+        assert_eq!(again, shown);
+    }
+    let log = r.live.log();
+    assert!(!log.contains("panicked"), "{log}");
+}
+
+#[test]
+fn a_rewind_shows_after_a_crash_that_lost_the_cache() {
+    a_rewind_shows_after_a_crash(None, true);
+}
+
+#[test]
+fn a_rewind_shows_after_a_crash_right_after_it_was_recorded() {
+    a_rewind_shows_after_a_crash(Some("rewind-recorded"), false);
+}
+
 /// What a rewind did to the files is part of what the cached timeline is
 /// keyed by: an outcome recorded after the timeline was cached shows.
 #[test]

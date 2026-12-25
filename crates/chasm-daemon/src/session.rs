@@ -2040,7 +2040,8 @@ impl Actor {
     }
 
     /// Decodes every run before `run`, finishing each with its recorded
-    /// end, and starts `run`; with `end`, finishes `run` too.
+    /// end, and starts `run`; with `end`, finishes `run` too. One a rewind
+    /// cut is finished either way: it goes no further than the cut.
     fn reach(&mut self, run: RunSeq, end: bool) -> Result<(), String> {
         self.load()?;
         loop {
@@ -2048,7 +2049,7 @@ impl Actor {
             match cursor.run {
                 Some(current) if current > run => return Ok(()),
                 Some(current) if current == run => {
-                    if end && !cursor.ended {
+                    if !cursor.ended && (end || self.cuts.cut(run).is_some()) {
                         self.finish(run)?;
                     }
                     return Ok(());
@@ -2074,19 +2075,15 @@ impl Actor {
     fn catch_up_live(&mut self) -> Result<(), String> {
         // A failed reprojection leaves it unloaded.
         self.load()?;
-        let cursor = self.projector().cursor();
-        match cursor.run {
-            Some(run) if !cursor.ended => {
-                self.read(run, None, false)?;
-                self.writes(Mode::Live)
-            }
-            _ => Ok(()),
+        match self.projector().cursor().run {
+            Some(run) => self.written(run),
+            None => Ok(()),
         }
     }
 
     /// Walks the ordered runs up to the first kept run without a recorded
-    /// end, which ends here all the same if a rewind cut it right where
-    /// this stands: nothing its agent still does is kept.
+    /// end, which ends all the same if a rewind cut it: nothing its agent
+    /// still does is kept.
     fn catch_up(&mut self) -> Result<(), String> {
         self.load()?;
         for run in self.runs()? {
@@ -2095,8 +2092,8 @@ impl Actor {
                 continue;
             }
             let Some(end) = self.recorded_end(run)? else {
-                if cursor.run == Some(run) && self.projector().is_cut() {
-                    self.end_cut(run)?;
+                if self.cuts.cut(run).is_some() {
+                    self.reach(run, false)?;
                 }
                 break;
             };
@@ -2164,16 +2161,36 @@ impl Actor {
     }
 
     /// Decodes the rest of the current run, which has ended, including an
-    /// unterminated last line, and ends it as recorded.
+    /// unterminated last line, and ends it as recorded; or ends it where a
+    /// rewind cut it, which needs no recorded end.
     fn finish(&mut self, run: RunSeq) -> Result<(), String> {
-        let end = self
-            .recorded_end(run)?
-            .ok_or_else(|| format!("run {run} has no recorded end"))?;
-        self.finish_recorded(run, end)
+        match self.recorded_end(run)? {
+            Some(end) => self.finish_recorded(run, end),
+            None if self.cuts.cut(run).is_some() => {
+                self.decode_to_cut(run)?;
+                self.end_cut(run)
+            }
+            None => Err(format!("run {run} has no recorded end")),
+        }
+    }
+
+    /// Decodes the rest of what a rewind kept of the current run. That is
+    /// all on disk, as the write it was cut at is (see [`crate::merge`]),
+    /// so it is read as a final run's is, also while the agent still exits.
+    fn decode_to_cut(&mut self, run: RunSeq) -> Result<(), String> {
+        // Taken back to the cut, it has no mapper to decode more with, and
+        // nothing to decode.
+        if self.projector().is_cut() {
+            return Ok(());
+        }
+        self.read(run, None, true)?;
+        self.writes(Mode::Final)
     }
 
     fn finish_recorded(&mut self, run: RunSeq, end: End) -> Result<(), String> {
-        if self.projector().is_cut() {
+        if self.cuts.cut(run).is_some() {
+            self.decode_to_cut(run)?;
+            // Recorded before the end is committed, as below.
             self.capture(run, end)?;
             return self.end_cut(run);
         }
@@ -2183,10 +2200,9 @@ impl Actor {
         self.io_mut(run)
             .drain_idx(&source, &session, tail.is_some())?;
         // A line without its `\n` has no number: it comes after every
-        // write. A rewind's cut comes before it.
+        // write.
         self.writes(Mode::Final)?;
-        let cut = self.cuts.cut(run).cloned();
-        if let (Some((offset, tail)), None) = (tail, &cut) {
+        if let Some((offset, tail)) = tail {
             self.apply(offset, tail.as_record(), true)?;
         }
         // Recorded before the end is committed, so a run the cache has
@@ -2200,9 +2216,6 @@ impl Actor {
             io.in_log = Follower::default();
             io.last_ms
         };
-        if cut.is_some() {
-            return self.end_cut(run);
-        }
         // When the end was recorded, which a failed or lost run's output
         // doesn't tell.
         let ended_ms = seal::ended_ms(self.db()?, &session, &run.to_string())
@@ -2367,14 +2380,9 @@ impl Actor {
         };
         self.waiting = false;
         io.passed(end);
-        // Not past a rewind's cut, as a write the agent's next line
-        // follows can be the prompt rewound to.
-        let limit = self
-            .cuts
-            .cut(run)
-            .map_or(u64::MAX, |c| c.seq.saturating_sub(1));
         let after = match mode {
-            Mode::Live => io.merge.after(limit, mode),
+            // No rewind cut it: it would have ended there ([`Self::reach`]).
+            Mode::Live => io.merge.after(u64::MAX, mode),
             Mode::Final => Vec::new(),
         };
         if writes.iter().any(is_prompt) {
@@ -3506,11 +3514,22 @@ mod tests {
     /// was sent in, and a tool call its turn leaves open. Returns where a
     /// rewind to each prompt cuts.
     fn two_runs(engine: &Arc<Engine>, live: &mut Actor) -> Vec<(u32, u64)> {
+        two_runs_with(engine, live, &mut || {})
+    }
+
+    /// [`two_runs`], with `step` called after each step is projected.
+    fn two_runs_with(
+        engine: &Arc<Engine>,
+        live: &mut Actor,
+        step: &mut dyn FnMut(),
+    ) -> Vec<(u32, u64)> {
         let mut cuts = Vec::new();
         for run in 1..=2 {
             let mut s = Script::run(engine, run);
             let mut show = |s: &mut Script| {
                 live.written(RunSeq(run)).unwrap();
+                live.commit();
+                step();
                 s.seq
             };
             let name = |n: u32| format!("p{run}-{n}");
@@ -3702,6 +3721,134 @@ mod tests {
         assert!(recorded(&mut live));
         assert_eq!(shown(&mut live), early);
         assert_eq!(from_scratch(home.path()), early);
+    }
+
+    /// What the actor of a chasmd started again hears of first.
+    #[derive(Clone, Copy, Debug)]
+    enum First {
+        /// Someone asks for the timeline.
+        Asked,
+        /// The run going on is attached to, with its output since the
+        /// checkpoint, if any.
+        Attached,
+        /// The run going on had a write settled.
+        Written,
+    }
+
+    /// What a chasmd started again in a copy of `home` with the cache
+    /// `cached` shows while run 2 goes on.
+    fn started_again(home: &Path, cached: Option<&Path>, first: First) -> Shown {
+        use chasm_run::session_dir::OUT;
+
+        let copy = tempfile::tempdir().unwrap();
+        copy_dir(home, copy.path());
+        let data = |home: &Path| {
+            let channel = chasm_core::channel::Channel::parse("test-engine").unwrap();
+            ChannelPaths::new(channel, home, 501).data_dir
+        };
+        for suffix in ["", "-wal", "-shm"] {
+            let name = format!("{}{suffix}", cache::CACHE_FILE);
+            let _ = std::fs::remove_file(data(copy.path()).join(&name));
+            if let Some(cached) = cached
+                && cached.join(&name).exists()
+            {
+                std::fs::copy(cached.join(&name), data(copy.path()).join(&name)).unwrap();
+            }
+        }
+        let engine = engine(copy.path());
+        let mut actor = actor(&engine);
+        let run = RunSeq(2);
+        match first {
+            First::Asked => {}
+            First::Written => actor.written(run).unwrap(),
+            First::Attached => {
+                if let Some(from) = engine.resume(&(SESSION.into(), run.to_string())) {
+                    let out = std::fs::read(engine.source.dir(SESSION, run).join(OUT)).unwrap();
+                    let mut offset = from as usize;
+                    for line in out[offset..].split_inclusive(|b| *b == b'\n') {
+                        actor.line(run, offset as u64, Record::Line(line)).unwrap();
+                        offset += line.len();
+                    }
+                }
+                actor.written(run).unwrap();
+            }
+        }
+        shown(&mut actor)
+    }
+
+    /// chasmd stops at any step of a rewind or of its undo and starts again
+    /// while the agent still exits, with the cache as it was then, as it was
+    /// at any time before, or lost: it shows what it would have without
+    /// that, whatever it hears of first.
+    #[test]
+    fn a_rewind_and_its_undo_show_after_a_crash_while_the_agent_exits() {
+        let count = {
+            let home = tempfile::tempdir().unwrap();
+            let engine = engine(home.path());
+            two_runs(&engine, &mut actor(&engine)).len()
+        };
+        for at in 0..count {
+            let home = tempfile::tempdir().unwrap();
+            let engine = engine(home.path());
+            let data = engine.leases.cache_path.parent().unwrap().to_owned();
+            let mut live = actor(&engine);
+            let caches = std::cell::RefCell::new(Vec::new());
+            let keep = |what: &str| {
+                engine.writer.flush();
+                let dir = tempfile::tempdir().unwrap();
+                for suffix in ["", "-wal", "-shm"] {
+                    let name = format!("{}{suffix}", cache::CACHE_FILE);
+                    if data.join(&name).exists() {
+                        std::fs::copy(data.join(&name), dir.path().join(&name)).unwrap();
+                    }
+                }
+                caches.borrow_mut().push((what.to_owned(), dir));
+            };
+            let mut step = 0;
+            let cuts = two_runs_with(&engine, &mut live, &mut || {
+                step += 1;
+                keep(&format!("step {step}"));
+            });
+            let whole = shown(&mut live);
+
+            insert_rewind(&mut live, 1, cuts[at]);
+            // Its agent isn't gone: the run it stopped has no end yet.
+            let rewound_home = tempfile::tempdir().unwrap();
+            copy_dir(home.path(), rewound_home.path());
+            live.reproject().unwrap();
+            let rewound = shown(&mut live);
+            keep("rewound");
+
+            delete_rewind(&mut live, 1);
+            let undone_home = tempfile::tempdir().unwrap();
+            copy_dir(home.path(), undone_home.path());
+            live.reproject().unwrap();
+            assert_eq!(shown(&mut live), whole);
+
+            let caches = caches.into_inner();
+            let caches = (caches
+                .iter()
+                .map(|(what, dir)| (what.as_str(), Some(dir.path()))))
+            .chain([("lost", None)]);
+            for (what, cached) in caches {
+                for first in [First::Asked, First::Attached, First::Written] {
+                    let case = format!("{:?}, cache {what}, {first:?}", cuts[at]);
+                    assert_eq!(
+                        started_again(rewound_home.path(), cached, first),
+                        rewound,
+                        "rewound to {case}"
+                    );
+                    // Going on, the run shows once it is attached to.
+                    if !matches!(first, First::Asked) {
+                        assert_eq!(
+                            started_again(undone_home.path(), cached, first),
+                            whole,
+                            "undone from {case}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Catching up on dropped lines with the session unloaded, as a failed

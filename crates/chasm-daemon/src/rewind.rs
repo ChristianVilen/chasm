@@ -1061,6 +1061,7 @@ pub(crate) fn begin(
 /// if its files go back first, does that on a thread of its own.
 pub(crate) fn applied(shared: &Arc<Shared>, session: &str, action: ActionId, files: bool) {
     if !files {
+        crate::kill_point("rewind-recorded");
         shared.engine().rewound(session);
         moved_in(shared, session);
         return;
@@ -1146,6 +1147,7 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
         );
         return;
     }
+    crate::kill_point("rewind-recorded");
     delete_dropped(shared);
     shared.engine().rewound(&step.session);
     // The draft has the prompt.
