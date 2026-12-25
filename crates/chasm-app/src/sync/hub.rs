@@ -72,6 +72,9 @@ pub struct SyncHub {
     /// Every action sent, for tests to read.
     #[cfg(test)]
     acted: Vec<(ActionId, Action)>,
+    /// Every answer to a browser call, in order.
+    #[cfg(test)]
+    pub browser_replies: Vec<(u64, Result<chasm_protocol::BrowserReply, String>)>,
     #[cfg(test)]
     acked: Vec<ActionId>,
 }
@@ -330,6 +333,8 @@ impl SyncHub {
             status_focus: Vec::new(),
             #[cfg(test)]
             acted: Vec::new(),
+            #[cfg(test)]
+            browser_replies: Vec::new(),
             #[cfg(test)]
             acked: Vec::new(),
         }
@@ -820,6 +825,8 @@ impl SyncHub {
         call: u64,
         result: Result<chasm_protocol::BrowserReply, String>,
     ) {
+        #[cfg(test)]
+        self.browser_replies.push((call, result.clone()));
         self.client.browser_reply(call, result);
     }
 

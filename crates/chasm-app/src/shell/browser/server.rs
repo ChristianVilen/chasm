@@ -32,6 +32,11 @@ pub(super) struct Server {
     ports: ServerPorts,
     /// The address here of the page shown, or of the one loading.
     here: Option<String>,
+    /// The page's port once it isn't forwarded any more.
+    was: Option<Forwarded>,
+    /// Counts the times the page was to go elsewhere and stayed, and why
+    /// it did the last time.
+    stays: (u64, String),
     /// The server's address that is on its way or didn't open, which a
     /// reload opens.
     going: Option<String>,
@@ -95,6 +100,27 @@ impl Server {
         self.ports.there(self.here.as_deref()?, self.port_here())
     }
 
+    /// What an agent is told of the ports that its page can't call by their
+    /// number.
+    pub fn blocked(&self) -> Option<String> {
+        let own = self.page();
+        let parts: Vec<_> = (self.ports.moved())
+            .filter(|f| own != Some(*f))
+            .map(|f| match own.is_some_and(|own| own.local == f.remote) {
+                true => format!(
+                    "Calls from this page to port {} reach the page's own server instead.",
+                    f.remote
+                ),
+                false => format!(
+                    "Port {} isn't free on the user's machine, so calls from this page to it \
+                     are blocked.",
+                    f.remote
+                ),
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
     /// The ports whose number something else has here, which a page can't
     /// reach by it.
     fn taken(&self) -> Option<String> {
@@ -155,6 +181,25 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Puts the picture `bytes`, which an agent on the server asked for,
+    /// where its `chasm browser` takes it. Returns its name there, or what
+    /// to tell the agent.
+    pub fn put_picture(&self, bytes: &[u8]) -> Result<String, String> {
+        if bytes.len() > chasm_client::bridge::MAX_ATTACHMENT_BYTES {
+            return Err("The screenshot is too large to send to this server.".into());
+        }
+        (self.forwards.put_picture(bytes)).map_err(|e| match e {
+            SshError::Outdated => "Chasm on this server is too old to take a screenshot. Ask the \
+                                   user to update it there, or read the page with `chasm browser \
+                                   snapshot`."
+                .to_owned(),
+            e => format!("The screenshot didn't reach this server: {e}."),
+        })?;
+        Ok(chasm_core::attachments::id_of(bytes))
+    }
+}
+
 impl Shell {
     /// Lets the browsers of chats on a server know of its new ports.
     pub(in crate::shell) fn browsers_follow(&self, cx: &mut Context<Self>) {
@@ -184,6 +229,21 @@ impl Browser {
     fn host_status(&self, cx: &App) -> Option<HostStatus> {
         let registry = HostRegistry::try_global(cx)?;
         Some(registry.read(cx).entry(self.owner_host.id())?.status(cx))
+    }
+
+    /// `text` from the page, for an agent, which knows only the server's
+    /// ports.
+    pub(super) fn text_there(&self, text: &str) -> String {
+        match self.server.as_ref().and_then(|s| s.page().or(s.was)) {
+            Some(own) => remote_ports::text_there(text, own),
+            None => text.to_owned(),
+        }
+    }
+
+    /// How often the page was to go elsewhere and stayed, and why it did
+    /// the last time.
+    pub(super) fn stays(&self) -> (u64, String) {
+        (self.server.as_ref()).map_or_else(Default::default, |s| s.stays.clone())
     }
 
     /// What the pane says while the server can't be reached.
@@ -346,6 +406,7 @@ impl Browser {
             return;
         };
         if server.before {
+            server.stays = (server.stays.0 + 1, why.clone());
             self.loaded = true;
             self.status = None;
             self.error = Some(why);
@@ -397,6 +458,7 @@ impl Browser {
             && server.port_here().is_some_and(|p| ports.at(p).is_none())
         {
             server.going = Some(there);
+            server.was = server.page().or(server.was);
         }
         server.ports = ports;
     }
@@ -541,10 +603,11 @@ impl Browser {
                 }
                 server.going = None;
                 server.retried = false;
-                if let Some(there) = server.there() {
-                    self.page = Some(shown_address(&there));
-                }
+                let there = server.there();
                 self.notice = server.taken();
+                if let Some(there) = there {
+                    self.now_at(shown_address(&there), cx);
+                }
             }
             Some(LOADING) => {
                 server.before = loaded;
@@ -645,6 +708,9 @@ impl Browser {
         };
         if agent {
             self.notice = Some(format!("Didn't open port {port} of {name} for the agent."));
+            self.tell_agent(format!(
+                "the page asked to open {there} in a new window; Chasm didn't open it."
+            ));
             cx.notify();
             return true;
         }

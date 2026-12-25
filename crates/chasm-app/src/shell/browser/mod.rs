@@ -259,23 +259,56 @@ impl Shell {
     }
 
     /// A request can reveal a split without switching chats, taking
-    /// the keyboard, closing a diff or toggling an open pane off.
+    /// the keyboard, closing a diff or toggling an open pane off. One of
+    /// an agent's is answered before anything loads.
     pub(super) fn request_browser(
         &mut self,
         open: &chasm_protocol::OpenBrowser,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if cfg!(windows) || !self.host.id().is_local() {
+        if let Some(call) = open.call {
+            let answer = match cfg!(windows) {
+                true => Err(agent::NOT_HERE.to_owned()),
+                false => Ok(Default::default()),
+            };
+            self.hub
+                .update(cx, |hub, _| hub.browser_reply(call, answer));
+        }
+        if cfg!(windows) {
             return;
         }
         let browser = self
             .browsers
             .get(&open.session)
             .cloned()
-            .unwrap_or_else(|| self.create_browser(open.session, window, cx));
-        browser.update(cx, |b, cx| b.request(open.url.clone(), open.split, cx));
+            .unwrap_or_else(|| {
+                let browser = self.create_browser(open.session, window, cx);
+                // Until this shell is drawn with the chat in view.
+                browser.read(cx).covered.set(true);
+                browser
+            });
+        let worktree = self.browser_worktree(open.session);
+        browser.update(cx, |b, cx| {
+            b.worktree = worktree;
+            b.request(open.url.clone(), open.split, cx)
+        });
         cx.notify();
+    }
+
+    /// The worktree of `id`'s chat, whose ports its page may call.
+    fn browser_worktree(&self, id: SessionId) -> Option<WorktreeRef> {
+        self.all.agent(id)?.worktree.clone()
+    }
+
+    /// Takes the pages off the window, as another machine's chats show in
+    /// it instead and this shell isn't drawn.
+    pub(super) fn hide_browsers(&self, cx: &mut App) {
+        for browser in self.browsers.values() {
+            let host = browser.read(cx).host.clone();
+            browser.read(cx).covered.set(true);
+            host.hide(cx);
+        }
     }
 
     pub(super) fn open_browser(
@@ -953,7 +986,7 @@ impl Browser {
                     && self.server.is_none()
                     && let Some(url) = self.host.url()
                 {
-                    self.page = Some(shown_address(&url));
+                    self.now_at(shown_address(&url), cx);
                 }
                 match message.as_deref() {
                     None => self.loaded = true,
@@ -1469,6 +1502,18 @@ impl Browser {
         self.error = None;
         self.notice = None;
         cx.notify();
+    }
+
+    /// The page went to `address` by itself. The field follows, unless
+    /// something was typed there.
+    fn now_at(&mut self, address: String, cx: &mut Context<Self>) {
+        if self.page.as_ref() != Some(&address) && !self.address_edited(cx) {
+            self.address.update(cx, |e, cx| {
+                e.set_text(&address, cx);
+                e.select_range(0..address.len(), cx)
+            });
+        }
+        self.page = Some(address);
     }
 
     /// Puts the page's address back in the field, undoing what was typed.

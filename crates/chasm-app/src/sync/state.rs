@@ -1139,6 +1139,7 @@ pub(crate) mod tests {
             session: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
             split: None,
             url: None,
+            call: None,
         };
         state.apply(Event::OpenBrowser(open.clone()));
         assert_eq!(state.take_changes().browsers, std::slice::from_ref(&open));

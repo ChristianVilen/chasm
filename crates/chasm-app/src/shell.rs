@@ -1322,6 +1322,7 @@ impl Shell {
             self.cancel_prefix(window, cx);
             self.prefix.held = None;
             self.settle_preview(false);
+            self.hide_browsers(cx);
             cx.stop_active_drag(window);
         } else {
             self.focus_selected = true;

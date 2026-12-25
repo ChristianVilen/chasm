@@ -173,7 +173,7 @@ Beside a chat on a remote server, the preview opens pages served there. The star
 - If something on your machine already uses the port, the page loads from another one, which the address bar names, such as **via :5174**. Calls the page makes to a taken port by its number are blocked. Free that port on your machine, stop forwarding it from the server's menu, then open the page again.
 - While the server can't be reached, the preview says it is reconnecting. If the connection broke, the page loads again once the server is back.
 
-`chasm browser`, which agents use to control the preview, doesn't work in chats on a server.
+Agents on a server can open and control the preview with `chasm browser`, as they can locally, while your Chasm app is connected to the server. Their screenshots are saved on the server.
 
 ## Background watches
 

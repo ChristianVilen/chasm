@@ -53,6 +53,8 @@ const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const TUNNEL_ARG: &str = "--tunnel";
 /// Argument that starts a bridge in [`BridgeMode::Attachment`].
 const ATTACHMENT_ARG: &str = "--attachment";
+/// Argument that starts a bridge in [`BridgeMode::Picture`].
+const PICTURE_ARG: &str = "--picture";
 /// Grace wait for a bridge child to exit on clean EOF before SIGKILL.
 const CHILD_EXIT_GRACE: Duration = Duration::from_millis(500);
 
@@ -1475,6 +1477,7 @@ fn mode_arg(mode: BridgeMode) -> Option<&'static str> {
     match mode {
         BridgeMode::Tunnel => Some(TUNNEL_ARG),
         BridgeMode::Attachment => Some(ATTACHMENT_ARG),
+        BridgeMode::Picture => Some(PICTURE_ARG),
         _ => None,
     }
 }
@@ -1483,14 +1486,25 @@ fn mode_arg(mode: BridgeMode) -> Option<&'static str> {
 /// their SHA-256, so that a prompt sent there can name them. Blocks until
 /// the server has them.
 pub fn put_attachment(config: &SshConfig, bytes: &[u8]) -> Result<(), SshError> {
+    put_file(config, BridgeMode::Attachment, bytes)
+}
+
+/// Puts `bytes`, a picture of a page that an agent on the server asked
+/// for, among the server's page pictures under their SHA-256, over a
+/// connection of its own. Blocks until the server has them.
+pub fn put_picture(config: &SshConfig, bytes: &[u8]) -> Result<(), SshError> {
+    put_file(config, BridgeMode::Picture, bytes)
+}
+
+fn put_file(config: &SshConfig, mode: BridgeMode, bytes: &[u8]) -> Result<(), SshError> {
     if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT_BYTES {
         return Err(SshError::InvalidConfig(format!(
-            "an attachment of {} bytes can't be sent",
+            "a file of {} bytes can't be sent",
             bytes.len()
         )));
     }
     config.validate().map_err(SshError::InvalidConfig)?;
-    let (proc, _) = start_bridge(config, BridgeMode::Attachment, None, None)?;
+    let (proc, _) = start_bridge(config, mode, None, None)?;
     let (child, mut stdin, stdout) = proc.into_proxy_parts()?;
     let sha256 = hex_lower(&Sha256::digest(bytes));
     let mut frames = Vec::new();
@@ -1517,7 +1531,7 @@ pub fn put_attachment(config: &SshConfig, bytes: &[u8]) -> Result<(), SshError> 
         Some(BulkFrame::Error(e)) => Err(SshError::Io(io::Error::other(e.message))),
         _ => Err(SshError::Io(io::Error::new(
             io::ErrorKind::UnexpectedEof,
-            "the server didn't confirm the attachment",
+            "the server didn't confirm the file",
         ))),
     }
 }
@@ -1740,7 +1754,8 @@ fn validate_handshake(
                     | BridgeMode::TransferUpload
                     | BridgeMode::TransferDownload
                     | BridgeMode::Tunnel
-                    | BridgeMode::Attachment,
+                    | BridgeMode::Attachment
+                    | BridgeMode::Picture,
                     _,
                     None,
                 ) => {

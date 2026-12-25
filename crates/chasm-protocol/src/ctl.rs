@@ -198,8 +198,11 @@ pub enum Response {
         shell: crate::layout::ShellOrigin,
         target: crate::layout::LayoutTarget,
     },
-    /// Queued on the app's connection. Page loading is asynchronous.
+    /// The app took it. Page loading is asynchronous.
     BrowserRequested,
+    /// Sent to the app, which didn't say that it took it, as one from
+    /// before it answered these doesn't.
+    BrowserUnconfirmed,
     /// The page's answer to a `Browser` request.
     Browser(crate::BrowserReply),
     Status(Status),

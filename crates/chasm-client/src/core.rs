@@ -570,15 +570,13 @@ impl ClientCore {
                 title,
                 body,
             }),
-            ServerMsg::OpenBrowser(open) => fx.events.push(Event::OpenBrowser(open)),
+            ServerMsg::OpenBrowser(mut open) => {
+                open.call = open.call.map(|call| self.browser_call(call));
+                fx.events.push(Event::OpenBrowser(open))
+            }
             ServerMsg::BrowserCall { call, request } => {
-                self.next_browser_call += 1;
-                let ours = self.next_browser_call;
-                self.browser_calls.insert(ours, call);
-                fx.events.push(Event::BrowserCall {
-                    call: ours,
-                    request,
-                })
+                let call = self.browser_call(call);
+                fx.events.push(Event::BrowserCall { call, request })
             }
             ServerMsg::WorktreeRemoved {
                 worktree,
@@ -810,6 +808,14 @@ impl ClientCore {
             fx.send.push(ClientMsg::Focused {});
         }
         fx
+    }
+
+    /// The number the app knows chasmd's browser call `call` by, which no
+    /// other call has, on any connection.
+    fn browser_call(&mut self, call: u64) -> u64 {
+        self.next_browser_call += 1;
+        self.browser_calls.insert(self.next_browser_call, call);
+        self.next_browser_call
     }
 
     /// Answers browser call `call`, once, on the connection it came on;
@@ -1255,6 +1261,32 @@ mod tests {
         let new = call(&mut c, 2);
         assert_eq!(sent(c.browser_reply(old, reply("late"))), None);
         assert_eq!(sent(c.browser_reply(new, reply("new"))), Some(2));
+    }
+
+    #[test]
+    fn a_request_to_open_a_browser_is_answered_as_a_call_is() {
+        let mut c = core();
+        c.connected();
+        c.on_msg(welcome(1, DaemonPhase::Ready {}));
+        let mut open = |call| {
+            let fx = c.on_msg(ServerMsg::OpenBrowser(chasm_protocol::OpenBrowser {
+                session: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+                split: None,
+                url: None,
+                call,
+            }));
+            match &fx.events[..] {
+                [Event::OpenBrowser(open)] => open.call,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(open(None), None);
+        let ours = open(Some(9)).unwrap();
+        let sent = c.browser_reply(ours, Ok(Default::default())).send;
+        assert!(matches!(
+            sent[..],
+            [ClientMsg::BrowserReply { call: 9, .. }]
+        ));
     }
 
     #[test]

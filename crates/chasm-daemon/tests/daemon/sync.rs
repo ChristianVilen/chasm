@@ -524,7 +524,7 @@ impl Raw {
 fn browser_requests_go_only_to_the_app_for_the_target_session() {
     let live = Live::new(&[&script(1, 1, 0)]);
     let (session, _) = live.new_session();
-    let open = chasm_protocol::OpenBrowser {
+    let mut open = chasm_protocol::OpenBrowser {
         session: sid_of(&session),
         split: Some(chasm_protocol::layout::Direction::Down),
         url: Some(
@@ -533,9 +533,15 @@ fn browser_requests_go_only_to_the_app_for_the_target_session() {
                 .try_into()
                 .unwrap(),
         ),
+        call: None,
     };
     let request = Ctl::OpenBrowser(open.clone());
-    assert!(matches!(live.ctl(request.clone()), Response::Error(_)));
+    let asked = Instant::now();
+    let Response::Error(told) = live.ctl(request.clone()) else {
+        panic!("no app can take it")
+    };
+    assert!(told.contains("no Chasm app is connected"), "{told}");
+    assert!(asked.elapsed() < Duration::from_secs(2), "at once");
     let connect = |kind| {
         let mut conn = Raw::hello(&live.env.paths, kind, PROTOCOL, chasm_build::BUILD_SEQ);
         assert!(matches!(conn.recv(), Some(ServerMsg::Welcome { .. })));
@@ -543,16 +549,32 @@ fn browser_requests_go_only_to_the_app_for_the_target_session() {
     };
     let mut app = connect(ClientKind::App);
     let mut caller = connect(ClientKind::Ctl);
-    caller.send(&ClientMsg::Ctl {
-        req: FetchId(1),
-        request: Box::new(request),
-    });
-    // A broadcast would put the private URL ahead of the caller's reply.
-    let Some(ServerMsg::CtlResult { response, .. }) = caller.recv() else {
-        panic!("expected only a receipt")
-    };
-    assert_eq!(*response, Response::BrowserRequested);
-    assert_eq!(app.recv(), Some(ServerMsg::OpenBrowser(open)));
+    // What the app answers, if it does, and what the caller is told.
+    let not_here = "no browser here".to_owned();
+    for (n, answer, told) in [
+        (1, Some(Ok(Default::default())), Response::BrowserRequested),
+        (2, Some(Err(not_here.clone())), Response::Error(not_here)),
+        (3, None, Response::BrowserUnconfirmed),
+    ] {
+        caller.send(&ClientMsg::Ctl {
+            req: FetchId(n),
+            request: Box::new(request.clone()),
+        });
+        let Some(ServerMsg::OpenBrowser(sent)) = app.recv() else {
+            panic!("expected the request")
+        };
+        open.call = sent.call;
+        assert_eq!(sent, open);
+        if let Some(result) = answer {
+            let call = sent.call.unwrap();
+            app.send(&ClientMsg::BrowserReply { call, result });
+        }
+        // A broadcast would put the private URL ahead of the reply.
+        let Some(ServerMsg::CtlResult { req, response }) = caller.recv() else {
+            panic!("expected only a receipt")
+        };
+        assert_eq!((req, *response), (FetchId(n), told));
+    }
 }
 
 /// A browser call reaches the app alone and its answer reaches the caller
@@ -595,6 +617,7 @@ fn browser_calls_are_answered_by_the_app() {
     let reply = chasm_protocol::BrowserReply {
         text: "\"Settings\"".into(),
         log: "[log] read".into(),
+        picture: None,
     };
     app.send(&ClientMsg::BrowserReply {
         call: id,
@@ -612,7 +635,13 @@ fn browser_calls_are_answered_by_the_app() {
         panic!("expected the failure")
     };
     assert_eq!(req, FetchId(2));
-    assert!(matches!(*response, Response::Error(_)), "{response:?}");
+    let Response::Error(told) = *response else {
+        panic!("{response:?}")
+    };
+    assert!(
+        told.contains("the connection to the Chasm app broke"),
+        "{told}"
+    );
 }
 
 /// chasmd refuses to stop for an older build, welcomes an older client, and

@@ -58,6 +58,9 @@ const NAVIGATION_GRACE: Duration = Duration::from_millis(300);
 
 const NO_BROWSER: &str =
     "No browser is open beside this chat. Open one with `chasm browser open <port or URL>`.";
+/// No pane shows a page in this app.
+pub(super) const NOT_HERE: &str = "The Chasm app on Windows has no browser. Test the page another way, such as with curl or a \
+     headless browser.";
 const CLOSED: &str = "The browser closed.";
 
 type Answer = Result<String, String>;
@@ -78,6 +81,7 @@ fn reply(hub: &Entity<SyncHub>, call: u64, answer: Reply, cx: &mut App) {
         .map(|reply| BrowserReply {
             text: bound(reply.text),
             log: bound(reply.log),
+            picture: reply.picture,
         })
         .map_err(bound);
     hub.update(cx, |hub, _| hub.browser_reply(call, result));
@@ -91,18 +95,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let BrowserCalled { call, request } = called.clone();
-        if !self.host.id().is_local() {
-            return reply(
-                &self.hub,
-                call,
-                Err("`chasm browser` doesn't reach the browser beside a chat on a server.".into()),
-                cx,
-            );
+        if cfg!(windows) {
+            return reply(&self.hub, call, Err(NOT_HERE.into()), cx);
         }
+        let worktree = self.browser_worktree(request.session);
         match self.browsers.get(&request.session).cloned() {
-            Some(browser) => {
-                browser.update(cx, |b, cx| b.agent_call(call, request.command, window, cx))
-            }
+            Some(browser) => browser.update(cx, |b, cx| {
+                b.worktree = worktree;
+                b.agent_call(call, request.command, window, cx)
+            }),
             None => reply(&self.hub, call, Err(NO_BROWSER.into()), cx),
         }
     }
@@ -154,7 +155,7 @@ impl Browser {
         }
     }
 
-    fn agent_call(
+    pub(super) fn agent_call(
         &mut self,
         call: u64,
         command: BrowserCommand,
@@ -178,11 +179,23 @@ impl Browser {
         // Until it is answered, the page's dialogs are the agent's doing.
         self.agent_calls += 1;
         cx.spawn_in(window, async move |this, cx| {
+            // An eval's value stays as the agent's code made it.
+            let value = matches!(command, BrowserCommand::Eval { .. });
             let mut answer = answer(&this, command, cx).await;
             let answered = this.update(cx, |b, _| {
                 b.agent_calls -= 1;
                 b.agent_ended = Some(Instant::now());
-                b.take_answered()
+                match &mut answer {
+                    Ok(reply) => {
+                        reply.log = b.text_there(&reply.log);
+                        if !value {
+                            reply.text = b.text_there(&reply.text);
+                        }
+                    }
+                    Err(trouble) => *trouble = b.text_there(trouble),
+                }
+                let told = b.take_answered();
+                (told.iter().map(|line| b.text_there(line))).collect::<Vec<_>>()
             });
             if let Ok(answered) = answered
                 && !answered.is_empty()
@@ -251,9 +264,16 @@ async fn answer(
         BrowserCommand::Eval { expression } => return eval(this, &expression, deadline, cx).await,
         BrowserCommand::Console { clear } => {
             let body = with(json!({ "clear": clear }), CONSOLE);
-            script(this, &body, true, deadline, cx).await
+            let blocked = this
+                .read_with(cx, |b, _| b.server.as_ref()?.blocked())
+                .map_err(|_| CLOSED)?;
+            let console = script(this, &body, true, deadline, cx).await;
+            console.map(|console| match blocked {
+                Some(blocked) => format!("{console}\n({blocked})"),
+                None => console,
+            })
         }
-        BrowserCommand::Screenshot { size } => screenshot(this, size, deadline, cx).await,
+        BrowserCommand::Screenshot { size } => return screenshot(this, size, deadline, cx).await,
         BrowserCommand::Reload {} => unreachable!("answered above"),
     };
     answer.map(text)
@@ -319,6 +339,7 @@ async fn eval(
         Ok(BrowserReply {
             text: field("text"),
             log,
+            picture: None,
         })
     } else if log.is_empty() {
         Err(field("error"))
@@ -328,17 +349,27 @@ async fn eval(
 }
 
 /// Waits for a page that is loading, then fails unless it loaded.
-async fn loaded(
+pub(super) async fn loaded(
     this: &WeakEntity<Browser>,
     deadline: Instant,
     cx: &mut AsyncWindowContext,
 ) -> Result<(), String> {
     let until = deadline.min(Instant::now() + LOAD_WAIT);
     loop {
-        let (status, loaded) = this
-            .read_with(cx, |b, _| (b.status.clone(), b.loaded))
+        let (status, loaded, away) = this
+            .read_with(cx, |b, cx| {
+                (b.status.clone(), b.loaded, b.away(cx).is_some())
+            })
             .map_err(|_| CLOSED)?;
+        if away && Instant::now() >= until {
+            return Err(
+                "The app's connection to this server's ports is down, so the page can't be used \
+                 now. Try again in a moment."
+                    .into(),
+            );
+        }
         match status.as_deref() {
+            _ if away => {}
             None => return Ok(()),
             Some(NOT_LOCAL) if loaded => return Ok(()),
             // On Linux a frame of the loading page may be the one refused.
@@ -440,13 +471,22 @@ async fn act(
     cx: &mut AsyncWindowContext,
 ) -> Answer {
     let state = |b: &Browser| (b.host.url(), b.status.as_deref() == Some(NOT_LOCAL));
-    let (before, refused) = this.read_with(cx, |b, _| state(b)).map_err(|_| CLOSED)?;
+    let ((before, refused), stays) = this
+        .read_with(cx, |b, _| (state(b), b.stays()))
+        .map_err(|_| CLOSED)?;
     let mut text = script(this, &agent(this, args, cx)?, false, deadline, cx).await?;
     cx.background_executor().timer(NAVIGATION_GRACE).await;
     let settled = loaded(this, deadline, cx).await;
-    let (after, refuses) = this.read_with(cx, |b, _| state(b)).map_err(|_| CLOSED)?;
+    let ((after, refuses), stayed) = this
+        .read_with(cx, |b, _| (state(b), b.stays()))
+        .map_err(|_| CLOSED)?;
     if let Err(trouble) = settled {
         text.push_str(&format!("\n{trouble}"));
+    } else if stayed.0 != stays.0 {
+        text.push_str(&format!(
+            "\nIt tried to leave the page, which stayed. {}",
+            stayed.1
+        ));
     } else if refuses && !refused {
         text.push_str(&format!(
             "\nIt tried to leave the page, which stayed. {NOT_LOCAL}"
@@ -462,12 +502,13 @@ async fn act(
 /// Captures the page, in view or not, and writes it to a new PNG,
 /// answering with its path. Only a page out of view is laid out at `size`
 /// or has its animations finished: nothing changes one the user sees.
+/// For a chat on a server, it puts the PNG there instead.
 async fn screenshot(
     this: &WeakEntity<Browser>,
     size: Option<PageSize>,
     deadline: Instant,
     cx: &mut AsyncWindowContext,
-) -> Answer {
+) -> Reply {
     let in_view = this
         .update_in(cx, |b, window, _| {
             let in_view = b.allows_size(size)?;
@@ -499,7 +540,7 @@ async fn capture(
     size: Option<PageSize>,
     deadline: Instant,
     cx: &mut AsyncWindowContext,
-) -> Answer {
+) -> Reply {
     let capture = this
         .update_in(cx, |b, window, _| {
             b.allows_size(size)?;
@@ -516,40 +557,39 @@ async fn capture(
     .await
     .ok_or("The page couldn't be captured. Try again.")?;
     let image = frame.image.clone();
-    cx.background_spawn(async move {
-        let bytes = capture::png(&image)?;
-        let path = new_png(&bytes).map_err(|e| format!("Cannot write the screenshot: {e}"))?;
-        Ok(path.display().to_string())
+    let (remote, store) = this
+        .read_with(cx, |b, cx| (b.server.is_some(), b.takes_files(cx)))
+        .map_err(|_| CLOSED)?;
+    let saved = cx.background_spawn(async move { save(&image, remote, store) });
+    let timer = cx
+        .background_executor()
+        .timer(deadline.saturating_duration_since(Instant::now()));
+    future::or(saved, async {
+        timer.await;
+        Err(
+            "The screenshot didn't reach this server in time. Try again, or read the page with \
+             `chasm browser snapshot`."
+                .into(),
+        )
     })
     .await
 }
 
-/// Writes `bytes` to a new file of the user's alone in the temporary
-/// directory.
-fn new_png(bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
-    use std::io::Write;
-
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let dir = std::env::temp_dir();
-    for n in 0.. {
-        let path = dir.join(format!("chasm-page-{stamp}-{n}.png"));
-        let file = chasm_core::os::private_file()
-            .write(true)
-            .create_new(true)
-            .open(&path);
-        match file {
-            Ok(mut file) => {
-                file.write_all(bytes)?;
-                return Ok(path);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
+/// Writes the capture to a new file here, or puts it on the server that
+/// `store` is of, for a `remote` chat.
+pub(super) fn save(image: &gpui::RenderImage, remote: bool, store: Option<server::Store>) -> Reply {
+    let bytes = capture::png(image)?;
+    match store {
+        Some(store) => Ok(BrowserReply {
+            picture: Some(store.put_picture(&bytes)?),
+            ..Default::default()
+        }),
+        None if remote => Err("The app isn't connected to this server any more.".into()),
+        None => match chasm_core::pictures::new_png(&bytes) {
+            Ok(path) => Ok(text(path.display().to_string())),
+            Err(e) => Err(format!("Cannot write the screenshot: {e}")),
+        },
     }
-    unreachable!("some name is free")
 }
 
 #[cfg(test)]

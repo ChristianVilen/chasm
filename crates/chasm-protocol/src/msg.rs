@@ -103,8 +103,9 @@ pub enum ClientMsg {
     StatusFocus {
         focus: Focus,
     },
-    /// The app's answer to [`ServerMsg::BrowserCall`] `call`: the page's
-    /// reply or why there is none.
+    /// The app's answer to [`ServerMsg::BrowserCall`] `call`, or to an
+    /// [`OpenBrowser`] with that number: the page's reply or why there is
+    /// none.
     BrowserReply {
         call: u64,
         result: Result<BrowserReply, String>,
@@ -133,6 +134,11 @@ pub struct OpenBrowser {
     pub split: Option<crate::layout::Direction>,
     /// Omit to reveal the current page or the server picker.
     pub url: Option<crate::BrowserUrl>,
+    /// The app answers with [`ClientMsg::BrowserReply`] under this number,
+    /// once it took the request or to say why it can't. An app that
+    /// doesn't know the field doesn't answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<u64>,
 }
 
 /// An agent's request to read or act on the page in a chat's browser.
@@ -150,8 +156,9 @@ pub enum BrowserCommand {
     /// The page as an outline of its visible elements, with references.
     Snapshot {},
     /// The visible part of the page as a PNG in a new temporary file, whose
-    /// path is the reply. A page out of view takes `size` first, and keeps
-    /// it until it is shown.
+    /// path is the reply, or for a chat on a server, in its
+    /// [`BrowserReply::picture`]. A page out of view takes `size` first,
+    /// and keeps it until it is shown.
     Screenshot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<crate::PageSize>,
@@ -193,6 +200,10 @@ pub struct BrowserReply {
     /// `text` so the answer stays the agent's to parse.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub log: String,
+    /// The name, a lowercase hex SHA-256, of the picture that the app put
+    /// among the server's page pictures for this answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 
 impl std::fmt::Debug for BrowserReply {

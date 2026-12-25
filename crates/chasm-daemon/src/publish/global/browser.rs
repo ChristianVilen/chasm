@@ -1,20 +1,33 @@
 use super::*;
 
 impl Actor {
-    pub(super) fn open_browser(
-        &self,
-        open: chasm_protocol::OpenBrowser,
-    ) -> Result<(), &'static str> {
-        let app = self.app_for(open.session)?;
-        if !app.push_global(ServerMsg::OpenBrowser(open)) {
-            return Err("the chasm app disconnected");
+    /// Sends the app what `msg` makes of the call's number, and has its
+    /// answer go to `reply`. The app answers every call, if late; an entry
+    /// whose asker gave up waits for that answer or the app to go.
+    pub(super) fn ask_app(
+        &mut self,
+        session: SessionId,
+        reply: Sender<Result<chasm_protocol::BrowserReply, String>>,
+        msg: impl FnOnce(u64) -> ServerMsg,
+    ) {
+        self.next_browser_call += 1;
+        let call = self.next_browser_call;
+        let sent = self.app_for(session).and_then(|app| {
+            (app.push_global(msg(call)).then_some(app.id)).ok_or("the Chasm app disconnected")
+        });
+        match sent {
+            Ok(app) => {
+                self.browser_calls.insert(call, (app, reply));
+            }
+            Err(e) => {
+                let _ = reply.send(Err(e.into()));
+            }
         }
-        Ok(())
     }
 
     /// The app that shows `session`'s browser: the channel's, when the
     /// session is a main chat it can show.
-    pub(super) fn app_for(&self, session: SessionId) -> Result<&Arc<Conn>, &'static str> {
+    fn app_for(&self, session: SessionId) -> Result<&Arc<Conn>, &'static str> {
         let session = self
             .index
             .sessions
@@ -32,6 +45,9 @@ impl Actor {
         self.welcomed
             .values()
             .find(|c| c.is_app() && !c.is_closed())
-            .ok_or("open the chasm app on this channel first")
+            .ok_or(
+                "no Chasm app is connected, so no browser can show the page. Test it another \
+                 way, such as with curl or a headless browser",
+            )
     }
 }

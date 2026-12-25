@@ -14,6 +14,7 @@ pub mod fuzzy;
 pub mod ipc;
 pub mod new_project;
 pub mod os;
+pub mod pictures;
 pub mod remote;
 pub mod skill;
 pub mod spawn;

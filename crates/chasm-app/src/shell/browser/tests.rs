@@ -1835,12 +1835,16 @@ mod in_the_shell {
             session: id(0),
             split: Some(Direction::Left),
             url: None,
+            call: Some(4),
         };
         shell.update_in(cx, |s, w, cx| {
             s.request_browser(&open, w, cx);
             s.focus_selected = true;
         });
         settle(cx);
+        let hub = shell.read_with(cx, |s, _| s.hub.clone());
+        let taken = hub.read_with(cx, |h, _| h.browser_replies.clone());
+        assert_eq!(taken, [(4, Ok(Default::default()))]);
         assert!(maximised(&shell, cx) && has_keys(&shell, cx));
         // Esc is the page's.
         cx.simulate_keystrokes("escape");

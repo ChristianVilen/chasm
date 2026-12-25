@@ -4,7 +4,7 @@
 //!
 //! [`crate::hosts::HostRegistry`] keeps one [`Forwards`] per server.
 
-use chasm_client::ssh::{SshError, put_attachment};
+use chasm_client::ssh::{SshError, put_attachment, put_picture};
 use chasm_client::tunnel::{ForwardError, Forwarded, PortForwarder};
 use gpui::App;
 use serde_json::json;
@@ -26,6 +26,9 @@ pub trait Forwards: Send + Sync {
     /// Puts `bytes` in the server's attachment store. Blocks until they
     /// are there.
     fn put_attachment(&self, bytes: &[u8]) -> Result<(), SshError>;
+    /// Puts the picture `bytes` among the server's page pictures, for the
+    /// agent there that asked for it. Blocks until it is there.
+    fn put_picture(&self, bytes: &[u8]) -> Result<(), SshError>;
     /// Closes the connection, keeping the ports, until [`Self::resume`].
     fn suspend(&self);
     fn resume(&self);
@@ -52,6 +55,9 @@ impl Forwards for PortForwarder {
     }
     fn put_attachment(&self, bytes: &[u8]) -> Result<(), SshError> {
         put_attachment(&self.config(), bytes)
+    }
+    fn put_picture(&self, bytes: &[u8]) -> Result<(), SshError> {
+        put_picture(&self.config(), bytes)
     }
     fn suspend(&self) {
         self.suspend();
@@ -185,6 +191,31 @@ impl ServerPorts {
     }
 }
 
+/// `text`, which a page that loaded from `own.local` here gave, with the
+/// page's own port as the server numbers it wherever it follows a name of
+/// this machine.
+pub fn text_there(text: &str, own: Forwarded) -> String {
+    if own.local == own.remote {
+        return text.to_owned();
+    }
+    let port = format!(":{}", own.local);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(&port) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + port.len()..];
+        let named = ["localhost", "127.0.0.1", "[::1]"]
+            .iter()
+            .any(|host| out.ends_with(host));
+        match named && !rest.starts_with(|c: char| c.is_ascii_digit()) {
+            true => out.push_str(&format!(":{}", own.remote)),
+            false => out.push_str(&port),
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// How the app says that a port of this machine stands for a server's.
 pub fn arrow(server: &str, f: Forwarded) -> String {
     format!("localhost:{} → {server} :{}", f.local, f.remote)
@@ -268,6 +299,9 @@ pub mod tests {
         pub silent: Mutex<Vec<u16>>,
         pub connections: std::sync::atomic::AtomicU64,
         pub attached: Mutex<Vec<Vec<u8>>>,
+        pub pictures: Mutex<Vec<Vec<u8>>>,
+        /// The server's chasm takes no pictures of pages.
+        pub outdated: std::sync::atomic::AtomicBool,
         /// Calls other than of `open`, `list` and `stop`.
         pub calls: Mutex<Vec<&'static str>>,
     }
@@ -310,6 +344,13 @@ pub mod tests {
         }
         fn put_attachment(&self, bytes: &[u8]) -> Result<(), SshError> {
             self.attached.lock().unwrap().push(bytes.to_owned());
+            Ok(())
+        }
+        fn put_picture(&self, bytes: &[u8]) -> Result<(), SshError> {
+            if self.outdated.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(SshError::Outdated);
+            }
+            self.pictures.lock().unwrap().push(bytes.to_owned());
             Ok(())
         }
         fn suspend(&self) {
@@ -407,6 +448,30 @@ pub mod tests {
             assert_eq!(ports.there(url, Some(page)).as_deref(), Some(there));
         }
         assert_eq!(ports.there("https://example.com/", Some(5174)), None);
+    }
+
+    #[test]
+    fn text_names_the_page_s_own_port_as_the_server_does() {
+        let own = Forwarded {
+            remote: 5173,
+            local: 5174,
+        };
+        for (text, there) in [
+            (
+                "at App@http://localhost:5174/src/App.tsx:5174:9",
+                "at App@http://localhost:5173/src/App.tsx:5174:9",
+            ),
+            (
+                "ws://127.0.0.1:5174, http://[::1]:5174/ and http://shop.localhost:5174",
+                "ws://127.0.0.1:5173, http://[::1]:5173/ and http://shop.localhost:5173",
+            ),
+            (
+                "localhost:51740 localhost:3000 example.com:5174 é:5174",
+                "localhost:51740 localhost:3000 example.com:5174 é:5174",
+            ),
+        ] {
+            assert_eq!(text_there(text, own), there);
+        }
     }
 
     #[test]

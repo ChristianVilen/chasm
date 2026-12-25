@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use chasm_core::channel::ChannelPaths;
+use chasm_core::pictures;
 use chasm_model::SessionId;
 use chasm_protocol::{
     BrowserCall, BrowserCommand, BrowserReply, BrowserUrl, OpenBrowser, PageSize, ctl,
@@ -193,15 +194,20 @@ fn call(paths: &ChannelPaths, target: &Target, command: BrowserCommand) -> Resul
     }
 }
 
-/// Captures the page into the app's new temporary PNG, moved to `path`
-/// if one was given, and prints where it is.
+/// Captures the page into a new temporary PNG, moved to `path` if one was
+/// given, and prints where it is.
 fn screenshot(
     paths: &ChannelPaths,
     path: Option<PathBuf>,
     size: Option<PageSize>,
     target: Target,
 ) -> Result<()> {
-    let taken = PathBuf::from(call(paths, &target, BrowserCommand::Screenshot { size })?.text);
+    let reply = call(paths, &target, BrowserCommand::Screenshot { size })?;
+    let taken = match reply.picture {
+        Some(id) => received(paths, &id).context("cannot save the screenshot")?,
+        // The app wrote it, on this machine.
+        None => PathBuf::from(reply.text),
+    };
     let Some(path) = path else {
         println!("{}", taken.display());
         return Ok(());
@@ -221,6 +227,14 @@ fn screenshot(
     Ok(())
 }
 
+/// Writes the picture `id`, which an app on another machine sent here, to
+/// a new temporary file.
+fn received(paths: &ChannelPaths, id: &str) -> std::io::Result<PathBuf> {
+    let bytes = pictures::take(paths, id)?;
+    pictures::sweep_temporary();
+    pictures::new_png(&bytes)
+}
+
 fn open(
     paths: &ChannelPaths,
     url: Option<String>,
@@ -233,11 +247,23 @@ fn open(
         session,
         split: split.map(Into::into),
         url,
+        call: None,
+    };
+    let requested = |session: SessionId, agent: Option<String>| {
+        let target = agent.unwrap_or_else(|| session.to_string());
+        println!("Requested a browser split for {target}. It appears when you view that chat.");
     };
     match crate::request(paths, ctl::Request::OpenBrowser(open))? {
         ctl::Response::BrowserRequested => {
-            let target = target.agent.unwrap_or_else(|| session.to_string());
-            println!("Requested a browser split for {target}. It appears when you view that chat.");
+            requested(session, target.agent);
+            Ok(())
+        }
+        ctl::Response::BrowserUnconfirmed => {
+            requested(session, target.agent);
+            println!(
+                "The Chasm app didn't confirm it, as an older app doesn't. Run `chasm browser \
+                 snapshot` to see whether the page opened."
+            );
             Ok(())
         }
         other => Err(crate::unexpected("browser request", other)),

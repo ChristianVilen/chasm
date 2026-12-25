@@ -22,6 +22,12 @@ use crate::{Shared, launch, live, now_ms, resume, stop};
 /// How long a `chasm browser` call waits for the app, which answers each
 /// call well within this.
 const BROWSER_WAIT: Duration = Duration::from_secs(30);
+/// How long `chasm browser open` waits for the app to say that it took the
+/// request, which it does before it loads anything.
+const OPEN_WAIT: Duration = Duration::from_secs(3);
+/// The connection to the app closed with a call unanswered.
+const APP_GONE: &str = "the connection to the Chasm app broke before it answered. The command may \
+                        still have run: once the app is back, check the page before you repeat it";
 
 /// Items in one `Timeline` page.
 const TIMELINE_PAGE: usize = 500;
@@ -257,10 +263,11 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
         Request::OpenBrowser(open) => {
             let (reply, result) = std::sync::mpsc::channel();
             shared.publish(GlobalMsg::OpenBrowser { open, reply });
-            match result.recv_timeout(Duration::from_secs(5)) {
-                Ok(Ok(())) => Response::BrowserRequested,
-                Ok(Err(message)) => Response::Error(message.into()),
-                Err(_) => Response::Error("no response from the workspace".into()),
+            match result.recv_timeout(OPEN_WAIT) {
+                Ok(Ok(_)) => Response::BrowserRequested,
+                Ok(Err(message)) => Response::Error(message),
+                Err(RecvTimeoutError::Disconnected) => Response::Error(APP_GONE.into()),
+                Err(RecvTimeoutError::Timeout) => Response::BrowserUnconfirmed,
             }
         }
         Request::Browser(request) => {
@@ -269,9 +276,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             match result.recv_timeout(BROWSER_WAIT) {
                 Ok(Ok(reply)) => Response::Browser(reply),
                 Ok(Err(message)) => Response::Error(message),
-                Err(RecvTimeoutError::Disconnected) => {
-                    Response::Error("the chasm app disconnected".into())
-                }
+                Err(RecvTimeoutError::Disconnected) => Response::Error(APP_GONE.into()),
                 Err(RecvTimeoutError::Timeout) => {
                     Response::Error("the page didn't answer in time".into())
                 }

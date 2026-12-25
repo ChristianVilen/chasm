@@ -132,6 +132,8 @@ pub enum BridgeMode {
     Tunnel,
     /// One file for the channel's attachment store.
     Attachment,
+    /// One picture of a page, for the agent that asked for it.
+    Picture,
 }
 
 /// First frame emitted on stdout when a bridge session is verified and ready.

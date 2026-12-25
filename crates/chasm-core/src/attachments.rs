@@ -117,10 +117,14 @@ pub fn store(paths: &ChannelPaths, bytes: &[u8]) -> io::Result<String> {
 /// Like [`store`], hashing and writing `chunks` sequentially without
 /// concatenating them into one contiguous allocation.
 pub fn store_chunks(paths: &ChannelPaths, chunks: &[impl AsRef<[u8]>]) -> io::Result<String> {
+    store_in(&dir(paths), chunks)
+}
+
+/// [`store_chunks`], for a store in the directory `dir`.
+pub(crate) fn store_in(dir: &Path, chunks: &[impl AsRef<[u8]>]) -> io::Result<String> {
     let id = chunks_id(chunks);
     #[cfg(unix)]
     let len = chunks.iter().map(|c| c.as_ref().len() as u64).sum::<u64>();
-    let dir = dir(paths);
     let target = dir.join(&id);
     // Refreshed, then found still in place: chasmd moves a file aside
     // before it deletes it, and puts back one refreshed meanwhile.
@@ -144,8 +148,8 @@ pub fn store_chunks(paths: &ChannelPaths, chunks: &[impl AsRef<[u8]>]) -> io::Re
     if kept {
         return Ok(id);
     }
-    crate::os::private_dir().recursive(true).create(&dir)?;
-    write_new(&dir, &target, chunks)?;
+    crate::os::private_dir().recursive(true).create(dir)?;
+    write_new(dir, &target, chunks)?;
     Ok(id)
 }
 

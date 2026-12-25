@@ -468,7 +468,182 @@ fn notes_name_the_server_s_address_and_their_pictures_go_there(cx: &mut TestAppC
     assert!(attached.iter().all(|a| a.starts_with(b"\x89PNG")));
     let sent = f.hub.read_with(cx, |h, _| format!("{:?}", h.acted()));
     assert!(sent.contains("2 notes on localhost:5173/usage"), "{sent}");
-    assert!(!sent.contains("5174"), "{sent}");
+    assert!(!sent.contains(":5174"), "{sent}");
+}
+
+impl Fixture {
+    /// The answer to an agent's `command`.
+    fn ask(
+        &self,
+        command: chasm_protocol::BrowserCommand,
+        cx: &mut VisualTestContext,
+    ) -> Result<chasm_protocol::BrowserReply, String> {
+        (self.pane).update_in(cx, |b, w, cx| b.agent_call(1, command, w, cx));
+        cx.run_until_parked();
+        let answered = self.hub.update(cx, |h, _| h.browser_replies.pop());
+        answered.expect("an answer").1
+    }
+}
+
+const RELOAD: chasm_protocol::BrowserCommand = chasm_protocol::BrowserCommand::Reload {};
+const SNAPSHOT: chasm_protocol::BrowserCommand = chasm_protocol::BrowserCommand::Snapshot {};
+
+#[gpui::test]
+fn an_agent_s_page_loads_through_the_server_s_port(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    let url = "http://localhost:5173/a".to_owned().try_into().unwrap();
+    f.pane.update(cx, |b, cx| b.request(Some(url), None, cx));
+    f.pane
+        .update_in(cx, |b, w, cx| b.agent_call(1, SNAPSHOT, w, cx));
+    cx.run_until_parked();
+    assert_eq!(f.loads(cx), [at("http://localhost:5174/a")]);
+    let answered = f.hub.read_with(cx, |h, _| h.browser_replies.len());
+    assert_eq!(answered, 0, "it waits for the page");
+}
+
+#[gpui::test]
+fn an_agent_can_open_another_page_after_the_first_moved_on(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(0, cx);
+    let ask = |url: &str, cx: &mut VisualTestContext| {
+        let url = url.to_owned().try_into().unwrap();
+        f.pane.update(cx, |b, cx| {
+            b.request(Some(url), None, cx);
+            b.pending.take().is_some()
+        })
+    };
+    f.open("localhost:5173", cx);
+    f.moved("http://localhost:3000/login", false, cx);
+    f.load(cx);
+    assert_eq!(f.page(cx).as_deref(), Some("localhost:3000/login"));
+    assert!(ask("http://localhost:5173/", cx));
+    // An address being typed is left alone.
+    f.pane.update(cx, |b, cx| {
+        b.address.update(cx, |e, cx| e.set_text("localhost:9", cx))
+    });
+    assert!(!ask("http://localhost:5173/", cx));
+}
+
+#[gpui::test]
+fn an_agent_is_told_what_keeps_a_page_from_opening(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    assert!(f.ask(SNAPSHOT, cx).unwrap_err().contains("no page yet"));
+    f.silence(&[5173]);
+    f.pane.update(cx, |b, cx| b.navigate("localhost:5173", cx));
+    cx.run_until_parked();
+    let told = f.ask(SNAPSHOT, cx).unwrap_err();
+    assert!(told.contains("Nothing listens on port 5173"), "{told}");
+}
+
+#[gpui::test]
+fn an_agent_s_call_fails_while_the_server_s_ports_are_away(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    f.open("localhost:5173", cx);
+    f.leave(true, cx);
+    let answer = f.pane.update_in(cx, |_, w, cx| {
+        cx.spawn_in(w, async move |this, cx| {
+            agent::loaded(&this, std::time::Instant::now(), cx).await
+        })
+    });
+    cx.run_until_parked();
+    let told = futures_lite::future::block_on(answer).unwrap_err();
+    assert!(told.contains("connection to this server's ports"), "{told}");
+}
+
+#[gpui::test]
+fn an_agent_sees_only_the_server_s_addresses(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    f.listen(vec![job(1, "/shop", &[5173, 3000])], cx);
+    f.open("localhost:5173/a", cx);
+    let there = |cx: &mut VisualTestContext| {
+        f.pane.read_with(cx, |b, _| {
+            b.text_there("App@http://localhost:5174/src/App.tsx:1:2")
+        })
+    };
+    assert_eq!(there(cx), "App@http://localhost:5173/src/App.tsx:1:2");
+    let blocked = f
+        .pane
+        .read_with(cx, |b, _| b.server.as_ref().unwrap().blocked());
+    let blocked = blocked.unwrap();
+    assert!(blocked.contains("Port 3000 isn't free"), "{blocked}");
+    assert!(!blocked.contains("5173"), "{blocked}");
+
+    // What the page did while the agent acted.
+    f.pane.update(cx, |b, _| b.agent_calls = 1);
+    f.hear(Event::Open("http://shop.localhost:5174/x".into()), cx);
+    f.pane.update(cx, |b, _| b.agent_calls = 0);
+    f.silence(&[5173]);
+    f.pane.update(cx, |b, cx| b.navigate("localhost:5173", cx));
+    cx.run_until_parked();
+    let told = f.ask(SNAPSHOT, cx).unwrap_err();
+    assert!(
+        told.contains("asked to open http://shop.localhost:5173/x"),
+        "{told}"
+    );
+    assert!(!told.contains("5174"), "{told}");
+
+    // Once the port isn't forwarded any more.
+    f.forwards.forwarded.lock().unwrap().clear();
+    f.follow(cx);
+    assert_eq!(there(cx), "App@http://localhost:5173/src/App.tsx:1:2");
+}
+
+#[gpui::test]
+fn a_page_that_stays_is_counted_with_why(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    f.open("localhost:5173", cx);
+    f.silence(&[3000]);
+    for n in 1..3 {
+        f.moved("http://localhost:3000/login", false, cx);
+        let (stays, why) = f.pane.read_with(cx, |b, _| b.stays());
+        assert_eq!(stays, n);
+        assert!(why.contains("Nothing listens on port 3000"), "{why}");
+    }
+}
+
+#[gpui::test]
+fn an_agent_s_screenshot_goes_to_the_server(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    let layout = br#"{"width":2,"height":1}"#;
+    let frame = Frame::new(2, 1, vec![255; 8], layout).unwrap();
+    let store = |cx: &mut VisualTestContext| f.pane.read_with(cx, |b, cx| b.takes_files(cx));
+    let reply = agent::save(&frame.image, true, store(cx)).unwrap();
+    let sent = f.forwards.pictures.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].starts_with(b"\x89PNG"));
+    assert_eq!(
+        reply.picture,
+        Some(chasm_core::attachments::id_of(&sent[0]))
+    );
+    assert_eq!(reply.text, "");
+    assert!(f.forwards.attached.lock().unwrap().is_empty());
+
+    f.forwards.outdated.store(true, Ordering::Relaxed);
+    let told = agent::save(&frame.image, true, store(cx)).unwrap_err();
+    assert!(told.contains("too old"), "{told}");
+    assert!(agent::save(&frame.image, true, None).is_err());
+
+    // For a chat here it is a file here.
+    let reply = agent::save(&frame.image, false, None).unwrap();
+    let bytes = std::fs::read(&reply.text).unwrap();
+    std::fs::remove_file(&reply.text).unwrap();
+    assert_eq!(bytes, sent[0]);
+    assert_eq!(reply.picture, None);
+}
+
+#[gpui::test]
+fn an_agent_s_reload_waits_for_the_page(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    f.open("localhost:5173/a", cx);
+    f.loads(cx);
+    f.pane
+        .update_in(cx, |b, w, cx| b.agent_call(1, RELOAD, w, cx));
+    cx.run_until_parked();
+    assert_eq!(f.loads(cx), [None]);
+    f.load(cx);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let answered = f.hub.update(cx, |h, _| h.browser_replies.pop());
+    assert!(answered.unwrap().1.unwrap().text.starts_with("Reloaded"));
 }
 
 #[gpui::test]

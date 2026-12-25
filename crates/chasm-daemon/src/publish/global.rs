@@ -117,10 +117,11 @@ pub enum GlobalMsg {
         done: Sender<()>,
     },
     Closed(ConnId),
-    /// Forward a private, transient request only to the channel's app.
+    /// Forward a private, transient request only to the channel's app;
+    /// `reply` as for a [`Self::BrowserCall`].
     OpenBrowser {
         open: chasm_protocol::OpenBrowser,
-        reply: Sender<Result<(), &'static str>>,
+        reply: Sender<Result<chasm_protocol::BrowserReply, String>>,
     },
     /// Forward an agent's browser call to the channel's app; `reply`
     /// gets the app's answer, or is dropped if the app goes first.
@@ -963,27 +964,17 @@ impl Actor {
                 self.welcomed.insert(conn.id, conn);
                 let _ = done.send(());
             }
-            GlobalMsg::OpenBrowser { open, reply } => {
-                let _ = reply.send(self.open_browser(open));
+            GlobalMsg::OpenBrowser { mut open, reply } => {
+                self.ask_app(open.session, reply, |call| {
+                    open.call = Some(call);
+                    ServerMsg::OpenBrowser(open)
+                });
             }
             GlobalMsg::BrowserCall { request, reply } => {
-                // The app answers every call, if late; an entry whose
-                // asker gave up waits for that answer or the app to go.
-                self.next_browser_call += 1;
-                let call = self.next_browser_call;
-                match self.app_for(request.session) {
-                    Ok(app) => {
-                        let id = app.id;
-                        if app.push_global(ServerMsg::BrowserCall { call, request }) {
-                            self.browser_calls.insert(call, (id, reply));
-                        } else {
-                            let _ = reply.send(Err("the chasm app disconnected".into()));
-                        }
-                    }
-                    Err(e) => {
-                        let _ = reply.send(Err(e.into()));
-                    }
-                }
+                self.ask_app(request.session, reply, |call| ServerMsg::BrowserCall {
+                    call,
+                    request,
+                });
             }
             GlobalMsg::BrowserReply { conn, call, result } => {
                 if let Some((app, _)) = self.browser_calls.get(&call)

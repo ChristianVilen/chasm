@@ -13,6 +13,8 @@
 //!   carries TCP streams the client opens to this machine's loopback ports.
 //! - `chasm bridge --attachment` verifies the channel's daemon likewise, then
 //!   stores one file the client sends in the channel's attachment store.
+//!   `--picture` does the same with a picture of a page, for the agent that
+//!   asked for it ([`chasm_core::pictures`]).
 //! - `chasm bridge --terminal <id> --run <seq>` attaches to the verified
 //!   terminal run's live PTY shim socket on its own stream.
 
@@ -131,6 +133,15 @@ pub(crate) struct BridgeCmd {
         ]
     )]
     attachment: bool,
+    /// Store a picture of a page for the agent that asked for it.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "status", "terminal", "run", "transfer_upload", "transfer_download", "tunnel",
+            "attachment"
+        ]
+    )]
+    picture: bool,
     /// Expected exact bundle byte length for `--transfer-upload`.
     #[arg(long, requires = "transfer_upload")]
     expected_bytes: Option<u64>,
@@ -233,7 +244,16 @@ pub(crate) fn run(args: BridgeCmd) -> ExitCode {
         return run_tunnel(&paths, args.store_id.as_deref(), timing);
     }
     if args.attachment {
-        return run_attachment(&paths, args.store_id.as_deref(), timing);
+        let mode = BridgeMode::Attachment;
+        return run_file(&paths, args.store_id.as_deref(), mode, timing);
+    }
+    if args.picture {
+        return run_file(
+            &paths,
+            args.store_id.as_deref(),
+            BridgeMode::Picture,
+            timing,
+        );
     }
     if let (Some(terminal), Some(run)) = (&args.terminal, &args.run) {
         run_terminal(&paths, args.store_id.as_deref(), terminal, run, timing)
@@ -698,27 +718,32 @@ fn write_ready(
         .inspect_err(|e| eprintln!("chasm bridge: failed to write ready frame: {e}"))
 }
 
-/// Stores the file the client sends, and answers once it is there whole.
-fn run_attachment(
+/// Stores the file the client sends where `mode` says, and answers once it
+/// is there whole.
+fn run_file(
     paths: &ChannelPaths,
     expected_store_id: Option<&str>,
+    mode: BridgeMode,
     timing: BridgeTiming,
 ) -> ExitCode {
     let info = match verify_endpoint(paths, expected_store_id) {
         Ok(endpoint) => endpoint.info,
         Err(code) => return code,
     };
-    if write_ready(paths, BridgeMode::Attachment, info, timing).is_err() {
+    if write_ready(paths, mode, info, timing).is_err() {
         return ExitCode::FAILURE;
     }
     // A client that goes quiet would hold the reads below.
     thread::spawn(|| {
         thread::sleep(ATTACHMENT_TIMEOUT);
-        eprintln!("chasm bridge: the attachment took too long");
+        eprintln!("chasm bridge: the file took too long");
         std::process::exit(i32::from(EXIT_HEARTBEAT_TIMEOUT));
     });
-    let stored = receive_attachment(&mut io::stdin().lock()).and_then(|bytes| {
-        let sha256 = chasm_core::attachments::store(paths, &bytes)?;
+    let stored = receive_file(&mut io::stdin().lock()).and_then(|bytes| {
+        let sha256 = match mode {
+            BridgeMode::Picture => chasm_core::pictures::put(paths, &bytes)?,
+            _ => chasm_core::attachments::store(paths, &bytes)?,
+        };
         Ok(BulkComplete {
             received_bytes: bytes.len() as u64,
             sha256,
@@ -728,8 +753,8 @@ fn run_attachment(
         Ok(done) => (BulkFrame::Complete(done), ExitCode::SUCCESS),
         Err(e) => {
             let error = BulkError {
-                code: "attachment".into(),
-                message: format!("cannot store the attachment: {e}"),
+                code: "file".into(),
+                message: format!("cannot store the file: {e}"),
                 retryable: false,
             };
             (BulkFrame::Error(error), ExitCode::FAILURE)
@@ -743,7 +768,7 @@ fn run_attachment(
 
 /// The file whose chunks arrive on `from`, as long as and with the digest
 /// that its end says.
-fn receive_attachment(from: &mut impl Read) -> io::Result<Vec<u8>> {
+fn receive_file(from: &mut impl Read) -> io::Result<Vec<u8>> {
     let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what);
     let mut bytes = Vec::new();
     loop {

@@ -290,6 +290,7 @@ impl Shell {
             session,
             split: None,
             url: Some(url),
+            call: None,
         };
         self.request_browser(&open, window, cx);
     }

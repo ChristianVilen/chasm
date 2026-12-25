@@ -18,7 +18,7 @@ use chasm_client::bridge::{
 };
 use chasm_client::ssh::{
     SshConfig, SshConnector, SshError, SshTransport, download_transfer_bundle,
-    open_terminal_stream, put_attachment, upload_transfer_bundle,
+    open_terminal_stream, put_attachment, put_picture, upload_transfer_bundle,
 };
 use chasm_client::tunnel::{ForwardError, Forwarded, PortForwarder};
 use chasm_client::{Client, Config, Event, IdentityMismatch};
@@ -150,6 +150,10 @@ fn main() {
         (
             "attachment_reaches_the_servers_store",
             attachment_reaches_the_servers_store,
+        ),
+        (
+            "picture_reaches_the_agent_on_the_server",
+            picture_reaches_the_agent_on_the_server,
         ),
     ];
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1696,6 +1700,36 @@ fn attachment_reaches_the_servers_store() {
     );
     assert!(matches!(
         put_attachment(&config, b"x"),
+        Err(SshError::Outdated)
+    ));
+}
+
+/// A screenshot that an agent on the server asks for: the app puts it
+/// there and answers, and the agent's `chasm browser` has it as a file.
+fn picture_reaches_the_agent_on_the_server() {
+    let server = Reached::start("picture");
+    let paths = ChannelPaths::new(
+        Channel::parse(&server.chasm.channel).unwrap(),
+        server.chasm.home.path(),
+        0,
+    );
+    let picture: Vec<u8> = (0..600_000u32).map(|n| (n % 251) as u8).collect();
+    put_picture(&server.config(), &picture).unwrap();
+    let id = chasm_core::attachments::id_of(&picture);
+    assert_eq!(chasm_core::pictures::take(&paths, &id).unwrap(), picture);
+    assert!(!chasm_core::attachments::path(&paths, &id).exists());
+
+    let old = "echo \"error: unexpected argument '--picture' found\" >&2; exit 2";
+    let config = SshConfig::new(
+        SshTransport::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), old.into()],
+            env: Vec::new(),
+        },
+        &server.chasm.channel,
+    );
+    assert!(matches!(
+        put_picture(&config, b"x"),
         Err(SshError::Outdated)
     ));
 }
