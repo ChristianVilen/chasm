@@ -4038,13 +4038,7 @@ impl Shell {
                 }
                 return;
             }
-            GitReference::Commit(c) => {
-                let scope = chasm_protocol::ChangeScope::Commits {
-                    first: c.hash.clone(),
-                    last: c.hash.clone(),
-                };
-                return self.show_commits(scope, c.hash.clone(), window, cx);
-            }
+            GitReference::Commit(c) => return self.show_commit(c.hash.clone(), window, cx),
             GitReference::Commits(c) => {
                 let first = c.oldest.hash.clone();
                 let scope = match c.uncommitted {
@@ -4066,6 +4060,16 @@ impl Shell {
         if let Some(worktree) = self.selected_worktree() {
             self.open_changes_at(worktree, scope, window, cx);
         }
+    }
+
+    /// Shows commit `hash` in the changes panel, as [`Self::show_commits`]
+    /// does.
+    fn show_commit(&mut self, hash: String, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = chasm_protocol::ChangeScope::Commits {
+            first: hash.clone(),
+            last: hash.clone(),
+        };
+        self.show_commits(scope, hash, window, cx);
     }
 
     /// Shows commits in the changes panel, or copies `hash` if they aren't
@@ -4707,7 +4711,11 @@ impl Shell {
             .debug_selector(|| "empty-worktree-body".into())
             .child(actions)
             .children(sessions.take_if(|_| !late))
-            .children(settled.then(|| self.worktree_commits(worktree)).flatten())
+            .children(
+                settled
+                    .then(|| self.worktree_commits(worktree, cx))
+                    .flatten(),
+            )
             .children(sessions);
         div()
             .id("empty-worktree")

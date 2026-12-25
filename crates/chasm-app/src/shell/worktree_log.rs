@@ -98,6 +98,7 @@ impl Verdict {
 /// A commit as a line of the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Line {
+    pub oid: String,
     pub subject: String,
     pub sha: String,
     pub age: String,
@@ -106,6 +107,7 @@ pub(super) struct Line {
 impl Line {
     fn of(c: &LogCommit, now_ms: i64) -> Self {
         Self {
+            oid: c.oid.clone(),
             subject: c.subject.clone(),
             sha: c.oid.chars().take(7).collect(),
             age: age(c.committed_ms, now_ms),
@@ -390,8 +392,13 @@ impl Shell {
     }
 
     /// The branch's own commits, newest first, or the commit it sits on
-    /// when it has none; nothing until read, nor without a base.
-    pub(super) fn worktree_commits(&self, worktree: &WorktreeRef) -> Option<gpui::Stateful<Div>> {
+    /// when it has none; nothing until read, nor without a base. A click
+    /// on one shows it in the changes panel.
+    pub(super) fn worktree_commits(
+        &self,
+        worktree: &WorktreeRef,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
         let summary = self.worktree_summary(worktree)?.ok()?;
         let verdict = summary.verdict.as_ref()?;
         let section = section("ON THIS BRANCH")
@@ -414,13 +421,13 @@ impl Shell {
                 _ => "No commits of its own".to_owned(),
             }));
             list = match summary.sits_on {
-                Some(line) => list.child(commit_row(line, Some("Sits on"))),
+                Some(line) => list.child(commit_row(0, line, Some("Sits on"), cx)),
                 None => list.child(note("It sits on no commit".to_owned())),
             };
             return Some(section.child(list));
         }
-        for line in summary.commits {
-            list = list.child(commit_row(line, None));
+        for (n, line) in summary.commits.into_iter().enumerate() {
+            list = list.child(commit_row(n, line, None, cx));
         }
         if summary.more > 0 {
             list = list.child(note(format!("+{} more", summary.more)).text_color(style::faint()));
@@ -531,9 +538,15 @@ pub(super) fn card() -> Div {
         .bg(style::panel())
 }
 
-/// A commit as a line of a card: what it is of the branch when `role`
-/// says, its hash, subject and age.
-fn commit_row(line: Line, role: Option<&'static str>) -> Div {
+/// The `n`th commit as a line of a card: what it is of the branch when
+/// `role` says, its hash, subject and age.
+fn commit_row(
+    n: usize,
+    line: Line,
+    role: Option<&'static str>,
+    cx: &Context<Shell>,
+) -> gpui::Stateful<Div> {
+    let oid = line.oid;
     let faint = |text: SharedString| {
         div()
             .flex_none()
@@ -541,12 +554,20 @@ fn commit_row(line: Line, role: Option<&'static str>) -> Div {
             .text_color(style::faint())
             .child(text)
     };
+    let id = format!("worktree-commit-{n}");
     div()
+        .id(SharedString::from(id.clone()))
+        .children(crate::dev_control::maybe_target(|| id.clone()))
+        .debug_selector(move || id)
+        .relative()
         .h(ROW)
         .px(style::r(10.))
         .flex()
         .items_center()
         .gap(style::r(12.))
+        .rounded(style::radius::R6)
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
         .children(role.map(|role| faint(role.into()).beside(style::ty::CAPTION, style::ty::UI)))
         .child(faint(line.sha.into()).beside(style::ty::CAPTION.mono(), style::ty::UI))
         .child(
@@ -568,6 +589,9 @@ fn commit_row(line: Line, role: Option<&'static str>) -> Div {
                 .justify_end()
                 .child(faint(line.age.into()).beside(style::ty::CAPTION, style::ty::UI)),
         )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.show_commit(oid.clone(), window, cx)
+        }))
 }
 
 #[cfg(test)]

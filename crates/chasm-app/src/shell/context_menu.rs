@@ -1002,20 +1002,27 @@ mod tests {
 
     /// Answers the log of the worktree shown: one commit, 3 behind.
     fn answer_log(hub: &Entity<SyncHub>, cx: &mut VisualTestContext) {
-        let commit = chasm_protocol::LogCommit {
-            oid: "abcdef0123".into(),
+        answer_log_of(hub, &["abcdef0123"], cx);
+    }
+
+    /// Answers the log of the worktree shown with commits `own`, or with
+    /// none of its own, on the commit "base".
+    fn answer_log_of(hub: &Entity<SyncHub>, own: &[&str], cx: &mut VisualTestContext) {
+        let commit = |oid: &str| chasm_protocol::LogCommit {
+            oid: oid.into(),
             subject: "one".into(),
             committed_ms: 0,
         };
+        let commits: Vec<_> = own.iter().map(|oid| commit(oid)).collect();
         let log = chasm_protocol::WorktreeLog {
             base: Some("main".into()),
-            ahead: Some(1),
+            ahead: Some(own.len() as u64),
             behind: Some(3),
             moved: true,
             changed: Some(0),
             untracked: Some(0),
-            commits: vec![commit.clone()],
-            head: Some(commit),
+            head: Some(commits.first().cloned().unwrap_or_else(|| commit("base"))),
+            commits,
         };
         let (asked, _) = asked_for(hub, cx, is_log);
         hub.update(cx, |hub, cx| {
@@ -1105,6 +1112,151 @@ mod tests {
         assert!(cx.debug_bounds("recent-session-4").is_some());
         assert!(cx.debug_bounds("recent-sessions-all").is_none());
         drop(shell);
+    }
+
+    /// Answers what the changes panel asks of a branch with commits `own`
+    /// over the commit "base".
+    fn answer_history(hub: &Entity<SyncHub>, own: &[&str], cx: &mut VisualTestContext) {
+        use chasm_protocol::{FetchBody, FetchReq, HistoryBase, HistoryCommit, WorktreeHistory};
+        let commit = |oid: &str| HistoryCommit {
+            oid: oid.into(),
+            parents: Vec::new(),
+            subject: oid.into(),
+            body: String::new(),
+            body_cut: false,
+            author: "A".into(),
+            authored_ms: 0,
+            committed_ms: 0,
+            turn: None,
+            pushed: false,
+            cut_off: false,
+        };
+        let history = WorktreeHistory {
+            head: Some(own.first().copied().unwrap_or("base").into()),
+            branch: Some("topic".into()),
+            base: Some(HistoryBase {
+                name: "main".into(),
+                tip: Some("base".into()),
+                fork: Some("base".into()),
+                new: Vec::new(),
+                new_total: 0,
+                conflicts: None,
+                conflicts_total: 0,
+            }),
+            commits: own.iter().map(|oid| commit(oid)).collect(),
+            total: own.len() as u32,
+            earlier: vec![commit("base")],
+            ..WorktreeHistory::default()
+        };
+        // An answer may have the panel ask again.
+        loop {
+            let state = asked_for(hub, cx, |w| matches!(w, FetchReq::GitState { .. })).0;
+            let body = FetchBody::GitState {
+                state: Default::default(),
+                moved: None,
+            };
+            hub.update(cx, |hub, cx| hub.answer(state, Ok(body), cx));
+            cx.run_until_parked();
+            if asked_for(hub, cx, |w| matches!(w, FetchReq::GitState { .. })).0 == state {
+                break;
+            }
+        }
+        let asked = asked_for(hub, cx, |w| matches!(w, FetchReq::WorktreeHistory { .. })).0;
+        let history = Box::new(history);
+        hub.update(cx, |hub, cx| {
+            hub.answer(asked, Ok(FetchBody::WorktreeHistory { history }), cx)
+        });
+        cx.run_until_parked();
+    }
+
+    fn click_on(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// The worktree and the scope the changes panel shows, if it is open.
+    fn in_changes(
+        shell: &Entity<Shell>,
+        cx: &VisualTestContext,
+    ) -> Option<(WorktreeRef, chasm_protocol::ChangeScope)> {
+        shell.read_with(cx, |shell, cx| {
+            let (worktree, scope) = shell.shown_changes()?.read(cx).showing();
+            Some((worktree?.clone(), scope.clone()))
+        })
+    }
+
+    fn commit_scope(oid: &str) -> chasm_protocol::ChangeScope {
+        chasm_protocol::ChangeScope::Commits {
+            first: oid.into(),
+            last: oid.into(),
+        }
+    }
+
+    /// A commit of a worktree without tabs opens the changes panel on it,
+    /// and moves the panel there when it is open on something else.
+    #[gpui::test]
+    fn a_quiet_worktree_s_commit_opens_in_the_changes_panel(cx: &mut TestAppContext) {
+        cx.update(crate::changes::init);
+        let (shell, hub, topic, cx) = show_quiet(cx);
+        answer_sessions(&hub, 0, "/topic", cx);
+        answer_log_of(&hub, &["two", "one"], cx);
+        assert_eq!(in_changes(&shell, cx), None);
+        click_on("worktree-commit-1", cx);
+        answer_history(&hub, &["two", "one"], cx);
+        let at = |oid| Some((topic.clone(), commit_scope(oid)));
+        assert_eq!(in_changes(&shell, cx), at("one"));
+
+        click_on("worktree-commit-0", cx);
+        assert_eq!(in_changes(&shell, cx), at("two"));
+        // The panel has the keys.
+        cx.simulate_keystrokes("[");
+        cx.run_until_parked();
+        assert_eq!(in_changes(&shell, cx), at("one"));
+        cx.simulate_keystrokes("]");
+        cx.run_until_parked();
+        assert_eq!(in_changes(&shell, cx), at("two"));
+
+        shell.update(cx, |shell, cx| shell.close_changes(cx));
+        cx.run_until_parked();
+        assert_eq!(in_changes(&shell, cx), None);
+        assert!(cx.debug_bounds("worktree-commit-0").is_some());
+    }
+
+    #[gpui::test]
+    fn the_commit_a_quiet_worktree_sits_on_opens_too(cx: &mut TestAppContext) {
+        let (shell, hub, topic, cx) = show_quiet(cx);
+        answer_sessions(&hub, 0, "/topic", cx);
+        answer_log_of(&hub, &[], cx);
+        click_on("worktree-commit-0", cx);
+        answer_history(&hub, &[], cx);
+        assert_eq!(in_changes(&shell, cx), Some((topic, commit_scope("base"))));
+    }
+
+    /// A commit rewritten since the list was read leaves the panel on what
+    /// it shows, and its hash is copied.
+    #[gpui::test]
+    fn a_quiet_worktree_s_commit_that_is_gone_is_copied(cx: &mut TestAppContext) {
+        let (shell, hub, topic, cx) = show_quiet(cx);
+        answer_sessions(&hub, 0, "/topic", cx);
+        answer_log_of(&hub, &["old", "one"], cx);
+        let copied = |cx: &mut VisualTestContext| {
+            let item = cx.read_from_clipboard();
+            item.and_then(|item| item.text())
+        };
+        // With the panel closed, it opens on the whole branch.
+        click_on("worktree-commit-0", cx);
+        answer_history(&hub, &["new", "one"], cx);
+        let whole = chasm_protocol::ChangeScope::Branch {};
+        assert_eq!(in_changes(&shell, cx), Some((topic.clone(), whole)));
+        assert_eq!(copied(cx).as_deref(), Some("old"));
+
+        // Open on another commit, it stays there.
+        click_on("worktree-commit-1", cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        click_on("worktree-commit-0", cx);
+        assert_eq!(in_changes(&shell, cx), Some((topic, commit_scope("one"))));
+        assert_eq!(copied(cx).as_deref(), Some("old"));
     }
 
     /// Past sessions that take long go under the commits shown meanwhile.

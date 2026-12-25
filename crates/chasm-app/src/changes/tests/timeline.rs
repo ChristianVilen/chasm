@@ -668,6 +668,26 @@ fn a_link_shows_a_commit_that_is_there_and_gives_back_others(cx: &mut TestAppCon
     view.update(cx, |view, cx| view.show_commits(one(7), oid(7), cx));
     assert_eq!(picked(&view, cx), one(101));
     assert_eq!(*gone.borrow(), [oid(7)]);
+
+    // One made since the commits were read waits while they are read again.
+    view.update(cx, |view, cx| view.moved_on(cx));
+    view.update(cx, |view, cx| view.show_commits(one(103), oid(103), cx));
+    assert_eq!(picked(&view, cx), one(101));
+    told(&view, history(4, 0), cx);
+    assert_eq!(picked(&view, cx), one(103));
+    // One that isn't there then either is given back.
+    view.update(cx, |view, cx| view.moved_on(cx));
+    view.update(cx, |view, cx| view.show_commits(one(8), oid(8), cx));
+    assert_eq!(*gone.borrow(), [oid(7)]);
+    told(&view, history(4, 0), cx);
+    assert_eq!(picked(&view, cx), one(103));
+    assert_eq!(*gone.borrow(), [oid(7), oid(8)]);
+    // What is picked meanwhile stays.
+    view.update(cx, |view, cx| view.moved_on(cx));
+    view.update(cx, |view, cx| view.show_commits(one(104), oid(104), cx));
+    view.update(cx, |view, cx| view.show_scope(one(100), cx));
+    told(&view, history(5, 0), cx);
+    assert_eq!(picked(&view, cx), one(100));
 }
 
 /// The commits chosen by the pointer: one, and a range by a shift-click.

@@ -652,6 +652,8 @@ impl ChangesView {
         self.timeline.last = false;
         self.timeline.from = None;
         self.timeline.emptied = None;
+        // What is picked now goes before commits still waited for.
+        self.timeline.wanted = None;
         let history = self.timeline.history().filter(|h| dirty(h));
         self.timeline.work_on = history.and_then(|h| h.head.clone());
         self.release_above();
@@ -709,11 +711,13 @@ impl ChangesView {
 
     /// Shows the commits `scope` names if they are in the branch or its
     /// base's list; else says so with an event, for `hash` to be copied.
+    /// Commits missing from a history that is being read again wait for it.
     pub fn show_commits(&mut self, scope: ChangeScope, hash: String, cx: &mut Context<Self>) {
         let wanted = Wanted { scope, hash };
-        match self.timeline.history {
-            Some(_) => self.show_wanted(wanted, cx),
-            None => self.timeline.wanted = Some(wanted),
+        let known = self.timeline.history.is_some() && !self.reading_history();
+        match known || self.lists(&wanted.scope) {
+            true => self.show_wanted(wanted, cx),
+            false => self.timeline.wanted = Some(wanted),
         }
     }
 
@@ -734,9 +738,17 @@ impl ChangesView {
             .is_some_and(|shown| shown.chosen() != Chosen::Elsewhere)
     }
 
-    /// Whether a history was read, so [`Self::lists`] knows.
+    /// Whether a history was read and isn't being read again, so
+    /// [`Self::lists`] knows.
     pub fn knows_commits(&self, worktree: &WorktreeRef) -> bool {
-        self.worktree.as_ref() == Some(worktree) && self.timeline.history.is_some()
+        self.worktree.as_ref() == Some(worktree)
+            && self.timeline.history.is_some()
+            && !self.reading_history()
+    }
+
+    /// The history is asked for, or about to be.
+    fn reading_history(&self) -> bool {
+        self.timeline.req.is_some() || self.acting.history_due()
     }
 }
 

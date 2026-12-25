@@ -16,7 +16,7 @@ Each worktree holds its own tabs, agents, and terminals, and displays its branch
 
 Linked worktrees with no agent, terminal or tab open are folded under a line such as **4 quiet worktrees** at the end of their project. Click it to show or hide them. Worktrees whose agents are all archived or snoozed go there too. The line also says how many of them have uncommitted changes. A quiet worktree shows while you have it open, and moves back out when you start an agent or terminal in it. The main checkout always shows.
 
-A worktree with no tabs open shows where its branch stands, its latest past sessions and its commits. Click a session to continue it, or **Show all** to see the rest in [History](/profiles-and-history/#history-browser). Sessions that ran elsewhere but mention the worktree's path come last, with the name of the worktree they ran in.
+A worktree with no tabs open shows where its branch stands, its latest past sessions and its commits. Click a session to continue it, or **Show all** to see the rest in [History](/profiles-and-history/#history-browser). Sessions that ran elsewhere but mention the worktree's path come last, with the name of the worktree they ran in. Click a commit to see its changes in the changes panel.
 
 ![Focused project in the sidebar showing worktrees, branches, PR status, and active sessions](../../assets/screenshots/sidebar-worktrees-narrow.png)
 
