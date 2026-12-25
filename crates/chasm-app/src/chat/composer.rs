@@ -662,7 +662,7 @@ impl ChatView {
         cx.notify();
     }
 
-    fn close_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
         let menu = &mut self.completing;
         menu.searching = None;
         menu.answered = None;
@@ -1029,7 +1029,15 @@ impl ChatView {
             let query = menu.trigger.as_ref().map_or("", |t| t.query.as_str());
             // What the composer's send key does with the command as typed.
             let send = keymap::prompt_keys(cx).primary;
+            let refused = side_chat::requested(self.editor.read(cx).text())
+                .and_then(|_| self.no_side_chat_here());
             let (title, hint) = match kind {
+                Kind::Command if let Some(why) = refused => (
+                    div()
+                        .debug_selector(|| "side-chat-refused".to_owned())
+                        .child(why),
+                    format!("/{query} isn't sent to {harness}"),
+                ),
                 // A list on its way can't rule out what was typed.
                 Kind::Command if self.live_ref(cx).is_some_and(|l| l.commands_pending()) => (
                     div()

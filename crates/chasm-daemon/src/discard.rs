@@ -7,8 +7,8 @@
 //! history), a fork, a handover or a new worktree, is a session the user
 //! asked for, and is kept as any other.
 //!
-//! A side chat is discardable too: closing one never sent anything
-//! deletes it.
+//! A side chat is discardable too: closing one never sent anything, as
+//! one opened without a question is until its first prompt, deletes it.
 //!
 //! A discardable session is [untouched](untouched) while it has no run
 //! and no prompt, stands for no other conversation (a resume, fork,
@@ -119,10 +119,12 @@ fn discard_picked(
 ) -> rusqlite::Result<Vec<SessionId>> {
     let ids = tx
         .prepare(
+            // Side chats first: a blank session is used while it has one.
             "SELECT s.session_id FROM sessions s
              WHERE (s.discardable = 1 OR s.side_chat_of IS NOT NULL)
                AND NOT EXISTS (SELECT 1 FROM dispositions d
-                               WHERE d.session_id = s.session_id AND d.kind = 'snoozed')",
+                               WHERE d.session_id = s.session_id AND d.kind = 'snoozed')
+             ORDER BY s.side_chat_of IS NULL",
         )?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -262,6 +264,21 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    /// A blank tab whose side chat was never used either goes with it.
+    #[test]
+    fn a_blank_parent_goes_with_its_blank_side_chat() {
+        let (_tmp, mut db) = seeded();
+        mark(&db, PARENT.parse().unwrap()).unwrap();
+        assert!(!untouched(&db, PARENT).unwrap(), "it has a side chat");
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            discard_all(&tx).unwrap(),
+            [SIDE.parse().unwrap(), PARENT.parse().unwrap()]
+        );
+        tx.commit().unwrap();
+        assert!(sessions(&db).is_empty());
     }
 
     /// A draft, a prompt or a run makes a side chat used.

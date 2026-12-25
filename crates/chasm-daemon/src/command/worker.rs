@@ -136,6 +136,12 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if let (Some(undone), Some(session)) = (fx.undone, &session) {
         crate::rewind::undone(shared, session, undone);
     }
+    // Ahead of its first run.
+    if fx.reseeded
+        && let Some(session) = &session
+    {
+        shared.engine().rewound(session);
+    }
     if fx.poke
         && let Some(session) = &session
     {

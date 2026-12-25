@@ -127,9 +127,10 @@ impl Shell {
         }
     }
 
-    /// Asks chasmd for a side chat of `parent` asking `asked`'s question,
-    /// and shows it once placed. Refused, the question goes back in
-    /// `chat`'s draft, and the reason shows as `parent`'s notice.
+    /// Asks chasmd for the side chat of `parent` that `asked` wants, and
+    /// shows it once placed, with the attachments it takes from `parent`'s
+    /// draft. Refused, the command goes back in `chat`'s draft, and the
+    /// reason shows as `parent`'s notice.
     pub(super) fn start_side_chat(
         &mut self,
         parent: SessionId,
@@ -144,6 +145,7 @@ impl Shell {
         let sent =
             Actions::global(cx).update(cx, |a, cx| a.act(Busy::SideChat(parent), action, cx));
         let (draft, chat) = (asked.draft.clone(), chat.downgrade());
+        let attachments = asked.attachments.clone();
         let Some(id) = sent else {
             chat.update(cx, |c, cx| c.restore_side_chat_draft(&draft, cx))
                 .ok();
@@ -176,13 +178,21 @@ impl Shell {
                         });
                     }
                 }
-                this.side_chat_placed(&result, cx);
+                if let Some(side) = this.side_chat_placed(&result, cx) {
+                    Actions::global(cx).update(cx, |a, cx| {
+                        a.move_attachments(parent, side, &attachments, cx)
+                    });
+                }
             });
         });
     }
 
-    /// Shows the side chat chasmd placed, as `result` says.
-    fn side_chat_placed(&mut self, result: &ActResult, cx: &mut Context<Self>) {
+    /// Shows the side chat chasmd placed, as `result` says; which it is.
+    fn side_chat_placed(
+        &mut self,
+        result: &ActResult,
+        cx: &mut Context<Self>,
+    ) -> Option<SessionId> {
         let ActResult::Done {
             created:
                 Some(Created::Placed {
@@ -192,7 +202,7 @@ impl Shell {
             ..
         } = result
         else {
-            return;
+            return None;
         };
         let session = *session;
         self.closed_side_chats.forget(session);
@@ -205,6 +215,7 @@ impl Shell {
         }
         // Otherwise its pane isn't in the layout yet: chasmd selects it there,
         // and showing it from here would open it in a tab of its own.
+        Some(session)
     }
 
     /// Shows `session`, a side chat whose pane was closed, beside its
@@ -411,7 +422,7 @@ pub(super) mod tests {
             last_acted(cx, start).expect("a side chat asked for")
         };
         let (sent, action) = ask("/side and this?", cx);
-        let question = "and this?".to_owned();
+        let question = Some("and this?".to_owned());
         assert_eq!(
             action,
             Action::StartSideChat {
@@ -438,7 +449,7 @@ pub(super) mod tests {
         assert_eq!(draft(cx, parent), "", "taken, it stays out of the draft");
 
         let (sent, action) = ask("/btw why is it so?", cx);
-        let question = "why is it so?".to_owned();
+        let question = Some("why is it so?".to_owned());
         assert_eq!(
             action,
             Action::StartSideChat {
@@ -453,6 +464,91 @@ pub(super) mod tests {
             "/btw why is it so?",
             "refused, it comes back"
         );
+    }
+
+    #[gpui::test]
+    fn side_alone_moves_the_attachments_to_the_side_chat_once_it_is_placed(
+        cx: &mut TestAppContext,
+    ) {
+        use chasm_model::Attachment;
+        let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, 1);
+        let (parent, side): (SessionId, SessionId) = (id(PARENT), id(OPEN));
+        let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).composer_focus(cx).expect("an active chat");
+            window.focus(&focus, cx);
+        });
+        let image = |n: char| Attachment::Image {
+            blob: chasm_model::BlobId::try_from(n.to_string().repeat(64)).unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 1,
+            name: None,
+            layout: None,
+            callouts: None,
+        };
+        let attach = |session, list: Vec<Attachment>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                Actions::global(cx).update(cx, |a, cx| a.set_attachments(session, list, cx))
+            });
+        };
+        let attached = |session, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                (Actions::global(cx).read(cx).draft(session))
+                    .map(|d| d.attachments().to_vec())
+                    .unwrap_or_default()
+            })
+        };
+        attach(side, vec![image('a')], cx);
+        attach(parent, vec![image('b')], cx);
+        let start = |a: &Action| matches!(a, Action::StartSideChat { .. });
+        let ask = |cx: &mut VisualTestContext| {
+            cx.simulate_input("/side");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            last_acted(cx, start).expect("a side chat asked for")
+        };
+        let (sent, action) = ask(cx);
+        assert_eq!(
+            action,
+            Action::StartSideChat {
+                session: parent,
+                question: None
+            }
+        );
+        let reason = Rejection::Unsupported {};
+        ack(cx, sent, ActResult::Rejected { reason });
+        assert_eq!(draft(cx, parent), "/side", "refused, it comes back");
+        assert_eq!(attached(parent, cx), [image('b')]);
+
+        chat.update(cx, |chat, cx| {
+            chat.composer_editor()
+                .clone()
+                .update(cx, |e, cx| e.set_text("", cx))
+        });
+        cx.run_until_parked();
+        let (sent, _) = ask(cx);
+        let created = Some(Created::Placed {
+            row: None,
+            window: id(50),
+            pane: id(2),
+            resource: Placed::Agent { session: side },
+        });
+        // One attached meanwhile stays.
+        attach(parent, vec![image('b'), image('c')], cx);
+        ack(
+            cx,
+            sent,
+            ActResult::Done {
+                created,
+                draft_rev: None,
+            },
+        );
+        assert_eq!(attached(side, cx), [image('a'), image('b')]);
+        assert_eq!(attached(parent, cx), [image('c')]);
+        let select = |a: &Action| matches!(a, Action::Layout(LayoutAction::SelectPane { pane, .. }) if *pane == id(2));
+        assert!(last_acted(cx, select).is_some(), "its pane is shown");
     }
 
     #[gpui::test]

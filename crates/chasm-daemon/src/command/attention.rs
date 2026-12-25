@@ -6,6 +6,7 @@ use chasm_model::{GoalChange, GoalStatus};
 pub(super) fn decide(
     env: Env<'_>,
     fx: &mut Effects,
+    prepared: Prepared,
     action: &Action,
 ) -> rusqlite::Result<ActResult> {
     let Env {
@@ -148,6 +149,9 @@ pub(super) fn decide(
                     return Ok(rejected(Rejection::UnsupportedRequest {}));
                 }
                 if let Err(reason) = startable_now(tx, env.config, &session)? {
+                    return Ok(rejected(reason));
+                }
+                if let Err(reason) = composer::begin_side_chat(tx, fx, &session, prepared.begins)? {
                     return Ok(rejected(reason));
                 }
                 queue_goal(tx, now, action_id, &session, &format!("/goal {objective}"))?;

@@ -665,7 +665,7 @@ fn a_side_chat_follows_its_chat() {
     note_dir(&fx, &mut app, id);
     let side = match app.act(Action::StartSideChat {
         session: id,
-        question: "done".into(),
+        question: Some("done".into()),
     }) {
         ActResult::Done {
             created:

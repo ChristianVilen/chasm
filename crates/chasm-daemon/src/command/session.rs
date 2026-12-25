@@ -151,24 +151,23 @@ pub(super) fn decide(
                 let shown = crate::side_chat::start(
                     tx,
                     *parent,
-                    question,
+                    question.as_deref(),
                     allocated,
                     &start,
                     owner.as_ref(),
                     action_id,
                     now,
                 )?;
-                if shown.is_ok() {
+                if shown.is_ok() && question.is_some() {
                     fx.side_chat = Some(session);
                 }
-                placed(shown, session)
+                placed(shown)
             }
             Err(reason) => rejected(reason),
         },
-        Action::ReopenSideChat { session } => placed(
-            crate::side_chat::reopen(tx, *session, owner.as_ref())?,
-            *session,
-        ),
+        Action::ReopenSideChat { session } => {
+            placed(crate::side_chat::reopen(tx, *session, owner.as_ref())?)
+        }
         Action::HandOver {
             session: source,
             to,
@@ -832,6 +831,9 @@ pub(super) fn archive(
     if disposition::is_archived(tx, &session)? {
         return Ok(rejected(Rejection::Archived {}));
     }
+    // Its side chats go with it: with only unused ones, it is unused too.
+    fx.discarded
+        .extend(crate::side_chat::discard_unused(tx, id)?);
     if crate::discard::discard(tx, id)? {
         crate::layout::unbind_agent(tx, id)?;
         fx.discarded.push(id);
@@ -901,10 +903,10 @@ pub(super) fn restore(
     Ok(done())
 }
 
-/// The result of showing side chat `session` where `shown` says.
-fn placed(shown: Result<crate::side_chat::Shown, Rejection>, session: SessionId) -> ActResult {
+/// The result of showing the side chat `shown` names where it says.
+fn placed(shown: Result<crate::side_chat::Shown, Rejection>) -> ActResult {
     match shown {
-        Ok((window, pane)) => ActResult::Done {
+        Ok((session, (window, pane))) => ActResult::Done {
             created: Some(Created::Placed {
                 row: None,
                 window,

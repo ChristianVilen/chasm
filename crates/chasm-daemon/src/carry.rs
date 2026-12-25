@@ -19,7 +19,7 @@
 //! One to a prompt that joined a running turn continues the agent's
 //! session before that turn, and is owed the turn up to the prompt.
 //! With no rewind, a handed over session is owed the handover's, and a
-//! side chat the text made when it started ([`crate::side_chat`]).
+//! side chat the text made for its first prompt ([`crate::side_chat`]).
 
 use chasm_model::envelope::{EARLIER_CLOSE as CLOSE, EARLIER_CLOSE_ESCAPED, EARLIER_OPEN as OPEN};
 use chasm_model::{
@@ -60,7 +60,7 @@ pub(crate) enum Cause {
     Rewind { from: Option<ActionId> },
     /// Handed over from an agent of `from`.
     HandOver { from: Harness },
-    /// A side chat, owed the text made when it started: what it is, and
+    /// A side chat, owed the text made for its first prompt: what it is, and
     /// what its parent did that its agent doesn't have.
     SideChat,
 }
@@ -111,7 +111,7 @@ pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Option<Ow
 /// The text that gives `session`'s agent what `owed` says it is owed,
 /// within `budget` bytes; `None` when it doesn't fit. A rewound or handed
 /// over session's comes from its own timeline, a side chat's was made
-/// when it started.
+/// for its first prompt.
 pub(crate) fn render(
     shared: &crate::Shared,
     session: &str,

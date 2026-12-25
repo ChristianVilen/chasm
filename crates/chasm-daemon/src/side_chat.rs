@@ -14,20 +14,26 @@
 //!
 //! Its first prompt also carries the side chat's framing and a digest of
 //! what the parent did after that reply, the turn running included
-//! ([`context`]). The text is made when the side chat starts and kept on
-//! its `session_forks` row; [`crate::carry`] puts it ahead of the first
-//! prompt's own in what the agent gets, and the timeline shows only the
-//! question. Above the timeline is one [`Notice::SideChat`] ([`seed`]),
-//! not the parent's conversation.
+//! ([`context`]). The text is kept on the side chat's `session_forks` row;
+//! [`crate::carry`] puts it ahead of the first prompt's own in what the
+//! agent gets, and the timeline shows only the question. Above the
+//! timeline is one [`Notice::SideChat`] ([`seed`]), not the parent's
+//! conversation.
+//!
+//! Where it starts and that text are made as the first prompt is sent:
+//! with the question a side chat starts with ([`prepare`]), else with the
+//! first `Send` or goal ([`begin`]). A side chat waiting for one
+//! ([`waits_for`]) has only its seed, however long the parent works on.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chasm_model::{
-    ActionId, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, PaneId, ScopeId, SessionId,
-    TurnId, TurnState, WindowId,
+    ActionId, Attachment, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, PaneId, ScopeId,
+    SessionId, TurnId, TurnState, WindowId,
 };
+use chasm_protocol::layout::Binding;
 use chasm_protocol::{Action, Created, Rejection, WorktreeRef};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -330,17 +336,18 @@ pub(crate) struct Context {
     pub resume_at: String,
     /// What the side chat shows above its own timeline.
     pub seed: Item,
-    /// What its first prompt carries ahead of the question.
-    pub text: String,
+    /// What its first prompt carries ahead of the question; `None` while
+    /// it waits for one.
+    pub text: Option<String>,
 }
 
 /// What a side chat of `parent` starts from, as the parent is now, to
-/// be asked `question`. `placeable` is whether the parent belongs to a
-/// worktree to place the side chat in.
+/// be asked `question`, or to wait for its first prompt. `placeable` is
+/// whether the parent belongs to a worktree to place the side chat in.
 pub(crate) fn prepare(
     shared: &Shared,
     parent: SessionId,
-    question: &str,
+    question: Option<&str>,
     placeable: bool,
 ) -> Result<Start, Rejection> {
     let session = parent.to_string();
@@ -373,7 +380,71 @@ pub(crate) fn prepare(
         return Err(Rejection::Unsupported {});
     }
     let profile = crate::profile::of_session_now(shared, &session).map_err(cannot)?;
-    let driver = crate::harness::startable(harness, &profile).map_err(Rejection::from)?;
+    crate::harness::startable(harness, &profile).map_err(Rejection::from)?;
+    let budget = question.map(|q| crate::scheduler::carry_budget(0, q));
+    let context = continued(shared, parent, harness, &profile, budget)?;
+    Ok(Start {
+        cwd,
+        profile,
+        harness,
+        ask_approvals,
+        context,
+    })
+}
+
+/// The parent of side chat `session` while it waits for its first prompt;
+/// `None` for any other session.
+pub(crate) fn waits_for(db: &Connection, session: &str) -> rusqlite::Result<Option<SessionId>> {
+    let parent: Option<String> = db
+        .query_row(
+            "SELECT side_chat_of FROM sessions WHERE session_id = ?1 \
+             AND side_chat_of IS NOT NULL AND current_run IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1) \
+             AND EXISTS (SELECT 1 FROM session_forks WHERE session_id = ?1)",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(parent.and_then(|p| p.parse().ok()))
+}
+
+/// What side chat `session` starts from, as its parent is now, when `text`
+/// with `attachments` is its first prompt; `None` for a session that isn't
+/// a side chat waiting for one.
+pub(crate) fn begin(
+    shared: &Shared,
+    session: SessionId,
+    text: &str,
+    attachments: &[Attachment],
+) -> Result<Option<Context>, Rejection> {
+    let id = session.to_string();
+    let internal = |e: rusqlite::Error| Rejection::Internal {
+        message: e.to_string(),
+    };
+    let Some(parent) = waits_for(&shared.db(), &id).map_err(internal)? else {
+        return Ok(None);
+    };
+    let harness = crate::harness::session_harness(&shared.db(), &id).map_err(internal)?;
+    let profile = crate::profile::of_session_now(shared, &id)
+        .map_err(|reason| Rejection::HarnessUnavailable { harness, reason })?;
+    let bytes = crate::scheduler::attachment_bytes(text, attachments);
+    let budget = crate::scheduler::carry_budget(bytes, text);
+    continued(shared, parent, harness, &profile, Some(budget)).map(Some)
+}
+
+/// How a side chat of `harness` in `profile` continues `parent` as it is
+/// now, its first prompt leaving `budget` bytes for the text it carries.
+/// Without one it waits for that prompt: it has its seed alone, and
+/// nothing of the agent's is looked at.
+fn continued(
+    shared: &Shared,
+    parent: SessionId,
+    harness: Harness,
+    profile: &crate::profile::Profile,
+    budget: Option<usize>,
+) -> Result<Context, Rejection> {
+    let session = parent.to_string();
+    let internal = |message: String| Rejection::Internal { message };
     // Read before the turn's state, so a turn that starts in between has
     // none of its items here to be taken as finished.
     let items = crate::fork::timeline(shared, &session)?;
@@ -385,12 +456,28 @@ pub(crate) fn prepare(
         Some(crate::rewind::Continue::Afresh) => None,
         None => live.provider_session.clone(),
     };
+    // The parent may have changed agent or profile since the side chat
+    // opened: its agent session is then none this one's agent can fork.
+    let same = crate::harness::session_harness(&shared.db(), &session)
+        .map_err(|e| internal(e.to_string()))?
+        == harness
+        && crate::profile::of_session_now(shared, &session).is_ok_and(|p| p.id == profile.id);
+    let provider = provider.filter(|_| same);
     let running = match &live.turn {
         TurnState::Running { turn, .. } => Some(*turn),
         TurnState::Idle {} => None,
     };
     let mid_turn = running.is_some() || !live.open_requests.is_empty();
     let mut point = point(harness, &items, running, provider.is_some());
+    let title = crate::command::shown_title(&shared.db(), &session, &live);
+    let Some(budget) = budget else {
+        return Ok(Context {
+            provider: None,
+            resume_at: String::new(),
+            seed: seed(parent, title, mid_turn, &point),
+            text: None,
+        });
+    };
     // As `session_forks.resume_at` holds it.
     let fork_at = |point: &Point| match point {
         Point::Reply { at, .. } => Some(at.clone()),
@@ -399,7 +486,13 @@ pub(crate) fn prepare(
     };
     // One the agent can't fork there carries the conversation instead.
     if let (Some(at), Some(native)) = (fork_at(&point), &provider)
-        && let Err(e) = driver.fork_check(shared, &profile, &session, native, ForkAt::stored(&at))
+        && let Err(e) = crate::harness::driver(harness).fork_check(
+            shared,
+            profile,
+            &session,
+            native,
+            ForkAt::stored(&at),
+        )
     {
         eprintln!("chasmd: side chat of {session} starts afresh: {e}");
         point = point.afresh();
@@ -409,25 +502,73 @@ pub(crate) fn prepare(
     let paste = |long: crate::attach::Long<'_>| {
         crate::attach::whole(&shared.paths, long, carry::PASTE_BYTES)
     };
-    // What the scheduler lets the first prompt carry: more would be left
-    // owed to a later prompt.
-    let budget = crate::scheduler::carry_budget(0, question);
+    // More than the scheduler lets the first prompt carry would be left
+    // owed to a later one.
     let text = context(&items, &point, &paste, budget).ok_or_else(|| Rejection::BadAttachment {
         reason: "the question is too long to start a side chat with".into(),
     })?;
-    let title = crate::command::shown_title(&shared.db(), &session, &live);
-    Ok(Start {
-        cwd,
-        profile,
-        harness,
-        ask_approvals,
-        context: Context {
-            provider,
-            resume_at: resume_at.unwrap_or_default(),
-            seed: seed(parent, title, mid_turn, &point),
-            text,
-        },
+    Ok(Context {
+        provider,
+        resume_at: resume_at.unwrap_or_default(),
+        seed: seed(parent, title, mid_turn, &point),
+        text: Some(text),
     })
+}
+
+/// Gives side chat `session` what it starts from, its first prompt being
+/// queued in `tx`, unless another was meanwhile. Whether its seed changed,
+/// and so what its timeline shows.
+pub(crate) fn record_begun(
+    tx: &Connection,
+    session: &str,
+    start: &Context,
+) -> rusqlite::Result<bool> {
+    if waits_for(tx, session)?.is_none() {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
+        params![start.provider, session],
+    )?;
+    tx.execute(
+        "UPDATE session_forks SET resume_at = ?1, carry_text = ?2 WHERE session_id = ?3",
+        params![start.resume_at, start.text, session],
+    )?;
+    let shown = crate::fork::seed(tx, session).ok().flatten();
+    if shown.is_some_and(|s| s.iter().map(|i| &i.body).eq([&start.seed.body])) {
+        return Ok(false);
+    }
+    let items = serde_json::to_string(&[&start.seed]).expect("items encode");
+    tx.execute(
+        "UPDATE session_forks SET items = ?1 WHERE session_id = ?2",
+        params![items, session],
+    )?;
+    Ok(true)
+}
+
+/// The newest side chat of `parent` that waits for its first prompt and
+/// has a pane in `owner`.
+fn open_waiting(
+    db: &Connection,
+    parent: SessionId,
+    owner: &WorktreeRef,
+) -> rusqlite::Result<Option<SessionId>> {
+    let shown: Vec<SessionId> = crate::layout::layouts(db)?
+        .iter()
+        .filter(|l| l.worktree == *owner)
+        .flat_map(|l| l.bindings().into_iter().cloned().collect::<Vec<_>>())
+        .filter_map(|b| match b {
+            Binding::Agent { session } => Some(session),
+            Binding::Terminal { .. } => None,
+        })
+        .collect();
+    let mut newest = None;
+    for session in shown {
+        if waits_for(db, &session.to_string())? == Some(parent) {
+            newest = newest.max(Some(session));
+        }
+    }
+    Ok(newest)
 }
 
 /// Records `start` as side chat `session`'s of `parent`, made by `action`
@@ -539,20 +680,23 @@ pub(crate) fn retry_first(shared: &Shared, session: &str, run: &str) -> Result<(
         .map_err(|e| e.to_string())
 }
 
-/// Where a side chat's pane is: its window and pane.
-pub(crate) type Shown = (WindowId, PaneId);
+/// The side chat [`start`] or [`reopen`] shows, and where its pane is: its
+/// window and pane.
+pub(crate) type Shown = (SessionId, (WindowId, PaneId));
 
 /// Starts side chat `session` of `parent`, allocated in `cwd` and
 /// `profile` and starting as `start`, by `action` in `tx`: its row, with
 /// the parent's choices, what it starts from, `question` queued as its
-/// first prompt, and its pane beside the parent's in `owner`, the
-/// parent's worktree. A rejection may leave rows written: the caller
+/// first prompt if there is one, and its pane beside the parent's in
+/// `owner`, the parent's worktree. Without a question, one that already
+/// waits for its first prompt in a pane there is shown instead, and
+/// `session` isn't made. A rejection may leave rows written: the caller
 /// rolls them back.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
     tx: &Connection,
     parent: SessionId,
-    question: &str,
+    question: Option<&str>,
     (session, cwd, profile): crate::command::Allocated,
     start: &Start,
     owner: Option<&WorktreeRef>,
@@ -586,6 +730,13 @@ pub(crate) fn start(
     if let Some(reason) = reason {
         return Ok(Err(reason));
     }
+    let owner = owner.expect("checked above");
+    if question.is_none()
+        && let Some(open) = open_waiting(tx, parent, owner)?
+    {
+        let at = crate::layout::place_side_chat(tx, owner, parent, open)?;
+        return Ok(at.map(|at| (open, at)));
+    }
     crate::command::insert_session(
         tx,
         session,
@@ -601,20 +752,22 @@ pub(crate) fn start(
         params![id, session.to_string()],
     )?;
     record(tx, session, parent, &start.context, action)?;
-    crate::command::queue(
-        tx,
-        now,
-        crate::command::Prompt {
-            action_id: action,
-            session: &session.to_string(),
-            text: question,
-            attachments: &[],
-            mode: chasm_protocol::SendMode::Queue,
-            from: None,
-        },
-    )?;
-    let owner = owner.expect("checked above");
-    crate::layout::place_side_chat(tx, owner, parent, session)
+    if let Some(question) = question {
+        crate::command::queue(
+            tx,
+            now,
+            crate::command::Prompt {
+                action_id: action,
+                session: &session.to_string(),
+                text: question,
+                attachments: &[],
+                mode: chasm_protocol::SendMode::Queue,
+                from: None,
+            },
+        )?;
+    }
+    let at = crate::layout::place_side_chat(tx, owner, parent, session)?;
+    Ok(at.map(|at| (session, at)))
 }
 
 /// The parent of side chat `session`; `NotFound` for no session,
@@ -664,7 +817,9 @@ pub(crate) fn reopen(
         return Ok(Err(Rejection::Archived {}));
     }
     match owner {
-        Some(owner) => crate::layout::place_side_chat(tx, owner, parent, session),
+        Some(owner) => {
+            Ok(crate::layout::place_side_chat(tx, owner, parent, session)?.map(|at| (session, at)))
+        }
         None => Ok(Err(Rejection::NotPlaceable {})),
     }
 }
@@ -707,6 +862,25 @@ pub(crate) fn archive_with(
         out.archived.push(side);
     }
     Ok(out)
+}
+
+/// Discards `parent`'s side chats never used, with their panes; those it
+/// did.
+pub(crate) fn discard_unused(
+    tx: &Connection,
+    parent: SessionId,
+) -> rusqlite::Result<Vec<SessionId>> {
+    let mut gone = Vec::new();
+    for side in unarchived(tx, parent)? {
+        let Ok(side) = side.parse::<SessionId>() else {
+            continue;
+        };
+        if crate::discard::discard(tx, side)? {
+            crate::layout::unbind_agent(tx, side)?;
+            gone.push(side);
+        }
+    }
+    Ok(gone)
 }
 
 /// The side chats that follow their parent into the archive.
@@ -1374,7 +1548,7 @@ mod tests {
             provider: Some("native".into()),
             resume_at: "a1".into(),
             seed: seed(parent, Some("Parent".into()), true, &at),
-            text: ctx(&items, &at),
+            text: Some(ctx(&items, &at)),
         };
         let action: ActionId = "01JEB6Q9X1Y2Z3A4B5C6D7E8H5".parse().unwrap();
         record(&db, child, parent, &start, action).unwrap();
@@ -1386,7 +1560,7 @@ mod tests {
                 cause: Cause::SideChat,
             })
         );
-        assert_eq!(owed_text(&db, &id, action).unwrap(), Some(start.text));
+        assert_eq!(owed_text(&db, &id, action).unwrap(), start.text);
         assert_eq!(crate::carry::owed(&db, &parent.to_string()).unwrap(), None);
         let seeded = crate::fork::seed(&db, &id).unwrap().unwrap();
         assert_eq!(seeded, [start.seed]);
@@ -1482,7 +1656,7 @@ mod tests {
             provider: None,
             resume_at: String::new(),
             seed: seed(parent, None, false, &Point::None),
-            text: FRAMING.into(),
+            text: Some(FRAMING.into()),
         };
         let action = "01JEB6Q9X1Y2Z3A4B5C6D7E8H7".parse().unwrap();
         record(&db, child, parent, &start, action).unwrap();

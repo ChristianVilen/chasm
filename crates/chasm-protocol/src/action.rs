@@ -1038,9 +1038,17 @@ pub enum Action {
     /// and for a `session` that is itself a side chat; rejected too while
     /// `session` is archived or stepping through a rewind, or its directory
     /// is gone.
+    ///
+    /// Without a `question` the side chat waits for its first prompt, which
+    /// a `Send` gives it: no agent starts before, and it continues the
+    /// conversation, with the digest, as `session` is when that prompt is
+    /// sent. Until then it is discarded once closed without a draft, as a
+    /// new agent tab is. If one that waits already has a pane in
+    /// `session`'s worktree, that one is selected and answered with
+    /// instead of another being made.
     StartSideChat {
         session: SessionId,
-        question: String,
+        question: Option<String>,
     },
     /// Deletes `session`, a side chat, for good: its pane is closed, its
     /// run stopped (once a running turn has stopped, nothing more is sent

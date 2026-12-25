@@ -58,7 +58,11 @@ Use **Fork** from the Session menu or command palette to branch a conversation f
 
 When you have a quick tangent or question while an agent is working, or just don't want to pollute the main thread's context, type `/side <question>` (or `/btw <question>`) in the composer.
 
-Chasm opens a side chat right beside your main session so you can get an answer in parallel. Closing a side chat tucks it away without cluttering the sidebar, and you can reopen it later from the pane header or the **Reopen side chat** command.
+Chasm opens a side chat right beside your main session so you can get an answer in parallel. It knows the main session's conversation and what the agent there has done since.
+
+To write a longer prompt or attach images, send `/side` or `/btw` on its own. An empty side chat opens with the cursor in its composer, and anything attached to your draft moves there. It doesn't start an agent until you send the first prompt, and it picks up the main session as it is at that moment. If you close it without writing anything, it's gone.
+
+Closing a side chat you've used, or one with a draft, tucks it away without cluttering the sidebar, and you can reopen it later from the pane header or the **Reopen side chat** command.
 
 ### Image markup
 

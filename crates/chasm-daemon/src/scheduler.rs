@@ -1977,17 +1977,7 @@ fn prepare(
     }
     let attachments = crate::attach::from_json(&prompt.attachments);
     let mut content = crate::attach::content(&shared.paths, &prompt.text, &attachments);
-    let by_file = chasm_model::by_file(&prompt.text, &attachments);
-    let attachment_bytes: u64 = attachments
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !by_file.pasted.contains(i))
-        .filter_map(|(_, a)| {
-            a.sent()
-                .map(|(_, bytes)| bytes + crate::attach::note_bytes(a))
-        })
-        .sum();
-    let mut budget = carry_budget(attachment_bytes as usize, &prompt.text);
+    let mut budget = carry_budget(attachment_bytes(&prompt.text, &attachments), &prompt.text);
     // The user's message carries the watch findings up to when it was
     // sent, steer or not. A slash command, which must come first to be
     // one, or a prompt with no room for them leaves them to the next.
@@ -2020,7 +2010,7 @@ fn prepare(
     }
     let notes: Vec<i64> = owed_notes.iter().map(|n| n.id).collect();
     // An agent a rewind or handover started afresh gets the conversation
-    // first, and a side chat what it was owed when it started.
+    // first, and a side chat the text made for its first prompt.
     let owed = match turn.steer_only {
         true => None,
         false => crate::carry::owed(&shared.db(), session).map_err(|e| e.to_string())?,
@@ -2105,6 +2095,22 @@ fn compacts(harness: chasm_model::Harness, prompt: &Queued) -> bool {
         && prompt.user
         && !prompt.goal
         && harness.context_command(&prompt.text) == Some(chasm_model::ContextCommand::Compact)
+}
+
+/// The bytes `attachments` add to a prompt of `text`: those of the ones
+/// that go in it rather than by file.
+pub(crate) fn attachment_bytes(text: &str, attachments: &[chasm_model::Attachment]) -> usize {
+    let by_file = chasm_model::by_file(text, attachments);
+    let bytes: u64 = attachments
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !by_file.pasted.contains(i))
+        .filter_map(|(_, a)| {
+            a.sent()
+                .map(|(_, bytes)| bytes + crate::attach::note_bytes(a))
+        })
+        .sum();
+    bytes as usize
 }
 
 /// The bytes of owed conversation a prompt of `text` with

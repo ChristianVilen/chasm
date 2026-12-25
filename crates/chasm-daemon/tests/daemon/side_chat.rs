@@ -199,7 +199,7 @@ fn done(result: ActResult) {
 fn start(live: &Live, app: &mut App, parent: SessionId, question: &str) -> (SessionId, PaneId) {
     match app.act(Action::StartSideChat {
         session: parent,
-        question: question.into(),
+        question: Some(question.into()),
     }) {
         ActResult::Done {
             created:
@@ -211,6 +211,51 @@ fn start(live: &Live, app: &mut App, parent: SessionId, question: &str) -> (Sess
             ..
         } => (session, pane),
         other => panic!("{other:?}\n{}", live.log()),
+    }
+}
+
+/// Opens a side chat of `parent` that waits for its first prompt.
+fn open(live: &Live, app: &mut App, parent: SessionId) -> SessionId {
+    match app.act(Action::StartSideChat {
+        session: parent,
+        question: None,
+    }) {
+        ActResult::Done {
+            created:
+                Some(Created::Placed {
+                    resource: Placed::Agent { session },
+                    ..
+                }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    }
+}
+
+/// Closes the pane showing `session`.
+fn close_pane(app: &mut App, ws: TopicHandle, session: SessionId) {
+    app.wait("its pane", |app| layout_of(app, ws, session).is_some());
+    let layout = layout_of(app, ws, session).unwrap();
+    let (window, pane) = layout.find(&Binding::Agent { session }).unwrap();
+    done(app.act(Action::Layout(L::ClosePane {
+        target: LayoutTarget {
+            worktree: layout.worktree.clone(),
+            base_rev: Some(layout.rev),
+        },
+        window,
+        pane,
+    })));
+    app.wait("the pane to close", |app| {
+        layout_of(app, ws, session).is_none()
+    });
+}
+
+fn draft(session: SessionId, text: &str) -> Action {
+    Action::SetDraft {
+        session,
+        text: text.into(),
+        attachments: Vec::new(),
+        base_rev: chasm_protocol::DraftRev(0),
     }
 }
 
@@ -464,7 +509,7 @@ fn a_side_chat_starts_beside_its_running_parent_and_forks_its_last_reply() {
     assert_eq!(
         app.act(Action::StartSideChat {
             session: side,
-            question: "and?".into(),
+            question: Some("and?".into()),
         }),
         ActResult::Rejected {
             reason: Rejection::Unsupported {}
@@ -473,6 +518,176 @@ fn a_side_chat_starts_beside_its_running_parent_and_forks_its_last_reply() {
     assert_eq!((sessions(), dirs()), before);
     fs::write(&go, "").unwrap();
     wait_turn(&live, &parent_id, 2);
+}
+
+/// A side chat opened without a question runs nothing. Its first prompt,
+/// sent once the parent has finished the turn that ran as it opened, forks
+/// the parent at the reply of that turn, and carries nothing of it again.
+#[test]
+fn a_waiting_side_chat_starts_from_its_parent_as_its_first_prompt_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let go = dir.path().join("go");
+    let args = format!("--resume {SID} --fork-session --resume-session-at msg_2-u");
+    let parent_run = parent_script(&go).replace(
+        "### hang\n",
+        &(kept(
+            SID,
+            &format!(
+                r#"{{"type":"assistant","sessionId":"{SID}","timestamp":"2026-01-01T00:00:02Z","uuid":"msg_2-u","parentUuid":"{}"}}"#,
+                u(1)
+            ),
+        ) + "### hang\n"),
+    );
+    let side = side_script(FORKS[0], Some(&args), "zebra", None);
+    let live = Live::new(&[&parent_run, &side]);
+    let mut app = App::new(&live);
+    let ws = workspace(&mut app);
+    let cwd = project(&live);
+    let index = app.subscribe(Topic::Index {});
+    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
+    let parent_id = parent.to_string();
+    done(app.act(send(parent, "first")));
+    wait_turn(&live, &parent_id, 1);
+    done(app.act(send(parent, "second")));
+    wait_until("the parent's second turn to run", || {
+        running(&live, &parent_id)
+    });
+
+    let side = open(&live, &mut app, parent);
+    let side_id = side.to_string();
+    let names = [(parent, "P"), (side, "S")];
+    app.wait("the side chat's pane", |app| {
+        layout_of(app, ws, side).is_some()
+    });
+    assert_eq!(drawn(&app, ws, side, &names), ("[P | S]".to_owned(), true));
+    app.wait("its row", |app| app.summary(index, side).is_some());
+    assert_eq!(app.summary(index, side).unwrap().side_chat_of, Some(parent));
+    let mid_turn = |live: &Live| match live.timeline(&side_id).first().map(|(_, i)| &i.body) {
+        Some(ItemBody::Notice {
+            notice: Notice::SideChat { mid_turn, .. },
+        }) => *mid_turn,
+        other => panic!("{other:?}"),
+    };
+    assert!(mid_turn(&live));
+
+    // Asked for again, the one waiting is shown, and no other is made.
+    assert_eq!(open(&live, &mut app, parent), side);
+    let dirs = fs::read_dir(live.env.paths.data_dir.join("sessions"))
+        .unwrap()
+        .count();
+    assert_eq!(dirs, 2);
+
+    fs::write(&go, "").unwrap();
+    wait_turn(&live, &parent_id, 2);
+    assert_eq!(count(&live, "prompts", side), 0);
+    assert!(
+        !live.fake.path().join("record-1").exists(),
+        "no agent before the first prompt"
+    );
+
+    done(app.act(send(side, "why?")));
+    wait_turn(&live, &side_id, 1);
+    let blocks = claude_prompt(&live, &side_id);
+    let [carried, question] = &blocks[..] else {
+        panic!("{blocks:?}");
+    };
+    assert!(carried.starts_with("You are in a side chat"), "{carried}");
+    assert!(!carried.contains("second"), "{carried}");
+    assert_eq!(question, "why?");
+    assert!(!mid_turn(&live), "its notice says how the parent was then");
+    assert_eq!(user_texts(&live.timeline(&side_id)), ["why?"]);
+
+    // Used, it no longer stands in for a new one.
+    assert_ne!(open(&live, &mut app, parent), side);
+}
+
+/// The digest a waiting side chat's first prompt carries is of the turn
+/// running as it is sent, not as the side chat opened.
+#[test]
+fn a_waiting_side_chats_digest_is_made_with_its_first_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let go = dir.path().join("go");
+    let args = format!("--resume {SID} --fork-session --resume-session-at msg_1-u");
+    let side = side_script(FORKS[0], Some(&args), "zebra", None);
+    let live = Live::new(&[&parent_script(&go), &side]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
+    let parent_id = parent.to_string();
+    done(app.act(send(parent, "first")));
+    wait_turn(&live, &parent_id, 1);
+    let side = open(&live, &mut app, parent);
+    done(app.act(send(parent, "second")));
+    wait_until("the parent's second turn to run", || {
+        running(&live, &parent_id)
+    });
+    done(app.act(send(side, "why?")));
+    wait_turn(&live, &side.to_string(), 1);
+    let blocks = claude_prompt(&live, &side.to_string());
+    assert!(blocks[0].ends_with("- User: second"), "{blocks:?}");
+    fs::write(&go, "").unwrap();
+    wait_turn(&live, &parent_id, 2);
+}
+
+/// A side chat that waits for its first prompt goes with its pane, unless
+/// it has a draft: then it is kept to reopen, until its parent is archived.
+#[test]
+fn a_waiting_side_chat_leaves_nothing_but_a_draft() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let ws = workspace(&mut app);
+    let index = app.subscribe(Topic::Index {});
+    let cwd = project(&live);
+    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
+    let blank = open(&live, &mut app, parent);
+    app.wait("its row", |app| app.summary(index, blank).is_some());
+    close_pane(&mut app, ws, blank);
+    assert!(!exists(&live, blank));
+    assert_eq!(count(&live, "session_forks", blank), 0);
+    app.wait("its row to go", |app| app.summary(index, blank).is_none());
+    let dir = live.env.paths.data_dir.join("sessions");
+    assert!(!dir.join(blank.to_string()).exists());
+
+    let drafted = open(&live, &mut app, parent);
+    done(app.act(draft(drafted, "half a thought")));
+    // Shown, it is still the one to ask in.
+    assert_eq!(open(&live, &mut app, parent), drafted);
+    close_pane(&mut app, ws, drafted);
+    assert!(exists(&live, drafted));
+    // Closed, it isn't: another opens, and it can be shown again.
+    let second = open(&live, &mut app, parent);
+    assert_ne!(second, drafted);
+    done(app.act(Action::ReopenSideChat { session: drafted }));
+
+    // Archived with the parent, the draft's is kept and the blank one goes.
+    done(app.act(Action::Archive {
+        session: parent,
+        force: false,
+    }));
+    assert!(exists(&live, drafted));
+    assert!(!exists(&live, second));
+}
+
+/// A blank agent whose side chat was never used either goes with it when
+/// it is archived.
+#[test]
+fn a_blank_agent_with_a_waiting_side_chat_is_discarded_with_it() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
+    crate::support::wait_until("the parent", || exists(&live, parent));
+    live.env
+        .db()
+        .execute("UPDATE sessions SET discardable = 1", [])
+        .unwrap();
+    let side = open(&live, &mut app, parent);
+    done(app.act(Action::Archive {
+        session: parent,
+        force: false,
+    }));
+    assert!(!exists(&live, side));
+    assert!(!exists(&live, parent));
 }
 
 /// The text blocks of the first prompt chasm wrote to run `run` of
@@ -1217,7 +1432,7 @@ fn a_blank_question_or_a_loose_parent_starts_nothing() {
     for question in ["", "  \n\t "] {
         let result = app.act(Action::StartSideChat {
             session: placed,
-            question: question.into(),
+            question: Some(question.into()),
         });
         assert!(
             matches!(
@@ -1232,7 +1447,7 @@ fn a_blank_question_or_a_loose_parent_starts_nothing() {
     assert_eq!(
         app.act(Action::StartSideChat {
             session: loose,
-            question: "why?".into(),
+            question: Some("why?".into()),
         }),
         ActResult::Rejected {
             reason: Rejection::NotPlaceable {}

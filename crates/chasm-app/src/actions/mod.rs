@@ -342,6 +342,37 @@ impl Actions {
         cx.notify();
     }
 
+    /// Moves those of `moving` still in the draft of `from` to the end of
+    /// `to`'s, or leaves them all where they are, saying so, when they are
+    /// more than it takes.
+    pub fn move_attachments(
+        &mut self,
+        from: SessionId,
+        to: SessionId,
+        moving: &[Attachment],
+        cx: &mut Context<Self>,
+    ) {
+        let list = |a: &Self, session| {
+            (a.draft(session))
+                .map(|d| d.attachments().to_vec())
+                .unwrap_or_default()
+        };
+        let (moved, left): (Vec<_>, Vec<_>) =
+            (list(self, from).into_iter()).partition(|a| moving.contains(a));
+        if moved.is_empty() {
+            return;
+        }
+        let mut joined = list(self, to);
+        joined.extend(moved);
+        if joined.len() > MAX_ATTACHMENTS {
+            let text = format!("a prompt takes at most {MAX_ATTACHMENTS} attachments");
+            self.set_notice(from, format!("Couldn't move the attachments: {text}"), cx);
+            return;
+        }
+        self.set_attachments(to, joined, cx);
+        self.set_attachments(from, left, cx);
+    }
+
     /// Reads `files` into the attachment store off the main thread, then
     /// adds them to the session's draft after what earlier intakes add.
     pub fn import(

@@ -16,7 +16,12 @@ pub(super) fn decide(
         config,
         ..
     } = env;
-    let Prepared { owner, kind, .. } = prepared;
+    let Prepared {
+        owner,
+        begins,
+        kind,
+        ..
+    } = prepared;
     Ok(match action {
         Action::SetDraft {
             session,
@@ -189,6 +194,9 @@ pub(super) fn decide(
             {
                 remember_harness(tx, &owner.project, harness)?;
                 fx.projects = true;
+            }
+            if let Err(reason) = begin_side_chat(tx, fx, &session, begins)? {
+                return Ok(rejected(reason));
             }
             queue(
                 tx,
@@ -742,6 +750,24 @@ pub(super) fn queue_goal(
         [action.to_string()],
     )?;
     Ok(())
+}
+
+/// Gives `session` what `begins` says it starts from, if it is a side chat
+/// about to be queued its first prompt.
+pub(super) fn begin_side_chat(
+    tx: &Connection,
+    fx: &mut Effects,
+    session: &str,
+    begins: Result<Option<Box<crate::side_chat::Context>>, Rejection>,
+) -> rusqlite::Result<Result<(), Rejection>> {
+    let start = match begins {
+        Ok(start) => start,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    if let Some(start) = start {
+        fx.reseeded = crate::side_chat::record_begun(tx, session, &start)?;
+    }
+    Ok(Ok(()))
 }
 
 /// Records the newest finding there was when the user sent the prompt

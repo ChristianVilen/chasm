@@ -176,6 +176,9 @@ struct Effects {
     stops: Vec<(String, String)>,
     /// A side chat whose first prompt was queued: the scheduler looks at it.
     side_chat: Option<SessionId>,
+    /// What the action's session, a side chat, shows above its timeline
+    /// changed with its first prompt.
+    reseeded: bool,
     /// Side chats whose disposition changed with the action's session's.
     dispositions: Vec<SessionId>,
     /// A project's last harness changed.
@@ -284,7 +287,6 @@ fn unallocate(shared: &Shared, session: SessionId) {
 }
 
 /// What an action needs looked up or made before its transaction.
-#[derive(Default)]
 struct Prepared {
     /// The worktree it names, as git lists it.
     worktree: Option<terminal::Target>,
@@ -300,8 +302,25 @@ struct Prepared {
     default_modes: std::collections::BTreeMap<Harness, AgentMode>,
     /// The config in force, for the profiles sessions start in.
     config: std::sync::Arc<chasm_config::Config>,
+    /// What a side chat starts from, for the `Send` or `SetGoal` that is
+    /// its first prompt ([`crate::side_chat::begin`]).
+    begins: Result<Option<Box<crate::side_chat::Context>>, Rejection>,
     /// What only its own kind of action needs.
     kind: Prep,
+}
+
+impl Default for Prepared {
+    fn default() -> Self {
+        Self {
+            worktree: None,
+            owner: None,
+            resuming: false,
+            default_modes: Default::default(),
+            config: Default::default(),
+            begins: Ok(None),
+            kind: Prep::None,
+        }
+    }
 }
 
 /// What a session-creating action allocated, with what it carries on from.
@@ -487,11 +506,20 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                     .map(|()| attach::content(&shared.paths, text, attachments))
                     .map_err(|reason| Rejection::BadAttachment { reason }),
             );
+            prepared.begins = crate::side_chat::begin(shared, *session, text, attachments)
+                .map(|context| context.map(Box::new));
             // A session's first prompt makes its harness the project's last
             // used; git is asked only for that one.
             if !prompted(&shared.db(), &session.to_string()).map_err(|e| e.to_string())? {
                 prepared.owner = crate::layout::owner_of(shared, *session)?;
             }
+        }
+        Action::SetGoal {
+            session,
+            change: chasm_model::GoalChange::Set { objective },
+        } => {
+            prepared.begins = crate::side_chat::begin(shared, *session, objective, &[])
+                .map(|context| context.map(Box::new));
         }
         Action::NewSession {
             cwd,
@@ -587,7 +615,7 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         }
         Action::StartSideChat { session, question } => {
             // Before anything is read, forked or allocated.
-            if question.trim().is_empty() {
+            if question.as_ref().is_some_and(|q| q.trim().is_empty()) {
                 prepared.kind = Prep::StartSideChat(Box::new(Err(Rejection::CannotFork {
                     reason: "the question is empty".into(),
                 })));
@@ -596,8 +624,12 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             prepared.owner = crate::layout::owner_of(shared, *session)?;
             let placeable = prepared.owner.is_some();
             prepared.kind = Prep::StartSideChat(Box::new(
-                match crate::side_chat::prepare(shared, *session, question, placeable) {
-                    Ok(start) => fits(shared, action_id, start.harness, &start.profile, question)
+                match crate::side_chat::prepare(shared, *session, question.as_deref(), placeable) {
+                    Ok(start) => question
+                        .as_deref()
+                        .map_or(Ok(()), |question| {
+                            fits(shared, action_id, start.harness, &start.profile, question)
+                        })
                         .and_then(|()| allocate(shared, &start.cwd, &start.profile))
                         .map(|allocated| (allocated, start)),
                     Err(reason) => Err(reason),
@@ -1706,7 +1738,7 @@ fn decide(
         | Action::SetGoal { .. }
         | Action::Snooze { .. }
         | Action::Wake { .. }
-        | Action::UndoSnooze { .. } => attention::decide(env, fx, action)?,
+        | Action::UndoSnooze { .. } => attention::decide(env, fx, prepared, action)?,
     })
 }
 

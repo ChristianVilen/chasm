@@ -183,10 +183,11 @@ enum Command {
     },
     /// Start a side chat of the session and ask it QUESTION: a session
     /// beside it that continues its conversation up to its last finished
-    /// reply, placed beside its pane and selected
+    /// reply, placed beside its pane and selected. Without QUESTION it
+    /// waits for its first prompt
     StartSideChat {
         session: SessionId,
-        question: String,
+        question: Option<String>,
     },
     /// Delete a side chat for good: its pane, run, rows and its own
     /// transcripts (to the Trash)
