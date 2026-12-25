@@ -790,11 +790,11 @@ impl Render for UsageTip {
             .px(style::space::S12)
             .pb(style::r(11.))
             .rounded(style::radius::R8)
-            .floats()
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())
             .shadow(vec![chasm_ui::shadow(style::shadow().into(), 12., 32., 0.)])
+            .floats()
             .ty(style::ty::LABEL)
             .text_color(style::muted())
             .child(

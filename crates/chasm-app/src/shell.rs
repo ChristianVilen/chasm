@@ -4159,6 +4159,13 @@ impl Shell {
             || self.github.is_some()
     }
 
+    /// Whether an overlay hides the panes, or dims all of the window: a
+    /// sheet, the chooser, the popup or the cover of a window that is
+    /// restarting. The others leave what they aren't over in view.
+    fn dims_window(&self) -> bool {
+        self.modal_open() || self.restart_covered
+    }
+
     /// Whether the sidebar's hover cards and the peek must stay hidden:
     /// [`Self::covered`], or the chooser.
     fn sidebar_covered(&self) -> bool {
@@ -5081,7 +5088,7 @@ impl Shell {
             None => pane,
         };
         let toasts = self.toast_stack(window, cx);
-        let (pane, toasts) = self.browser_split(pane, toasts, !resources.is_empty(), cx);
+        let (pane, toasts) = self.browser_split(pane, toasts, cx);
         let menu_commands = !self.overlays_panes() && !self.prefix.is_armed();
         let has_session = self.shown_agent().is_ok() || !self.chosen.ids().is_empty();
         self.drag

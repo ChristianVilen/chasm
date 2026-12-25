@@ -2506,10 +2506,10 @@ impl Render for TaskTip {
             .px(style::space::S8)
             .py(style::space::S6)
             .rounded(style::radius::R6)
-            .floats()
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())
+            .floats()
             .when_some(self.command.as_deref(), |d, c| {
                 let mut shown: String = c.lines().take(TIP_LINES).collect::<Vec<_>>().join("\n");
                 if c.lines().count() > TIP_LINES {

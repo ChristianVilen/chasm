@@ -148,14 +148,15 @@ impl Host {
     }
 
     /// Lays the page out at `r`'s size, drawn at the window's scale, and
-    /// gives it the keys if its handle has GPUI's in the active window.
-    pub fn show(&self, r: Rect, window: &Window) {
+    /// gives it the keys if it takes `input` and its handle has GPUI's in
+    /// the active window.
+    pub fn show(&self, r: Rect, input: bool, window: &Window) {
         let side = |p: Pixels| f32::from(p).round().max(1.) as u32;
         let scale = window.scale_factor();
         self.engine
             .show(side(r.size.width), side(r.size.height), scale);
         self.shown.set(true);
-        self.set_keys(window.is_window_active() && self.focus.is_focused(window));
+        self.set_keys(input && window.is_window_active() && self.focus.is_focused(window));
     }
 
     /// Stops the page painting and lets go of what it held: its buttons,
@@ -177,6 +178,11 @@ impl Host {
             // A window being updated rejoins the app's window list after dispatch.
             cx.defer(move |cx| cx.drop_image(frame, None));
         }
+    }
+
+    #[cfg(test)]
+    pub fn shown(&self) -> bool {
+        self.shown.get()
     }
 
     pub fn return_focus(&self) {
@@ -323,10 +329,10 @@ fn keys(m: gpui::Modifiers) -> Modifiers {
 }
 
 impl Browser {
-    /// Whether the page takes input: live, loaded or not, in view, and
-    /// not waiting for its dialog.
+    /// Whether the page takes input: live, loaded or not, with no overlay
+    /// that has it, and not waiting for its dialog.
     fn page_live(&self) -> bool {
-        matches!(self.mode, Mode::Live) && !self.covered.get() && self.dialog.is_none()
+        matches!(self.mode, Mode::Live) && self.takes_input() && self.dialog.is_none()
     }
 
     /// The live page, as its newest frame shows it. A press on it gives
@@ -435,7 +441,7 @@ impl Browser {
 
     fn page_pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The page waits for its dialog, which keeps the keys.
-        if self.dialog.is_some() && !self.covered.get() {
+        if self.dialog.is_some() && self.takes_input() {
             window.prevent_default();
             return self.focus_dialog(window, cx);
         }

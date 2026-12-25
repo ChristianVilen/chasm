@@ -4,10 +4,11 @@
 //! be drawn under it.
 //!
 //! Each floating layer has a mark filling it ([`Floats::floats`], or
-//! [`mark`] for a square one), which notes its bounds and corners as the
-//! frame lays out. The host calls [`begin_frame`] before the window's root
+//! [`mark`] for a square one), which notes its bounds, corners and shadow
+//! as the frame lays out. The host calls [`begin_frame`] before the window's root
 //! renders; a native view asks [`holes`] for the layers over it once every
-//! layer of the frame is placed, as in its own paint.
+//! layer of the frame is placed, as in its own paint. The view hides the
+//! part of a layer's shadow that falls on it, so it draws that itself.
 //!
 //! A mark in a view drawn from GPUI's cache isn't laid out again, so a
 //! view cached by [`cached`] renders afresh while the last frame had a
@@ -17,16 +18,38 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use gpui::{
-    AbsoluteLength, AnyElement, AnyView, App, Bounds, Pixels, StyleRefinement, Window, WindowId,
-    canvas, prelude::*,
+    AbsoluteLength, AnyElement, AnyView, App, Bounds, BoxShadow, Pixels, StyleRefinement, Window,
+    WindowId, canvas, prelude::*,
 };
 
 /// A floating layer over a native view: its bounds, relative to the
-/// view's origin, and how round its corners are.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// view's origin, how round its corners are, and its shadows. One beside
+/// the view is over it too if its shadow is.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hole {
     pub bounds: Bounds<Pixels>,
     pub radius: Pixels,
+    pub shadows: Vec<BoxShadow>,
+}
+
+impl Hole {
+    /// What each of its shadows is cast by, before it blurs: its bounds,
+    /// moved and spread.
+    pub fn casts(&self) -> impl Iterator<Item = (Bounds<Pixels>, &BoxShadow)> {
+        self.shadows.iter().filter(|s| !s.inset).map(|s| {
+            let cast = Bounds::new(self.bounds.origin + s.offset, self.bounds.size);
+            (cast.dilate(s.spread_radius), s)
+        })
+    }
+
+    /// Whether the layer or a shadow of it falls on `view`.
+    fn reaches(&self, view: &Bounds<Pixels>) -> bool {
+        self.bounds.intersects(view)
+            || self
+                .casts()
+                // GPUI draws a blur out to three times its radius.
+                .any(|(cast, s)| cast.dilate(s.blur_radius * 3.).intersects(view))
+    }
 }
 
 #[derive(Default)]
@@ -56,11 +79,16 @@ pub fn begin_frame(window: &Window) {
     });
 }
 
-/// Notes a floating layer at `bounds` with corners `radius` round, unless
-/// its clip hides it.
-pub fn note(bounds: Bounds<Pixels>, radius: Pixels, window: &Window) {
+/// Notes a floating layer at `bounds` with corners `radius` round and
+/// these shadows, unless its clip hides it.
+pub fn note(bounds: Bounds<Pixels>, radius: Pixels, shadows: Vec<BoxShadow>, window: &Window) {
     if window.content_mask().bounds.intersects(&bounds) {
-        record(Hole { bounds, radius }, window);
+        let hole = Hole {
+            bounds,
+            radius,
+            shadows,
+        };
+        record(hole, window);
     }
 }
 
@@ -73,14 +101,26 @@ fn record(hole: Hole, window: &Window) {
 /// Marks its parent as a square floating layer. It fills the parent,
 /// which needn't be positioned.
 pub fn mark() -> impl IntoElement {
-    rounded_mark(None)
+    shaped_mark(None, None, Vec::new())
 }
 
-fn rounded_mark(radius: Option<AbsoluteLength>) -> impl IntoElement {
+fn shaped_mark(
+    radius: Option<AbsoluteLength>,
+    border: Option<AbsoluteLength>,
+    shadows: Vec<BoxShadow>,
+) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
-            let radius = radius.map_or(Pixels::ZERO, |r| r.to_pixels(window.rem_size()));
-            note(bounds, radius, window)
+            let pixels = |l: Option<AbsoluteLength>| {
+                l.map_or(Pixels::ZERO, |l| l.to_pixels(window.rem_size()))
+            };
+            // An absolute child fills its parent up to the border.
+            note(
+                bounds.dilate(pixels(border)),
+                pixels(radius),
+                shadows,
+                window,
+            )
         },
         |_, _, _, _| {},
     )
@@ -91,8 +131,9 @@ fn rounded_mark(radius: Option<AbsoluteLength>) -> impl IntoElement {
 }
 
 pub trait Floats: Styled + ParentElement + Sized {
-    /// Marks this element as a floating layer, as round as its corners
-    /// are so far: call it after `rounded`.
+    /// Marks this element as a floating layer, with its corners, border
+    /// and shadows so far: call it after `rounded`, `border_1` and
+    /// `shadow`.
     fn floats(mut self) -> Self {
         let corners = &self.style().corner_radii;
         let radius = [
@@ -104,14 +145,16 @@ pub trait Floats: Styled + ParentElement + Sized {
         .into_iter()
         .flatten()
         .next();
-        self.child(rounded_mark(radius))
+        let shadows = self.style().box_shadow.clone().unwrap_or_default();
+        let border = self.style().border_widths.top;
+        self.child(shaped_mark(radius, border, shadows))
     }
 }
 
 impl<E: Styled + ParentElement> Floats for E {}
 
-/// The frame's floating layers over `view`, a native view's bounds,
-/// relative to its origin. Asked once every layer is placed: in a paint,
+/// The frame's floating layers that are over `view`, a native view's
+/// bounds, or cast a shadow on it, relative to its origin. Asked once every layer is placed: in a paint,
 /// not a prepaint.
 pub fn holes(view: Bounds<Pixels>, window: &Window) -> Vec<Hole> {
     with_frame(window, |frame| {
@@ -125,10 +168,10 @@ pub fn holes(view: Bounds<Pixels>, window: &Window) -> Vec<Hole> {
 /// clipped one keeps its corners where they are.
 fn holes_in(view: Bounds<Pixels>, marks: &[Hole]) -> Vec<Hole> {
     let mut holes: Vec<Hole> = Vec::new();
-    for m in marks.iter().filter(|m| m.bounds.intersects(&view)) {
+    for m in marks.iter().filter(|m| m.reaches(&view)) {
         let hole = Hole {
             bounds: Bounds::new(m.bounds.origin - view.origin, m.bounds.size),
-            ..*m
+            ..m.clone()
         };
         // A layer may be marked twice, as a tooltip and its frame are.
         if !holes.contains(&hole) {
@@ -175,7 +218,24 @@ mod tests {
         Hole {
             bounds,
             radius: px(radius),
+            shadows: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_layer_beside_the_view_is_told_while_its_shadow_falls_on_it() {
+        let view = rect(400., 40., 600., 500.);
+        let mut card = hole(rect(60., 100., 330., 200.), 8.);
+        // 10 px away: 16 px down, spread by 2 px and blurred out to 9.
+        card.shadows = vec![crate::shadow(gpui::black(), 16., 3., 2.)];
+        let told = holes_in(view, std::slice::from_ref(&card));
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].bounds, rect(-340., 60., 330., 200.));
+        let casts: Vec<_> = told[0].casts().map(|(cast, _)| cast).collect();
+        assert_eq!(casts, vec![rect(-342., 74., 334., 204.)]);
+
+        card.bounds.origin.x -= px(2.);
+        assert!(holes_in(view, &[card]).is_empty());
     }
 
     #[test]
@@ -202,7 +262,7 @@ mod tests {
     fn a_layer_marked_twice_cuts_one_hole() {
         let view = rect(0., 0., 100., 100.);
         let tip = hole(rect(10., 10., 20., 20.), 6.);
-        assert_eq!(holes_in(view, &[tip, tip]), vec![tip]);
+        assert_eq!(holes_in(view, &[tip.clone(), tip.clone()]), vec![tip]);
     }
 
     #[gpui::test]

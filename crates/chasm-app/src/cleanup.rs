@@ -1248,11 +1248,11 @@ impl Cleanup {
                 .occlude()
                 .py(style::r(4.))
                 .rounded(style::radius::R8)
-                .floats()
                 .border_1()
                 .border_color(style::edge())
                 .bg(style::panel2())
                 .shadow(modal_shadow())
+                .floats()
                 .children(items.into_iter().enumerate().map(|(n, (id, name, count))| {
                     let chosen = id == self.scope;
                     div()

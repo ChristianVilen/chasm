@@ -9,6 +9,7 @@
 //! in, clipped to that reply's end: a triple-click selects up to the start
 //! of what follows, and a drag can run past the reply.
 
+use chasm_ui::float::Floats as _;
 use chasm_ui::tip::Beside as _;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -372,6 +373,7 @@ impl QuoteUi {
             .border_1()
             .border_color(style::edge())
             .shadow(quote_shadow())
+            .floats()
             .ty(style::ty::LABEL)
             .text_color(style::text())
             .cursor_pointer()

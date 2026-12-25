@@ -387,6 +387,38 @@ def run(ui):
             ui.check(not page.seen("get", mark) and not page.seen("load", mark),
                      "the page loaded again")
 
+        with ui.step("a sidebar row's hover card leaves the page live beside and under it"):
+            def paint(colour):
+                ui.demo("page", owner, "--", "eval",
+                        f"document.querySelector('button').style.background = '{colour}'")
+
+            def rest():
+                row = ui.wait_id(f"agent-line-{seed['session_diff']}")
+                ui.demo("move", row.x + 60, row.y + row.height / 2)
+                return ui.wait_id("hover-card")
+
+            card = rest()
+            ui.check(card.x + card.width <= right.x, "the card doesn't fit beside the page")
+            # What the page draws with the card open shows, so it isn't held.
+            paint("#e000a0")
+            ui.shot("card-beside", until=shows(ui, right, (100, 60, BAND), (236, 116, TYPED)))
+            ui.check(ui.wait_id("hover-card") == card, "the card went as the page drew")
+            ui.demo("move", 4, 4)
+            ui.demo("click-id", "browser-maximise")
+            over = ui.wait_id("browser-page")
+            card = rest()
+            ui.check(card.x < over.x + over.width and card.x + card.width > over.x
+                     and card.y < over.y + over.height and card.y + card.height > over.y,
+                     "the card isn't over the page")
+            paint("#ff8000")
+            image = ui.shot("card-over", until=shows(ui, over, (100, 60, PRESSED)))
+            edge = image.at(card.x + card.width - 8, card.y + card.height / 2)
+            ui.check(not ui.near(edge, PAGE_BG), "the page is drawn over the card")
+            ui.demo("move", 4, 4)
+            ui.demo("click-id", "browser-restore")
+            ui.check(ui.wait_id("browser-page") == right, "the split lost its share")
+            ui.shot("card-gone", until=shows(ui, right, (100, 60, PRESSED), (236, 116, TYPED)))
+
         with ui.step("annotate from the page and cancel"):
             mark = page.mark()
             ui.demo("keys", ANNOTATE)

@@ -595,6 +595,34 @@ int main(int argc, char **argv) {
         check(@"page under the layer", run(web, @"log.join()"), @"");
         check(@"keys under the layer", @(chasm_browser_has_focus(web)), @NO);
         check(@"menu beside the layer", menu(YES, link), @[ @"WKMenuItemIdentifierCopyLink" ]);
+
+        // The layer's shadow is on the page while the layer is over it.
+        const float shadow[] = {0, 16, 300, 40, 8, 40, 0, 0, 0, 0.5};
+        chasm_browser_shadows(web, shadow, 1);
+        check(@"shadows", @(web.shade.sublayers.count), @1);
+        check(@"shadows in the page", @(web.shade.superlayer == web.layer), @YES);
+        CALayer *shade = web.shade;
+        chasm_browser_shadows(web, shadow, 1);
+        check(@"unchanged shadows kept", @(web.shade == shade), @YES);
+        chasm_browser_holes(web, NULL, 0);
+        chasm_browser_shadows(web, NULL, 0);
+        check(@"shadows once the layer is gone", @(web.shade != nil || shade.superlayer != nil),
+              @NO);
+
+        // While a menu of GPUI's is open the page shows, without the keys,
+        // and a press anywhere on it is GPUI's.
+        [window makeFirstResponder:web];
+        run(web, @"log.length=0");
+        chasm_browser_take_input(web, false);
+        check(@"page beside a menu", @(web.hidden), @NO);
+        check(@"keys beside a menu", @(chasm_browser_has_focus(web)), @NO);
+        mouse(window, NSEventTypeRightMouseDown, 0, custom);
+        mouse(window, NSEventTypeRightMouseUp, 0, custom);
+        spin(0.3);
+        check(@"presses beside a menu", @(parent.rightPresses), @2);
+        check(@"page's presses beside a menu", run(web, @"log.join()"), @"");
+        chasm_browser_take_input(web, true);
+        check(@"menu after it", menu(YES, link), @[ @"WKMenuItemIdentifierCopyLink" ]);
         return failures ? 1 : 0;
     }
 }

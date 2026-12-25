@@ -52,12 +52,16 @@ impl Drop for Registered {
 
 /// Marks where a menu is, so a tooltip of an element outside it isn't
 /// drawn over it, and a native view keeps clear of it (see
-/// [`crate::float`]). It fills its parent, which is the menu.
-pub fn menu_mark() -> MenuMark {
-    MenuMark
+/// [`crate::float`]). It fills its parent, which is the menu, with a
+/// border this wide and these `shadows`.
+pub fn menu_mark(border: Pixels, shadows: Vec<gpui::BoxShadow>) -> MenuMark {
+    MenuMark { border, shadows }
 }
 
-pub struct MenuMark;
+pub struct MenuMark {
+    border: Pixels,
+    shadows: Vec<gpui::BoxShadow>,
+}
 
 impl IntoElement for MenuMark {
     type Element = Self;
@@ -107,7 +111,13 @@ impl Element for MenuMark {
         _: &mut App,
     ) {
         // A menu's panel, which `menu::panel` rounds.
-        crate::float::note(bounds, crate::tokens::radius::R8, window);
+        let shadows = std::mem::take(&mut self.shadows);
+        crate::float::note(
+            bounds.dilate(self.border),
+            crate::tokens::radius::R8,
+            shadows,
+            window,
+        );
         let Some(id) = id else { return };
         let at = window.window_handle().window_id();
         window.with_element_state::<Registered, _>(id, |mark, _| {
@@ -429,7 +439,12 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             self.renders.set(self.renders.get() + 1);
             gpui::div().size_full().when(self.open, |d| {
-                d.child(gpui::div().relative().size(px(50.)).child(menu_mark()))
+                d.child(
+                    gpui::div()
+                        .relative()
+                        .size(px(50.))
+                        .child(menu_mark(px(0.), Vec::new())),
+                )
             })
         }
     }

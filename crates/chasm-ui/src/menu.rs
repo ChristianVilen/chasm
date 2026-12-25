@@ -753,9 +753,13 @@ impl<A: Clone + 'static> MenuPanel<A> {
 /// of [`ROW_HEIGHT`]. It takes the pointer from what is under it.
 pub fn panel() -> gpui::Div {
     let menu_shadow: Hsla = color::shadow().into();
+    let shadows = vec![
+        shadow(menu_shadow, 0., 0., 1.),
+        shadow(menu_shadow, 14., 36., 0.),
+    ];
     div()
         .relative()
-        .child(crate::tip::menu_mark())
+        .child(crate::tip::menu_mark(px(1.), shadows.clone()))
         .occlude()
         .flex()
         .flex_col()
@@ -766,10 +770,7 @@ pub fn panel() -> gpui::Div {
         .bg(color::panel2())
         .border_1()
         .border_color(color::edge())
-        .shadow(vec![
-            shadow(menu_shadow, 0., 0., 1.),
-            shadow(menu_shadow, 14., 36., 0.),
-        ])
+        .shadow(shadows)
 }
 
 /// A focus-owning menu that restores the previous action target before picking.
@@ -793,7 +794,8 @@ pub fn menu_panel<A: Clone + 'static>(
 }
 
 /// A menu or popover placed in a deferred layer, snapped inside the window
-/// with [`WINDOW_MARGIN`].
+/// with [`WINDOW_MARGIN`]. A child other than a [`panel`] marks itself as
+/// a floating layer: see [`crate::float`].
 #[derive(IntoElement)]
 pub struct AnchoredMenu {
     child: AnyElement,
@@ -859,7 +861,7 @@ impl RenderOnce for AnchoredMenu {
         if let Some(y) = self.offset_y {
             placed = placed.offset(point(px(0.), y.to_pixels(window.rem_size())));
         }
-        let child = div().child(crate::float::mark()).child(self.child);
+        let child = div().child(self.child);
         let child = match self.id {
             Some(id) => child.id(id).into_any_element(),
             None => child.into_any_element(),

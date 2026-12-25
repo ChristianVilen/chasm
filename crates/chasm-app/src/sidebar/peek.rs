@@ -18,6 +18,8 @@ use gpui::{
     Stateful, Task, WeakEntity, anchored, deferred, div, point, prelude::*, px,
 };
 
+use chasm_ui::float::Floats as _;
+
 use super::focus::{AgentLine, FocusModel, LineKind};
 use super::model::AgentRow;
 use crate::chat::sender::{self, Sender};
@@ -446,7 +448,14 @@ pub fn hook(
     };
     let card = (hooks.shown.as_ref())
         .filter(|s| s.session == line.id)
-        .map(|s| card(s, row, now_ms, props.idle_stop));
+        .map(|s| {
+            card(s, row, now_ms, props.idle_stop)
+                .debug_selector(|| "hover-card".into())
+                .children(crate::dev_control::maybe_target(|| "hover-card"))
+                // Over a native page too, which would draw over it.
+                .occlude()
+                .floats()
+        });
     wire(frame, line.id, hooks).when_some(card, |frame, card| {
         frame.relative().child(
             // Beside the sidebar, level with the line, over everything.

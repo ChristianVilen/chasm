@@ -857,7 +857,11 @@ impl Shell {
         }
         let inputs = self.sidebar_inputs(cx);
         let width = inputs.width;
-        let element = if sidebar.update(cx, |sidebar, cx| sidebar.changed(inputs, cx)) {
+        // Its own hover card must be laid out for a page that comes under
+        // it to keep clear of it: see `chasm_ui::float`.
+        let floats = inputs.peek.is_some() && self.browser_shown_for(cx).is_some();
+        let changed = sidebar.update(cx, |sidebar, cx| sidebar.changed(inputs, cx));
+        let element = if changed || floats {
             sidebar.into_any_element()
         } else {
             chasm_ui::float::cached(sidebar, SidebarView::style(width), window, cx)

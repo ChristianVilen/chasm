@@ -55,6 +55,11 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 @property(copy) NSArray<NSValue *> *holes;
 // The holes, their radii and the page's bounds the mask was drawn for.
 @property(copy) NSArray *holeShape;
+// The layers' shadows on the page, and what they were drawn for.
+@property CALayer *shade;
+@property(copy) NSArray *shadeShape;
+// GPUI has the keys and the pointer, for a menu or popover of its own.
+@property BOOL inert;
 @end
 
 @implementation ChasmBrowser
@@ -292,6 +297,8 @@ static void keepClipboardItems(NSMenu *menu) {
 }
 
 - (NSView *)hitTest:(NSPoint)point {
+    if (self.inert)
+        return nil;
     NSView *hit = [super hitTest:point];
     if (!hit || !self.holes.count)
         return hit;
@@ -359,6 +366,17 @@ void chasm_browser_focus(ChasmBrowser *web) {
 void chasm_browser_focus_when_shown(ChasmBrowser *web) {
     web.holdingKeys = NO;
     web.focusWhenShown = YES;
+}
+
+// While the page takes no input it shows, but gives back the keys, and
+// presses on it go through to GPUI.
+void chasm_browser_take_input(ChasmBrowser *web, bool takes) {
+    web.inert = !takes;
+    if (!takes) {
+        web.focusWhenShown = NO;
+        web.holdingKeys = NO;
+        chasm_browser_focus(web);
+    }
 }
 
 void chasm_browser_hold_keys(ChasmBrowser *web, bool hold) {
@@ -511,6 +529,59 @@ void chasm_browser_holes(ChasmBrowser *web, const float *holes, size_t count) {
         mask.contents = (__bridge id)image;
         CGImageRelease(image);
         layer.mask = mask;
+    }
+    [CATransaction commit];
+}
+
+// Draws the shadows GPUI's floating layers cast on the page, ten floats
+// each: x, y, width and height from its top left, corner radius, blur, and
+// red, green, blue and alpha. The mask cuts them away with the page under
+// the layers, and at its edges.
+void chasm_browser_shadows(ChasmBrowser *web, const float *shadows, size_t count) {
+    if (!count && !web.shade)
+        return;
+    CALayer *layer = web.layer;
+    NSArray *shape = @[
+        [NSData dataWithBytes:shadows length:count * 10 * sizeof(float)],
+        [NSValue valueWithRect:NSRectFromCGRect(layer.bounds)]
+    ];
+    if ([shape isEqualToArray:web.shadeShape ?: @[]])
+        return;
+    web.shadeShape = shape;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [web.shade removeFromSuperlayer];
+    web.shade = nil;
+    if (count && layer) {
+        CALayer *shade = [CALayer layer];
+        shade.frame = layer.bounds;
+        // Over the layers WebKit draws the page in.
+        shade.zPosition = 1000;
+        // Whether y runs down in the layer, as in the shadows given.
+        BOOL down = layer.contentsAreFlipped;
+        for (size_t i = 0; i < count; i++) {
+            const float *s = shadows + 10 * i;
+            CGRect r = CGRectMake(s[0], s[1], s[2], s[3]);
+            if (CGRectIsEmpty(r))
+                continue;
+            if (!down)
+                r.origin.y = layer.bounds.size.height - CGRectGetMaxY(r);
+            CGFloat radius = MIN(s[4], MIN(r.size.width, r.size.height) / 2);
+            CGPathRef path = CGPathCreateWithRoundedRect(r, radius, radius, NULL);
+            CGColorRef color = CGColorCreateSRGB(s[6], s[7], s[8], s[9]);
+            CALayer *cast = [CALayer layer];
+            cast.frame = shade.bounds;
+            cast.shadowPath = path;
+            cast.shadowColor = color;
+            cast.shadowOpacity = 1;
+            cast.shadowOffset = CGSizeZero;
+            cast.shadowRadius = s[5];
+            CGColorRelease(color);
+            CGPathRelease(path);
+            [shade addSublayer:cast];
+        }
+        [layer addSublayer:shade];
+        web.shade = shade;
     }
     [CATransaction commit];
 }

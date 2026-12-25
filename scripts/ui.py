@@ -142,11 +142,11 @@ class UI:
 
     def demo(self, action, *args):
         require(action in ("front", "scene", "undo-scene", "keys", "move", "click", "scroll",
-                           "wait-id", "click-id", "opened", "browser", "drag", "release",
+                           "wait-id", "click-id", "opened", "browser", "page", "drag", "release",
                            "back"),
                 "unsupported demo command")
-        # Deltas may be negative, so scroll's come after --.
-        allowed = {"front": ("--size",), "scroll": ("--",)}.get(action, ())
+        # Deltas may be negative, so scroll's come after --, as page's command does.
+        allowed = {"front": ("--size",), "scroll": ("--",), "page": ("--",)}.get(action, ())
         require(not any(str(arg).startswith("--") and arg not in allowed for arg in args),
                 "unsupported demo option")
         if action in ("wait-id", "click-id"):

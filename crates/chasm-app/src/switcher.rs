@@ -3,6 +3,7 @@
 //! shows with fewer than two profiles.
 
 use chasm_protocol::{Availability, ProfileRow};
+use chasm_ui::float::Floats as _;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     App, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -329,7 +330,6 @@ impl Render for Switcher {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .occlude()
-            .child(chasm_ui::float::mark())
             .absolute()
             .inset_0()
             .on_mouse_down(
@@ -351,6 +351,7 @@ impl Render for Switcher {
                     .border_color(style::edge())
                     .rounded(style::radius::R9)
                     .shadow(switcher_shadows())
+                    .floats()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(self.asking.as_ref().map(|path| {
                         div()

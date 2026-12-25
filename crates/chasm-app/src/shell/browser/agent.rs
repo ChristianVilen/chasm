@@ -435,8 +435,7 @@ async fn screenshot(
 ) -> Answer {
     let capture = this
         .update_in(cx, |b, window, _| {
-            (matches!(b.mode, Mode::Live) && !b.covered.get())
-                .then(|| b.host.freeze(window, VIEWPORT))
+            (matches!(b.mode, Mode::Live) && !b.hidden()).then(|| b.host.freeze(window, VIEWPORT))
         })
         .map_err(|_| CLOSED)?
         .ok_or(

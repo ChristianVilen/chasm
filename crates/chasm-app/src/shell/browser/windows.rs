@@ -18,7 +18,7 @@ impl Host {
     pub fn url(&self) -> Option<String> {
         None
     }
-    pub fn show(&self, _: Rect, _: &Window) {}
+    pub fn show(&self, _: Rect, _: bool, _: &Window) {}
     pub fn hide(&self, _: &mut App) {}
     pub fn return_focus(&self) {}
     pub fn has_focus(&self) -> bool {

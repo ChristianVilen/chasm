@@ -32,6 +32,8 @@ unsafe extern "C" {
     fn chasm_browser_show(web: *mut c_void, view: *const c_void, x: f32, y: f32, w: f32, h: f32);
     fn chasm_browser_hide(web: *mut c_void);
     fn chasm_browser_holes(web: *mut c_void, rects: *const f32, count: usize);
+    fn chasm_browser_shadows(web: *mut c_void, shadows: *const f32, count: usize);
+    fn chasm_browser_take_input(web: *mut c_void, takes: bool);
     fn chasm_browser_focus(web: *mut c_void);
     fn chasm_browser_has_focus(web: *mut c_void) -> bool;
     fn chasm_browser_focus_when_shown(web: *mut c_void);
@@ -238,15 +240,16 @@ impl Host {
     }
 
     /// Shows the page at `r`, cut away under GPUI's floating layers over
-    /// it, which would be drawn under it: called in a paint, once the
-    /// frame's layers are placed.
-    pub fn show(&self, r: Rect, window: &gpui::Window) {
+    /// it, which would be drawn under it, and shaded by their shadows:
+    /// called in a paint, once the frame's layers are placed. Without
+    /// `input` it gives back the keys and leaves presses to GPUI.
+    pub fn show(&self, r: Rect, input: bool, window: &gpui::Window) {
         let Some(&web) = self.web.get() else { return };
         let Ok(view) = crate::macos::ns_view(window) else {
             return;
         };
-        let holes: Vec<f32> = chasm_ui::float::holes(r, window)
-            .iter()
+        let layers = chasm_ui::float::holes(r, window);
+        let holes: Vec<f32> = (layers.iter())
             .flat_map(|h| {
                 let b = h.bounds;
                 [
@@ -259,9 +262,30 @@ impl Host {
             })
             .map(f32::from)
             .collect();
+        let shadows: Vec<f32> = (layers.iter())
+            .flat_map(|h| h.casts().map(|(cast, shadow)| (cast, h.radius, shadow)))
+            .flat_map(|(cast, radius, shadow)| {
+                let color = gpui::Rgba::from(shadow.color);
+                [
+                    cast.origin.x.into(),
+                    cast.origin.y.into(),
+                    cast.size.width.into(),
+                    cast.size.height.into(),
+                    radius.into(),
+                    shadow.blur_radius.into(),
+                    color.r,
+                    color.g,
+                    color.b,
+                    color.a,
+                ]
+            })
+            .collect();
         // SAFETY: the live GPUI parent and its child are on the main
-        // thread, and the holes are copied before the call returns.
+        // thread, and the holes and shadows are copied before the calls
+        // return.
         unsafe {
+            // First, as a page that takes none isn't given the keys.
+            chasm_browser_take_input(web, input);
             chasm_browser_show(
                 web,
                 ptr::from_ref(view).cast(),
@@ -271,6 +295,7 @@ impl Host {
                 r.size.height.into(),
             );
             chasm_browser_holes(web, holes.as_ptr(), holes.len() / 5);
+            chasm_browser_shadows(web, shadows.as_ptr(), shadows.len() / 10);
         }
     }
 

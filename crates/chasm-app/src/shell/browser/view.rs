@@ -1153,13 +1153,14 @@ impl Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = matches!(self.mode, Mode::Live | Mode::Capturing) && !self.covered.get();
+        let visible = matches!(self.mode, Mode::Live | Mode::Capturing) && !self.hidden();
+        let input = self.takes_input();
         let host = Rc::downgrade(&self.host);
         let bounds = self.bounds.clone();
         self.return_dialog_keys(window, cx);
-        if self.annotate_when_shown.get() && !self.covered.get() {
+        if self.annotate_when_shown.get() && self.takes_input() {
             self.annotate_when_shown.set(false);
-            // Once the page shows again, as the frame after this paints it.
+            // Once the page is as the frame after this paints it.
             cx.on_next_frame(window, |b, window, cx| b.annotate(window, cx));
         }
         let mut body = div().flex_1().min_h_0().relative().overflow_hidden().child(
@@ -1176,7 +1177,7 @@ impl Render for Browser {
                 move |_, r, w, cx| {
                     let Some(host) = host.upgrade() else { return };
                     if visible && r.size.width > px(0.) && r.size.height > px(0.) {
-                        host.show(r, w)
+                        host.show(r, input, w)
                     } else {
                         host.hide(cx)
                     }

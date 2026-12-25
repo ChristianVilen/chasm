@@ -1132,11 +1132,11 @@ impl ChatView {
             .flex()
             .flex_col()
             .rounded(style::radius::R7)
-            .floats()
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())
             .shadow(crate::style::modal_shadow())
+            .floats()
             .overflow_hidden()
             .on_mouse_down_out(cx.listener(|this, press, window, cx| {
                 // A press on the control that opened the menu closes it, and

@@ -322,6 +322,9 @@ pub(super) fn agent_line(
         None => frame,
     };
     peek::hook(frame, a, selected, cx.props, cx.now_ms)
+        .children(crate::dev_control::maybe_target(|| {
+            format!("agent-line-{}", a.id)
+        }))
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
         .children(crate::status_fade::tint_layer(a.id))

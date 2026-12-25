@@ -304,7 +304,7 @@ impl Shell {
     /// The chat whose browser shows beside it, if it is open: the
     /// selected agent's, or the browser's chat sharing the tab with a
     /// selected terminal. History and the changes panel take its place.
-    fn browser_shown_for(&self, cx: &App) -> Option<SessionId> {
+    pub(super) fn browser_shown_for(&self, cx: &App) -> Option<SessionId> {
         let owner = match self.selected() {
             Some(Selection::Agent(id)) => Some(id),
             // A terminal can share the tab with the browser's chat.
@@ -340,7 +340,7 @@ impl Shell {
             && self.annotate_blocked(cx).is_none()
             && self
                 .browser_shown_for(cx)
-                .is_some_and(|id| !self.browsers[&id].read(cx).covered.get())
+                .is_some_and(|id| self.browsers[&id].read(cx).takes_input())
     }
 
     /// Freezes the page beside the chat to mark an area of it.
@@ -507,11 +507,27 @@ impl Shell {
         }
     }
 
+    /// What is over the page beside the chat, or over the tabs. Hover
+    /// cards, tooltips and toasts are nothing: the page is only cut away
+    /// under them.
+    fn over_page(&self, cx: &App) -> Over {
+        let viewer = (self.slots.values())
+            .filter_map(|s| s.chat.as_ref())
+            .chain(&self.loose_chat)
+            .any(|c| c.read(cx).viewer_open());
+        if self.dims_window() || viewer {
+            Over::Whole
+        } else if self.sidebar_covered() {
+            Over::Part
+        } else {
+            Over::Nothing
+        }
+    }
+
     pub(super) fn browser_split(
         &mut self,
         pane: AnyElement,
         toasts: Option<Div>,
-        resources: bool,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<Div>) {
         let shares = !self.browser_divider.shares.is_empty();
@@ -526,27 +542,20 @@ impl Shell {
             self.browser_owner = Some(id);
         }
         let owner = self.browser_shown_for(cx);
-        let covered = self.sidebar_covered()
-            || resources
-            || self.peek.read(cx).shown().is_some()
-            || self
-                .slots
-                .values()
-                .filter_map(|s| s.chat.as_ref())
-                .chain(&self.loose_chat)
-                .any(|c| c.read(cx).viewer_open());
+        let over = self.over_page(cx);
         let mut shown = None;
         let mut hidden = Vec::new();
         for (&id, browser) in &self.browsers {
             let b = browser.read(cx);
             let visible = owner == Some(id);
-            if !visible || covered {
+            let over = if visible { over } else { Over::Whole };
+            if over == Over::Whole {
                 hidden.push(b.host.clone())
             }
             if !visible {
                 b.annotate_when_shown.set(false);
             }
-            b.covered.set(covered || !visible);
+            b.over.set(over);
             if visible {
                 shown = Some(browser.clone())
             }
@@ -566,7 +575,9 @@ impl Shell {
             b.title = title;
             b.maximised = maximised;
             b.worktree = worktree.cloned();
-            if !covered && let Some(url) = b.pending.take() {
+            if over != Over::Whole
+                && let Some(url) = b.pending.take()
+            {
                 b.navigate(url.as_str(), cx);
             }
         });
@@ -620,6 +631,20 @@ impl EventEmitter<NotesSent> for Browser {}
 struct NotesRemoved(usize);
 impl EventEmitter<NotesRemoved> for Browser {}
 
+/// What of GPUI's is over the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Over {
+    /// Nothing that takes the page's input.
+    Nothing,
+    /// A menu, a popover or another overlay that has the keys, and that a
+    /// press outside it closes. The page stays in view, cut away under it,
+    /// and takes no input.
+    Part,
+    /// What covers or dims all of the window, or another chat: the page
+    /// is hidden.
+    Whole,
+}
+
 enum Mode {
     Address,
     Live,
@@ -657,9 +682,10 @@ pub(super) struct Browser {
     collapsed: bool,
     /// Whether it covers the tabs, as last drawn.
     maximised: bool,
-    covered: Cell<bool>,
-    /// Annotate was asked for while something covered the page: it
-    /// starts once the page shows again, unless the chat changes first.
+    /// As last drawn.
+    over: Cell<Over>,
+    /// Annotate was asked for while something was over the page: it
+    /// starts once the page takes input again, unless the chat changes first.
     annotate_when_shown: Cell<bool>,
     bounds: Rc<Cell<Rect>>,
     /// How much smaller than captured the frozen page is drawn, to fit
@@ -817,7 +843,7 @@ impl Browser {
             host,
             collapsed: false,
             maximised: false,
-            covered: Cell::new(false),
+            over: Cell::new(Over::Nothing),
             annotate_when_shown: Cell::new(false),
             bounds: Default::default(),
             scale: Cell::new(1.),
@@ -921,12 +947,12 @@ impl Browser {
             Event::Focused if !self.host.has_focus() => {}
             // The page waits for its dialog, which keeps the keys.
             #[cfg(target_os = "macos")]
-            Event::Focused if self.dialog.is_some() && !self.covered.get() => {
+            Event::Focused if self.dialog.is_some() && self.takes_input() => {
                 self.host.return_focus();
                 self.focus_dialog(window, cx)
             }
             #[cfg(target_os = "macos")]
-            Event::Focused if matches!(self.mode, Mode::Live) && !self.covered.get() => {
+            Event::Focused if matches!(self.mode, Mode::Live) && self.takes_input() => {
                 window.focus(&self.focus, cx)
             }
             #[cfg(target_os = "macos")]
@@ -938,6 +964,17 @@ impl Browser {
                 }
             }
         }
+    }
+
+    /// Whether the page is out of view, or would be were it live.
+    fn hidden(&self) -> bool {
+        self.over.get() == Over::Whole
+    }
+
+    /// Whether the page takes the keys and the pointer, or would were it
+    /// live, as no overlay has them.
+    fn takes_input(&self) -> bool {
+        self.over.get() == Over::Nothing
     }
 
     /// Whether an agent is acting on the page through `chasm browser`,
@@ -1001,7 +1038,7 @@ impl Browser {
         self.dialog = Some(Dialog { id, ask, message });
         // What became of earlier ones is old news by this one.
         self.notice = None;
-        if keys && !self.covered.get() {
+        if keys && self.takes_input() {
             self.host.return_focus();
             self.focus_dialog(window, cx);
         }
@@ -1058,7 +1095,7 @@ impl Browser {
             Ask::Alert | Ask::Confirm => String::new(),
         };
         self.host.answer(dialog.id, ok.then_some(text.as_str()));
-        if self.dialog_has_keys(window, cx) && !self.covered.get() {
+        if self.dialog_has_keys(window, cx) && self.takes_input() {
             self.host.focus_when_shown(&self.focus, window, cx);
         }
         cx.notify();
@@ -1088,7 +1125,7 @@ impl Browser {
     /// dropped by leaving or reloading the page.
     pub(super) fn return_dialog_keys(&self, window: &mut Window, cx: &mut App) {
         if self.dialog.is_none() && self.dialog_has_keys(window, cx) {
-            if self.covered.get() {
+            if !self.takes_input() {
                 window.focus(&self.focus, cx)
             } else {
                 self.host.focus_when_shown(&self.focus, window, cx)
@@ -1149,12 +1186,12 @@ impl Browser {
     }
 
     /// Freezes the page to mark an area of it, now or, if something
-    /// covers it, once it shows.
+    /// over it has the keys, once that is gone.
     fn annotate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.annotate_blocked().is_some() {
             return;
         }
-        if self.covered.get() {
+        if !self.takes_input() {
             self.annotate_when_shown.set(true);
             cx.notify();
         } else {
@@ -1181,8 +1218,8 @@ impl Browser {
     /// is still on screen, or on the browser.
     fn refocus(&mut self, window: &mut Window, cx: &mut App) {
         match self.restore.take() {
-            Some(Restore::Field(handle)) if !self.covered.get() => window.focus(&handle, cx),
-            Some(Restore::Page) if !self.covered.get() => {
+            Some(Restore::Field(handle)) if self.takes_input() => window.focus(&handle, cx),
+            Some(Restore::Page) if self.takes_input() => {
                 self.host.focus_when_shown(&self.focus, window, cx)
             }
             _ => window.focus(&self.focus, cx),
@@ -1411,11 +1448,11 @@ impl Browser {
                     return;
                 }
                 let resized = size != b.bounds.get().size || scale != window.scale_factor();
-                if resized && !b.covered.get() {
+                if resized && !b.hidden() {
                     return b.capture(window, cx);
                 }
                 b.host.hold_keys(false);
-                if let Some(frame) = frame.filter(|_| !b.covered.get()) {
+                if let Some(frame) = frame.filter(|_| !b.hidden()) {
                     b.host.hide(cx);
                     // From the page's own handle, if it had the keys.
                     if b.focus.contains_focused(window, cx) {

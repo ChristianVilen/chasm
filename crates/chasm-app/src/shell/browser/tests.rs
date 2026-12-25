@@ -753,7 +753,7 @@ mod in_the_shell {
         // Something over the page: the key passes on, and nothing waits
         // for the page to show.
         load(&browser, cx);
-        browser.read_with(cx, |b, _| b.covered.set(true));
+        browser.read_with(cx, |b, _| b.over.set(Over::Whole));
         cx.simulate_keystrokes(ANNOTATE);
         browser.read_with(cx, |b, _| {
             assert!(matches!(b.mode, Mode::Live) && !b.annotate_when_shown.get());
@@ -764,7 +764,7 @@ mod in_the_shell {
         // host here has no page, so the capture fails, as it would for a
         // page that changed, and the keyboard goes back.
         load(&browser, cx);
-        browser.read_with(cx, |b, _| b.covered.set(false));
+        browser.read_with(cx, |b, _| b.over.set(Over::Nothing));
         cx.simulate_keystrokes(ANNOTATE);
         browser.read_with(cx, |b, _| {
             assert!(matches!(b.mode, Mode::Live));
@@ -1578,7 +1578,7 @@ mod in_the_shell {
         let (shell, browser, cx) = shown(cx);
         load(&browser, cx);
         browser.update_in(cx, |b, w, cx| {
-            b.covered.set(true);
+            b.over.set(Over::Whole);
             b.annotate(w, cx);
             assert!(matches!(b.mode, Mode::Live));
             assert!(b.annotate_when_shown.get());
@@ -1948,5 +1948,134 @@ mod in_the_shell {
         run(&shell, prefix::Cmd::MaximiseBrowser, cx);
         assert!(!maximised(&shell, cx));
         assert!(hint(&shell, cx).is_some_and(|h| h.starts_with("An area of the page")));
+    }
+
+    fn over(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Over {
+        browser.read_with(cx, |b, _| b.over.get())
+    }
+
+    /// Whether the page draws, as the last frame left it.
+    #[cfg(target_os = "linux")]
+    fn draws(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> bool {
+        browser.read_with(cx, |b, _| b.host.shown())
+    }
+
+    /// Where the frame's layers are over the page, in the window: what a
+    /// native page is cut away under.
+    fn cut(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Vec<chasm_ui::float::Hole> {
+        let page = page_bounds(browser, cx);
+        let mut holes = cx.update(|w, _| chasm_ui::float::holes(page, w));
+        for hole in &mut holes {
+            hole.bounds.origin += page.origin;
+        }
+        holes.retain(|h| h.bounds.intersects(&page));
+        holes
+    }
+
+    /// Rests the pointer on the line of agent 1, which isn't selected,
+    /// until its hover card shows, and returns where that is.
+    fn rest_on_a_line(cx: &mut VisualTestContext) -> Rect {
+        let line = Box::leak(format!("agent-{}", id::<SessionId>(1)).into_boxed_str());
+        let line = cx.debug_bounds(line).expect("agent 1 has a line");
+        let at = gpui::point(line.left() + px(40.), line.center().y);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(crate::sidebar::peek::DWELL * 2);
+        cx.run_until_parked();
+        cx.debug_bounds("hover-card").expect("a hover card")
+    }
+
+    #[gpui::test]
+    fn a_hover_card_leaves_the_page_in_view_and_live(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        rest_on_a_line(cx);
+        assert_eq!(over(&browser, cx), Over::Nothing);
+        #[cfg(target_os = "linux")]
+        assert!(draws(&browser, cx));
+
+        // The page comes under the open card, whose sidebar has nothing
+        // new to show.
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+        assert!(maximised(&shell, cx));
+        let card = cx.debug_bounds("hover-card").expect("the card stays");
+        assert!(card.intersects(&page_bounds(&browser, cx)));
+        // Still so in later frames.
+        for _ in 0..3 {
+            let cut = cut(&browser, cx);
+            assert_eq!(cut.len(), 1, "{cut:?}");
+            assert_eq!(cut[0].bounds, card);
+            assert_eq!(cut[0].radius, crate::style::radius::R8);
+            assert!(!cut[0].shadows.is_empty());
+            assert_eq!(over(&browser, cx), Over::Nothing);
+            shell.update(cx, |_, cx| cx.notify());
+            settle(cx);
+        }
+        #[cfg(target_os = "linux")]
+        assert!(draws(&browser, cx));
+
+        // It goes with the pointer, and the page is whole again.
+        cx.simulate_mouse_move(card.center(), None, Modifiers::none());
+        settle(cx);
+        assert_eq!(cx.debug_bounds("hover-card"), None);
+        assert!(cut(&browser, cx).is_empty());
+        assert_eq!(over(&browser, cx), Over::Nothing);
+    }
+
+    #[gpui::test]
+    fn a_popover_leaves_the_page_in_view_without_its_input(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+        shell.update_in(cx, |s, w, cx| s.open_processes(None, w, cx));
+        settle(cx);
+        assert_eq!(over(&browser, cx), Over::Part);
+        #[cfg(target_os = "linux")]
+        assert!(draws(&browser, cx));
+        let holes = cut(&browser, cx);
+        assert_eq!(holes.len(), 1, "{holes:?}");
+        assert!(shell.read_with(cx, |s, cx| !s.annotate_key_applies(cx)));
+
+        // A press on the page beside the popover closes it, and isn't the
+        // page's.
+        let page = page_bounds(&browser, cx);
+        let beside = page.bottom_right() - gpui::point(px(20.), px(60.));
+        assert!(!holes[0].bounds.contains(&beside));
+        cx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
+        #[cfg(target_os = "linux")]
+        assert_eq!(browser.read_with(cx, |b, _| b.host.pressed.get()), 0);
+        cx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
+        settle(cx);
+        assert!(shell.read_with(cx, |s, _| s.processes.is_none()));
+        assert_eq!(over(&browser, cx), Over::Nothing);
+        assert!(cut(&browser, cx).is_empty());
+    }
+
+    /// The prefix has the keys for the next one alone.
+    #[gpui::test]
+    fn the_armed_prefix_leaves_the_page_in_view(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        shell.update_in(cx, |s, w, cx| s.arm_prefix(w, cx));
+        settle(cx);
+        assert_eq!(over(&browser, cx), Over::Part);
+        #[cfg(target_os = "linux")]
+        assert!(draws(&browser, cx));
+        shell.update_in(cx, |s, w, cx| s.cancel_prefix(w, cx));
+        settle(cx);
+        assert_eq!(over(&browser, cx), Over::Nothing);
+    }
+
+    #[gpui::test]
+    fn a_sheet_hides_the_page(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        #[cfg(target_os = "linux")]
+        assert!(draws(&browser, cx));
+        shell.update_in(cx, |s, w, cx| s.open_project(w, cx));
+        settle(cx);
+        assert!(shell.read_with(cx, |s, _| s.dims_window()));
+        assert_eq!(over(&browser, cx), Over::Whole);
+        #[cfg(target_os = "linux")]
+        assert!(!draws(&browser, cx));
     }
 }
