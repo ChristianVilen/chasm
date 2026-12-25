@@ -559,7 +559,10 @@ impl Section {
             Self::Notifications => {
                 "Banners when an agent or a terminal program wants you while you aren't looking, and the sound of each kind."
             }
-            Self::Appearance | Self::StatusBar | Self::Sidebar | Self::Terminal => "",
+            Self::StatusBar => {
+                "What stands at either end of the bar, in this order. Drag to reorder."
+            }
+            Self::Appearance | Self::Sidebar | Self::Terminal => "",
             Self::Profiles => {
                 "Profiles separate your accounts, such as work and personal, within one Chasm. Each has its own harness sign-ins, credentials and project roots, and the sidebar shows the active profile's projects."
             }
@@ -582,6 +585,7 @@ impl Section {
                 "Learn about scripts and popups",
                 "/configuration/#keyboard-shortcuts-and-prefix-key",
             )),
+            Self::StatusBar => Some(("Learn about the status bar", "/status-bar/")),
             Self::Projects => Some(("Learn about worktrees", "/worktrees/")),
             Self::All => Some(("Learn about config.yaml", "/configuration/")),
             _ => None,

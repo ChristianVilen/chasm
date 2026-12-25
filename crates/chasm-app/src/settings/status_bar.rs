@@ -452,14 +452,6 @@ impl SettingsPage {
         div()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .pb(style::r(10.))
-                    .max_w(style::r(520.))
-                    .ty(style::ty::LABEL)
-                    .text_color(style::muted())
-                    .child("What stands at either end of the bar, in this order. Drag to reorder."),
-            )
             .child(card)
             .child(
                 div()
