@@ -1210,6 +1210,68 @@ fn task_notification_replays_update_task_state_not_user_messages() {
     );
 }
 
+/// Claude reports a background command it stopped at its time limit as one
+/// the host stopped, then starts a turn without a prompt for it.
+#[test]
+fn a_command_stopped_at_its_time_limit_starts_a_turn_of_its_own() {
+    let stopped = |id: &str| {
+        json!({"type": "system", "subtype": "task_notification", "task_id": id,
+            "status": "stopped"})
+    };
+    let started = |id: &str| {
+        json!({"type": "system", "subtype": "task_started", "task_id": id,
+            "task_type": "local_bash", "description": "Serve", "is_backgrounded": true})
+    };
+    let says = |id: &str| {
+        json!({"type": "assistant", "parent_tool_use_id": null,
+            "message": {"id": id, "content": [{"type": "text", "text": "It stopped."}]}})
+    };
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        started("limit"),
+        stopped("limit"),
+        init("claude-haiku-5-5"),
+        says("m1"),
+        result(0.1, 1),
+        started("host"),
+        stopped("host"),
+        prompt("u1", "go on"),
+        says("m2"),
+        result(0.1, 1),
+        // A subagent's end starts the turn, not the stop before it.
+        json!({"type": "system", "subtype": "task_started", "task_id": "agent",
+            "task_type": "local_agent", "description": "Look", "is_backgrounded": true}),
+        started("host2"),
+        stopped("host2"),
+        json!({"type": "system", "subtype": "task_notification", "task_id": "agent",
+            "status": "completed"}),
+        says("m3"),
+        result(0.1, 1),
+    ]);
+    let turns: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::TurnStarted { cause, .. } => Some(cause.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        turns,
+        [
+            TurnCause::Task {
+                task: TaskId("limit".into()),
+            },
+            TurnCause::Prompt {
+                action: None,
+                message: Some("u1".into()),
+            },
+            TurnCause::Task {
+                task: TaskId("agent".into()),
+            },
+        ]
+    );
+}
+
 #[test]
 fn results_point_at_output_the_preview_leaves_out() {
     let long = "x".repeat(chasm_model::PREVIEW_MAX + 1);

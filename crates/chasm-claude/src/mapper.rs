@@ -65,6 +65,10 @@ pub struct Mapper {
     /// A task whose completion was reported while no turn was open: Claude
     /// starts a turn of its own to report it.
     woken_by: Option<TaskId>,
+    /// A command reported stopped while no turn was open: Claude starts a
+    /// turn of its own if it stopped it at its time limit, and none if the
+    /// host did.
+    stopped: Option<TaskId>,
     /// The turn's model call was refused for want of a login.
     signed_out: bool,
     /// Background subagents that ended, in order, whose turns Claude has
@@ -246,6 +250,7 @@ impl Mapper {
             turn: None,
             turns: 0,
             woken_by: None,
+            stopped: None,
             signed_out: false,
             relays: VecDeque::new(),
             prompts: HashSet::new(),
@@ -485,9 +490,11 @@ impl Mapper {
                 let status = frame["status"].as_str();
                 self.task_status(frame, status, out);
                 self.subagent_reported(frame, out);
-                // Claude starts a turn for what finished on its own; a
-                // stopped task was stopped by the host, which already
-                // knows. A background subagent gets a turn however it
+                // Claude starts a turn for what finished on its own, and
+                // for a command it stopped at its time limit. That one's
+                // frame reads like one the host stopped, which gets no
+                // turn: only a turn that starts without a prompt tells
+                // them apart. A background subagent gets a turn however it
                 // ended, once no turn is open. The tasks of a subagent's
                 // own calls get none.
                 let task = (frame["task_id"].as_str())
@@ -501,10 +508,14 @@ impl Mapper {
                     }
                     _ => {
                         if self.turn.is_none()
-                            && matches!(status, Some("completed" | "failed"))
                             && let Some(id) = frame["task_id"].as_str()
                         {
-                            self.woken_by = Some(TaskId(id.to_owned()));
+                            let id = Some(TaskId(id.to_owned()));
+                            match status {
+                                Some("completed" | "failed") => self.woken_by = id,
+                                Some("stopped") => self.stopped = id,
+                                _ => {}
+                            }
                         }
                     }
                 }
@@ -1082,6 +1093,7 @@ impl Mapper {
             self.ensure_turn(out);
         }
         self.woken_by = None;
+        self.stopped = None;
         if let Some(turn) = self.turn.take() {
             out.push(CanonicalEvent::TurnEnded { turn, outcome });
         }
@@ -1802,7 +1814,10 @@ impl Mapper {
     /// resume.
     fn ensure_turn(&mut self, out: &mut Vec<CanonicalEvent>) {
         if self.turn.is_none() {
-            let cause = match self.woken_by.take().or_else(|| self.relays.pop_front()) {
+            let ended = (self.woken_by.take())
+                .or_else(|| self.relays.pop_front())
+                .or_else(|| self.stopped.take());
+            let cause = match ended {
                 Some(task) => TurnCause::Task { task },
                 None => TurnCause::Resume {},
             };
@@ -1813,6 +1828,7 @@ impl Mapper {
     /// Starts the turn of the user message `uuid`.
     fn start_prompt_turn(&mut self, uuid: &str, out: &mut Vec<CanonicalEvent>) {
         self.woken_by = None;
+        self.stopped = None;
         let cause = TurnCause::Prompt {
             action: None,
             message: Some(uuid.to_owned()),
