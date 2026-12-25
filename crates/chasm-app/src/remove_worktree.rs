@@ -307,10 +307,16 @@ impl RemoveWorktree {
                 && !impact.needs_confirmation()
                 && inspection.processes.is_empty()
                 && !inspection.processes_incomplete
-                && inspection
-                    .holds
-                    .iter()
-                    .all(|h| matches!(h, chasm_protocol::Hold::RecentActivity { .. }))
+                && inspection.holds.iter().all(|h| {
+                    // The impact has judged the ignored files. The hold
+                    // goes by the setting alone, which may leave out
+                    // `target`.
+                    matches!(
+                        h,
+                        chasm_protocol::Hold::RecentActivity { .. }
+                            | chasm_protocol::Hold::IgnoredFiles { .. }
+                    )
+                })
             {
                 self.confirm(cx);
             }
@@ -932,14 +938,11 @@ impl RemoveWorktree {
                 style::wait(),
             ));
         }
-        // "Nothing to lose" isn't said of a checkout with what a snapshot
-        // can't keep.
-        let unkept = !inspection.conflicted.is_empty()
-            || !inspection.submodules.is_empty()
-            || !inspection.nested.is_empty();
         let merging = self.merging();
         let delete_branch = self.loses_branch();
-        if !unkept || inspection.impact(delete_branch).risky() {
+        // "Nothing to lose" isn't said of a checkout with what a snapshot
+        // can't keep.
+        if !unkept(inspection) || inspection.impact(delete_branch).risky() {
             c = c.child(loss(inspection, delete_branch, merging));
         }
         // The merge refuses uncommitted changes.
@@ -1182,8 +1185,27 @@ fn process_detail(p: &WorktreeProcess, rel: &str) -> String {
     detail
 }
 
-/// What the sheet says of the ignored files a removal loses, if any are
-/// worth a mention.
+/// Whether it has what a snapshot can't keep, so it can't be removed yet.
+fn unkept(i: &WorktreeInspection) -> bool {
+    !i.conflicted.is_empty() || !i.submodules.is_empty() || !i.nested.is_empty()
+}
+
+/// The ignored files a removal loses when they are all it loses, as the
+/// row of [`loss`] names them; none if it loses other work too, or nothing.
+fn only_ignored(i: &WorktreeInspection, delete_branch: bool) -> Option<String> {
+    let impact = i.impact(delete_branch);
+    if impact.risky() || unkept(i) {
+        return None;
+    }
+    let NotableIgnored { example, count } = impact.ignored?;
+    Some(match count {
+        1 => example,
+        n => format!("{example} and {} more", n - 1),
+    })
+}
+
+/// What the sheet's opening note says of the ignored files a removal
+/// loses, if any are worth a mention.
 fn ignored_clause(ignored: &[String]) -> String {
     match chasm_protocol::notable_ignored(ignored) {
         None => String::new(),
@@ -1197,18 +1219,21 @@ fn ignored_clause(ignored: &[String]) -> String {
 fn loss(i: &WorktreeInspection, delete_branch: bool, merging: Option<&str>) -> gpui::AnyElement {
     let commits = i.commits_lost(delete_branch);
     if !i.impact(delete_branch).risky() {
-        // The sheet's opening note names the ignored files it would lose.
-        let lead = match chasm_protocol::notable_ignored(&i.ignored) {
-            Some(_) => "No local changes",
-            None => "Nothing to lose: no local changes",
-        };
+        if let Some(lost) = only_ignored(i, delete_branch) {
+            return block(
+                Icon::Warn,
+                "Only ignored files will be lost".into(),
+                style::wait(),
+                vec![line("!", style::wait(), lost, "not in the snapshot".into())],
+            );
+        }
         let kept = match merging {
             Some(into) if i.unpushed_count > 0 => format!("its commits go into {into}"),
             _ => i.commits_kept(),
         };
         return block(
             Icon::Check,
-            format!("{lead}, and {kept}."),
+            format!("Nothing to lose: no local changes, and {kept}."),
             style::text2(),
             Vec::new(),
         );
@@ -1414,7 +1439,12 @@ impl Render for RemoveWorktree {
             "The branch is kept."
         };
         let ignored = match &self.stage {
-            Stage::Review { inspection, .. } => ignored_clause(&inspection.ignored),
+            // The block below the note names them otherwise.
+            Stage::Review { inspection, .. }
+                if only_ignored(inspection, self.loses_branch()).is_none() =>
+            {
+                ignored_clause(&inspection.ignored)
+            }
             _ => String::new(),
         };
         let body = self.body(cx);
@@ -2207,6 +2237,51 @@ mod tests {
         assert!(removal(&acted(cx)).is_some());
         assert!(!shown(cx));
         assert!(sheet.read_with(cx, |s, _| s.background && !s.seen));
+    }
+
+    /// The hold goes by the setting alone, so a list without `target`
+    /// still holds it; an `.env` file is in the impact too.
+    #[gpui::test]
+    fn an_ignored_files_hold_alone_shows_no_sheet(cx: &mut TestAppContext) {
+        let (_, cx) = mount_checking(cx);
+        let build = serde_json::json!({
+            "ignored": ["target/"],
+            "holds": [{"IgnoredFiles": {"paths": ["target/"]}}],
+        });
+        answer(inspection(build), cx);
+        assert!(removal(&acted(cx)).is_some());
+        assert!(!shown(cx));
+    }
+
+    #[gpui::test]
+    fn an_env_file_shows_the_sheet_and_keeps_the_branch(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_checking(cx);
+        let env = serde_json::json!({
+            "ignored": [".env"],
+            "holds": [{"IgnoredFiles": {"paths": [".env"]}}],
+        });
+        answer(inspection(env), cx);
+        assert!(shown(cx));
+        assert!(acted(cx).is_empty());
+        assert!(!sheet.read_with(cx, |s, _| s.delete_branch));
+    }
+
+    #[test]
+    fn ignored_files_are_the_loss_only_when_nothing_else_is() {
+        let said = |extra| only_ignored(&inspection(extra), false);
+        assert_eq!(
+            said(serde_json::json!({"ignored": ["logs/", "target/"]})).as_deref(),
+            Some("logs/")
+        );
+        assert_eq!(
+            said(serde_json::json!({"ignored": ["logs/", ".env"]})).as_deref(),
+            Some(".env and 1 more")
+        );
+        assert_eq!(said(serde_json::json!({"ignored": ["target/"]})), None);
+        for other in ["untracked", "conflicted"] {
+            let i = serde_json::json!({"ignored": ["logs/"], other: ["a"]});
+            assert_eq!(said(i), None, "{other}");
+        }
     }
 
     #[gpui::test]

@@ -3,7 +3,8 @@
 use crate::{SessionId, WorktreeAgentState, WorktreeInspection};
 
 /// Names of ignored files and directories that a build or an install
-/// makes again, so losing them isn't worth a mention.
+/// makes again, so losing them isn't worth a mention. chasmd leaves those
+/// the user's `worktree.cleanup.disposable` names out of the inspection.
 const REGENERABLE: &[&str] = &[
     "node_modules",
     "target",

@@ -146,7 +146,7 @@ pub(crate) fn holds(facts: &Facts, disposable: &[String], now_ms: i64) -> Vec<Ho
 
 /// Whether the ignored `entry` (a directory ends in `/`) is named as
 /// disposable, wherever it is: `crates/app/target/` is as `target/`.
-fn is_disposable(entry: &str, disposable: &[String]) -> bool {
+pub(crate) fn is_disposable(entry: &str, disposable: &[String]) -> bool {
     Path::new(entry.trim_end_matches('/'))
         .file_name()
         .is_some_and(|name| disposable.iter().any(|d| name == d.as_str()))

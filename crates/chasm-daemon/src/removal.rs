@@ -625,10 +625,14 @@ pub(crate) fn chasm_in(
 /// `found` as the remove dialog shows it, with its agents and terminals,
 /// its merge evidence and the token to remove it by: none while it has
 /// merge conflicts. `caller` is who asks for it, if a command.
+///
+/// Its ignored paths leave out those `worktree.cleanup.disposable` names,
+/// so no client asks over them or lists them as lost. The token has them
+/// all, to tell what appears later.
 pub(crate) fn inspection(
     shared: &Shared,
     project: &ProjectId,
-    found: Inspection,
+    mut found: Inspection,
     except: Option<chasm_model::ActionId>,
     caller: Option<Caller>,
 ) -> Result<WorktreeInspection, String> {
@@ -698,11 +702,12 @@ pub(crate) fn inspection(
         operation: crate::cleanup::operation(shared, &found.path, except),
         last_activity_ms,
     };
-    let holds = crate::cleanup::holds(
-        &facts,
-        &shared.settings.config().worktree.cleanup_disposable,
-        now_ms(),
-    );
+    let config = shared.settings.config();
+    let disposable = &config.worktree.cleanup_disposable;
+    let holds = crate::cleanup::holds(&facts, disposable, now_ms());
+    found
+        .ignored
+        .retain(|p| !crate::cleanup::is_disposable(p, disposable));
     Ok(WorktreeInspection {
         path: found.path.to_string_lossy().into_owned(),
         branch: found.branch,

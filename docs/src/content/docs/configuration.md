@@ -269,7 +269,7 @@ worktree:
   hook_timeout: 10m                # timeout per hook
   cleanup:
     idle_after: 14d                # mark worktrees idle after this duration
-    disposable:                    # ignored files/dirs safe to delete without asking
+    disposable:                    # names of ignored files/dirs safe to delete without asking
       - target
       - node_modules
       - .venv
@@ -278,6 +278,8 @@ worktree:
   remove_on_merge:                 # project names whose merged worktrees auto-remove
     - my-app
 ```
+
+`cleanup.disposable` matches a file or folder of that name anywhere in the worktree. Your list replaces the default one: `target`, `node_modules`, `.venv`, `dist`, `build`, `.next`, `.DS_Store`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.turbo` and `.cache`. To add a name, repeat the defaults you want to keep. Otherwise [bulk cleanup](/worktrees/#bulk-cleanup) and automatic removal treat a worktree with a `target` folder as holding files to keep. [Removing a single worktree](/worktrees/#removing-a-single-worktree) never asks about common build folders like `target`, listed or not.
 
 ## Project configuration (`.chasm.yaml`)
 

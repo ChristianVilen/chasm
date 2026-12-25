@@ -1304,6 +1304,58 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
     assert_eq!(git(back, &["log", "-1", "--format=%s"]), "unpushed");
 }
 
+/// The inspection leaves out the ignored paths the config calls
+/// disposable, and one that appears after it still stops the removal.
+#[test]
+fn disposable_ignored_files_are_left_out_and_later_ones_still_noticed() {
+    let fx = Fixture::new(30_000);
+    fx.live
+        .env
+        .write_config("worktree: { cleanup: { disposable: [.check-logs] } }\n");
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("topic", false)));
+    fs::write(
+        fx.root.join(".git/info/exclude"),
+        ".check-logs/\n.env\ndata/\n",
+    )
+    .unwrap();
+    let wt = fx.path("topic");
+    for dir in [".check-logs", "sub/.check-logs"] {
+        fs::create_dir_all(wt.join(dir)).unwrap();
+        fs::write(wt.join(dir).join("out"), "x\n").unwrap();
+    }
+    fs::write(wt.join(".env"), "KEY=1\n").unwrap();
+    // chasmd applies the saved file when its watch tells of it.
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let shown = loop {
+        let shown = inspect(&mut app, fx.worktree("topic"));
+        if shown.ignored == [".env"] {
+            break shown;
+        }
+        assert!(std::time::Instant::now() < by, "{:?}", shown.ignored);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(shown.impact(true).needs_confirmation());
+
+    let remove = |token: String| Action::RemoveWorktree {
+        worktree: fx.worktree("topic"),
+        token,
+        delete_branch: true,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
+    };
+    fs::create_dir(wt.join("data")).unwrap();
+    fs::write(wt.join("data/app.db"), "mine\n").unwrap();
+    // Only what appeared: the token has the disposable ones it was shown.
+    let (changes, now) = changed(app.act(remove(shown.token.unwrap())));
+    assert_eq!(changes, ["ignored data/ appeared"]);
+    assert_eq!(now.ignored, [".env", "data/"]);
+    assert!(wt.join("data/app.db").exists());
+    removed(&app.act(remove(now.token.unwrap())));
+    assert!(!wt.exists());
+}
+
 #[test]
 fn a_removed_worktree_whose_branch_is_gone_restores_where_its_sessions_go_on() {
     let fx = Fixture::new(30_000);

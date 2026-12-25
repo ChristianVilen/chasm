@@ -225,11 +225,17 @@ From a shell, use `chasm worktree merge --keep`, and add `-f` to agree to a reba
 Before removing a worktree, Chasm inspects it for uncommitted changes, unpushed commits, and running processes:
 
 - **Clean worktrees** with nothing running are removed immediately.
-- **Worktrees with changes or active processes** open a confirmation sheet showing exactly what exists only in that worktree and what is still running there, letting you stop processes, keep or delete the local branch, or cancel.
+- **Worktrees with changes, active processes or ignored files worth a look** open a confirmation sheet showing exactly what exists only in that worktree and what is still running there, letting you stop processes, keep or delete the local branch, or cancel.
+
+Snapshots leave out files that git ignores, so Chasm asks before deleting ones it can't tell are replaceable, such as `.env` or a data folder. It doesn't ask about:
+
+- common build output, dependencies and caches, such as `target`, `node_modules` and `.venv`
+- folders their tool marks as a cache, with a `CACHEDIR.TAG` file or a `.gitignore` containing only `*`
+- names you list under `worktree.cleanup.disposable` in your [user configuration](/configuration/#worktree-defaults)
 
 A terminal waiting at its prompt doesn't count as running anything, nor does the `gitstatusd` helper that Powerlevel10k keeps in the background. Commands you put in the background do.
 
-From a shell, `chasm worktree remove [<worktree>]` makes the same checks. If work exists only there or something is running, it lists what it found and stops. Pass `-f` (`--force`) to remove the worktree anyway. Processes Chasm didn't start need `--allow-processes` too, which leaves them running. Removing the worktree your shell is in closes that shell; `chasm worktree removed`, run from the project, lists the snapshot to restore.
+From a shell, `chasm worktree remove [<worktree>]` makes the same checks. If work or ignored files worth a look exist only there, or something is running, it lists what it found and stops. Pass `-f` (`--force`) to remove the worktree anyway. Processes Chasm didn't start need `--allow-processes` too, which leaves them running. Removing the worktree your shell is in closes that shell; `chasm worktree removed`, run from the project, lists the snapshot to restore.
 
 If a worktree contains large ignored directories like `target` or `node_modules`, Chasm moves the directory into an internal trash folder so the removal feels instant, then deletes the files in the background at low disk priority.
 

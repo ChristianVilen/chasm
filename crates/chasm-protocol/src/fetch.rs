@@ -857,8 +857,8 @@ pub struct WorktreeInspection {
     /// Untracked paths git doesn't ignore; a directory ends in `/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untracked: Vec<String>,
-    /// Ignored paths, which the snapshot doesn't keep; a directory ends in
-    /// `/`.
+    /// Ignored paths, which the snapshot doesn't keep, without those the
+    /// user's `worktree.cleanup.disposable` names; a directory ends in `/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<String>,
     /// Paths with merge conflicts, which a snapshot can't keep: it isn't

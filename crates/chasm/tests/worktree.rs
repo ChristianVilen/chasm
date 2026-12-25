@@ -526,6 +526,42 @@ fn remove_stops_for_what_would_be_lost_unless_forced() {
     assert!(!path.exists());
 }
 
+/// A name in `worktree.cleanup.disposable` needs no `-f`, nor does a
+/// build directory the list leaves out; any other ignored file does.
+#[test]
+fn remove_stops_for_ignored_files_the_config_does_not_name() {
+    let chasm = Chasm::start("disposable");
+    let config = chasm.home.path().join("xdg/chasm");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.yaml"),
+        "worktree: { cleanup: { disposable: [.check-logs] } }\n",
+    )
+    .unwrap();
+    chasm.ok(&["ctl", "restart"]);
+    chasm.commit(&chasm.repo, ".gitignore", ".check-logs/\ntarget/\n.env\n");
+
+    let path = chasm.worktree("feat");
+    chasm.ok(&["worktree", "merge", "feat", "--keep"]);
+    for dir in [".check-logs", "target"] {
+        std::fs::create_dir(path.join(dir)).unwrap();
+        std::fs::write(path.join(dir).join("out"), "x\n").unwrap();
+    }
+    std::fs::write(path.join(".env"), "KEY=1\n").unwrap();
+    let out = chasm.run(&["worktree", "remove", "feat"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("! .env  (ignored"), "{}", text(&out));
+    assert!(!text(&out).contains("more)"), "{}", text(&out));
+    assert!(!text(&out).contains(".check-logs"), "{}", text(&out));
+    assert!(path.join(".env").exists());
+
+    std::fs::remove_file(path.join(".env")).unwrap();
+    let said = chasm.ok(&["worktree", "remove", "feat"]);
+    assert!(said.contains("nothing to lose"), "{said}");
+    assert!(!path.exists());
+    assert!(!chasm.branch_exists("feat"));
+}
+
 /// From a terminal of the worktree itself: the command asking and the
 /// prompt's gitstatusd need no `-f`, a background job does.
 #[test]
