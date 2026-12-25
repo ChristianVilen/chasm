@@ -3849,6 +3849,7 @@ mod tests {
                 images: Vec::new(),
                 github: None,
                 worktrees_unread: false,
+                images_unread: false,
             });
             local_hub.update(cx, |h, cx| {
                 h.apply_events(

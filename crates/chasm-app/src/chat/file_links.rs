@@ -101,6 +101,7 @@ fn server_page(url: &str, chat: WeakEntity<ChatView>) -> Link {
     let tip = SharedString::from(url.to_owned());
     let page = url.to_owned();
     Link::Action(Rc::new(LinkAction {
+        shift: false,
         target: tip.clone(),
         open: Box::new(move |_, cx| {
             chat.update(cx, |_, cx| cx.emit(OpenServerPage(page.clone())))

@@ -791,12 +791,3 @@ impl Browser {
             || matches!(job.owner, chasm_protocol::JobOwner::Agent { session } if session == self.owner)
     }
 }
-
-/// What the pane is for, before a page opens.
-pub(super) fn intro(name: &str) -> String {
-    format!(
-        "Pages served on {name} open here, beside the chat, through ports of {THIS}. A page can \
-         still load images, scripts and data from other sites. Annotate marks an area and sends \
-         the agent your note with a picture of it and its layout."
-    )
-}

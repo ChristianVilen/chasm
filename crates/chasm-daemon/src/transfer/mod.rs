@@ -1,5 +1,5 @@
 //! Durable daemon-side optional file copy service backed by migration
-//! `0038_remote_servers.sql` (`repo_pairings` and `transfers`).
+//! `0049_remote_servers.sql` (`repo_pairings` and `transfers`).
 //!
 //! Responsibilities:
 //! - Repository pairing confirmation, lookup, and normalized origin-URL

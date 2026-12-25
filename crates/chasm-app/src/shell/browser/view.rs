@@ -16,16 +16,8 @@ const NARROW: f32 = 340.;
 /// The note's field sends with the key that submits a field: ⌘↵ on
 /// macOS and ⌃↵ elsewhere.
 pub(super) const SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
-/// What the pane is for, as it says before a page opens. Only the page's
-/// own address is held to this computer.
-#[cfg(target_os = "macos")]
-const INTRO: &str = "Pages served from this Mac open here, beside the chat. A page can still \
-                     load images, scripts and data from other sites. Annotate marks an area and \
-                     sends the agent your note with a picture of it and its layout.";
-#[cfg(not(target_os = "macos"))]
-const INTRO: &str = "Pages served from this computer open here, beside the chat. A page can \
-                     still load images, scripts and data from other sites. Annotate marks an \
-                     area and sends the agent your note with a picture of it and its layout.";
+/// What the pane is for, as it says before a page opens.
+const INTRO: &str = "Preview your web app beside the chat.";
 
 /// Dims the frozen page around the marked area, enough that the area
 /// reads as the lit part on a light page and a dark one.
@@ -690,10 +682,7 @@ impl Browser {
                         div()
                             .ty(style::ty::UI)
                             .text_color(style::muted())
-                            .child(match there {
-                                Some(name) => server::intro(name),
-                                None => INTRO.to_owned(),
-                            }),
+                            .child(INTRO),
                     ),
             )
             .child(if servers.is_empty() {

@@ -1,5 +1,5 @@
 //! Read-only host identity metadata and durable remote launch/activity
-//! queries backed by the tables added in migration `0038_remote_servers.sql`.
+//! queries backed by the tables added in migration `0049_remote_servers.sql`.
 
 use std::collections::HashSet;
 

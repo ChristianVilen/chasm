@@ -8,6 +8,9 @@
 //! The browser is the chat's own, a side chat's parent's, the previewed
 //! session's agent's in History, or the selected agent's in the changes
 //! panel. Without one to show, the system browser takes the page.
+//!
+//! From a server, a page of the server itself opens in the system browser
+//! by way of a port of this machine.
 
 use std::rc::Rc;
 
@@ -17,7 +20,7 @@ use chasm_terminal_view::LinkTarget;
 use chasm_ui::inline_text::{Link, LinkAction};
 use gpui::{App, Context, SharedString, WeakEntity, Window};
 
-use super::terminal_links::{LinkRoute, Place, route};
+use super::terminal_links::{LinkRoute, Place, route_for_host};
 use super::*;
 
 /// The click that opens a local page in the system browser.
@@ -62,7 +65,7 @@ impl Shell {
         (!owner.archived()).then(|| (owner.id, name()))
     }
 
-    fn web_link_route(
+    pub(super) fn web_link_route(
         &self,
         from: LinkFrom,
         url: &str,
@@ -73,7 +76,8 @@ impl Shell {
             browser: self.web_link_browser(from, cx),
             ..Place::default()
         };
-        route(&LinkTarget::Url(url.to_owned()), inverted, &place)
+        let target = LinkTarget::Url(url.to_owned());
+        route_for_host(self.host.id(), &target, inverted, &place)
     }
 
     fn open_web_link(
@@ -89,6 +93,9 @@ impl Shell {
                 self.open_beside_chat(session, url, window, cx)
             }
             Some(LinkRoute::System(url)) => crate::dev_control::open_url(&url, cx),
+            Some(LinkRoute::ServerPage(url)) => {
+                self.open_own_url(&url, cx);
+            }
             _ => {}
         }
     }

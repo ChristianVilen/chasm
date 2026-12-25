@@ -8619,6 +8619,17 @@ pub(crate) mod tests {
         let shown_conn = remote_shell.read_with(cx, |s, cx| s.status_bar.read(cx).state().conn);
         assert_eq!(shown_conn, crate::status_bar::Conn::Connected);
 
+        // A page of the server never opens as one of this machine.
+        let page = "http://localhost:4173/";
+        for from in [
+            super::web_links::LinkFrom::History,
+            super::web_links::LinkFrom::Changes,
+        ] {
+            let route = remote_shell.read_with(cx, |s, cx| s.web_link_route(from, page, false, cx));
+            let server_page = super::terminal_links::LinkRoute::ServerPage(page.into());
+            assert_eq!(route, Some(server_page));
+        }
+
         // The size keys change this machine's sizes, and say so here.
         let zoom = cx.update(|cx| theme::zoom(cx));
         local_shell.update(cx, |s, _| s.workspace_loaded = true);

@@ -285,7 +285,7 @@ impl Shell {
             .unwrap_or_else(|| {
                 let browser = self.create_browser(open.session, window, cx);
                 // Until this shell is drawn with the chat in view.
-                browser.read(cx).covered.set(true);
+                browser.read(cx).over.set(Over::Whole);
                 browser
             });
         let worktree = self.browser_worktree(open.session);
@@ -306,7 +306,7 @@ impl Shell {
     pub(super) fn hide_browsers(&self, cx: &mut App) {
         for browser in self.browsers.values() {
             let host = browser.read(cx).host.clone();
-            browser.read(cx).covered.set(true);
+            browser.read(cx).over.set(Over::Whole);
             host.hide(cx);
         }
     }
