@@ -640,6 +640,7 @@ impl Cmd {
             "copy-session-link" => CopySessionLink,
             "rename-project" => RenameProject,
             "copy-debug-info" => CopyDebugInfo,
+            "copy-last-command" => CopyLastCommand,
             "reopen-side-chat" => ReopenSideChat,
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,

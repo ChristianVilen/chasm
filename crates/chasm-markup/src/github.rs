@@ -188,7 +188,7 @@ pub fn parse_file_lines(markdown: &str) -> Vec<(u32, Block)> {
     Builder::read(&walk, root)
 }
 
-fn options(prompt: bool) -> Options<'static> {
+pub(crate) fn options(prompt: bool) -> Options<'static> {
     let mut options = Options::default();
     options.extension.table = !prompt;
     options.extension.tasklist = true;

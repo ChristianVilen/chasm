@@ -313,6 +313,10 @@ impl Shell {
         // Its pane's header names the model.
         cx.subscribe(&chat, |_, _, _: &chat::ModelChanged, cx| cx.notify())
             .detach();
+        cx.subscribe(&chat, |this, _, sought: &chat::CommandSought, cx| {
+            this.command_sought(sought, cx);
+        })
+        .detach();
         cx.subscribe(&chat, |this, _, missing: &chat::TurnMissing, cx| {
             this.turn_missing(missing.0, cx);
         })

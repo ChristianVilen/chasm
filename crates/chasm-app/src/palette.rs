@@ -437,6 +437,12 @@ const SPECS: &[Spec] = &[
         "mention chip reference paste id",
     ),
     spec(
+        "copy-last-command",
+        "Copy last command",
+        Group::Agents,
+        "shell terminal code block clipboard paste run reply",
+    ),
+    spec(
         "copy-debug-info",
         "Copy session debug info",
         Group::Agents,

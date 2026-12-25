@@ -179,6 +179,7 @@ fn needs_panes(cmd: Cmd) -> bool {
                 | Cmd::StopTurn
                 | Cmd::CopySessionLink
                 | Cmd::CopyDebugInfo
+                | Cmd::CopyLastCommand
                 | Cmd::ToggleChanges
                 | Cmd::MaximiseChanges
                 | Cmd::AnnotatePage
@@ -418,6 +419,7 @@ impl Shell {
             | Cmd::StopTurn
             | Cmd::ApproveRequest
             | Cmd::DenyRequest
+            | Cmd::CopyLastCommand
             | Cmd::ForkSession
             | Cmd::EditLastPrompt
             | Cmd::HandOver

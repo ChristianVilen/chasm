@@ -1,12 +1,17 @@
 //! Copying a session's link, `@session:<id>`, which a composer shows as
 //! the session's chip, and its debug info: what chasmd knows of it for a
-//! bug report, as `chasm ctl session info` prints it.
+//! bug report, as `chasm ctl session info` prints it. Also what copying
+//! a chat's last command says.
 
 use chasm_model::SessionId;
 use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq};
 use gpui::{ClipboardItem, Context};
 
 use super::Shell;
+use crate::chat::CommandSought;
+
+/// How many characters of a copied command's first line the notice shows.
+const SHOWN: usize = 60;
 
 impl Shell {
     /// Copies `session`'s link, to paste into another chat or save to open
@@ -15,6 +20,26 @@ impl Shell {
         let link = crate::links::whole_session(session);
         cx.write_to_clipboard(ClipboardItem::new_string(link));
         self.toast("Session link copied", None, cx);
+    }
+
+    /// Says what a chat's search for its last command came to.
+    pub(super) fn command_sought(&mut self, sought: &CommandSought, cx: &mut Context<Self>) {
+        match sought {
+            CommandSought::Copied(command) => {
+                let mut lines = command.lines().map(str::trim).filter(|l| !l.is_empty());
+                let line = lines.next().unwrap_or_default();
+                let mut shown: String = line.chars().take(SHOWN).collect();
+                if shown.len() < line.len() {
+                    shown.push('…');
+                }
+                self.hint(format!("Copied {shown}"), cx);
+            }
+            CommandSought::Missing => self.hint("No command in this chat", cx),
+            CommandSought::Unread => self.hint(
+                "chasmd isn't connected; earlier replies can't be searched.",
+                cx,
+            ),
+        }
     }
 
     /// Asks chasmd for `session`'s debug info, to copy once it answers.

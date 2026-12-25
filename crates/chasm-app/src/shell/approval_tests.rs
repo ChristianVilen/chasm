@@ -45,6 +45,20 @@ fn layout(rev: u64, selected: u8, zoomed: bool) -> Vec<Row> {
     ]
 }
 
+/// The terminal selected beside agent 1 alone.
+pub(super) fn beside_one_agent(cx: &mut VisualTestContext, seq: u64) {
+    let mut rows = layout(seq + 1, 3, false);
+    if let Row::WorktreeLayout(layout) = &mut rows[0]
+        && let Node::Split { first, .. } = &mut layout.windows[0].root
+    {
+        **first = Node::leaf(id(2), Binding::Agent { session: id(1) });
+    }
+    let events = workspace_events(cx, seq, rows);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+    cx.run_until_parked();
+}
+
 pub(super) fn select(cx: &mut VisualTestContext, seq: u64, pane: u8, zoomed: bool) {
     let events = workspace_events(cx, seq, layout(seq + 1, pane, zoomed));
     let hub = cx.update(|_, cx| SyncHub::global(cx));
@@ -95,7 +109,8 @@ fn release(cx: &mut VisualTestContext, key: &'static str) {
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
 }
 
-fn press(cx: &mut VisualTestContext, key: &'static str) {
+/// Presses the prefix, then `key`, letting go of each.
+pub(super) fn press(cx: &mut VisualTestContext, key: &'static str) {
     cx.simulate_keystrokes("ctrl-f");
     release(cx, "ctrl-f");
     cx.simulate_keystrokes(key);

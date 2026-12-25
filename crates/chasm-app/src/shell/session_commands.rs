@@ -69,6 +69,22 @@ impl Shell {
         }
     }
 
+    /// The chat whose last command is copied, or why there is none: the
+    /// selected agent's, or while a terminal is selected that of the only
+    /// agent in view.
+    fn command_chat(&self, cx: &App) -> Result<&gpui::Entity<ChatView>, &'static str> {
+        if !matches!(self.selected(), Some(Selection::Terminal(_))) {
+            return self.shown_chat(cx);
+        }
+        let visible = self.visible_chats();
+        let mut chats = (self.mounted_chats()).filter(|c| visible.contains(&c.entity_id()));
+        match (chats.next(), chats.next()) {
+            (Some(chat), None) => Ok(chat),
+            (None, _) => Err("No agent is in view."),
+            (Some(_), Some(_)) => Err("Several agents are in view. Select one first."),
+        }
+    }
+
     /// Tells each chat whether it is on screen, and the one whose approval
     /// the keys answer which keys those are.
     pub(super) fn sync_reply_keys(&self, cx: &mut Context<Self>) {
@@ -175,6 +191,7 @@ impl Shell {
                 Ok(chat) => (chat.read(cx).reply_blocked(reply_of(cmd), cx)).map(str::to_owned),
                 Err(e) => why(Err(e)),
             },
+            Cmd::CopyLastCommand => why(self.command_chat(cx).map(drop)),
             Cmd::ForkSession => match self.shown_chat(cx) {
                 Ok(_) if self.forking.is_some() => why(Err("A fork is on its way.")),
                 Ok(chat) => why(chat.read(cx).fork_point(cx).map(drop)),
@@ -296,6 +313,11 @@ impl Shell {
                     && let Err(why) = chat.update(cx, |chat, cx| chat.reply(reply_of(cmd), cx))
                 {
                     self.hint(why, cx);
+                }
+            }
+            Cmd::CopyLastCommand => {
+                if let Ok(chat) = self.command_chat(cx).cloned() {
+                    chat.update(cx, |chat, cx| chat.copy_last_command(cx));
                 }
             }
             Cmd::ForkSession => {

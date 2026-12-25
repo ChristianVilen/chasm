@@ -46,6 +46,7 @@ mod goal;
 pub(crate) mod heartbeats;
 mod interaction;
 mod kept;
+mod last_command;
 mod latch;
 pub mod launch;
 mod markdown;
@@ -128,6 +129,7 @@ pub use activation::Mode;
 pub(crate) use approval_keys::SETTLE;
 pub use approval_keys::{ApprovalChanged, ApprovalReply, ReplyKeys};
 pub use commands::ComposerMenu;
+pub use last_command::CommandSought;
 pub(crate) use rows::{
     Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble,
     selectable_tool_summary, tool_name,
@@ -416,6 +418,8 @@ pub struct ChatView {
     selection: Entity<TextSelection>,
     /// The find bar, while open.
     find: Option<find::Find>,
+    /// The search for the last command to copy, while it goes on.
+    seek: Option<last_command::Seek>,
     /// The sent or replied image shown at full size, while one is.
     viewer: Option<viewer::Viewer>,
     /// The draft image being marked up, and the marks of those that were.
@@ -680,6 +684,7 @@ impl ChatView {
             } else {
                 this.sync_secret(cx);
             }
+            this.seek_command(cx);
             cx.notify();
         })
         .detach();
@@ -896,6 +901,7 @@ impl ChatView {
             glide: Rc::default(),
             selection,
             find: None,
+            seek: None,
             viewer: None,
             marking: markup::State::default(),
             output_view: None,
@@ -1349,6 +1355,7 @@ impl ChatView {
         // A prompt the transcript now echoes is reconciled away.
         let observe = cx.subscribe(lease.cell(), |this, _, change, cx| {
             this.remember_open_agent(cx);
+            this.seek_command(cx);
             if change
                 .appended
                 .as_ref()

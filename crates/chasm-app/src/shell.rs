@@ -38,6 +38,8 @@ mod github;
 #[cfg(test)]
 mod heading_tag_tests;
 mod keys;
+#[cfg(test)]
+mod last_command_tests;
 mod leaving;
 mod marks;
 #[cfg(test)]

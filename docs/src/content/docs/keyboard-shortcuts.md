@@ -85,6 +85,7 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Next / previous sidebar row | `)` / `(` | `⌥⌘J` / `⌥⌘K` | - |
 | Next agent needing attention | `Space` | `⇧⌘A` | `Ctrl+Shift+A` |
 | Allow / deny an agent's approval request | `y` / `u` | *(bind in config)* | *(bind in config)* |
+| Copy the agent's last command | `⌃Y` | *(bind in config)* | *(bind in config)* |
 | New worktree (with agent) | `a n` | `⌘N` | `Ctrl+Alt+N` (Linux only) |
 | Open branch or PR | `g` | `⇧⌘N` | - |
 | Switch project | `⌃J` | `⌘J` | - |
@@ -128,6 +129,17 @@ Press `<prefix> y` to allow the request an agent is waiting on, once, or `<prefi
 - **Always allow**, plans and an agent's private prompts are answered on the card.
 
 To use a direct shortcut, bind `approve-request` and `deny-request` in [Configuration](/configuration/).
+
+## Copying the agent's last command
+
+Press `<prefix> ⌃Y` to copy the last shell command the agent wrote in its replies, however far up the chat it is, then paste it where you want to run it. The cursor stays where it is.
+
+- It copies from the agent in the selected pane. While a terminal is selected, it copies from the agent in view, as long as there's only one.
+- The command is the last code block marked as a shell language, such as `sh`, `bash`, `console` or `powershell`. Blocks with no language aren't copied, as they often hold output. Neither are commands the agent ran itself.
+- If the block shows `$ ` prompts and output, only the commands are copied when Chasm can tell them apart.
+- There's no line break at the end, so a single-line command waits for you to press `Enter` after you paste it.
+
+To use a direct shortcut, bind `copy-last-command` in [Configuration](/configuration/).
 
 ## Changes panel
 
