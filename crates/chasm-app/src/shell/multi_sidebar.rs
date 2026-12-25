@@ -27,8 +27,8 @@ use crate::hosts::{HostId, HostRegistry, Hosted, ServerId};
 use crate::icons::forget_spin_scope;
 use crate::sidebar::focus::{FocusModel, Summary};
 use crate::sidebar::hosts::{
-    HostAction, HostHeaderState, HostHealth, OnHostAction, WhileAwaySummary, card_action,
-    host_card, host_header, while_away_banner,
+    HostAbove, HostAction, HostHeaderState, HostHealth, OnHostAction, WhileAwaySummary,
+    card_action, host_card, host_header, while_away_banner,
 };
 use crate::sidebar::peek;
 use crate::sidebar::{self, Item, ItemKey, Mark};
@@ -391,7 +391,7 @@ impl MultiSidebar {
         let mut active_sort = SidebarSort::Manual;
         let mut shortcut_offset = 0usize;
 
-        for (ix, host_id) in host_ids.iter().enumerate() {
+        for host_id in &host_ids {
             let Some(shell_entity) = root.shell_for(host_id) else {
                 continue;
             };
@@ -438,7 +438,11 @@ impl MultiSidebar {
                 collapsed,
                 needs_you: focus.attention.needs_you,
                 can_act: shell.hub.read(cx).state().can_act(),
-                is_first: ix == 0,
+                above: match section_collapsed.last() {
+                    None => HostAbove::Nothing,
+                    Some(true) => HostAbove::Bar,
+                    Some(false) => HostAbove::Rows,
+                },
                 pending_launches,
             });
             section_hosts.push(host_id.clone());
@@ -665,17 +669,28 @@ impl Render for MultiSidebar {
         let now_ms = sidebar::now_ms();
         let idle_stop = cx.try_global().copied().unwrap_or_default();
         let root_for_rows = self.root.clone();
-        let list_el = sidebar::list_style(list(self.list.clone(), move |ix, window, _| {
+        // A host's bar reaches both sides of the sidebar; the other rows are
+        // inset as in the list of a single host.
+        let inset = |row: gpui::AnyElement| {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .px(style::r(8.))
+                .child(row)
+                .into_any_element()
+        };
+        let list_el = sidebar::list_style(list(self.list.clone(), move |ix, window, cx| {
             let Some(row) = rows.get(ix) else {
                 return div().into_any_element();
             };
             match row {
                 MultiRow::Header(state) => {
-                    host_header(state, on_host_action.clone()).into_any_element()
+                    host_header(state, width, on_host_action.clone(), window, cx).into_any_element()
                 }
-                MultiRow::WhileAway { host, summary } => {
-                    while_away_banner(host, summary, on_host_action.clone()).into_any_element()
-                }
+                MultiRow::WhileAway { host, summary } => inset(
+                    while_away_banner(host, summary, on_host_action.clone()).into_any_element(),
+                ),
                 MultiRow::Launch(launch) => {
                     let status = launch.phase.label(&launch.host_name);
                     let detail = launch
@@ -778,7 +793,7 @@ impl Render for MultiSidebar {
                             .into_any_element(),
                         );
                     }
-                    host_card()
+                    let card = host_card()
                         .children(crate::dev_control::maybe_target(|| "remote-launch-status"))
                         .child(
                             div()
@@ -820,8 +835,8 @@ impl Render for MultiSidebar {
                                     .gap(style::r(4.))
                                     .children(actions),
                             )
-                        })
-                        .into_any_element()
+                        });
+                    inset(card.into_any_element())
                 }
                 MultiRow::Item { section_ix, item } => {
                     let Some(ctx) = contexts.get(*section_ix) else {
@@ -894,10 +909,19 @@ impl Render for MultiSidebar {
                             });
                         });
                     });
-                    sidebar::item(focus, *item, &props, on_row_event, now_ms, window)
+                    inset(sidebar::item(
+                        focus,
+                        *item,
+                        &props,
+                        on_row_event,
+                        now_ms,
+                        window,
+                    ))
                 }
             }
-        }));
+        }))
+        .px_0()
+        .pt_0();
         let scroll = |list: &ListState| {
             let list = list.clone();
             move |at: gpui::Point<gpui::Pixels>, bounds: gpui::Bounds<gpui::Pixels>| {
@@ -1044,6 +1068,52 @@ mod tests {
 
     fn remote(id: &str) -> HostId {
         HostId::Remote(ServerId::parse(id).unwrap())
+    }
+
+    #[gpui::test]
+    fn a_line_parts_hosts_but_those_folded_in_a_row(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = cx.update(HostRegistry::init_offline);
+        registry.update(cx, |r, cx| {
+            let id = ServerId::parse("srv").unwrap();
+            let record =
+                crate::hosts::ServerRecord::new(id, "build-box", "dev@build", "store", "stable");
+            r.attach_remote_offline(record, cx).unwrap();
+        });
+        let paths = chasm_core::channel::ChannelPaths::new(
+            chasm_core::channel::Channel::parse("test").unwrap(),
+            dir.path(),
+            u32::MAX,
+        );
+        let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+        cx.run_until_parked();
+        let width = root.read_with(cx, |r, cx| r.active_shell().read(cx).sidebar_width);
+        let mac = cx.debug_bounds("host-header-local").unwrap();
+        let server = cx.debug_bounds("host-header-remote:srv").unwrap();
+        for bar in [mac, server] {
+            assert_eq!(bar.left(), px(0.));
+            // Inside the sidebar's border.
+            assert_eq!(bar.right(), px(width - 1.));
+        }
+        assert!(cx.debug_bounds("host-line-local").is_none());
+
+        // With the first folded, then both, then the second alone.
+        let (first, second) = ("host-header-local", "host-header-remote:srv");
+        for (clicked, line) in [(first, true), (second, false), (first, true)] {
+            let at = cx.debug_bounds(clicked).unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let mac = cx.debug_bounds("host-header-local").unwrap();
+            let server = cx.debug_bounds("host-header-remote:srv").unwrap();
+            let parted = cx.debug_bounds("host-line-remote:srv");
+            assert_eq!(parted.is_some(), line);
+            match parted {
+                Some(line) => {
+                    assert!(mac.bottom() < line.top() && line.bottom() < server.top());
+                }
+                None => assert_eq!(server.top(), mac.bottom()),
+            }
+        }
     }
 
     #[test]
