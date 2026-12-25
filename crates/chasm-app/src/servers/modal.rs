@@ -2,6 +2,7 @@
 //! [`ServerRunner`].
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use chasm_client::ssh::HostIdentity;
 use chasm_editor::{Editor, EditorEvent};
@@ -12,16 +13,16 @@ use gpui::{
 
 use super::field_style;
 use super::machine::SetupMachine;
+use super::progress::StepMotion;
 use super::types::{
-    InstallMode, InstallStep, InstallationDetails, ServerRunner, SetupEffect, SetupEvent,
-    SetupModalEvent, SetupPhase, SetupTarget, SkewKind, StepState, VerifiedServer,
-    may_push_headless,
+    InstallMode, InstallationDetails, ServerRunner, SetupEffect, SetupEvent, SetupModalEvent,
+    SetupPhase, SetupTarget, SkewKind, VerifiedServer, may_push_headless,
 };
 use super::{Confirm, Dismiss};
 use crate::dev_control::maybe_target;
 use crate::hosts::{HostRegistry, ServerId, ServerRecord};
 use crate::icons::{Icon, icon};
-use crate::sheet::{Look, button, kbd, note, sentence_case};
+use crate::sheet::{Look, button, kbd, note};
 use crate::style::{self, Typed as _};
 
 /// GPUI modal sheet driving [`SetupMachine`] with an injectable [`ServerRunner`].
@@ -37,6 +38,8 @@ pub struct ServerSetupModal {
     pub(super) failed_manual_open: bool,
     /// Whether focus was last put in the destination field.
     pub(super) field_focused: bool,
+    /// When the install's steps ended, for the list to move by.
+    pub(super) motion: StepMotion,
     task: Option<Task<()>>,
     #[cfg(test)]
     pub(super) offline_registration: bool,
@@ -119,6 +122,7 @@ impl ServerSetupModal {
             manual_copied: false,
             failed_manual_open: false,
             field_focused,
+            motion: StepMotion::default(),
             task: None,
             #[cfg(test)]
             offline_registration: false,
@@ -133,6 +137,12 @@ impl ServerSetupModal {
 
     pub fn dispatch(&mut self, event: SetupEvent, cx: &mut Context<Self>) {
         let effects = self.machine.transition(event);
+        match &self.machine.phase {
+            SetupPhase::Installing { steps, error, .. } => {
+                (self.motion).note(steps, error.is_some(), Instant::now());
+            }
+            _ => self.motion.clear(),
+        }
         for effect in effects {
             self.run_effect(effect, cx);
         }
@@ -628,80 +638,5 @@ impl ServerSetupModal {
                     .child(details.service_unit.clone()),
             )
             .into_any_element()
-    }
-
-    pub(super) fn render_steps(steps: &[InstallStep; 3]) -> gpui::Div {
-        let ty = style::ty::LABEL;
-        div()
-            .flex()
-            .flex_col()
-            .rounded(style::radius::R8)
-            .border_1()
-            .border_color(style::border())
-            .overflow_hidden()
-            .children(steps.iter().enumerate().map(|(ix, step)| {
-                let (glyph, color, note, text) = match &step.state {
-                    StepState::Pending => (Icon::StepPending, style::faint(), None, style::muted()),
-                    StepState::Running => (Icon::StatusRunning, style::run(), None, style::text()),
-                    StepState::Passed { detail } => (
-                        Icon::Check,
-                        style::run(),
-                        detail.as_deref().map(sentence_case),
-                        style::text(),
-                    ),
-                    StepState::Failed { message } => (
-                        Icon::X,
-                        style::fail(),
-                        Some(sentence_case(message)),
-                        style::text(),
-                    ),
-                };
-                let failed = matches!(step.state, StepState::Failed { .. });
-                div()
-                    .id(SharedString::from(format!("server-setup-step-{ix}")))
-                    .children(maybe_target(|| format!("server-setup-step-{ix}")))
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(1.))
-                    .px(style::r(11.))
-                    .py(style::r(7.))
-                    .when(ix > 0, |d| d.border_t_1().border_color(style::border()))
-                    .when(failed, |d| {
-                        d.bg(style::mix(style::fail(), 0.06, style::panel()))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(style::r(9.))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(style::r(14.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(crate::icons::status_icon(
-                                        glyph,
-                                        style::icon::I12,
-                                        color,
-                                    )),
-                            )
-                            .child(div().ty(ty).text_color(text).child(step.title)),
-                    )
-                    .when_some(note, |d, note| {
-                        d.child(
-                            div()
-                                .pl(style::r(23.))
-                                .ty(style::ty::CAPTION)
-                                .text_color(if failed {
-                                    style::mix(style::fail(), 0.55, style::muted())
-                                } else {
-                                    style::muted()
-                                })
-                                .child(note),
-                        )
-                    })
-            }))
     }
 }

@@ -4,6 +4,7 @@ use gpui::{ClickEvent, Context, Render, SharedString, Window, div, prelude::*};
 
 use super::KEY_CONTEXT;
 use super::modal::ServerSetupModal;
+use super::progress::step_list;
 use super::types::{InstallMode, SetupEvent, SetupPhase, SkewKind, StepState, may_push_headless};
 use crate::dev_control::maybe_target;
 use crate::icons::{Icon, icon};
@@ -314,7 +315,7 @@ impl Render for ServerSetupModal {
                             .into_any_element(),
                     ]
                 };
-                [Self::render_steps(steps).into_any_element()]
+                [step_list(steps, &self.motion, window, cx).into_any_element()]
                     .into_iter()
                     .chain(unplaced)
                     .chain(rollback)

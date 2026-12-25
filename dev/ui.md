@@ -200,6 +200,8 @@ An agent's status glyph, in the sidebar and on its tab, crossfades into the next
 
 A prompt the user sends in a chat fades in while rising `motion::LAND_RISE` over `motion::LAND`, and the composer's Send and Stop crossfade over `motion::SWAP`. Only what this view saw go out animates (`ChatView::landing`); prompts loaded or scrolled to draw at rest, and the transcript's own jump and row heights stay instant.
 
+The steps of a server's install (`servers/progress.rs`) sit on a rail that fills as each ends in a checkmark: its disc pops in slightly past its size, the mark is drawn, and after the last one the list's border glows once over `motion::TINT`. Steps that end together show 180 ms apart. Only the drawing trails: buttons and headings follow the install itself, and a failure shows at once, without the pop.
+
 A file on its way into the composer takes its tile's place and size at once, so the composer changes height once (`chat/attachments/importing.rs`). The tile is empty, in the composer's tone, and shows a spinner only after `motion::SLOW_ANSWER`. Its picture is decoded before the attachment lands and fades in over the empty tile (`chasm_ui::fade::filling`). Files read within two frames show no empty tile at all.
 
 A scroll area with a clipped viewport shows soft shadows at the edges past which it has more content (`chasm_ui::scroll_edges`): add `scroll_edges(&handle)` after an area whose view keeps a `ScrollHandle`, `ListState` or `UniformListScrollHandle`, or wrap a handle-less `Stateful<Div>` in `shaded(…)`. They fade in like hover reveals, and only then ask for frames. The chat transcript uses `skip_initial_fade()` when its timeline loads so switching chats shows the shadow at its current strength immediately.

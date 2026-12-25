@@ -14,6 +14,7 @@
 
 mod machine;
 mod modal;
+mod progress;
 mod ssh;
 mod types;
 mod view;
