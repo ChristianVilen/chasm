@@ -197,6 +197,14 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
 </p>
 
 <p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/src/assets/screenshots/status-bar-server-light.webp" />
+    <img src="docs/src/assets/screenshots/status-bar-server.webp" width="332" alt="Custom status bar widget for a build server with its hover card open, showing its CPU history, the load of each thread, temperatures, memory, swap and GPU, and the jobs running on it" />
+  </picture>
+  <br /><sub><strong>Example of a custom widget.</strong> A build server's CPU and job slots in the status bar, with temperatures, memory and each job's CPU use in the hover card.</sub>
+</p>
+
+<p align="center">
   <img src="assets/readme/open-branch.webp" width="680" alt="Open branch or PR picker listing local branches, remote branches, and pull requests with check status and review badges" />
   <br /><sub><strong>Open branch or PR (<code>⇧⌘N</code> / <code>&lt;prefix&gt; g</code>).</strong> Pick any local branch, remote branch, or pull request to open in its own worktree with an agent or just a shell.</sub>
 </p>

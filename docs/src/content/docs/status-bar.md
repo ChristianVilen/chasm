@@ -140,6 +140,11 @@ Chasm keeps the newest card, so it opens at once and changes while it is open. T
 
 This one is for macOS and Linux, as Python on Windows can't wait for stdin with `select`.
 
+A card can hold much more. This one shows what keeps a build server busy. The CPU history and the squares for each thread are `cells`, memory, swap and GPU are a `ring` with a `text` on it in a `stack`, and each running job has a small `graph`:
+
+![Card of a build server's status bar item in dark mode, showing its CPU history as columns of dots, the load of each thread as coloured squares, rings for memory, swap and GPU, and four jobs, two with a graph of the cores they use](../../assets/screenshots/status-bar-server.webp)
+![Card of a build server's status bar item in light mode, showing its CPU history as columns of dots, the load of each thread as coloured squares, rings for memory, swap and GPU, and four jobs, two with a graph of the cores they use](../../assets/screenshots/status-bar-server-light.webp)
+
 #### How programs run
 
 Each non-empty line printed to stdout must be a single JSON object that replaces the item's previous picture (up to 256 KB per line). Always flush stdout after printing.
