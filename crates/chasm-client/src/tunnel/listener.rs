@@ -23,13 +23,17 @@ pub(super) struct Bound {
     listeners: Vec<TcpListener>,
 }
 
-/// Binds `wanted`, or if it is taken here, one near it.
-pub(super) fn bind_near(wanted: u16) -> io::Result<Bound> {
+/// Binds `wanted`, or if it is taken here, one near it that `theirs`
+/// doesn't tell to be a port of the server's own: a page would mean the
+/// server's by that number.
+pub(super) fn bind_near(wanted: u16, theirs: impl Fn(u16) -> bool) -> io::Result<Bound> {
     let base = match wanted {
         0..1024 => wanted + UNPRIVILEGED,
         _ => wanted,
     };
-    let near = (0..=NEXT_PORTS).filter_map(|n| base.checked_add(n).filter(|p| *p != wanted));
+    let near = (0..=NEXT_PORTS)
+        .filter_map(|n| base.checked_add(n).filter(|p| *p != wanted))
+        .filter(|p| !theirs(*p));
     for port in std::iter::once(wanted).chain(near) {
         match bind(port) {
             Ok(bound) => return Ok(bound),
@@ -43,6 +47,9 @@ pub(super) fn bind_near(wanted: u16) -> io::Result<Bound> {
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
             .port();
+        if theirs(port) {
+            continue;
+        }
         match bind(port) {
             Ok(bound) => return Ok(bound),
             Err(e) => last = e,
@@ -149,7 +156,7 @@ mod tests {
     #[test]
     fn a_free_port_keeps_its_number_on_both_addresses() {
         let port = free();
-        let bound = bind_near(port).unwrap();
+        let bound = bind_near(port, |_| false).unwrap();
         assert_eq!(bound.port, port);
         for l in &bound.listeners {
             let addr = l.local_addr().unwrap();
@@ -167,20 +174,32 @@ mod tests {
                 assert!(ip.is_ipv6(), "{taken}");
                 continue;
             };
-            assert_ne!(bind_near(port).unwrap().port, port, "{taken}");
+            assert_ne!(bind_near(port, |_| false).unwrap().port, port, "{taken}");
         }
+    }
+
+    #[test]
+    fn a_stand_in_isn_t_a_port_of_the_server_s() {
+        let port = free();
+        let ours = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let theirs = |p| p <= port.saturating_add(3);
+        let got = bind_near(port, theirs).unwrap().port;
+        assert!(!theirs(got), "{got} stands for {port}");
+        drop(ours);
+        // The wanted one is, of course, and keeps its number.
+        assert_eq!(bind_near(port, theirs).unwrap().port, port);
     }
 
     #[test]
     fn a_port_of_the_administrator_moves_up() {
         // Allowed to an administrator, whom the port then stays the same for.
-        let port = bind_near(81).unwrap().port;
+        let port = bind_near(81, |_| false).unwrap().port;
         assert!(port == 81 || port >= 8081, "{port}");
     }
 
     #[test]
     fn stopping_frees_the_port() {
-        let bound = bind_near(free()).unwrap();
+        let bound = bind_near(free(), |_| false).unwrap();
         let port = bound.port;
         let (tx, rx) = mpsc::channel();
         let accepting = Accepting::start(bound, move |s| tx.send(s).unwrap()).unwrap();
@@ -189,6 +208,6 @@ mod tests {
         assert_eq!(client.read(&mut [0; 1]).unwrap_or(0), 0);
         drop(accepting);
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
-        assert_eq!(bind_near(port).unwrap().port, port);
+        assert_eq!(bind_near(port, |_| false).unwrap().port, port);
     }
 }

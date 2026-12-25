@@ -16,7 +16,9 @@
 //!      8-byte little-endian sequence number.
 //!
 //! A `--tunnel` bridge carries TCP streams instead, in the frames of
-//! [`crate::tunnel::mux`], under the same envelope and handshake.
+//! [`crate::tunnel::mux`], under the same envelope and handshake. An
+//! `--attachment` bridge takes one file as [`BulkFrame`]s: its chunks in
+//! order, then [`BulkFinish`], answered by [`BulkComplete`] or [`BulkError`].
 //!
 //! Because heartbeats are stripped by the bridge and never forwarded onto the
 //! daemon or shim IPC socket, neither `chasmd` nor `chasm-shim` changes wire
@@ -73,6 +75,10 @@ pub const TAG_BULK_ERROR: u8 = 0x15;
 pub const MAX_BULK_CHUNK_LEN: usize = 256 << 10;
 /// Default maximum compressed bundle size allowed on the bulk bridge (512 MiB).
 pub const MAX_BULK_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
+/// The largest file an `--attachment` bridge takes (32 MiB).
+pub const MAX_ATTACHMENT_BYTES: usize = 32 << 20;
+/// How long an `--attachment` bridge may take in all.
+pub const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Interval between durable [`TAG_BULK_ACK`] progress frames (4 MiB).
 pub const BULK_ACK_INTERVAL: u64 = 4 * 1024 * 1024;
 
@@ -124,6 +130,8 @@ pub enum BridgeMode {
     TransferDownload,
     /// TCP streams to the server's loopback ports.
     Tunnel,
+    /// One file for the channel's attachment store.
+    Attachment,
 }
 
 /// First frame emitted on stdout when a bridge session is verified and ready.

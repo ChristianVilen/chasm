@@ -11,6 +11,8 @@
 //!   [`BridgeStatus`], working even when `chasmd` speaks a different protocol.
 //! - `chasm bridge --tunnel` verifies the channel's daemon likewise, then
 //!   carries TCP streams the client opens to this machine's loopback ports.
+//! - `chasm bridge --attachment` verifies the channel's daemon likewise, then
+//!   stores one file the client sends in the channel's attachment store.
 //! - `chasm bridge --terminal <id> --run <seq>` attaches to the verified
 //!   terminal run's live PTY shim socket on its own stream.
 
@@ -25,14 +27,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_client::bridge::{
-    BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BULK_ACK_INTERVAL, BridgeErrorCode, BridgeFrame,
-    BridgeHandshake, BridgeMode, BridgeReady, BridgeStatus, BridgeTiming, BulkAck, BulkComplete,
-    BulkError, BulkFinish, BulkFrame, BulkResume, DaemonState, HeartbeatState,
-    MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, Outbox, QueueLimits,
-    ShutdownMode, encode_bridge_frame, encode_pong_frame, feed_file_prefix_into_hasher,
-    hash_file_prefix, hex_lower, is_shutdown_for_upgrade, read_bounded_payload, run_outbox_writer,
-    validate_sha256_hex, validate_store_id, validate_transfer_id, write_bulk_frame,
-    write_handshake,
+    ATTACHMENT_TIMEOUT, BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BULK_ACK_INTERVAL, BridgeErrorCode,
+    BridgeFrame, BridgeHandshake, BridgeMode, BridgeReady, BridgeStatus, BridgeTiming, BulkAck,
+    BulkComplete, BulkError, BulkFinish, BulkFrame, BulkResume, DaemonState, HeartbeatState,
+    MAX_ATTACHMENT_BYTES, MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, Outbox,
+    QueueLimits, ShutdownMode, encode_bridge_frame, encode_pong_frame,
+    feed_file_prefix_into_hasher, hash_file_prefix, hex_lower, is_shutdown_for_upgrade,
+    read_bounded_payload, read_bulk_frame, run_outbox_writer, validate_sha256_hex,
+    validate_store_id, validate_transfer_id, write_bulk_frame, write_handshake,
 };
 use chasm_client::tunnel::{
     self,
@@ -121,6 +123,14 @@ pub(crate) struct BridgeCmd {
         conflicts_with_all = ["status", "terminal", "run", "transfer_upload", "transfer_download"]
     )]
     tunnel: bool,
+    /// Store a file from the client in the channel's attachment store.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "status", "terminal", "run", "transfer_upload", "transfer_download", "tunnel"
+        ]
+    )]
+    attachment: bool,
     /// Expected exact bundle byte length for `--transfer-upload`.
     #[arg(long, requires = "transfer_upload")]
     expected_bytes: Option<u64>,
@@ -221,6 +231,9 @@ pub(crate) fn run(args: BridgeCmd) -> ExitCode {
 
     if args.tunnel {
         return run_tunnel(&paths, args.store_id.as_deref(), timing);
+    }
+    if args.attachment {
+        return run_attachment(&paths, args.store_id.as_deref(), timing);
     }
     if let (Some(terminal), Some(run)) = (&args.terminal, &args.run) {
         run_terminal(&paths, args.store_id.as_deref(), terminal, run, timing)
@@ -655,21 +668,18 @@ fn run_daemon(
     run_forward_loop(ipc, BridgeMode::Daemon, Some(info.store_id), timing)
 }
 
-/// Carries the client's TCP streams until it goes. chasmd is only asked who
-/// it is first, so a restart of it doesn't break them off.
-fn run_tunnel(
+/// Writes the frame that says a bridge in `mode`, which only asked chasmd
+/// who it is, is ready.
+fn write_ready(
     paths: &ChannelPaths,
-    expected_store_id: Option<&str>,
+    mode: BridgeMode,
+    info: ProbedWelcome,
     timing: BridgeTiming,
-) -> ExitCode {
-    let info = match verify_endpoint(paths, expected_store_id) {
-        Ok(endpoint) => endpoint.info,
-        Err(code) => return code,
-    };
+) -> io::Result<()> {
     let ready = BridgeHandshake::Ready(BridgeReady {
         magic: BRIDGE_READY_MAGIC.into(),
         bridge_protocol: BRIDGE_PROTOCOL,
-        mode: BridgeMode::Tunnel,
+        mode,
         channel: paths.channel.to_string(),
         store_id: Some(info.store_id),
         instance: Some(info.instance),
@@ -684,8 +694,95 @@ fn run_tunnel(
         heartbeat_interval_ms: timing.heartbeat_interval.as_millis() as u64,
         heartbeat_timeout_ms: timing.heartbeat_timeout.as_millis() as u64,
     });
-    if let Err(e) = write_handshake(&mut io::stdout().lock(), &ready) {
-        eprintln!("chasm bridge: failed to write ready frame: {e}");
+    write_handshake(&mut io::stdout().lock(), &ready)
+        .inspect_err(|e| eprintln!("chasm bridge: failed to write ready frame: {e}"))
+}
+
+/// Stores the file the client sends, and answers once it is there whole.
+fn run_attachment(
+    paths: &ChannelPaths,
+    expected_store_id: Option<&str>,
+    timing: BridgeTiming,
+) -> ExitCode {
+    let info = match verify_endpoint(paths, expected_store_id) {
+        Ok(endpoint) => endpoint.info,
+        Err(code) => return code,
+    };
+    if write_ready(paths, BridgeMode::Attachment, info, timing).is_err() {
+        return ExitCode::FAILURE;
+    }
+    // A client that goes quiet would hold the reads below.
+    thread::spawn(|| {
+        thread::sleep(ATTACHMENT_TIMEOUT);
+        eprintln!("chasm bridge: the attachment took too long");
+        std::process::exit(i32::from(EXIT_HEARTBEAT_TIMEOUT));
+    });
+    let stored = receive_attachment(&mut io::stdin().lock()).and_then(|bytes| {
+        let sha256 = chasm_core::attachments::store(paths, &bytes)?;
+        Ok(BulkComplete {
+            received_bytes: bytes.len() as u64,
+            sha256,
+        })
+    });
+    let (answer, code) = match stored {
+        Ok(done) => (BulkFrame::Complete(done), ExitCode::SUCCESS),
+        Err(e) => {
+            let error = BulkError {
+                code: "attachment".into(),
+                message: format!("cannot store the attachment: {e}"),
+                retryable: false,
+            };
+            (BulkFrame::Error(error), ExitCode::FAILURE)
+        }
+    };
+    match write_bulk_frame(&mut io::stdout().lock(), &answer) {
+        Ok(()) => code,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// The file whose chunks arrive on `from`, as long as and with the digest
+/// that its end says.
+fn receive_attachment(from: &mut impl Read) -> io::Result<Vec<u8>> {
+    let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what);
+    let mut bytes = Vec::new();
+    loop {
+        match read_bulk_frame(from)? {
+            Some(BulkFrame::Chunk { offset, data }) => {
+                if offset != bytes.len() as u64 {
+                    return Err(invalid("a chunk is out of order"));
+                }
+                if bytes.len() + data.len() > MAX_ATTACHMENT_BYTES {
+                    return Err(invalid("it is too large"));
+                }
+                bytes.extend_from_slice(&data);
+            }
+            Some(BulkFrame::Finish(end)) => {
+                let whole = end.total_bytes == bytes.len() as u64
+                    && end.sha256 == chasm_core::attachments::id_of(&bytes);
+                return match whole && !bytes.is_empty() {
+                    true => Ok(bytes),
+                    false => Err(invalid("it isn't whole")),
+                };
+            }
+            Some(_) => return Err(invalid("an unexpected frame")),
+            None => return Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
+}
+
+/// Carries the client's TCP streams until it goes. chasmd is only asked who
+/// it is first, so a restart of it doesn't break them off.
+fn run_tunnel(
+    paths: &ChannelPaths,
+    expected_store_id: Option<&str>,
+    timing: BridgeTiming,
+) -> ExitCode {
+    let info = match verify_endpoint(paths, expected_store_id) {
+        Ok(endpoint) => endpoint.info,
+        Err(code) => return code,
+    };
+    if write_ready(paths, BridgeMode::Tunnel, info, timing).is_err() {
         return ExitCode::FAILURE;
     }
 

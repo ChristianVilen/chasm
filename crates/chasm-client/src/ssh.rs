@@ -33,13 +33,13 @@ use chasm_shim_protocol::framing::write_frame;
 use sha2::{Digest, Sha256};
 
 use crate::bridge::{
-    BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame, BridgeHandshake, BridgeMode,
-    BridgeReady, BridgeStatus, BridgeTiming, BulkFinish, BulkFrame, HeartbeatState,
-    MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, Outbox, QueueLimits,
-    ShutdownMode, encode_bridge_frame, encode_ping_frame, encode_pong_frame,
-    feed_file_prefix_into_hasher, hex_lower, is_shutdown_for_upgrade, run_outbox_writer,
-    sanitize_snippet, validate_destination, validate_sha256_hex, validate_store_id,
-    validate_transfer_id, write_bulk_frame,
+    ATTACHMENT_TIMEOUT, BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame,
+    BridgeHandshake, BridgeMode, BridgeReady, BridgeStatus, BridgeTiming, BulkFinish, BulkFrame,
+    HeartbeatState, MAX_ATTACHMENT_BYTES, MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN,
+    MAX_DATA_PAYLOAD_LEN, Outbox, QueueLimits, ShutdownMode, encode_bridge_frame,
+    encode_ping_frame, encode_pong_frame, feed_file_prefix_into_hasher, hex_lower,
+    is_shutdown_for_upgrade, run_outbox_writer, sanitize_snippet, validate_destination,
+    validate_sha256_hex, validate_store_id, validate_transfer_id, write_bulk_frame,
 };
 use crate::conn::Connector;
 use crate::core::IdentityMismatch;
@@ -51,6 +51,8 @@ const MAX_STDERR_TAIL: usize = 16 << 10;
 const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Argument that starts a bridge in [`BridgeMode::Tunnel`].
 const TUNNEL_ARG: &str = "--tunnel";
+/// Argument that starts a bridge in [`BridgeMode::Attachment`].
+const ATTACHMENT_ARG: &str = "--attachment";
 /// Grace wait for a bridge child to exit on clean EOF before SIGKILL.
 const CHILD_EXIT_GRACE: Duration = Duration::from_millis(500);
 
@@ -1463,10 +1465,74 @@ fn bridge_args(
         args.push("--run".to_owned());
         args.push(run.to_string());
     }
-    if mode == BridgeMode::Tunnel {
-        args.push(TUNNEL_ARG.to_owned());
-    }
+    args.extend(mode_arg(mode).map(str::to_owned));
     args
+}
+
+/// The argument that alone starts a bridge in `mode`, which a server's
+/// `chasm` from before it refuses.
+fn mode_arg(mode: BridgeMode) -> Option<&'static str> {
+    match mode {
+        BridgeMode::Tunnel => Some(TUNNEL_ARG),
+        BridgeMode::Attachment => Some(ATTACHMENT_ARG),
+        _ => None,
+    }
+}
+
+/// Puts `bytes` in the attachment store of the server's channel, under
+/// their SHA-256, so that a prompt sent there can name them. Blocks until
+/// the server has them.
+pub fn put_attachment(config: &SshConfig, bytes: &[u8]) -> Result<(), SshError> {
+    if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err(SshError::InvalidConfig(format!(
+            "an attachment of {} bytes can't be sent",
+            bytes.len()
+        )));
+    }
+    config.validate().map_err(SshError::InvalidConfig)?;
+    let (proc, _) = start_bridge(config, BridgeMode::Attachment, None, None)?;
+    let (child, mut stdin, stdout) = proc.into_proxy_parts()?;
+    let sha256 = hex_lower(&Sha256::digest(bytes));
+    let mut frames = Vec::new();
+    for (i, data) in bytes.chunks(MAX_BULK_CHUNK_LEN).enumerate() {
+        frames.push(BulkFrame::Chunk {
+            offset: (i * MAX_BULK_CHUNK_LEN) as u64,
+            data: data.to_vec(),
+        });
+    }
+    frames.push(BulkFrame::Finish(BulkFinish {
+        total_bytes: bytes.len() as u64,
+        sha256: sha256.clone(),
+    }));
+    // On a thread of its own, as a server that stops reading would hold it
+    // until the process below ends.
+    let writing = thread::Builder::new()
+        .name("chasm-attachment".into())
+        .spawn(move || (frames.iter()).try_for_each(|frame| write_bulk_frame(&mut stdin, frame)))?;
+    let answer = read_bulk_answer(&stdout);
+    drop(child);
+    let _ = writing.join();
+    match answer? {
+        Some(BulkFrame::Complete(done)) if done.sha256 == sha256 => Ok(()),
+        Some(BulkFrame::Error(e)) => Err(SshError::Io(io::Error::other(e.message))),
+        _ => Err(SshError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "the server didn't confirm the attachment",
+        ))),
+    }
+}
+
+#[cfg(unix)]
+fn read_bulk_answer(stdout: &std::process::ChildStdout) -> io::Result<Option<BulkFrame>> {
+    use std::os::unix::io::AsRawFd;
+    let deadline = Instant::now() + ATTACHMENT_TIMEOUT;
+    let going = AtomicBool::new(false);
+    crate::bridge::polled::read_bulk_frame(stdout.as_raw_fd(), || Some(deadline), &going)
+}
+
+#[cfg(not(unix))]
+fn read_bulk_answer(mut stdout: &std::process::ChildStdout) -> io::Result<Option<BulkFrame>> {
+    crate::bridge::read_bulk_frame(&mut stdout)
 }
 
 /// A verified `chasm bridge --tunnel` process and its two ends. Dropping it
@@ -1525,7 +1591,7 @@ fn start_bridge(
                     detail,
                 }));
             }
-            if mode == BridgeMode::Tunnel && rejects_argument(&stderr, TUNNEL_ARG) {
+            if mode_arg(mode).is_some_and(|arg| rejects_argument(&stderr, arg)) {
                 return Err(SshError::Outdated);
             }
             return Err(SshError::Io(io::Error::new(
@@ -1673,7 +1739,8 @@ fn validate_handshake(
                     BridgeMode::Daemon
                     | BridgeMode::TransferUpload
                     | BridgeMode::TransferDownload
-                    | BridgeMode::Tunnel,
+                    | BridgeMode::Tunnel
+                    | BridgeMode::Attachment,
                     _,
                     None,
                 ) => {

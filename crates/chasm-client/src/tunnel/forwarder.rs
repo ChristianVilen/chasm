@@ -84,6 +84,8 @@ struct State {
     failure: Option<ForwardError>,
     /// The connection's thread runs.
     running: bool,
+    /// Counts the connections made.
+    connections: u64,
     /// Try to connect without waiting longer.
     hurry: bool,
     /// When it last started to connect.
@@ -126,6 +128,7 @@ impl PortForwarder {
                     failures: 0,
                     failure: None,
                     running: false,
+                    connections: 0,
                     hurry: false,
                     tried: None,
                     opening: 0,
@@ -158,6 +161,17 @@ impl PortForwarder {
                 local: f.local,
             })
             .collect()
+    }
+
+    /// Counts the connections made so far: while it stays the same, none
+    /// that a page holds open through its port broke with one.
+    pub fn connections(&self) -> u64 {
+        self.inner.lock().connections
+    }
+
+    /// How the server is reached.
+    pub fn config(&self) -> SshConfig {
+        self.inner.lock().config.clone()
     }
 
     /// Stops forwarding `remote`, breaking off its connections. Returns
@@ -251,7 +265,8 @@ impl Inner {
                 local: f.local,
             });
         }
-        let bound = bind_near(remote).map_err(|e| ForwardError::NoLocalPort(e.to_string()))?;
+        let bound = bind_near(remote, |p| self.listens(p))
+            .map_err(|e| ForwardError::NoLocalPort(e.to_string()))?;
         let local = bound.port;
         let inner = Arc::downgrade(self);
         let accepting = Accepting::start(bound, move |socket| match inner.upgrade() {
@@ -270,6 +285,12 @@ impl Inner {
         };
         state.forwards.insert(remote, forward);
         Ok(Forwarded { remote, local })
+    }
+
+    /// Whether something on the server is known to listen on `remote`.
+    fn listens(self: &Arc<Self>, remote: u16) -> bool {
+        self.connected()
+            .is_ok_and(|mux| (mux.open(remote).and_then(|s| s.wait_opened(ANSWER))).is_ok())
     }
 
     /// Whether `remote` takes connections.
@@ -447,6 +468,7 @@ impl Inner {
                 return;
             }
             state.link = Link::Up(mux.clone());
+            state.connections += 1;
             state.failure = None;
             self.changed.notify_all();
         }

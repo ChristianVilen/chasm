@@ -17,8 +17,8 @@ use chasm_client::bridge::{
     read_handshake, write_bridge_frame, write_handshake,
 };
 use chasm_client::ssh::{
-    SshConfig, SshConnector, SshTransport, download_transfer_bundle, open_terminal_stream,
-    upload_transfer_bundle,
+    SshConfig, SshConnector, SshError, SshTransport, download_transfer_bundle,
+    open_terminal_stream, put_attachment, upload_transfer_bundle,
 };
 use chasm_client::tunnel::{ForwardError, Forwarded, PortForwarder};
 use chasm_client::{Client, Config, Event, IdentityMismatch};
@@ -146,6 +146,10 @@ fn main() {
         (
             "tunnel_says_when_the_server_is_too_old_or_another",
             tunnel_says_when_the_server_is_too_old_or_another,
+        ),
+        (
+            "attachment_reaches_the_servers_store",
+            attachment_reaches_the_servers_store,
         ),
     ];
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1575,6 +1579,9 @@ fn tunnel_forwards_a_port_and_moves_off_a_taken_one() {
     let other = DevServer::start(0, "two");
     let second = ports.open(other.port).unwrap();
     assert_eq!(visit(second.local).unwrap(), "two");
+    for f in [got, second] {
+        assert!(f.local != dev.port && f.local != other.port, "{f:?}");
+    }
     assert_eq!(server.starts(), 1, "both share a connection");
     let mut both = [got, second];
     both.sort_by_key(|f| f.remote);
@@ -1629,6 +1636,7 @@ fn tunnel_keeps_its_port_while_the_server_is_away() {
     // It returns.
     server.away(false);
     visit_until(local, "after");
+    assert_eq!(ports.connections(), 2);
     assert_eq!(ports.list(), [Forwarded { remote, local }]);
     drop(dev);
 }
@@ -1655,6 +1663,41 @@ fn tunnel_stops_suspends_and_ends() {
     ports.end();
     assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, local)).is_err());
     assert_eq!(ports.open(dev.port), Err(ForwardError::Stopped));
+}
+
+fn attachment_reaches_the_servers_store() {
+    let server = Reached::start("attachment");
+    let paths = ChannelPaths::new(
+        Channel::parse(&server.chasm.channel).unwrap(),
+        server.chasm.home.path(),
+        0,
+    );
+    // Longer than one chunk.
+    let picture: Vec<u8> = (0..600_000u32).map(|n| (n % 251) as u8).collect();
+    put_attachment(&server.config(), &picture).unwrap();
+    let id = chasm_core::attachments::id_of(&picture);
+    let stored = std::fs::read(chasm_core::attachments::path(&paths, &id)).unwrap();
+    assert_eq!(stored, picture);
+    // Again changes nothing.
+    put_attachment(&server.config(), &picture).unwrap();
+
+    assert!(put_attachment(&server.config(), &[]).is_err());
+    let other = server.config().with_pinned_store_id("0000000000000000");
+    assert!(put_attachment(&other, b"x").is_err());
+
+    let old = "echo \"error: unexpected argument '--attachment' found\" >&2; exit 2";
+    let config = SshConfig::new(
+        SshTransport::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), old.into()],
+            env: Vec::new(),
+        },
+        &server.chasm.channel,
+    );
+    assert!(matches!(
+        put_attachment(&config, b"x"),
+        Err(SshError::Outdated)
+    ));
 }
 
 fn tunnel_says_when_the_server_is_too_old_or_another() {
