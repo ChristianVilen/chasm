@@ -193,7 +193,7 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
     <source media="(prefers-color-scheme: light)" srcset="docs/src/assets/screenshots/status-bar-loop-light.webp" />
     <img src="docs/src/assets/screenshots/status-bar-loop.webp" width="620" alt="Four rows of custom status bar items, including CPU graphs, disk space, network traffic, battery, timers, world clocks, deploy steps, music, and weather" />
   </picture>
-  <br /><sub><strong>Your own status bar.</strong> Ask an agent for an item in plain words, or write a small program that prints JSON. Graphs, meters, icons, SVGs, hover cards, and clicks. <a href="https://chasm.raine.dev/status-bar/">See how.</a></sub>
+  <br /><sub><strong>Custom status bar.</strong> Put anything you want to keep an eye on in the status bar: a build server's CPU, deploys, disk space, the weather. Agents can write the widgets for you. <a href="https://chasm.raine.dev/status-bar/">See how.</a></sub>
 </p>
 
 <p align="center">
