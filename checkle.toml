@@ -199,3 +199,23 @@ checks = ["clippy-app", "test-app"]
 [[group]]
 name = "remote-app"
 checks = ["clippy-app", "clippy-darwin-app", "test-app"]
+
+# scripts/merge-gate's groups. `gate` is `check` and `app` at once, so one
+# half's tests run while the other half builds. `gate-app` is for a branch
+# that changes only GPUI crates: no default member can depend on one (the
+# `no-gpui` check), so linting the default members again finds nothing.
+[[group]]
+name = "gate"
+checks = ["check", "app"]
+
+[[group]]
+name = "gate-app"
+checks = ["readonly", "app"]
+
+[[group]]
+name = "remote-gate"
+checks = ["remote-check", "remote-app"]
+
+[[group]]
+name = "remote-gate-app"
+checks = ["readonly", "remote-app"]

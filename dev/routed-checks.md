@@ -47,6 +47,14 @@ that checkout's tests run there.
 
 ### The merge gate
 
+The gate runs one checkle group, picked by what the branch changes:
+
+| Changes | Group |
+| --- | --- |
+| Only GPUI crates (`scripts/lib/gpui-packages`) | `gate-app`: the read-only checks, and the GPUI crates' lints and tests |
+| Nothing that a GPUI crate depends on or that both halves share | `check`, as `just check` |
+| Anything else | `gate`: `check` and `app` at once |
+
 The gate clears `CHASM_BLESS` so checks always compare fixtures. When a branch
 needs checks, it probes the worker and, if that fails to connect, calls
 `rroute machine wake` once and waits up to one minute. Without a configured

@@ -23,7 +23,7 @@ if [[ ${RROUTE_SIDE-} == remote ]]; then
 fi
 
 case $kind in
-  check | check-all | app)
+  check | check-all | app | gate | gate-app)
     if [[ ${RROUTE_SIDE-} == remote ]]; then
       kind=remote-$kind
     fi

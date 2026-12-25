@@ -14,13 +14,18 @@
 # - Only prototype/ and Markdown outside crates/, vendor/ and docs/ (Rust
 #   embeds Markdown there with include_str!, and chasm-docs compiles in all of
 #   docs/): nothing runs.
-# - Anything else: `just check`.
-# - Also `just check-app`, unless every change is under a crate that neither
-#   is in chasm-app's dependency graph (normal, build and dev dependencies)
-#   nor depends on a crate in it, which cargo metadata says. A change under
-#   docs/ counts as one to crates/chasm-docs. Any other change outside crates/
-#   and vendor/ always counts, as the checks, lockfile and toolchain are
-#   shared.
+# - Anything else runs one of three checkle groups:
+#   - `gate-app`, when only GPUI crates change (scripts/lib/gpui-packages):
+#     the read-only checks and those of `just check-app`. No default member
+#     can depend on a GPUI crate, so their lints and tests can't change.
+#   - `check`, as `just check`, when nothing that changes can reach a GPUI
+#     crate. A crate reaches one if it is in its dependency graph (normal,
+#     build and dev dependencies), which cargo metadata says. docs/ counts as
+#     crates/chasm-docs. Of scripts/, only what checks the GPUI crates alone
+#     counts: `check` itself runs every other script the two share. .github/
+#     and hooks/ don't count. Any other path does, as the lockfile,
+#     toolchain, assets and check configuration are shared.
+#   - `gate`, both at once, otherwise.
 #
 # Checks run on the Linux worker, or here if none is configured or RROUTE=0. A
 # busy worker is waited for. If it can't be reached after one attempt to wake
@@ -94,43 +99,48 @@ case $status in
   *) refuse "could not check Linux worker availability (rroute status $status)" ;;
 esac
 
-# The directories of the packages chasm-app depends on or that depend on one
-# that it does, among the workspace and vendored ones.
+# The directories of the GPUI crates and of every workspace or vendored package
+# they depend on, also through a crate from elsewhere, as resvg on vendor/usvg.
 # shellcheck disable=SC2016
-related_query='
-  . as $m
-  | ($m.packages | map(select(.source == null))) as $local
-  | ($local | map(.id)) as $ids
-  | ($m.resolve.nodes
-     | map({key: .id, value: [.deps[].pkg | select(. as $x | $ids | index($x))]})
-     | from_entries) as $deps
-  | def forward($s):
-      $s | until(((. + map($deps[.][]?)) | unique) == .;
-                 (. + map($deps[.][]?)) | unique);
-  ($local[] | select(.name == "chasm-app").id) as $root
-  | forward([$root]) as $closure
+reaching_query='
+  ($names | split("\n") | map(select(. != ""))) as $gpui
+  | (.packages | map(select(.source == null))) as $local
+  | (.resolve.nodes | map({key: .id, value: [.deps[].pkg]}) | from_entries) as $deps
+  | [$local[] | select(.name as $n | $gpui | index($n)).id]
+  | {seen: ., new: .}
+  | until(.new == [];
+          (.new | map($deps[.][]) | unique) as $next
+          | {seen: (.seen + $next | unique), new: ($next - .seen)})
+  | .seen as $closure
   | $local[]
-  | select(.id as $i
-           | forward([$i]) | map(select(. as $x | $closure | index($x))) | length > 0)
+  | select(.id as $i | $closure | index($i))
   | .manifest_path | sub("/Cargo.toml$"; "")'
+gpui=$(<scripts/lib/gpui-packages)
 root=$(git rev-parse --show-toplevel)
-mapfile -t related < <(cargo metadata --format-version 1 --locked --offline |
-  jq -r "$related_query" | sed "s|^$root/||")
-((${#related[@]} > 0)) || refuse "cargo metadata found no chasm-app dependency graph"
+mapfile -t reaching < <(cargo metadata --format-version 1 --locked --offline |
+  jq -r --arg names "$gpui" "$reaching_query" | sed "s|^$root/||")
+((${#reaching[@]} > 0)) || refuse "cargo metadata found no GPUI crate"
 
-app_reason=
-for path in "${live[@]}"; do
-  case $path in
-    crates/* | vendor/* | docs/*)
-      dir=$(cut -d/ -f1-2 <<<"$path")
-      [[ $dir != docs/* ]] || dir=crates/chasm-docs
-      for known in "${related[@]}"; do
-        [[ $dir == "$known" ]] && app_reason=$path
-      done
-      ;;
-    *) app_reason=$path ;;
+listed() { # NAME LIST: whether a line of LIST is NAME
+  grep -qxF -- "$1" <<<"$2"
+}
+reaches_app() {
+  case $1 in
+    crates/* | vendor/*) listed "$(cut -d/ -f1-2 <<<"$1")" "$(printf '%s\n' "${reaching[@]}")" ;;
+    docs/*) listed crates/chasm-docs "$(printf '%s\n' "${reaching[@]}")" ;;
+    scripts/with-gpui-packages | scripts/clippy-darwin | scripts/lib/*) return 0 ;;
+    scripts/* | .github/* | hooks/*) return 1 ;;
+    *) return 0 ;;
   esac
-  [[ -z $app_reason ]] || break
+}
+only_app() {
+  [[ $1 == crates/* ]] && listed "$(cut -d/ -f2 <<<"$1")" "$gpui"
+}
+
+app_reason='' check_reason=''
+for path in "${live[@]}"; do
+  [[ -n $app_reason ]] || ! reaches_app "$path" || app_reason=$path
+  [[ -n $check_reason ]] || only_app "$path" || check_reason=$path
 done
 
 run() {
@@ -143,12 +153,16 @@ run() {
   say "passed: $* ($((SECONDS - start))s)"
 }
 
-say "${#live[@]} of ${#changed[@]} changed files need checks; running 'just check'"
-run scripts/route-check run --no-wake check
-if [[ -n $app_reason ]]; then
-  say "$app_reason can affect chasm-app; running 'just check-app'"
-  run scripts/route-check run --no-wake app
+if [[ -z $check_reason ]]; then
+  why="only GPUI crates change; skipping the other crates' lints and tests"
+  group=gate-app
+elif [[ -z $app_reason ]]; then
+  why="no change can affect a GPUI crate; skipping their lints and tests"
+  group=check
 else
-  say "no change is in or depends on chasm-app's dependencies; skipping 'just check-app'"
+  why="$app_reason can affect the GPUI crates and $check_reason the others"
+  group=gate
 fi
+say "${#live[@]} of ${#changed[@]} changed files need checks: $why"
+run scripts/route-check run --no-wake "$group"
 say "passed"

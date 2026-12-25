@@ -9,8 +9,9 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 work="$(cd "$work" && pwd -P)"
 repo=$work/repo bin=$work/bin log=$work/log
-mkdir -p "$repo/scripts" "$bin"
+mkdir -p "$repo/scripts/lib" "$bin"
 cp "$here"/{merge-gate,route-check,routed.py,prepare-check.py} "$repo/scripts/"
+cp "$here/lib/gpui-packages" "$repo/scripts/lib/"
 cp "$here/../rust-toolchain.toml" "$repo/"
 
 cat >"$bin/rroute" <<'FAKE'
@@ -26,7 +27,7 @@ case "$*" in
     if [[ -n ${WAKE_ERROR-} ]]; then printf '%s\n' "$WAKE_ERROR" >&2; fi
     exit "${WAKE_STATUS:-0}"
     ;;
-  'run --no-wake check' | 'run --no-wake app')
+  'run --no-wake check' | 'run --no-wake gate' | 'run --no-wake gate-app')
     [[ ! ${CHASM_BLESS+x} ]] || exit 2
     if [[ -n ${ROUTE_LOST-} && $3 == "$ROUTE_LOST" ]]; then
       echo "rroute: cannot upload checkout: rsync failed: exit status: 23" >&2
@@ -80,7 +81,7 @@ crate chasm-app chasm-protocol
 crate chasm-daemon chasm-protocol
 crate chasm-lone
 crate chasm-docs
-mkdir prototype docs dev
+mkdir prototype docs dev assets .github
 echo x >prototype/a.js
 echo x >docs/a.md
 echo x >dev/a.md
@@ -138,28 +139,33 @@ probes ""
 branch docs
 change docs/a.md
 change docs/sidebar.yaml
-gate "docs/ is checked without the app" 0 "check" "skipping 'just check-app'"
+gate "docs/ is checked without the app" 0 "check" "no change can affect a GPUI crate"
 
 branch docs-and-app
 change docs/a.md
-change crates/chasm-daemon/src/lib.rs
-gate "docs/ with an app crate runs both" 0 "check,app" "can affect chasm-app"
+change crates/chasm-app/src/lib.rs
+gate "docs/ with an app crate runs both" 0 "gate" "crates/chasm-app/src/lib.rs can affect the GPUI crates"
 
 branch crate-docs
 change crates/chasm-lone/NOTES.md
-gate "markdown inside crates is checked" 0 "check" "skipping 'just check-app'"
+gate "markdown inside crates is checked" 0 "check"
+
+branch app
+change crates/chasm-app/src/lib.rs
+gate "an app change skips the other crates' lints and tests" 0 "gate-app" "only GPUI crates change"
 
 branch daemon
 change crates/chasm-daemon/src/lib.rs
-gate "a daemon change runs both" 0 "check,app" "can affect chasm-app"
+gate "a crate that only shares a dependency with the app skips it" 0 "check"
+change crates/chasm-app/src/lib.rs
+gate "a daemon and an app change run both" 0 "gate"
 
 branch protocol
 change crates/chasm-protocol/src/lib.rs
-gate "a protocol change runs both" 0 "check,app"
+gate "a change to the app's dependency runs both" 0 "gate"
 
 branch lone
 change crates/chasm-lone/src/lib.rs
-gate "an unrelated crate runs check only" 0 "check" "skipping 'just check-app'"
 RROUTE=0 gate "disabled routing preserves check selection" 0 "local-check"
 probes ""
 
@@ -169,14 +175,21 @@ probes "status host=fake relay="
 
 branch script
 change scripts/other
-CHASM_BLESS=1 gate "a script change runs both without rewriting fixtures" 0 "check,app"
-CHASM_BLESS='' RROUTE=0 gate "local checks cannot rewrite fixtures" 0 "local-check,local-app"
+change .github/workflow.yml
+gate "scripts and workflows are checked without the app" 0 "check"
+change scripts/with-gpui-packages
+gate "a script of the app's checks runs both" 0 "gate"
+
+branch shared
+change assets/icon
+CHASM_BLESS=1 gate "a change outside crates runs both without rewriting fixtures" 0 "gate"
+CHASM_BLESS='' RROUTE=0 gate "local checks cannot rewrite fixtures" 0 "local-gate"
 
 PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key prints the SSH diagnostic" 0 "" "Offending ED25519 key"
 probes "status host=fake relay="
-RROUTE=0 ROUTE_FAIL=app gate "a failing local check blocks the merge" 1 "local-check,local-app" "logs are in target/check-logs"
+RROUTE=0 ROUTE_FAIL=gate gate "a failing local check blocks the merge" 1 "local-gate" "logs are in target/check-logs"
 
-ROUTE_FAIL=check gate "a failing check fails the gate" 1 "check" "logs are in target/check-logs"
+ROUTE_FAIL=gate gate "a failing check fails the gate" 1 "gate" "logs are in target/check-logs"
 
 branch stale
 git checkout -q main
@@ -200,7 +213,7 @@ sent='rroute: sent wake-up to "fake"; waiting up to 60s'
 timeout="$sent"$'\nrroute: "fake" did not wake within 60s'
 wake_probes=$'status host=fake relay=\nwake-relay\nwake host=fake relay= wait=60'
 PROBE_STATUS=1 WAKE_ERROR="$sent" RROUTE_WAKE_WAIT=600 ALIAS_HOST=192.0.2.1 \
-  gate "wake once with discovered relay and run on Linux" 0 "check,app" "sent wake-up"
+  gate "wake once with discovered relay and run on Linux" 0 "check" "sent wake-up"
 probes $'status host=fake relay=\nwake-relay\nwake host=fake relay=wake-relay wait=60'
 PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR='rroute: "fake" is unreachable' RROUTE_WAKE_RELAY='' \
   gate "no eligible wake target skips the checks" 0 "" "^merge-gate: skipped the checks: fake is unreachable"
@@ -236,20 +249,19 @@ PATH=$without_rroute gate "a missing rroute client blocks the merge" 1 "" "rrout
 probes ""
 
 ROUTE_LOST=check gate "a sync error blocks the merge" 1 "" "nothing ran on this machine"
-ROUTE_LOST=app gate "a sync error before the app check blocks the merge" 1 "check" "nothing ran on this machine"
 
 RROUTE_SIDE=local gate "an enclosing route cannot bypass the gate" 1 "" "outside a routed command"
-RROUTE=0 gate "RROUTE=0 skips discovery and runs locally" 0 "local-check,local-app"
+RROUTE=0 gate "RROUTE=0 skips discovery and runs locally" 0 "local-check"
 probes ""
-RROUTE_HOST='' gate "an explicitly empty host runs locally" 0 "local-check,local-app"
+RROUTE_HOST='' gate "an explicitly empty host runs locally" 0 "local-check"
 probes ""
 (
   unset RROUTE_HOST
   BROKEN_ALIAS=cachy-remote gate "bad host discovery blocks the merge" 1 "" "bad SSH configuration"
   probes "cachy-remote"
-  ALIAS_HOST=192.0.2.1 gate "a ready worker needs no relay discovery" 0 "check,app"
-  probes $'cachy-remote\nstatus host=cachy-remote relay=\ncachy-remote\ncachy-remote'
-  gate "an unknown alias runs locally" 0 "local-check,local-app"
+  ALIAS_HOST=192.0.2.1 gate "a ready worker needs no relay discovery" 0 "check"
+  probes $'cachy-remote\nstatus host=cachy-remote relay=\ncachy-remote'
+  gate "an unknown alias runs locally" 0 "local-check"
   probes "cachy-remote"
   exit "$failures"
 ) || exit 1

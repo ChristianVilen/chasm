@@ -27,6 +27,26 @@ pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
 excludes = ["history"]
 
+# scripts/merge-gate's checks of a branch that needs both `check` and `app`.
+[routes.gate]
+argv = ["scripts/check-command", "gate"]
+cwd = "root"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "changed"]
+remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
+pull = ["target/check-logs/"]
+skip_pull_exit_codes = [78]
+excludes = ["history"]
+
+# And of one that changes only GPUI crates.
+[routes.gate-app]
+argv = ["scripts/check-command", "gate-app"]
+cwd = "root"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "bless"]
+remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
+pull = ["target/check-logs/"]
+skip_pull_exit_codes = [78]
+excludes = ["history"]
+
 [routes.check-pkg]
 argv = ["scripts/check-command", "check-pkg"]
 cwd = "root"
