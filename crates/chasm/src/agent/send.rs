@@ -106,7 +106,7 @@ pub(super) fn send_as(
     // A prompt that waits behind a running turn can't start its own for a
     // while; otherwise it is confirmed started.
     let start = (!wait.wait && !running).then(|| {
-        let watch = wait::Watch::follow_start(&mut ctx.chasmd, agent.id(), id).after(&live);
+        let watch = wait::Watch::follow_send(&mut ctx.chasmd, agent.id(), id).after(&live);
         match digest::State::of(agent) {
             digest::State::Failed => watch.after_failure(&live),
             _ => watch,

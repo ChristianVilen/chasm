@@ -113,8 +113,30 @@ impl<'a> Chasmd<'a> {
         )
     }
 
-    /// The `Index` topic's rows, as of now.
+    /// The `Index` topic's rows, once chasmd has read every project's
+    /// worktrees. Until then, just after it started, its sessions are in no
+    /// worktree, so an agent's address would name nobody. If reading them
+    /// takes longer than [`TIMEOUT`], the rows as they are.
     pub fn index(&mut self) -> Result<Vec<Row>> {
+        let rows = self.index_now()?;
+        if !rows.iter().any(worktrees_unread) {
+            return Ok(rows);
+        }
+        let deadline = Some(Instant::now() + TIMEOUT);
+        let index = self.follow(Topic::Index {});
+        while !matches!(
+            self.view(index),
+            Some(View::Index(rows)) if !rows.values().any(worktrees_unread)
+        ) {
+            if !self.changed(deadline)? {
+                break;
+            }
+        }
+        self.client.unsubscribe(index);
+        self.index_now()
+    }
+
+    fn index_now(&mut self) -> Result<Vec<Row>> {
         match self.snapshot(Topic::Index {})? {
             TopicSnapshot::Index { rows } => Ok(rows),
             other => bail!(crate::unexpected("Index snapshot", other)),
@@ -352,6 +374,10 @@ impl<'a> Chasmd<'a> {
             }
         }
     }
+}
+
+fn worktrees_unread(row: &Row) -> bool {
+    matches!(row, Row::Project(p) if p.worktrees_unread)
 }
 
 enum Stop<T> {

@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use chasm_protocol::{ClientMsg, Topic};
+use chasm_protocol::{ClientMsg, ServerMsg, Topic};
 use support::{Chasm, text};
 
 /// The address `new` printed.
@@ -1574,7 +1574,18 @@ fn a_background_merge_whose_removal_fails_leaves_the_turns_report() {
 fn trace_command(
     chasm: &Chasm,
     command: &mut Command,
+    stop_after: impl FnMut(&ClientMsg) -> bool,
+) -> (std::process::Child, Vec<ClientMsg>) {
+    trace_both(chasm, command, stop_after, |_| {})
+}
+
+/// [`trace_command`], with `on_reply` called for each message of chasmd's
+/// once the command was sent it.
+fn trace_both(
+    chasm: &Chasm,
+    command: &mut Command,
     mut stop_after: impl FnMut(&ClientMsg) -> bool,
+    mut on_reply: impl FnMut(&ServerMsg) + Send,
 ) -> (std::process::Child, Vec<ClientMsg>) {
     use chasm_protocol::wire;
     use std::io;
@@ -1614,12 +1625,22 @@ fn trace_command(
         let mut replies = daemon.try_clone().unwrap();
         let mut client = waiter.try_clone().unwrap();
         scope.spawn(move || {
-            // The CLI can exit while chasmd still sends updates.
-            if let Err(e) = io::copy(&mut replies, &mut client) {
+            let mut forward = || -> Result<(), wire::Error> {
+                while let Some(msg) = wire::read::<ServerMsg>(&mut replies)? {
+                    wire::write(&mut client, &msg)?;
+                    on_reply(&msg);
+                }
+                Ok(())
+            };
+            // The CLI can exit while chasmd still sends updates, and a chasmd
+            // that stops can leave a message half sent.
+            if let Err(e) = forward().map_err(wire::io_error) {
                 assert!(
                     matches!(
                         e.kind(),
-                        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::UnexpectedEof
                     ),
                     "{e}"
                 );
@@ -1708,7 +1729,7 @@ fn wait_shares_the_index_and_follows_only_the_callers_timeline() {
     assert!(topics.contains(&Topic::Timeline {
         session: ids[2].parse().unwrap(),
         scope: chasm_model::ScopeId::Main {},
-        tail: 1,
+        tail: 64,
     }));
 
     // The first target stays busy. With --all its timeout wins.
@@ -1732,7 +1753,7 @@ fn send_follows_the_prompt_before_sending_it() {
     let chasm = Chasm::start("wait-fence", 1);
     chasm.ok(&["agent", "new", "--wait", "done first"]);
     let session = ids(&chasm)[0].parse().unwrap();
-    for (flags, tail) in [(&["--wait"][..], 1), (&[][..], 64)] {
+    for flags in [&["--wait"][..], &[]] {
         let mut command = chasm.command(&["agent", "send", "proj", "done again"]);
         let (sending, messages) = trace_command(&chasm, command.args(flags), |_| false);
         let out = sending.wait_with_output().unwrap();
@@ -1752,7 +1773,7 @@ fn send_follows_the_prompt_before_sending_it() {
         assert!(topics.contains(&Topic::Timeline {
             session,
             scope: chasm_model::ScopeId::Main {},
-            tail,
+            tail: 64,
         }));
     }
 }
@@ -1798,9 +1819,130 @@ fn wait_rides_out_a_chasmd_restart_quietly() {
     let out = waiting.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let (first, second) = stdout.split_once("proj/2:").unwrap();
+    let (first, second) = stdout.split_once("proj/2:").expect(&stdout);
     assert!(first.contains("done first"), "{stdout}");
     assert!(second.contains("Done."), "{stdout}");
+    assert!(out.stderr.is_empty(), "{}", text(&out));
+}
+
+/// A chasmd that starts lists the agents before it has read which worktrees
+/// they are in, which their addresses need.
+#[test]
+fn agents_keep_their_addresses_while_a_restarted_chasmd_reads_the_worktrees() {
+    use chasm_protocol::{Row, TopicSnapshot};
+
+    let mut chasm = Chasm::prepare("unread", 2);
+    // Lists no worktrees while `gate` is there.
+    let bin = chasm.home.path().join("bin");
+    let gate = bin.join("gate");
+    std::fs::create_dir(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    std::fs::write(
+        bin.join("git"),
+        format!(
+            "#!/bin/sh\nPATH='{path}'\ncase \"$*\" in *'worktree list'*)\n\
+             while [ -e '{}' ]; do sleep 0.05; done;; esac\nexec git \"$@\"\n",
+            gate.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    chasm
+        .vars
+        .push(("PATH", format!("{}:{path}", bin.display()).into()));
+    chasm.up();
+    chasm.ok(&["agent", "new", "--wait", "done first"]);
+    chasm.ok(&["agent", "new", "--wait", "done second"]);
+
+    chasm.ok(&["ctl", "stop"]);
+    std::fs::write(&gate, "").unwrap();
+    chasm.ok(&["ctl", "start"]);
+    let (waiting, _) = trace_both(
+        &chasm,
+        &mut chasm.command(&[
+            "agent",
+            "wait",
+            "proj/1",
+            "proj/2",
+            "--all",
+            "--timeout",
+            "15s",
+        ]),
+        |_| false,
+        // The worktrees are read only once the command has the agents
+        // without them.
+        |msg| {
+            if let ServerMsg::Snapshot {
+                body: TopicSnapshot::Index { rows },
+                ..
+            } = msg
+                && gate.exists()
+            {
+                assert!(
+                    rows.iter()
+                        .any(|r| matches!(r, Row::Project(p) if p.worktrees_unread)),
+                    "{rows:?}"
+                );
+                std::fs::remove_file(&gate).unwrap();
+            }
+        },
+    );
+    let out = waiting.wait_with_output().unwrap();
+    assert!(!gate.exists());
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let (first, second) = stdout.split_once("proj/2:").expect(&stdout);
+    assert!(first.starts_with("proj/1:"), "{stdout}");
+    assert!(first.contains("done first"), "{stdout}");
+    assert!(second.contains("done second"), "{stdout}");
+}
+
+/// The prompt a `send --wait` waits on is no longer the newest row when
+/// chasmd restarts in its turn.
+#[test]
+fn send_wait_hears_its_turn_end_across_a_chasmd_restart() {
+    let chasm = Chasm::start("send-restart", 1);
+    chasm.ok(&["agent", "new", "--wait", "done first"]);
+    let prompt = "run while test ! -f finish && test -d .git; do sleep 0.02; done";
+    let (sending, _) = trace_command(
+        &chasm,
+        &mut chasm.command(&[
+            "agent",
+            "send",
+            "proj",
+            "--wait",
+            "--timeout",
+            "15s",
+            prompt,
+        ]),
+        |msg| {
+            let sent = matches!(
+                msg,
+                ClientMsg::Act {
+                    action: chasm_protocol::Action::Send { .. },
+                    ..
+                }
+            );
+            if sent {
+                // Its command runs, a row after the prompt's.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while !chasm
+                    .ok(&["agent", "read", "proj", "--tools"])
+                    .contains("Bash")
+                {
+                    assert!(std::time::Instant::now() < deadline, "no command runs");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            sent
+        },
+    );
+    chasm.ok(&["ctl", "start"]);
+    std::fs::write(chasm.repo.join("finish"), "").unwrap();
+    let out = sending.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Done."), "{stdout}");
     assert!(out.stderr.is_empty(), "{}", text(&out));
 }
 

@@ -12,6 +12,7 @@
 //! soon as the command returns, so the wait returns at once instead of
 //! holding the agent from it.
 
+use std::cell::Cell;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -34,6 +35,11 @@ use chasm_core::clock::now_ms;
 
 /// The exit code of a wait a message to the waiting agent ended.
 pub const MESSAGE_EXIT: u8 = 6;
+
+/// How many of a session's newest rows to follow to see a message reach it.
+/// A reconnect replaces the rows followed with a new snapshot, so one that
+/// arrived before it must not be buried by the few that came since.
+const TAIL: u32 = 64;
 
 /// The waiting agent's own session, watched for what reaches it from
 /// other agents.
@@ -60,7 +66,7 @@ impl Inbox {
             timeline: chasmd.follow(Topic::Timeline {
                 session: me,
                 scope: ScopeId::Main {},
-                tail: 1,
+                tail: TAIL,
             }),
             seen: None,
         }
@@ -163,18 +169,16 @@ pub struct Watch {
 struct Fence {
     action: ActionId,
     timeline: TopicHandle,
+    /// The message's turn as last seen: the snapshot a reconnect brings may
+    /// no longer reach back to it.
+    seen: Cell<Option<Option<TurnId>>>,
 }
 
 impl Watch {
-    /// Follows a prompt before sending it, to wait for its turn to end.
-    pub fn follow_send(chasmd: &mut Chasmd<'_>, session: SessionId, action: ActionId) -> Self {
-        Self::follow_prompt(chasmd, session, action, 1)
-    }
-
-    /// Follows a prompt's start, which a fast turn's rows may bury
+    /// Follows a prompt before sending it. A fast turn's rows may bury it
     /// before the first snapshot arrives.
-    pub fn follow_start(chasmd: &mut Chasmd<'_>, session: SessionId, action: ActionId) -> Self {
-        Self::follow_prompt(chasmd, session, action, 64)
+    pub fn follow_send(chasmd: &mut Chasmd<'_>, session: SessionId, action: ActionId) -> Self {
+        Self::follow_prompt(chasmd, session, action, TAIL)
     }
 
     /// A new session's prompt may have been delivered already: read its
@@ -199,6 +203,7 @@ impl Watch {
                     scope: ScopeId::Main {},
                     tail,
                 }),
+                seen: Cell::new(None),
             }),
             index: chasmd.follow(Topic::Index {}),
             failed_run: None,
@@ -263,12 +268,16 @@ impl Watch {
 
 impl Fence {
     fn turn(&self, timeline: &chasm_client::TimelineView) -> Option<Option<TurnId>> {
-        timeline.rows.values().find_map(|r| match &r.item.body {
+        let shown = timeline.rows.values().find_map(|r| match &r.item.body {
             ItemBody::UserMessage {
                 action: Some(a), ..
             } if *a == self.action => Some(r.item.turn),
             _ => None,
-        })
+        });
+        if shown.is_some() {
+            self.seen.set(shown);
+        }
+        self.seen.get()
     }
 }
 
@@ -789,6 +798,49 @@ mod tests {
             ),
             Some(Outcome::Done)
         );
+    }
+
+    /// A reconnect's snapshot holds only the newest rows, and a turn may
+    /// have added more than those since its prompt.
+    #[test]
+    fn a_fence_knows_its_turn_once_the_prompt_is_past_the_rows_followed() {
+        use chasm_model::{Item, ItemId, ItemStatus};
+        use chasm_protocol::{ItemRev, TimelineRow};
+
+        let fence = Fence {
+            action: ACTION.parse().unwrap(),
+            timeline: TopicHandle(0),
+            seen: Cell::new(None),
+        };
+        let mut view = chasm_client::TimelineView::default();
+        assert_eq!(fence.turn(&view), None);
+        let pos = TimelinePos(1);
+        view.rows.insert(
+            pos,
+            TimelineRow {
+                pos,
+                rev: ItemRev { epoch: 1, n: 1 },
+                item: Item {
+                    id: ItemId::user("prompt"),
+                    scope: ScopeId::Main {},
+                    parent: None,
+                    turn: Some(turn(2)),
+                    status: ItemStatus::Complete,
+                    at_ms: 0,
+                    body: ItemBody::UserMessage {
+                        text: "hi".into(),
+                        action: Some(fence.action),
+                        attachments: Vec::new(),
+                        source: None,
+                        steers: None,
+                    },
+                },
+                text_total: None,
+            },
+        );
+        assert_eq!(fence.turn(&view), Some(Some(turn(2))));
+        view.rows.clear();
+        assert_eq!(fence.turn(&view), Some(Some(turn(2))));
     }
 
     #[test]
