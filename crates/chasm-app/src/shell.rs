@@ -4848,13 +4848,6 @@ impl Shell {
             .store_id()
             .unwrap_or_default()
             .to_owned();
-        let remote_default_root = remote_entry
-            .handle()
-            .hub()
-            .read(cx)
-            .repo_roots()
-            .first()
-            .map(|r| r.path.clone());
         // Always read local Git projects from HostId::Local; never assume the
         // project from the active chat.
         let mut local_projects = Vec::new();
@@ -4893,7 +4886,6 @@ impl Shell {
             dest_store_id: rec.store_id.clone(),
             dest_channel: rec.channel.clone(),
             source_store_id,
-            remote_default_root,
             local_projects,
             continuation,
         })

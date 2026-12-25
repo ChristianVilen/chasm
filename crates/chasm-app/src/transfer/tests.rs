@@ -4,10 +4,10 @@ use std::process::Command;
 
 use chasm_model::{ApprovalMode, Harness};
 use chasm_protocol::{
-    Action, LaunchAgent, LaunchRequestId, PairingSuggestion, ProjectId, RepoPairing,
-    TransferAction, TransferDirection, TransferFileEntry, TransferId, TransferManifest,
-    TransferMode, TransferPreview, TransferPreviewToken, TransferRecord, TransferState,
-    WorktreeRef,
+    Action, CheckoutValidation, LaunchAgent, LaunchRequestId, PairingSuggestion, ProjectId,
+    ProjectKind, Repo, RepoPairing, RepoRoot, RootStatus, TransferAction, TransferDirection,
+    TransferFileEntry, TransferId, TransferManifest, TransferMode, TransferPreview,
+    TransferPreviewToken, TransferRecord, TransferState, WorktreeRef,
 };
 
 use super::machine::{
@@ -16,7 +16,7 @@ use super::machine::{
     PUBLISHING_NOTICE, PairingStatus, RETURNS_REF_PREFIX, RunnerReply, SeedContext, SeedEvent,
     SeedMachine, SeedStage, SeedState, TransferFailure, UseCurrentFilesContext,
     UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer,
-    seed_placeholder_project, unique_branch_name, validate_destination_branch,
+    new_project_root, seed_placeholder_project, unique_branch_name, validate_destination_branch,
 };
 use super::origin::{
     TransferOrigin, TransferOriginStore, normalize_origin_url, read_local_origin_url,
@@ -121,7 +121,6 @@ fn seed_ctx() -> SeedContext {
         dest_store_id: "store-remote".to_owned(),
         dest_channel: "stable".to_owned(),
         source_store_id: "store-local".to_owned(),
-        remote_default_root: Some("/srv/code".to_owned()),
         local_projects: vec![
             LocalGitProject {
                 project: ProjectId("p-a".to_owned()),
@@ -170,6 +169,162 @@ fn launch_ctx(origin_url: Option<&str>, prompt: &str) -> UseCurrentFilesContext 
     }
 }
 
+/// Answers a seed's question where the server's new projects go.
+fn suggest_root(m: &mut SeedMachine, root: Option<&str>) -> Vec<Effect> {
+    m.handle_reply(RunnerReply::RemoteRoot {
+        op_gen: m.op_gen,
+        root: root.map(str::to_owned),
+    })
+}
+
+/// A seed with a project selected and its preview ready.
+fn seed_confirming() -> SeedMachine {
+    let mut m = SeedMachine::new(seed_ctx());
+    m.apply(SeedEvent::SelectRepo {
+        project: ProjectId("p-a".into()),
+    });
+    m.apply(SeedEvent::PreviewReady {
+        op_gen: m.op_gen,
+        result: Ok(sample_preview("h1", TransferMode::CommittedOnly {}, 0)),
+    });
+    m
+}
+
+/// A seed's destination, error and note.
+fn dest(m: &SeedMachine) -> (&str, Option<&str>, Option<&str>) {
+    match &m.state {
+        SeedState::Confirming {
+            dest_path,
+            dest_error,
+            dest_note,
+            ..
+        } => (dest_path, dest_error.as_deref(), dest_note.as_deref()),
+        other => panic!("not confirming: {other:?}"),
+    }
+}
+
+fn root(path: &str, status: RootStatus) -> RepoRoot {
+    RepoRoot {
+        path: path.into(),
+        profile: None,
+        of_profile: None,
+        status,
+    }
+}
+
+fn listed(path: &str, kind: ProjectKind) -> Repo {
+    Repo {
+        path: path.into(),
+        name: "x".into(),
+        kind,
+        project: None,
+        root: None,
+        last: None,
+        profile: None,
+    }
+}
+
+#[test]
+fn new_projects_go_in_the_first_usable_project_folder_else_home() {
+    let repos = [
+        listed("/home/dev/todoapp", ProjectKind::Git),
+        listed("/home/dev", ProjectKind::Home),
+    ];
+    let code = || root("/srv/code", RootStatus::Scanned { count: 0 });
+    let gone = || root("/srv/gone", RootStatus::Missing {});
+    let home = Some("/home/dev".to_owned());
+    let of = |roots: &[RepoRoot]| new_project_root(&repos, roots);
+    assert_eq!(of(&[code()]).as_deref(), Some("/srv/code"));
+    assert_eq!(of(&[gone(), code()]).as_deref(), Some("/srv/code"));
+    assert_eq!(of(&[gone()]), home);
+    assert_eq!(of(&[]), home);
+    // Without Home listed, it isn't guessed from another project.
+    assert_eq!(new_project_root(&repos[..1], &[]), None);
+    assert_eq!(new_project_root(&[], &[gone()]), None);
+}
+
+#[test]
+fn seed_suggests_a_destination_only_in_a_known_folder() {
+    let mut m = seed_confirming();
+    let effects = suggest_root(&mut m, Some("/home/dev/"));
+    assert_eq!(dest(&m), ("/home/dev/ledger", None, None));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::CheckRemoteDest { path, .. }] if path == "/home/dev/ledger"
+    ));
+
+    // Unknown: the field stays empty, and copying asks for a folder.
+    let mut m = seed_confirming();
+    assert!(suggest_root(&mut m, None).is_empty());
+    assert_eq!(dest(&m), ("", None, None));
+    let effects = m.apply(SeedEvent::Confirm {
+        transfer_id: TransferId("tr-empty".into()),
+    });
+    assert!(effects.is_empty());
+    assert!(dest(&m).1.is_some());
+
+    // A late suggestion never replaces what the user typed.
+    let mut m = seed_confirming();
+    m.apply(SeedEvent::SetDestPath("/data/ledger".into()));
+    assert!(suggest_root(&mut m, Some("/home/dev")).is_empty());
+    assert_eq!(dest(&m).0, "/data/ledger");
+}
+
+#[test]
+fn seed_says_what_is_at_the_destination_before_copying() {
+    let valid = |kind, main: Option<&str>| CheckoutValidation::Valid {
+        path: "/home/dev/ledger".into(),
+        kind,
+        project: None,
+        profile: None,
+        main: main.map(str::to_owned),
+        branch: None,
+        head: None,
+    };
+    let after = |found| {
+        let mut m = seed_confirming();
+        suggest_root(&mut m, Some("/home/dev"));
+        m.handle_reply(RunnerReply::DestChecked {
+            op_gen: m.op_gen,
+            path: "/home/dev/ledger".into(),
+            found,
+        });
+        m
+    };
+    let copies = |m: &mut SeedMachine| {
+        !(m.apply(SeedEvent::Confirm {
+            transfer_id: TransferId("tr-dest".into()),
+        }))
+        .is_empty()
+    };
+
+    let mut m = after(CheckoutValidation::Missing {});
+    assert_eq!(dest(&m), ("/home/dev/ledger", None, None));
+    assert!(copies(&mut m));
+
+    let mut m = after(valid(ProjectKind::Git, Some("/home/dev/ledger")));
+    assert!(dest(&m).1.unwrap().contains("already a Git repository"));
+    assert!(!copies(&mut m));
+    // Another folder clears it, and an answer about the old one is dropped.
+    m.apply(SeedEvent::SetDestPath("/home/dev/ledger-2".into()));
+    m.handle_reply(RunnerReply::DestChecked {
+        op_gen: m.op_gen,
+        path: "/home/dev/ledger".into(),
+        found: CheckoutValidation::NotDirectory {},
+    });
+    assert_eq!(dest(&m), ("/home/dev/ledger-2", None, None));
+    assert!(copies(&mut m));
+
+    // The server refuses a folder that isn't empty; an empty one works.
+    let mut m = after(valid(ProjectKind::Folder, None));
+    assert!(dest(&m).1.is_none() && dest(&m).2.unwrap().contains("already exists"));
+    assert!(copies(&mut m));
+
+    let mut m = after(CheckoutValidation::NotDirectory {});
+    assert!(dest(&m).1.unwrap().contains("is a file"));
+    assert!(!copies(&mut m));
+}
+
 #[test]
 fn seed_lists_local_projects_with_full_paths_and_never_preselects() {
     let mut m = SeedMachine::new(seed_ctx());
@@ -189,15 +344,17 @@ fn seed_lists_local_projects_with_full_paths_and_never_preselects() {
     assert!(matches!(
         &m.state,
         SeedState::Confirming { repo, dest_path, .. }
-            if repo.main_root == "/Users/me/work/ledger" && dest_path == "/srv/code/ledger"
+            if repo.main_root == "/Users/me/work/ledger" && dest_path.is_empty()
     ));
     assert!(matches!(
         effects.as_slice(),
         [
             Effect::FetchLocal { .. },
-            Effect::MeasureLocalRepoSize { .. }
+            Effect::MeasureLocalRepoSize { .. },
+            Effect::FetchRemoteRoot { .. }
         ]
     ));
+    suggest_root(&mut m, Some("/srv/code"));
 
     // Large size preview is flagged accurately via measured `.git/objects` bytes.
     let op_gen = m.op_gen;
@@ -461,6 +618,7 @@ fn seed_failure_and_cancel_delete_remote_placeholder_pairing() {
     m.apply(SeedEvent::SelectRepo {
         project: ProjectId("p-a".into()),
     });
+    suggest_root(&mut m, Some("/srv/code"));
     let op_gen = m.op_gen;
     m.apply(SeedEvent::PreviewReady {
         op_gen,
@@ -1442,12 +1600,43 @@ fn transfer_sheet_escape_closes_without_reentry_panic(cx: &mut gpui::TestAppCont
     assert!(closed.get());
 }
 
+#[gpui::test]
+fn seed_sheet_fills_its_field_with_the_suggestion_until_edited(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        chasm_editor::init(cx);
+        super::sheet::init(cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::TransferSheet::new_seed(seed_ctx(), dir.path().to_path_buf(), window, cx)
+    });
+    // A filter typed first must not count as an edited destination.
+    cx.simulate_input("ledger");
+    view.update(cx, |sheet, cx| sheet.select_seed_repo("p-a", cx));
+    cx.run_until_parked();
+    let suggest = |cx: &mut gpui::VisualTestContext, root: &str| {
+        view.update(cx, |sheet, cx| sheet.suggest_seed_root(root, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |sheet, cx| sheet.primary_text(cx))
+    };
+    assert_eq!(suggest(cx, "/home/dev"), "/home/dev/ledger");
+    // The field reporting the suggestion doesn't count as an edit either.
+    assert_eq!(suggest(cx, "/srv/code"), "/srv/code/ledger");
+    cx.simulate_input("-2");
+    cx.run_until_parked();
+    let edited = view.read_with(cx, |sheet, cx| sheet.primary_text(cx));
+    assert_ne!(edited, "/srv/code/ledger");
+    assert_eq!(suggest(cx, "/home/dev"), edited);
+}
+
 #[test]
 fn handle_reply_routes_only_matching_action_purpose() {
     let mut seed = SeedMachine::new(seed_ctx());
     seed.apply(SeedEvent::SelectRepo {
         project: ProjectId("p-a".into()),
     });
+    suggest_root(&mut seed, Some("/srv/code"));
     let op_gen = seed.op_gen;
     seed.apply(SeedEvent::PreviewReady {
         op_gen,

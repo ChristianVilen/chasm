@@ -29,6 +29,7 @@ use crate::sheet::fetch_error;
 pub(crate) use crate::transfer::machine::RunnerReply;
 use crate::transfer::machine::{
     ActionOutcome, ActionPurpose, Effect, TransferFailure, local_staging_bundle_path,
+    new_project_root,
 };
 use crate::transfer::origin::TransferOriginStore;
 
@@ -192,6 +193,43 @@ pub(crate) fn run_effects<V: 'static>(
             }
             Effect::MeasureLocalRepoSize { op_gen, path } => {
                 spawn_repo_size(path, op_gen, view.clone(), on_reply, cx);
+            }
+            // Without an answer the field stays as it is, for the user to
+            // fill in; the server checks the destination again on copying.
+            Effect::FetchRemoteRoot { op_gen, server_id } => {
+                if let Ok(hub) = host_hub(&HostId::Remote(server_id), cx) {
+                    let view = view.clone();
+                    hub.update(cx, |h, _| {
+                        h.fetch_then(FetchReq::Repos {}, view, move |v, _, res, cx| {
+                            if let Ok(FetchBody::Repos { repos, roots, .. }) = res {
+                                let root = new_project_root(&repos, &roots);
+                                on_reply(v, RunnerReply::RemoteRoot { op_gen, root }, cx);
+                            }
+                        });
+                    });
+                }
+            }
+            Effect::CheckRemoteDest {
+                op_gen,
+                server_id,
+                path,
+            } => {
+                if let Ok(hub) = host_hub(&HostId::Remote(server_id), cx) {
+                    let view = view.clone();
+                    let req = FetchReq::ValidateCheckout { path: path.clone() };
+                    hub.update(cx, |h, _| {
+                        h.fetch_then(req, view, move |v, _, res, cx| {
+                            if let Ok(FetchBody::ValidateCheckout { result: found }) = res {
+                                let reply = RunnerReply::DestChecked {
+                                    op_gen,
+                                    path,
+                                    found,
+                                };
+                                on_reply(v, reply, cx);
+                            }
+                        });
+                    });
+                }
             }
             Effect::FetchRemoteBranches {
                 op_gen,

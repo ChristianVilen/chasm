@@ -208,6 +208,31 @@ impl TransferSheet {
         this
     }
 
+    #[cfg(test)]
+    pub(crate) fn select_seed_repo(&mut self, project: &str, cx: &mut Context<Self>) {
+        if let ActiveFlow::Seed(m) = &mut self.flow {
+            m.apply(SeedEvent::SelectRepo {
+                project: chasm_protocol::ProjectId(project.to_owned()),
+            });
+        }
+        self.sync_inputs(cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn suggest_seed_root(&mut self, root: &str, cx: &mut Context<Self>) {
+        if let ActiveFlow::Seed(m) = &self.flow {
+            let op_gen = m.op_gen;
+            let root = Some(root.to_owned());
+            self.on_runner_reply(RunnerReply::RemoteRoot { op_gen, root }, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn primary_text(&self, cx: &gpui::App) -> String {
+        self.primary_input.read(cx).text().to_owned()
+    }
+
     pub(crate) fn new_use_current_files(
         ctx: UseCurrentFilesContext,
         local_data_dir: PathBuf,
@@ -372,7 +397,9 @@ impl TransferSheet {
             }
         } else if matches!(
             kind,
-            PrimaryInputKind::LaunchBranch | PrimaryInputKind::ReturnBranch
+            PrimaryInputKind::SeedDest
+                | PrimaryInputKind::LaunchBranch
+                | PrimaryInputKind::ReturnBranch
         ) && self.primary_input.read(cx).text() != want_text
         {
             self.primary_input
@@ -536,6 +563,7 @@ impl TransferSheet {
             SeedState::Confirming {
                 repo,
                 dest_error,
+                dest_note,
                 preview,
                 repo_bytes,
                 error,
@@ -613,7 +641,12 @@ impl TransferSheet {
                             .child(
                                 text_field(self.primary_input.clone()),
                             )
-                            .children(dest_error.as_deref().map(sheet::inline_error)),
+                            .children(dest_error.as_deref().map(sheet::inline_error))
+                            .children(
+                                dest_note
+                                    .as_deref()
+                                    .map(|note| sheet::note(note, style::wait())),
+                            ),
                     )
                     .child(preview_block)
                     .children(error.as_deref().map(sheet::inline_error))

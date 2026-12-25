@@ -11,10 +11,11 @@
 use std::path::PathBuf;
 
 use chasm_protocol::{
-    Action, LaunchAgent, LaunchRequestId, LaunchTarget, MAX_TRANSFER_BUNDLE_BYTES,
-    PairingSuggestion, ProjectId, RemoteLaunch, RepoPairing, TransferAction, TransferDirection,
-    TransferFetch, TransferId, TransferManifest, TransferMode, TransferPreview,
-    TransferPreviewToken, TransferRecord, WorktreeRef,
+    Action, CheckoutValidation, LaunchAgent, LaunchRequestId, LaunchTarget,
+    MAX_TRANSFER_BUNDLE_BYTES, PairingSuggestion, ProjectId, ProjectKind, RemoteLaunch, Repo,
+    RepoPairing, RepoRoot, RootStatus, TransferAction, TransferDirection, TransferFetch,
+    TransferId, TransferManifest, TransferMode, TransferPreview, TransferPreviewToken,
+    TransferRecord, WorktreeRef,
 };
 
 use crate::hosts::{HostId, ServerId};
@@ -274,6 +275,17 @@ pub(crate) enum RunnerReply {
     RepoSize {
         op_gen: u64,
         bytes: u64,
+    },
+    /// The folder new projects go in on the server; `None` when unknown.
+    RemoteRoot {
+        op_gen: u64,
+        root: Option<String>,
+    },
+    /// What the server has at `path`.
+    DestChecked {
+        op_gen: u64,
+        path: String,
+        found: CheckoutValidation,
     },
     Pairings {
         op_gen: u64,
@@ -588,6 +600,17 @@ pub(crate) enum Effect {
         server_id: ServerId,
         query: TransferFetch,
     },
+    /// Asks the server which folder new projects go in.
+    FetchRemoteRoot {
+        op_gen: u64,
+        server_id: ServerId,
+    },
+    /// Asks the server what it has at a destination folder.
+    CheckRemoteDest {
+        op_gen: u64,
+        server_id: ServerId,
+        path: String,
+    },
     FetchRemoteBranches {
         op_gen: u64,
         server_id: ServerId,
@@ -663,12 +686,66 @@ pub(crate) fn short_oid(oid: &str) -> &str {
     &oid[..oid.len().min(8)]
 }
 
-/// Computes the expected local destination directory for a seed copy.
-pub(crate) fn default_remote_dest(remote_root: Option<&str>, repo_name: &str) -> String {
+/// The folder new projects go in on a server, from its listing: its first
+/// project folder that can be read, else its home directory. `None` when it
+/// lists neither.
+pub(crate) fn new_project_root(repos: &[Repo], roots: &[RepoRoot]) -> Option<String> {
+    (roots.iter())
+        .find(|r| matches!(r.status, RootStatus::Scanned { .. }))
+        .map(|r| r.path.clone())
+        .or_else(|| {
+            (repos.iter())
+                .find(|r| r.kind == ProjectKind::Home)
+                .map(|r| r.path.clone())
+        })
+        .filter(|path| path.starts_with('/'))
+}
+
+/// The destination suggested for a copy of `repo_name` into `root`.
+pub(crate) fn default_remote_dest(root: &str, repo_name: &str) -> String {
     let leaf = repo_name.trim().trim_matches('/');
-    match remote_root.map(str::trim).filter(|r| !r.is_empty()) {
-        Some(root) => format!("{}/{}", root.trim_end_matches('/'), leaf),
-        None => format!("/tmp/{leaf}"),
+    format!("{}/{leaf}", root.trim_end_matches('/'))
+}
+
+/// What to say of a destination the server has something at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DestFound {
+    /// Nothing is there.
+    Free,
+    /// A copy may work; the server refuses it unless the folder is empty.
+    Note(String),
+    /// A copy can't work.
+    Blocked(String),
+}
+
+/// Judges what the server `found` at the destination `path`.
+pub(crate) fn judge_remote_dest(host: &str, path: &str, found: &CheckoutValidation) -> DestFound {
+    const OTHER: &str = "Choose another folder.";
+    match found {
+        CheckoutValidation::Missing {} => DestFound::Free,
+        CheckoutValidation::Valid {
+            kind: ProjectKind::Home,
+            ..
+        } => DestFound::Blocked(format!(
+            "{path} is the home folder on {host}. Choose a new subfolder."
+        )),
+        CheckoutValidation::Valid {
+            path: real,
+            kind: ProjectKind::Git,
+            main: Some(main),
+            ..
+        } if real == main => DestFound::Blocked(format!(
+            "{path} is already a Git repository on {host}. {OTHER}"
+        )),
+        CheckoutValidation::Valid { .. } => DestFound::Note(format!(
+            "{path} already exists on {host}. The copy only works if it is empty."
+        )),
+        CheckoutValidation::NotDirectory {} => {
+            DestFound::Blocked(format!("{path} is a file on {host}. {OTHER}"))
+        }
+        CheckoutValidation::Unreadable { message } | CheckoutValidation::Invalid { message } => {
+            DestFound::Blocked(format!("Can't use {path} on {host}: {message}"))
+        }
     }
 }
 
@@ -713,7 +790,6 @@ pub(crate) struct SeedContext {
     pub dest_store_id: String,
     pub dest_channel: String,
     pub source_store_id: String,
-    pub remote_default_root: Option<String>,
     /// Local Git projects in the current profile with full paths.
     /// NEVER pre-selects the project from the active chat!
     pub local_projects: Vec<LocalGitProject>,
@@ -819,8 +895,15 @@ pub(crate) enum SeedState {
     /// Step 2: confirm selected repo, server, destination folder, and size.
     Confirming {
         repo: LocalGitProject,
+        /// Empty until the server says where new projects go, or if it
+        /// can't.
         dest_path: String,
+        /// Whether the user typed `dest_path`, which a suggestion then
+        /// never replaces.
+        dest_edited: bool,
         dest_error: Option<String>,
+        /// What to know of the destination that doesn't prevent the copy.
+        dest_note: Option<String>,
         preview: Load<TransferPreview>,
         /// Measured `.git/objects` size on disk (committed history estimate).
         repo_bytes: Option<u64>,
@@ -872,6 +955,15 @@ pub(crate) enum SeedEvent {
     RepoSizeReady {
         op_gen: u64,
         bytes: u64,
+    },
+    RemoteRootReady {
+        op_gen: u64,
+        root: Option<String>,
+    },
+    DestChecked {
+        op_gen: u64,
+        path: String,
+        found: CheckoutValidation,
     },
     Confirm {
         transfer_id: TransferId,
@@ -927,6 +1019,16 @@ impl SeedMachine {
         let event = match reply {
             RunnerReply::Preview { op_gen, result } => SeedEvent::PreviewReady { op_gen, result },
             RunnerReply::RepoSize { op_gen, bytes } => SeedEvent::RepoSizeReady { op_gen, bytes },
+            RunnerReply::RemoteRoot { op_gen, root } => SeedEvent::RemoteRootReady { op_gen, root },
+            RunnerReply::DestChecked {
+                op_gen,
+                path,
+                found,
+            } => SeedEvent::DestChecked {
+                op_gen,
+                path,
+                found,
+            },
             RunnerReply::ActionCompleted {
                 op_gen,
                 purpose,
@@ -1001,6 +1103,32 @@ impl SeedMachine {
         }
     }
 
+    /// Takes `path` as the destination and asks the server what is there.
+    fn set_dest(&mut self, path: String) -> Vec<Effect> {
+        let SeedState::Confirming {
+            dest_path,
+            dest_error,
+            dest_note,
+            error,
+            ..
+        } = &mut self.state
+        else {
+            return Vec::new();
+        };
+        *dest_error = validate_remote_dest(&path);
+        *dest_note = None;
+        *error = None;
+        *dest_path = path;
+        if dest_error.is_some() {
+            return Vec::new();
+        }
+        vec![Effect::CheckRemoteDest {
+            op_gen: self.op_gen,
+            server_id: self.ctx.server_id.clone(),
+            path: dest_path.trim().to_owned(),
+        }]
+    }
+
     /// Returns filtered local Git projects; empty filter lists all.
     pub(crate) fn filtered_projects(&self) -> Vec<&LocalGitProject> {
         let filter = match &self.state {
@@ -1029,8 +1157,6 @@ impl SeedMachine {
                     return Vec::new();
                 };
                 self.op_gen += 1;
-                let dest_path =
-                    default_remote_dest(self.ctx.remote_default_root.as_deref(), &repo.name);
                 let query = TransferFetch::Preview {
                     project: repo.project.clone(),
                     worktree: repo.main_root.clone(),
@@ -1039,8 +1165,10 @@ impl SeedMachine {
                 let size_path = PathBuf::from(&repo.main_root);
                 self.state = SeedState::Confirming {
                     repo,
-                    dest_path,
+                    dest_path: String::new(),
+                    dest_edited: false,
                     dest_error: None,
+                    dest_note: None,
                     preview: Load::Loading,
                     repo_bytes: None,
                     error: None,
@@ -1054,6 +1182,10 @@ impl SeedMachine {
                         op_gen: self.op_gen,
                         path: size_path,
                     },
+                    Effect::FetchRemoteRoot {
+                        op_gen: self.op_gen,
+                        server_id: self.ctx.server_id.clone(),
+                    },
                 ]
             }
             SeedEvent::BackToPicker => {
@@ -1064,16 +1196,62 @@ impl SeedMachine {
                 Vec::new()
             }
             SeedEvent::SetDestPath(path) => {
+                let SeedState::Confirming {
+                    dest_path,
+                    dest_edited,
+                    ..
+                } = &mut self.state
+                else {
+                    return Vec::new();
+                };
+                // The field reports text set by the sheet as an edit too.
+                if *dest_path == path {
+                    return Vec::new();
+                }
+                *dest_edited = true;
+                self.set_dest(path)
+            }
+            SeedEvent::RemoteRootReady { op_gen, root } => {
+                if op_gen != self.op_gen {
+                    return Vec::new();
+                }
+                match (&self.state, root) {
+                    (
+                        SeedState::Confirming {
+                            repo,
+                            dest_edited: false,
+                            ..
+                        },
+                        Some(root),
+                    ) => {
+                        let path = default_remote_dest(&root, &repo.name);
+                        self.set_dest(path)
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            SeedEvent::DestChecked {
+                op_gen,
+                path,
+                found,
+            } => {
+                if op_gen != self.op_gen {
+                    return Vec::new();
+                }
                 if let SeedState::Confirming {
                     dest_path,
                     dest_error,
-                    error,
+                    dest_note,
                     ..
                 } = &mut self.state
+                    && dest_path.trim() == path
                 {
-                    *dest_error = validate_remote_dest(&path);
-                    *dest_path = path;
-                    *error = None;
+                    (*dest_error, *dest_note) =
+                        match judge_remote_dest(&self.ctx.host_name, &path, &found) {
+                            DestFound::Free => (None, None),
+                            DestFound::Note(note) => (None, Some(note)),
+                            DestFound::Blocked(why) => (Some(why), None),
+                        };
                 }
                 Vec::new()
             }
@@ -1102,6 +1280,7 @@ impl SeedMachine {
                 let SeedState::Confirming {
                     repo,
                     dest_path,
+                    dest_error: None,
                     preview: Load::Ready(preview),
                     ..
                 } = self.state.clone()
