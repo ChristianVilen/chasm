@@ -87,7 +87,7 @@ To ask an agent about a commit, a turn or a range, choose it and press `A`, or `
 
 Drag the panel's left edge to change its width, or double-click the edge to go back to the default. Chasm remembers the width as a share of the window.
 
-To read a changed file whole, point at its header in the diff and click the page button, press `O`, or right-click the file. A Markdown file opens rendered, with a switch to its source and its diff. `O` or `Esc` goes back to where you were in the diff. From a commit or an earlier turn, the file opens as it is now in the worktree, which may differ from the version in the diff.
+To read a changed file whole, point at its header in the diff and click the page button, press `O`, or right-click the file. A Markdown file opens rendered, with a switch to its source and its diff. The HTML that READMEs often use, such as centred images, tables and collapsible sections, is drawn too, but images from the web show only their description. `O` or `Esc` goes back to where you were in the diff. From a commit or an earlier turn, the file opens as it is now in the worktree, which may differ from the version in the diff.
 
 Clicking a file link in a chat opens that file directly in the panel's read-only viewer at the cited line, and you can toggle straight to its diff if the branch modified it.
 
