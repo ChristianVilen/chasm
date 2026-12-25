@@ -16,13 +16,13 @@ another agent asked for the merge, and use `--keep` if the user did.
 2. Check `git status --porcelain`. If there are changes, stage them with
    `git add -A`, review the staged diff and commit using the project's
    commit conventions.
-3. If the merge will remove the worktree, first write your report as a
-   message: what was wrong, what changed, and what you verified with the
-   results. Make it the last thing you write before the merge command:
-   Chasm sends your parent agent the one message before your first merge
-   attempt, with the news that the merge landed. Your last message after
-   that attempt, if any, follows it. Removal stops you mid-command, so
-   there is no turn afterwards to report in.
+3. If the merge will remove the worktree, write your report in the same
+   message as the merge command: what was wrong, what changed, and what you
+   verified with the results. A message without a command ends your turn,
+   and nothing merges. Chasm sends your parent agent the one message before
+   your first merge attempt, with the news that the merge landed. Your last
+   message after that attempt, if any, follows it. Removal stops you
+   mid-command: no turn follows.
 4. Merge directly. Rely on the project's configured `pre_merge` hooks
    for merge checks. Don't run those checks separately.
 

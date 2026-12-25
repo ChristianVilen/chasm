@@ -45,8 +45,8 @@ chasm agent send feature-x --file notes.md
   will act on the answer. Leave it out to hand over work or information.
 - Answer another agent briefly in your final reply. Don't `chasm agent send`
   a reply or progress report. If merging removes your worktree, Chasm stops
-  you and reports the merge to your parent automatically, with the message
-  you wrote before merging.
+  you and reports the merge to your parent automatically, with the report
+  you wrote in the same message as the merge command.
 
 When you do need a blocking call, use `send --wait`, `new --wait` or
 `chasm agent wait`; their `--help` has the exit codes.
