@@ -23,6 +23,7 @@ typedef void (*Focused)(void *);
 typedef void (*Receive)(void *, const void *, size_t, size_t, const char *);
 typedef void (*Answer)(void *, bool, const char *);
 typedef void (*History)(void *, bool, bool);
+typedef void (*Moved)(void *, const char *, bool);
 typedef void (*Open)(void *, const char *);
 typedef void (*Ask)(void *, uint32_t, int, const char *, const char *);
 typedef void (*Pick)(void *, uint32_t, bool, bool);
@@ -32,7 +33,7 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 
 @class ChasmStore;
 
-@interface ChasmBrowser : WKWebView <WKNavigationDelegate, WKUIDelegate>
+@interface ChasmBrowser : WKWebView <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property NSUInteger generation;
 @property ChasmStore *store;
 @property(copy) NSURL *pendingAddress;
@@ -40,7 +41,18 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 @property(copy) void (^status)(const char *);
 @property(copy) void (^focused)(void);
 @property(copy) void (^history)(bool, bool);
+@property(copy) void (^moved)(const char *, bool);
 @property(copy) void (^open)(const char *);
+// The content rules in force, those asked for since, and what was to load
+// meanwhile. A page whose rules WebKit doesn't take loads nothing.
+@property WKContentRuleList *rules;
+@property NSUInteger rulesAsked;
+@property BOOL rulesPending, rulesFailed;
+@property(copy) void (^held)(void);
+// Where the page is on its way to, by its last redirect if it had one, and
+// whether with a form's content.
+@property(copy) NSURL *heading;
+@property BOOL sending;
 @property(copy) void (^ask)(uint32_t, int, const char *, const char *);
 @property(copy) void (^pick)(uint32_t, bool, bool);
 // The page's dialogs and file requests that wait for chasm's answer, by
@@ -81,6 +93,10 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
                                             : WKNavigationActionPolicyAllow);
         return;
     }
+    if (action.targetFrame.mainFrame) {
+        self.heading = action.request.URL;
+        self.sending = ![action.request.HTTPMethod ?: @"GET" isEqual:@"GET"];
+    }
     BOOL allow = action.targetFrame && allowed(action.request.URL, action.targetFrame.mainFrame) &&
                  !action.shouldPerformDownload;
     decide(allow ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
@@ -114,6 +130,14 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     didFailNavigation:(WKNavigation *)navigation
             withError:(NSError *)error {
     self.generation++;
+    // WebKit has no public name for the error of a load its content rules
+    // stopped.
+    if (self.rules && [error.domain isEqual:@"WebKitErrorDomain"] && error.code == 104) {
+        self.pendingAddress = nil;
+        NSURL *to = self.heading ?: error.userInfo[NSURLErrorFailingURLErrorKey];
+        self.moved(to.absoluteString.UTF8String ?: "", self.sending);
+        return;
+    }
     if (!self.blocked && error.code != NSURLErrorCancelled)
         self.status("Cannot load this page. Check the server and try again.");
 }
@@ -473,8 +497,8 @@ void chasm_browser_clear(const char *identifier, const char *sessions, void *tok
 // `console` runs in the page's world as each of its documents starts. The
 // page shares the cookies and site data of store `identifier`, or with NULL
 // has its own, in memory.
-void *chasm_browser_new(void *context, Status status, Focused focused, History history, Open open,
-                        Ask ask, Pick pick, const char *console, const char *identifier,
+void *chasm_browser_new(void *context, Status status, Focused focused, History history, Moved moved,
+                        Open open, Ask ask, Pick pick, const char *console, const char *identifier,
                         const char *sessions) {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     ChasmStore *store =
@@ -504,6 +528,9 @@ void *chasm_browser_new(void *context, Status status, Focused focused, History h
     };
     web.history = ^(bool back, bool forward) {
       history(context, back, forward);
+    };
+    web.moved = ^(const char *url, bool sent) {
+      moved(context, url, sent);
     };
     web.open = ^(const char *url) {
       open(context, url);
@@ -576,6 +603,10 @@ void chasm_browser_drop(void *owned) {
     web.history = ^(bool back, bool forward) {
       (void)back, (void)forward;
     };
+    web.moved = ^(const char *url, bool sent) {
+      (void)url, (void)sent;
+    };
+    web.held = nil;
     web.open = ^(const char *url) {
       (void)url;
     };
@@ -775,7 +806,64 @@ bool chasm_browser_url(ChasmBrowser *web, char *buf, size_t len) {
     return true;
 }
 
+static char const NO_RULES[] = "Cannot keep the page to the server's ports.";
+
+// Keeps the page to WebKit content rules `json`, in place of any before
+// them. What is loaded after this waits for them.
+void chasm_browser_guard(ChasmBrowser *web, const char *json) {
+    static WKContentRuleListStore *store;
+    static NSUInteger made;
+    if (!store) {
+        NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"chasm-rules"];
+        [NSFileManager.defaultManager createDirectoryAtPath:dir
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil];
+        store = [WKContentRuleListStore storeWithURL:[NSURL fileURLWithPath:dir isDirectory:YES]];
+    }
+    NSUInteger asked = ++web.rulesAsked;
+    web.rulesPending = YES;
+    NSString *name = [NSString stringWithFormat:@"rules-%d-%lu", getpid(), (unsigned long)++made];
+    [store compileContentRuleListForIdentifier:name
+                        encodedContentRuleList:@(json)
+                             completionHandler:^(WKContentRuleList *list, NSError *error) {
+                               // The list stays, mapped, without its file.
+                               [store removeContentRuleListForIdentifier:name
+                                                       completionHandler:^(NSError *error) {
+                                                         (void)error;
+                                                       }];
+                               if (asked != web.rulesAsked)
+                                   return;
+                               web.rulesPending = NO;
+                               web.rulesFailed = !list;
+                               if (!list)
+                                   return web.status(NO_RULES);
+                               // The new ones first, so the page is never without.
+                               WKUserContentController *content =
+                                   web.configuration.userContentController;
+                               [content addContentRuleList:list];
+                               if (web.rules)
+                                   [content removeContentRuleList:web.rules];
+                               web.rules = list;
+                               void (^held)(void) = web.held;
+                               web.held = nil;
+                               if (held)
+                                   held();
+                             }];
+}
+
 void chasm_browser_load(ChasmBrowser *web, const char *address) {
+    if (web.rulesPending) {
+        NSString *later = address ? @(address) : nil;
+        __weak ChasmBrowser *weak = web;
+        web.held = ^{
+          if (weak)
+              chasm_browser_load(weak, later.UTF8String);
+        };
+        return;
+    }
+    if (web.rulesFailed)
+        return web.status(NO_RULES);
     if (!address && !web.pendingAddress) {
         [web reload];
         return;

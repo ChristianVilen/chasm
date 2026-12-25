@@ -20,6 +20,7 @@ unsafe extern "C" {
         status: unsafe extern "C" fn(*const c_void, *const c_char),
         focused: unsafe extern "C" fn(*const c_void),
         history: unsafe extern "C" fn(*const c_void, bool, bool),
+        moved: unsafe extern "C" fn(*const c_void, *const c_char, bool),
         open: unsafe extern "C" fn(*const c_void, *const c_char),
         ask: unsafe extern "C" fn(*const c_void, u32, c_int, *const c_char, *const c_char),
         pick: unsafe extern "C" fn(*const c_void, u32, bool, bool),
@@ -27,6 +28,7 @@ unsafe extern "C" {
         store: *const c_char,
         sessions: *const c_char,
     ) -> *mut c_void;
+    fn chasm_browser_dark(web: *mut c_void, dark: bool);
     fn chasm_browser_clear(
         store: *const c_char,
         sessions: *const c_char,
@@ -37,6 +39,7 @@ unsafe extern "C" {
     fn chasm_browser_answer(web: *mut c_void, id: u32, text: *const c_char);
     fn chasm_browser_choose(web: *mut c_void, id: u32, paths: *const *const c_char, count: usize);
     fn chasm_browser_drop(web: *mut c_void);
+    fn chasm_browser_guard(web: *mut c_void, rules: *const c_char);
     fn chasm_browser_load(web: *mut c_void, address: *const c_char);
     fn chasm_browser_url(web: *mut c_void, buf: *mut c_char, len: usize) -> bool;
     fn chasm_browser_show(web: *mut c_void, view: *const c_void, x: f32, y: f32, w: f32, h: f32);
@@ -68,6 +71,8 @@ pub(super) struct Host {
     web: std::cell::Cell<Option<*mut c_void>>,
     store: std::cell::RefCell<Option<Store>>,
     events: Box<Events>,
+    /// The rules the page is kept to, for one that doesn't exist yet.
+    rules: std::cell::RefCell<Option<CString>>,
 }
 
 unsafe extern "C" fn status(ctx: *const c_void, message: *const c_char) {
@@ -91,6 +96,15 @@ unsafe extern "C" fn history(ctx: *const c_void, back: bool, forward: bool) {
     // SAFETY: as for `status`.
     let tx = unsafe { &*ctx.cast::<Events>() };
     let _ = tx.try_send(Event::History { back, forward });
+}
+
+unsafe extern "C" fn moved(ctx: *const c_void, url: *const c_char, sent: bool) {
+    // SAFETY: as for `status`, with a NUL-terminated address it owns.
+    let tx = unsafe { &*ctx.cast::<Events>() };
+    let url = unsafe { CStr::from_ptr(url) }
+        .to_string_lossy()
+        .into_owned();
+    let _ = tx.try_send(Event::Moved { url, sent });
 }
 
 unsafe extern "C" fn open(ctx: *const c_void, url: *const c_char) {
@@ -182,6 +196,8 @@ impl Host {
         .detach();
         std::rc::Rc::new(Self {
             web: Default::default(),
+            rules: Default::default(),
+            dark: Default::default(),
             store: Default::default(),
             events: Box::new(tx),
         })
@@ -220,6 +236,7 @@ impl Host {
                     status,
                     focused,
                     history,
+                    moved,
                     open,
                     ask,
                     pick,
@@ -228,11 +245,41 @@ impl Host {
                     sessions,
                 )
             };
+            if let Some(rules) = &*self.rules.borrow() {
+                // SAFETY: the view is live, and copies the rules at once.
+                unsafe { chasm_browser_guard(web, rules.as_ptr()) }
+            }
             self.web.set(Some(web));
             web
         });
         // SAFETY: all calls borrow the live retained view and copy strings immediately.
         unsafe { chasm_browser_load(web, address.map_or(ptr::null(), CStr::as_ptr)) }
+    }
+
+    /// Keeps the page to WebKit content rules `rules`, in place of any
+    /// before them. What is loaded after this waits for them.
+    pub fn guard(&self, rules: &str) {
+        let Ok(rules) = CString::new(rules) else {
+            return;
+        };
+        if self.rules.borrow().as_ref() == Some(&rules) {
+            return;
+        }
+        if let Some(web) = self.web.get() {
+            // SAFETY: Host owns the view, which copies the rules at once.
+            unsafe { chasm_browser_guard(web, rules.as_ptr()) }
+        }
+        *self.rules.borrow_mut() = Some(rules);
+    }
+
+    /// Has the page prefer dark or light, whatever the window around it is.
+    pub fn set_dark(&self, dark: bool) {
+        if self.dark.replace(dark) != dark
+            && let Some(web) = self.web.get()
+        {
+            // SAFETY: Host owns the view.
+            unsafe { chasm_browser_dark(web, dark) }
+        }
     }
 
     /// Goes one page back in the page's history, or forward.
@@ -601,5 +648,45 @@ mod tests {
     #[test]
     fn keys_do_in_the_page_what_they_do_in_a_page_alone() {
         web_view_test(&["keys"]);
+    }
+
+    #[test]
+    fn the_page_reaches_only_the_ports_its_rules_allow() {
+        use std::io::{Read, Write};
+        let serve = || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let _ = stream.read(&mut [0; 2048]);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\n\
+                          Connection: close\r\n\r\npage",
+                    );
+                }
+            });
+            port
+        };
+        let (page, other) = (serve(), serve());
+        let rules = |ports: &[u16]| {
+            let forwarded = (ports.iter())
+                .map(|&port| chasm_client::tunnel::Forwarded {
+                    remote: port,
+                    local: port,
+                })
+                .collect();
+            crate::remote_ports::ServerPorts {
+                server: "build-box".into(),
+                forwarded,
+            }
+            .rules()
+        };
+        web_view_test(&[
+            "guard",
+            &page.to_string(),
+            &other.to_string(),
+            &rules(&[page]),
+            &rules(&[page, other]),
+        ]);
     }
 }

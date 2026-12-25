@@ -2139,10 +2139,11 @@ impl Shell {
             .children(setup_end);
         let top = top.when(chat.is_some() && !terse, |top| {
             let open = self.browser_open(id, cx);
-            let label = if open {
-                "Hide the local page"
-            } else {
-                "Open a local page beside the chat"
+            let label = match (open, self.server_ports(cx)) {
+                (true, None) => "Hide the local page".to_owned(),
+                (true, Some(_)) => "Hide the page".to_owned(),
+                (false, None) => "Open a local page beside the chat".to_owned(),
+                (false, Some(at)) => format!("Open a page from {} beside the chat", at.server),
             };
             let name = SharedString::from(format!("browser-{id}"));
             top.child(

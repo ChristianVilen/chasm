@@ -80,6 +80,7 @@ impl Host {
             while let Ok(nav) = nav.recv().await {
                 let event = match nav {
                     Nav::History { back, forward } => Event::History { back, forward },
+                    Nav::Moved { url, sent } => Event::Moved { url, sent },
                     Nav::Open(url) => Event::Open(url),
                     Nav::Dialog {
                         id,
@@ -144,6 +145,12 @@ impl Host {
 
     pub fn load(&self, address: Option<&chasm_protocol::BrowserUrl>) {
         self.engine.load(address)
+    }
+
+    /// Keeps the page to WebKit content rules `rules`, in place of any
+    /// before them. What is loaded after this waits for them.
+    pub fn guard(&self, rules: &str) {
+        self.engine.guard(rules)
     }
 
     /// Goes one page back in the page's history, or forward.

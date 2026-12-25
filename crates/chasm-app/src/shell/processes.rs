@@ -146,6 +146,7 @@ impl Shell {
             self.strays = strays;
             cx.notify();
         }
+        self.browsers_follow(cx);
         self.refresh_status(cx);
     }
 

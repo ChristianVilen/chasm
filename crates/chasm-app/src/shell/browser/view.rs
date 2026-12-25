@@ -355,7 +355,7 @@ impl Browser {
     /// room for them.
     fn annotate_button(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let ready = self.annotate_blocked().is_none();
-        let narrow = self.bounds.get().size.width < style::r(NARROW).to_pixels(window.rem_size());
+        let narrow = self.narrow(window);
         let key = crate::keymap::shortcut(crate::prefix::Cmd::AnnotatePage, cx).filter(|_| !narrow);
         div()
             .id("browser-annotate")
@@ -415,7 +415,7 @@ impl Browser {
         let loading = self.status.as_deref() == Some(LOADING) && page.is_some();
         // A narrow pane gives the globe's room to the address, and names
         // localhost by its port alone.
-        let narrow = self.bounds.get().size.width < style::r(NARROW).to_pixels(window.rem_size());
+        let narrow = self.narrow(window);
         let glyph = if loading {
             Some(ui::spinner(style::icon::I12, style::muted()))
         } else if narrow && page.is_some() {
@@ -474,7 +474,8 @@ impl Browser {
                 div()
                     .relative()
                     .flex_1()
-                    .min_w_0()
+                    // A port and its colon, before a server's name.
+                    .min_w(style::r(if self.server.is_some() { 48. } else { 0. }))
                     .child(
                         div()
                             .when(page.is_some(), |text| text.opacity(0.))
@@ -494,6 +495,7 @@ impl Browser {
                     .children(page.map(|page| shown_page(page, narrow)))
                     .children(maybe_target(|| "browser-url")),
             )
+            .children(self.server_tag(focused))
             .when(focused || self.page.is_none(), |field| {
                 field.child(
                     div()
@@ -511,6 +513,42 @@ impl Browser {
             .children(maybe_target(|| "browser-address"))
     }
 
+    /// Whether the toolbar is short of room, which a server's name takes
+    /// some of.
+    fn narrow(&self, window: &Window) -> bool {
+        let room = NARROW + if self.server.is_some() { 160. } else { 0. };
+        self.bounds.get().size.width < style::r(room).to_pixels(window.rem_size())
+    }
+
+    /// The server the address is on, and the port here that stands for its
+    /// own if the numbers differ.
+    fn server_tag(&self, focused: bool) -> Option<gpui::Stateful<Div>> {
+        let server = self.server.as_ref()?;
+        let page = server.page().filter(|_| !focused);
+        let said = page.map_or_else(
+            || format!("On {}", server.name()),
+            |f| crate::remote_ports::arrow(server.name(), f),
+        );
+        let stands = page.filter(|f| f.local != f.remote);
+        Some(
+            div()
+                .id("browser-server")
+                .debug_selector(|| "browser-server".into())
+                .relative()
+                .min_w_0()
+                .max_w(style::r(180.))
+                .truncate()
+                .ty(style::ty::LABEL)
+                .text_color(style::muted())
+                .child(match stands {
+                    Some(f) => format!("{} · via :{}", server.name(), f.local),
+                    None => server.name().to_owned(),
+                })
+                .tooltip(move |_, cx| crate::tooltip::text(said.clone(), cx))
+                .children(maybe_target(|| "browser-server")),
+        )
+    }
+
     /// The servers listening in the chat's worktree or started by its
     /// agent, each with the command that runs it.
     fn servers(&self, cx: &Context<Self>) -> Vec<gpui::Stateful<Div>> {
@@ -520,9 +558,7 @@ impl Browser {
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
         for (p, job) in crate::resources::Ports::every(&jobs) {
-            let here = self.worktree.is_some() && self.worktree == job.worktree;
-            let own = matches!(job.owner, chasm_protocol::JobOwner::Agent { session } if session == self.owner);
-            if !(here || own) {
+            if !self.is_own(job) {
                 continue;
             }
             let Some(url) = p.preview_url() else { continue };
@@ -544,6 +580,7 @@ impl Browser {
             rows.push(
                 div()
                     .id(id.clone())
+                    .debug_selector(|| id.to_string())
                     .group(id.clone())
                     .relative()
                     .h(style::height::H32)
@@ -603,6 +640,7 @@ impl Browser {
     /// pane is for, and the servers a click opens.
     fn start(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let servers = self.servers(cx);
+        let there = self.server.as_ref().map(server::Server::name);
         let heading = |text: &'static str| {
             div()
                 .ty(style::ty::CAPTION)
@@ -643,13 +681,19 @@ impl Browser {
                             .ty(style::ty::TITLE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(style::strong())
-                            .child("Open a local page"),
+                            .child(match there {
+                                Some(name) => format!("Open a page from {name}"),
+                                None => "Open a local page".to_owned(),
+                            }),
                     )
                     .child(
                         div()
                             .ty(style::ty::UI)
                             .text_color(style::muted())
-                            .child(INTRO),
+                            .child(match there {
+                                Some(name) => server::intro(name),
+                                None => INTRO.to_owned(),
+                            }),
                     ),
             )
             .child(if servers.is_empty() {
@@ -662,7 +706,10 @@ impl Browser {
                         div()
                             .ty(style::ty::LABEL)
                             .text_color(style::muted())
-                            .child("If worktrees share a port, use Open port… for a named URL or choose different ports."),
+                            .child(match there {
+                                Some(_) => "Start one in this worktree, or type its address. Worktrees that share a port need different ones.",
+                                None => "If worktrees share a port, use Open port… for a named URL or choose different ports.",
+                            }),
                     )
             } else {
                 div()
@@ -1282,11 +1329,14 @@ impl Render for Browser {
             body = body.child(div().absolute().left_0().right_0().bottom_0().child(tray));
         }
         let pane_height = self.pane_height.clone();
+        let away = self.away(cx).filter(|_| live);
+        let refused = self.server.as_ref().map(server::Server::only);
         let status = error.or(self
             .status
             .as_deref()
-            .filter(|status| live && *status != LOADING));
-        let notice = (self.notice.as_deref()).filter(|_| status.is_none() && live);
+            .filter(|status| live && away.is_none() && *status != LOADING));
+        let notice =
+            (self.notice.as_deref()).filter(|_| status.is_none() && away.is_none() && live);
         let pane = div()
             .size_full()
             .flex()
@@ -1320,8 +1370,8 @@ impl Render for Browser {
                 pane.child(self.confirm_close_banner(cx))
             })
             .children((self.dialog.as_ref()).map(|dialog| self.dialog_banner(dialog, window, cx)))
-            .children(status.map(|message| {
-                trouble(message)
+            .children(away.map(|message| {
+                trouble(&message)
                     .relative()
                     .flex_none()
                     .px(style::space::S10)
@@ -1329,9 +1379,23 @@ impl Render for Browser {
                     .bg(style::panel_low())
                     .border_b_1()
                     .border_color(style::border())
-                    .when(message == NOT_LOCAL, |line| {
-                        line.children(maybe_target(|| "browser-blocked"))
-                    })
+                    .children(maybe_target(|| "browser-away"))
+            }))
+            .children(status.map(|message| {
+                trouble(match &refused {
+                    Some(refused) if message == NOT_LOCAL => refused,
+                    _ => message,
+                })
+                .relative()
+                .flex_none()
+                .px(style::space::S10)
+                .py(style::space::S6)
+                .bg(style::panel_low())
+                .border_b_1()
+                .border_color(style::border())
+                .when(message == NOT_LOCAL, |line| {
+                    line.children(maybe_target(|| "browser-blocked"))
+                })
             }))
             .children(notice.map(|message| {
                 line(Icon::ArrowUpRight, style::muted(), message)

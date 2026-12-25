@@ -164,6 +164,17 @@ To give visual feedback on what's rendered, click **Annotate** (or run **Annotat
 - Send a single note immediately, or keep multiple notes in the tray at the bottom of the pane and send them all together as one prompt.
 - Each note automatically attaches a cropped screenshot of the selected region along with its page layout context, so the agent sees exactly what you're pointing at.
 
+### Pages on a server
+
+Beside a chat on a remote server, the preview opens pages served there. The start page lists the web servers running in the chat's worktree, or you can type an address such as `localhost:3000`, which means port 3000 of the server. The address bar shows the server's own address with its name beside it. Links, new windows and annotations work as they do locally.
+
+- Chasm forwards the page's port to your machine, along with every other port that jobs in the worktree listen on, so a page can call its API on another port. Ports that open later are added while the page is open. When the page goes to another port of the server, Chasm forwards that one too.
+- A page can reach only the server's forwarded ports, not other services on your own machine's `localhost`. It can still load images, scripts and data from other sites.
+- If something on your machine already uses the port, the page loads from another one, which the address bar names, such as **via :5174**. Calls the page makes to a taken port by its number are blocked. Free that port on your machine, stop forwarding it from the server's menu, then open the page again.
+- While the server can't be reached, the preview says it is reconnecting. If the connection broke, the page loads again once the server is back.
+
+`chasm browser`, which agents use to control the preview, doesn't work in chats on a server.
+
 ## Background watches
 
 Ask an agent in plain words to keep an eye on something, such as new issues mentioning a startup crash or a page changing. The agent starts the watch, and a card in the chat shows what it checks. Chasm checks in the background and wakes the agent when something matches.

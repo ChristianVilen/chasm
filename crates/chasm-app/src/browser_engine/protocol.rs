@@ -3,22 +3,25 @@
 //! fields, little-endian, with text as UTF-8 to the end of the message.
 //!
 //! To the helper: `L` url (empty to retry or reload), `S` width height
-//! (points) scale (`f64` pixels per point), `H`, `F` focused, `P` kind
-//! button modifiers x y, `K` down keyval modifiers, `W` modifiers x y dx
-//! dy, `A` (a frame was taken), `Z` id script, `E` id world script (world 1
-//! for the page's, 0 for chasm's), `C` script (run in the page's world as
-//! each document starts), `G` forward (1 to go forward in the page's
-//! history, 0 back), `D` id ok text (the answer to dialog `id`: 0 to
-//! cancel, else OK with a prompt's text) and `J` id paths (the files
-//! chosen for request `id`, each ending in a NUL; none cancels). From it: `R` (ready), `S` some text, `U` url (empty
-//! for none), `I` width height (points) width height (pixels) pixels, `Z`
-//! id width height (pixels) layout-length layout pixels (zero width on
-//! failure), `E` id ok text, `N` back forward (whether the history has a
-//! page before and after), `O` url (the page asked for it in a new window),
-//! `D` id kind message-length message default (the page called alert,
-//! kind 0, confirm, 1, or prompt, 2, with its default text, and waits for
-//! the answer), `J` id multiple (the page asks for a file, or several, and
-//! waits for them) and `X` text (it couldn't start).
+//! (points) scale (`f64` pixels per point), `H`, `F` focused, `P` kind button
+//! modifiers x y, `K` down keyval modifiers, `W` modifiers x y dx dy, `A` (a
+//! frame was taken), `Z` id script, `E` id world script (world 1 for the
+//! page's, 0 for chasm's), `C` script (run in the page's world as each
+//! document starts), `B` rules (WebKit content rules as JSON, in place of
+//! those before; a later `L` waits for them), `G` forward (1 to go forward in
+//! the page's history, 0 back), `D` id ok text (the answer to dialog `id`: 0
+//! to cancel, else OK with a prompt's text) and `J` id paths (the files
+//! chosen for request `id`, each ending in a NUL; none cancels). From it: `R`
+//! (ready), `S` some text, `U` url (empty for none), `I` width height
+//! (points) width height (pixels) pixels, `Z` id width height (pixels)
+//! layout-length layout pixels (zero width on failure), `E` id ok text, `N`
+//! back forward (whether the history has a page before and after), `M` sent
+//! url (the rules stopped the page on its way there, `sent` 1 if with a
+//! form's content), `O` url (the page asked for it in a new window), `D` id
+//! kind message-length message default (the page called alert, kind 0,
+//! confirm, 1, or prompt, 2, with its default text, and waits for the
+//! answer), `J` id multiple (the page asks for a file, or several, and waits
+//! for them) and `X` text (it couldn't start).
 use std::io::{self, Read};
 
 use super::{Bitmap, Capture, Frame, Modifiers, read_exact_or_end};
@@ -59,6 +62,7 @@ pub(super) enum Command<'a> {
         body: &'a str,
     },
     Console(&'a str),
+    Guard(&'a str),
     Go(bool),
     /// The answer to a dialog: `None` cancels, `Some` is OK with a
     /// prompt's text.
@@ -123,6 +127,10 @@ impl Command<'_> {
                 b.push(b'C');
                 b.extend_from_slice(script.as_bytes());
             }
+            Command::Guard(rules) => {
+                b.push(b'B');
+                b.extend_from_slice(rules.as_bytes());
+            }
             Command::Go(forward) => b.extend_from_slice(&[b'G', forward.into()]),
             Command::Answer(id, text) => {
                 b.push(b'D');
@@ -155,6 +163,10 @@ pub(super) enum Message {
     History {
         back: bool,
         forward: bool,
+    },
+    Moved {
+        url: String,
+        sent: bool,
     },
     Open(String),
     Dialog {
@@ -284,6 +296,13 @@ pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
             Message::History {
                 back: flags[0] != 0,
                 forward: flags[1] != 0,
+            }
+        }
+        b'M' => {
+            let sent = f.take(1)?[0] != 0;
+            Message::Moved {
+                url: text(f.0)?.ok_or_else(|| invalid("url"))?,
+                sent,
             }
         }
         b'O' => Message::Open(text(f.0)?.ok_or_else(|| invalid("url"))?),

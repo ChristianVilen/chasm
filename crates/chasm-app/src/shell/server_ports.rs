@@ -48,8 +48,8 @@ impl Shell {
     /// Forwards the server's `port` unless it is already, then does `then`,
     /// or says why it can't.
     pub(super) fn use_port(&mut self, port: u16, then: PortUse, cx: &mut Context<Self>) {
-        let registry = crate::hosts::HostRegistry::global(cx);
-        let registry = registry.read(cx);
+        let hosts = crate::hosts::HostRegistry::global(cx);
+        let registry = hosts.read(cx);
         let Some(forwards) = registry.entry(self.host.id()).and_then(|e| e.forwards()) else {
             return;
         };
@@ -74,7 +74,9 @@ impl Shell {
                         }
                     }
                 }
-                // What the sidebar says of the port changed.
+                // What the sidebar says of the port changed, and what a page
+                // in the server's browsers may reach.
+                hosts.update(cx, |_, cx| cx.notify());
                 cx.notify();
             });
         })
@@ -101,13 +103,14 @@ impl Shell {
 
     fn stop_forwarding(server: &ServerId, port: u16, cx: &mut Context<Self>) {
         let host = HostId::Remote(server.clone());
-        let registry = crate::hosts::HostRegistry::global(cx);
-        let registry = registry.read(cx);
+        let hosts = crate::hosts::HostRegistry::global(cx);
+        let registry = hosts.read(cx);
         let Some(forwards) = registry.entry(&host).and_then(|e| e.forwards()) else {
             return;
         };
         let server = registry.host_display_name(&host).to_owned();
         if forwards.stop(port) {
+            hosts.update(cx, |_, cx| cx.notify());
             say(
                 format!("Stopped forwarding port {port} of {server}"),
                 false,

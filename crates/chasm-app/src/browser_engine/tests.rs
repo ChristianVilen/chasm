@@ -113,6 +113,12 @@ fn browser_engine_messages_decode_and_reject_bad_input() {
         })
     ));
     assert!(protocol::decode(b"N\x01").is_err(), "short history");
+    let Ok(Message::Moved { url, sent: true }) = protocol::decode(b"M\x01http://localhost:1/")
+    else {
+        panic!("a move")
+    };
+    assert_eq!(url, "http://localhost:1/");
+    assert!(protocol::decode(b"M\x01").is_err(), "a move to nowhere");
     let Ok(Message::Open(url)) = protocol::decode(b"Ohttps://example.test/") else {
         panic!("open")
     };
@@ -212,6 +218,7 @@ fn browser_engine_commands_are_length_prefixed() {
         [6, 0, 0, 0, b'Z', 5, 0, 0, 0, b'x']
     );
     assert_eq!(Cmd::Go(true).encode(), [2, 0, 0, 0, b'G', 1]);
+    assert_eq!(Cmd::Guard("[]").encode(), *b"\x03\0\0\0B[]");
     for c in [Cmd::Hide, Cmd::Ack, Cmd::Focus(true)] {
         assert_eq!(c.encode()[0] as usize, c.encode().len() - 4);
     }
@@ -1400,6 +1407,61 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
         });
         h.wait_status(None);
         assert_eq!(h.engine.url().as_deref(), Some(still.as_str()));
+    }
+
+    /// The rules of a server whose `forwarded` ports, of the server and
+    /// here, are open.
+    fn rules(forwarded: &[(u16, u16)]) -> String {
+        let forwarded = (forwarded.iter())
+            .map(|&(remote, local)| chasm_client::tunnel::Forwarded { remote, local })
+            .collect();
+        crate::remote_ports::ServerPorts {
+            server: "build-box".into(),
+            forwarded,
+        }
+        .rules()
+    }
+
+    #[test]
+    fn browser_engine_keeps_a_page_to_the_ports_its_rules_allow() {
+        let (page, other) = (serve(), serve());
+        let still = address(&format!("127.0.0.1:{page}/still")).unwrap();
+        let elsewhere = format!("http://127.0.0.1:{other}/still");
+        let mut h = Harness::new();
+        h.engine.guard(&rules(&[(page, page)]));
+        h.engine.load(Some(&still));
+        h.engine.show(200, 100, 1.);
+        h.wait_status(None);
+
+        let reaches = |h: &Harness| {
+            let script = format!(
+                "return await fetch('{elsewhere}', {{mode: 'no-cors'}}).then(() => 'reached', \
+                 () => 'blocked')"
+            );
+            let answer = h.engine.run(&script, true);
+            format!(
+                "{:?}",
+                futures_lite::future::block_on(answer.recv()).unwrap()
+            )
+        };
+        assert!(reaches(&h).contains("blocked"));
+
+        // It says where it was going, and stays.
+        let go = format!("location.href = '{elsewhere}'; return 1");
+        let _ = futures_lite::future::block_on(h.engine.run(&go, true).recv());
+        h.wait_nav(Nav::Moved {
+            url: elsewhere.clone(),
+            sent: false,
+        });
+        assert_eq!(h.engine.url().as_deref(), Some(still.as_str()));
+
+        // The port opens to the page that is loaded.
+        h.engine.guard(&rules(&[(page, page), (other, other)]));
+        let start = Instant::now();
+        while !reaches(&h).contains("reached") {
+            assert!(start.elapsed() < WAIT, "still blocked");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]

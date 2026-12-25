@@ -95,7 +95,7 @@ impl Shell {
             return reply(
                 &self.hub,
                 call,
-                Err("The in-app browser is only available for local sessions.".into()),
+                Err("`chasm browser` doesn't reach the browser beside a chat on a server.".into()),
                 cx,
             );
         }

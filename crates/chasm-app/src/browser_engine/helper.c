@@ -57,6 +57,19 @@ typedef struct {
     // document the page sent itself to, which `refused` marks.
     char *last_local;
     gboolean refused;
+    // Where the page is on its way to, by its last redirect if it had one,
+    // and whether with a form's content.
+    char *heading;
+    gboolean sending;
+    // Whether chasm-app is told of the ports the page calls.
+    gboolean watching;
+    // The content rules in force, those asked for since, and what was to
+    // load meanwhile: its address, empty to retry or reload. A page whose
+    // rules WebKit doesn't take loads nothing.
+    WebKitUserContentFilter *rules;
+    guint rules_asked;
+    gboolean rules_pending, rules_failed;
+    char *held;
     // Which ways the history was last said to go, or -1.
     int history;
     // The page's size in points, which are its CSS pixels, and in the view's
@@ -551,6 +564,45 @@ static void add_console(Page *p, const char *script, size_t len) {
     webkit_user_script_unref(keep);
 }
 
+static void send_call(Page *p, uint16_t port) {
+    uint8_t bytes[2] = {port & 0xff, port >> 8};
+    header(p, 'C', 2);
+    put(p, bytes, 2);
+}
+
+// A port from `calls.js`.
+static void called_port(WebKitUserContentManager *content, WebKitJavascriptResult *result,
+                        gpointer data) {
+    JSCValue *value = webkit_javascript_result_get_js_value(result);
+    double port = jsc_value_is_number(value) ? jsc_value_to_double(value) : -1;
+    if (port >= 1 && port <= UINT16_MAX)
+        send_call(data, (uint16_t)port);
+}
+
+// Tells of the loopback ports the page calls from now on. `scripts` are the
+// page's world's and chasm's, a NUL between them.
+static void watch(Page *p, const char *scripts, size_t len) {
+    g_autofree char *in_page = g_strndup(scripts, len);
+    size_t first = strlen(in_page) + 1;
+    if (first >= len)
+        return;
+    g_autofree char *own = g_strndup(scripts + first, len - first);
+    p->watching = TRUE;
+    WebKitUserContentManager *content = webkit_web_view_get_user_content_manager(p->web);
+    g_signal_connect(content, "script-message-received::chasmCalls", G_CALLBACK(called_port), p);
+    webkit_user_content_manager_register_script_message_handler_in_world(content, "chasmCalls",
+                                                                         "chasm");
+    WebKitUserScript *user = webkit_user_script_new_for_world(
+        own, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+        "chasm", NULL, NULL);
+    webkit_user_content_manager_add_script(content, user);
+    webkit_user_script_unref(user);
+    user = webkit_user_script_new(in_page, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+                                  WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+    webkit_user_content_manager_add_script(content, user);
+    webkit_user_script_unref(user);
+}
+
 // --- Input -----------------------------------------------------------------
 
 static guint32 now(void) {
@@ -759,9 +811,83 @@ static void hide(Page *p) {
     p->awaiting_ack = FALSE;
 }
 
+// --- What the page may reach -------------------------------------------------
+
+static const char NO_RULES[] = "Cannot keep the page to the server's ports.";
+static WebKitUserContentFilterStore *rule_store;
+
+static void load(Page *p, const char *address, size_t len);
+
+// Rules being compiled for a page, whose view they hold.
+typedef struct {
+    Page *page;
+    WebKitWebView *web;
+    guint asked;
+    char *name;
+} Ruling;
+
+static void ruled(GObject *source, GAsyncResult *result, gpointer data) {
+    Ruling *ruling = data;
+    Page *p = ruling->page;
+    g_autoptr(WebKitWebView) web = ruling->web;
+    guint asked = ruling->asked;
+    g_autofree char *name = ruling->name;
+    g_free(ruling);
+    g_autoptr(GError) error = NULL;
+    WebKitUserContentFilter *made =
+        webkit_user_content_filter_store_save_finish(rule_store, result, &error);
+    webkit_user_content_filter_store_remove(rule_store, name, NULL, NULL, NULL);
+    if (asked != p->rules_asked || p->fd < 0) {
+        g_clear_pointer(&made, webkit_user_content_filter_unref);
+        return;
+    }
+    p->rules_pending = FALSE;
+    p->rules_failed = !made;
+    if (!made) {
+        status(p, NO_RULES);
+        return;
+    }
+    // The new ones first, so the page is never without.
+    WebKitUserContentManager *content = webkit_web_view_get_user_content_manager(web);
+    webkit_user_content_manager_add_filter(content, made);
+    if (p->rules) {
+        webkit_user_content_manager_remove_filter(content, p->rules);
+        webkit_user_content_filter_unref(p->rules);
+    }
+    p->rules = made;
+    g_autofree char *address = g_steal_pointer(&p->held);
+    if (address)
+        load(p, address, strlen(address));
+}
+
+static void guard(Page *p, const char *json, size_t len) {
+    static guint names;
+    if (!rule_store) {
+        g_autofree char *dir = g_build_filename(g_get_tmp_dir(), "rules", NULL);
+        rule_store = webkit_user_content_filter_store_new(dir);
+    }
+    p->rules_pending = TRUE;
+    Ruling *ruling = g_new0(Ruling, 1);
+    ruling->page = p;
+    ruling->web = g_object_ref(p->web);
+    ruling->asked = ++p->rules_asked;
+    ruling->name = g_strdup_printf("rules-%u", ++names);
+    g_autoptr(GBytes) source = g_bytes_new(json, len);
+    webkit_user_content_filter_store_save(rule_store, ruling->name, source, NULL, ruled, ruling);
+}
+
 // --- Navigation ------------------------------------------------------------
 
 static void load(Page *p, const char *address, size_t len) {
+    if (p->rules_pending) {
+        g_free(p->held);
+        p->held = g_strndup(address, len);
+        return;
+    }
+    if (p->rules_failed) {
+        status(p, NO_RULES);
+        return;
+    }
     if (!len && !p->pending) {
         if (!local(webkit_web_view_get_uri(p->web)) && p->last_local)
             webkit_web_view_load_uri(p->web, p->last_local);
@@ -787,6 +913,19 @@ static void go(Page *p, gboolean forward) {
         webkit_web_view_go_forward(p->web);
     else
         webkit_web_view_go_back(p->web);
+}
+
+// Has the pages prefer dark or light, which WebKit takes from GTK's setting.
+// Captures under way fail, as they could hold either.
+static void set_dark(gboolean dark) {
+    gboolean was;
+    GtkSettings *settings = gtk_settings_get_default();
+    g_object_get(settings, "gtk-application-prefer-dark-theme", &was, NULL);
+    if (was == dark)
+        return;
+    for (GList *at = pages; at; at = at->next)
+        ((Page *)at->data)->generation++;
+    g_object_set(settings, "gtk-application-prefer-dark-theme", dark, NULL);
 }
 
 // Says whether the history has a page before this one and after, when
@@ -819,8 +958,11 @@ static void uri_changed(GObject *object, GParamSpec *spec, gpointer data) {
 static void load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     Page *p = data;
     const char *uri = webkit_web_view_get_uri(p->web);
-    if (event == WEBKIT_LOAD_COMMITTED)
+    if (event == WEBKIT_LOAD_COMMITTED) {
         await_drawing(p);
+        if (p->watching)
+            send_call(p, 0);
+    }
     if (event == WEBKIT_LOAD_STARTED) {
         p->generation++;
         p->blocked = p->failed = p->refused = FALSE;
@@ -843,6 +985,16 @@ static gboolean load_failed(WebKitWebView *view, WebKitLoadEvent event, char *ur
     Page *p = data;
     p->generation++;
     p->failed = TRUE;
+    // WebKit has no name for the error of a load its content rules stopped.
+    if (p->rules && error->domain == WEBKIT_POLICY_ERROR && error->code == 104) {
+        g_clear_pointer(&p->pending, g_free);
+        const char *to = p->heading ? p->heading : uri;
+        uint8_t with = p->sending != FALSE;
+        header(p, 'M', 1 + strlen(to));
+        put(p, &with, 1);
+        put(p, to, strlen(to));
+        return TRUE;
+    }
     gboolean ours = error->domain == WEBKIT_POLICY_ERROR ||
                     g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED);
     if (!p->blocked && !ours)
@@ -867,6 +1019,14 @@ static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision,
             WEBKIT_NAVIGATION_POLICY_DECISION(decision));
         const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
         if (local(uri) || blank(uri)) {
+            // Any frame's, but only the page's own load fails as one.
+            if (local(uri)) {
+                WebKitURIRequest *request = webkit_navigation_action_get_request(action);
+                const char *method = webkit_uri_request_get_http_method(request);
+                g_free(p->heading);
+                p->heading = g_strdup(uri);
+                p->sending = method && strcmp(method, "GET") != 0;
+            }
             webkit_policy_decision_use(decision);
         } else {
             webkit_policy_decision_ignore(decision);
@@ -1080,6 +1240,10 @@ static void command(Page *p, const uint8_t *m, size_t len) {
         return;
     case 'C':
         return add_console(p, (const char *)a, n);
+    case 'Q':
+        return watch(p, (const char *)a, n);
+    case 'B':
+        return guard(p, (const char *)a, n);
     case 'G':
         if (n == 1)
             go(p, a[0] != 0);
@@ -1383,6 +1547,9 @@ static void page_free(gpointer data) {
     g_hash_table_unref(p->choosers);
     g_free(p->pending);
     g_free(p->last_local);
+    g_free(p->heading);
+    g_free(p->held);
+    g_clear_pointer(&p->rules, webkit_user_content_filter_unref);
     g_free(p);
 }
 

@@ -14,6 +14,7 @@ impl Host {
     pub fn keep_in(&self, _: Option<store::Store>) {}
     pub fn close(&self) {}
     pub fn load(&self, _: Option<&std::ffi::CStr>) {}
+    pub fn guard(&self, _: &str) {}
     pub fn go(&self, _: bool) {}
     pub fn answer(&self, _: u32, _: Option<&str>) {}
     pub fn choose(&self, _: u32, _: &[std::path::PathBuf]) {}

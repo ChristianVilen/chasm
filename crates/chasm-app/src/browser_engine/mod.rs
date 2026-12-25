@@ -180,6 +180,9 @@ pub(crate) enum Pointer {
 pub(crate) enum Nav {
     /// Whether the page's history has a page before this one, and after.
     History { back: bool, forward: bool },
+    /// The page was to go to `url`, which the rules of [`Engine::guard`]
+    /// stopped, `sent` with a form's content.
+    Moved { url: String, sent: bool },
     /// The page asked for this address in a new window.
     Open(String),
     /// The page called alert, confirm or prompt, and its script waits
@@ -227,6 +230,8 @@ pub(crate) struct Engine {
     process: RefCell<Option<Process>>,
     /// The last address `load` was given.
     address: RefCell<Option<BrowserUrl>>,
+    /// The rules the page is kept to, for a helper that starts again.
+    rules: RefCell<Option<String>>,
     shown: Cell<Option<(u32, u32, f32)>>,
     focused: Cell<bool>,
 }
@@ -248,6 +253,7 @@ impl Engine {
             store: RefCell::new(None),
             process: RefCell::new(None),
             address: RefCell::new(None),
+            rules: RefCell::new(None),
             shown: Cell::new(None),
             focused: Cell::new(false),
         }
@@ -309,8 +315,20 @@ impl Engine {
             process.send(Cmd::Focus(true));
         }
         process.send(Cmd::Console(include_str!("../shell/browser/console.js")));
+        if let Some(rules) = &*self.rules.borrow() {
+            process.send(Cmd::Guard(rules));
+        }
         process.send(Cmd::Load(Some(target.as_str())));
         *self.process.borrow_mut() = Some(process);
+    }
+
+    /// Keeps the page to WebKit content rules `rules`, in place of any
+    /// before them. What is loaded after this waits for them.
+    pub fn guard(&self, rules: &str) {
+        if self.rules.borrow().as_deref() != Some(rules) {
+            self.send(Cmd::Guard(rules));
+            *self.rules.borrow_mut() = Some(rules.to_owned());
+        }
     }
 
     /// Goes one page back in the page's history, or forward.
@@ -756,6 +774,9 @@ impl Reader {
             Message::Url(url) => self.shared.state.lock().unwrap().url = url,
             Message::History { back, forward } => {
                 let _ = self.nav.force_send(Nav::History { back, forward });
+            }
+            Message::Moved { url, sent } => {
+                let _ = self.nav.force_send(Nav::Moved { url, sent });
             }
             Message::Open(url) => {
                 let _ = self.nav.force_send(Nav::Open(url));

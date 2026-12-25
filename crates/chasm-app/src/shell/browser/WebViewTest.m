@@ -132,6 +132,8 @@ static void no_focus(void *context) {
 }
 static void no_history(void *context, bool back, bool forward) {
 }
+static void no_move(void *context, const char *url, bool sent) {
+}
 static void no_ask(void *context, uint32_t id, int kind, const char *message, const char *initial) {
 }
 static void no_pick(void *context, uint32_t id, bool multiple, bool directories) {
@@ -301,7 +303,8 @@ static int keys(void) {
     window.contentView = parent;
     int focuses = 0;
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        &focuses, nothing, took_focus, no_history, nothing, no_ask, no_pick, "", NULL, NULL);
+        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, "", NULL,
+        NULL);
     chasm_browser_show(web, parent, 0, 0, 400, 300);
     [web loadHTMLString:KEYS_PAGE baseURL:[NSURL URLWithString:@"http://localhost/"]];
     waitUntil(@"the page", ^BOOL {
@@ -492,10 +495,157 @@ static int keys(void) {
     return failures ? 1 : 0;
 }
 
+// Where the page was stopped on its way to, and whether it loaded.
+static NSString *movedTo;
+static BOOL loaded;
+static void hear_move(void *context, const char *url, bool sent) {
+    movedTo = [NSString stringWithFormat:@"%s %d", url, sent];
+}
+static void hear_status(void *context, const char *text) {
+    loaded = !text;
+}
+
+// With the arguments `guard page other one both`: loads the page of the
+// loopback port `page` under the rules `one`, which stop it from `other`,
+// then under `both`, which don't.
+static int guard(char **argv) {
+    [NSApplication sharedApplication];
+    NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
+    NSString *page = [NSString stringWithFormat:@"http://127.0.0.1:%s/", argv[2]];
+    NSString *other = [NSString stringWithFormat:@"http://127.0.0.1:%s/", argv[3]];
+    int focuses = 0;
+    ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
+        &focuses, hear_status, took_focus, no_history, hear_move, nothing, no_ask, no_pick, "", NULL,
+        NULL);
+    ports = [NSMutableArray new];
+    chasm_browser_watch(web, NULL, hear_call, argv[6], argv[7]);
+    // The load waits for the rules.
+    chasm_browser_guard(web, argv[4]);
+    chasm_browser_load(web, page.UTF8String);
+    waitUntil(@"the page", ^BOOL {
+      return loaded;
+    });
+    NSString * (^reach)(void) = ^NSString * {
+      run(web, [NSString stringWithFormat:@"window.got='';fetch('%@',{mode:'no-cors'}).then("
+                                           "()=>got='reached',()=>got='blocked');1",
+                                          other]);
+      waitUntil(@"the call", ^BOOL {
+        return [run(web, @"got") length] > 0;
+      });
+      return run(web, @"got");
+    };
+    check(@"a call to a port not allowed", reach(), @"blocked");
+    run(web, [NSString stringWithFormat:@"location.href='%@';1", other]);
+    waitUntil(@"the move", ^BOOL {
+      return movedTo != nil;
+    });
+    check(@"where it went", movedTo, [other stringByAppendingString:@" 0"]);
+    check(@"the page after", web.URL.absoluteString, page);
+    movedTo = nil;
+    run(web, [NSString stringWithFormat:@"{const f=document.createElement('form');f.method='post';"
+                                         "f.action='%@';document.body.append(f);f.submit()};1",
+                                        other]);
+    waitUntil(@"the form", ^BOOL {
+      return movedTo != nil;
+    });
+    check(@"where the form went", movedTo, [other stringByAppendingString:@" 1"]);
+
+    // They open to the page that is loaded.
+    chasm_browser_guard(web, argv[5]);
+    waitUntil(@"the new rules", ^BOOL {
+      return !web.rulesPending;
+    });
+    check(@"a call to a port allowed since", reach(), @"reached");
+
+    // Rules that WebKit doesn't take let nothing load.
+    chasm_browser_guard(web, "[{}]");
+    waitUntil(@"the bad rules", ^BOOL {
+      return !web.rulesPending;
+    });
+    loaded = YES;
+    chasm_browser_load(web, page.UTF8String);
+    check(@"a load without rules", @(loaded), @NO);
+    chasm_browser_drop((__bridge void *)web);
+    return failures ? 1 : 0;
+}
+
+// What a capture of the page has at its middle, and the page's own word.
+static NSString *seen;
+static void hear_capture(void *token, const void *data, size_t w, size_t h, const char *layout) {
+    const uint8_t *p = data ? (const uint8_t *)data + (h / 2 * w + w / 2) * 4 : NULL;
+    seen = !p ? @"none" : p[0] > 200 ? @"light" : p[2] > 200 ? @"dark" : @"neither";
+}
+
+// Whether the view is light under the page: 1, 0 or none.
+static NSString *under(ChasmBrowser *web) {
+    [web layoutSubtreeIfNeeded];
+    [web displayIfNeeded];
+    CGColorRef color = web.layer.backgroundColor;
+    NSColor *rgb = color ? [[NSColor colorWithCGColor:color]
+                               colorUsingColorSpace:NSColorSpace.sRGBColorSpace]
+                         : nil;
+    return [NSString stringWithFormat:@"%@", rgb ? @(rgb.brightnessComponent > 0.5) : @"none"];
+}
+
+// Under an app that is dark, then light, turns the page light and dark.
+static int dark(void) {
+    [NSApplication sharedApplication];
+    NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
+    NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    Parent *parent = [[Parent alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
+    window.contentView = parent;
+    int focuses = 0;
+    ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
+        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, "", NULL,
+        NULL);
+    chasm_browser_dark(web, false);
+    chasm_browser_show(web, parent, 0, 0, 400, 300);
+    // Before a page paints, so that none flashes.
+    check(@"under a light page", under(web), @"1");
+    chasm_browser_dark(web, true);
+    check(@"under a dark page", under(web), @"0");
+    chasm_browser_dark(web, false);
+    [web loadHTMLString:@"<!doctype html><style>:root{color-scheme:light dark}"
+                         "body{background:rgb(0,0,255)}"
+                         "@media(prefers-color-scheme:dark){body{background:rgb(255,0,0)}}"
+                         "</style>"
+                baseURL:[NSURL URLWithString:@"http://localhost/"]];
+    waitUntil(@"the page", ^BOOL {
+      return !web.loading;
+    });
+    run(web, @"window.kept=1");
+    NSString *asked = @"matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'";
+    for (NSAppearanceName app in @[ NSAppearanceNameDarkAqua, NSAppearanceNameAqua ]) {
+        NSApp.appearance = [NSAppearance appearanceNamed:app];
+        for (NSString *want in @[ @"light", @"dark" ]) {
+            chasm_browser_dark(web, [want isEqual:@"dark"]);
+            // A capture asked for at once has it.
+            seen = nil;
+            chasm_browser_freeze(web, "'still'", NULL, hear_capture);
+            waitUntil(@"the capture", ^BOOL {
+              return seen != nil;
+            });
+            check([NSString stringWithFormat:@"a capture under %@", app], seen, want);
+            check([NSString stringWithFormat:@"the page under %@", app], run(web, asked), want);
+            check(@"the app's own", window.effectiveAppearance.name, app);
+            NSMenu *menu = [NSMenu new];
+            keepClipboardItems(menu);
+            check(@"chasm's menu on the page", menu.appearance.name, app);
+        }
+    }
+    check(@"not loaded again", run(web, @"window.kept"), @1);
+    chasm_browser_drop((__bridge void *)web);
+    return failures ? 1 : 0;
+}
+
 static ChasmBrowser *storePage(const char *identifier, const char *sessions) {
     static int context;
     ChasmBrowser *web = (__bridge_transfer ChasmBrowser *)chasm_browser_new(
-        &context, nothing, took_focus, no_history, nothing, no_ask, no_pick, "", identifier,
+        &context, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, "", identifier,
         sessions);
     __block BOOL loading = NO;
     [web.store step:^(dispatch_block_t done) {
@@ -613,7 +763,7 @@ static NSString *capture(ChasmBrowser *web, uint32_t w, uint32_t h) {
 
 static void testCapture(void) {
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        NULL, nothing, no_focus, no_history, nothing, no_ask, no_pick, "", NULL, NULL);
+        NULL, nothing, no_focus, no_history, no_move, nothing, no_ask, no_pick, "", NULL, NULL);
     void (^load)(void) = ^{
       [web loadHTMLString:OUT_OF_VIEW baseURL:[NSURL URLWithString:@"http://localhost/"]];
       waitUntil(@"the page", ^BOOL {
@@ -651,6 +801,8 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc > 1 && !strcmp(argv[1], "keys"))
             return keys();
+        if (argc > 5 && !strcmp(argv[1], "guard"))
+            return guard(argv);
         [NSApplication sharedApplication];
         NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
         if (argc == 7 && !strcmp(argv[1], "store")) {
@@ -675,7 +827,8 @@ int main(int argc, char **argv) {
         window.contentView = parent;
         int focuses = 0;
         ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-            &focuses, nothing, took_focus, no_history, nothing, no_ask, no_pick, "", NULL, NULL);
+            &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, "", NULL,
+            NULL);
         chasm_browser_show(web, parent, 0, 0, 400, 300);
         [web loadHTMLString:PAGE baseURL:[NSURL URLWithString:@"http://localhost/"]];
         waitUntil(@"the page", ^BOOL {

@@ -1,4 +1,5 @@
-//! A local browser beside the initiating session. Only the page itself is
+//! A local browser beside the initiating session, or one of its server's
+//! pages ([`server`]). Only the page itself is
 //! the platform's: a native WKWebView on macOS, an offscreen WebKitGTK
 //! page that GPUI paints on Linux. Selection, editing and sending all
 //! belong to GPUI.
@@ -15,6 +16,9 @@ mod host;
 #[path = "windows.rs"]
 mod host;
 mod notes;
+mod server;
+#[cfg(test)]
+mod server_tests;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -91,6 +95,9 @@ enum Event {
     Frame,
     /// Whether the page's history has pages before and after this one.
     History { back: bool, forward: bool },
+    /// The page was to go to `url`, which its rules stopped, `sent` with a
+    /// form's content.
+    Moved { url: String, sent: bool },
     /// The page asked for `url` in a new window, as a link with
     /// `target="_blank"` or `window.open` does.
     Open(String),
@@ -279,9 +286,6 @@ impl Shell {
     ) {
         if cfg!(windows) {
             return;
-        }
-        if !self.host.id().is_local() {
-            return self.hint("The in-app browser isn't available on remote servers.", cx);
         }
         self.unmaximise_browser(cx);
         let replacing_changes = self.shown_changes().is_some();
@@ -706,6 +710,8 @@ pub(super) struct Browser {
     address: Entity<Editor>,
     /// The page's address as the toolbar shows it, once one was opened.
     page: Option<String>,
+    /// The server the chat is on; `None` for this machine.
+    server: Option<server::Server>,
     /// An agent's destination waits for the owning chat to be visible.
     pending: Option<chasm_protocol::BrowserUrl>,
     editor: Entity<Editor>,
@@ -850,6 +856,12 @@ impl Browser {
             cx.defer_in(window, |_, _, cx| cx.notify());
         })
         .detach();
+        let server = server::Server::new(owner_host.id(), cx);
+        if server.is_some() {
+            // Hears of the server's status and its forwarded ports.
+            let registry = crate::hosts::HostRegistry::global(cx);
+            cx.observe(&registry, |b, _, cx| b.follow(cx)).detach();
+        }
         cx.on_release(|b, cx| {
             b.host.hide(cx);
             #[cfg(target_os = "linux")]
@@ -874,6 +886,7 @@ impl Browser {
             scale: Cell::new(1.),
             address,
             page: None,
+            server,
             pending: None,
             editor: editor(3, style::ty::UI, cx),
             focus,
@@ -930,9 +943,14 @@ impl Browser {
         let _ = window;
         match event {
             Event::Status(message) => {
+                let message = match self.server {
+                    Some(_) => self.hear_there(message, cx),
+                    None => message,
+                };
                 // A page that finished loading may have moved on from the
                 // address typed.
                 if message.is_none()
+                    && self.server.is_none()
                     && let Some(url) = self.host.url()
                 {
                     self.page = Some(shown_address(&url));
@@ -953,6 +971,7 @@ impl Browser {
                 self.forward = forward;
                 cx.notify();
             }
+            Event::Moved { url, sent } => self.moved(&url, sent, cx),
             Event::Open(url) => self.open_new_window(&url, cx),
             Event::Dialog {
                 id,
@@ -1269,6 +1288,9 @@ impl Browser {
 
     /// Loads the page again.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.server.is_some() {
+            return self.reload_there(cx);
+        }
         self.drop_dialog(cx);
         self.error = None;
         self.host.load(None);
@@ -1284,6 +1306,7 @@ impl Browser {
         let can = if forward { self.forward } else { self.back };
         if matches!(self.mode, Mode::Live) && can {
             self.drop_dialog(cx);
+            self.turn_back();
             self.error = None;
             self.notice = None;
             self.host.go(forward);
@@ -1297,6 +1320,9 @@ impl Browser {
     /// which is told its address instead.
     fn open_new_window(&mut self, url: &str, cx: &mut Context<Self>) {
         if !matches!(self.mode, Mode::Live) {
+            return;
+        }
+        if self.new_window_there(url, cx) {
             return;
         }
         if chasm_protocol::BrowserUrl::try_from(url.to_owned()).is_ok() {
@@ -1416,16 +1442,11 @@ impl Browser {
     }
 
     fn navigate(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
+        if self.server.is_some() {
+            return self.open_there(url, cx);
+        }
         if let Some(address) = host::address(url) {
-            self.drop_dialog(cx);
-            let shown = shown_address(url);
-            self.address.update(cx, |e, cx| e.set_text(&shown, cx));
-            self.page = Some(shown);
-            self.mode = Mode::Live;
-            self.status = Some(LOADING.into());
-            self.loaded = false;
-            self.error = None;
-            self.notice = None;
+            self.heading_to(url, cx);
             self.host.load(Some(&address));
             cx.notify();
             true
@@ -1434,6 +1455,20 @@ impl Browser {
             cx.notify();
             false
         }
+    }
+
+    /// Shows `url` as the page's address, which is about to load.
+    fn heading_to(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.drop_dialog(cx);
+        let shown = shown_address(url);
+        self.address.update(cx, |e, cx| e.set_text(&shown, cx));
+        self.page = Some(shown);
+        self.mode = Mode::Live;
+        self.status = Some(LOADING.into());
+        self.loaded = false;
+        self.error = None;
+        self.notice = None;
+        cx.notify();
     }
 
     /// Puts the page's address back in the field, undoing what was typed.
@@ -1577,6 +1612,7 @@ impl Browser {
         self.editor.update(cx, |e, cx| e.set_read_only(true, cx));
         self.notes.editing = None;
         cx.notify();
+        let server = self.takes_files(cx);
         let task = cx.background_spawn(async move {
             let mut attached = Vec::with_capacity(crops.len());
             for (image, layout) in crops {
@@ -1592,6 +1628,9 @@ impl Browser {
                 // composer edits.
                 if let chasm_model::Attachment::Image { layout: slot, .. } = &mut attachment {
                     *slot = Some(layout);
+                }
+                if let Some(server) = &server {
+                    server.put(&paths, &attachment)?;
                 }
                 attached.push(attachment);
             }
