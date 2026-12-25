@@ -36,6 +36,13 @@ const LINGER = child(`${STARTED} close STDOUT; close STDERR; sleep 6`);
 const catching = (status: number) =>
   child(`$SIG{INT} = sub { select undef, undef, undef, 0.2; exit ${status} }; ${STARTED} sleep 1; exit 9`);
 
+/** Takes a quit and ends as a shell says a quit does, but only if the script
+ * hasn't left it ignoring quits. One that dies of it would leave a crash
+ * report or a core dump behind, whose handler the script then waits for. */
+const QUIT = child(
+  `exit 9 if ($SIG{QUIT} // "") eq "IGNORE"; $SIG{QUIT} = sub { exit 131 }; ${STARTED} select undef, undef, undef, 0.8`,
+);
+
 const cases: [string, NodeJS.Signals | NodeJS.Signals[], boolean, string[], number | string, string[]][] = [
   ["an untrapped interrupt ends the script with its child", "SIGINT", true, ["none", "run", ...SLEEP], "SIGINT", []],
   ["and in a capture", "SIGINT", true, ["none", "capture", ...SLEEP], "SIGINT", []],
@@ -49,8 +56,9 @@ const cases: [string, NodeJS.Signals | NodeJS.Signals[], boolean, string[], numb
   ["once the child has ended", "SIGINT", false, ["all", "run", ...SLEEP], 130, CLEAN],
   ["and a trapped SIGTERM 143", "SIGTERM", false, ["all", "run", ...SLEEP], 143, CLEAN],
   ["SIGUSR1 cleans up too", "SIGUSR1", false, ["exit", "run", ...LINGER], "SIGUSR1", CLEAN],
-  ["a quit ends the child, whose status counts", "SIGQUIT", true, ["exit", "run", ...SLEEP], 131, CLEAN],
+  ["a quit ends the child, whose status counts", "SIGQUIT", true, ["exit", "run", ...QUIT], 131, CLEAN],
   ["but not the script", "SIGQUIT", false, ["exit", "run", ...SLEEP], 0, ["after", ...CLEAN]],
+  ["a child that dies of a signal has a shell's status", [], false, ["none", "run", ...child(`${STARTED} kill "TERM", $$; sleep 1`)], 143, []],
   ["also to the group", "SIGTERM", true, ["all", "capture", ...SLEEP], 143, CLEAN],
   ["an interrupt and a SIGTERM clean up once", ["SIGINT", "SIGTERM"], false, ["all", "run", ...SLEEP], 130, CLEAN],
   ["in either order", ["SIGTERM", "SIGINT"], false, ["all", "run", ...SLEEP], 130, CLEAN],
