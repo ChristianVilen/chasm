@@ -360,7 +360,8 @@ impl Shell {
 
     /// Runs `command`, which sets an agent up, in a popup over `worktree`
     /// once the window is at hand; chasmd then checks again which agents
-    /// can run.
+    /// can run. It has a few lines to say, so its size doesn't grow with
+    /// the window.
     pub(super) fn agent_popup(
         &mut self,
         worktree: chasm_protocol::WorktreeRef,
@@ -376,7 +377,10 @@ impl Shell {
                 command,
                 dir: Some(chasm_config::Dir::Path(cwd)),
                 env: Vec::new(),
-                size: chasm_config::SizeSpec::Preset(chasm_config::POPUP_SHELL_PRESET.to_owned()),
+                size: chasm_config::SizeSpec::Dims(chasm_config::Dims {
+                    width: chasm_config::Dim::Cells(110),
+                    height: chasm_config::Dim::Cells(30),
+                }),
                 paste: chasm_config::Paste::Paste,
                 recheck: true,
             },
