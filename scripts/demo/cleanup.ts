@@ -1,11 +1,12 @@
 // Taking demos and other leftover channels down: `down`, `reap`, and what a
 // demo does when it ends. Only processes proven to be a channel's are
 // signaled. On Linux demo_linux.py does all of it.
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { env, linux, root, runtimeRoot, uid } from "./env";
 import { contents, dataRoot, isDirectory, isFile, linuxFixture } from "./fixture";
 import { die, leniently, print, say } from "./output";
-import { capture, run } from "./proc";
+import { capture, captureBytes, run } from "./proc";
 import { dirname, leaf, pairs, values } from "./text";
 
 /** In a demo channel's data directory: the worktree it was started from
@@ -29,7 +30,7 @@ interface Process {
 }
 
 /** A look at the processes there are. */
-interface Look {
+export interface Look {
   processes: Process[];
   /** The arguments and environment of each of chasm's processes and shims'
    * children, after its pid: all of those that can be a channel's. */
@@ -37,10 +38,12 @@ interface Look {
 }
 
 /** What a reap knows before it signals anything. */
-interface Survey {
+export interface Survey {
   look: Look;
   /** The channels chasm's processes name. */
   named: string[];
+  /** The names of the checkouts there are, but for one that is leaving. */
+  checkouts: string[];
 }
 
 /** What `down` and `reap` are asked for. */
@@ -56,7 +59,6 @@ const isBin = (exe: string) => CHASM_BINS.includes(leaf(exe));
 const beside = dirname(root);
 const worktrees = beside.endsWith("__worktrees") ? beside : `${root}__worktrees`;
 const mainCheckout = worktrees.slice(0, -"__worktrees".length);
-const checkouts = dirname(mainCheckout);
 
 /** Whether `channel` may be torn down: a valid name, and not one of the
  * user's own. */
@@ -130,7 +132,12 @@ async function ps(...args: string[]): Promise<string | undefined> {
 /** Whether `pid`'s environment or arguments name `channel`. */
 async function namesChannel(pid: Pid, channel: string): Promise<boolean> {
   const command = await ps("-ww", "-E", "-o", "command=", "-p", pid);
-  if (command === undefined) return false;
+  return command !== undefined && mentions(command, channel);
+}
+
+/** Whether `command`, a process's arguments and environment, names
+ * `channel`. */
+function mentions(command: string, channel: string): boolean {
   return (
     ` ${command} `.includes(` CHASM_CHANNEL=${channel} `) ||
     command.includes(`/chasm/${channel}/`) ||
@@ -171,6 +178,8 @@ async function look(): Promise<Look> {
   const pids = processes.filter(({ exe, parent }) => isBin(exe) || shims.includes(parent)).map(({ pid }) => pid);
   if (pids.length === 0) return { processes, commands: [] };
   const commands = await capture(["ps", "-ww", "-E", "-o", "pid=,command=", "-p", pids.join(",")], { stderr: "null" });
+  // It fails if one has ended since, and still prints the others.
+  if (commands.status !== 0 && commands.out === "") die(`ps exited ${commands.status}`);
   return { processes, commands: commands.out.split("\n") };
 }
 
@@ -292,9 +301,73 @@ export async function teardown(fixture: string, dryRun: boolean): Promise<boolea
   return leniently(() => downChannel(channel, fixture, dryRun));
 }
 
+const MAX_CHANNEL_LEN = 48;
+
+/** The channel of development builds in a checkout named `checkout`, as
+ * chasm_core::channel's dev_channel says. */
+export function devChannel(checkout: string): string {
+  if (/^[a-z0-9_-]+$/.test(checkout) && `dev-${checkout}`.length <= MAX_CHANNEL_LEN) return `dev-${checkout}`;
+  let hash = 0x811c9dc5;
+  for (const byte of Buffer.from(checkout)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  const suffix = hash.toString(16).padStart(8, "0");
+  const base = [...checkout].map((c) => (/[A-Za-z0-9_]/.test(c) ? c.toLowerCase() : "-"))
+    .slice(0, MAX_CHANNEL_LEN - "dev-".length - suffix.length - 1).join("");
+  return `dev-${base || "local"}-${suffix}`;
+}
+
+const inside = (path: string, dir: string) => dir !== "" && (path === dir || path.startsWith(`${dir}/`));
+
+/** The names of the checkouts there are, without `leaving`: git's worktrees
+ * and what lies beside them and beside the main checkout. Or why they can't
+ * be known from `from`, which has to be one of the worktrees itself: a copy
+ * of the code elsewhere finds none of them, or another repository's. */
+export async function knownCheckouts(from: string, leaving: string): Promise<string[] | string> {
+  const { GIT_DIR: _, GIT_WORK_TREE: __, GIT_COMMON_DIR: ___, ...clean } = env;
+  const { status, bytes } = await captureBytes(
+    ["git", "-C", from, "worktree", "list", "--porcelain", "-z"], { env: clean, stderr: "null" },
+  );
+  if (status !== 0) return `${from} is in no git repository`;
+  const paths = bytes.toString().split("\0").filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length));
+  const real = (path: string) => (isDirectory(path) ? realpathSync(path) : path);
+  if (!paths.some((path) => real(path) === real(from))) return `${from} is no checkout of its own`;
+  // The first is the main one.
+  const main = paths[0]!;
+  if (!isDirectory(main)) return `the main checkout ${main} is not there`;
+  const names: string[] = [];
+  const add = (path: string) => {
+    if (isDirectory(path) && !inside(path, leaving) && !inside(real(path), leaving)) names.push(leaf(path));
+  };
+  paths.forEach(add);
+  for (const dir of [`${main}__worktrees`, dirname(main)]) {
+    if (!existsSync(dir)) continue;
+    try {
+      for (const name of readdirSync(dir)) add(`${dir}/${name}`);
+    } catch {
+      return `${dir} can't be read`;
+    }
+  }
+  return names;
+}
+
+/** Whether a chasmd or an app that names `channel` runs from a directory
+ * that is there and not in the checkout `leaving`. It needn't be one that
+ * may be signaled: one started by a relative path is none, and its data
+ * directory is in use all the same. */
+function inUse(channel: string, leaving: string, { processes, commands }: Look): boolean {
+  const named = new Set(
+    commands.filter((line) => mentions(line, channel)).map((line) => line.trim().split(/\s/)[0]!),
+  );
+  return processes.some(({ pid, exe }) => {
+    if (!["chasm-app", "chasmd"].includes(leaf(exe)) || !named.has(pid)) return false;
+    if (!isAbsolute(exe)) return true;
+    return isDirectory(dirname(exe)) && !inside(exe, leaving) && !inside(exeHome(exe) ?? "", leaving);
+  });
+}
+
 /** Why `channel` is left over, if it is: the worktree or soak directory it
  * belongs to is gone, or one of its processes runs a deleted executable. */
-async function leftover(channel: string, leaving: string, survey: Survey): Promise<string | undefined> {
+export async function leftover(channel: string, leaving: string, survey: Survey): Promise<string | undefined> {
   // A test's channel names its process's pid first among its numbers
   // (test-gd-<pid>-<n>): it is left over once that process is gone, and
   // never otherwise.
@@ -303,17 +376,20 @@ async function leftover(channel: string, leaving: string, survey: Survey): Promi
     return pid !== undefined && gone(pid) ? `its test process ${pid} is gone` : undefined;
   }
   const pointer = `${dataRoot()}/${channel}/${OWNER_FILE}`;
+  const owner = new Map(isFile(pointer) ? pairs(contents(pointer)) : []);
+  const checkout = owner.get("root");
+  const fixture = owner.get("fixture");
+  const lives = survey.checkouts.some((name) => devChannel(name) === channel);
+  if (leaving !== "") {
+    if (checkout && inside(checkout, leaving)) return `its worktree ${checkout} is leaving`;
+    if (channel === devChannel(leaf(leaving)) && !lives) return `its worktree ${leaving} is leaving`;
+  }
+  if (inUse(channel, leaving, survey.look)) return undefined;
   if (isFile(pointer)) {
-    const owner = new Map(pairs(contents(pointer)));
-    const checkout = owner.get("root");
-    const fixture = owner.get("fixture");
     if (checkout && departed(checkout, leaving)) return `its worktree ${checkout} is gone`;
     if (fixture && !isDirectory(fixture)) return `its fixture ${fixture} is gone`;
   } else if (channel.startsWith("dev-")) {
-    const name = channel.slice("dev-".length);
-    if (departed(`${worktrees}/${name}`, leaving) && departed(`${checkouts}/${name}`, leaving)) {
-      return `no checkout ${name} in ${worktrees} or ${checkouts}`;
-    }
+    if (!lives) return "no checkout there is has it";
   } else if (channel.startsWith("soak-")) {
     const dirs = list("/private/tmp").filter((name) => name.startsWith("chasm-soak."));
     if (!dirs.some((name) => soakChannel(name.slice("chasm-soak.".length)) === channel)) {
@@ -363,7 +439,7 @@ function testOwner(channel: string): number | undefined {
 
 /** Whether checkout or directory `dir` is gone, or in the one leaving. */
 function departed(dir: string, leaving: string): boolean {
-  return !isDirectory(dir) || (leaving !== "" && (dir === leaving || dir.startsWith(`${leaving}/`)));
+  return !isDirectory(dir) || inside(dir, leaving);
 }
 
 /** The worktree or /tmp directory that `exe` was put in. */
@@ -385,11 +461,17 @@ function list(dir: string): string[] {
 }
 
 /** Tears down every channel left over by a gone worktree. On Linux, `keep`
- * is a fixture to leave alone. */
-export async function reap({ dryRun, leaving }: Cleanup, keep = ""): Promise<void> {
+ * is a fixture to leave alone. Whether it could be told which are: only a
+ * checkout knows of the others, so elsewhere none is touched. */
+export async function reap({ dryRun, leaving }: Cleanup, keep = ""): Promise<boolean> {
   if (linux) {
     await linuxFixture("reap", String(dryRun), leaving, keep);
-    return;
+    return true;
+  }
+  const checkouts = await knownCheckouts(root, leaving);
+  if (typeof checkouts === "string") {
+    say(`reaping nothing: ${checkouts}`);
+    return false;
   }
   // One look at the processes for every channel, until one is signaled.
   const seen = await look();
@@ -398,6 +480,7 @@ export async function reap({ dryRun, leaving }: Cleanup, keep = ""): Promise<voi
   const survey: Survey = {
     look: seen,
     named: names(new RegExp(`(?:CHASM_CHANNEL=|/chasm/|/chasm-${uid}/)([a-z0-9][a-z0-9_-]*)`, "g")),
+    checkouts,
   };
   const channels = new Set(
     [dataRoot(), runtimeRoot].flatMap((dir) => list(dir).filter((name) => isDirectory(`${dir}/${name}`))),
@@ -414,4 +497,5 @@ export async function reap({ dryRun, leaving }: Cleanup, keep = ""): Promise<voi
     if (!contents(`${fixture}/demo.env`).split("\n").includes(`channel=${channel}`)) fixture = "";
     await leniently(() => downChannel(channel, fixture, dryRun, survey));
   }
+  return true;
 }

@@ -65,8 +65,8 @@ async function run(options: Options): Promise<void> {
         if (!isDirectory(options.leaving)) die(`no checkout ${options.leaving}`);
         options.leaving = logical(options.leaving);
       }
-      await reap(options);
-      return reapRouted(options);
+      if (await reap(options)) await reapRouted(options);
+      return;
     case "scene":
     case "undo-scene":
       return showScene(options);

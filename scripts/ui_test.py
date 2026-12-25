@@ -362,10 +362,14 @@ exit 125
             if owner is None:
                 pointer.chmod(0)
 
-        # The checkout has no git directory, which reap does without.
         def reap(*args, **options):
             return subprocess.run([demo, "reap", *args], env=env, capture_output=True, text=True, timeout=30, **options)
 
+        # A copy that is no checkout can't tell what is left over.
+        result = reap("--dry-run")
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+        self.assertIn("reaping nothing", result.stderr)
+        subprocess.run(["git", "init", "-q", self.out / "checkout"], check=True, env=env)
         result = reap("--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         mine = [line for line in result.stdout.splitlines() if "demo-test-" in line and line.startswith("reaping")]

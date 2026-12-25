@@ -262,7 +262,10 @@ Commands:
                delete the channel's directories and DIR.
   reap         Do what down does for every channel other than stable and
                dev-chasm whose worktree (or soak directory) is gone, or one
-               of whose processes runs a deleted executable. A test's
+               of whose processes runs a deleted executable. One whose
+               chasmd or app runs from a directory that is there is left
+               alone. On macOS, run from anywhere but a checkout that git
+               lists, with the main one there, it reaps nothing. A test's
                channel (test-*, naming its process's pid as its first
                number) is reaped once that process is gone, and only its
                runtime directory is removed.
