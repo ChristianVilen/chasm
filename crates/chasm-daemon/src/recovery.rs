@@ -958,8 +958,14 @@ fn interrupt(child: &ChildInfo) -> Result<(InterruptReason, Vec<i32>), String> {
         signaled.push(child.pid);
     }
     if !child.run_token.is_empty() {
-        let leftovers = procs::terminate_leftovers(&child.run_token, None, child.start_us, &boot)
-            .map_err(|e| format!("cannot look for leftover processes: {e}"))?;
+        let leftovers = procs::terminate_leftovers(
+            &child.run_token,
+            None,
+            child.coalition,
+            child.start_us,
+            &boot,
+        )
+        .map_err(|e| format!("cannot look for leftover processes: {e}"))?;
         signaled.extend(leftovers.into_iter().filter(|p| *p != child.pid));
     }
     Ok((InterruptReason::ShimCrash, signaled))
@@ -992,7 +998,8 @@ pub(crate) fn signal_unrecorded(dir: &Path, sig: i32) -> Vec<i32> {
         return Vec::new();
     }
     let not_before = procs::earliest_start_us(written_us);
-    procs::signal_leftovers(&intent.run_token, None, not_before, &boot, sig).unwrap_or_default()
+    procs::signal_leftovers(&intent.run_token, None, None, not_before, &boot, sig)
+        .unwrap_or_default()
 }
 
 /// Ends what is left of a run whose shim died and appends `Interrupted`

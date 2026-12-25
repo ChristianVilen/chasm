@@ -147,6 +147,11 @@ pub struct ChildInfo {
     /// environment.
     #[serde(default)]
     pub run_token: String,
+    /// The child's [`sample::coalition`](crate::sample::coalition), which
+    /// tells what the run left from apps macOS opened for it. Unique within
+    /// a boot. Absent in a record without one, and anywhere but on macOS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coalition: Option<u64>,
 }
 
 /// How the child ended, written after its output is spooled.

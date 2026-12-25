@@ -226,6 +226,7 @@ fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<Ch
         start_us: proc.start_us,
         run_id: intent.run_id.clone(),
         run_token: intent.run_token.clone(),
+        coalition: sample::coalition(pid),
     };
     #[cfg(all(debug_assertions, unix))]
     hold_for_test(pid);
@@ -463,11 +464,13 @@ pub(crate) fn wait_exited(pid: i32) -> io::Result<()> {
 
 /// SIGTERMs what is left of the run after the child is gone: processes
 /// carrying its run token, and the rest of `session` while its leader lives.
+/// Apps opened with macOS's `open` are left running.
 #[cfg(unix)]
 pub(crate) fn terminate_leftovers(info: &ChildInfo, session: i32) {
     match procs::terminate_leftovers(
         &info.run_token,
         Some(session),
+        info.coalition,
         info.start_us,
         &info.boot_uuid,
     ) {
@@ -486,6 +489,7 @@ pub(crate) fn end_leftovers(info: &ChildInfo, session: i32, strays: &[sample::Pr
         procs::signal_leftovers(
             &info.run_token,
             Some(session),
+            info.coalition,
             info.start_us,
             &info.boot_uuid,
             sig,

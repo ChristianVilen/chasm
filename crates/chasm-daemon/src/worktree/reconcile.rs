@@ -269,7 +269,7 @@ pub(super) fn stop_orphans(group: Option<(i32, u64)>, token: Option<&str>, start
         }
         let tokened = match (token, &boot) {
             (Some(token), Some(boot)) => {
-                chasm_run::procs::signal_leftovers(token, None, not_before, boot, sig)
+                chasm_run::procs::signal_leftovers(token, None, None, not_before, boot, sig)
                     .is_ok_and(|pids| !pids.is_empty())
             }
             _ => false,

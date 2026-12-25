@@ -109,6 +109,30 @@ pub fn proc(pid: i32) -> Option<Proc> {
     })
 }
 
+/// `PROC_PIDCOALITIONINFO`, from XNU's private `sys/proc_info_private.h`.
+const PROC_PIDCOALITIONINFO: libc::c_int = 20;
+
+/// `struct proc_pidcoalitioninfo`.
+#[repr(C)]
+#[derive(Default)]
+struct CoalitionInfo {
+    /// By type: resource, then jetsam.
+    ids: [u64; 2],
+    reserved: [u64; 3],
+}
+
+/// The resource coalition of `pid`, or `None` if it is gone or the kernel
+/// doesn't answer as expected.
+pub fn coalition(pid: i32) -> Option<u64> {
+    let mut info = CoalitionInfo::default();
+    let size = size_of::<CoalitionInfo>() as i32;
+    // SAFETY: `info` is valid for `size` bytes, and any bytes are valid
+    // for it.
+    let n =
+        unsafe { libc::proc_pidinfo(pid, PROC_PIDCOALITIONINFO, 0, (&raw mut info).cast(), size) };
+    (n == size && info.ids[0] != 0).then_some(info.ids[0])
+}
+
 /// The bytes of a C string in a fixed array, up to its NUL or the array's
 /// end.
 fn text(array: &[libc::c_char]) -> &[u8] {

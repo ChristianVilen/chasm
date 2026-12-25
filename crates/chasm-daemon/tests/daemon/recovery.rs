@@ -365,6 +365,7 @@ fn run_from_another_boot_is_not_signaled() {
             start_us,
             run_id: env.run("r1"),
             run_token: String::new(),
+            coalition: None,
         },
     );
     let status = run_state(&env.daemon().status(), &env.run("r1"));
@@ -398,6 +399,7 @@ fn reused_pid_is_not_signaled() {
             start_us: start_us - 1,
             run_id: env.run("r1"),
             run_token: String::new(),
+            coalition: None,
         },
     );
     let status = run_state(&env.daemon().status(), &env.run("r1"));
@@ -446,6 +448,7 @@ fn dead_run_rows_are_settled_from_in_log() {
         start_us: 0,
         run_id: env.run("r1"),
         run_token: String::new(),
+        coalition: None,
     };
     session_dir::write_json_atomic(&dir, CHILD, &child).unwrap();
     let exit = ExitInfo {
@@ -801,6 +804,7 @@ fn delayed_shim_keeps_its_session_closed_until_attached() {
         start_us: sample::proc(pid).unwrap().start_us,
         run_id: run.clone(),
         run_token: String::new(),
+        coalition: None,
     };
     session_dir::write_json_atomic(&dir, CHILD, &child).unwrap();
 
@@ -925,6 +929,7 @@ fn a_shim_of_another_protocol_is_left_blocked() {
         start_us: sample::proc(pid).unwrap().start_us,
         run_id: run.clone(),
         run_token: String::new(),
+        coalition: None,
     };
     session_dir::write_json_atomic(&dir, CHILD, &child).unwrap();
     env.paths.ensure_shim_socket_dir().unwrap();
@@ -1009,6 +1014,7 @@ fn broken_spool_is_recorded_with_the_run() {
         start_us: 0,
         run_id: run.to_owned(),
         run_token: String::new(),
+        coalition: None,
     };
     let (exited, crashed) = (env.run("exited"), env.run("crashed"));
     let dir = fabricated(&env, &exited, child(&exited));

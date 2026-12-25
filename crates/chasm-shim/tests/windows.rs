@@ -163,7 +163,8 @@ fn batch_agent_is_recorded_and_its_job_dies_with_the_shim() {
     let members = procs::run_members(&info).unwrap();
     assert!(members.contains(&info.pid));
     assert!(!dir.join("bad").exists());
-    let probed = procs::signal_leftovers(&token, None, info.start_us, &info.boot_uuid, 0).unwrap();
+    let probed =
+        procs::signal_leftovers(&token, None, None, info.start_us, &info.boot_uuid, 0).unwrap();
     assert!(probed.contains(&info.pid));
     assert!(procs::signal_group_with(&info, 0));
     assert!(procs::run_members(&info).unwrap().contains(&info.pid));

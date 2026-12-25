@@ -348,6 +348,7 @@ fn unavailable_writes_are_retried_with_the_same_req_id_in_order() {
         start_us: sample::proc(pid).unwrap().start_us,
         run_id: run.clone(),
         run_token: String::new(),
+        coalition: None,
     };
     session_dir::write_json_atomic(&dir, CHILD, &child).unwrap();
     let row = env.enqueue("s1", &run, "p1", &user_line("x"));

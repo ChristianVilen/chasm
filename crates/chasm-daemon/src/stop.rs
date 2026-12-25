@@ -639,8 +639,15 @@ fn left_after(shared: &Shared, session: &str, run: &str, sig: i32) -> Result<boo
     let left = if child.run_token.is_empty() {
         Vec::new()
     } else {
-        procs::signal_leftovers(&child.run_token, None, child.start_us, &boot, sig)
-            .map_err(|e| format!("cannot look for processes of run {run}: {e}"))?
+        procs::signal_leftovers(
+            &child.run_token,
+            None,
+            child.coalition,
+            child.start_us,
+            &boot,
+            sig,
+        )
+        .map_err(|e| format!("cannot look for processes of run {run}: {e}"))?
     };
     if sig != 0 && (group || !left.is_empty()) {
         eprintln!("chasmd: killed what was left of stopped run {run} of session {session}");

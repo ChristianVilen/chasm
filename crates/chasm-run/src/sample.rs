@@ -49,6 +49,20 @@ pub fn start_us(pid: i32) -> Option<u64> {
     os::proc(pid).map(|p| p.start_us)
 }
 
+/// The coalition macOS counts `pid` in: launchd starts every app and
+/// service in a new one, and what they start stays in it whatever becomes
+/// of its parent, group or session. `None` if it can't be read, and on
+/// other systems.
+pub fn coalition(pid: i32) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    return os::coalition(pid);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// The session of `pid`, or `None` if it is gone.
 #[cfg(windows)]
 pub fn sid(_: i32) -> Option<i32> {

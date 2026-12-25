@@ -400,12 +400,14 @@ pub fn exe_path(pid: i32) -> Option<std::path::PathBuf> {
 pub fn terminate_leftovers(
     token: &str,
     session: Option<i32>,
+    coalition: Option<u64>,
     start: u64,
     boot: &str,
 ) -> io::Result<Vec<i32>> {
     signal_leftovers(
         token,
         session,
+        coalition,
         start,
         boot,
         chasm_core::os::Signal::Terminate.raw(),
@@ -414,6 +416,7 @@ pub fn terminate_leftovers(
 pub fn signal_leftovers(
     token: &str,
     _: Option<i32>,
+    _: Option<u64>,
     _: u64,
     _: &str,
     sig: i32,

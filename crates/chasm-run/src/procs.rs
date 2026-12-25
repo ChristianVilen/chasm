@@ -13,6 +13,15 @@
 //!   finds descendants that called `setsid`, but macOS withholds the
 //!   environment of platform binaries (`/bin/sleep`, `/bin/zsh`) even from
 //!   the same user.
+//!
+//! An app opened with macOS's `open` carries the token too, as `open`
+//! passes on its environment, but it is the user's and outlives the run,
+//! with its helper processes. launchd starts each app in a coalition of its
+//! own, which its descendants can't leave, so a process carrying the token
+//! outside the run's coalition is such an app's ([`Carrier::opened`]).
+//! Neither the parent, which a daemon's is `launchd` too, nor the
+//! responsible process, which a process becomes itself once the one
+//! responsible for it is gone, tells them apart.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -316,7 +325,10 @@ pub(crate) type ArgsEnv<'a> = (Vec<&'a [u8]>, Vec<&'a [u8]>);
 
 /// SIGTERMs every process of this user on this boot that started no earlier
 /// than `not_before_us` and either carries `CHASM_RUN_ID=<run_token>` in its
-/// environment or belongs to `session`. An empty `run_token` matches no
+/// environment or belongs to `session`, but for apps macOS opened and their
+/// helpers, told by `coalition`, the run's [`sample::coalition`]. Without
+/// it only what shares a coalition with a running app is spared, so a helper
+/// that outlived its app is signaled. An empty `run_token` matches no
 /// environment. Pass a session only while its leader is alive, such as the
 /// shim's own. Each process's start time is read again just before it is
 /// signaled, so a pid reused in between is left alone. Does nothing if
@@ -324,10 +336,18 @@ pub(crate) type ArgsEnv<'a> = (Vec<&'a [u8]>, Vec<&'a [u8]>);
 pub fn terminate_leftovers(
     run_token: &str,
     session: Option<i32>,
+    coalition: Option<u64>,
     not_before_us: u64,
     boot_uuid: &str,
 ) -> io::Result<Vec<i32>> {
-    signal_leftovers(run_token, session, not_before_us, boot_uuid, libc::SIGTERM)
+    signal_leftovers(
+        run_token,
+        session,
+        coalition,
+        not_before_us,
+        boot_uuid,
+        libc::SIGTERM,
+    )
 }
 
 /// [`terminate_leftovers`] with signal `sig`. Signal 0 signals nothing and
@@ -335,6 +355,7 @@ pub fn terminate_leftovers(
 pub fn signal_leftovers(
     run_token: &str,
     session: Option<i32>,
+    coalition: Option<u64>,
     not_before_us: u64,
     boot_uuid: &str,
     sig: i32,
@@ -346,7 +367,8 @@ pub fn signal_leftovers(
     let (uid, me) = unsafe { (libc::geteuid(), libc::getpid()) };
     let entry = format!("{}={run_token}", crate::session_dir::RUN_TOKEN_ENV);
     let mut buf = os::ArgsBuf::new()?;
-    let mut signaled = Vec::new();
+    let mut found: Vec<Proc> = Vec::new();
+    let mut carriers = Vec::new();
     for pid in os::all_pids()? {
         let Some(info) = sample::proc(pid) else {
             continue;
@@ -355,20 +377,77 @@ pub fn signal_leftovers(
             continue;
         }
         // SAFETY: no preconditions.
-        let ours = session.is_some_and(|sid| unsafe { libc::getsid(pid) } == sid)
-            || (!run_token.is_empty()
-                && buf
-                    .read(pid)
-                    .is_some_and(|(_, env)| env.contains(&entry.as_bytes())));
-        if ours
-            && sample::proc(pid).is_some_and(|again| again.start_us == info.start_us)
-            // SAFETY: no preconditions.
-            && unsafe { libc::kill(pid, sig) } == 0
+        let sid = unsafe { libc::getsid(pid) };
+        if session == Some(sid) {
+            found.push(info);
+        } else if !run_token.is_empty()
+            && let Some((_, env)) = buf.read(pid)
+            && env.contains(&entry.as_bytes())
         {
-            signaled.push(pid);
+            let app = is_opened_app(&info, sid, &env);
+            carriers.push(Carrier::new(info, app));
         }
     }
-    Ok(signaled)
+    found.extend(without_opened(carriers, coalition));
+    Ok(found
+        .iter()
+        .filter(|p| signal_same(p, sig))
+        .map(|p| p.pid)
+        .collect())
+}
+
+/// A process carrying a run's token, outside its session.
+struct Carrier {
+    proc: Proc,
+    /// Its [`sample::coalition`].
+    coalition: Option<u64>,
+    /// [`is_opened_app`].
+    app: bool,
+}
+
+impl Carrier {
+    fn new(proc: Proc, app: bool) -> Self {
+        Self {
+            coalition: sample::coalition(proc.pid),
+            proc,
+            app,
+        }
+    }
+
+    /// Whether it is an app macOS opened or one's helper: it is outside the
+    /// coalition `run` of the run. Where either isn't known, whether it is
+    /// such an app itself, or in the coalition of one, as `apps` lists them.
+    fn opened(&self, run: Option<u64>, apps: &HashSet<u64>) -> bool {
+        match (self.coalition, run) {
+            (Some(own), Some(run)) => own != run,
+            (Some(own), None) => self.app || apps.contains(&own),
+            (None, _) => self.app,
+        }
+    }
+}
+
+/// The processes of `carriers`, those of one run whose coalition is `run`,
+/// that aren't [`Carrier::opened`].
+fn without_opened(carriers: Vec<Carrier>, run: Option<u64>) -> Vec<Proc> {
+    let apps: HashSet<u64> = (carriers.iter())
+        .filter(|c| c.app)
+        .filter_map(|c| c.coalition)
+        .collect();
+    (carriers.into_iter())
+        .filter(|c| !c.opened(run, &apps))
+        .map(|c| c.proc)
+        .collect()
+}
+
+/// Whether `p`, in session `sid` with environment `env`, is an app launchd
+/// started, though not whether it is one's helper: launchd names the app's
+/// job in its environment, and starts it in its own session. A process may
+/// inherit the name, but one below a shim is never in that session.
+fn is_opened_app(p: &Proc, sid: i32, env: &[&[u8]]) -> bool {
+    cfg!(target_os = "macos")
+        && p.ppid == 1
+        && sid == 1
+        && (env.iter()).any(|e| e.starts_with(b"XPC_SERVICE_NAME=application."))
 }
 
 /// Whether `p` may be a leftover of a run: a live process of `uid`, other
@@ -380,8 +459,8 @@ fn leftover_candidate(p: &Proc, uid: u32, me: i32, not_before_us: u64) -> bool {
 /// The pids of the processes of the run whose child the shim recorded as
 /// `child`, on this boot: the child while it is the process recorded, its
 /// descendants, the processes in its session while it lives, and those
-/// carrying the run's token, as [`signal_leftovers`] finds them. Signals
-/// nothing.
+/// carrying the run's token, as [`signal_leftovers`] finds them, so no app
+/// macOS opened for it. Signals nothing.
 pub fn run_members(child: &crate::session_dir::ChildInfo) -> io::Result<Vec<i32>> {
     Scan::new(None)?.run_members(child)
 }
@@ -392,6 +471,8 @@ struct Marks {
     channel: bool,
     /// Its `CHASM_RUN_ID=<token>` environment entries.
     run_ids: Vec<Vec<u8>>,
+    /// [`is_opened_app`].
+    app: bool,
 }
 
 /// The process table, and what is read from processes, read once for as
@@ -425,15 +506,19 @@ impl<'a> Scan<'a> {
         })
     }
 
-    /// The marks of `pid`, read the first time it is asked about.
-    fn marks(&mut self, pid: i32) -> Option<&Marks> {
+    /// The marks of `p`, read the first time it is asked about.
+    fn marks(&mut self, p: &Proc) -> Option<&Marks> {
         let Self {
-            paths, buf, marks, ..
+            paths,
+            buf,
+            marks,
+            sids,
+            ..
         } = self;
         marks
-            .entry(pid)
+            .entry(p.pid)
             .or_insert_with(|| {
-                let (args, env) = buf.read(pid)?;
+                let (args, env) = buf.read(p.pid)?;
                 let prefix = format!("{}=", crate::session_dir::RUN_TOKEN_ENV);
                 Some(Marks {
                     channel: paths.is_some_and(|paths| marks_channel(paths, &args, &env)),
@@ -442,6 +527,7 @@ impl<'a> Scan<'a> {
                         .filter(|e| e.starts_with(prefix.as_bytes()))
                         .map(|e| e.to_vec())
                         .collect(),
+                    app: is_opened_app(p, sids.get(&p.pid).copied().unwrap_or(0), &env),
                 })
             })
             .as_ref()
@@ -477,23 +563,31 @@ impl<'a> Scan<'a> {
         // SAFETY: no preconditions.
         let (uid, me) = unsafe { (libc::geteuid(), libc::getpid()) };
         let entry = format!("{}={}", crate::session_dir::RUN_TOKEN_ENV, child.run_token);
-        let candidates: Vec<i32> = self
+        let candidates: Vec<Proc> = self
             .procs
             .iter()
             .filter(|p| leftover_candidate(p, uid, me, child.start_us))
-            .map(|p| p.pid)
+            .cloned()
             .collect();
-        for pid in candidates {
-            let in_session = session.is_some_and(|sid| self.sids.get(&pid) == Some(&sid));
-            if in_session
-                || (!child.run_token.is_empty()
-                    && self
-                        .marks(pid)
-                        .is_some_and(|m| m.run_ids.iter().any(|e| e == entry.as_bytes())))
+        let mut carriers = Vec::new();
+        for p in candidates {
+            if session.is_some_and(|sid| self.sids.get(&p.pid) == Some(&sid)) {
+                pids.push(p.pid);
+            } else if !child.run_token.is_empty()
+                && let Some(marks) = self.marks(&p)
+                && marks.run_ids.iter().any(|e| e == entry.as_bytes())
             {
-                pids.push(pid);
+                let app = marks.app;
+                carriers.push(Carrier::new(p, app));
             }
         }
+        let coalition =
+            (child.coalition).or_else(|| alive.then(|| sample::coalition(child.pid)).flatten());
+        pids.extend(
+            without_opened(carriers, coalition)
+                .into_iter()
+                .map(|p| p.pid),
+        );
         pids.sort_unstable();
         pids.dedup();
         Ok(pids)
@@ -561,7 +655,7 @@ pub fn channel_processes(paths: &ChannelPaths, not_before_us: u64) -> io::Result
         .iter()
         .filter(|p| !p.zombie && p.start_us >= not_before_us && !spared.contains(&p.pid))
     {
-        if scan.marks(p.pid).is_some_and(|m| m.channel) {
+        if scan.marks(p).is_some_and(|m| m.channel) {
             found.insert(p.pid);
         }
     }
@@ -902,11 +996,257 @@ mod tests {
             start_us,
             run_id: String::new(),
             run_token: String::new(),
+            coalition: None,
         };
         let members = run_members(&info).unwrap();
         drop(child);
         assert!(members.contains(&pid), "{members:?}");
         assert!(members.contains(&orphan), "{orphan} in {members:?}");
+    }
+
+    /// `pid` as a run's token carrier in `coalition`.
+    fn carrier(pid: i32, coalition: Option<u64>, app: bool) -> Carrier {
+        let mut proc = sample::proc(std::process::id() as i32).unwrap();
+        proc.pid = pid;
+        Carrier {
+            proc,
+            coalition,
+            app,
+        }
+    }
+
+    #[test]
+    fn only_what_is_outside_the_run_s_coalition_or_in_an_app_s_is_spared() {
+        let left = |run| -> Vec<i32> {
+            let carriers = vec![
+                carrier(10, Some(1), false),
+                carrier(20, Some(2), true),
+                carrier(21, Some(2), false),
+                // A helper whose app is gone.
+                carrier(31, Some(3), false),
+                carrier(40, None, true),
+                carrier(50, None, false),
+            ];
+            without_opened(carriers, run)
+                .iter()
+                .map(|p| p.pid)
+                .collect()
+        };
+        assert_eq!(left(Some(1)), [10, 50]);
+        assert_eq!(left(None), [10, 31, 50]);
+    }
+
+    /// Set to a directory, makes [`opened_app_program`] a process of
+    /// [`apps_macos_opens_outlive_the_run_that_opened_them`].
+    #[cfg(target_os = "macos")]
+    const PROGRAM_DIR: &str = "CHASM_TEST_OPENED_APP_DIR";
+    /// What that process is: an app, which starts a `helper` and a
+    /// `daemon`, or one that starts nothing.
+    #[cfg(target_os = "macos")]
+    const PROGRAM_ROLE: &str = "CHASM_TEST_OPENED_APP_ROLE";
+
+    /// Not a test unless [`PROGRAM_DIR`] is set: the program of the app the
+    /// test below opens, which is a copy of this test binary.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opened_app_program() {
+        let Some(dir) = std::env::var_os(PROGRAM_DIR).map(std::path::PathBuf::from) else {
+            return;
+        };
+        let role = std::env::var(PROGRAM_ROLE).unwrap_or_else(|_| "app".to_owned());
+        let me = std::process::id();
+        let mut started = Vec::new();
+        if role == "app" {
+            for (role, daemon) in [("helper", false), ("daemon", true)] {
+                let mut cmd = program(&std::env::current_exe().unwrap(), &dir, role);
+                if daemon {
+                    daemonize(&mut cmd);
+                }
+                started.push(cmd.spawn().unwrap());
+            }
+        }
+        let file = dir.join(format!("{role}.{me}"));
+        std::fs::write(file, "").unwrap();
+        // Ends by itself if the test can't end it.
+        std::thread::sleep(Duration::from_secs(60));
+        for mut child in started {
+            let _ = child.wait();
+        }
+        std::process::exit(0);
+    }
+
+    /// The test binary at `exe` as [`opened_app_program`] in `role`.
+    #[cfg(target_os = "macos")]
+    fn program(exe: &std::path::Path, dir: &std::path::Path, role: &str) -> std::process::Command {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(["--exact", "procs::tests::opened_app_program"])
+            .env(PROGRAM_DIR, dir)
+            .env(PROGRAM_ROLE, role)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd
+    }
+
+    /// Has `cmd` run in a session of its own, below launchd.
+    #[cfg(target_os = "macos")]
+    fn daemonize(cmd: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: fork, setsid and _exit are async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                if libc::fork() > 0 {
+                    libc::_exit(0);
+                }
+                Ok(())
+            });
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apps_macos_opens_outlive_the_run_that_opened_them() {
+        use std::os::unix::process::CommandExt;
+
+        /// Kills the processes that noted themselves in it, when dropped.
+        struct Noted(tempfile::TempDir);
+        impl Noted {
+            fn of(&self, role: &str) -> Vec<Proc> {
+                std::fs::read_dir(self.0.path())
+                    .unwrap()
+                    .flatten()
+                    .filter_map(|e| {
+                        let name = e.file_name().into_string().ok()?;
+                        let pid = name.strip_prefix(role)?.strip_prefix('.')?;
+                        sample::proc(pid.parse().ok()?).filter(|p| !p.zombie)
+                    })
+                    .collect()
+            }
+
+            fn wait(&self, role: &str, count: usize) -> Vec<Proc> {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    let found = self.of(role);
+                    if found.len() == count {
+                        return found;
+                    }
+                    assert!(Instant::now() < deadline, "{role}: {found:?}");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+        impl Drop for Noted {
+            fn drop(&mut self) {
+                for role in ["app", "helper", "daemon", "direct", "nohup", "detached"] {
+                    for p in self.of(role) {
+                        signal_same(&p, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+
+        let bundle = tempfile::tempdir().unwrap();
+        let contents = bundle.path().join("ChasmOpened.app/Contents");
+        let exe = contents.join("MacOS/ChasmOpened");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        std::fs::write(
+            contents.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.chasm.opened</string>
+<key>CFBundleExecutable</key><string>ChasmOpened</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSBackgroundOnly</key><true/>
+</dict></plist>"#,
+        )
+        .unwrap();
+
+        let noted = Noted(tempfile::tempdir().unwrap());
+        let dir = noted.0.path();
+        let me = sample::proc(std::process::id() as i32).unwrap();
+        let token = format!("test-opened-{}-{}", me.pid, me.start_us);
+        let token_env = crate::session_dir::RUN_TOKEN_ENV;
+        for _ in 0..2 {
+            let status = std::process::Command::new("/usr/bin/open")
+                .args(["-g", "-n"])
+                .arg(bundle.path().join("ChasmOpened.app"))
+                .args(["--args", "--exact", "procs::tests::opened_app_program"])
+                .env(token_env, &token)
+                .env(PROGRAM_DIR, dir)
+                .env_remove(PROGRAM_ROLE)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        // Started by the run itself, from inside the bundle.
+        let mut direct = program(&exe, dir, "direct");
+        direct.env(token_env, &token);
+        let mut direct = direct.spawn().unwrap();
+        let _direct = Killed(&mut direct);
+        let mut nohup = program(&exe, dir, "nohup");
+        nohup.env(token_env, &token).process_group(0);
+        // SAFETY: signal is async-signal-safe.
+        unsafe {
+            nohup.pre_exec(|| {
+                libc::signal(libc::SIGHUP, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+        let mut nohup = nohup.spawn().unwrap();
+        let _nohup = Killed(&mut nohup);
+        let mut detached = program(&exe, dir, "detached");
+        daemonize(detached.env(token_env, &token));
+        detached.spawn().unwrap().wait().unwrap();
+
+        let pids = |mut procs: Vec<Proc>| -> Vec<i32> {
+            procs.sort_by_key(|p| p.pid);
+            procs.iter().map(|p| p.pid).collect()
+        };
+        let opened: Vec<Proc> = ["app", "helper", "daemon"]
+            .into_iter()
+            .flat_map(|role| noted.wait(role, 2))
+            .collect();
+        let run = pids(
+            ["direct", "nohup", "detached"]
+                .into_iter()
+                .flat_map(|role| noted.wait(role, 1))
+                .collect(),
+        );
+        let boot = boot_session_uuid().unwrap();
+        let coalition = sample::coalition(me.pid);
+        assert!(coalition.is_some());
+        let left = |coalition, sig| {
+            let mut pids =
+                signal_leftovers(&token, None, coalition, me.start_us, &boot, sig).unwrap();
+            pids.sort_unstable();
+            pids
+        };
+        assert_eq!(left(coalition, 0), run);
+        assert_eq!(left(None, 0), run, "without the run's coalition");
+        let info = crate::session_dir::ChildInfo {
+            // No process: the run's child is gone.
+            pid: i32::MAX,
+            pgid: i32::MAX,
+            boot_uuid: boot.clone(),
+            start_us: me.start_us,
+            run_id: String::new(),
+            run_token: token.clone(),
+            coalition,
+        };
+        assert_eq!(run_members(&info).unwrap(), run);
+
+        assert_eq!(left(coalition, libc::SIGKILL), run);
+        let still = |p: &Proc| signal_same(p, 0);
+        assert!(opened.iter().all(still), "an opened app was ended");
+        // What an app leaves is still not the run's.
+        for app in noted.of("app") {
+            signal_same(&app, libc::SIGKILL);
+            assert!(gone(&app));
+        }
+        assert_eq!(left(coalition, 0), [0; 0]);
+        assert_eq!(noted.of("helper").len(), 2);
     }
 
     #[test]
