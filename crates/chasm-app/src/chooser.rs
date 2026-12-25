@@ -60,7 +60,8 @@ actions!(
         ConfirmOther,
         Dismiss,
         Complete,
-        ToggleProfiles
+        ToggleProfiles,
+        NextMachine
     ]
 );
 
@@ -1634,6 +1635,12 @@ pub enum ChooserEvent {
         notice: String,
     },
     Dismissed(Option<&'static str>),
+    /// The project picker goes on at another machine, with what is typed.
+    SwitchMachine {
+        to: crate::hosts::HostId,
+        query: String,
+        opens: Opens,
+    },
     /// Asks for Settings at the project roots.
     ProjectRoots,
     /// Asks for the config file in the editor.
@@ -1774,6 +1781,9 @@ pub struct Chooser {
     /// The highlighted one of those.
     selected: usize,
     scroll: Reveal,
+    /// It takes the place of another machine's picker, so it is drawn at
+    /// once rather than when its list has settled.
+    in_place: bool,
     /// The profile shown's list as it was when every profile's was
     /// asked for: the row highlighted and how far it was scrolled.
     left: Option<(Target, Point<Pixels>)>,
@@ -1834,6 +1844,7 @@ impl Chooser {
             best: 0,
             selected,
             scroll,
+            in_place: false,
             left: None,
             focus: cx.focus_handle(),
             completing: None,
@@ -1857,6 +1868,12 @@ impl Chooser {
     /// Whether the window chooser lists every profile's windows.
     pub fn everywhere(&self) -> bool {
         self.scopes.as_ref().is_some_and(|s| s.everywhere)
+    }
+
+    /// What is typed in the field.
+    #[cfg(test)]
+    pub fn typed(&self, cx: &App) -> String {
+        self.query.read(cx).text().to_owned()
     }
 
     /// What the rows shown lead to, in order.
@@ -1931,6 +1948,55 @@ impl Chooser {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::projects(handle.hub().clone(), model, profile, opens, window, cx)
+    }
+
+    /// Goes on from another machine's picker, where `query` was typed.
+    pub fn carry_on(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.in_place = true;
+        if query.is_empty() {
+            return;
+        }
+        self.query.update(cx, |editor, cx| {
+            editor.set_text(query, cx);
+            editor.select_range(query.len()..query.len(), cx);
+        });
+    }
+
+    /// The machine after the picker's: this one, then the connected servers
+    /// in the sidebar's order, and around.
+    fn next_machine(&self, cx: &App) -> Option<(crate::hosts::HostId, SharedString)> {
+        use crate::hosts::HostId;
+        let here = self.picker.as_ref()?.hub.read(cx).host().clone();
+        let registry = crate::hosts::HostRegistry::try_global(cx)?.read(cx);
+        let machines: Vec<HostId> = std::iter::once(HostId::Local)
+            .chain(
+                (registry.remotes())
+                    .map(|(id, entry)| (HostId::Remote(id.clone()), entry))
+                    .filter(|(id, entry)| *id == here || entry.status(cx).is_ready())
+                    .map(|(id, _)| id),
+            )
+            .collect();
+        let at = machines.iter().position(|id| *id == here)?;
+        let next = machines[(at + 1) % machines.len()].clone();
+        let name = SharedString::from(registry.host_display_name(&next).to_owned());
+        (next != here).then_some((next, name))
+    }
+
+    /// Moves the project picker to the next machine, unless it is making a
+    /// project or adding a root on this one.
+    pub fn switch_machine(&mut self, cx: &mut Context<Self>) {
+        let Mode::Projects(opens) = self.mode else {
+            return;
+        };
+        let busy = (self.picker.as_ref())
+            .is_none_or(|p| p.making.is_some() || p.sheet.is_some() || p.adding_root);
+        if busy {
+            return;
+        }
+        if let Some((to, _)) = self.next_machine(cx) {
+            let query = self.query.read(cx).text().to_owned();
+            cx.emit(ChooserEvent::SwitchMachine { to, query, opens });
+        }
     }
 
     /// The project picker: the registered projects and the repositories
@@ -3073,7 +3139,7 @@ impl Render for Chooser {
         self.scroll.retry(window);
         // Transparent until its list is scrolled to the row it opens on, so
         // it appears where it settles; still painted, so its keys work.
-        let settling = self.scroll.settling();
+        let settling = self.scroll.settling() && !self.in_place;
         // The window chooser's key, pressed again, widens it to every
         // profile and back.
         let profiles_hint = (self.scopes.as_ref())
@@ -3090,10 +3156,22 @@ impl Render for Chooser {
             });
         self.query
             .update(cx, |e, _| e.sync_placeholder(placeholder));
-        // A remote host's picker names the host it browses.
+        // With servers, the picker names the machine it browses, and its key
+        // pressed again goes to the next.
         let remote_host = (self.picker.as_ref())
             .and_then(|p| p.remote.as_ref())
             .map(|r| SharedString::from(r.host_name.clone()));
+        let next_machine = self.next_machine(cx);
+        let machine = match &remote_host {
+            Some(name) => Some((Icon::Server, name.clone())),
+            None => next_machine
+                .is_some()
+                .then(|| (Icon::Laptop, crate::hosts::local_display_name().into())),
+        };
+        let machine_hint = next_machine.clone().and_then(|(_, name)| {
+            let key = crate::keymap::direct_shortcut(crate::prefix::Cmd::OpenProject, cx)?;
+            Some(key_hint(&[SharedString::from(key)], name))
+        });
         let glyph = if self.mode == Mode::Windows {
             Icon::Search
         } else if remote_host.is_some() {
@@ -3101,8 +3179,10 @@ impl Render for Chooser {
         } else {
             Icon::Repo
         };
-        let host_chip = remote_host.map(|name| {
+        let host_chip = machine.map(|(glyph, name)| {
             div()
+                .id("chooser-machine")
+                .children(crate::dev_control::maybe_target(|| "picker-machine"))
                 .flex_none()
                 .max_w(style::r(220.))
                 .h(style::r(22.))
@@ -3116,10 +3196,21 @@ impl Render for Chooser {
                 .border_color(style::border())
                 .ty(style::ty::LABEL)
                 .text_color(style::text2())
-                .child(
-                    crate::icons::icon(Icon::Server, style::icon::I12).text_color(style::muted()),
-                )
+                .child(crate::icons::icon(glyph, style::icon::I12).text_color(style::muted()))
                 .child(div().min_w_0().truncate().child(name))
+                .when_some(next_machine, |d, (_, next)| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                        .tooltip(move |_, cx| {
+                            crate::tooltip::command(
+                                format!("Switch to {next}"),
+                                crate::prefix::Cmd::OpenProject,
+                                cx,
+                            )
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| this.switch_machine(cx)))
+                })
                 .into_any_element()
         });
         let trailing = host_chip.or_else(|| {
@@ -3149,6 +3240,7 @@ impl Render for Chooser {
                 align: crate::sheet::ModalAlign::Top(0.13),
                 clip: true,
                 stop_panel_click: true,
+                in_place: self.in_place,
             },
             window,
             |panel| {
@@ -3310,6 +3402,7 @@ impl Render for Chooser {
                                 d.child(key_hint(&["⇥"], "complete path"))
                             })
                             .children(profiles_hint)
+                            .children(machine_hint)
                             .child(div().flex_1())
                             .child(key_hint(&["esc"], "close")),
                     )
@@ -3327,6 +3420,7 @@ impl Render for Chooser {
         .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(Some("escape"), cx)))
         .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
         .on_action(cx.listener(|this, _: &ToggleProfiles, _, cx| this.toggle_profiles(cx)))
+        .on_action(cx.listener(|this, _: &NextMachine, _, cx| this.switch_machine(cx)))
         .when(settling, |d| d.opacity(0.))
         .on_mouse_down(
             MouseButton::Left,

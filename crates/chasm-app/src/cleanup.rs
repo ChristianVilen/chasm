@@ -2401,6 +2401,7 @@ impl Render for Cleanup {
                 align: crate::sheet::ModalAlign::Top(0.1),
                 clip: false,
                 stop_panel_click: false,
+                in_place: false,
             },
             window,
             |panel| {

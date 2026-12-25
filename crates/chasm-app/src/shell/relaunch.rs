@@ -215,6 +215,7 @@ impl Shell {
                     align: crate::sheet::ModalAlign::Center,
                     clip: false,
                     stop_panel_click: true,
+                    in_place: false,
                 },
                 window,
                 |panel| {

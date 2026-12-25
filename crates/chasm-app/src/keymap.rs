@@ -919,6 +919,13 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
                 bind(cx, key, crate::chooser::ToggleProfiles, ctx);
             }
         }
+        // And in the project picker, its key goes to the next machine.
+        if *cmd == Cmd::OpenProject {
+            let field = format!("{} > Editor", crate::chooser::KEY_CONTEXT);
+            for ctx in [crate::chooser::KEY_CONTEXT, field.as_str()] {
+                bind(cx, key, crate::chooser::NextMachine, ctx);
+            }
+        }
         // In the file picker and the search of the files, the editor's key
         // opens what is chosen there.
         if *cmd == Cmd::OpenInEditor

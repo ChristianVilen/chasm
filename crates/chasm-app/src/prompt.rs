@@ -163,6 +163,7 @@ impl Render for Prompt {
                     align: ModalAlign::Center,
                     clip: false,
                     stop_panel_click: true,
+                    in_place: false,
                 },
                 window,
                 |panel| panel.child(content).into_any_element(),

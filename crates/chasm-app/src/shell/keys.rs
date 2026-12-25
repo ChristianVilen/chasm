@@ -840,13 +840,41 @@ impl Shell {
 
     /// Opens the project picker without forcing a new tab.
     pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chooser.is_some() {
+        if let Some(open) = &self.chooser {
+            // Asked for again, as from the menu bar, it goes to the next
+            // machine.
+            if let Ok(chooser) = open.view.clone().downcast::<Chooser>() {
+                chooser.update(cx, |c, cx| c.switch_machine(cx));
+            }
             return;
         }
         self.open_chooser(chooser::Mode::Projects(Opens::Project), window, cx);
     }
 
+    /// Opens the project picker in place of another machine's, with what
+    /// was typed there. Dismissed, it goes back to `from`, the machine
+    /// shown when the first was opened.
+    pub(super) fn carry_on_picker(
+        &mut self,
+        from: crate::hosts::HostId,
+        query: &str,
+        opens: Opens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_chooser(chooser::Mode::Projects(opens), window, cx);
+        self.picker_from = Some(from);
+        if let Some(open) = &mut self.chooser {
+            // What had focus was the other picker.
+            open.restore = None;
+            if let Ok(chooser) = open.view.clone().downcast::<Chooser>() {
+                chooser.update(cx, |c, cx| c.carry_on(query, cx));
+            }
+        }
+    }
+
     fn open_chooser(&mut self, mode: chooser::Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker_from = None;
         let current = self.selected_worktree();
         let restore = window.focused(cx);
         let entity = match mode {
@@ -904,9 +932,26 @@ impl Shell {
                 let Some(open) = this.chooser.take() else {
                     return;
                 };
+                let from = this.picker_from.take();
+                if let ChooserEvent::SwitchMachine { to, query, opens } = event {
+                    cx.emit(super::WindowEvent::SwitchPicker {
+                        from: from.unwrap_or_else(|| this.host.id().clone()),
+                        to: to.clone(),
+                        query: query.clone(),
+                        opens: *opens,
+                    });
+                    return cx.notify();
+                }
+                if let Some(from) = from {
+                    let dismissed = matches!(event, ChooserEvent::Dismissed(_));
+                    cx.emit(super::WindowEvent::PickerEnded {
+                        back_to: dismissed.then_some(from),
+                    });
+                }
                 let key = match event {
                     ChooserEvent::Chose(_, _, key) | ChooserEvent::Dismissed(key) => *key,
                     ChooserEvent::Made { .. }
+                    | ChooserEvent::SwitchMachine { .. }
                     | ChooserEvent::ProjectRoots
                     | ChooserEvent::OpenConfig => None,
                 };
@@ -929,6 +974,7 @@ impl Shell {
                     }
                     ChooserEvent::ProjectRoots => this.open_project_roots(window, cx),
                     ChooserEvent::OpenConfig => this.open_config(None, cx),
+                    ChooserEvent::SwitchMachine { .. } => {}
                     ChooserEvent::Dismissed(_) => {
                         // Focus goes back where it was, unless the selection
                         // moved meanwhile.

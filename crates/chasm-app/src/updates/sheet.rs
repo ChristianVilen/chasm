@@ -347,6 +347,7 @@ impl Render for UpdateSheet {
                 align: crate::sheet::ModalAlign::Center,
                 clip: true,
                 stop_panel_click: false,
+                in_place: false,
             },
             window,
             |panel| {

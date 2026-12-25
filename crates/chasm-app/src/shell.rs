@@ -776,6 +776,9 @@ pub struct Shell {
     chosen_worktrees: chosen::Chosen<WorktreeRef>,
     /// Focus to give back once rendered.
     refocus: Option<FocusHandle>,
+    /// The machine shown when the project picker, since moved to this one,
+    /// was opened.
+    picker_from: Option<HostId>,
     /// The sidebar and the layer turning its spinners, created by the
     /// first render, which has the shell's entity.
     sidebar: Option<(Entity<SidebarView>, Entity<Spinners>)>,
@@ -1259,6 +1262,7 @@ impl Shell {
             chosen: Default::default(),
             chosen_worktrees: Default::default(),
             refocus: None,
+            picker_from: None,
             sidebar: None,
             setups: setup::Setups::default(),
             moves: moving::Moves::default(),
@@ -5800,6 +5804,18 @@ pub(crate) enum WindowEvent {
         hit: Box<HistoryHit>,
     },
     OpenRemoteProject(crate::hosts::ServerId),
+    /// The project picker goes on at machine `to`; it was opened at `from`.
+    SwitchPicker {
+        from: HostId,
+        to: HostId,
+        query: String,
+        opens: Opens,
+    },
+    /// A picker that changed machines ended: dismissed, back to the machine
+    /// it was opened at, else at the one shown.
+    PickerEnded {
+        back_to: Option<HostId>,
+    },
     /// Switches to the server and opens a worktree of one of its projects.
     OpenRemoteWorktree(crate::hosts::ServerId, WorktreeRef),
     CopyFromLocal(crate::hosts::ServerId),
@@ -6120,6 +6136,32 @@ impl Root {
                 self.request_scroll_to_host(host.clone(), cx);
                 if let Some(shell) = self.shell_for(&host).cloned() {
                     shell.update(cx, |s, cx| s.open_project(window, cx));
+                }
+                cx.notify();
+            }
+            WindowEvent::SwitchPicker {
+                from,
+                to,
+                query,
+                opens,
+            } => {
+                self.activate_host(to.clone(), window, cx);
+                let shell = self.active_shell().clone();
+                shell.update(cx, |s, cx| {
+                    s.carry_on_picker(from.clone(), query, *opens, window, cx)
+                });
+                cx.notify();
+            }
+            WindowEvent::PickerEnded { back_to } => {
+                match back_to {
+                    Some(host) => {
+                        self.activate_host(host.clone(), window, cx);
+                    }
+                    None => {
+                        let host = self.active_host.clone();
+                        self.collapsed_hosts.remove(&host);
+                        self.request_scroll_to_host(host, cx);
+                    }
                 }
                 cx.notify();
             }
@@ -8678,6 +8720,84 @@ pub(crate) mod tests {
             assert_eq!(root.active_host(), &remote_id);
         })
         .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_project_picker_goes_from_machine_to_machine(cx: &mut gpui::TestAppContext) {
+        use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
+        use chasm_core::channel::{Channel, ChannelPaths};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test-picker").unwrap(), dir.path(), 0);
+        let sid = ServerId::parse("srv-build").unwrap();
+        let away = ServerId::parse("srv-away").unwrap();
+        let build = HostId::Remote(sid.clone());
+        let reg = cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            crate::init_window_appearance(cx);
+            chasm_editor::init(cx);
+            chasm_ui::menu::init(cx);
+            chasm_markup_view::init(cx);
+            crate::chooser::init(cx);
+            super::init(cx);
+            let reg = HostRegistry::init_offline(cx);
+            crate::actions::Actions::init(cx);
+            for (id, name, store) in [(sid, "build", "store-b"), (away, "away", "store-a")] {
+                let rec = ServerRecord::new(id, name, name, store, "stable");
+                reg.update(cx, |r, cx| r.attach_remote_offline(rec, cx).unwrap());
+            }
+            reg
+        });
+        crate::remote_launch::tests::bring_ready(&reg, &build, "store-b", cx);
+        let win = cx.add_window(|window, cx| super::Root::new(paths, window, cx));
+        let mut cx = gpui::VisualTestContext::from_window(win.into(), cx);
+        let root = win.root(&mut cx).unwrap();
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let keymap = root.read(cx).shell().read(cx).keymap.clone();
+            crate::keymap::apply(&keymap, cx);
+        });
+
+        // The machine shown, and what its picker's field holds.
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            root.read_with(cx, |root, cx| {
+                let open = |host: &HostId| {
+                    let shell = root.shell_for(host).unwrap().read(cx);
+                    let view = shell.chooser.as_ref()?.view.clone();
+                    let chooser = view.downcast::<crate::chooser::Chooser>().ok()?;
+                    Some(chooser.read(cx).typed(cx))
+                };
+                let host = root.active_host().clone();
+                let other = if host == HostId::Local {
+                    &build
+                } else {
+                    &HostId::Local
+                };
+                assert_eq!(open(other), None);
+                (host.clone(), open(&host))
+            })
+        };
+        let key = chasm_editor::by_platform!("cmd-o", "ctrl-shift-o");
+        let typed = Some("todo".to_owned());
+
+        root.update_in(&mut cx, |root, window, cx| {
+            let shell = root.shell().clone();
+            shell.update(cx, |s, cx| s.open_project(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input("todo");
+        assert_eq!(shown(&mut cx), (HostId::Local, typed.clone()));
+        // The server that isn't connected is passed over, both ways round.
+        cx.simulate_keystrokes(key);
+        assert_eq!(shown(&mut cx), (build.clone(), typed.clone()));
+        cx.simulate_keystrokes(key);
+        assert_eq!(shown(&mut cx), (HostId::Local, typed.clone()));
+        cx.simulate_keystrokes(key);
+        assert_eq!(shown(&mut cx), (build.clone(), typed));
+        // Dismissed, it leaves the user where they were.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(&mut cx), (HostId::Local, None));
     }
 
     #[gpui::test]

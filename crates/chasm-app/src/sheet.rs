@@ -318,6 +318,8 @@ pub(crate) struct ModalShell<'a> {
     pub align: ModalAlign,
     pub clip: bool,
     pub stop_panel_click: bool,
+    /// It takes the place of another modal, so it is there at once.
+    pub in_place: bool,
 }
 
 /// The corner radius of a [`modal_shell`] panel.
@@ -366,27 +368,24 @@ pub(crate) fn modal_shell(
         ModalAlign::Top(frac) => backdrop.items_start().pt(viewport.height * frac),
         ModalAlign::Center => backdrop.items_center(),
     };
+    let scrim = div().absolute().inset_0().bg(style::modal_scrim());
+    let panel = div().relative().flex().child(build_panel(panel));
+    if spec.in_place {
+        return backdrop.child(scrim).child(panel);
+    }
     // The scrim is its own layer so that it can fade while the panel
     // rises. Both animations are keyed by the modal's ids, so they run
     // once as it opens and a re-render of an open modal leaves them be.
-    let scrim = div()
-        .absolute()
-        .inset_0()
-        .bg(style::modal_scrim())
-        .with_animation(
-            SharedString::from(format!("{}-scrim-in", spec.backdrop_id)),
-            gpui::Animation::new(style::motion::MODAL_FADE_IN).with_easing(gpui::ease_out_quint()),
-            |el, t| el.opacity(t),
-        );
-    let rise = div()
-        .relative()
-        .flex()
-        .child(build_panel(panel))
-        .with_animation(
-            SharedString::from(format!("{}-rise-in", spec.backdrop_id)),
-            gpui::Animation::new(style::motion::MODAL_FADE_IN).with_easing(gpui::ease_out_quint()),
-            |el, t| el.opacity(t).top(px(style::motion::MODAL_RISE * (1. - t))),
-        );
+    let scrim = scrim.with_animation(
+        SharedString::from(format!("{}-scrim-in", spec.backdrop_id)),
+        gpui::Animation::new(style::motion::MODAL_FADE_IN).with_easing(gpui::ease_out_quint()),
+        |el, t| el.opacity(t),
+    );
+    let rise = panel.with_animation(
+        SharedString::from(format!("{}-rise-in", spec.backdrop_id)),
+        gpui::Animation::new(style::motion::MODAL_FADE_IN).with_easing(gpui::ease_out_quint()),
+        |el, t| el.opacity(t).top(px(style::motion::MODAL_RISE * (1. - t))),
+    );
     backdrop.child(scrim).child(rise)
 }
 
@@ -474,6 +473,7 @@ pub(crate) fn sheet_around(
             align: ModalAlign::Top(0.13),
             clip: false,
             stop_panel_click: false,
+            in_place: false,
         },
         window,
         |panel| {

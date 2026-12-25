@@ -642,6 +642,7 @@ impl BranchPicker {
                 align: crate::sheet::ModalAlign::Top(0.13),
                 clip: true,
                 stop_panel_click: true,
+                in_place: false,
             },
             window,
             |panel| {

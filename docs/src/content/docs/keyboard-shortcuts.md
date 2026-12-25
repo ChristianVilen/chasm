@@ -106,6 +106,8 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Merge and remove worktree | `⌃M` | - | - |
 | Remove / clean up worktrees | `⌃X` / `⌃W` | - | - |
 
+With servers connected, press the Open project key again while the picker is open to switch it to the next machine. What you typed stays, and `Esc` takes you back to where you were.
+
 `⇧`-click or `⌥`-click (`Alt`-click on Linux and Windows) chooses several sidebar rows. Archive session and Remove worktree then act on all the rows chosen instead of the one in view, as do Snooze and Mark as read from the command palette.
 
 ## Opening a file by name
