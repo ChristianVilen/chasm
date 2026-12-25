@@ -486,8 +486,35 @@ fn viewer_input_reaches_the_shell_and_it_survives_a_killed_client() {
     assert!(!pastes.exists());
 }
 
-/// Run by the test above: connects as a viewer, types a line and waits to
-/// be killed.
+/// Closing a view right after typing loses nothing: what it sent reaches
+/// the shell, even if the shim finds the connection closed before it has
+/// read all of it.
+#[test]
+fn input_sent_just_before_a_viewer_closes_reaches_the_shell() {
+    let session = Session::shell();
+    let mut viewer = session.connect(Role::Viewer, true);
+    viewer.until_row("the prompt", |r| r.starts_with("chasm$"));
+    for n in 0..20 {
+        let mut stream = UnixStream::connect(&session.socket).unwrap();
+        write_msg(&mut stream, &hello(&session.channel, Role::Viewer, true)).unwrap();
+        // A key at a time, so there is more to read when the shim's first
+        // write finds the client gone.
+        let line = format!("echo {}$(({n}+100))", "x".repeat(40));
+        for c in line.chars() {
+            let key = InputEvent::key(Key::Char(c.to_string()), Mods::default(), None);
+            write_msg(&mut stream, &Request::Input(key)).unwrap();
+        }
+        let enter = InputEvent::key(Key::Enter, Mods::default(), None);
+        write_msg(&mut stream, &Request::Input(enter)).unwrap();
+        stream.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(stream);
+        let printed = format!("{}{}", "x".repeat(40), n + 100);
+        viewer.until_row("the closed viewer's line", |r| r == printed);
+    }
+}
+
+/// Run by [`viewer_input_reaches_the_shell_and_it_survives_a_killed_client`]:
+/// connects as a viewer, types a line and waits to be killed.
 #[test]
 #[ignore = "a helper process for another test"]
 fn client_process() {

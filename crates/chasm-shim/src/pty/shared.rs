@@ -664,16 +664,34 @@ fn queue(st: &mut State, id: u64, event: Event) {
 /// Writes `event` to connection `id`, which negotiated `features`. An event
 /// needing more is a shim bug: it is logged, and the connection closes
 /// rather than skip the event.
-fn send(stream: &mut IpcStream, id: u64, features: Features, event: &Event) -> bool {
+fn send(stream: &mut IpcStream, id: u64, features: Features, event: &Event) -> Sent {
     match write_gated(stream, features, event) {
-        Ok(()) => true,
+        Ok(()) => Sent::Yes,
         Err(e @ chasm_shim_protocol::Error::NotNegotiated(_)) => {
             log!("connection {id}: {e}; closing it");
             debug_assert!(false, "connection {id}: {e}");
-            false
+            Sent::Failed
         }
-        Err(_) => false,
+        Err(chasm_shim_protocol::Error::Io(e))
+            if matches!(
+                e.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Sent::HungUp
+        }
+        Err(_) => Sent::Failed,
     }
+}
+
+/// How sending a client an event went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    Yes,
+    /// The client closed the connection. What it sent before that may
+    /// still be unread.
+    HungUp,
+    Failed,
 }
 
 /// For an event only the latest of which matters, its kind.
@@ -1046,7 +1064,7 @@ impl Shim {
         let mut last_frame: Option<Instant> = None;
         // Since when frames have followed each other within `BUSY_GAP`.
         let mut busy_since: Option<Instant> = None;
-        loop {
+        let ended = loop {
             let next = {
                 let mut st = self.state();
                 loop {
@@ -1104,7 +1122,7 @@ impl Shim {
                 }
             };
             let sent = match next {
-                Next::Close => break,
+                Next::Close => break Sent::Yes,
                 Next::Event(event) => send(&mut stream, id, features, &event),
                 Next::Frame { resync } => {
                     // Frames are paced from when they start, so the
@@ -1139,21 +1157,34 @@ impl Shim {
                             }
                             sent
                         }
-                        None => true,
+                        None => Sent::Yes,
                     }
                 }
                 Next::Exited(event) => {
                     let sent = send(&mut stream, id, features, &event);
-                    if sent && let Some(conn) = self.state().conns.get_mut(&id) {
+                    if sent == Sent::Yes
+                        && let Some(conn) = self.state().conns.get_mut(&id)
+                    {
                         conn.exit_sent = true;
                     }
                     self.changed.notify_all();
                     sent
                 }
             };
-            if !sent {
-                break;
+            if sent != Sent::Yes {
+                break sent;
             }
+        };
+        if ended == Sent::HungUp {
+            // A line typed just before the view closed still reaches the
+            // program: the connection may act until its reader has read
+            // everything the client sent, and marks it closing.
+            let st = self.state();
+            drop(
+                self.changed
+                    .wait_while(st, |st| st.conns.get(&id).is_some_and(|c| !c.closing))
+                    .unwrap(),
+            );
         }
         self.leave(id, true);
         let _ = stream.shutdown(Shutdown::Both);
