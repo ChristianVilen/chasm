@@ -50,9 +50,9 @@ use chasm_model::{
 };
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
-    ActResult, AttentionReason, ClientKind, ClientMsg, EffectiveAttention, FetchBody, FetchError,
-    FetchId, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg, SessionStatus, SubId,
-    SubagentSummary, Topic, TurnClock, wire,
+    ActResult, AttentionRank, AttentionReason, ClientKind, ClientMsg, EffectiveAttention,
+    FetchBody, FetchError, FetchId, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg,
+    SessionStatus, SubId, SubagentSummary, Topic, TurnClock, wire,
 };
 
 use self::global::GlobalMsg;
@@ -125,6 +125,12 @@ pub struct SessionFacts {
     pub turn_since_ms: Option<i64>,
     /// How long its turn has worked, or its last turn worked.
     pub clock: Option<TurnClock>,
+    /// The usage limit of known reset its run last ran into.
+    pub limit: Option<Limit>,
+    /// chasmd continues the turns a limit failed in this session, by
+    /// `agents.auto_continue` and its disposition. Set by the global actor,
+    /// which follows both, not by the session's.
+    pub auto_continue: bool,
 }
 
 /// A cause of attention, in force until `until_ms` if that is known.
@@ -132,6 +138,29 @@ pub struct SessionFacts {
 pub struct Cause {
     pub attention: EffectiveAttention,
     pub until_ms: Option<i64>,
+    /// In force only once the session's [`Limit`] is over: until then
+    /// there is nothing the user can do about it.
+    pub after_limit: bool,
+}
+
+/// A usage limit whose reset time the provider gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub resets_at_ms: i64,
+    /// It failed the latest turn, and nothing [`crate::auto_continue`]
+    /// leaves a turn alone for has happened since.
+    pub continuable: bool,
+}
+
+impl Limit {
+    /// When the session stops waiting for it: at the reset, or once it is
+    /// too late for chasmd to continue the turn it failed.
+    fn over_ms(&self, auto_continue: bool) -> i64 {
+        match auto_continue && self.continuable {
+            true => crate::auto_continue::latest(self.resets_at_ms),
+            false => self.resets_at_ms,
+        }
+    }
 }
 
 impl Cause {
@@ -141,6 +170,12 @@ impl Cause {
 
     fn is_run_lost(&self) -> bool {
         matches!(self.attention.reason, AttentionReason::RunLost { .. })
+    }
+
+    /// Whether it is a turn a limit failed that is the user's to continue
+    /// after the reset.
+    fn is_limit_over(&self) -> bool {
+        self.after_limit && matches!(self.attention.reason, AttentionReason::RateLimited { .. })
     }
 }
 
@@ -208,6 +243,13 @@ impl SessionFacts {
                 TurnState::Idle {} => None,
             },
             clock: clock(live, at_ms),
+            limit: live.rate_limit_rejection.as_ref().and_then(|ep| {
+                Some(Limit {
+                    resets_at_ms: ep.resets_at_ms?,
+                    continuable: crate::auto_continue::failed(live, ep.run).is_some(),
+                })
+            }),
+            auto_continue: false,
         }
     }
 
@@ -292,6 +334,7 @@ impl SessionFacts {
                             cause_ms: *at_ms,
                         },
                         until_ms: None,
+                        after_limit: false,
                     },
                 );
             }
@@ -314,8 +357,18 @@ impl SessionFacts {
                         cause_ms: stop.at_ms,
                     },
                     until_ms: None,
+                    after_limit: false,
                 },
             );
+        }
+        if let (Some(limit), Some(ep)) = (&mut self.limit, &live.rate_limit_rejection) {
+            limit.continuable &= control.prompted_ms.is_none_or(|at| at < ep.since_ms)
+                && control.queued.is_empty()
+                && !control.stopped.contains(&ep.run);
+        }
+        // A prompt on its way goes on from the limit.
+        if !control.queued.is_empty() {
+            self.causes.retain(|c| !c.is_limit_over());
         }
         self.unseen = unseen(live.last_turn, control.seen);
         if let (Some(seen), Some(end)) = (control.seen, &live.last_turn_end)
@@ -359,7 +412,7 @@ impl SessionFacts {
             // As the turn's start will: the last turn's outcome goes.
             let ended = format!("turn:{session}:");
             self.causes
-                .retain(|c| !c.attention.cause_id.starts_with(&ended));
+                .retain(|c| !c.attention.cause_id.starts_with(&ended) && !c.is_limit_over());
             self.status = SessionStatus::Working {};
             self.completed = false;
             self.last_turn_failed = false;
@@ -386,27 +439,53 @@ impl SessionFacts {
 
     /// The session's effective attention at `now_ms`.
     pub fn effective_at(&self, now_ms: i64) -> Option<&EffectiveAttention> {
-        self.causes
-            .iter()
-            .find(|c| c.in_force_at(now_ms))
-            .map(|c| &c.attention)
+        self.in_force_at(now_ms).next()
+    }
+
+    /// Whether the session waits for its usage limit at `now_ms`.
+    fn limited_at(&self, now_ms: i64) -> bool {
+        (self.limit).is_some_and(|limit| now_ms < limit.over_ms(self.auto_continue))
+    }
+
+    /// The usage limit the session waits for at `now_ms`, if it does.
+    pub fn usage_limit_at(&self, now_ms: i64) -> Option<chasm_protocol::UsageLimit> {
+        let limit = self.limit.filter(|_| self.limited_at(now_ms))?;
+        Some(chasm_protocol::UsageLimit {
+            resets_at_ms: limit.resets_at_ms,
+            continues: self.auto_continue && limit.continuable,
+        })
     }
 
     /// The causes in force at `now_ms`, most pressing first.
     pub fn in_force_at(&self, now_ms: i64) -> impl Iterator<Item = &EffectiveAttention> {
+        let limited = self.limited_at(now_ms);
         self.causes
             .iter()
-            .filter(move |c| c.in_force_at(now_ms))
+            .filter(move |c| c.in_force_at(now_ms) && !(limited && c.after_limit))
             .map(|c| &c.attention)
     }
 
+    /// The urgent causes a snooze made at `now_ms` isn't to end for: those
+    /// in force and those that follow a limit it waits for.
+    pub fn snooze_baseline(&self, now_ms: i64) -> Vec<String> {
+        self.causes
+            .iter()
+            .filter(|c| c.in_force_at(now_ms) && c.attention.rank == AttentionRank::NeedsYou)
+            .map(|c| c.attention.cause_id.clone())
+            .collect()
+    }
+
     /// When the next cause in force at `now_ms` lapses, if one is known
-    /// to, whether or not another masks it.
+    /// to, whether or not another masks it, or the usage limit waited for
+    /// is over.
     pub fn next_lapse(&self, now_ms: i64) -> Option<i64> {
+        let limit = (self.limit.filter(|_| self.limited_at(now_ms)))
+            .map(|limit| limit.over_ms(self.auto_continue));
         self.causes
             .iter()
             .filter(|c| c.in_force_at(now_ms))
             .filter_map(|c| c.until_ms)
+            .chain(limit)
             .min()
     }
 
@@ -414,6 +493,7 @@ impl SessionFacts {
     pub fn same_state(&self, other: &Self) -> bool {
         self.status == other.status
             && self.causes == other.causes
+            && self.limit == other.limit
             && self.open_request == other.open_request
             && self.open_request_ids == other.open_request_ids
             && self.unseen == other.unseen
@@ -546,8 +626,9 @@ fn open_questions(live: &LiveState, control: &Control) -> Vec<chasm_model::Pendi
 }
 
 /// What in `live` could draw attention, most pressing first: open
-/// requests oldest first, a rate limit, a failed or lost run, a failed
-/// turn, unanswered inline questions, then an unread completion.
+/// requests oldest first, a usage limit left to the user, a failed or lost
+/// run, a failed turn, unanswered inline questions, then an unread
+/// completion.
 fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
     let cause = |reason: AttentionReason, cause_id: String, cause_ms: i64| Cause {
         attention: EffectiveAttention {
@@ -557,7 +638,11 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
             cause_ms,
         },
         until_ms: None,
+        after_limit: false,
     };
+    // The turn a limit of known reset failed waits for it.
+    let waits = (live.rate_limit_rejection.as_ref())
+        .is_some_and(|ep| crate::auto_continue::failed(live, ep.run).is_some());
     let mut causes: Vec<Cause> = live
         .open_requests
         .iter()
@@ -569,15 +654,17 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
             )
         })
         .collect();
-    if let Some(episode) = &live.rate_limit_rejection {
+    if let Some(episode) = &live.rate_limit_rejection
+        && (waits || episode.resets_at_ms.is_none())
+    {
         causes.push(Cause {
-            until_ms: episode.resets_at_ms,
+            after_limit: waits,
             ..cause(
                 AttentionReason::RateLimited {
                     resets_at_ms: episode.resets_at_ms,
                 },
                 format!("limit:{session}:{}:{}", episode.run, episode.offset),
-                episode.since_ms,
+                episode.resets_at_ms.unwrap_or(episode.since_ms),
             )
         });
     }
@@ -636,7 +723,10 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
             if matches!(end.outcome, TurnOutcome::Completed {}) {
                 completion = Some(turn);
             } else {
-                causes.push(turn);
+                causes.push(Cause {
+                    after_limit: waits,
+                    ..turn
+                });
             }
         }
     }
@@ -1791,7 +1881,7 @@ mod tests {
     use chasm_model::{
         InterruptReason, OpenRequest, RateLimitEpisode, Request, RequestId, RunSeq, TurnEnd, TurnId,
     };
-    use chasm_protocol::{AttentionRank, Draft, DraftRev};
+    use chasm_protocol::{Draft, DraftRev};
 
     use super::*;
 
@@ -2082,40 +2172,100 @@ mod tests {
     }
 
     #[test]
-    fn the_oldest_request_comes_first_then_a_rate_limit_until_it_resets() {
+    fn a_limit_is_waited_out_then_needs_the_user_unless_chasm_continues() {
         let s = session();
+        let run = RunSeq(1);
         let mut live = ended(TurnOutcome::Error {
-            message: "boom".into(),
+            message: "limit".into(),
         });
-        live.open_requests = vec![request("perm-1", 200), request("perm-2", 300)];
+        live.run = RunState::Running { run };
+        live.last_turn = Some(turn(1));
         live.rate_limit_rejection = Some(RateLimitEpisode {
-            run: RunSeq(1),
+            run,
             offset: 640,
-            since_ms: 150,
+            since_ms: 50,
             resets_at_ms: Some(1_000),
         });
-        let first = effective(&live, None, 0).unwrap();
+        let facts = |live: &LiveState, control: &Control, auto_continue| {
+            let mut facts = SessionFacts::from_live(&s, live, 0).with_control(&s, live, control);
+            facts.auto_continue = auto_continue;
+            facts
+        };
+        let waits = |continues| {
+            Some(chasm_protocol::UsageLimit {
+                resets_at_ms: 1_000,
+                continues,
+            })
+        };
+        let latest = crate::auto_continue::latest(1_000);
+
+        // A request comes first, whatever else holds.
+        let mut asking = live.clone();
+        asking.open_requests = vec![request("perm-1", 200), request("perm-2", 300)];
+        let first = facts(&asking, &control(None), true);
+        let first = first.effective_at(0).unwrap();
         assert_eq!(first.cause_id, format!("req:{s}:1:perm-1"));
-        assert_eq!(first.cause_ms, 200);
+
+        // Chasm doesn't continue it: the user's from the reset on, whether
+        // or not they saw it fail.
+        let prompted = Control {
+            prompted_ms: Some(60),
+            ..control(None)
+        };
+        for (control, auto_continue) in [
+            (control(None), false),
+            (control(Some(turn(1))), false),
+            (prompted, true),
+        ] {
+            let facts = facts(&live, &control, auto_continue);
+            assert_eq!(facts.effective_at(999), None);
+            assert_eq!(facts.usage_limit_at(999), waits(false));
+            assert_eq!(facts.next_lapse(999), Some(1_000));
+            let over = facts.effective_at(1_000).unwrap();
+            assert_eq!(over.rank, AttentionRank::NeedsYou);
+            assert_eq!(
+                over.reason,
+                AttentionReason::RateLimited {
+                    resets_at_ms: Some(1_000)
+                }
+            );
+            assert_eq!(over.cause_id, format!("limit:{s}:1:640"));
+            assert_eq!(over.cause_ms, 1_000);
+            assert_eq!(facts.usage_limit_at(1_000), None);
+            assert_eq!(facts.next_lapse(1_000), None);
+            // A snooze made while it waited isn't ended by the reset.
+            assert!(facts.snooze_baseline(0).contains(&over.cause_id));
+        }
+
+        // Chasm is to: nothing is asked between the reset and its prompt,
+        // unless that never comes.
+        let continued = facts(&live, &control(Some(turn(1))), true);
+        for now in [0, 1_000, latest - 1] {
+            assert_eq!(continued.effective_at(now), None);
+            assert_eq!(continued.usage_limit_at(now), waits(true));
+            assert_eq!(continued.next_lapse(now), Some(latest));
+        }
+        assert!(continued.effective_at(latest).is_some());
+
+        // A turn that completed leaves nothing to continue.
+        let mut done = live.clone();
+        done.last_turn_end.as_mut().unwrap().outcome = TurnOutcome::Completed {};
+        let done = facts(&done, &control(Some(turn(1))), true);
+        assert_eq!(done.usage_limit_at(999), waits(false));
+        assert_eq!(done.effective_at(999), None);
+        assert_eq!(done.effective_at(1_000), None);
+
+        // With no reset time there is nothing to wait for.
+        live.rate_limit_rejection.as_mut().unwrap().resets_at_ms = None;
+        let unknown = facts(&live, &control(None), true);
+        assert_eq!(unknown.usage_limit_at(0), None);
+        let unknown = unknown.effective_at(0).unwrap();
+        assert_eq!(unknown.rank, AttentionRank::NeedsYou);
         assert_eq!(
-            first.reason,
-            AttentionReason::Approval {
-                tool: "Bash".into()
-            }
+            unknown.reason,
+            AttentionReason::RateLimited { resets_at_ms: None }
         );
-
-        live.open_requests.clear();
-        let facts = SessionFacts::from_live(&s, &live, 0).with_control(&s, &live, &control(None));
-        let limited = facts.effective_at(999).unwrap();
-        assert_eq!(limited.cause_id, format!("limit:{s}:1:640"));
-        assert_eq!(limited.cause_ms, 150);
-        assert_eq!(facts.next_lapse(999), Some(1_000));
-
-        // At its reset time the failure beneath shows, as of its own time.
-        let failed = facts.effective_at(1_000).unwrap();
-        assert_eq!(failed.cause_id, format!("turn:{s}:1:1"));
-        assert_eq!(failed.cause_ms, 100);
-        assert_eq!(facts.next_lapse(1_000), None);
+        assert_eq!(unknown.cause_ms, 50);
     }
 
     #[test]

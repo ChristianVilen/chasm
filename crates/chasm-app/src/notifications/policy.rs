@@ -309,6 +309,7 @@ mod tests {
                 cause_id: cause_id.into(),
                 cause_ms: 1,
             }),
+            usage_limit: None,
             unseen: false,
             completed: false,
             last_turn_failed: false,

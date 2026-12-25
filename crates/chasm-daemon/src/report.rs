@@ -409,7 +409,7 @@ pub(crate) fn owed(
             session,
             what: What::Ended {
                 turn: end.turn,
-                outcome: end.outcome.clone(),
+                outcome: with_reset(live, &end.outcome, now_ms),
                 reply: turn.reply.as_ref().map(|(_, text)| text.clone()),
             },
             prompts,
@@ -431,6 +431,23 @@ pub(crate) fn owed(
         }
     }
     owed
+}
+
+/// `outcome`, a failure by a usage limit saying when the limit resets.
+fn with_reset(live: &LiveState, outcome: &TurnOutcome, now_ms: i64) -> TurnOutcome {
+    let reset = (live.rate_limit_rejection.as_ref())
+        .and_then(|ep| crate::auto_continue::failed(live, ep.run))
+        .map(|(_, reset)| reset)
+        .filter(|reset| now_ms < *reset);
+    match (outcome, reset) {
+        (TurnOutcome::Error { message }, Some(reset)) => TurnOutcome::Error {
+            message: format!(
+                "{message}\n\nThe usage limit resets {}.",
+                crate::schedule::local(reset, now_ms)
+            ),
+        },
+        _ => outcome.clone(),
+    }
 }
 
 /// What a request asks of the user, in a few words.
@@ -2075,5 +2092,39 @@ mod tests {
         };
         assert!(reports.offer(due, NOW + 1).is_empty());
         assert_eq!(reports.next(), None);
+    }
+
+    /// A turn a usage limit failed says when the limit resets, while that
+    /// is ahead.
+    #[test]
+    fn a_failure_by_a_limit_says_when_it_resets() {
+        let run = chasm_model::RunSeq(1);
+        let turn = TurnId { run, n: 1 };
+        let failed = TurnOutcome::Error {
+            message: "limit".into(),
+        };
+        let live = LiveState {
+            run: RunState::Running { run },
+            last_turn: Some(turn),
+            last_turn_end: Some(chasm_model::TurnEnd {
+                turn,
+                outcome: failed.clone(),
+                since_ms: 1,
+                at_ms: 3,
+            }),
+            rate_limit_rejection: Some(chasm_model::RateLimitEpisode {
+                run,
+                offset: 1,
+                since_ms: 2,
+                resets_at_ms: Some(NOW + 1),
+            }),
+            ..LiveState::default()
+        };
+        let TurnOutcome::Error { message } = with_reset(&live, &failed, NOW) else {
+            panic!("another outcome");
+        };
+        let reset = crate::schedule::local(NOW + 1, NOW);
+        assert_eq!(message, format!("limit\n\nThe usage limit resets {reset}."));
+        assert_eq!(with_reset(&live, &failed, NOW + 1), failed);
     }
 }

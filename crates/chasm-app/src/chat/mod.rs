@@ -43,7 +43,7 @@ mod foot;
 mod git_mention;
 mod glide;
 mod goal;
-mod heartbeats;
+pub(crate) mod heartbeats;
 mod interaction;
 mod kept;
 mod latch;

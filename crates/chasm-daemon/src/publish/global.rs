@@ -1648,7 +1648,9 @@ impl Actor {
         let now = now_ms();
         let entry = &self.sessions[&id];
         let worktree = self.worktree_of(&entry.real_cwd, &entry.profile);
+        let auto_continue = self.setup.settings.config().agents.auto_continue;
         let entry = self.sessions.get_mut(&id).expect("tracked");
+        entry.facts.auto_continue = auto_continue && !entry.disposition.set_aside();
         self.attention.reconcile(
             id,
             now,
@@ -1701,6 +1703,7 @@ impl Actor {
             status: entry.facts.status.clone(),
             clock: entry.facts.clock,
             effective_attention: entry.facts.effective_at(now).filter(|_| !quiet).cloned(),
+            usage_limit: entry.facts.usage_limit_at(now).filter(|_| !quiet),
             unseen: entry.facts.unseen,
             completed: entry.facts.completed,
             last_turn_failed: entry.facts.last_turn_failed,
@@ -1871,6 +1874,10 @@ impl Actor {
                 }
                 // Its profile's defaults may have changed.
                 Ok(_) if self.sessions[&id].facts.status == (SessionStatus::New {}) => {
+                    let _ = self.summarize(id);
+                }
+                // `agents.auto_continue` may have changed.
+                Ok(_) if self.sessions[&id].facts.limit.is_some() => {
                     let _ = self.summarize(id);
                 }
                 Ok(_) => {}

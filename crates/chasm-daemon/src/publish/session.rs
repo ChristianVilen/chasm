@@ -1233,6 +1233,7 @@ impl SessionPub {
                             - chasm_protocol::secret::WAIT_SECS as i64 * 1000,
                     },
                     until_ms: Some(pending.deadline_ms),
+                    after_limit: false,
                 },
             );
         }

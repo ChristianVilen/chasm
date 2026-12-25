@@ -14,6 +14,8 @@ pub struct Control {
     /// written: it is on its way to start a turn until one starts after
     /// the turn it waits behind ([`crate::scheduler::in_flight`]).
     pub sent: Option<Sent>,
+    /// When its latest prompt was queued, whoever sent it.
+    pub prompted_ms: Option<i64>,
     /// The scheduler holds its queued prompts, as while a merge rewrites
     /// its checkout ([`crate::scheduler`]). Not durable: chasmd's own
     /// scheduler says so, not the database.
@@ -290,6 +292,9 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         queued,
         unwritten,
         sent,
+        prompted_ms: db
+            .prepare_cached("SELECT MAX(queued_at) FROM prompts WHERE session_id = ?1")?
+            .query_row([session], |r| r.get(0))?,
         held: false,
         stash: stash(db, session)?,
         seen: seen(db, session)?,
@@ -425,6 +430,13 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
         c.sent = sent_at(r)?;
         Ok(())
     })?;
+    each(
+        "SELECT session_id, MAX(queued_at) FROM prompts GROUP BY session_id",
+        &mut |c, r| {
+            c.prompted_ms = r.get(1)?;
+            Ok(())
+        },
+    )?;
     each(
         "SELECT session_id, run, turn FROM seen_marks",
         &mut |c, r| {

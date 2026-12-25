@@ -20,7 +20,8 @@ use crate::fold::{self, Beat, Entry};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Working,
-    /// Waits on an answer, or for the user to act on a failure.
+    /// Waits on an answer, for the user to act on a failure, or for a usage
+    /// limit to reset: it won't go on now, which whoever waits on it hears.
     NeedsYou,
     Idle,
     /// Its run failed or was lost.
@@ -53,6 +54,7 @@ impl State {
                 | AttentionReason::SetupStopped { .. } => Self::Failed,
                 _ => Self::NeedsYou,
             },
+            _ if s.usage_limit.is_some() => Self::NeedsYou,
             _ => Self::Idle,
         }
     }
@@ -79,12 +81,22 @@ pub fn status(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> String {
             None => "working".to_owned(),
         },
         State::NeedsYou => match &s.effective_attention {
-            Some(cause) => format!("needs you: {}", reason(&cause.reason)),
-            None => "needs you".to_owned(),
+            Some(cause) if cause.rank == AttentionRank::NeedsYou => {
+                format!("needs you: {}", reason(&cause.reason, now_ms))
+            }
+            _ => match s.usage_limit {
+                Some(limit) => {
+                    format!(
+                        "needs you: {}",
+                        usage_limit(Some(limit.resets_at_ms), now_ms)
+                    )
+                }
+                None => "needs you".to_owned(),
+            },
         },
         State::Failed => match (&s.status, &s.effective_attention) {
             (SessionStatus::Failed { message }, _) => format!("failed: {}", one_line(message, 60)),
-            (_, Some(cause)) => format!("failed: {}", reason(&cause.reason)),
+            (_, Some(cause)) => format!("failed: {}", reason(&cause.reason, now_ms)),
             _ => "failed".to_owned(),
         },
         State::Idle if s.status == (SessionStatus::New {}) => "new".to_owned(),
@@ -95,13 +107,13 @@ pub fn status(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> String {
 }
 
 /// A cause that needs the user, in a few words.
-fn reason(reason: &AttentionReason) -> String {
+fn reason(reason: &AttentionReason, now_ms: i64) -> String {
     match reason {
         AttentionReason::Approval { tool } => format!("approval ({tool})"),
         AttentionReason::Secret {} => "secret requested".to_owned(),
         AttentionReason::Question {} => "question".to_owned(),
         AttentionReason::UnsupportedRequest { subtype } => format!("request ({subtype})"),
-        AttentionReason::RateLimited { .. } => "rate limited".to_owned(),
+        AttentionReason::RateLimited { resets_at_ms } => usage_limit(*resets_at_ms, now_ms),
         AttentionReason::TurnFailed { message } => {
             format!("turn failed: {}", one_line(message, 60))
         }
@@ -115,6 +127,20 @@ fn reason(reason: &AttentionReason) -> String {
         }
         AttentionReason::SetupStopped { message: None } => "worktree setup interrupted".to_owned(),
         AttentionReason::TurnCompleted {} => "done".to_owned(),
+    }
+}
+
+/// A usage limit, with when it resets if that is known.
+fn usage_limit(resets_at_ms: Option<i64>, now_ms: i64) -> String {
+    match resets_at_ms {
+        Some(at) => {
+            let verb = if at > now_ms { "resets" } else { "reset" };
+            format!(
+                "usage limit, {verb} {}",
+                super::heartbeat::clock(at, now_ms)
+            )
+        }
+        None => "usage limit".to_owned(),
     }
 }
 
@@ -822,5 +848,20 @@ mod tests {
         let mut alone = String::new();
         turn_items(&mut alone, &[&items[1]], false);
         assert!(alone.ends_with("(no reply yet)\n"), "{alone}");
+    }
+
+    #[test]
+    fn a_usage_limit_says_when_it_resets() {
+        let now = 1_800_000_000_000;
+        let at = now + 2 * 86_400_000;
+        assert_eq!(
+            usage_limit(Some(at), now),
+            format!(
+                "usage limit, resets {}",
+                super::super::heartbeat::clock(at, now)
+            )
+        );
+        assert!(usage_limit(Some(now - 1), now).starts_with("usage limit, reset "));
+        assert_eq!(usage_limit(None, now), "usage limit");
     }
 }

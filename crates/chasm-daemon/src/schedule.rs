@@ -990,7 +990,7 @@ pub(crate) fn remove(tx: &Connection, session: &str, id: &str, now: i64) -> rusq
 
 /// Wall-clock `ms` in the Mac's local zone, as `HH:MM`, with the date when
 /// it isn't today.
-fn local(ms: i64, now: i64) -> String {
+pub(crate) fn local(ms: i64, now: i64) -> String {
     let at = |ms| -> Option<DateTime<Local>> { Local.timestamp_millis_opt(ms).single() };
     match (at(ms), at(now)) {
         (Some(t), Some(n)) if t.date_naive() == n.date_naive() => t.format("%H:%M").to_string(),

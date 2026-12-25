@@ -11,6 +11,8 @@ use chasm_protocol::{
     WorktreeRef,
 };
 
+use crate::sidebar::limit::Limit;
+
 /// A worktree of the session's project, as a new worktree's menu lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ProjectWorktree {
@@ -51,6 +53,8 @@ pub(super) struct Facts {
     pub run_approvals: Option<ApprovalMode>,
     /// Its first run hasn't started, so its harness can still change.
     pub blank: bool,
+    /// The usage limit it waits out or that needs the user.
+    pub limit: Option<Limit>,
     /// The session it is a side chat of, if it is one.
     pub side_chat_of: Option<SessionId>,
     /// Whether chasmd can start each harness's agents in its profile.
@@ -205,6 +209,7 @@ impl Facts {
             defaults: s.defaults.clone().unwrap_or_default(),
             run_approvals: s.run_approvals,
             blank: s.status == SessionStatus::New {},
+            limit: Limit::of_summary(s),
             side_chat_of: s.side_chat_of,
             harnesses: daemon,
             other_account,

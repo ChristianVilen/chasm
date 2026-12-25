@@ -545,6 +545,7 @@ impl Scene {
             }),
             effective_attention: None,
             disposition: None,
+            usage_limit: None,
             unseen: false,
             completed: false,
             last_turn_failed: false,

@@ -223,7 +223,7 @@ fn millis(d: Duration) -> Result<u64> {
 }
 
 /// `ms` as the local `HH:MM`, with the date when it isn't today.
-fn clock(ms: i64, now: i64) -> String {
+pub(super) fn clock(ms: i64, now: i64) -> String {
     let at = |ms| Local.timestamp_millis_opt(ms).single();
     match (at(ms), at(now)) {
         (Some(t), Some(n)) if t.date_naive() == n.date_naive() => t.format("%H:%M").to_string(),

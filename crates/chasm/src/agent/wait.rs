@@ -619,6 +619,7 @@ mod tests {
             status,
             clock: None,
             effective_attention: None,
+            usage_limit: None,
             unseen: false,
             completed: false,
             last_turn_failed: false,
@@ -723,6 +724,25 @@ mod tests {
                 Some(Outcome::Done)
             );
         }
+    }
+
+    /// An agent waiting out a usage limit won't go on now, which ends a
+    /// wait on it though the user has nothing to do.
+    #[test]
+    fn a_usage_limit_ends_a_wait_as_needing_the_user() {
+        let action: ActionId = ACTION.parse().unwrap();
+        let mut limited = summary(SessionStatus::Idle {});
+        limited.last_turn_failed = true;
+        limited.usage_limit = Some(chasm_protocol::UsageLimit {
+            resets_at_ms: 1,
+            continues: true,
+        });
+        let live = live(TurnState::Idle {}, Some(turn(2)));
+        assert_eq!(idle_outcome(&limited, &live), Some(Outcome::NeedsYou));
+        assert_eq!(
+            fenced_outcome(&limited, &live, action, Some(Some(turn(2)))),
+            Some(Outcome::NeedsYou)
+        );
     }
 
     #[test]

@@ -62,8 +62,8 @@ use chasm_model::{
 };
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
-    ActResult, Action, AttentionRank, BusyReason, Created, Draft, DraftRev, ProjectId, QueuePlace,
-    QueuedPrompt, Rejection, SendMode, ServerMsg, SnoozeUntil, StashedDraft, WorktreeRef,
+    ActResult, Action, BusyReason, Created, Draft, DraftRev, ProjectId, QueuePlace, QueuedPrompt,
+    Rejection, SendMode, ServerMsg, SnoozeUntil, StashedDraft, WorktreeRef,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};

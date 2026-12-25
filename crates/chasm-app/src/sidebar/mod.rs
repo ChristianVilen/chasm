@@ -9,6 +9,7 @@ mod emoji;
 pub mod focus;
 pub mod folds;
 mod headings;
+pub(crate) mod limit;
 mod lines;
 pub mod menu;
 pub mod merge;
@@ -2316,6 +2317,9 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
             AttentionReason::TurnCompleted {} => (Icon::StatusDone, GlyphTone::Done),
         };
     }
+    if row.waited_limit().is_some() {
+        return (Icon::StatusLimited, GlyphTone::Soft);
+    }
     if row.last_turn_failed {
         return (Icon::StatusFailed, GlyphTone::Fail);
     }
@@ -2708,7 +2712,11 @@ pub fn status_label(
         };
     }
     let fixed = |label: &str, color| (label.to_owned(), color);
+    let limited = |limit: limit::Limit| (limit.label(now_ms()), limit.color());
+    // One with an unread turn shows that by its glyph and waits all the same.
+    let lifecycle = || row.waited_limit().map_or_else(lifecycle, limited);
     let (label, color) = match cause {
+        None if row.waited_limit().is_some() => lifecycle(),
         None if row.last_turn_failed => fixed("Last turn failed", style::fail()),
         None => lifecycle(),
         Some(cause) => match &cause.reason {
@@ -2720,13 +2728,7 @@ pub fn status_label(
             AttentionReason::Question {} => fixed("Waiting for your answer", style::ask()),
             AttentionReason::UnsupportedRequest { .. } => fixed("Waiting for input", style::ask()),
             AttentionReason::RateLimited { resets_at_ms } => {
-                let at =
-                    resets_at_ms.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
-                let label = match at {
-                    Some(at) => format!("Usage limit · resets at {}", at.format("%-H:%M")),
-                    None => "Usage limit".into(),
-                };
-                return StatusLabel::plain(glyph, label, style::wait());
+                limited(limit::Limit::needing(*resets_at_ms))
             }
             AttentionReason::TurnFailed { .. } => fixed("Last turn failed", style::fail()),
             AttentionReason::SpawnFailed { .. } => fixed("Couldn't start the agent", style::fail()),
@@ -2748,8 +2750,12 @@ pub fn status_label(
     StatusLabel::plain(glyph, label, color)
 }
 
-/// What an agent that needs the user waits on, in one line.
+/// What holds an agent up, in one line: what it needs of the user, else
+/// the usage limit it waits for.
 pub(crate) fn detail(row: &AgentRow) -> Option<String> {
+    if let Some(limit) = row.waited_limit() {
+        return Some(limit.label(now_ms()));
+    }
     let cause = row.effective.as_ref().filter(|_| row.needs_attention())?;
     let request = || {
         row.open_request
@@ -2766,10 +2772,7 @@ pub(crate) fn detail(row: &AgentRow) -> Option<String> {
             request().unwrap_or_else(|| format!("Waits on {subtype}"))
         }
         AttentionReason::RateLimited { resets_at_ms } => {
-            match resets_at_ms.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single()) {
-                Some(at) => format!("Usage limit · resets {}", at.format("%-H:%M")),
-                None => "Usage limit".into(),
-            }
+            limit::Limit::needing(*resets_at_ms).label(now_ms())
         }
         AttentionReason::SetupStopped { message: None } => "Setup interrupted".into(),
         AttentionReason::TurnFailed { message }
@@ -3295,6 +3298,61 @@ mod tests {
         assert!((drawn(1.57, 1000.) - 400.).abs() < 0.01);
         // ...and is never drawn narrower than at the design's size.
         assert!((drawn(1.57, 700.) - WIDTH).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_limit_waited_out_shows_quietly_until_it_needs_the_user() {
+        let reset = super::now_ms() + 3 * 86_400_000;
+        let mut row = super::menu::tests::row(SessionStatus::Idle {});
+        row.last_turn_failed = true;
+        row.usage_limit = Some(chasm_protocol::UsageLimit {
+            resets_at_ms: reset,
+            continues: true,
+        });
+        let says = format!(
+            "Usage limit · resets {}",
+            crate::chat::heartbeats::clock(reset, super::now_ms())
+        );
+        assert!(!row.needs_attention());
+        assert_eq!(
+            agent_glyph(Some(&row)),
+            (Icon::StatusLimited, style::soft())
+        );
+        let label = status_label(Some(&row), true, None);
+        assert_eq!((label.text, label.color), (says.clone(), style::soft()));
+        assert_eq!(super::detail(&row), Some(says.clone()));
+
+        // An unread turn keeps its glyph; the header says what it waits for.
+        let mut unread = row.clone();
+        unread.last_turn_failed = false;
+        unread.effective = Some(EffectiveAttention {
+            rank: AttentionRank::FinishedUnread,
+            reason: AttentionReason::TurnCompleted {},
+            cause_id: "turn".into(),
+            cause_ms: 1,
+        });
+        assert_eq!(agent_glyph(Some(&unread)).0, Icon::StatusDone);
+        assert_eq!(status_label(Some(&unread), true, None).text, says);
+
+        // Left to the user, it says what to do.
+        row.usage_limit = None;
+        row.needs_you = true;
+        row.effective = Some(EffectiveAttention {
+            rank: AttentionRank::NeedsYou,
+            reason: AttentionReason::RateLimited {
+                resets_at_ms: Some(1),
+            },
+            cause_id: "limit".into(),
+            cause_ms: 1,
+        });
+        assert_eq!(
+            agent_glyph(Some(&row)),
+            (Icon::StatusLimited, style::wait())
+        );
+        let label = status_label(Some(&row), true, None);
+        assert_eq!(label.color, style::wait());
+        assert_eq!(label.text, "Usage limit reset · send a message to continue");
+        assert_eq!(super::detail(&row), Some(label.text));
     }
 
     #[test]

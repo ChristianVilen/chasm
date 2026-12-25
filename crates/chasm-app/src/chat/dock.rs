@@ -33,6 +33,7 @@ use crate::actions::prompts::needs_recovery;
 use crate::actions::{Actions, Busy};
 use crate::app_window::key_contexts;
 use crate::icons::{Icon, icon};
+use crate::sidebar::limit::Limit;
 use crate::sidebar::model::still_to_move;
 use crate::style;
 use crate::style::Typed as _;
@@ -76,20 +77,26 @@ fn retry_status(wait: &chasm_model::RetryWait, now: i64) -> (String, Option<i64>
     (retry_text(&wait.retry, "Retrying", remaining), next)
 }
 
-/// The provider reports a reset. Whether chasmd can continue the turn
-/// afterwards depends on its settings and the session at that time.
-fn rate_limit_status(state: &LiveState, now: i64) -> Option<(String, Option<i64>)> {
+/// The usage limit the line above the composer tells of, and when that
+/// changes: as the `Index` has it (`indexed`), which knows whether chasmd
+/// continues the session, else as `state` does.
+fn usage_limit(
+    state: &LiveState,
+    indexed: Option<Limit>,
+    now: i64,
+) -> Option<(Limit, Option<i64>)> {
     let episode = state.rate_limit_rejection.as_ref()?;
-    if !episode.active_at(now) {
-        return None;
-    }
-    if let Some(reset) = episode.resets_at_ms {
-        let at = super::heartbeats::clock(reset, now);
-        if !at.is_empty() {
-            return Some((format!("Rate limited · resets {at}"), Some(reset)));
-        }
-    }
-    Some(("Rate limited".into(), None))
+    let limit = indexed.or_else(|| {
+        episode.active_at(now).then_some(Limit {
+            resets_at_ms: episode.resets_at_ms,
+            continues: false,
+            needs_you: episode.resets_at_ms.is_none(),
+        })
+    })?;
+    // One too far off to have a date never comes.
+    let next = (limit.resets_at_ms)
+        .filter(|&at| at > now && !super::heartbeats::clock(at, now).is_empty());
+    Some((limit, next))
 }
 
 /// The options picked for each question of an open `Question` request.
@@ -235,9 +242,16 @@ impl ChatView {
         let state = self.live_ref(cx).map(|l| &l.state);
         let retry = state.and_then(|s| s.provider_retry.as_ref());
         let retrying = retry.is_some();
-        let Some((label, next)) = retry
-            .map(|wait| retry_status(wait, now))
-            .or_else(|| state.and_then(|s| rate_limit_status(s, now)))
+        let indexed = self.facts.as_ref().and_then(|f| f.limit);
+        let Some((label, next, color)) = retry
+            .map(|wait| {
+                let (label, next) = retry_status(wait, now);
+                (label, next, style::wait())
+            })
+            .or_else(|| {
+                let (limit, next) = usage_limit(state?, indexed, now)?;
+                Some((limit.sentence(now), next, limit.color()))
+            })
         else {
             self.provider_wait_timer = None;
             return None;
@@ -276,12 +290,12 @@ impl ChatView {
                         .items_center()
                         .gap(style::space::S6)
                         .ty(style::ty::LABEL)
-                        .text_color(style::wait())
+                        .text_color(color)
                         .child(if retrying {
-                            ui::spinner(style::icon::I13, style::wait())
+                            ui::spinner(style::icon::I13, color)
                         } else {
                             icon(Icon::StatusLimited, style::icon::I13)
-                                .text_color(style::wait())
+                                .text_color(color)
                                 .into_any_element()
                         })
                         .child(div().min_w_0().truncate().child(label)),
@@ -3230,7 +3244,7 @@ mod rate_limit_tests {
     }
 
     #[test]
-    fn rate_limit_shows_the_reset_without_promising_auto_continue() {
+    fn the_usage_limit_line_promises_to_continue_only_as_the_index_says() {
         let at = |day| {
             Local
                 .with_ymd_and_hms(2026, 12, day, 14, 30, 0)
@@ -3240,21 +3254,43 @@ mod rate_limit_tests {
         let now = at(11);
         let reset = at(12);
         let state = limited(now, Some(reset));
+        let line = |state: &LiveState, indexed, now| {
+            usage_limit(state, indexed, now).map(|(l, next)| (l.sentence(now), next))
+        };
         assert_eq!(
-            rate_limit_status(&state, now),
-            Some(("Rate limited · resets Dec 12 14:30".into(), Some(reset)))
+            line(&state, None, now),
+            Some(("Usage limit · resets Dec 12 14:30".into(), Some(reset)))
         );
         assert_eq!(
-            rate_limit_status(&state, reset - 1),
-            Some(("Rate limited · resets 14:30".into(), Some(reset)))
+            line(&state, None, reset - 1),
+            Some(("Usage limit · resets 14:30".into(), Some(reset)))
         );
-        assert_eq!(rate_limit_status(&state, reset), None);
+        assert_eq!(line(&state, None, reset), None);
         for unknown in [None, Some(i64::MAX)] {
             assert_eq!(
-                rate_limit_status(&limited(now, unknown), now),
-                Some(("Rate limited".into(), None))
+                line(&limited(now, unknown), None, now),
+                Some(("Usage limit".into(), None))
             );
         }
+        let continues = Limit {
+            resets_at_ms: Some(reset),
+            continues: true,
+            needs_you: false,
+        };
+        assert_eq!(
+            line(&state, Some(continues), reset - 1),
+            Some((
+                "Usage limit · resets 14:30, then continues by itself".into(),
+                Some(reset)
+            ))
+        );
+        assert_eq!(
+            line(&state, Some(Limit::needing(Some(reset))), reset),
+            Some((
+                "Usage limit reset · send a message to continue".into(),
+                None
+            ))
+        );
     }
 
     #[gpui::test]

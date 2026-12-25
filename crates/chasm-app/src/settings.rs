@@ -156,8 +156,8 @@ const AGENTS: &[Group] = &[
             ),
             row(
                 "agents.auto_continue",
-                "Continue after a rate limit",
-                "When a rate limit ends a turn, send a short prompt to go on once the limit resets.",
+                "Continue after a usage limit",
+                "When a usage limit ends a turn, send a short prompt to go on once the limit resets.",
                 SWITCH,
             ),
             row(

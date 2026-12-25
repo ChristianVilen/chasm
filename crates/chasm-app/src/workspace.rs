@@ -1022,6 +1022,7 @@ mod tests {
             }),
             disposition: None,
             stop: None,
+            usage_limit: None,
             unseen: false,
             completed: false,
             last_turn_failed: false,

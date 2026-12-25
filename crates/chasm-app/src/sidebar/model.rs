@@ -13,8 +13,8 @@ use chasm_model::{ActionId, ApprovalMode, Harness, RunSeq, SessionId, TerminalId
 use chasm_protocol::{
     AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProfileRow,
     ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionStatus, SessionSummary,
-    SubagentSummary, TerminalKind, TerminalLifecycle, TerminalRow, TurnClock, WorktreeOpRow,
-    WorktreeRef, WorktreeRow,
+    SubagentSummary, TerminalKind, TerminalLifecycle, TerminalRow, TurnClock, UsageLimit,
+    WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 
 use crate::paths::basename;
@@ -476,6 +476,8 @@ pub struct AgentRow {
     pub needs_you: bool,
     /// What it needs from the user, if anything; `None` while snoozed.
     pub effective: Option<EffectiveAttention>,
+    /// The usage limit it waits out, which asks nothing of the user.
+    pub usage_limit: Option<UsageLimit>,
     pub disposition: Option<Disposition>,
     /// A stop of its run chasmd hasn't seen through yet.
     pub stop: Option<RunStop>,
@@ -558,6 +560,7 @@ impl AgentRow {
                 .as_ref()
                 .is_some_and(|a| a.rank == AttentionRank::NeedsYou),
             effective: s.effective_attention.clone(),
+            usage_limit: s.usage_limit,
             disposition: s.disposition.clone(),
             stop: s.stop.clone(),
             draft: s
@@ -583,6 +586,17 @@ impl AgentRow {
     /// isn't set aside.
     pub fn needs_attention(&self) -> bool {
         self.disposition.is_none() && self.effective.is_some()
+    }
+
+    /// The usage limit it waits out with nothing else going on in it; an
+    /// unread turn aside, nothing it needs of the user either.
+    pub(crate) fn waited_limit(&self) -> Option<super::limit::Limit> {
+        let resting = self.disposition.is_none()
+            && !self.needs_you
+            && self.status == (SessionStatus::Idle {})
+            && self.queued == 0
+            && self.subagents.is_empty();
+        super::limit::Limit::of(None, self.usage_limit.filter(|_| resting))
     }
 
     pub fn snoozed(&self) -> bool {
@@ -1365,6 +1379,7 @@ pub(crate) mod tests {
             effective_attention: None,
             disposition: None,
             stop: None,
+            usage_limit: None,
             unseen: false,
             completed: false,
             last_turn_failed: false,

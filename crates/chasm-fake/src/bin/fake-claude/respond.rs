@@ -21,7 +21,8 @@
 //!   answer.
 //! - `form`: asks three `AskUserQuestion` questions at once, the second
 //!   taking any number of answers, and waits for the answers.
-//! - `rate-limit`: is rejected by the rate limit and fails.
+//! - `rate-limit [MINUTES]`: is rejected by the rate limit, which resets in
+//!   that many minutes (60), and fails.
 //! - `fail`: fails with an API error.
 //! - `done`: completes with a short reply.
 //! - `interrupt`: ends interrupted, as when the user stops it elsewhere.
@@ -899,11 +900,14 @@ impl<W: Write> Agent<'_, W> {
                 self.request(tool, "AskUserQuestion", input);
             }
             "rate-limit" => {
+                let minutes = (text.split_whitespace().nth(1))
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .unwrap_or(60);
                 let resets = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap()
                     .as_secs()
-                    + 3600;
+                    + minutes * 60;
                 self.emit(json!({
                     "type": "rate_limit_event",
                     "rate_limit_info": {"status": "rejected", "resetsAt": resets,

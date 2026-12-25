@@ -140,7 +140,7 @@ fn ms(d: Duration) -> i64 {
 
 /// The rejection episode of run `run` that failed its latest turn, with a
 /// known reset, if one did; `run` still running and waiting for a prompt.
-fn failed(live: &LiveState, run: RunSeq) -> Option<(&RateLimitEpisode, i64)> {
+pub(crate) fn failed(live: &LiveState, run: RunSeq) -> Option<(&RateLimitEpisode, i64)> {
     let ep = live.rate_limit_rejection.as_ref()?;
     let reset = ep.resets_at_ms?;
     if ep.run != run
@@ -162,14 +162,20 @@ fn failed(live: &LiveState, run: RunSeq) -> Option<(&RateLimitEpisode, i64)> {
 /// continued at `now`, if one is.
 fn due(live: &LiveState, run: RunSeq, now: i64) -> Option<&RateLimitEpisode> {
     let (ep, reset) = failed(live, run)?;
-    let window = reset.saturating_add(ms(SLACK))..reset.saturating_add(ms(MAX_LATE));
+    let window = reset.saturating_add(ms(SLACK))..latest(reset);
     window.contains(&now).then_some(ep)
 }
 
 /// Whether run `run` waits at `now` for chasm to continue the turn its
 /// rate limit failed, before or once that is due.
 pub(crate) fn pending(live: &LiveState, run: RunSeq, now: i64) -> bool {
-    failed(live, run).is_some_and(|(_, reset)| now < reset.saturating_add(ms(MAX_LATE)))
+    failed(live, run).is_some_and(|(_, reset)| now < latest(reset))
+}
+
+/// Until when a turn its rate limit failed, resetting at `reset`, may
+/// still be continued.
+pub(crate) fn latest(reset: i64) -> i64 {
+    reset.saturating_add(ms(MAX_LATE))
 }
 
 /// One pass: continues the first session due, unless one was continued less

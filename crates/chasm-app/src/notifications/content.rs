@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use chasm_protocol::{AttentionReason, Key, PeekPreview, Row, SessionSummary};
 use chasm_ui::notify::Content;
 
+use crate::sidebar::limit::Limit;
+
 /// Characters of a title at most.
 const TITLE_CHARS: usize = 80;
 /// Characters of a body at most: about two lines of a banner.
@@ -87,7 +89,9 @@ fn body(row: &SessionSummary, reason: &AttentionReason, preview: Option<&PeekPre
         AttentionReason::UnsupportedRequest { subtype } => {
             with("Needs you in Chasm", Some(&format!("{subtype} request")))
         }
-        AttentionReason::RateLimited { .. } => "Hit a rate limit".to_owned(),
+        AttentionReason::RateLimited { resets_at_ms } => {
+            Limit::needing(*resets_at_ms).label(crate::sidebar::now_ms())
+        }
         AttentionReason::TurnFailed { message } => {
             let label = crate::chat::error_label::error_label(message);
             with("Turn failed", Some(label.as_deref().unwrap_or(message)))
@@ -193,6 +197,7 @@ mod tests {
                 cause_id: "c".into(),
                 cause_ms: 1,
             }),
+            usage_limit: None,
             unseen: false,
             completed: false,
             last_turn_failed: false,
@@ -394,7 +399,13 @@ mod tests {
             ),
             (
                 AttentionReason::RateLimited { resets_at_ms: None },
-                "Hit a rate limit",
+                "Usage limit",
+            ),
+            (
+                AttentionReason::RateLimited {
+                    resets_at_ms: Some(1),
+                },
+                "Usage limit reset · send a message to continue",
             ),
             (
                 AttentionReason::SignedOut {},

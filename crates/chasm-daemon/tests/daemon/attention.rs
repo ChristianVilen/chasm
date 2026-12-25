@@ -175,20 +175,21 @@ fn the_index_shows_each_cause_live_after_restart_and_without_a_cache() {
         s.status == (SessionStatus::Idle {}) && s.effective_attention.is_none()
     });
 
-    // A rejection outranks the failed turn it caused.
+    // A rejection of known reset is waited out: neither it nor the failed
+    // turn it caused asks anything of the user. The turn before this one
+    // was interrupted, and chasm continues this one.
     live.sent(&a, &user(3, "three"));
     let limited = row(&mut app, handle, sa, "the rate limit", |s| {
-        s.status == (SessionStatus::Idle {})
-            && matches!(reason(s), Some(AttentionReason::RateLimited { .. }))
+        s.status == (SessionStatus::Idle {}) && s.usage_limit.is_some() && s.last_turn_failed
     });
-    let limited = limited.effective_attention.unwrap();
+    assert_eq!(limited.effective_attention, None);
     assert_eq!(
-        limited.reason,
-        AttentionReason::RateLimited {
-            resets_at_ms: Some(RESETS_AT * 1000)
-        }
+        limited.usage_limit,
+        Some(chasm_protocol::UsageLimit {
+            resets_at_ms: RESETS_AT * 1000,
+            continues: true,
+        })
     );
-    assert!(limited.cause_id.starts_with(&format!("limit:{sa}:")));
 
     // Allowed again, the turn stops at an approval.
     live.sent(&a, &user(4, "four"));
@@ -469,9 +470,7 @@ fn each_parked_cause_is_the_same_after_restart_and_without_a_cache() {
         ),
         (
             one_turn(&[rate_limit("rejected"), success.clone(), hang.clone()]),
-            Some(AttentionReason::RateLimited {
-                resets_at_ms: Some(RESETS_AT * 1000),
-            }),
+            Some(AttentionReason::TurnCompleted {}),
         ),
         (
             one_turn(&[tool, request, hang]),

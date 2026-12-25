@@ -488,6 +488,7 @@ mod tests {
             status: SessionStatus::Idle {},
             clock: None,
             effective_attention: None,
+            usage_limit: None,
             unseen: false,
             completed: false,
             last_turn_failed: false,

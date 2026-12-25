@@ -146,6 +146,7 @@ mod tests {
             completed: false,
             last_turn_failed: false,
             needs_you: rank == Some(AttentionRank::NeedsYou),
+            usage_limit: None,
             effective: rank.map(|rank| EffectiveAttention {
                 rank,
                 reason: AttentionReason::Question {},

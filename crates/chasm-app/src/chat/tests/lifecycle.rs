@@ -45,6 +45,7 @@ fn a_new_model_name_is_told_once(cx: &mut TestAppContext) {
                 effort: None,
                 defaults: Default::default(),
                 blank: false,
+                limit: None,
                 side_chat_of: None,
                 harnesses: Vec::new(),
                 other_account: None,

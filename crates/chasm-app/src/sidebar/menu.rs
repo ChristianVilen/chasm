@@ -2101,6 +2101,7 @@ pub(crate) mod tests {
             last_turn_failed: false,
             needs_you: false,
             effective: None,
+            usage_limit: None,
             disposition: None,
             stop: None,
             draft: false,

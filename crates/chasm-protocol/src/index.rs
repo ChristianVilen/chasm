@@ -135,6 +135,11 @@ pub struct SessionSummary {
     /// draft and the queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_attention: Option<EffectiveAttention>,
+    /// The usage limit the session waits out, which asks nothing of the
+    /// user; [`Self::effective_attention`] may hold another cause beside it.
+    /// `None` for one set aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_limit: Option<UsageLimit>,
     /// Activity the user hasn't seen.
     #[serde(default)]
     pub unseen: bool,
@@ -282,6 +287,16 @@ pub enum SessionStatus {
     },
 }
 
+/// A provider's usage limit a session waits out: until its reset, and past
+/// it while chasmd is about to continue the turn the limit failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimit {
+    pub resets_at_ms: i64,
+    /// chasmd continues the turn the limit failed once it resets.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continues: bool,
+}
+
 /// A session's most pressing outstanding cause. Within a session, the
 /// oldest open request comes first, then a rate limit, a lost or failed
 /// run, an unseen failure, inline questions and an unread completion.
@@ -315,7 +330,10 @@ pub enum AttentionReason {
     Question {},
     /// A request chasm can't answer for the user.
     UnsupportedRequest { subtype: String },
-    /// The provider rejects requests until its limit resets.
+    /// The provider's usage limit stopped the session, and it is the
+    /// user's to go on: the provider gave no reset time, or the reset has
+    /// passed and chasmd doesn't continue the turn the limit failed. One
+    /// that is waited out is a [`SessionSummary::usage_limit`].
     RateLimited {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resets_at_ms: Option<i64>,

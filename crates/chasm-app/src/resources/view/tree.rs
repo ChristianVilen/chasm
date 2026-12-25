@@ -240,6 +240,7 @@ impl Tree<'_> {
                 && let Some(a) = self.shown.model.agent(session)
                 && a.disposition.is_none()
                 && !a.needs_you
+                && a.usage_limit.is_none()
                 && resources::stop_blocker(a, Some(s)).is_none()
                 && let Some(rt) = jobs.iter().find(|j| j.role == JobRole::Runtime {})
             {

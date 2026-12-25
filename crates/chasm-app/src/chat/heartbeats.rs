@@ -136,7 +136,7 @@ fn waits_for(live: &LiveState, now: i64) -> &'static str {
         .and_then(|e| e.resets_at_ms)
         .is_some_and(|reset| reset > now)
     {
-        "waits for the rate limit to end"
+        "waits for the usage limit to reset"
     } else if !live.open_requests.is_empty() {
         "waits for the open request"
     } else if matches!(live.turn, TurnState::Running { .. }) {

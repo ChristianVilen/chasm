@@ -532,6 +532,7 @@ impl Publisher {
             effective_attention: None,
             disposition: None,
             stop: None,
+            usage_limit: None,
             unseen: n.is_multiple_of(2),
             completed: false,
             last_turn_failed: false,

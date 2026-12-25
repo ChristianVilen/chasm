@@ -380,6 +380,7 @@ mod tests {
                 clock: None,
                 effective_attention: None,
                 disposition,
+                usage_limit: None,
                 unseen: false,
                 completed: false,
                 last_turn_failed: false,

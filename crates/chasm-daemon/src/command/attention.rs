@@ -202,11 +202,7 @@ pub(super) fn decide(
                 return Ok(rejected(Rejection::Expired {}));
             }
             // The urgent causes open now don't wake it.
-            let baseline: Vec<String> = SessionFacts::from_live(session, live, now)
-                .in_force_at(now)
-                .filter(|a| a.rank == AttentionRank::NeedsYou)
-                .map(|a| a.cause_id.clone())
-                .collect();
+            let baseline = SessionFacts::from_live(session, live, now).snooze_baseline(now);
             let session = session.to_string();
             disposition::snooze(tx, &session, *until, &baseline, action_id, now)?;
             done()

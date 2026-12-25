@@ -175,7 +175,8 @@ composer, or send it with `trigger`.
               `plan N` proposes a long one of N steps. beacon-plan's
               agent starts in plan mode. Feedback has it revise the plan
               and ask again
-  rate-limit  is rejected by the rate limit, and the turn fails
+  rate-limit  is rejected by the rate limit, and the turn fails;
+              `rate-limit N` has it reset in N minutes rather than 60
   fail        the turn fails with an API error
   done        completes with a short reply (so does any other prompt)
   interrupt   the turn ends interrupted

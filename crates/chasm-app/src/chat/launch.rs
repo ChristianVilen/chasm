@@ -1941,6 +1941,7 @@ mod tests {
                 effort: None,
                 defaults: Default::default(),
                 blank: true,
+                limit: None,
                 side_chat_of: None,
                 harnesses: Vec::new(),
                 other_account: None,

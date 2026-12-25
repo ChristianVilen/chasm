@@ -842,6 +842,7 @@ pub(super) fn facts(harness: chasm_model::Harness, cwd: String) -> Facts {
         effort: None,
         defaults: Default::default(),
         blank: false,
+        limit: None,
         side_chat_of: None,
         harnesses: Vec::new(),
         other_account: None,

@@ -876,7 +876,11 @@ pub fn idle_agents<'a>(
         let Some(rt) = runtime(s, row.id) else {
             continue;
         };
-        if row.disposition.is_some() || row.needs_you || stop_blocker(row, Some(s)).is_some() {
+        if row.disposition.is_some()
+            || row.needs_you
+            || row.usage_limit.is_some()
+            || stop_blocker(row, Some(s)).is_some()
+        {
             continue;
         }
         ids.push((row.id, rt.run));
