@@ -8,7 +8,7 @@ import { parse } from 'yaml';
 const groups = parse(readFileSync(new URL('./sidebar.yaml', import.meta.url), 'utf8'));
 
 export default defineConfig({
-  site: 'https://chasm.raine.dev',
+  site: 'https://chasm.build',
   redirects: { '/': `/${groups[0].pages[0]}/` },
   vite: {
     server: { fs: { allow: ['.', '../assets'] } },

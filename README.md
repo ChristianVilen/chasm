@@ -46,20 +46,20 @@ curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 irm https://raw.githubusercontent.com/raine/chasm/main/install.ps1 | iex
 ```
 
-Chasm updates itself after that. See [Install](https://chasm.raine.dev/getting-started/#install-chasm) for where files go, the packages Linux needs, and why Windows may warn about the executables.
+Chasm updates itself after that. See [Install](https://chasm.build/getting-started/#install-chasm) for where files go, the packages Linux needs, and why Windows may warn about the executables.
 
 ## Docs
 
-Read the full documentation at **[chasm.raine.dev](https://chasm.raine.dev)**, or point your agent to `chasm docs`:
+Read the full documentation at **[chasm.build](https://chasm.build)**, or point your agent to `chasm docs`:
 
-- [Getting started](https://chasm.raine.dev/getting-started/): install, open your first project, and start a chat and terminal split
-- [Keyboard shortcuts](https://chasm.raine.dev/keyboard-shortcuts/): tmux-style prefix keys, direct shortcuts, and command palette
-- [Agents](https://chasm.raine.dev/agents/): harnesses, approvals, rewind, fork, side chats, diff comments, and browser annotations
-- [Worktrees](https://chasm.raine.dev/worktrees/): parallel branches, PR checkouts, serialized rebase/merge, cleanup, and 30-day snapshots
-- [Terminals](https://chasm.raine.dev/terminals/): GPU terminals, nested splits, overlay popups, and persistent sessions
-- [Profiles & history](https://chasm.raine.dev/profiles-and-history/): isolated work/personal accounts, usage meters, and session search
-- [Configuration](https://chasm.raine.dev/configuration/): `config.yaml` and `.chasm.yaml` reference
-- [Shell completion](https://chasm.raine.dev/shell-completion/): `Tab` for commands, agents, branches and worktrees in zsh, bash and fish
+- [Getting started](https://chasm.build/getting-started/): install, open your first project, and start a chat and terminal split
+- [Keyboard shortcuts](https://chasm.build/keyboard-shortcuts/): tmux-style prefix keys, direct shortcuts, and command palette
+- [Agents](https://chasm.build/agents/): harnesses, approvals, rewind, fork, side chats, diff comments, and browser annotations
+- [Worktrees](https://chasm.build/worktrees/): parallel branches, PR checkouts, serialized rebase/merge, cleanup, and 30-day snapshots
+- [Terminals](https://chasm.build/terminals/): GPU terminals, nested splits, overlay popups, and persistent sessions
+- [Profiles & history](https://chasm.build/profiles-and-history/): isolated work/personal accounts, usage meters, and session search
+- [Configuration](https://chasm.build/configuration/): `config.yaml` and `.chasm.yaml` reference
+- [Shell completion](https://chasm.build/shell-completion/): `Tab` for commands, agents, branches and worktrees in zsh, bash and fish
 
 ## Performance
 
@@ -193,7 +193,7 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
     <source media="(prefers-color-scheme: light)" srcset="docs/src/assets/screenshots/status-bar-loop-light.webp" />
     <img src="docs/src/assets/screenshots/status-bar-loop.webp" width="620" alt="Four rows of custom status bar items, including CPU graphs, disk space, network traffic, battery, timers, world clocks, deploy steps, music, and weather" />
   </picture>
-  <br /><sub><strong>Custom status bar.</strong> Put anything you want to keep an eye on in the status bar: a build server's CPU, deploys, disk space, the weather. Agents can write the widgets for you. <a href="https://chasm.raine.dev/status-bar/">See how.</a></sub>
+  <br /><sub><strong>Custom status bar.</strong> Put anything you want to keep an eye on in the status bar: a build server's CPU, deploys, disk space, the weather. Agents can write the widgets for you. <a href="https://chasm.build/status-bar/">See how.</a></sub>
 </p>
 
 <p align="center">
@@ -221,7 +221,7 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
 
 <p align="center">
   <img src="assets/readme/themes.webp" alt="Chasm workspace sliced across five dark and light themes: Catppuccin Mocha, Tokyo Night Day, Gruvbox Dark, Rosé Pine Dawn, and Dracula" />
-  <br /><sub><strong>100+ built-in themes.</strong> Catppuccin, Tokyo Night, Gruvbox, Rosé Pine, Dracula, Kanagawa, Nord, Solarized, and more — dark, light, or automatic with your OS. <a href="https://chasm.raine.dev/themes/">Or make your own.</a></sub>
+  <br /><sub><strong>100+ built-in themes.</strong> Catppuccin, Tokyo Night, Gruvbox, Rosé Pine, Dracula, Kanagawa, Nord, Solarized, and more — dark, light, or automatic with your OS. <a href="https://chasm.build/themes/">Or make your own.</a></sub>
 </p>
 
 ## Credits

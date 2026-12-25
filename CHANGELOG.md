@@ -4,9 +4,9 @@
 
 ## v0.1.10 (2026-12-25)
 
-- New: [Put your own items in the status bar](https://chasm.raine.dev/status-bar/), such as a server's state with a CPU graph. Ask an agent for one or write a small program in `~/.config/chasm/statusbar/`.
-- New: [Choose what is in the status bar and in which order](https://chasm.raine.dev/status-bar/#choosing-what-is-in-the-bar) in Settings → Status bar, or with `status_bar.left` and `status_bar.right`.
-- New: [Continue a conversation in a worktree](https://chasm.raine.dev/worktrees/#moving-a-session-to-a-worktree). Ask the agent to, choose “Move to worktree…” in the session menu or run `chasm agent move`. The conversation, draft and queued prompts move along, and uncommitted changes can too.
+- New: [Put your own items in the status bar](https://chasm.build/status-bar/), such as a server's state with a CPU graph. Ask an agent for one or write a small program in `~/.config/chasm/statusbar/`.
+- New: [Choose what is in the status bar and in which order](https://chasm.build/status-bar/#choosing-what-is-in-the-bar) in Settings → Status bar, or with `status_bar.left` and `status_bar.right`.
+- New: [Continue a conversation in a worktree](https://chasm.build/worktrees/#moving-a-session-to-a-worktree). Ask the agent to, choose “Move to worktree…” in the session menu or run `chasm agent move`. The conversation, draft and queued prompts move along, and uncommitted changes can too.
 - New: Searching History lists the best matches first, and finds sessions despite a misremembered word or different spacing, such as `browser mcp` for `browsermcp`. `chasm history search` and `list` rank the same way.
 - New: See a worktree's past sessions on its page when it has no tabs, or with “Past sessions” in its right-click menu. Sessions that ran elsewhere but mention its path are included.
 - New: Snooze an agent “Until I wake it” to keep it in the Snoozed group even when you send it a prompt or it needs you.
@@ -14,7 +14,7 @@
 - New: Open a changed file whole from its header or right-click menu in the diff, with Markdown rendered. Press O or Esc to go back to the same place in the diff.
 - New: Agents can move a running terminal from its tab into a split beside their chat without restarting its command, using `chasm pane move <terminal-id> --side down`.
 - Breaking: `ui.usage_meters` is now `status_bar.usage.style`. If you set it to `stacked`, move the setting or choose the style again in Settings → Status bar.
-- Changed: [Background watches](https://chasm.raine.dev/watches/) start as soon as an agent sets them up, with a card in the chat to pause or stop them. Drafts you hadn't started are removed.
+- Changed: [Background watches](https://chasm.build/watches/) start as soon as an agent sets them up, with a card in the chat to pause or stop them. Drafts you hadn't started are removed.
 - Changed: Chasm records a worktree's base branch in Git config as `branch.<name>.chasm-base`. It still reads `workmux-base`, but Workmux doesn't see bases set in Chasm. [#15](https://github.com/raine/chasm/issues/15)
 - UX: Worktrees with no agent, terminal or tab open, or with only snoozed agents, fold under a “quiet worktrees” line at the end of their project. It also says how many have uncommitted changes.
 - UX: A new chat with no agent ready lists the agents to install or sign in to, and continues by itself once one is ready.
@@ -58,13 +58,13 @@
 ## v0.1.9 (2026-12-23)
 
 - New: Browse a branch's commits in the Changes panel. See everything since the base branch, the last turn, uncommitted changes, one commit or several in a row.
-- New: [Discard, rebase, merge and push from the Changes panel](https://chasm.raine.dev/agents/). Rebasing there sets uncommitted changes aside and puts them back, and you can undo a discard or rebase.
+- New: [Discard, rebase, merge and push from the Changes panel](https://chasm.build/agents/). Rebasing there sets uncommitted changes aside and puts them back, and you can undo a discard or rebase.
 - New: Refer to a commit, turn or range in your message. Choose it in the Changes panel and press A, or ⌘-click it (Ctrl-click on Linux and Windows).
-- New: [Allow or deny an agent's approval request from the keyboard](https://chasm.raine.dev/keyboard-shortcuts/#answering-approval-requests) with the prefix, then y or u. It also works from a terminal when one agent in view is waiting. [#12](https://github.com/raine/chasm/issues/12)
+- New: [Allow or deny an agent's approval request from the keyboard](https://chasm.build/keyboard-shortcuts/#answering-approval-requests) with the prefix, then y or u. It also works from a terminal when one agent in view is waiting. [#12](https://github.com/raine/chasm/issues/12)
 - New: Choose from 80 more built-in themes, including Ayu, Everforest, Night Owl, Monokai, VS Code and Vitesse.
 - New: Pick a theme in a searchable window that previews it on the sidebar, a chat, code, a diff and a terminal.
-- New: [Make your own theme](https://chasm.raine.dev/themes/) with a small YAML file in `~/.config/chasm/themes/`. It reloads as you edit.
-- New: [Complete agents, worktrees, terminals, projects, models and more with Tab](https://chasm.raine.dev/shell-completion/) in zsh, bash and fish. Turn it on with `chasm completions <shell>`. Existing completion lines keep working. [#9](https://github.com/raine/chasm/issues/9)
+- New: [Make your own theme](https://chasm.build/themes/) with a small YAML file in `~/.config/chasm/themes/`. It reloads as you edit.
+- New: [Complete agents, worktrees, terminals, projects, models and more with Tab](https://chasm.build/shell-completion/) in zsh, bash and fish. Turn it on with `chasm completions <shell>`. Existing completion lines keep working. [#9](https://github.com/raine/chasm/issues/9)
 - New: Watch CI from any checkout with `chasm agent ci watch --branch`, `--tag` or `--run`. `--run` follows a workflow run through its retries.
 - New: Right-click a worker nested under its lead, or several selected together, to remove their worktrees.
 - Changed: Built-in themes follow the code colors and surfaces of the themes they're named after, and Default Dark has new code and terminal colors. Selected rows are easier to see.
@@ -87,11 +87,11 @@
 
 - New: See new GitHub issues and pull requests beside each project in the sidebar. Choose whether to count everything, only what involves you, or nothing.
 - New: Start an agent on an issue or pull request from the sidebar. Customize the available actions with `github.issue_actions` and `github.pr_actions`.
-- New: Projects have icons in the sidebar. Chasm finds one in the repository, or you can choose an image or emoji, or [ask an agent to make one](https://chasm.raine.dev/worktrees/#project-icons).
+- New: Projects have icons in the sidebar. Chasm finds one in the repository, or you can choose an image or emoji, or [ask an agent to make one](https://chasm.build/worktrees/#project-icons).
 - New: Hide project icons or chevrons in Settings → Sidebar. Click a project's icon to collapse it when chevrons are hidden.
 - New: Open an existing branch or pull request in a worktree with an agent or just a shell from “Open branch or PR…” (⇧⌘N on macOS, prefix g).
 - New: Choose a local or remote branch from “From branch…” in a new chat's location menu.
-- New: [Run `chasm add <branch>`](https://chasm.raine.dev/worktrees/#from-the-terminal) to open a worktree with your default agent. Use `origin/<branch>` to check out a remote branch, also supported in `chasm agent new --branch` and the app. [#9](https://github.com/raine/chasm/issues/9)
+- New: [Run `chasm add <branch>`](https://chasm.build/worktrees/#from-the-terminal) to open a worktree with your default agent. Use `origin/<branch>` to check out a remote branch, also supported in `chasm agent new --branch` and the app. [#9](https://github.com/raine/chasm/issues/9)
 - New: Enable shell completion to complete branch names with Tab in `chasm add` and `chasm agent new --branch`.
 - New: Merge a worktree while its agent is working. Chasm asks first if it needs to rebase the branch under the agent. From the CLI, use `chasm worktree merge --keep -f`.
 - New: Send a single diff comment straight to the chat with ⌘Enter or Ctrl+Enter, leaving other collected comments unsent.
@@ -137,7 +137,7 @@
 
 ## v0.1.7 (2026-12-21)
 
-- New: Ask an agent to [watch something in the background](https://chasm.raine.dev/watches/) and tell you in the same chat when it finds a match. Review the command and schedule before starting the watch.
+- New: Ask an agent to [watch something in the background](https://chasm.build/watches/) and tell you in the same chat when it finds a match. Review the command and schedule before starting the watch.
 - New: Check watch results with a Claude, Codex or Pi model, or skip the model for exact matches.
 - New: Schedule watches and heartbeats at local clock times, such as 9 am every weekday, with cron expressions.
 - New: Chasm detects when Claude Code, Codex or Antigravity needs sign-in. Use the Sign in button or `/login` to sign in from Chasm.
@@ -175,7 +175,7 @@
 - New: Shift-click a range of worktrees or Alt-click individual ones in the sidebar, then right-click to copy their paths or remove them together. Worktrees that need review are skipped.
 - New: Collapse folders in the Changes file tree to see their file counts and total additions and deletions.
 - New: Click a Before or After thumbnail in Changes to open it full size. Use the arrow keys to step through the diff’s images.
-- New: Browse the Chasm guides and keyboard shortcuts at [chasm.raine.dev](https://chasm.raine.dev).
+- New: Browse the Chasm guides and keyboard shortcuts at [chasm.build](https://chasm.build).
 - New: Open a project with ⌘O on macOS or Ctrl+Shift+O on Linux and Windows. Open in editor moves to ⇧⌘O on macOS and Choose window to Ctrl+Shift+Space on Linux and Windows.
 - Changed: The default prefix on Linux and Windows is now Ctrl+F. Press it twice to send Ctrl+F to a terminal. To keep the old prefix, set `keys.prefix_key: ctrl-shift-space`.
 - Changed: Linux and Windows now put window controls in Chasm’s top row by default. To keep the system title bar, set `ui.window_decorations: server` and restart Chasm.

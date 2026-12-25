@@ -36,7 +36,7 @@ pub const KEY_CONTEXT: &str = "MenuBar";
 const ISSUES_URL: &str = "https://github.com/raine/chasm/issues";
 
 /// The docs site.
-const DOCS_URL: &str = "https://chasm.raine.dev";
+const DOCS_URL: &str = "https://chasm.build";
 
 /// The URL of `path`, such as `/worktrees/`, on the docs site.
 pub fn docs_url(path: &str) -> String {
