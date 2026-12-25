@@ -2,6 +2,11 @@
 
 For the GPUI crates: `chasm-app`, `chasm-editor`, `chasm-markup-view`, `chasm-terminal-view` and `chasm-ui`.
 
+## Changing what is on screen
+
+- Never clear what is on screen to load it again: keep the old version until the new one is ready. An icon, list or figure whose slot is empty for even a frame blinks.
+- When you change how something looks or behaves, find every other place that shows it (ordinary row, worker row, tab, menu, palette) and change those too, or say in the report why not.
+
 ## Styling
 
 - `chasm_ui::tokens` (`crates/chasm-ui/src/tokens.rs`) holds the prototype CSS's design tokens: colours, font families, text roles, radii, spacing, heights, icon sizes and timings. chasm-app reaches them through `style`. Take colours, fonts, radii and icon sizes from it rather than writing literals, adding a token when the prototype has a new value; use its spacing and heights where a surface follows the prototype's steps.
