@@ -1546,7 +1546,7 @@ fn port_items<'a>(
 
 /// What a link in a terminal's menu offers.
 fn link_menu(uri: &str, remote: bool) -> Vec<MenuItem<Pick>> {
-    if remote {
+    if remote && !crate::shell::link_policy::opens_from_remote(uri) {
         let is_file = uri
             .get(..5)
             .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
@@ -3256,6 +3256,19 @@ pub(crate) mod tests {
         assert_eq!(checked[0].action, Some(Pick::SetBase("main".into())));
         let alone = base_menu(&branches[1..2], "fix/x", None);
         assert_eq!(shown(&alone), ["-No other branch"]);
+    }
+
+    #[test]
+    fn a_servers_public_link_opens_and_its_own_address_is_copied() {
+        let first = |uri: &str| {
+            terminal_menu(Some(uri), false, true, true)[0]
+                .action
+                .clone()
+        };
+        let public = "https://example.com/docs".to_owned();
+        assert_eq!(first(&public), Some(Pick::OpenUrl(public.clone())));
+        let own = "http://localhost:3000/".to_owned();
+        assert_eq!(first(&own), Some(Pick::Copy(own.clone())));
     }
 
     #[test]

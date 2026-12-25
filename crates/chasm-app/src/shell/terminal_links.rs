@@ -13,6 +13,9 @@
 //!   local pages.
 //! - A `file://` URL naming a file opens as a file reference; any other
 //!   opens with the system.
+//! - From a server's terminal, a public web or mail address opens in the
+//!   system browser. A path or an address that means the server itself,
+//!   such as `localhost`, is copied.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -48,8 +51,8 @@ pub(super) enum LinkRoute {
     },
     /// A path printed by a remote terminal: copied only, never opened locally.
     CopyRemotePath(String),
-    /// A URL printed by a remote terminal (loopback, `file://`, or web):
-    /// copied only, never opened locally against the desktop.
+    /// A URL of the server itself (loopback or `file://`), or one no
+    /// browser opens: copied only, never opened against the desktop.
     CopyRemoteUrl(String),
 }
 
@@ -356,8 +359,9 @@ impl Shell {
     }
 }
 
-/// Routes a terminal link respecting host provenance: remote terminals never
-/// stat local disk or open paths, `file://`, or loopback URLs on the desktop.
+/// Routes a terminal link respecting host provenance: remote terminals open
+/// public URLs, but never stat local disk or open paths, `file://`, or
+/// loopback URLs on the desktop.
 pub(super) fn route_for_host(
     host: &crate::hosts::HostId,
     target: &LinkTarget,
@@ -366,6 +370,9 @@ pub(super) fn route_for_host(
 ) -> Option<LinkRoute> {
     if !host.is_local() {
         return match target {
+            LinkTarget::Url(url) if super::link_policy::opens_from_remote(url) => {
+                Some(LinkRoute::System(url.clone()))
+            }
             LinkTarget::Url(url) => Some(LinkRoute::CopyRemoteUrl(url.clone())),
             LinkTarget::Path { path, .. } => Some(LinkRoute::CopyRemotePath(path.clone())),
         };
@@ -587,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_terminal_links_are_copy_only() {
+    fn a_servers_public_links_open_and_the_rest_are_copied() {
         let remote = crate::hosts::HostId::Remote(crate::hosts::ServerId::parse("srv-1").unwrap());
         let place = Place::default();
         assert_eq!(
@@ -621,7 +628,7 @@ mod tests {
                 false,
                 &place
             ),
-            Some(LinkRoute::CopyRemoteUrl("https://example.com/docs".into()))
+            Some(LinkRoute::System("https://example.com/docs".into()))
         );
     }
 }
