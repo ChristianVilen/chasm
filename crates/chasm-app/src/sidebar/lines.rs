@@ -748,10 +748,44 @@ pub(super) fn terminal_line(
         )
 }
 
+/// The narrowest sidebar, in design px, whose badges have room for two
+/// port numbers beside a line's title.
+const TWO_NUMBERS: f32 = 300.;
+
+/// How a badge shows where the port it names is forwarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// It isn't, or it is a port of this machine: the number alone.
+    Plain,
+    /// An arrow before the number. This machine's number is the same, or
+    /// the sidebar has no room for it and the tooltip tells it.
+    Forwarded,
+    /// Both numbers, this machine's after an arrow.
+    Elsewhere(u16),
+}
+
+impl Reach {
+    fn of(port: u16, server: Option<&crate::remote_ports::ServerPorts>, width: f32) -> Self {
+        match server.and_then(|s| s.local(port)) {
+            None => Self::Plain,
+            Some(local) if local != port && width >= TWO_NUMBERS => Self::Elsewhere(local),
+            Some(_) => Self::Forwarded,
+        }
+    }
+
+    fn elsewhere(self) -> Option<u16> {
+        match self {
+            Self::Elsewhere(local) => Some(local),
+            _ => None,
+        }
+    }
+}
+
 /// A line's ports: the first, a web page's in the accent, and how many
 /// more, which its tooltip lists. A click opens a web page; any other,
 /// or a right-click, opens the menu of the job listening, which offers
-/// to open or copy each of its ports.
+/// to open or copy each of its ports. A server's port forwarded to this
+/// machine has an arrow, as [`Reach`] says.
 pub(super) fn ports_badge(
     id: &str,
     ports: &[crate::resources::LinePort],
@@ -802,6 +836,19 @@ pub(super) fn ports_badge(
     let (click_target, right_target) = (target.clone(), target);
     let number = first.listener.port;
     let is_remote = server.is_some();
+    let reach = Reach::of(number, server, cx.props.width);
+    let more_forwarded = server.is_some_and(|s| {
+        (ports.iter().skip(1))
+            .any(|p| p.listener.port != number && s.local(p.listener.port).is_some())
+    });
+    let arrow = |glyph, color| icon(glyph, style::icon::I9).text_color(color);
+    let label = |port: u16| {
+        div()
+            .text_color(color)
+            .hover(|s| s.underline())
+            .child(SharedString::from(format!(":{port}")))
+            .beside(style::ty::CAPTION.mono(), base)
+    };
     let badge = div()
         .id(SharedString::from(format!("ports-{id}")))
         .flex_none()
@@ -838,15 +885,19 @@ pub(super) fn ports_badge(
                 )
             },
         )
-        .child(
-            div()
-                .text_color(color)
-                .hover(|s| s.underline())
-                .child(SharedString::from(format!(":{number}")))
-                .beside(style::ty::CAPTION.mono(), base),
-        )
+        .when(reach == Reach::Forwarded, |d| {
+            d.child(arrow(Icon::ArrowUpRight, color))
+        })
+        .child(label(number))
+        .when_some(reach.elsewhere(), |d, local| {
+            d.child(arrow(Icon::ArrowRight, style::faint()))
+                .child(label(local))
+        })
         .when(ports.len() > 1, |d| {
-            d.child(
+            d.when(more_forwarded, |d| {
+                d.child(arrow(Icon::ArrowUpRight, style::faint()))
+            })
+            .child(
                 div()
                     .text_color(style::faint())
                     .child(SharedString::from(format!("+{}", ports.len() - 1)))
@@ -1112,5 +1163,30 @@ mod tests {
         let working = row(SessionStatus::Working {});
         assert_eq!(strip_buttons(Some(&working)), 1);
         assert_eq!(strip_buttons(None), 0);
+    }
+
+    #[test]
+    fn a_badge_shows_where_its_port_is_forwarded() {
+        let mut server = crate::remote_ports::ServerPorts {
+            server: "build-box".into(),
+            forwarded: Vec::new(),
+        };
+        let (wide, narrow) = (crate::sidebar::WIDTH, 224.);
+        assert_eq!(Reach::of(5173, Some(&server), wide), Reach::Plain);
+        server.forwarded = [(5173, 5173), (3000, 3001)]
+            .map(|(remote, local)| chasm_client::tunnel::Forwarded { remote, local })
+            .to_vec();
+        for (port, width, reach) in [
+            (5173, wide, Reach::Forwarded),
+            (5173, narrow, Reach::Forwarded),
+            (3000, wide, Reach::Elsewhere(3001)),
+            (3000, narrow, Reach::Forwarded),
+            (8080, wide, Reach::Plain),
+        ] {
+            assert_eq!(Reach::of(port, Some(&server), width), reach, "{port}");
+        }
+        assert_eq!(Reach::of(5173, None, wide), Reach::Plain, "this machine's");
+        server.forwarded.retain(|f| f.remote != 5173);
+        assert_eq!(Reach::of(5173, Some(&server), wide), Reach::Plain);
     }
 }
