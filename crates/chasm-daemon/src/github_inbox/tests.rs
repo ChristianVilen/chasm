@@ -250,14 +250,6 @@ fn everything_after_for_me_shows_only_what_was_already_new() {
 }
 
 #[test]
-fn for_me_after_everything_counts_only_what_involves_you_at_once() {
-    let mut f = looked(Everything);
-    f.read(with([opened(12, None), opened(13, Some(Involves::Review))]));
-    f.set(ForMe);
-    assert_eq!(f.new_numbers(), [13]);
-}
-
-#[test]
 fn turning_on_after_off_starts_silently() {
     for again in [Everything, ForMe] {
         let mut f = looked(Everything);

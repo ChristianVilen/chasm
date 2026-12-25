@@ -490,6 +490,8 @@ mod tests {
         p.taken(steer);
         assert_eq!(step(&mut p, &l), [steer], "written into the turn");
 
+        // The echo can also arrive together with the turn's end, as when the
+        // turn waited on the user.
         ended(&mut l, 1);
         echoed(&mut p, &l, steer, 1);
         assert!(p.sessions.is_empty(), "its turn is over");
@@ -536,22 +538,6 @@ mod tests {
         l.state.last_turn = Some(turn(2));
         echoed(&mut p, &l, steer, 2);
         assert!(p.sessions.is_empty(), "its turn runs");
-    }
-
-    /// A steer's echo can arrive together with the end of the turn it went
-    /// into, as when the turn waited on the user.
-    #[test]
-    fn a_steer_echoed_as_its_turn_ends_is_dropped() {
-        let mut p = Prompts::default();
-        let mut l = live();
-        running(&mut l, 1);
-        l.state.last_turn = Some(turn(1));
-        let id = add(&mut p, SendMode::Steer);
-        p.taken(id);
-        assert_eq!(step(&mut p, &l), [id]);
-        ended(&mut l, 1);
-        echoed(&mut p, &l, id, 1);
-        assert!(p.sessions.is_empty());
     }
 
     /// The turn it went into ended, or its run did, without the agent

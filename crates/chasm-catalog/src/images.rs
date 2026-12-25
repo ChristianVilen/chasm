@@ -301,6 +301,11 @@ mod tests {
             [("dark-app.svg".into(), Some("dark-app-dark.svg".into()))]
         );
         assert_eq!(paths("app-dark", &["app-dark.svg"]), ["app-dark.svg"]);
+        // One without a counterpart is still listed.
+        assert_eq!(
+            ranked("app", &["logo-dark.svg"]),
+            [("logo-dark.svg".to_owned(), None)]
+        );
     }
 
     #[test]
@@ -339,23 +344,6 @@ mod tests {
                 ]
             ),
             ["web/epicenter-logo.svg"]
-        );
-    }
-
-    #[test]
-    fn an_image_is_listed_once_with_its_dark_counterpart() {
-        let pair = |path: &str, dark: &str| (path.to_owned(), Some(dark.to_owned()));
-        assert_eq!(
-            ranked("app", &["docs/icon-dark.svg", "docs/icon.svg"]),
-            [pair("docs/icon.svg", "docs/icon-dark.svg")]
-        );
-        assert_eq!(
-            ranked("app", &["logo-dark.svg", "logo-light.svg"]),
-            [pair("logo-light.svg", "logo-dark.svg")]
-        );
-        assert_eq!(
-            ranked("app", &["logo-dark.svg"]),
-            [("logo-dark.svg".to_owned(), None)]
         );
     }
 }

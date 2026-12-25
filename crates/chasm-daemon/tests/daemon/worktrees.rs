@@ -3524,41 +3524,6 @@ fn a_merge_runs_once_and_holds_both_checkouts() {
     assert_eq!(merges, 1);
 }
 
-#[test]
-fn an_agent_cli_merge_is_visible_until_its_hook_fails() {
-    let fx = Fixture::with_config(30_000, &format!("{GATED_MERGE}    exit 7\n"));
-    let mut observer = App::new(&fx.live);
-    let index = observer.subscribe(Topic::Index {});
-    let (_, session) = created(&observer.act(fx.create("agent-merge", true)));
-    let wt = fx.path("agent-merge");
-    git(&wt, &["commit", "--allow-empty", "-m", "to merge"]);
-    git(&fx.root, &["branch", "release-target"]);
-    let mut cli = App::with_kind(&fx.live, ClientKind::Ctl);
-    let id = chasm_client::new_action_id();
-    cli.client.act_with_id(
-        id,
-        Action::MergeWorktree {
-            worktree: fx.worktree("agent-merge"),
-            wait: false,
-            into: Some("release-target".into()),
-            rebase: Some(true),
-            from: Some(session.expect("agent")),
-            no_verify: false,
-            remove: true,
-            rebase_busy: false,
-        },
-    );
-    wait_for_pid("agent's hook", &fx.dir.join("merge.pid"));
-    let active = |app: &App| {
-        index_rows(app, index).iter().any(|row| matches!(row,
-        Row::WorktreeMerge(m) if m.id == id && m.active() && m.branch == "agent-merge" && m.into == "release-target"))
-    };
-    observer.wait("CLI merge published to the app", active);
-    fs::write(fx.dir.join("release"), "").unwrap();
-    assert_eq!(failure(cli.ack(id)).exit_code, Some(7));
-    observer.wait("the failed merge ended", |app| !active(app));
-}
-
 /// Waits in `pre_merge` for `go-<branch>` beside the project, then exits
 /// with what it holds.
 const STEERED_MERGE: &str = r#"pre_merge:

@@ -2096,7 +2096,10 @@ mod tests {
 
     #[gpui::test]
     fn enter_removes_with_outside_processes_left_running(cx: &mut TestAppContext) {
-        let (_, cx) = mount(cx);
+        let (sheet, cx) = mount(cx);
+        // The processes ask for a review first.
+        assert!(acted(cx).is_empty());
+        assert!(sheet.read_with(cx, |s, _| s.delete_branch));
         cx.simulate_keystrokes("enter");
         assert_eq!(
             removal(&acted(cx)),
@@ -2286,11 +2289,13 @@ mod tests {
 
     #[gpui::test]
     fn a_worktree_needing_review_shows_the_sheet_at_once(cx: &mut TestAppContext) {
-        let (_, cx) = mount_checking(cx);
+        let (sheet, cx) = mount_checking(cx);
         assert!(!shown(cx));
         answer(inspection(serde_json::json!({"unpushed_count": 1})), cx);
         assert!(shown(cx));
         assert!(acted(cx).is_empty());
+        // Its commits are nowhere else.
+        assert!(!sheet.read_with(cx, |s, _| s.delete_branch));
     }
 
     #[gpui::test]
@@ -2307,25 +2312,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn unique_commits_keep_the_branch_and_require_review(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_with(cx, inspection(serde_json::json!({"unpushed_count": 1})));
-        assert!(acted(cx).is_empty());
-        assert!(!sheet.read_with(cx, |s, _| s.delete_branch));
-    }
-
-    #[gpui::test]
     fn changes_a_rebase_set_aside_require_review(cx: &mut TestAppContext) {
         let aside = inspection(serde_json::json!({"set_aside": ["notes.txt"]}));
         let (_sheet, cx) = mount_with(cx, aside);
         assert!(shown(cx));
         assert!(acted(cx).is_empty());
-    }
-
-    #[gpui::test]
-    fn outside_processes_require_review_with_branch_deletion_checked(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount(cx);
-        assert!(acted(cx).is_empty());
-        assert!(sheet.read_with(cx, |s, _| s.delete_branch));
     }
 
     #[test]

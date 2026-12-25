@@ -189,6 +189,24 @@ fn merge_fast_forwards_and_removes_the_worktree_and_its_branch_by_default() {
     assert!(!chasm.branch_exists("feat"));
     let removed = chasm.ok(&["worktree", "removed"]);
     assert!(removed.contains("feat"), "{removed}");
+
+    // `--keep-branch` removes only the worktree.
+    let path = chasm.worktree("kept");
+    let tip = chasm.rev("kept");
+    chasm.ok(&["worktree", "merge", "kept", "--keep-branch"]);
+    assert_eq!(chasm.rev("main"), tip);
+    assert!(!path.exists());
+    assert!(chasm.branch_exists("kept"));
+
+    // A base checked out nowhere moves too.
+    let path = chasm.worktree("last");
+    let tip = chasm.rev("last");
+    chasm.git(&chasm.repo, &["switch", "-q", "-c", "elsewhere"]);
+    chasm.ok(&["worktree", "merge", "last", "--keep"]);
+    assert_eq!(chasm.rev("main"), tip);
+    assert_ne!(chasm.rev("elsewhere"), tip);
+    assert!(path.exists());
+    assert!(chasm.branch_exists("last"));
 }
 
 /// Record each hook's branch and first parent outside the checkouts.
@@ -319,30 +337,6 @@ fn merge_takes_force_only_with_keep() {
     assert_eq!(chasm.rev("main"), main);
     chasm.ok(&["worktree", "merge", "feat", "--keep", "-f"]);
     assert_eq!(chasm.rev("main"), chasm.rev("feat"));
-}
-
-#[test]
-fn merge_moves_a_base_checked_out_nowhere() {
-    let chasm = Chasm::start("unchecked");
-    let path = chasm.worktree("feat");
-    let tip = chasm.rev("feat");
-    chasm.git(&chasm.repo, &["switch", "-q", "-c", "elsewhere"]);
-    chasm.ok(&["worktree", "merge", "feat", "--keep"]);
-    assert_eq!(chasm.rev("main"), tip);
-    assert_ne!(chasm.rev("elsewhere"), tip);
-    assert!(path.exists());
-    assert!(chasm.branch_exists("feat"));
-}
-
-#[test]
-fn merge_keep_branch_removes_only_the_worktree() {
-    let chasm = Chasm::start("keepbranch");
-    let path = chasm.worktree("feat");
-    let tip = chasm.rev("feat");
-    chasm.ok(&["worktree", "merge", "feat", "--keep-branch"]);
-    assert_eq!(chasm.rev("main"), tip);
-    assert!(!path.exists());
-    assert!(chasm.branch_exists("feat"));
 }
 
 #[test]
@@ -490,6 +484,17 @@ fn list_and_path_describe_the_worktrees() {
             .status
             .success()
     );
+
+    // A file stands for the project it is in.
+    let out = chasm.ok(&[
+        "ctl",
+        "act",
+        "new-worktree",
+        "--project",
+        chasm.repo.join("README").to_str().unwrap(),
+        "from-file",
+    ]);
+    assert!(out.contains("from-file"), "{out}");
 }
 
 #[test]
@@ -663,18 +668,4 @@ fn a_failing_pre_merge_hook_shows_its_output_and_merges_nothing() {
     assert!(stderr(&out).contains("lint says no"), "{}", text(&out));
     assert_eq!(chasm.rev("main"), main);
     assert!(path.exists());
-}
-
-#[test]
-fn create_from_a_file_uses_its_parent() {
-    let chasm = Chasm::start("file");
-    let out = chasm.ok(&[
-        "ctl",
-        "act",
-        "new-worktree",
-        "--project",
-        chasm.repo.join("README").to_str().unwrap(),
-        "from-file",
-    ]);
-    assert!(out.contains("from-file"), "{out}");
 }

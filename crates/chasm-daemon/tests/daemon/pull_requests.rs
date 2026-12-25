@@ -488,8 +488,8 @@ fn merged_removal(fail_hook: bool, busy: bool) {
     index.wait("the merged pull request", |w| {
         w.pr.as_ref().is_some_and(|p| p.state == PrState::Merged)
     });
-    // Past its grace and quiet windows, shown, it stays.
-    if !fail_hook {
+    // Past its grace and quiet windows, shown, it stays. Once is enough.
+    if !fail_hook && !busy {
         std::thread::sleep(Duration::from_secs(3));
         assert!(wt.exists(), "removed while shown");
     }

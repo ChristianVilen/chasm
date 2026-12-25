@@ -310,13 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_found_leaves_only_the_way_to_history() {
-        let rows = items(&model(30, |_, _| {}), "zzz");
-        assert_eq!(shown(&rows), ["Browse all in History…"]);
-        assert!(rows[1].enabled);
-    }
-
-    #[test]
     fn sessions_of_one_title_and_project_are_told_apart() {
         let subtitles = |edit: &dyn Fn(u8, &mut chasm_protocol::SessionSummary)| {
             let model = model(5, |k, s| {

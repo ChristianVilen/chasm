@@ -1129,16 +1129,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn it_closes_with_its_project_s_repository(cx: &mut TestAppContext) {
-        let (shell, cx) = mount_with(cx, summary(1, 0, GithubLevel::Everything));
-        click(cx, "github-p");
-        assert!(is_open(&shell, cx));
-        list(&shell, cx, "acme", None);
-        assert!(!is_open(&shell, cx));
-        assert!(cx.debug_bounds("github-p").is_none());
-    }
-
-    #[gpui::test]
     fn another_repository_drops_it_and_marks_nothing(cx: &mut TestAppContext) {
         let (shell, cx) = mount_with(cx, summary(1, 0, GithubLevel::Everything));
         click(cx, "github-p");

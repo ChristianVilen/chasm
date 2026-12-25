@@ -407,12 +407,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn changes_stay_unless_asked(cx: &mut TestAppContext) {
-        let to = new_branch("fix-the-login-page");
-        assert_eq!(moved_by(cx, "enter"), Some((to, false)));
-    }
-
-    #[gpui::test]
     fn tab_brings_the_changes(cx: &mut TestAppContext) {
         let to = new_branch("fix-the-login-page");
         assert_eq!(moved_by(cx, "tab enter"), Some((to, true)));

@@ -606,7 +606,20 @@ fn conflicting(fx: &Fixture, app: &mut App) -> ActionId {
 fn changes_that_conflict_stay_aside_until_asked_for() {
     let fx = Fixture::new();
     let mut app = fx.app();
+    // What the user is told before the worktree is removed.
+    let inspect = |app: &mut App| {
+        let worktree = fx.worktree();
+        match app.fetch(FetchReq::InspectWorktree { worktree }) {
+            Ok(FetchBody::InspectWorktree { inspection }) => inspection,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(inspect(&mut app).set_aside, Vec::<String>::new());
     let id = conflicting(&fx, &mut app);
+    let found = inspect(&mut app);
+    assert_eq!(found.set_aside, ["a.txt", "new.txt"]);
+    assert!(found.holds.contains(&Hold::SetAside { files: 2 }));
+    assert!(found.impact(false).needs_confirmation());
     let put_back = |conflicts| {
         fx.act(GitAct::PutBack {
             rebase: id,
@@ -636,6 +649,7 @@ fn changes_that_conflict_stay_aside_until_asked_for() {
     assert!(text.contains("<<<<<<<") && text.contains("uno"), "{text}");
     assert_eq!(read(&fx.top, "new.txt").as_deref(), Some("new\n"));
     assert_eq!(fx.state(&mut app).set_aside, []);
+    assert_eq!(inspect(&mut app).set_aside, Vec::<String>::new());
 }
 
 #[test]
@@ -1170,30 +1184,6 @@ fn putting_changes_back_cut_short_never_loses_them() {
             "{point}: {again:?}"
         );
     }
-}
-
-#[test]
-fn an_inspection_names_changes_still_set_aside() {
-    let fx = Fixture::new();
-    let mut app = fx.app();
-    let inspect = |app: &mut App| {
-        let worktree = fx.worktree();
-        match app.fetch(FetchReq::InspectWorktree { worktree }) {
-            Ok(FetchBody::InspectWorktree { inspection }) => inspection,
-            other => panic!("{other:?}"),
-        }
-    };
-    assert_eq!(inspect(&mut app).set_aside, Vec::<String>::new());
-    let rebase = conflicting(&fx, &mut app);
-    let found = inspect(&mut app);
-    assert_eq!(found.set_aside, ["a.txt", "new.txt"]);
-    assert!(found.holds.contains(&Hold::SetAside { files: 2 }));
-    assert!(found.impact(false).needs_confirmation());
-    done(app.act(fx.act(GitAct::PutBack {
-        rebase,
-        conflicts: true,
-    })));
-    assert_eq!(inspect(&mut app).set_aside, Vec::<String>::new());
 }
 
 #[test]

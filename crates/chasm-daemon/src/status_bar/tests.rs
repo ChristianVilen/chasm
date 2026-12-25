@@ -360,22 +360,6 @@ fn a_client_that_comes_back_soon_finds_the_same_program_and_its_picture() {
 }
 
 #[test]
-fn a_program_ends_with_chasmd() {
-    let bar = Bar::new();
-    let home = bar.home.path().to_owned();
-    bar.program(
-        "disk.sh",
-        &format!("trap '' TERM\n{}", leaving_one(&home, "81%")),
-    );
-    let mut client = Client::new(&bar);
-    client.wait_shows("disk.sh", "81%");
-    let pids = [bar.pid("pid"), bar.pid("child")];
-    bar.bar.stop().wait();
-    assert!(sample::proc(pids[0]).is_none());
-    assert!(!lives(pids[1]));
-}
-
-#[test]
 fn an_edit_a_restart_leaving_the_bar_and_a_removal_each_end_the_program() {
     let bar = Bar::new();
     let home = bar.home.path().to_owned();

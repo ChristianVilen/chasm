@@ -174,7 +174,7 @@ fn a_failed_hook_says_how_to_go_on() {
 
 #[test]
 fn a_path_points_to_chasm_open() {
-    let chasm = Chasm::start("add-path", 0);
+    let chasm = Chasm::prepare("add-path", 0);
     let root = chasm.repo.to_str().unwrap();
     for name in [".", root] {
         let out = chasm.run(&["add", name]);
