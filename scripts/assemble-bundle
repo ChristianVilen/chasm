@@ -27,8 +27,9 @@ bundle keep their files. Nothing is registered or opened.
   --id ID            CFBundleIdentifier
   --name NAME        CFBundleName and CFBundleDisplayName
   --channel CHANNEL  stored as ChasmChannel, which every chasm binary in the
-                     bundle runs on unless CHASM_CHANNEL overrides it; the
-                     bundle opens the channel's links (scripts/url-scheme)
+                     bundle runs on, the others than chasm-app unless
+                     CHASM_CHANNEL overrides it; the bundle opens the
+                     channel's links (scripts/url-scheme)
   --version X.Y.Z    CFBundleShortVersionString (default 0.1.0)
   --build N          CFBundleVersion (default 1)
   --no-symbols       leave out the FILE.dSYM debug symbols

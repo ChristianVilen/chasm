@@ -10,6 +10,31 @@ fn xdg_base(dir: &Path) -> Option<&Path> {
     dir.parent().filter(|p| p.ends_with("chasm"))?.parent()
 }
 
+impl Channel {
+    /// The directories a process of this channel is to be pinned to, given
+    /// the environment `var` of another chasm's terminal: the channel's own
+    /// beside those of that chasm. The terminal's XDG variables may be its
+    /// profile's rather than the login session's, and would put the
+    /// channel's data where no other launch finds it. `None` if `var` pins
+    /// no directories chasm made.
+    pub fn pins_beside(
+        &self,
+        var: impl Fn(&str) -> Option<OsString>,
+    ) -> [(&'static str, Option<OsString>); 2] {
+        let dir = |key| var(key).map(PathBuf::from).filter(|dir| dir.is_absolute());
+        let own = match (dir(DATA_ENV), dir(RUNTIME_ENV)) {
+            (Some(data), Some(runtime))
+                if xdg_base(&data).is_some() && data.file_name() == runtime.file_name() =>
+            {
+                [data, runtime].map(|dir| Some(dir.with_file_name(self.as_str()).into()))
+            }
+            _ => [None, None],
+        };
+        let [data, runtime] = own;
+        [(DATA_ENV, data), (RUNTIME_ENV, runtime)]
+    }
+}
+
 impl ChannelPaths {
     /// Pin only chasm's paths. Profiles and direnv can still set the XDG
     /// environment used by other programs inside an agent or terminal.
@@ -245,6 +270,34 @@ mod tests {
 
     fn paths(home: &Path, name: &str) -> ChannelPaths {
         ChannelPaths::new(Channel::parse(name).unwrap(), home, current_uid())
+    }
+
+    #[test]
+    fn pins_move_to_the_channel_beside() {
+        let own = Channel::parse("own").unwrap();
+        let pins = |data: &str, runtime: &str| {
+            own.pins_beside(|key| Some(if key == DATA_ENV { data } else { runtime }.into()))
+                .map(|(_, dir)| dir.map(|d| d.into_string().unwrap()))
+        };
+        let beside = |data: &str, runtime: &str| [Some(data.to_owned()), Some(runtime.to_owned())];
+        assert_eq!(
+            pins("/h/share/chasm/other", "/run/user/1/chasm/other"),
+            beside("/h/share/chasm/own", "/run/user/1/chasm/own")
+        );
+        assert_eq!(
+            pins("/h/share/chasm/other", "/tmp/chasm-1/other"),
+            beside("/h/share/chasm/own", "/tmp/chasm-1/own")
+        );
+        let same = ("/h/share/chasm/own", "/run/user/1/chasm/own");
+        assert_eq!(pins(same.0, same.1), beside(same.0, same.1));
+        for (data, runtime) in [
+            ("/h/share/chasm/other", "/run/user/1/chasm/third"),
+            ("/h/elsewhere/other", "/run/user/1/chasm/other"),
+            ("chasm/other", "/run/user/1/chasm/other"),
+        ] {
+            assert_eq!(pins(data, runtime), [None, None], "{data} {runtime}");
+        }
+        assert!(own.pins_beside(|_| None).iter().all(|(_, d)| d.is_none()));
     }
 
     #[test]

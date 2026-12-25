@@ -85,7 +85,16 @@ chasmd. `chasm ctl status` shows each run's shim `build_id=`.
 ## Channels and the bundle
 
 Binaries on different channels never talk; `chasm_core::channel` says how a
-process picks its channel.
+process picks its channel. `CHASM_CHANNEL` comes first for the CLI and
+chasmd, so a `chasm` run in a chasm terminal talks to the chasm it runs in.
+
+An installed app goes by its installation instead, however it is opened.
+macOS's `open` and Linux launchers pass on the environment of the terminal
+they run in, so `launch_env` in chasm-app drops what names the chasm, session
+or binaries of that terminal before anything reads it. On Linux it also moves
+the pinned directories to its own channel's beside them, and starts itself
+again in a new session, so closing the terminal doesn't end it. An app under
+dev control, or outside an installation, obeys the variables.
 
 On Linux, see [desktop installation](linux-install.md). The installed
 tree names its channel in `.chasm-channel`. The app, CLI and daemon save

@@ -103,7 +103,7 @@ be printable without colons, and the app path cannot contain `=`.
 
 This installs `~/apps/chasm-preview/`, `~/bin/chasm-preview` and a separate
 **Chasm (preview)** launcher. The app and CLI read the channel from the
-installation unless you set `CHASM_CHANNEL`. Each channel has its own
+installation. `CHASM_CHANNEL` overrides it for the CLI and chasmd. Each channel has its own
 desktop identity, `fi.zendit.chasm.preview` here: the name of its desktop
 entry and icons, its Wayland app ID and X11 window class, and the
 `desktop-entry` of its notifications. Stable's is `fi.zendit.chasm`.

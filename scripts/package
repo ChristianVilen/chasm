@@ -16,7 +16,7 @@ started from it keep running. Prints the bundle's path. Nothing is
 installed, registered or opened.
 
 The bundle's Info.plist stores the channel as ChasmChannel; every binary in
-it runs on that channel unless CHASM_CHANNEL overrides it.
+it runs on that channel. CHASM_CHANNEL overrides it for all but the app.
 
   --channel CHANNEL  default stable: DIR/Chasm.app, bundle id fi.zendit.chasm.
                      Any other: DIR/Chasm (CHANNEL).app, with the bundle id

@@ -144,6 +144,64 @@ fn start_status_and_stop_a_live_chasmd() {
     assert_eq!(run("stop"), "not running\n");
 }
 
+/// Unlike the app, an installed `chasm` and chasmd go by the variable, so a
+/// `chasm` run in a chasm terminal talks to the chasm it runs in.
+#[test]
+fn an_installed_chasm_and_chasmd_prefer_the_variable() {
+    let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let home = tempfile::tempdir().unwrap();
+    let id = std::process::id();
+    let (own, other) = (format!("test-ctl-own-{id}"), format!("test-ctl-var-{id}"));
+    let _end = [ended(&own, home.path()), ended(&other, home.path())];
+    let bundle = home.path().join("g.app/Contents");
+    let tree = home.path().join("tree");
+    let mut dirs = vec![bundle.join("MacOS")];
+    if cfg!(target_os = "linux") {
+        dirs.push(tree.clone());
+    }
+    for dir in &dirs {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::copy(chasm_bin(), dir.join("chasm")).unwrap();
+        std::fs::copy(&chasmd, dir.join("chasmd")).unwrap();
+    }
+    std::fs::write(
+        bundle.join("Info.plist"),
+        format!("<dict><key>ChasmChannel</key><string>{own}</string></dict>"),
+    )
+    .unwrap();
+    if cfg!(target_os = "linux") {
+        std::fs::write(tree.join(".chasm-channel"), format!("{own}\n")).unwrap();
+    }
+    for dir in &dirs {
+        for (var, expected) in [(Some(&other), &other), (None, &own)] {
+            let run = |sub: &str| {
+                let mut cmd = chasm_fake::locate::channel_command(dir.join("chasm"));
+                cmd.args(["ctl", sub])
+                    .env_remove("CHASM_CHANNEL")
+                    .env_remove("CHASMD_BIN")
+                    .env("CHASM_SHELL_ENV", "0")
+                    .env("HOME", home.path());
+                if let Some(var) = var {
+                    cmd.env("CHASM_CHANNEL", var);
+                }
+                let out = cmd.output().unwrap();
+                assert!(out.status.success(), "{out:?}");
+                String::from_utf8(out.stdout).unwrap()
+            };
+            let channel = run("channel");
+            assert!(
+                channel.starts_with(&format!("channel={expected}\n")),
+                "{channel}"
+            );
+            run("start");
+            let log = paths(expected, home.path()).data_dir.join("chasmd.log");
+            let log = std::fs::read_to_string(log).unwrap();
+            assert!(log.contains(&format!(" channel {expected} epoch")), "{log}");
+            run("stop");
+        }
+    }
+}
+
 #[test]
 fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
     let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");

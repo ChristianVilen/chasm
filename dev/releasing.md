@@ -512,7 +512,9 @@ CHASM_UPDATE_CODESIGN_REQUIREMENT='identifier "fi.zendit.chasm"'  # macOS, for l
 
 `CHASM_UPDATE_FEED` works in every build, since the signature still applies.
 The other two only work with `update-test`. Use a throwaway `CHASM_CHANNEL`
-and bundle path, never the installed Chasm.
+and bundle path, never the installed Chasm. An installed app obeys
+`CHASM_CHANNEL` only under dev control (`CHASM_DEV_CONTROL=1` in a build with
+the `dev-control` feature).
 
 `crates/chasm-update/tests/update.rs` does this in-process with a loopback
 server, stub executables and temporary installations. `just update-test`

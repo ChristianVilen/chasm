@@ -14,6 +14,9 @@
 //!    comes from the executable's path rather than being compiled in, so
 //!    the crates of every checkout compile alike and share build caches.
 //!
+//! An installed desktop app skips the first: at startup it drops the
+//! variable, as one opened from a chasm terminal inherits that chasm's.
+//!
 //! A shim instead takes the channel from its run's `intent.json`, so it
 //! stays on the channel the run started on.
 //!
@@ -99,18 +102,28 @@ impl Channel {
             if env.is_some() {
                 return resolve(env, None, build_default(invoked.as_deref()));
             }
-            let path = exe.with_file_name(".chasm-channel");
-            match fs::read_to_string(&path) {
-                Ok(name) => return Self::parse(name.trim_end_matches('\n')),
-                Err(e)
-                    if e.kind() == io::ErrorKind::NotFound
-                        && exe.is_file()
-                        && !exe.with_file_name(".chasm-links").exists() => {}
-                Err(e) => return Err(ChannelError::InstallChannel(path, e.to_string())),
+            if let Some(channel) = tree_channel(exe)? {
+                return Ok(channel);
             }
         }
         let plist = exe.as_deref().and_then(bundle_info_plist);
         resolve(env, plist.as_deref(), build_default(invoked.as_deref()))
+    }
+
+    /// The channel the executable `exe` was installed for, whatever
+    /// `CHASM_CHANNEL` says: `None` outside an installation, as a bare
+    /// build is, and on Windows, whose installations don't record one.
+    pub fn installed_at(exe: &Path) -> Result<Option<Self>, ChannelError> {
+        #[cfg(target_os = "linux")]
+        if let Some(channel) = tree_channel(exe)? {
+            return Ok(Some(channel));
+        }
+        let Some(plist) = bundle_info_plist(exe) else {
+            return Ok(None);
+        };
+        plist_string(&plist, BUNDLE_CHANNEL_KEY)?
+            .map(|name| Self::parse(&name))
+            .transpose()
     }
 
     pub fn as_str(&self) -> &str {
@@ -249,6 +262,24 @@ fn resolve(
     match default {
         BuildDefault::Stable => Ok(Channel("stable".to_owned())),
         BuildDefault::Dev(exe) => Ok(dev_channel(&exe.map(checkout_of).unwrap_or_default())),
+    }
+}
+
+/// The channel an installed Linux tree records beside `exe`, `None` if
+/// `exe` is in no such tree.
+#[cfg(target_os = "linux")]
+fn tree_channel(exe: &Path) -> Result<Option<Channel>, ChannelError> {
+    let path = exe.with_file_name(".chasm-channel");
+    match fs::read_to_string(&path) {
+        Ok(name) => Channel::parse(name.trim_end_matches('\n')).map(Some),
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound
+                && exe.is_file()
+                && !exe.with_file_name(".chasm-links").exists() =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(ChannelError::InstallChannel(path, e.to_string())),
     }
 }
 
@@ -855,6 +886,27 @@ mod tests {
         let loose = tmp.path().join("loose");
         fs::write(&loose, "").unwrap();
         assert_eq!(bundle_info_plist(&loose), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_installation_names_its_channel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = bundle(tmp.path(), PLIST);
+        assert_eq!(Channel::installed_at(&exe), Ok(Some(channel("pkg-1"))));
+        let loose = tmp.path().join("loose");
+        fs::write(&loose, "").unwrap();
+        assert_eq!(Channel::installed_at(&loose), Ok(None));
+        #[cfg(target_os = "linux")]
+        {
+            let marker = tmp.path().join(".chasm-channel");
+            fs::write(&marker, "tree-1\n").unwrap();
+            assert_eq!(Channel::installed_at(&loose), Ok(Some(channel("tree-1"))));
+            // A tree that lost its marker is no bare build.
+            fs::remove_file(&marker).unwrap();
+            fs::write(tmp.path().join(".chasm-links"), "[]").unwrap();
+            assert!(Channel::installed_at(&loose).is_err());
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use chasm_client::ctl::{self, Response};
 use chasm_core::app_instance;
-use chasm_core::channel::ChannelPaths;
+use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_protocol::{ProjectId, WorktreeRef};
 
 use crate::layout;
@@ -87,6 +87,15 @@ fn holding(path: &Path, root: &str, worktrees: Vec<String>) -> String {
 fn launch(paths: &ChannelPaths) -> Result<()> {
     let app = chasm_core::os::canonicalize(chasm_core::executable()?)?
         .with_file_name(chasm_core::os::binary("chasm-app"));
+    // An installed app runs on its own channel, where the project wasn't
+    // added.
+    if let Some(own) = Channel::installed_at(&app)?.filter(|own| *own != paths.channel) {
+        bail!(
+            "the app of channel {} isn't running, and {} is the app of channel {own}",
+            paths.channel,
+            app.display()
+        );
+    }
     // A bundle starts through LaunchServices, as the Dock starts it.
     #[cfg(target_os = "macos")]
     if let Some(bundle) = chasm_core::channel::bundle_of(&app) {
