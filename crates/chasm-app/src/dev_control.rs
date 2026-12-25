@@ -105,6 +105,7 @@
 
 use chasm_core::ipc::{IpcListener, IpcStream};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -241,8 +242,28 @@ pub fn shown(window: &Window) -> bool {
     enabled() || window.is_visible()
 }
 
+/// How many requests are read and not yet answered.
+static UNANSWERED: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts a request in [`UNANSWERED`] while it lives.
+struct Unanswered;
+
+impl Unanswered {
+    fn new() -> Self {
+        UNANSWERED.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        UNANSWERED.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Quits the app. Headless on Linux, where `App::quit` does nothing, a
-/// controlled app leaves its run loop instead.
+/// controlled app leaves its run loop instead, once it has answered the
+/// request under way.
 pub fn quit(cx: &mut App) {
     #[cfg(all(target_os = "linux", feature = "demo-capture"))]
     platform::quit();
@@ -280,6 +301,7 @@ pub fn start(paths: &ChannelPaths, window: AnyWindowHandle, cx: &mut App) -> Res
             {
                 continue;
             }
+            let _unanswered = Unanswered::new();
             let (reply, answer) = async_channel::bounded(1);
             if requests
                 .send_blocking((line.trim().to_owned(), reply))

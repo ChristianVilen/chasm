@@ -16,12 +16,24 @@ fn context() -> HeadlessAppContext {
     )
 }
 
-/// Set by a signal or `quit` to leave the drive loop.
+/// Set by a signal to leave the drive loop at once.
 static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Set by `quit` to leave the drive loop.
+static QUIT: AtomicBool = AtomicBool::new(false);
 
 /// Leaves the drive loop, which `App::quit` doesn't on the test platform.
 pub(super) fn quit() {
-    STOP.store(true, Ordering::Relaxed);
+    QUIT.store(true, Ordering::Relaxed);
+}
+
+/// Whether to leave the drive loop. The test scheduler runs background work
+/// on this thread and in any order, so a request that makes the app quit can
+/// get there before its own answer: a quit waits for that. Every request
+/// ends, as waiting for a frame gives up in time.
+fn leaving() -> bool {
+    STOP.load(Ordering::Relaxed)
+        || QUIT.load(Ordering::Relaxed) && super::UNANSWERED.load(Ordering::SeqCst) == 0
 }
 
 pub(crate) fn run_headless(init: impl FnOnce(&mut App) -> Result<()>) -> Result<()> {
@@ -33,15 +45,15 @@ pub(crate) fn run_headless(init: impl FnOnce(&mut App) -> Result<()>) -> Result<
         signal_hook::flag::register_conditional_default(signal, &STOP)?;
         signal_hook::flag::register(signal, &STOP)?;
     }
-    drive(&mut app, &STOP);
+    drive(&mut app, leaving);
     Ok(())
 }
 
-fn drive(app: &mut HeadlessAppContext, stop: &AtomicBool) {
+fn drive(app: &mut HeadlessAppContext, leaving: impl Fn() -> bool) {
     // TestPlatform::quit is a no-op. Leave the loop on the last close or
     // demo teardown so dropping the context runs GPUI's shutdown handlers.
     let mut last = Instant::now();
-    while !stop.load(Ordering::Relaxed) && app.update(|cx| !cx.windows().is_empty()) {
+    while !leaving() && app.update(|cx| !cx.windows().is_empty()) {
         // advance_clock drains ready tasks and visits every intervening timer.
         // Include time spent doing work, but bound catch-up after a stall.
         let now = Instant::now();
@@ -109,9 +121,12 @@ pub(super) fn screen_frame(window: &Window) -> Result<ScreenFrame> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dev_control::run;
+    use crate::dev_control::{SOCKET, UNANSWERED, run};
+    use chasm_core::channel::{Channel, ChannelPaths};
+    use chasm_core::ipc::IpcStream;
     use gpui::{Context, Render, div, prelude::*, px, size};
     use std::cell::Cell;
+    use std::io::{Read as _, Write as _};
     use std::rc::Rc;
 
     struct Label {
@@ -203,10 +218,10 @@ mod tests {
             })
             .detach();
         });
-        drive(&mut app, &AtomicBool::new(true));
+        drive(&mut app, || true);
         assert_eq!(app.update(|cx| cx.windows().len()), 1);
         app.advance_clock(Duration::from_millis(100));
-        drive(&mut app, &AtomicBool::new(false));
+        drive(&mut app, || false);
         assert!(app.update(|cx| cx.windows().is_empty()));
         assert!(result.try_recv().unwrap() >= Duration::from_millis(50));
     }
@@ -217,8 +232,36 @@ mod tests {
         app.open_window(size(px(100.), px(50.)), |_, cx| cx.new(|_| gpui::Empty))
             .unwrap();
         app.update(crate::dev_control::quit);
-        drive(&mut app, &STOP);
+        drive(&mut app, leaving);
         assert_eq!(app.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[test]
+    fn quitting_answers_the_request_under_way_first() {
+        let mut app = HeadlessAppContext::new(Arc::new(gpui::NoopTextSystem::new()));
+        let window = app
+            .open_window(size(px(100.), px(50.)), |_, cx| cx.new(|_| gpui::Empty))
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let channel = Channel::parse("test-control").unwrap();
+        let mut paths = ChannelPaths::new(channel, tmp.path(), uid);
+        paths.runtime_dir = tmp.path().to_owned();
+        app.update(|cx| crate::dev_control::start(&paths, window.into(), cx))
+            .unwrap();
+        let mut client = IpcStream::connect(paths.socket_path(SOCKET).unwrap()).unwrap();
+        client.write_all(b"frame\n").unwrap();
+        while UNANSWERED.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        app.update(crate::dev_control::quit);
+        drive(&mut app, leaving);
+        // The process would end here.
+        client.set_nonblocking(true).unwrap();
+        let mut answer = String::new();
+        let _ = client.read_to_string(&mut answer);
+        assert!(answer.starts_with("ok "), "{answer:?}");
     }
 
     #[test]
