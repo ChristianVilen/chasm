@@ -534,7 +534,11 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
             Icon::FolderPlus,
             &open_label,
         )
-        .when(!can_open, |d| d.opacity(0.45))
+        // Disabled, it still keeps its click from folding the host.
+        .when(!can_open, |d| {
+            d.opacity(0.45)
+                .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+        })
         .when(can_open, |d| {
             d.on_click(move |_: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -590,9 +594,13 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
         .items_center()
         .gap_2()
         .overflow_hidden()
-        .child(super::headings::tic(
-            icon(chevron, style::icon::I10).text_color(style::faint()),
-        ))
+        .child({
+            let id = format!("host-fold-{}", state.host);
+            super::headings::fold_chevron(chevron)
+                .id(SharedString::from(id.clone()))
+                .children(crate::dev_control::maybe_target(|| id.clone()))
+                .debug_selector(move || id)
+        })
         .child(
             div()
                 .flex_shrink_1()
@@ -652,6 +660,7 @@ pub fn host_header(state: &HostHeaderState, on_action: OnHostAction) -> Stateful
             let tip = SharedString::from(tip);
             d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         })
+        // As on a project's heading, a click folds or unfolds it.
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(HostAction::ToggleCollapse(toggle_host.clone()), window, cx);
         })
@@ -703,6 +712,10 @@ fn header_action_btn(id: SharedString, glyph: Icon, tip: &str) -> Stateful<Div> 
     let target = id.clone();
     div()
         .id(id)
+        .debug_selector({
+            let id = target.clone();
+            move || id.to_string()
+        })
         .children(crate::dev_control::maybe_target(|| target.to_string()))
         .group(group.clone())
         .flex_none()
@@ -1115,6 +1128,82 @@ mod tests {
             );
             cx.simulate_click(action.center(), gpui::Modifiers::none());
             assert_eq!(*emitted.borrow(), vec![expected_action]);
+        }
+    }
+
+    #[gpui::test]
+    fn each_click_on_a_host_folds_it_but_those_on_its_buttons(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+
+        struct Harness(HostHeaderState, OnHostAction);
+
+        impl gpui::Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .w(gpui::px(240.))
+                    .child(host_header(&self.0, self.1.clone()))
+            }
+        }
+
+        let remote = HostId::Remote(ServerId::parse("srv-1").unwrap());
+        for (host, can_act) in [
+            (HostId::Local, true),
+            (remote.clone(), true),
+            (remote, false),
+        ] {
+            let emitted: Rc<RefCell<Vec<HostAction>>> = Rc::default();
+            let sink = emitted.clone();
+            let state = HostHeaderState {
+                host: host.clone(),
+                name: "build".into(),
+                health: HostHealth::Connected,
+                collapsed: false,
+                needs_you: 0,
+                can_act,
+                is_first: true,
+                pending_launches: 0,
+            };
+            let (_, cx) = cx.add_window_view(|_, _| {
+                Harness(state, Rc::new(move |act, _, _| sink.borrow_mut().push(act)))
+            });
+            let bounds = |cx: &mut gpui::VisualTestContext, name: &str| {
+                let selector: &'static str = format!("{name}-{host}").leak();
+                cx.debug_bounds(selector).expect("bounds")
+            };
+            let fold = HostAction::ToggleCollapse(host.clone());
+            let click = |cx: &mut gpui::VisualTestContext, position, click_count| {
+                cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+                cx.simulate_event(gpui::MouseDownEvent {
+                    position,
+                    click_count,
+                    ..Default::default()
+                });
+                cx.simulate_event(gpui::MouseUpEvent {
+                    position,
+                    click_count,
+                    ..Default::default()
+                });
+            };
+
+            // On the chevron, the name or the empty space after it.
+            let chevron = bounds(cx, "host-fold");
+            let row = bounds(cx, "host-header");
+            let name = gpui::point(chevron.right() + gpui::px(30.), row.center().y);
+            for at in [chevron.center(), name, row.center()] {
+                click(cx, at, 1);
+                click(cx, at, 2);
+                assert_eq!(emitted.take(), vec![fold.clone(), fold.clone()]);
+            }
+
+            let open = bounds(cx, "host-open-project").center();
+            click(cx, open, 1);
+            let expected = can_act.then(|| HostAction::OpenProject(host.clone()));
+            assert_eq!(emitted.take(), Vec::from_iter(expected));
+            if let HostId::Remote(server) = &host {
+                let settings = cx.debug_bounds("host-settings-srv-1").unwrap().center();
+                click(cx, settings, 1);
+                assert_eq!(emitted.take(), vec![HostAction::Settings(server.clone())]);
+            }
         }
     }
 }

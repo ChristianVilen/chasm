@@ -40,6 +40,8 @@ mod former;
 mod found;
 mod github;
 #[cfg(test)]
+mod heading_click_tests;
+#[cfg(test)]
 mod heading_tag_tests;
 mod keys;
 #[cfg(test)]
@@ -711,7 +713,6 @@ pub struct Shell {
     opened_files: crate::opened_files::OpenedFiles,
     /// The last search of a worktree's files.
     file_search: Rc<std::cell::RefCell<crate::file_search_window::Last>>,
-    navigation: navigation::Navigation,
     /// The project the user is in, as last noted in [`Self::visits`].
     visiting: Option<ProjectId>,
     /// The past sessions a worktree without tabs offers to continue.
@@ -731,9 +732,6 @@ pub struct Shell {
     project_close: Option<(ProjectId, chasm_protocol::ProjectClosePlan)>,
     /// The projects last asked of chasmd to keep in the sidebar.
     keeping: Vec<ProjectId>,
-    /// The project whose heading was clicked last, and when: going to it
-    /// doesn't unfold it, as showing what it resumes would.
-    clicked: Option<(ProjectId, std::time::Instant)>,
     /// Folds, a visit or the files opened changed since last stored.
     ui_dirty: bool,
     /// A size changed since last stored.
@@ -1237,7 +1235,6 @@ impl Shell {
             visits: Visits::default(),
             opened_files: Default::default(),
             file_search: Rc::default(),
-            navigation: navigation::Navigation::default(),
             visiting: None,
             recent: None,
             worktree_log: None,
@@ -1246,7 +1243,6 @@ impl Shell {
             tab_drop: None,
             project_close: None,
             keeping: Vec::new(),
-            clicked: None,
             ui_dirty: false,
             display_dirty: false,
             pane_width: chat::PaneWidth::default(),
@@ -2524,8 +2520,6 @@ impl Shell {
             _ => None,
         };
         let resume = visits::resume(&project, self.visits.get(&project), &self.model, view);
-        // The heading clicked is in view already.
-        let reveal = !self.heading_clicked(&project);
         let line = match resume {
             Some(Resume::Show(selection)) => {
                 self.show(selection, cx);
@@ -2537,9 +2531,7 @@ impl Shell {
             }
             None => return self.hint("That project has nothing to show.", cx),
         };
-        if reveal {
-            self.reveal_in_project(sidebar::Reveal::of(line).under(project), cx);
-        }
+        self.reveal_in_project(sidebar::Reveal::of(line).under(project), cx);
     }
 
     /// The project visited before this one that the sidebar lists.
@@ -2741,7 +2733,6 @@ impl Shell {
             // It needs the window, so it is taken where it arrives.
             SidebarEvent::OpenProject
             | SidebarEvent::SelectProject(_)
-            | SidebarEvent::FlipProject(_)
             | SidebarEvent::Search
             | SidebarEvent::History
             | SidebarEvent::Settings
@@ -2948,9 +2939,6 @@ impl Shell {
 
     /// Unfolds `project`, to be stored.
     fn unfold(&mut self, project: &ProjectId) {
-        if self.heading_clicked(project) {
-            return;
-        }
         if self.folds.unfold(project) {
             self.ui_dirty = true;
         }
@@ -6628,7 +6616,6 @@ impl Root {
                     | SidebarEvent::ChooseWorktree(_, _)
                     | SidebarEvent::SelectWorktree(_)
                     | SidebarEvent::SelectProject(_)
-                    | SidebarEvent::FlipProject(_)
                     | SidebarEvent::OpenProject
                     | SidebarEvent::OpenChanges(_, _)
                     | SidebarEvent::OpenGithub(_, _)
@@ -6667,7 +6654,6 @@ impl Root {
         shell.update(cx, |this, cx| match event {
             SidebarEvent::OpenProject => this.open_project(window, cx),
             SidebarEvent::SelectProject(project) => this.project_clicked(project, cx),
-            SidebarEvent::FlipProject(project) => this.project_flipped(project, cx),
             SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
             SidebarEvent::History => this.open_history(window, cx),
             SidebarEvent::OpenChanges(worktree, scope) => {
@@ -8941,6 +8927,35 @@ pub(crate) mod tests {
             r.attach_remote_offline(rec, cx).unwrap();
         });
         let win = cx.add_window(|window, cx| super::Root::new(paths, window, cx));
+        cx.run_until_parked();
+
+        // Folding a host, the one in view too, leaves the window where it is,
+        // and the host stays folded.
+        win.update(cx, |root, window, cx| {
+            use crate::sidebar::hosts::HostAction;
+            for host in [&HostId::Local, &remote_id] {
+                root.handle_host_action(HostAction::ToggleCollapse(host.clone()), window, cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        win.update(cx, |root, window, cx| {
+            use crate::sidebar::hosts::HostAction;
+            assert_eq!(root.active_host(), &HostId::Local);
+            for host in [&HostId::Local, &remote_id] {
+                assert!(root.is_host_collapsed(host));
+                root.handle_host_action(HostAction::ToggleCollapse(host.clone()), window, cx);
+                assert!(!root.is_host_collapsed(host));
+            }
+            // Nor does folding a project of the other host go there.
+            let project = chasm_protocol::ProjectId("p".into());
+            let fold = crate::sidebar::SidebarEvent::ToggleFold(project.clone());
+            root.handle_hosted_sidebar_event(remote_id.clone(), fold, window, cx);
+            assert_eq!(root.active_host(), &HostId::Local);
+            let remote = root.shell_for(&remote_id).unwrap().read(cx);
+            assert!(remote.folds.is_folded(&project));
+        })
+        .unwrap();
         cx.run_until_parked();
 
         // Starting on HostId::Local, clicking Open project… under the remote

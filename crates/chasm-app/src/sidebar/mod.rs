@@ -194,11 +194,8 @@ pub enum SidebarEvent {
     ToggleWorkers(SessionId),
     /// Unfolds the workers of the lead with this session.
     ShowWorkers(SessionId),
-    /// A project's heading: goes to the project.
+    /// The heading of a project with nothing to fold: goes to the project.
     SelectProject(ProjectId),
-    /// A double click on a project's heading: flips the fold it had
-    /// before the click that went to the project.
-    FlipProject(ProjectId),
     /// A project dragged over where it would land, or over nowhere it
     /// can or where it would stay.
     DragOver(Option<folds::DropAt>),

@@ -385,7 +385,7 @@ const SIDEBAR: &[Group] = &[Group {
         row(
             "sidebar.hide_project_chevrons",
             "Hide project chevrons",
-            "Leaves out the chevron before each project. Click the project's icon to fold it. Has no effect while project icons are off.",
+            "Leaves out the chevron before each project. Click a project's heading to fold it. Has no effect while project icons are off.",
             Control::Toggle {
                 on: "true",
                 off: "false",

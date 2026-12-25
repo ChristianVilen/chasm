@@ -112,6 +112,15 @@ pub(super) fn tic(child: impl IntoElement) -> Div {
         .child(child)
 }
 
+/// The chevron that folds a heading, a larger target than it takes room.
+pub(super) fn fold_chevron(chevron: Icon) -> Div {
+    tic(icon(chevron, style::icon::I10).text_color(style::faint()))
+        .size(style::r(20.))
+        .mx(style::r(-3.))
+        .rounded(style::radius::R6)
+        .hover(|s| s.bg(style::stripe()))
+}
+
 /// The width of the heading's content in a sidebar `width` wide: less
 /// its border, the list's sides and the heading's own.
 pub(super) fn heading_room(width: f32) -> f32 {
@@ -324,7 +333,7 @@ impl GithubCounts {
                     .child(SharedString::from(n))
             }))
             .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-            // Its double click isn't the heading's either.
+            // The heading under it folds.
             .on_click(move |event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let at = chasm_ui::menu::press_position(event);
@@ -691,8 +700,8 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
     });
     let on_toggle = cx.on_event.clone();
     let toggle = project.group.id.clone();
-    let on_select = cx.on_event.clone();
-    let select = project.group.id.clone();
+    let on_click = cx.on_event.clone();
+    let clicked = project.group.id.clone();
     let drag = ProjectDrag {
         host: cx.props.host.clone(),
         project: project.group.id.clone(),
@@ -739,15 +748,15 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                         s
                     }
                 })
-                // A click goes to the project; a double click folds or unfolds it,
-                // the project having been gone to by its first click.
-                .on_click(move |event: &ClickEvent, window, cx| {
-                    let event = if event.click_count() >= 2 {
-                        SidebarEvent::FlipProject(select.clone())
+                // A click folds or unfolds the project. One with nothing to
+                // fold has no other row to go to it by, so a click does.
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    let event = if bare {
+                        SidebarEvent::SelectProject(clicked.clone())
                     } else {
-                        SidebarEvent::SelectProject(select.clone())
+                        SidebarEvent::ToggleFold(clicked.clone())
                     };
-                    on_select(event, window, cx)
+                    on_click(event, window, cx)
                 })
                 .on_drag(drag, |drag, _, _, cx| {
                     cx.new(|_| DragChip(drag.name.clone()))
@@ -758,7 +767,8 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .map(|d| {
             let image =
                 (cx.props.icons).map(|icons| project_icon(project.group, icons, inactive, window));
-            // A single click on it folds the project.
+            // It folds the project even while the name is edited, when the
+            // rest of the heading takes no click.
             let folds = |d: Div| {
                 let id = format!("fold-{}", project.group.id.0);
                 d.id(SharedString::from(id.clone()))
@@ -783,12 +793,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                     .pr(style::r(11.))
                     .children(image.map(folds));
             }
-            let chevron = tic(icon(chevron, style::icon::I10).text_color(style::faint()))
-                .when(bare, |c| c.invisible())
-                .size(style::r(20.))
-                .mx(style::r(-3.))
-                .rounded(style::radius::R6)
-                .hover(|s| s.bg(style::stripe()));
+            let chevron = fold_chevron(chevron).when(bare, |c| c.invisible());
             d.child(folds(chevron)).children(image)
         });
     if git && editing.is_none() {

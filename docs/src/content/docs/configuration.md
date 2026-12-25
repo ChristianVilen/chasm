@@ -65,7 +65,7 @@ ui:
 sidebar:
   sort: manual               # manual or activity
   outside_processes: none    # none or all (list non-Chasm processes in worktree cards)
-  hide_project_chevrons: false # true hides the chevrons; click a project's icon to fold it (no effect without project icons)
+  hide_project_chevrons: false # true hides the chevrons; click a project's heading to fold it (no effect without project icons)
 ```
 
 Choose what is in the [status bar](/status-bar/), and in which order:
