@@ -1021,6 +1021,7 @@ dependencies = [
  "emojis",
  "flate2",
  "futures-lite",
+ "glob",
  "globset",
  "gpui",
  "gpui_platform",

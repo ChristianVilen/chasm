@@ -16,6 +16,7 @@ mod machine;
 mod modal;
 mod progress;
 mod ssh;
+mod ssh_config;
 mod types;
 mod view;
 
@@ -42,7 +43,7 @@ pub use types::{CheckResult, InstallReceipt, VerifiedServer};
 #[cfg(test)]
 use types::{SetupEffect, SetupEvent, SetupPhase, StepState};
 
-actions!(server_setup, [Dismiss, Confirm]);
+actions!(server_setup, [Dismiss, Confirm, Next, Previous]);
 
 pub(super) const KEY_CONTEXT: &str = "ServerSetup";
 
@@ -59,6 +60,10 @@ pub fn init(cx: &mut App) {
         cx.bind_keys([
             KeyBinding::new("escape", Dismiss, ctx),
             KeyBinding::new("enter", Confirm, ctx),
+            KeyBinding::new("down", Next, ctx),
+            KeyBinding::new("ctrl-n", Next, ctx),
+            KeyBinding::new("up", Previous, ctx),
+            KeyBinding::new("ctrl-p", Previous, ctx),
         ]);
     }
 }

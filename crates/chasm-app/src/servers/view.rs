@@ -45,16 +45,14 @@ impl Render for ServerSetupModal {
                 ]
                 .into_iter()
                 .chain(error.as_deref().map(|e| inline_error(e).into_any_element()))
+                .chain(self.host_list(cx))
                 .chain([Self::buttons([
                     Self::cancel_button("Cancel", cx).into_any_element(),
                     button("server-setup-connect", "Connect", Look::Plain)
                         .children(maybe_target(|| "server-setup-connect".to_owned()))
                         .child(kbd("↵", Look::Plain))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            {
-                                let destination = this.input.read(cx).text().to_owned();
-                                this.dispatch(SetupEvent::Connect { destination }, cx);
-                            };
+                            this.connect(cx);
                         }))
                         .into_any_element(),
                 ])
@@ -362,6 +360,72 @@ impl Render for ServerSetupModal {
         )
         .on_action(cx.listener(Self::on_dismiss))
         .on_action(cx.listener(Self::on_confirm))
+        .on_action(cx.listener(Self::on_next))
+        .on_action(cx.listener(Self::on_previous))
+    }
+}
+
+impl ServerSetupModal {
+    /// The hosts the SSH config suggests for what is typed, if any.
+    fn host_list(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let hosts = self.suggested(cx);
+        if hosts.is_empty() {
+            return None;
+        }
+        let rows = hosts.into_iter().enumerate().map(|(at, host)| {
+            let id = format!("server-setup-host-{host}");
+            div()
+                .id(SharedString::from(id.clone()))
+                .children(maybe_target(|| id))
+                .flex_none()
+                .h(style::r(26.))
+                .px(style::r(9.))
+                .flex()
+                .items_center()
+                .rounded(style::radius::R6)
+                .cursor_pointer()
+                .ty(style::ty::CODE)
+                .text_color(style::text2())
+                .when(self.highlighted == Some(at), |d| d.bg(style::sel()))
+                // The pointer moves the highlight, so only one row is lit.
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if this.highlighted != Some(at) {
+                        this.highlighted = Some(at);
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener({
+                    let host = host.clone();
+                    move |this, _: &ClickEvent, _, cx| this.connect_to(host.clone(), cx)
+                }))
+                .child(div().min_w_0().truncate().child(SharedString::from(host)))
+        });
+        Some(
+            div()
+                .relative()
+                .child(
+                    div()
+                        .id("server-setup-hosts")
+                        .max_h(style::r(156.))
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.hosts_scroll)
+                        // Else Connect, below, would take the last row passed.
+                        .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                            if !inside {
+                                this.highlighted = None;
+                                cx.notify();
+                            }
+                        }))
+                        .children(rows),
+                )
+                .child(chasm_ui::scroll_edges::scroll_edges(
+                    "server-setup-hosts-edges",
+                    &self.hosts_scroll,
+                ))
+                .into_any_element(),
+        )
     }
 }
 

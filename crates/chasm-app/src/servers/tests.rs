@@ -563,6 +563,56 @@ fn a_desktop_install_is_never_updated_over_ssh() {
     assert!(may_push_headless(&unknown));
 }
 
+#[gpui::test]
+fn a_suggested_host_is_picked_by_key_or_typed_past(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        init(cx);
+    });
+    let (runner, _) = FakeRunner::new(false);
+    let (modal, cx) = cx.add_window_view(|window, cx| {
+        ServerSetupModal::new("stable".into(), runner, None, window, cx)
+    });
+    cx.run_until_parked();
+    modal.update(cx, |m, cx| {
+        m.ssh_hosts = ["build", "buildbox", "staging"].map(str::to_owned).into();
+        cx.notify();
+    });
+    cx.simulate_input("bui");
+    let suggested = |cx: &mut gpui::VisualTestContext| modal.read_with(cx, |m, cx| m.suggested(cx));
+    assert_eq!(suggested(cx), ["build", "buildbox"]);
+
+    // Past the last host the highlight is off again: the field's own text.
+    cx.simulate_keystrokes("down down down");
+    modal.read_with(cx, |m, _| assert_eq!(m.highlighted, None));
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    let connected = |cx: &mut gpui::VisualTestContext| {
+        modal.read_with(cx, |m, cx| {
+            let SetupPhase::ConfirmInstall { target, .. } = m.phase() else {
+                panic!("expected ConfirmInstall, got {:?}", m.phase());
+            };
+            (
+                target.destination.clone(),
+                m.input.read(cx).text().to_owned(),
+            )
+        })
+    };
+    assert_eq!(
+        connected(cx),
+        ("buildbox".to_owned(), "buildbox".to_owned())
+    );
+
+    // Any other address can still be typed.
+    cx.simulate_keystrokes("escape");
+    modal.update(cx, |m, cx| m.input.update(cx, |e, cx| e.set_text("", cx)));
+    cx.simulate_input("dev@example.com");
+    assert!(suggested(cx).is_empty());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(connected(cx).0, "dev@example.com");
+}
+
 mod headless_archive {
     use std::fs;
     use std::path::{Path, PathBuf};

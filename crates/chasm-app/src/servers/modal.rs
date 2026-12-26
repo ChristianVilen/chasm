@@ -7,8 +7,8 @@ use std::time::Instant;
 use chasm_client::ssh::HostIdentity;
 use chasm_editor::{Editor, EditorEvent};
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Subscription, Task, Window, div, prelude::*,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
+    SharedString, Subscription, Task, Window, div, prelude::*,
 };
 
 use super::field_style;
@@ -18,7 +18,7 @@ use super::types::{
     InstallMode, InstallationDetails, ServerRunner, SetupEffect, SetupEvent, SetupModalEvent,
     SetupPhase, SetupTarget, SkewKind, VerifiedServer, may_push_headless,
 };
-use super::{Confirm, Dismiss};
+use super::{Confirm, Dismiss, Next, Previous};
 use crate::dev_control::maybe_target;
 use crate::hosts::{HostRegistry, ServerId, ServerRecord};
 use crate::icons::{Icon, icon};
@@ -47,6 +47,12 @@ pub struct ServerSetupModal {
     pub(super) failed_manual_open: bool,
     /// Whether focus was last put in the destination field.
     pub(super) field_focused: bool,
+    /// The hosts of the user's SSH config, once read.
+    pub(super) ssh_hosts: Vec<String>,
+    /// The suggested host the keyboard or pointer is on, by its place in
+    /// [`Self::suggested`].
+    pub(super) highlighted: Option<usize>,
+    pub(super) hosts_scroll: ScrollHandle,
     /// When the install's steps ended, for the list to move by.
     pub(super) motion: StepMotion,
     task: Option<Task<()>>,
@@ -110,9 +116,25 @@ impl ServerSetupModal {
             {
                 *destination = this.input.read(cx).text().to_owned();
                 *error = None;
+                this.highlighted = None;
                 cx.notify();
             }
         });
+        let hosts = cx.background_spawn(async {
+            // Tests don't see the hosts of whoever runs them.
+            (chasm_core::os::home_dir().filter(|_| !cfg!(test)))
+                .map(|home| super::ssh_config::hosts(&home))
+                .unwrap_or_default()
+        });
+        cx.spawn(async move |this, cx| {
+            let hosts = hosts.await;
+            this.update(cx, |this, cx| {
+                this.ssh_hosts = hosts;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         let focus = cx.focus_handle();
         let field_focused = matches!(machine.phase, SetupPhase::Destination { .. });
         let initial_focus = if field_focused {
@@ -131,6 +153,9 @@ impl ServerSetupModal {
             copied: None,
             failed_manual_open: false,
             field_focused,
+            ssh_hosts: Vec::new(),
+            highlighted: None,
+            hosts_scroll: ScrollHandle::new(),
             motion: StepMotion::default(),
             task: None,
             #[cfg(test)]
@@ -360,6 +385,67 @@ impl ServerSetupModal {
         self.dispatch(SetupEvent::Registered(res), cx);
     }
 
+    /// The hosts of the SSH config that match what is typed and aren't
+    /// added yet.
+    pub(super) fn suggested(&self, cx: &App) -> Vec<String> {
+        let added: Vec<String> = (self.registry.iter())
+            .flat_map(|reg| reg.read(cx).remotes())
+            .filter_map(|(_, entry)| Some(entry.record()?.destination.clone()))
+            .collect();
+        super::ssh_config::suggestions(&self.ssh_hosts, &added, self.input.read(cx).text())
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Puts the suggested `host` in the field and connects to it.
+    pub(super) fn connect_to(&mut self, host: String, cx: &mut Context<Self>) {
+        self.highlighted = None;
+        self.input.update(cx, |e, cx| e.set_text(&host, cx));
+        self.dispatch(SetupEvent::Connect { destination: host }, cx);
+    }
+
+    /// Connects to the highlighted host, else to what is typed.
+    pub(super) fn connect(&mut self, cx: &mut Context<Self>) {
+        let host = self
+            .highlighted
+            .and_then(|at| self.suggested(cx).into_iter().nth(at));
+        match host {
+            Some(host) => self.connect_to(host, cx),
+            None => {
+                let destination = self.input.read(cx).text().to_owned();
+                self.dispatch(SetupEvent::Connect { destination }, cx);
+            }
+        }
+    }
+
+    /// Moves the highlight down the suggested hosts, or up them, past the
+    /// ends through no highlight, which is the field itself.
+    fn highlight(&mut self, down: bool, cx: &mut Context<Self>) {
+        if !matches!(self.machine.phase, SetupPhase::Destination { .. }) {
+            return;
+        }
+        let count = self.suggested(cx).len();
+        self.highlighted = match (self.highlighted, down) {
+            (None, true) => (count > 0).then_some(0),
+            (None, false) => count.checked_sub(1),
+            (Some(at), true) => Some(at + 1).filter(|at| *at < count),
+            (Some(at), false) => at.checked_sub(1),
+        };
+        if let Some(at) = self.highlighted {
+            self.hosts_scroll.scroll_to_item(at);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn on_next(&mut self, _: &Next, _: &mut Window, cx: &mut Context<Self>) {
+        self.highlight(true, cx);
+    }
+
+    pub(super) fn on_previous(&mut self, _: &Previous, _: &mut Window, cx: &mut Context<Self>) {
+        self.highlight(false, cx);
+    }
+
     pub(super) fn on_dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
         if self.machine.phase.can_dismiss_with_escape() {
             self.dispatch(SetupEvent::Cancel, cx);
@@ -368,9 +454,7 @@ impl ServerSetupModal {
 
     pub(super) fn on_confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
         let event = match &self.machine.phase {
-            SetupPhase::Destination { .. } => SetupEvent::Connect {
-                destination: self.input.read(cx).text().to_owned(),
-            },
+            SetupPhase::Destination { .. } => return self.connect(cx),
             SetupPhase::PreflightBlocked { error, .. } if error.retryable => SetupEvent::Retry,
             SetupPhase::ProtocolSkew {
                 kind: SkewKind::ServerOlder,

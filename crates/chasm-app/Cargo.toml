@@ -41,6 +41,7 @@ chasm-update = { path = "../chasm-update" }
 chasm-worktree = { path = "../chasm-worktree" }
 markup = { package = "chasm-markup", path = "../chasm-markup" }
 emojis.workspace = true
+glob = "0.3"
 globset = { version = "0.4", default-features = false }
 gpui.workspace = true
 grep-matcher = "0.1"
