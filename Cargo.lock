@@ -948,6 +948,7 @@ dependencies = [
  "chasm-client",
  "chasm-config",
  "chasm-core",
+ "chasm-device-build",
  "chasm-docs",
  "chasm-doctor",
  "chasm-fake",
@@ -1251,6 +1252,16 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zstd",
+]
+
+[[package]]
+name = "chasm-device-build"
+version = "0.1.11"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

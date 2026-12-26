@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chasm_device_probe::EXACT_LINES;
 use chasm_device_protocol::journal::{Crash, Cursor, Entry, Kinds};
 use chasm_device_protocol::{
     Act, Action, ActionResult, Actor, Button, Delivered, Edge, ElementRef, Expectation, Mods,
@@ -159,9 +160,6 @@ pub(super) fn unusable(p: DeviceProblem) -> DeviceReport {
 /// What the log never has.
 const UNLOGGED: &str = "Debug messages aren't kept, and what an app prints is only if \
                         `chasm device launch` started it";
-
-const EXACT_LINES: &str = "Exact lines need `devices.exact_lines: true` in .chasm.yaml and an \
-                           app from `chasm device build`";
 
 const LOOK: &str = "Look before you repeat it: it may have landed. `chasm device look`";
 
@@ -502,7 +500,7 @@ impl Driver<'_> {
             };
             let (sources, known) = trace(&inspection, part, at);
             let notes = inspection.notes.join(" ");
-            let next = match notes.contains("devices.exact_lines") {
+            let next = match notes.contains(EXACT_LINES) {
                 true => String::new(),
                 false => EXACT_LINES.to_owned(),
             };

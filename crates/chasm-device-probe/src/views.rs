@@ -186,15 +186,15 @@ impl Screen<'_> {
         // With exact lines nothing there is a guess.
         let unread = self.raw.unread.iter();
         if unread.filter(|v| !tags.contains_key(v)).count() > 0 {
-            notes.push(
+            notes.push(format!(
                 "SwiftUI wouldn't say what is in a part of this screen, so sources there are \
-                 guesses."
-                    .to_owned(),
-            );
+                 guesses. {EXACT_LINES}"
+            ));
         } else if swiftui && !placed && !self.raw.untold {
             // As under an `if` with a transition at the root of a window.
-            notes
-                .push("SwiftUI didn't say which of the app's views are on this screen.".to_owned());
+            notes.push(format!(
+                "SwiftUI didn't say which of the app's views are on this screen. {EXACT_LINES}"
+            ));
         }
         (self.parts, notes)
     }
@@ -640,6 +640,10 @@ impl Screen<'_> {
         }
     }
 }
+
+/// How an app gets exact lines for its SwiftUI views, as notes say it.
+pub const EXACT_LINES: &str = "For exact lines, set `devices.exact_lines: true` in .chasm.yaml, \
+                               then build with `chasm device build` and install that.";
 
 struct Calls {
     places: Vec<DevicePlace>,
@@ -1167,7 +1171,7 @@ mod tests {
     }
 
     #[test]
-    fn views_that_swiftui_doesnt_tell_are_told_of() {
+    fn views_that_swiftui_doesnt_tell_lead_to_exact_lines() {
         let notes = |nodes| {
             let raw = Raw {
                 views: vec![hosting()],
@@ -1182,7 +1186,7 @@ mod tests {
             node(0, None, either, &["App.Home", "App.SignIn"]),
             node(1, Some(0), "SwiftUI.PlaceholderContentView<X>", &[]),
         ]);
-        assert!(dark[0].contains("didn't say which"), "{dark:?}");
+        assert!(dark[0].contains("devices.exact_lines"), "{dark:?}");
         // A bar of the system's.
         assert!(notes(vec![node(0, None, "SwiftUI.Bar", &[])]).is_empty());
     }

@@ -21,6 +21,7 @@ chasm-catalog = { path = "../chasm-catalog" }
 chasm-client = { path = "../chasm-client" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
+chasm-device-build = { path = "../chasm-device-build" }
 chasm-docs = { path = "../chasm-docs" }
 chasm-doctor = { path = "../chasm-doctor" }
 chasm-model = { path = "../chasm-model" }

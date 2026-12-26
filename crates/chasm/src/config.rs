@@ -239,9 +239,12 @@ fn show(paths: &ChannelPaths, file: &File, project: bool) -> Result<bool> {
         )];
         // While devices are off, only what the project sets.
         only.extend(
-            [("devices.probe", devices.probe.to_string())]
-                .into_iter()
-                .filter(|(key, _)| config.devices.enabled || keys.contains(*key)),
+            [
+                ("devices.probe", devices.probe.to_string()),
+                ("devices.exact_lines", devices.exact_lines.to_string()),
+            ]
+            .into_iter()
+            .filter(|(key, _)| config.devices.enabled || keys.contains(*key)),
         );
     }
     let mut rows = chasm_config::show(&config, &parsed);
@@ -323,6 +326,11 @@ fn selected(d: &chasm_config::worktree::Defaults) -> Result<native::Selected> {
         import_hint();
     }
     Ok(selection)
+}
+/// The root of the checkout here, and how its project has its devices set up.
+pub fn devices_here(paths: &ChannelPaths) -> Result<(PathBuf, chasm_config::worktree::Devices)> {
+    let (_, root, _) = checkout()?;
+    Ok((root, selected(&defaults(paths)?)?.project.devices))
 }
 fn import_workmux(write: bool) -> Result<bool> {
     use std::fs;

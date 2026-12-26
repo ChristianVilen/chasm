@@ -149,6 +149,20 @@ fn chasm_in(dir: &Path, args: &[&str]) -> Output {
 const DEVICES_ON: &str = "devices:\n  enabled: true\n";
 
 #[test]
+fn an_app_is_built_only_with_devices_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = || {
+        let out = chasm_in(dir.path(), &["device", "build"]);
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(error().contains("devices.enabled"), "{}", error());
+    // Then there is nothing to build here.
+    fs::write(dir.path().join("config.yaml"), DEVICES_ON).unwrap();
+    assert!(!error().contains("devices.enabled"), "{}", error());
+}
+
+#[test]
 fn the_device_guide_says_that_devices_are_off() {
     let dir = tempfile::tempdir().unwrap();
     let guide = || stdout(&chasm_in(dir.path(), &["skill", "device"]));
@@ -175,14 +189,20 @@ fn a_projects_device_settings_show_once_devices_are_on_or_they_are_set() {
     assert!(shown().contains("ci.notify_success"));
     assert!(project_rows(&shown()).is_empty(), "{}", shown());
     let settings = dir.path().join(".chasm.yaml");
-    fs::write(&settings, "devices:\n  probe: false\n").unwrap();
-    let set = shown();
-    let rows = project_rows(&set);
-    assert_eq!(rows.len(), 1, "{set}");
-    assert!(rows[0].contains("devices.probe") && rows[0].contains("false"));
+    for (key, value) in [("probe", "false"), ("exact_lines", "true")] {
+        fs::write(&settings, format!("devices:\n  {key}: {value}\n")).unwrap();
+        let shown = shown();
+        let rows = project_rows(&shown);
+        assert_eq!(rows.len(), 1, "{shown}");
+        assert!(rows[0].contains(&format!("devices.{key}")), "{shown}");
+        assert!(rows[0].contains(value), "{shown}");
+    }
     fs::remove_file(&settings).unwrap();
     fs::write(dir.path().join("config.yaml"), DEVICES_ON).unwrap();
-    assert!(shown().contains("devices.probe"), "{}", shown());
+    for key in ["probe", "exact_lines"] {
+        let key = format!("devices.{key}");
+        assert!(shown().contains(&key), "{key}: {}", shown());
+    }
 }
 
 #[test]

@@ -64,11 +64,18 @@ pub struct Devices {
     /// with the library that tells which code made what is on the screen.
     /// Default `true`.
     pub probe: bool,
+    /// `devices.exact_lines`: whether `chasm device build` compiles the app
+    /// so that each SwiftUI view leads to the line that wrote it. Default
+    /// `false`.
+    pub exact_lines: bool,
 }
 
 impl Default for Devices {
     fn default() -> Self {
-        Self { probe: true }
+        Self {
+            probe: true,
+            exact_lines: false,
+        }
     }
 }
 
@@ -305,7 +312,7 @@ fn settings(parent: &str) -> &'static [&'static str] {
     match parent {
         "" => &["ci", "devices", "worktree"],
         "ci" => &["notify_success"],
-        "devices" => &["probe"],
+        "devices" => &["probe", "exact_lines"],
         "worktree" => &[
             "main_branch",
             "base_branch",
@@ -371,6 +378,9 @@ impl Project {
                     match key.as_str() {
                         "ci.notify_success" => flag(&f.value).map(|v| self.notify_success = v),
                         "devices.probe" => flag(&f.value).map(|v| self.devices.probe = v),
+                        "devices.exact_lines" => {
+                            flag(&f.value).map(|v| self.devices.exact_lines = v)
+                        }
                         _ => set(&mut self.defaults, &key, &f.value),
                     }
                     .map_err(|e| format!("{}: {key}: {e}", f.value.line))?;

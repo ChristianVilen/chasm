@@ -116,6 +116,8 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
         (["history", "show"], "reference") => Past,
 
         (["device", _], "app") => Dir,
+        (["device", "build"], "project" | "workspace") => Dir,
+        (["device", "build"], "scheme" | "configuration" | "extra") => Free,
         (["device", "bases", "add"], "app") => Dir,
         (["device", _], "base") => Free,
         (["device", _], "bundle" | "env" | "args") => Free,

@@ -3069,5 +3069,7 @@ fn a_project_says_how_its_devices_are_used() {
     assert_eq!(devices(""), worktree::Devices::default());
     assert!(devices("").probe);
     assert!(!devices("devices: { probe: false }").probe);
+    assert!(!devices("").exact_lines);
+    assert!(devices("devices: { exact_lines: true }").exact_lines);
     assert!(project("devices: { probe: 'no' }").is_err());
 }

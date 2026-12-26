@@ -16,9 +16,9 @@
 //!
 //! # Exact lines in SwiftUI
 //!
-//! A SwiftUI view knows its type but not the line that placed it. A build can
-//! have each view tagged with its line, which is told as `tag` beside
-//! `node`, and [`tags`] puts the two together.
+//! A SwiftUI view knows its type but not the line that placed it. A build of
+//! `chasm-device-build` can have each view tagged with its line, which is
+//! told as `tag` beside `node`, and [`tags`] puts the two together.
 
 mod code;
 mod debug_info;
@@ -36,7 +36,7 @@ use chasm_device_protocol::is_invisible;
 pub use debug_info::{Unfit, vet};
 pub use library::{HOOKS, launch_env, library};
 pub use read::{Raw, Unread, hello, read};
-pub use views::{Resolver, Shown};
+pub use views::{EXACT_LINES, Resolver, Shown};
 
 /// Characters kept of a name or a text of the app's.
 const TEXT: usize = 200;

@@ -1,5 +1,6 @@
 //! `chasm device`: a worktree's iOS Simulator.
 
+mod build;
 mod report;
 mod verbs;
 
@@ -42,8 +43,12 @@ pub enum Command {
         #[command(flatten)]
         at: At,
     },
+    /// Build the project here for the simulator with xcodebuild, and print
+    /// where the app is. With `devices.exact_lines` in `.chasm.yaml` each
+    /// SwiftUI view then leads to its exact line
+    Build(build::Args),
     /// Install an app built for the simulator, opening the device first if
-    /// needed
+    /// needed. `chasm device build` makes one.
     Install {
         /// The .app directory the build made
         app: PathBuf,
@@ -142,6 +147,10 @@ fn variable(text: &str) -> Result<(String, String), String> {
 }
 
 pub fn run(paths: &ChannelPaths, command: Command) -> Result<ExitCode> {
+    if let Command::Build(args) = command {
+        // Building needs no chasmd.
+        return build::run(paths, args);
+    }
     let mut cli = Cli::connect(paths)?;
     match command {
         Command::List { json } => {
@@ -196,6 +205,7 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<ExitCode> {
             };
             return cli.drive(&worktree, until.act(input), at.json, None);
         }
+        Command::Build(_) => unreachable!("done above"),
         Command::Use(verb) => return verbs::run(&mut cli, verb),
         Command::Reset { bundle, at } => {
             let worktree = cli.worktree(&at)?;
