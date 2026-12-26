@@ -280,7 +280,7 @@ impl Render for DeleteHistory {
             Some(suffix) => format!("Delete this session {suffix}?"),
             None => "Delete this session?".to_owned(),
         };
-        let name = crate::history_hit::title_text(&self.hit, cx);
+        let name = crate::history_hit::title_text(&self.hit, self.hub.read(cx).host(), cx);
         let body = self.body(cx);
         sheet(
             KEY_CONTEXT,

@@ -51,6 +51,7 @@ use crate::chat::{
 use crate::chooser::{Confirm, Dismiss, Next, Previous, key_hint, query_style};
 use crate::harness;
 use crate::history_hit;
+use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
 use crate::search::{self, place};
 use crate::sidebar::{self, SidebarModel};
@@ -272,6 +273,8 @@ fn shown(messages: &[HistoryMessage]) -> Vec<Shown> {
 
 pub struct HistoryBrowser {
     fetch: FetchFn,
+    /// The machine whose sessions it lists.
+    host: HostId,
     /// The home directory in the paths of the sessions listed.
     home: Option<std::path::PathBuf>,
     model: Rc<SidebarModel>,
@@ -387,7 +390,8 @@ impl HistoryBrowser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let home = match hub.read(cx).host().is_local() {
+        let host = hub.read(cx).host().clone();
+        let home = match host.is_local() {
             true => crate::paths::home_dir(),
             false => Some(crate::paths::SERVER_HOME.into()),
         };
@@ -397,6 +401,7 @@ impl HistoryBrowser {
         });
         let mut this = Self::with_fetch(fetch, model, profile, results, window, cx);
         this.home = home;
+        this.host = host;
         this
     }
 
@@ -433,6 +438,7 @@ impl HistoryBrowser {
         let zoom = chasm_ui::theme::zoom(cx);
         let mut this = Self {
             fetch,
+            host: HostId::Local,
             home: crate::paths::home_dir(),
             model,
             query,
@@ -1463,7 +1469,7 @@ impl HistoryBrowser {
                     .flex()
                     .flex_col()
                     .gap(style::r(2.))
-                    .child(history_hit::title(hit, cx))
+                    .child(history_hit::title(hit, &self.host, cx))
                     .child(
                         div()
                             .min_w_0()
@@ -1964,7 +1970,9 @@ impl HistoryBrowser {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .child(SharedString::from(crate::history_hit::title_text(&hit, cx))),
+                    .child(SharedString::from(crate::history_hit::title_text(
+                        &hit, &self.host, cx,
+                    ))),
             )
             .child(
                 div()

@@ -8,18 +8,24 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 
+use crate::hosts::{HostId, HostRegistry};
 use crate::search::Ran;
 use crate::style::Typed as _;
 use crate::{harness, style};
 
-/// `hit`'s title as shown, and where the query matched it: each session
-/// it mentions named by that session's title in the `Index`. Empty if it
-/// has none.
-pub(crate) fn shown_title(hit: &HistoryHit, cx: &App) -> (String, Vec<(u32, u32)>) {
+/// The title of `hit`, a session on `host`, as shown, and where the query
+/// matched it: each session it mentions named by that session's title in
+/// `host`'s `Index`. Empty if it has none.
+pub(crate) fn shown_title(hit: &HistoryHit, host: &HostId, cx: &App) -> (String, Vec<(u32, u32)>) {
     let matches: Vec<(usize, usize)> = (hit.title_matches.iter())
         .map(|&(s, e)| (s as usize, e as usize))
         .collect();
-    let hub = crate::sync::SyncHub::try_global(cx);
+    let hub = match host {
+        HostId::Local => crate::sync::SyncHub::try_global(cx),
+        HostId::Remote(_) => HostRegistry::try_global(cx)
+            .and_then(|r| r.read(cx).get(host))
+            .map(|h| h.hub().clone()),
+    };
     let rows = hub.as_ref().and_then(|h| h.read(cx).index());
     let (title, matches) = chasm_model::with_session_titles_mapped(&hit.title, &matches, |id| {
         match rows?.get(&Key::Session { id })? {
@@ -187,15 +193,15 @@ fn prompt_text(n: u32) -> Option<String> {
 }
 
 /// `hit`'s title, [`shown_title`], or that it has none.
-pub(crate) fn title_text(hit: &HistoryHit, cx: &App) -> String {
-    match shown_title(hit, cx).0 {
+pub(crate) fn title_text(hit: &HistoryHit, host: &HostId, cx: &App) -> String {
+    match shown_title(hit, host, cx).0 {
         title if title.is_empty() => "Untitled session".to_owned(),
         title => title,
     }
 }
 
-pub(crate) fn title(hit: &HistoryHit, cx: &App) -> Div {
-    let (text, matches) = shown_title(hit, cx);
+pub(crate) fn title(hit: &HistoryHit, host: &HostId, cx: &App) -> Div {
+    let (text, matches) = shown_title(hit, host, cx);
     let title = if text.is_empty() {
         StyledText::new("Untitled session")
     } else {
@@ -294,6 +300,61 @@ fn matched() -> HighlightStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_mentioned_session_is_named_by_its_own_machine(cx: &mut gpui::TestAppContext) {
+        use crate::hosts::ServerId;
+        use crate::sidebar::model::tests::{id, session};
+        use chasm_protocol::{SessionStatus, Topic};
+
+        let reg = cx.update(HostRegistry::init_offline);
+        let server = HostId::Remote(ServerId::parse("srv-build").unwrap());
+        let record = crate::hosts::ServerRecord::new(
+            server.remote_id().unwrap().clone(),
+            "build",
+            "build",
+            "store-b",
+            "stable",
+        );
+        let there = reg.update(cx, |r, cx| r.attach_remote_offline(record, cx).unwrap());
+        let here = reg.read_with(cx, |r, _| r.local());
+        for (handle, title) in [(here, "Here"), (there, "There")] {
+            let mut row = session(1, "/p", None, SessionStatus::Idle {});
+            if let Row::Session(s) = &mut row {
+                s.title = Some(title.into());
+            }
+            handle.hub().update(cx, |hub, cx| {
+                let lease = hub.acquire(Topic::Index {}, cx);
+                let index = hub.handle(&Topic::Index {}).unwrap();
+                let events =
+                    crate::shell::sidebar_view::tests::index_events(index, true, 0, vec![row]);
+                hub.apply_events(events, cx);
+                std::mem::forget(lease);
+            });
+        }
+        let mention = chasm_model::session_mention(id(1));
+        let hit = HistoryHit {
+            title: format!("Continue {mention}"),
+            profile: None,
+            counts: None,
+            harness: Harness::Claude,
+            native_id: "a".into(),
+            title_matches: Vec::new(),
+            missing: Vec::new(),
+            cwd: None,
+            last_ms: 0,
+            snippet: None,
+            session: None,
+            path: String::new(),
+            resume_command: String::new(),
+            no_fork: None,
+            archived: None,
+        };
+        cx.update(|cx| {
+            assert_eq!(shown_title(&hit, &HostId::Local, cx).0, "Continue “Here”");
+            assert_eq!(shown_title(&hit, &server, cx).0, "Continue “There”");
+        });
+    }
 
     #[test]
     fn snippet_matches_are_shifted_past_the_speaker_prefix() {

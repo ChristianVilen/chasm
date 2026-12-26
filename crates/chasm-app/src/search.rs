@@ -762,7 +762,7 @@ impl SearchPalette {
                     .flex()
                     .flex_col()
                     .gap(style::r(2.))
-                    .child(history_hit::title(hit, cx))
+                    .child(history_hit::title(hit, &row.target.host, cx))
                     .child(
                         div()
                             .min_w_0()
