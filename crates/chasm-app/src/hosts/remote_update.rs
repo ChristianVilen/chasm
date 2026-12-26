@@ -1,12 +1,16 @@
 //! Keeping Chasm-managed headless servers on this app's release.
 //!
-//! When a remote daemon refuses this app's protocol, the registry asks the
-//! server what it runs (`chasm bridge --status`, through the setup
-//! preflight). An older headless install is
-//! updated over SSH with this build's own release and reconnected; its
+//! When a remote daemon refuses this app's protocol, or welcomes it but is of
+//! an earlier release, the registry asks the server what it runs (`chasm
+//! bridge --status`, through the setup preflight). An older headless install
+//! is updated over SSH with this build's own release and reconnected; its
 //! agents and terminals keep running. Anything else is only described: an
 //! update never goes backwards, never replaces a desktop app, and never
 //! touches a server whose store isn't the one this app paired with.
+//!
+//! A server that welcomed the app stays in use while it is checked and
+//! updated. A development build has no release to install, so it updates
+//! only servers it can't talk to.
 //!
 //! An automatic update runs at most once per server, remote build and
 //! desktop build, so a failing install isn't repeated; an explicit Retry
@@ -19,6 +23,7 @@ use chasm_client::Incompatible;
 use chasm_client::bridge::BridgeStatus;
 use chasm_protocol::Refusal;
 use chasm_update::headless::platform_for;
+use chasm_update::version::Build;
 use gpui::{AppContext as _, Context};
 
 use super::{HostChange, HostId, HostRegistry, HostStatus, ServerId, ServerRecord};
@@ -62,7 +67,8 @@ pub struct RemoteUpdate {
     in_flight: Option<u64>,
 }
 
-/// How the UI describes a server that refuses this app's protocol.
+/// How the UI describes a server that refuses this app's protocol, or whose
+/// update failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateHint {
     /// An update is installing.
@@ -135,7 +141,8 @@ impl AttemptKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Trigger {
-    /// The host just started refusing this app's protocol.
+    /// The host just started refusing this app's protocol, or welcomed it
+    /// while of an earlier release.
     Automatic,
     /// The user asked: no attempt history or preference holds it back.
     Explicit,
@@ -165,6 +172,14 @@ pub(super) fn skew_of(status: &BridgeStatus, older_build: bool) -> Option<SkewKi
     classify_protocol_skew(status)
 }
 
+/// Whether `ours`, the release this app can install, replaces a server's
+/// build. It must also be a later build, or the server's chasmd wouldn't
+/// give way to it.
+fn is_outdated(build_id: &str, build_seq: u64, ours: Option<&Build>) -> bool {
+    matches!((Build::parse(build_id, build_seq), ours), (Some(theirs), Some(ours))
+        if theirs.is_replaced_by(&ours.version, ours.build_seq))
+}
+
 /// Whether the build `theirs` is a later release than `ours`; unknown
 /// when either isn't a version.
 fn newer_release(theirs: Option<&str>, ours: &str) -> bool {
@@ -174,11 +189,13 @@ fn newer_release(theirs: Option<&str>, ours: &str) -> bool {
 }
 
 /// What to do about `record`'s server, which reported `status`, after
-/// this app's connection was refused (`older_build`: as an older build).
+/// this app's connection was refused (`older_build`: as an older build) or
+/// found it `outdated`.
 pub(super) fn decide(
     record: &ServerRecord,
     status: &BridgeStatus,
     older_build: bool,
+    outdated: bool,
     trigger: Trigger,
     attempted: &HashSet<AttemptKey>,
 ) -> Decision {
@@ -190,7 +207,8 @@ pub(super) fn decide(
         ));
     }
     let key = AttemptKey::of(status);
-    match skew_of(status, older_build) {
+    let skew = skew_of(status, older_build);
+    match skew.or(outdated.then_some(SkewKind::ServerOlder)) {
         None if automatic && attempted.contains(&key) => Decision::Hold,
         None => Decision::Reconnect(key),
         Some(SkewKind::DesktopOlder) => Decision::Refuse(format!(
@@ -296,9 +314,23 @@ impl HostRegistry {
         self.reconnect_remote(id, cx)
     }
 
-    /// Follows `id`'s connection from `previous` to `status`: a new
-    /// version refusal starts an automatic update, and a ready connection
-    /// ends what an update left behind.
+    /// Whether `id`'s server welcomed this app but runs an earlier release
+    /// than the app can install.
+    fn runs_outdated(&self, id: &ServerId, cx: &gpui::App) -> bool {
+        let Some(ours) = self.server_runner.as_ref().and_then(|r| r.release()) else {
+            return false;
+        };
+        self.remotes.get(id).is_some_and(|entry| {
+            entry.status(cx).is_ready()
+                && (entry.hub().read(cx).state().daemon_build())
+                    .is_some_and(|(build_id, seq)| is_outdated(build_id, seq, Some(&ours)))
+        })
+    }
+
+    /// Follows `id`'s connection from `previous` to `status`: a new version
+    /// refusal or an outdated server starts an automatic update, and a
+    /// ready connection to one that needs none ends what an update left
+    /// behind.
     pub(super) fn remote_status_changed(
         &mut self,
         id: &ServerId,
@@ -306,14 +338,16 @@ impl HostRegistry {
         status: &HostStatus,
         cx: &mut Context<Self>,
     ) {
+        let outdated = self.runs_outdated(id, cx);
         if status.is_ready()
+            && !outdated
             && let Some(entry) = self.remotes.get_mut(id)
             && !entry.remote_update.is_updating()
         {
             entry.remote_update.phase = RemoteUpdatePhase::Idle;
             entry.remote_update.skew = None;
         }
-        if is_version_skew(status) && !is_version_skew(previous) {
+        if outdated || (is_version_skew(status) && !is_version_skew(previous)) {
             self.start_remote_update(id, Trigger::Automatic, cx);
         }
     }
@@ -322,6 +356,7 @@ impl HostRegistry {
         let Some(runner) = self.server_runner.clone() else {
             return;
         };
+        let outdated = self.runs_outdated(id, cx);
         let Some(entry) = self.remotes.get(id) else {
             return;
         };
@@ -330,7 +365,17 @@ impl HostRegistry {
         };
         if record.explicitly_disconnected
             || entry.remote_update.in_flight.is_some()
-            || !is_version_skew(&entry.status(cx))
+            || !(outdated || is_version_skew(&entry.status(cx)))
+        {
+            return;
+        }
+        // What was found for these builds holds, so each new connection to
+        // a server that can't be updated doesn't check it again.
+        if outdated
+            && trigger == Trigger::Automatic
+            && let Some((build_id, _)) = entry.hub().read(cx).state().daemon_build()
+            && (entry.remote_update.attempted.iter())
+                .any(|key| key.remote_build.as_deref() == Some(build_id))
         {
             return;
         }
@@ -408,7 +453,13 @@ impl HostRegistry {
         };
         state.headless = status.headless;
         state.skew = skew_of(status, older_build);
-        if record.explicitly_disconnected || !still_skewed {
+        // The server just told what it runs, whether or not the connection
+        // holds at this moment.
+        let outdated = !still_skewed
+            && !matches!(hub_status, HostStatus::IdentityMismatch(_))
+            && (status.build_id.as_deref().zip(status.build_seq))
+                .is_some_and(|(id, seq)| is_outdated(id, seq, runner.release().as_ref()));
+        if record.explicitly_disconnected || !(still_skewed || outdated) {
             state.phase = RemoteUpdatePhase::Idle;
             return self.notify_update(id, cx);
         }
@@ -416,7 +467,18 @@ impl HostRegistry {
         if status.platform.is_none() {
             status.platform = preflight.platform.clone();
         }
-        match decide(&record, &status, older_build, trigger, &state.attempted) {
+        let decision = decide(
+            &record,
+            &status,
+            older_build,
+            outdated,
+            trigger,
+            &state.attempted,
+        );
+        if outdated {
+            state.attempted.insert(AttemptKey::of(&status));
+        }
+        match decision {
             Decision::Install(key) => {
                 state.attempted.insert(key);
                 state.in_flight = Some(op);
@@ -453,6 +515,8 @@ impl HostRegistry {
                     state.phase = RemoteUpdatePhase::Idle;
                 }
             }
+            // Nothing keeps this one from being used.
+            Decision::Refuse(_) if outdated => state.phase = RemoteUpdatePhase::Idle,
             Decision::Refuse(detail) => state.phase = RemoteUpdatePhase::Blocked { detail },
         }
         self.notify_update(id, cx);
@@ -465,6 +529,7 @@ impl HostRegistry {
         result: Result<(), SetupError>,
         cx: &mut Context<Self>,
     ) {
+        let outdated = self.runs_outdated(id, cx);
         let Some(entry) = self.remotes.get_mut(id) else {
             return;
         };
@@ -472,6 +537,7 @@ impl HostRegistry {
             return;
         }
         let name = entry.display_name().to_owned();
+        let updated = entry.status(cx).is_ready() && !outdated;
         let explicit_disconnect = entry
             .record
             .as_ref()
@@ -486,6 +552,9 @@ impl HostRegistry {
                     let _ = self.reconnect_remote(id, cx);
                 }
             }
+            // A later step failed, but the new build is what the app is
+            // connected to.
+            Err(_) if updated => state.phase = RemoteUpdatePhase::Idle,
             Err(err) => {
                 state.phase = RemoteUpdatePhase::Failed {
                     detail: format!("Couldn't update {name}: {}", err.message),
@@ -559,23 +628,29 @@ mod tests {
         let auto = Trigger::Automatic;
         let explicit = Trigger::Explicit;
         let headless = status(older(), Some(true));
-        let Decision::Install(key) = decide(&rec, &headless, false, auto, &none) else {
+        let Decision::Install(key) = decide(&rec, &headless, false, false, auto, &none) else {
             panic!("an older headless server updates automatically");
         };
 
         // Once per build pair; explicit Retry ignores the history.
         let tried = HashSet::from([key]);
-        assert_eq!(decide(&rec, &headless, false, auto, &tried), Decision::Hold);
+        assert_eq!(
+            decide(&rec, &headless, false, false, auto, &tried),
+            Decision::Hold
+        );
         assert!(matches!(
-            decide(&rec, &headless, false, explicit, &tried),
+            decide(&rec, &headless, false, false, explicit, &tried),
             Decision::Install(_)
         ));
 
         // An install of unknown kind: only on request.
         let unknown = status(older(), None);
-        assert_eq!(decide(&rec, &unknown, false, auto, &none), Decision::Hold);
+        assert_eq!(
+            decide(&rec, &unknown, false, false, auto, &none),
+            Decision::Hold
+        );
         assert!(matches!(
-            decide(&rec, &unknown, false, explicit, &none),
+            decide(&rec, &unknown, false, false, explicit, &none),
             Decision::Install(_)
         ));
 
@@ -583,24 +658,24 @@ mod tests {
         for trigger in [auto, explicit] {
             let desktop = status(older(), Some(false));
             assert!(matches!(
-                decide(&rec, &desktop, false, trigger, &none),
+                decide(&rec, &desktop, false, false, trigger, &none),
                 Decision::Refuse(why) if why.contains("desktop app")
             ));
             let newer = status(chasm_protocol::PROTOCOL + 1, Some(true));
             assert!(matches!(
-                decide(&rec, &newer, false, trigger, &none),
+                decide(&rec, &newer, false, false, trigger, &none),
                 Decision::Refuse(why) if why.contains("Update Chasm on this machine")
             ));
             let mut other = status(older(), Some(true));
             other.store_id = Some("store-evil".into());
             assert!(matches!(
-                decide(&rec, &other, false, trigger, &none),
+                decide(&rec, &other, false, false, trigger, &none),
                 Decision::Refuse(_)
             ));
             let mut arm = status(older(), Some(true));
             arm.platform = Some("linux-riscv64".into());
             assert!(matches!(
-                decide(&rec, &arm, false, trigger, &none),
+                decide(&rec, &arm, false, false, trigger, &none),
                 Decision::Refuse(why) if why.contains("linux-riscv64")
             ));
         }
@@ -608,13 +683,16 @@ mod tests {
         // Matching protocols: connect again, once per server build when
         // automatic.
         let current = status(chasm_protocol::PROTOCOL, Some(true));
-        let Decision::Reconnect(key) = decide(&rec, &current, false, auto, &none) else {
+        let Decision::Reconnect(key) = decide(&rec, &current, false, false, auto, &none) else {
             panic!("a server updated elsewhere is connected to again");
         };
         let tried = HashSet::from([key]);
-        assert_eq!(decide(&rec, &current, false, auto, &tried), Decision::Hold);
+        assert_eq!(
+            decide(&rec, &current, false, false, auto, &tried),
+            Decision::Hold
+        );
         assert!(matches!(
-            decide(&rec, &current, false, explicit, &tried),
+            decide(&rec, &current, false, false, explicit, &tried),
             Decision::Reconnect(_)
         ));
     }
@@ -627,7 +705,7 @@ mod tests {
             // Refused as an older build, whatever the protocols.
             let same = status(chasm_protocol::PROTOCOL, Some(true));
             assert!(matches!(
-                decide(&rec, &same, true, trigger, &none),
+                decide(&rec, &same, true, false, trigger, &none),
                 Decision::Refuse(why) if why.contains("Update Chasm on this machine")
             ));
             // A later release than this app's, even on an older protocol.
@@ -636,7 +714,7 @@ mod tests {
                 later.build_id = Some("999.0.0".into());
                 assert_eq!(skew_of(&later, false), Some(SkewKind::DesktopOlder));
                 assert!(matches!(
-                    decide(&rec, &later, false, trigger, &none),
+                    decide(&rec, &later, false, false, trigger, &none),
                     Decision::Refuse(_)
                 ));
             }
@@ -668,6 +746,7 @@ mod tests {
     struct FakeServer {
         status: Mutex<BridgeStatus>,
         fail_install: Mutex<bool>,
+        release: Mutex<Option<Build>>,
         calls: Mutex<Vec<&'static str>>,
     }
 
@@ -676,6 +755,7 @@ mod tests {
             Arc::new(Self {
                 status: Mutex::new(status),
                 fail_install: Mutex::new(false),
+                release: Mutex::new(None),
                 calls: Mutex::new(Vec::new()),
             })
         }
@@ -690,6 +770,10 @@ mod tests {
     }
 
     impl ServerRunner for FakeServer {
+        fn release(&self) -> Option<Build> {
+            self.release.lock().unwrap().clone()
+        }
+
         fn preflight(&self, target: &SetupTarget) -> Result<Preflight, SetupError> {
             self.calls.lock().unwrap().push("preflight");
             Ok(Preflight {
@@ -698,9 +782,13 @@ mod tests {
                 account: "dev".into(),
                 platform: Some("linux-x86_64".into()),
                 remote_bin: None,
-                installation: InstallationStatus::ProtocolMismatch(Box::new(
-                    self.status.lock().unwrap().clone(),
-                )),
+                installation: {
+                    let status = Box::new(self.status.lock().unwrap().clone());
+                    match classify_protocol_skew(&status) {
+                        Some(_) => InstallationStatus::ProtocolMismatch(status),
+                        None => InstallationStatus::Compatible(status),
+                    }
+                },
                 systemd_user: CheckResult::Ok,
                 linger: CheckResult::Ok,
                 git: CheckResult::Ok,
@@ -814,6 +902,147 @@ mod tests {
         f.set_conn(cx, ConnState::Connecting);
         f.refuse(cx);
         assert_eq!(server.installs(), 1);
+    }
+
+    /// A server the app talks to, of the release `build_id`, while the app
+    /// is `ours`.
+    fn talking(build_id: &str, headless: Option<bool>, ours: Option<Build>) -> Arc<FakeServer> {
+        let mut status = status(chasm_protocol::PROTOCOL, headless);
+        status.build_id = Some(build_id.into());
+        status.build_seq = Some(10);
+        let server = FakeServer::new(status);
+        *server.release.lock().unwrap() = ours;
+        server
+    }
+
+    impl Fixture {
+        fn welcome(&self, cx: &mut gpui::TestAppContext, server: &FakeServer) {
+            let status = server.status.lock().unwrap().clone();
+            self.hub.update(cx, |h, cx| {
+                h.apply_events(
+                    vec![
+                        Event::Welcome {
+                            instance: "01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+                            build_id: status.build_id.unwrap(),
+                            build_seq: status.build_seq.unwrap(),
+                            projection_epoch: 1,
+                            phase: chasm_protocol::DaemonPhase::Ready {},
+                            store_id: STORE.into(),
+                        },
+                        Event::State(ConnState::Ready),
+                    ],
+                    cx,
+                )
+            });
+        }
+
+        fn status(&self, cx: &mut gpui::TestAppContext) -> HostStatus {
+            self.hub.read_with(cx, |h, _| HostStatus::from_hub(h))
+        }
+    }
+
+    #[gpui::test]
+    fn a_server_of_an_earlier_release_is_updated_while_in_use(cx: &mut gpui::TestAppContext) {
+        let server = talking("0.0.3", Some(true), Build::parse("0.0.4", 11));
+        let f = fixture(cx, &server, record());
+        f.welcome(cx, &server);
+        assert!(f.update(cx).is_busy());
+        assert!(f.status(cx).is_ready(), "the check holds nothing up");
+        cx.run_until_parked();
+        assert_eq!(
+            server.calls(),
+            vec!["preflight", "copy", "start", "verify", "cleanup"]
+        );
+        assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
+
+        // One that is still of that build isn't checked or updated again.
+        f.set_conn(cx, ConnState::Connecting);
+        f.welcome(cx, &server);
+        cx.run_until_parked();
+        assert_eq!(server.calls().len(), 5);
+    }
+
+    #[gpui::test]
+    fn a_failed_update_of_a_server_in_use_waits_for_retry(cx: &mut gpui::TestAppContext) {
+        let server = talking("0.0.3", Some(true), Build::parse("0.0.4", 11));
+        *server.fail_install.lock().unwrap() = true;
+        let f = fixture(cx, &server, record());
+        for _ in 0..2 {
+            f.set_conn(cx, ConnState::Connecting);
+            f.welcome(cx, &server);
+            cx.run_until_parked();
+            assert_eq!(server.installs(), 1);
+            assert!(f.status(cx).is_ready());
+            assert!(matches!(
+                f.update(cx).hint(),
+                UpdateHint::Failed(why) if why.contains("systemctl failed")
+            ));
+        }
+        *server.fail_install.lock().unwrap() = false;
+        f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
+        cx.run_until_parked();
+        assert_eq!(server.installs(), 2);
+        assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
+    }
+
+    #[gpui::test]
+    fn a_retry_outlasts_a_dropped_connection(cx: &mut gpui::TestAppContext) {
+        let server = talking("0.0.3", Some(true), Build::parse("0.0.4", 11));
+        *server.fail_install.lock().unwrap() = true;
+        let f = fixture(cx, &server, record());
+        f.welcome(cx, &server);
+        cx.run_until_parked();
+        *server.fail_install.lock().unwrap() = false;
+        f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
+        f.set_conn(cx, ConnState::Connecting);
+        assert_eq!(server.installs(), 2);
+        assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
+    }
+
+    #[gpui::test]
+    fn another_store_in_use_is_not_updated(cx: &mut gpui::TestAppContext) {
+        let server = talking("0.0.3", Some(true), Build::parse("0.0.4", 11));
+        server.status.lock().unwrap().store_id = Some("store-evil".into());
+        let f = fixture(cx, &server, record());
+        f.welcome(cx, &server);
+        cx.run_until_parked();
+        assert_eq!(server.calls(), vec!["preflight"]);
+        assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
+    }
+
+    #[gpui::test]
+    fn a_server_in_use_that_needs_no_update_is_not_even_checked(cx: &mut gpui::TestAppContext) {
+        for (theirs, ours) in [
+            // The same release, or a later one.
+            ("0.0.4", Build::parse("0.0.4", 11)),
+            ("0.0.4+abc", Build::parse("0.0.4", 11)),
+            ("0.4.0", Build::parse("0.0.4", 11)),
+            // A build made after the release, which wouldn't give way to it.
+            ("0.0.3+abc", Build::parse("0.0.4", 9)),
+            ("dev", Build::parse("0.0.4", 11)),
+            // The app is a development build.
+            ("0.0.3", None),
+        ] {
+            let server = talking(theirs, Some(true), ours);
+            let f = fixture(cx, &server, record());
+            f.welcome(cx, &server);
+            cx.run_until_parked();
+            assert!(server.calls().is_empty(), "{theirs}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_server_in_use_that_must_not_be_replaced_is_checked_once(cx: &mut gpui::TestAppContext) {
+        for headless in [Some(false), None] {
+            let server = talking("0.0.3", headless, Build::parse("0.0.4", 11));
+            let f = fixture(cx, &server, record());
+            for _ in 0..2 {
+                f.set_conn(cx, ConnState::Connecting);
+                f.welcome(cx, &server);
+                cx.run_until_parked();
+            }
+            assert_eq!(server.calls(), vec!["preflight"], "{headless:?}");
+        }
     }
 
     #[gpui::test]

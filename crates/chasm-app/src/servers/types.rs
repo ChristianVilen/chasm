@@ -2,6 +2,7 @@
 
 use chasm_client::bridge::{BridgeStatus, DaemonState};
 use chasm_client::ssh::{SshConfig, SshFailure, SshOptions, SshTransport, shell_quote};
+use chasm_update::version::Build;
 
 use crate::hosts::ServerId;
 use crate::style;
@@ -352,6 +353,11 @@ impl SetupError {
 
 /// Injectable backend for SSH preflight, guided install, update, and rollback.
 pub trait ServerRunner: Send + Sync + 'static {
+    /// The published release this app runs, which it can install on a
+    /// server. `None` for a development build, which has none.
+    fn release(&self) -> Option<Build> {
+        None
+    }
     fn preflight(&self, target: &SetupTarget) -> Result<Preflight, SetupError>;
     fn copy_binaries(
         &self,

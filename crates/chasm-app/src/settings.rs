@@ -2812,7 +2812,11 @@ impl SettingsPage {
         let update_hint = update.hint();
         let idle = is_incompatible && !update.is_busy();
         let can_update = idle && update_hint == crate::hosts::UpdateHint::Needed;
-        let can_retry = idle && matches!(update_hint, crate::hosts::UpdateHint::Failed(_));
+        // An update a server in use didn't need to connect can fail too.
+        let shows_failure = is_incompatible || status.is_ready();
+        let can_retry = shows_failure
+            && !update.is_busy()
+            && matches!(update_hint, crate::hosts::UpdateHint::Failed(_));
         let confirming_forget = self.servers.confirm_forget.as_ref() == Some(&server_id);
         let editing = self
             .servers
@@ -3031,7 +3035,7 @@ impl SettingsPage {
             (_, crate::hosts::RemoteUpdatePhase::Updating { detail }) => {
                 Some((detail.clone(), style::muted()))
             }
-            (crate::hosts::UpdateHint::Failed(detail), _) if is_incompatible => Some((
+            (crate::hosts::UpdateHint::Failed(detail), _) if shows_failure => Some((
                 detail.clone(),
                 style::mix(style::fail(), 0.55, style::muted()),
             )),

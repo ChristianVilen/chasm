@@ -356,6 +356,11 @@ impl SyncState {
         })
     }
 
+    /// The build ID and sequence of the chasmd that last welcomed the app.
+    pub fn daemon_build(&self) -> Option<(&str, u64)> {
+        (self.daemon_build.as_ref()).map(|(id, seq)| (id.as_str(), *seq))
+    }
+
     /// The build ID of a chasmd that welcomed the app although it is a
     /// later build: one installed since the app started, as `chasm update`
     /// does, whose app only a restart runs.

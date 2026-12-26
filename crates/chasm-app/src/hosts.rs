@@ -1914,7 +1914,10 @@ impl HostRegistry {
             cx.emit(HostChange::Updated(host.clone()));
             cx.notify();
         }
-        if status_changed && let HostId::Remote(id) = host {
+        // A connection replaced at once leaves the status as it was.
+        if (status_changed || reconnected)
+            && let HostId::Remote(id) = host
+        {
             self.remote_status_changed(id, &previous, &status, cx);
         }
     }

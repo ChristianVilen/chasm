@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use chasm_client::bridge::{BridgeStatus, DaemonState, validate_destination, validate_store_id};
 use chasm_client::ssh::{SshError, SshOptions, build_ssh_command, fetch_status};
-use chasm_update::headless::{ARCHIVE_ENV, Resolver, platform_for};
+use chasm_update::headless::{ARCHIVE_ENV, Resolver, platform_for, release_version};
+use chasm_update::version::Build;
 
 use super::types::{
     CheckResult, InstallReceipt, InstallationStatus, Preflight, ServerRunner, SetupError,
@@ -127,6 +128,13 @@ fn run_bounded(
 }
 
 impl ServerRunner for SshServerRunner {
+    fn release(&self) -> Option<Build> {
+        let published = chasm_build::RELEASE || cfg!(feature = "update-test");
+        (published && release_version(chasm_build::BUILD_ID).is_ok())
+            .then(Build::running)
+            .flatten()
+    }
+
     fn preflight(&self, target: &SetupTarget) -> Result<Preflight, SetupError> {
         let args = vec![
             "-c".to_owned(),
