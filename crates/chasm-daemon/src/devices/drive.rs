@@ -36,6 +36,7 @@ use super::probe::Launch;
 use super::runs::{self, Answer, NoAnswer, Run};
 use super::screen::{self, Found, Said, Screen, plain};
 use super::scrub::Scrub;
+use super::slim::Profile;
 
 /// How long an action waits for its turn at the device.
 const TURN: Duration = Duration::from_secs(10);
@@ -1045,6 +1046,11 @@ impl Driver<'_> {
                     self.failed(&p)
                 })?;
                 said = format!("Opened {}.", plain(url, 120));
+                let web = url.starts_with("http:") || url.starts_with("https:");
+                if web && self.is_off("universal-links") {
+                    said += " Universal links are off on this device, so it opens in Safari \
+                             whatever the app declares.";
+                }
                 Action::Wait {
                     after: Some(Outside::OpenedUrl { url: url.clone() }),
                 }
@@ -1356,6 +1362,12 @@ impl Driver<'_> {
         unreachable!("the last round answers")
     }
 
+    fn is_off(&self, feature: &str) -> bool {
+        Profile::named(self.run.profile())
+            .off()
+            .any(|f| f.name == feature)
+    }
+
     /// Adds what the screen shows after an action, and what went wrong.
     fn with_changes(
         &self,
@@ -1371,6 +1383,18 @@ impl Driver<'_> {
         let mut notes = Vec::new();
         if more > 0 {
             notes.push(format!("{more} more errors: `chasm device logs`"));
+        }
+        for (feature, signs) in SIGNS {
+            let told = result.errors.iter().any(|e| {
+                let e = e.to_lowercase();
+                signs.iter().any(|s| e.contains(s))
+            });
+            if told && self.is_off(feature) {
+                notes.push(format!(
+                    "`{feature}` is off on this device, so an error about it may not be the \
+                     app's fault (`chasm skill device`)"
+                ));
+            }
         }
         if matches!(result.stop, Stop::DeviceLost) {
             return answer;
@@ -1607,6 +1631,21 @@ fn trace(found: &DeviceInspection, part: Option<usize>, at: [f32; 2]) -> (Vec<De
     let sources = nearest.map_or(Vec::new(), |(i, _)| sourced(i));
     (sources, Known::Near)
 }
+
+/// What errors say of features a device may run without.
+const SIGNS: &[(&str, &[&str])] = &[
+    ("push", &["apsd", "remote notification", "aps-environment"]),
+    ("storekit", &["storekit", "skerror", "skproduct"]),
+    ("universal-links", &["swcd", "associated domain"]),
+    ("healthkit", &["healthkit", "hkerror", "healthd"]),
+    ("widgets", &["widgetkit", "activitykit", "chronod"]),
+    ("icloud", &["cloudkit", "ckerror", "cloudd"]),
+    ("siri", &["sirikit", "appintents", "sfspeech"]),
+    ("spotlight", &["corespotlight", "searchd"]),
+    ("homekit", &["homekit", "hmerror"]),
+    ("wallet", &["passkit", "pkpass"]),
+    ("watch", &["watchconnectivity", "wcerror"]),
+];
 
 fn noted(mut answer: DeviceReport, notes: Vec<String>) -> DeviceReport {
     let own = std::mem::take(&mut answer.next);

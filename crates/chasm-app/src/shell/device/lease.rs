@@ -2,8 +2,9 @@
 //! the words the pane, its button and the sidebar say it with.
 
 use chasm_protocol::{
-    DEVICE_UNUSED_MINS, DeviceAsk, DeviceBaseState, DeviceControl, DeviceLink, DevicePhase,
-    DeviceProblem, DeviceRow, DeviceRun, DeviceStep, DeviceWait, DevicesSnapshot, WorktreeRef,
+    DEVICE_UNUSED_MINS, DeviceAsk, DeviceBaseState, DeviceControl, DeviceFeature, DeviceLink,
+    DevicePhase, DeviceProblem, DeviceRow, DeviceRun, DeviceStep, DeviceSystem, DeviceWait,
+    DevicesSnapshot, WorktreeRef,
 };
 use gpui::SharedString;
 
@@ -250,6 +251,8 @@ pub(super) struct Told {
     pub likely: Option<SharedString>,
     /// The agent that waits for control the user has.
     pub ask: Option<DeviceAsk>,
+    /// What doesn't work on it, to save memory.
+    pub off: Vec<DeviceFeature>,
     /// What isn't as it was left, though it runs.
     pub news: Option<News>,
 }
@@ -295,6 +298,7 @@ impl Told {
                 _ => None,
             },
             ask: row.and_then(|r| r.run.as_ref()?.ask.clone()),
+            off: row.map(|r| r.off.clone()).unwrap_or_default(),
             news: row.and_then(News::of),
         }
     }
@@ -507,7 +511,7 @@ fn closed(all: &DevicesSnapshot, row: Option<&DeviceRow>, asked: &Asked) -> Card
         None => Card::new(Tone::Idle, "No device yet")
             .hint(format!(
                 "Run your app on an iOS Simulator that only this worktree uses. It takes {} of memory while it runs.",
-                needed(all).as_deref().unwrap_or("gigabytes")
+                size(all.pool.new_bytes).as_deref().unwrap_or("gigabytes")
             ))
             .offers([Offer::Open, Offer::Choose]),
     }
@@ -518,10 +522,9 @@ pub(super) fn unused_for() -> String {
     format!("{DEVICE_UNUSED_MINS} minutes without use")
 }
 
-/// The memory the next device is expected to take.
-fn needed(all: &DevicesSnapshot) -> Option<String> {
-    let bytes = all.pool.next_bytes?;
-    Some(format!("about {:.1} GB", crate::fmt::gib(bytes)))
+/// The memory a device is expected to take.
+fn size(bytes: Option<u64>) -> Option<String> {
+    Some(format!("about {:.1} GB", crate::fmt::gib(bytes?)))
 }
 
 fn queued(
@@ -564,7 +567,7 @@ fn queued(
             .offers(own.offers())
         }
         DeviceWait::Memory {} => {
-            let takes = needed(all).map(|size| format!(", and a device takes {size}"));
+            let takes = size(pool.next_bytes).map(|size| format!(", and a device takes {size}"));
             let own = Others::of(all, &row.worktree, name);
             Card::waiting("Waiting for free memory")
                 .hint(format!(
@@ -774,6 +777,13 @@ pub(crate) struct Kind {
     pub replaces: Option<Replaced>,
 }
 
+/// The newest iPhone that is no Pro or the like.
+fn plain_iphone(system: &DeviceSystem) -> Option<&String> {
+    let number = |m: &&String| m.strip_prefix("iPhone ")?.parse::<u32>().ok();
+    let plain = system.models.iter().filter(|m| number(m).is_some());
+    plain.max_by_key(number)
+}
+
 /// The kinds to choose from: the worktree's own, those Chasm has prepared,
 /// the newest plain iPhone, then the rest from the newest system down.
 pub(super) fn kinds(all: &DevicesSnapshot, worktree: Option<&WorktreeRef>) -> Vec<Kind> {
@@ -834,11 +844,7 @@ pub(super) fn kinds(all: &DevicesSnapshot, worktree: Option<&WorktreeRef>) -> Ve
             replaces: replaces(false),
         })
         .collect();
-    let newest = (all.installed.last()).and_then(|s| {
-        let number = |m: &&String| m.strip_prefix("iPhone ")?.parse::<u32>().ok();
-        let plain = s.models.iter().filter(|m| number(m).is_some());
-        plain.max_by_key(number).map(|m| (m, &s.system))
-    });
+    let newest = (all.installed.last()).and_then(|s| Some((plain_iphone(s)?, &s.system)));
     others.sort_by_key(|k| Some((&k.model, &k.system)) != newest);
     kinds.extend(others);
     kinds

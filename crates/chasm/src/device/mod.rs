@@ -177,6 +177,9 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<ExitCode> {
                     _ => String::new(),
                 };
                 println!("{mark}{}", describe(&row));
+                if let Some(off) = off(&row) {
+                    println!("{off}");
+                }
             }
         }
         Command::Install { app, at } => {
@@ -392,7 +395,10 @@ impl Cli<'_> {
         let row = snapshot.devices.iter().find(|d| d.worktree == *worktree);
         if !row.is_some_and(|r| r.phase == DevicePhase::Ready {}) {
             let id = self.open(worktree, None)?;
-            self.wait_ready(&id)?;
+            let row = self.wait_ready(&id)?;
+            if let Some(off) = off(&row) {
+                eprintln!("chasm: {off}");
+            }
         }
         Ok(())
     }
@@ -543,6 +549,30 @@ fn gigabytes(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / f64::from(1 << 30))
 }
 
+/// What doesn't work on the device and how to have it work, and whether
+/// the project's settings ask for something else by now.
+fn off(row: &DeviceRow) -> Option<String> {
+    let mut lines = Vec::new();
+    if !row.off.is_empty() {
+        let names: Vec<_> = row.off.iter().map(|f| f.name.as_str()).collect();
+        lines.push(format!(
+            "Off on this device, so not the app's fault if it fails: {}. To turn some on, \
+             list them under `devices.keep` in .chasm.yaml, then close and open the device",
+            names.join(", ")
+        ));
+    }
+    let asked = row.lease.as_ref().and_then(|l| l.profile.as_ref());
+    let runs = row.run.as_ref().and_then(|r| r.profile.as_ref());
+    if let (Some(asked), Some(runs)) = (asked, runs)
+        && asked != runs
+    {
+        lines.push(format!(
+            "It runs as `{runs}`, and the project now asks for `{asked}`: close and open it"
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// What an agent is told in place of the guide where there are no devices.
 pub fn no_guide() -> String {
     if turned_off() == ON_SERVER {
@@ -606,6 +636,9 @@ fn list(snapshot: &DevicesSnapshot) -> String {
             && let DeviceLink::Unavailable { why } = &run.link
         {
             lines.push(format!("    can't be shown: {why}"));
+        }
+        if let Some(off) = off(row) {
+            lines.push(format!("    {}", off.replace('\n', "\n    ")));
         }
         if let Some(p) = &row.problem {
             lines.push(format!("    {}", problem(p)));

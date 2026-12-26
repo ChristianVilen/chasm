@@ -30,6 +30,7 @@ use super::detach;
 use super::memory::{self, Room};
 use super::reset::{Kept, Steps};
 use super::sim::{Containment, Kind, Power, Runtime, Sim, SimError, Simulators, Watch};
+use super::slim::{self, Profile};
 
 /// How long an operation that isn't a boot may take. They take seconds on
 /// a quiet Mac and minutes on a busy one.
@@ -117,7 +118,8 @@ impl Simctl {
 
     fn listed_apps(&self, udid: &str) -> Result<BTreeMap<String, App>, SimError> {
         let listed = self.run("list its apps", ["listapps", udid])?;
-        serde_json::from_slice(&json_of(&listed)?).map_err(failed)
+        let json = converted(&listed, "json", "read its list of apps")?;
+        serde_json::from_slice(&json).map_err(failed)
     }
 }
 
@@ -237,13 +239,65 @@ fn classify(stderr: &str, what: &str) -> SimError {
     }
 }
 
-/// `plist`, in any form, as JSON.
-fn json_of(plist: &[u8]) -> Result<Vec<u8>, SimError> {
+/// Leaves only apps and folders on a home screen: SpringBoard's own word
+/// for a widget, or a stack of them, is a custom icon.
+fn drop_widgets(icons: &mut serde_json::Value) {
+    use serde_json::Value;
+    match icons {
+        Value::Array(all) => {
+            all.retain(|icon| icon["iconType"] != "custom" && icon["elementType"] != "widget");
+            all.iter_mut().for_each(drop_widgets);
+        }
+        Value::Object(map) => map.values_mut().for_each(drop_widgets),
+        _ => {}
+    }
+}
+
+/// A home screen's property list without its widgets.
+fn without_widgets(plist: &[u8]) -> Result<Vec<u8>, SimError> {
+    const READ: &str = "read its home screen";
+    const WRITE: &str = "write its home screen";
+    let xml = converted(plist, "xml1", READ)?;
+    let texts = dates_as_texts(&String::from_utf8_lossy(&xml));
+    let json = converted(texts.as_bytes(), "json", READ)?;
+    let mut icons = serde_json::from_slice(&json).map_err(failed)?;
+    drop_widgets(&mut icons);
+    let json = serde_json::to_vec(&icons).map_err(failed)?;
+    let xml = converted(&json, "xml1", WRITE)?;
+    let dates = texts_as_dates(&String::from_utf8_lossy(&xml));
+    converted(dates.as_bytes(), "binary1", WRITE)
+}
+
+/// `plist`, in any form, in `format`.
+fn converted(plist: &[u8], format: &str, what: &'static str) -> Result<Vec<u8>, SimError> {
     let mut file = tempfile::NamedTempFile::new().map_err(failed)?;
     io::Write::write_all(&mut file, plist).map_err(failed)?;
     let mut cmd = Command::new("/usr/bin/plutil");
-    cmd.args(["-convert", "json", "-o", "-"]).arg(file.path());
-    finish(cmd, "read its list of apps", LIMIT, None)
+    cmd.args(["-convert", format, "-o", "-"]).arg(file.path());
+    finish(cmd, what, LIMIT, None)
+}
+
+/// A property list has dates and JSON has none, so there one is a text
+/// that begins with this.
+const DATE: &str = "chasm-date:";
+
+/// The dates in a property list's XML as texts. What its texts say is
+/// escaped, so a tag is one.
+fn dates_as_texts(xml: &str) -> String {
+    xml.replace("<date>", &format!("<string>{DATE}"))
+        .replace("</date>", "</string>")
+}
+
+/// Back from [`dates_as_texts`].
+fn texts_as_dates(xml: &str) -> String {
+    let date = format!("<string>{DATE}");
+    let mut parts = xml.split(&date);
+    let mut whole = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        whole.push_str("<date>");
+        whole.push_str(&part.replacen("</string>", "</date>", 1));
+    }
+    whole
 }
 
 /// The path a `file:` URL or a plain path names, with symlinks resolved.
@@ -577,7 +631,7 @@ impl Simulators for Simctl {
         {
             eprintln!("chasmd: cannot delete the apps kept for {udid}: {e}");
         }
-        if let Some(dir) = logs {
+        for dir in logs.into_iter().chain([slim::launchd_dir(udid)]) {
             match fs::remove_dir_all(&dir) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {
                     eprintln!("chasmd: cannot delete {}: {e}", dir.display());
@@ -618,6 +672,24 @@ impl Simulators for Simctl {
         Ok(())
     }
 
+    fn remove_widgets(&self, udid: &str) -> Result<(), SimError> {
+        let home = self.device(udid).join("data/Library/SpringBoard");
+        // The second is what the first is made from where it has to be.
+        for name in ["IconState.plist", "DesiredIconState.plist"] {
+            let path = home.join(name);
+            let old = match fs::read(&path) {
+                Ok(old) => old,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(failed(e)),
+            };
+            let icons = without_widgets(&old)?;
+            let mut new = tempfile::NamedTempFile::new_in(&home).map_err(failed)?;
+            io::Write::write_all(&mut new, &icons).map_err(failed)?;
+            new.persist(&path).map_err(failed)?;
+        }
+        Ok(())
+    }
+
     fn containment(&self, udid: &str) -> Result<Containment, SimError> {
         let home = fs::canonicalize(self.device(udid)).map_err(failed)?;
         // The disk first: what is installed meanwhile is then listed.
@@ -625,6 +697,20 @@ impl Simulators for Simctl {
         let mut found = contained(&self.listed_apps(udid)?, &home, &on_disk);
         found.strays = self.strays(udid)?;
         Ok(found)
+    }
+
+    fn set_services(&self, udid: &str, profile: &Profile) -> Result<(), SimError> {
+        let dir = slim::launchd_dir(udid);
+        let old = match fs::read(dir.join(slim::OVERRIDES)) {
+            Ok(old) => {
+                let json = converted(&old, "json", "read which services it has")?;
+                serde_json::from_slice(&json).map_err(failed)?
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => return Err(failed(e)),
+        };
+        slim::write(&dir, old, profile)
+            .map_err(|e| failed(format!("cannot choose its services: {e}")))
     }
 
     fn memory(&self, udid: &str) -> Result<u64, SimError> {
@@ -802,6 +888,53 @@ mod tests {
             set("/home/x/.local/share/chasm/stable"),
             Path::new("/home/x/.local/share/chasm/stable/device-set")
         );
+    }
+
+    #[test]
+    fn a_home_screen_keeps_its_apps_and_folders_without_widgets() {
+        let widget = serde_json::json!({"elementType": "widget", "iconType": "custom"});
+        let stack = serde_json::json!({"elements": [widget], "iconType": "custom"});
+        let folder = serde_json::json!({"listType": "folder", "iconLists": [["b"]]});
+        let mut icons = serde_json::json!({
+            "buttonBar": ["a"],
+            "iconLists": [[widget, stack, "c"], [folder]],
+            "today": {"iconLists": [[widget]]},
+        });
+        drop_widgets(&mut icons);
+        let left = serde_json::json!({
+            "buttonBar": ["a"],
+            "iconLists": [["c"], [folder]],
+            "today": {"iconLists": [[]]},
+        });
+        assert_eq!(icons, left);
+    }
+
+    #[test]
+    fn dates_outlive_json() {
+        let xml = "<dict><key>made</key><date>2026-12-24T09:41:00Z</date>\
+                   <key>name</key><string>&lt;date&gt;</string></dict>";
+        let texts = dates_as_texts(xml);
+        assert!(texts.contains("<string>chasm-date:2026-12-24T09:41:00Z</string>"));
+        assert_eq!(texts_as_dates(&texts), xml);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_home_screen_with_a_date_loses_only_its_widgets() {
+        let plist = |icons: &str| {
+            format!(
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>\
+                 <key>creationDate</key><date>2026-12-24T09:41:00Z</date>\
+                 <key>iconLists</key><array><array>{icons}<string>a</string></array></array>\
+                 </dict></plist>"
+            )
+        };
+        let widget = "<dict><key>iconType</key><string>custom</string></dict>";
+        let left = without_widgets(plist(widget).as_bytes()).unwrap();
+        let wanted = converted(plist("").as_bytes(), "binary1", "be read").unwrap();
+        assert!(left.starts_with(b"bplist"));
+        let xml = |plist: &[u8]| converted(plist, "xml1", "be read").unwrap();
+        assert_eq!(xml(&left), xml(&wanted));
     }
 
     #[test]

@@ -66,6 +66,7 @@ fn run(locked: bool, link: DeviceLink) -> Option<DeviceRun> {
     let Target { run_id, .. } = target();
     Some(DeviceRun {
         id: run_id,
+        profile: None,
         link,
         ask: None,
         control: None,

@@ -84,10 +84,15 @@ pub struct DevicePool {
     /// The user set `limit`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fixed: bool,
-    /// The memory the next device is expected to take, from what those
-    /// before it took on this machine.
+    /// The memory the device that starts next is expected to take: the
+    /// first that waits, if one does. It is from what those with the same
+    /// system took on this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_bytes: Option<u64>,
+    /// The same of a device that [`DeviceCommand::Open`] makes without
+    /// being told of a kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_bytes: Option<u64>,
     /// How many simulators may be booted at once in all.
     pub total: u32,
     /// Chasm's that are booted, booting or shutting down.
@@ -122,6 +127,10 @@ pub struct DeviceRow {
     /// It is off because nobody used it for [`DEVICE_UNUSED_MINS`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unused: bool,
+    /// Features of the system that don't work on it, because Chasm runs it
+    /// without their services to save memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<DeviceFeature>,
     /// The physical memory it takes, as last measured while it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<u64>,
@@ -135,6 +144,15 @@ pub struct DeviceRow {
     /// Why it last stopped or failed to start, if not as asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<DeviceProblem>,
+}
+
+/// Something apps can do that needs services of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceFeature {
+    /// As a project names it under `devices.keep`.
+    pub name: String,
+    /// What fails without it, for people.
+    pub what: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,12 +211,21 @@ pub struct DeviceLease {
     /// The agent that asked for it, unless the user did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+    /// The services it is to run with: `stock`, `slim`, or `slim+` and the
+    /// features kept, such as `slim+push+storekit`. Two devices of the same
+    /// base and profile can be compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 /// One stretch of a device's use, served by one shim after another.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRun {
     pub id: String,
+    /// The services it runs with, as [`DeviceLease::profile`]. They differ
+    /// if the project's settings changed after it was booted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub link: DeviceLink,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<DeviceControl>,

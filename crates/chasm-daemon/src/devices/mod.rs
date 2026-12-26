@@ -18,7 +18,8 @@
 //! cloned from; [`detach`] ends that. A device that still does is refused
 //! after every boot.
 //!
-//! As many devices run as the machine has memory for ([`memory`]).
+//! Devices run without the system services few apps need ([`slim`]), and
+//! as many run as the machine has memory for ([`memory`]).
 //!
 //! With `devices.enabled` off, nothing here looks at a simulator,
 //! except to shut down those chasmd booted before it was turned off, and to
@@ -47,6 +48,7 @@ mod sim;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod simctl;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod slim;
 mod snapshot;
 mod store;
 #[cfg(all(test, unix))]
@@ -70,6 +72,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use self::core::{Core, Timings, internal, problem};
 use self::sim::{Kind, Runtime, Simulators};
+use self::slim::Profile;
 use self::store::Base;
 pub(crate) use self::store::with_side_chats;
 use crate::publish::out::Conn;
@@ -200,7 +203,13 @@ pub(crate) fn act(
         agent_may(&call.command).map_err(Rejection::Device)?;
     }
     let worktree = whose(shared, call.worktree.as_ref(), call.from).map_err(Rejection::Device)?;
-    carry_out(&shared.devices.core, call, worktree)
+    let profile = match (&call.command, &worktree) {
+        (DeviceCommand::Open { .. }, Some(worktree)) => {
+            profile_for(shared, worktree).map_err(Rejection::Device)?
+        }
+        _ => Profile::Stock,
+    };
+    carry_out(&shared.devices.core, call, worktree, &profile)
         .map(|done| Some(Created::Device(done)))
         .map_err(Rejection::Device)
 }
@@ -230,6 +239,11 @@ pub(crate) fn drive(shared: &Arc<Shared>, used: &DeviceUse, gone: &AtomicBool) -
             gone,
         },
     )
+}
+
+/// The services the worktree's project has its devices run with.
+fn profile_for(shared: &Shared, worktree: &WorktreeRef) -> Result<Profile, DeviceProblem> {
+    settings(shared, worktree).map(|devices| Profile::of(&devices))
 }
 
 /// Whether the worktree's project has its apps launched so that they tell
@@ -338,11 +352,12 @@ fn carry_out(
     core: &Arc<Core>,
     call: &DeviceCall,
     worktree: Option<WorktreeRef>,
+    profile: &Profile,
 ) -> Result<DeviceDone, DeviceProblem> {
     if !core.enabled() && !only_deletes(&call.command) {
         return Err(core::turned_off());
     }
-    let done = perform(core, call, worktree)?;
+    let done = perform(core, call, worktree, profile)?;
     core.wind_down();
     Ok(done)
 }
@@ -351,6 +366,7 @@ fn perform(
     core: &Arc<Core>,
     call: &DeviceCall,
     worktree: Option<WorktreeRef>,
+    profile: &Profile,
 ) -> Result<DeviceDone, DeviceProblem> {
     let worktree = || worktree.clone().ok_or_else(no_worktree);
     let session = call.from.map(|s| s.to_string());
@@ -367,7 +383,8 @@ fn perform(
         DeviceCommand::Open { base } => {
             let worktree = worktree()?;
             let base = base_for(core, &worktree, base.as_deref())?;
-            core.open(&worktree, base.as_ref(), session).map(done)
+            core.open(&worktree, base.as_ref(), session, profile)
+                .map(done)
         }
         DeviceCommand::Close { delete } => {
             let _permit = permit()?;

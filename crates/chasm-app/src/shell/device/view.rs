@@ -4,7 +4,8 @@
 use std::time::Instant;
 
 use chasm_device_protocol::{Actor, Button, Capabilities, Orientation, Point as DevicePoint};
-use chasm_ui::menu::{MenuItem, MenuPanel, MenuTrigger as _, anchored_menu, menu_panel};
+use chasm_protocol::DeviceFeature;
+use chasm_ui::menu::{Leads, MenuItem, MenuPanel, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
 use gpui::{
     Anchor, BorderStyle, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton,
@@ -72,11 +73,36 @@ enum Pick {
     LookBack,
     AddScreenshot,
     CopyScreenshot,
+    /// Goes to another menu in this one's place.
+    Menu(Menu),
+}
+
+/// The features `off` on the device, by what they are and the name that
+/// keeps them.
+fn off_items(off: &[DeviceFeature]) -> Vec<MenuItem<Pick>> {
+    let back = MenuItem::action("Turned off to save memory", Pick::Menu(Menu::More))
+        .icon(Icon::ChevronLeft.path(), 14.)
+        .leads(Leads::Back);
+    let keep = MenuItem::heading("To turn one on, list its name under devices.keep in .chasm.yaml");
+    let feature = |f: &DeviceFeature| {
+        MenuItem::action(crate::fmt::capitalised(&f.what), Pick::Menu(Menu::Off))
+            .detail(f.name.clone())
+            .enabled(false)
+    };
+    [back, MenuItem::separator(), keep]
+        .into_iter()
+        .chain(off.iter().map(feature))
+        .collect()
 }
 
 /// The menu of `able` with all the toolbar has, which hides what a narrow
-/// pane has no room for, and more.
-fn menu_items(able: Option<&Capabilities>, past: bool, turned: Orientation) -> Vec<MenuItem<Pick>> {
+/// pane has no room for, and more, and the way to what is `off`.
+fn menu_items(
+    able: Option<&Capabilities>,
+    past: bool,
+    turned: Orientation,
+    off: &[DeviceFeature],
+) -> Vec<MenuItem<Pick>> {
     use chasm_device_protocol::Availability::Available;
     let buttons = able.is_some_and(|c| c.buttons == Available);
     let rotation = able.is_some_and(|c| c.rotation == Available);
@@ -117,6 +143,14 @@ fn menu_items(able: Option<&Capabilities>, past: bool, turned: Orientation) -> V
             ..item(label, Pick::Turn(to), rotation)
         }),
     );
+    if !off.is_empty() {
+        items.push(MenuItem::separator());
+        items.push(
+            MenuItem::action("Features turned off", Pick::Menu(Menu::Off))
+                .detail(off.len().to_string())
+                .leads(Leads::In),
+        );
+    }
     items
 }
 
@@ -251,6 +285,7 @@ impl DevicePane {
             Pick::LookBack => self.toggle_looking_back(cx),
             Pick::AddScreenshot => self.screenshot(Shot::Attach(self.chat_id()), cx),
             Pick::CopyScreenshot => self.screenshot(Shot::Copy, cx),
+            Pick::Menu(menu) => self.menu = Some(menu),
         }
     }
 
@@ -430,8 +465,10 @@ impl DevicePane {
         const OWNER: &str = "device-more";
         let menu = self.menu.filter(|_| live).map(|menu| {
             let able = self.state.as_ref().map(|s| &s.capabilities);
+            let off = &self.told.off;
             let items = match menu {
-                Menu::More => menu_items(able, self.has_past(), self.orientation()),
+                Menu::More => menu_items(able, self.has_past(), self.orientation(), off),
+                Menu::Off => off_items(off),
             };
             anchored_menu(Self::menu(OWNER, &items, |p| p.menu = None, Self::pick, cx))
                 .anchor(Anchor::TopRight)
@@ -1478,5 +1515,32 @@ impl Render for DevicePane {
                 false => self.strip(&phase, focused, cx),
             });
         crate::titlebar::fit_corners(pane)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn features_that_are_off_are_listed_a_level_in() {
+        let off = [("push", "remote push notifications"), ("icloud", "iCloud")];
+        let off = off.map(|(name, what)| DeviceFeature {
+            name: name.into(),
+            what: what.into(),
+        });
+        let turned = Orientation::Portrait;
+        let into = |off: &[DeviceFeature]| {
+            let items = menu_items(None, false, turned, off);
+            let into = items.into_iter().find(|i| i.leads == Some(Leads::In));
+            into.and_then(|i| i.action)
+        };
+        assert_eq!(into(&off), Some(Pick::Menu(Menu::Off)));
+        assert_eq!(into(&[]), None);
+        let items = off_items(&off);
+        assert_eq!(items[0].action, Some(Pick::Menu(Menu::More)));
+        let named = |at: usize| (items[at].label.as_ref(), items[at].detail.as_deref());
+        assert_eq!(named(3), ("Remote push notifications", Some("push")));
+        assert_eq!(named(4), ("iCloud", Some("icloud")));
     }
 }

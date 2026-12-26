@@ -4,12 +4,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chasm_protocol::{
-    DeviceAsk, DeviceBaseRow, DeviceBaseState, DeviceLease, DeviceOutage, DevicePhase, DevicePool,
-    DeviceProblem, DeviceRow, DeviceRun, DeviceWait, DevicesSnapshot, SubId, TopicSnapshot,
+    DeviceAsk, DeviceBaseRow, DeviceBaseState, DeviceFeature, DeviceLease, DeviceOutage,
+    DevicePhase, DevicePool, DeviceProblem, DeviceRow, DeviceRun, DeviceWait, DevicesSnapshot,
+    SubId, TopicSnapshot,
 };
 
 use super::core::{Core, Outage, Stage, Waiting, elsewhere, limit, lock, ours, problem, waiting};
 use super::memory::CEILING;
+use super::slim::Profile;
 use super::store;
 use crate::publish::out::Conn;
 
@@ -131,6 +133,7 @@ impl Core {
                 limit: limit(&st) as u32,
                 fixed: st.limit.is_some(),
                 next_bytes: Some(st.need),
+                new_bytes: Some(st.need_new),
                 total: CEILING as u32,
                 booted: ours(&st) as u32,
                 elsewhere,
@@ -182,10 +185,21 @@ impl Core {
                             None => DevicePhase::Off {},
                         },
                     };
+                    let asked = lease.map(|l| l.profile.as_str());
+                    let running = live.and_then(|l| l.profile.clone());
+                    let profile = running
+                        .or_else(|| asked.map(|p| Profile::named(p).on(&d.system)))
+                        .unwrap_or(Profile::Stock);
                     DeviceRow {
                         lost: live.is_some_and(|l| matches!(l.stage, Stage::Lost { .. })),
                         unused: phase == DevicePhase::Off {} && st.unused.contains(&d.id),
                         phase,
+                        off: (profile.off())
+                            .map(|f| DeviceFeature {
+                                name: f.name.to_owned(),
+                                what: f.what.to_owned(),
+                            })
+                            .collect(),
                         // To a tenth of a gigabyte, so as not to publish
                         // every breath it takes.
                         memory_bytes: (live.and_then(|l| l.memory))
@@ -193,6 +207,7 @@ impl Core {
                         lease: lease.map(|l| DeviceLease {
                             since_ms: l.asked_ms,
                             session: l.session.as_ref().and_then(|s| s.parse().ok()),
+                            profile: Some(l.profile.clone()),
                         }),
                         run: live.and_then(|l| l.run.as_ref()).map(|r| DeviceRun {
                             ask: (asks.iter().find(|a| a.device == d.id)).and_then(|a| {

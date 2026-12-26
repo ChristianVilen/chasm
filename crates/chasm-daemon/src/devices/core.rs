@@ -38,6 +38,7 @@ use super::memory::{self, CEILING, Room};
 use super::probe::Probes;
 use super::runs::{Run, Shims};
 use super::sim::{SimError, Simulators};
+use super::slim::Profile;
 use super::snapshot::Subs;
 use super::store::{self, Base, Device, Of};
 use crate::now_ms;
@@ -129,6 +130,8 @@ pub(super) struct Live {
     pub(super) busy: usize,
     /// When it became ready, for telling what was counted before.
     pub(super) ready: Instant,
+    /// What it runs with; `None` until it is about to boot.
+    pub(super) profile: Option<Profile>,
     /// The physical memory it takes.
     pub(super) memory: Option<u64>,
     /// When its memory was last measured, or began to be.
@@ -180,6 +183,8 @@ pub(super) struct State {
     pub(super) room: Option<Room>,
     /// What the device that starts next is expected to take.
     pub(super) need: u64,
+    /// The same of one that a worktree without any opens.
+    pub(super) need_new: u64,
     /// This chasmd stops.
     pub(super) leaving: bool,
     /// What an earlier chasmd left was taken up.
@@ -264,7 +269,8 @@ impl Core {
                 configured: false,
                 limit: Some(1),
                 room: None,
-                need: memory::GUESS,
+                need: memory::guess(true),
+                need_new: memory::guess(true),
                 leaving: false,
                 recovered: false,
                 poked: false,
@@ -568,53 +574,77 @@ impl Core {
                 store::devices(&db).unwrap_or_default(),
             )
         };
-        let cost = |system: &str| {
-            let known = costs.iter().find(|c| c.system == system);
-            known.map_or(memory::GUESS, |c| c.bytes)
+        let cost = |system: &str, profile: &Profile| {
+            let name = profile.to_string();
+            let known = costs
+                .iter()
+                .find(|c| c.system == system && c.profile == name);
+            known.map_or_else(|| memory::guess(*profile != Profile::Stock), |c| c.bytes)
         };
+        // A new device is of the kind used last, else of the newest system.
+        let last = bases.iter().max_by_key(|b| b.used_ms).map(|b| &b.system);
+        let system = last.or(st.installed.iter().flatten().last().map(|s| &s.system));
+        st.need_new = system.map_or_else(
+            || memory::guess(true),
+            |system| {
+                let device = devices.iter().max_by_key(|d| d.used_ms);
+                let profile = device.and_then(|d| d.profile.as_deref());
+                cost(
+                    system,
+                    &Profile::named(profile.unwrap_or("slim")).on(system),
+                )
+            },
+        );
         st.need = match waiting(st, &leases, &bases).first() {
-            Some(Waiting::Base(id)) => {
-                (bases.iter().find(|b| b.id == *id)).map_or(memory::GUESS, |b| cost(&b.system))
-            }
+            Some(Waiting::Base(id)) => (bases.iter().find(|b| b.id == *id)).map_or_else(
+                || memory::guess(false),
+                |b| cost(&b.system, &Profile::Stock),
+            ),
             Some(Waiting::Device(id)) => {
-                (devices.iter().find(|d| d.id == *id)).map_or(memory::GUESS, |d| cost(&d.system))
+                let device = devices.iter().find(|d| d.id == *id);
+                let lease = leases.iter().find(|l| l.device == *id);
+                match (device, lease) {
+                    (Some(d), Some(l)) => {
+                        cost(&d.system, &Profile::named(&l.profile).on(&d.system))
+                    }
+                    _ => memory::guess(false),
+                }
             }
-            // Most likely another like the last.
-            None => (devices.iter().max_by_key(|d| d.used_ms))
-                .map_or(memory::GUESS, |d| cost(&d.system)),
+            None => st.need_new,
         };
         for (id, l) in &mut st.live {
             let due = matches!(l.stage, Stage::Ready) && l.measured.elapsed() >= self.t.measure;
-            let (true, Some(udid)) = (due, &l.udid) else {
+            let (true, Some(udid), Some(profile)) = (due, &l.udid, &l.profile) else {
                 continue;
             };
             let Some(d) = devices.iter().find(|d| d.id == *id) else {
                 continue;
             };
             l.measured = Instant::now();
-            let kind = (host.to_owned(), d.system.clone());
+            let kind = (host.to_owned(), d.system.clone(), profile.to_string());
             let (core, id, udid) = (self.clone(), id.clone(), udid.clone());
             thread::spawn(move || core.measure(&id, &udid, kind));
         }
     }
 
     /// Measures what a device takes and remembers it for the next of its
-    /// `kind`: the version of macOS and the system.
-    fn measure(&self, id: &str, udid: &str, kind: (String, String)) {
-        let (host, system) = kind;
+    /// `kind`: the version of macOS, the system and the profile.
+    fn measure(&self, id: &str, udid: &str, kind: (String, String, String)) {
+        let (host, system, profile) = kind;
         // One being shut down can't be measured, or has no processes left,
         // which is no news.
         let Some(bytes) = self.sims.memory(udid).ok().filter(|b| *b > 0) else {
             return;
         };
         self.with_live(id, |l| l.memory = Some(bytes));
-        let same = |c: &store::Cost| c.system == system;
+        let same = |c: &store::Cost| c.system == system && c.profile == profile;
         let known = (store::costs(&self.db(), &host)
             .unwrap_or_default()
             .into_iter())
         .find(same);
         let cost = store::Cost {
             system,
+            profile,
             bytes: memory::expected(known.map(|c| c.bytes), bytes),
         };
         let _ = store::set_cost(&self.db(), &host, &cost);
@@ -903,6 +933,7 @@ impl Core {
         worktree: &WorktreeRef,
         base: Option<&Base>,
         session: Option<&str>,
+        profile: &Profile,
     ) -> Result<String, DeviceProblem> {
         let opened = (|| -> rusqlite::Result<Option<String>> {
             let db = self.db();
@@ -927,12 +958,13 @@ impl Core {
                         sim: Default::default(),
                         used_ms: now,
                         problem: None,
+                        profile: None,
                     };
                     store::add_device(&db, &device)?;
                     id
                 }
             };
-            store::lease(&db, &id, session, now)?;
+            store::lease(&db, &id, session, &profile.to_string(), now)?;
             store::set_problem(&db, Of::Device(&id), None)?;
             Ok(Some(id))
         })();
@@ -1035,7 +1067,8 @@ impl Core {
             // One about to be shut down for want of use is wanted again.
             let leased = store::leases(&db).map_err(internal)?;
             if !leased.iter().any(|l| l.device == id) {
-                store::lease(&db, &id, session, now_ms()).map_err(internal)?;
+                let profile = device.profile.as_deref().unwrap_or("stock");
+                store::lease(&db, &id, session, profile, now_ms()).map_err(internal)?;
             }
             live.busy += 1;
             live.used_ms = now_ms();
@@ -1240,6 +1273,7 @@ impl Live {
             used_ms,
             busy: 0,
             ready: Instant::now(),
+            profile: None,
             memory: None,
             measured: Instant::now(),
         }

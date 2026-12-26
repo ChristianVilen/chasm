@@ -34,7 +34,9 @@ pub(super) fn row(phase: DevicePhase) -> DeviceRow {
         lease: Some(DeviceLease {
             since_ms: 1,
             session: None,
+            profile: None,
         }),
+        off: Vec::new(),
         memory_bytes: None,
         lost: false,
         unused: false,
@@ -62,6 +64,7 @@ pub(super) fn all(devices: Vec<DeviceRow>) -> DevicesSnapshot {
             limit: 1,
             fixed: true,
             next_bytes: None,
+            new_bytes: None,
             total: 2,
             booted: 1,
             elsewhere: 0,
@@ -91,6 +94,7 @@ fn unavailable() -> DeviceRow {
     DeviceRow {
         run: Some(DeviceRun {
             id: "r1".into(),
+            profile: None,
             link: DeviceLink::Unavailable {
                 why: "this build can't drive simulators".into(),
             },
@@ -249,7 +253,9 @@ fn whatever_makes_room_can_be_closed_from_where_it_is_waited_for() {
 fn what_a_device_takes_is_told_only_once_it_is_known() {
     let mut all = all(Vec::new());
     assert!(card(&all).hint.unwrap().contains("takes gigabytes of"));
-    all.pool.next_bytes = Some(5 << 29);
+    // One of another kind may wait.
+    all.pool.next_bytes = Some(5 << 30);
+    all.pool.new_bytes = Some(5 << 29);
     assert!(card(&all).hint.unwrap().contains("takes about 2.5 GB of"));
 }
 
@@ -1038,7 +1044,6 @@ fn what_a_device_gives_goes_to_the_chat_it_is_for(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_pane_stays_open_while_a_new_chasmd_reads_the_worktrees(cx: &mut TestAppContext) {
-    use super::super::sidebar_view::tests::index_events;
     use crate::sidebar::model::tests::{project, worktree};
 
     let (shell, cx) = shown(cx, Start::Placed);

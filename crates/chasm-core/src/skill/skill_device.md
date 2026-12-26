@@ -112,3 +112,13 @@ when the device is free.
 - If your session moves to another worktree, the device stays behind. Install
   the app on the new worktree's.
 - `xcodebuild test` and `-destination id=` don't reach this device.
+
+To save memory it runs without services few apps need, such as push, StoreKit
+and universal links. `chasm device list` names what is off. Failures there
+aren't the app's fault. If the app needs one, turn it on in `.chasm.yaml`, then
+close and open the device:
+
+```yaml
+devices:
+  keep: [push, storekit]
+```

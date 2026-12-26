@@ -19,6 +19,9 @@ pub(super) struct Device {
     pub sim: Made,
     pub used_ms: i64,
     pub problem: Option<DeviceProblem>,
+    /// The [`super::slim::Profile`] it was last booted with; `None` if with
+    /// all services.
+    pub profile: Option<String>,
 }
 
 /// The simulator made for a device or a base.
@@ -54,12 +57,15 @@ pub(super) struct Lease {
     pub asked_ms: i64,
     pub used_ms: i64,
     pub session: Option<String>,
+    /// The [`super::slim::Profile`] it is to run with.
+    pub profile: String,
 }
 
 /// What a device took of the memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Cost {
     pub system: String,
+    pub profile: String,
     pub bytes: u64,
 }
 
@@ -129,6 +135,7 @@ pub(super) fn devices(db: &Connection) -> Result<Vec<Device>> {
             sim: made(r)?,
             used_ms: r.get("used_ms")?,
             problem: problem(r, "problem")?,
+            profile: r.get("profile")?,
         })
     })
 }
@@ -174,6 +181,7 @@ pub(super) fn leases(db: &Connection) -> Result<Vec<Lease>> {
             asked_ms: r.get("asked_ms")?,
             used_ms: r.get("used_ms")?,
             session: r.get("session_id")?,
+            profile: r.get("profile")?,
         })
     })
 }
@@ -321,15 +329,22 @@ pub(super) fn set_problem(
     db.execute(&sql, params![id, problem]).map(drop)
 }
 
-/// Leases the device. A lease it has goes to
+/// Leases the device to run with `profile`. A lease it has goes to
 /// `session`, the last to ask, but the user's stays theirs.
-pub(super) fn lease(db: &Connection, id: &str, session: Option<&str>, now: i64) -> Result<()> {
+pub(super) fn lease(
+    db: &Connection,
+    id: &str,
+    session: Option<&str>,
+    profile: &str,
+    now: i64,
+) -> Result<()> {
     db.execute(
         "INSERT INTO device_leases (device_id, asked_ms, used_ms, session_id, profile) \
-         VALUES (?1, ?2, ?2, ?3, 'stock') ON CONFLICT (device_id) \
+         VALUES (?1, ?2, ?2, ?3, ?4) ON CONFLICT (device_id) \
          DO UPDATE SET used_ms = excluded.used_ms, \
-         session_id = iif(session_id IS NULL, NULL, excluded.session_id)",
-        params![id, now, session],
+         session_id = iif(session_id IS NULL, NULL, excluded.session_id), \
+         profile = excluded.profile",
+        params![id, now, session, profile],
     )
     .map(drop)
 }
@@ -400,12 +415,22 @@ pub(super) fn release_taken_by(db: &Connection, worktree: &str, session: &str) -
     Ok(n > 0)
 }
 
+/// The device's next boot is with `profile`.
+pub(super) fn set_profile(db: &Connection, id: &str, profile: &str) -> Result<()> {
+    db.execute(
+        "UPDATE devices SET profile = ?2 WHERE device_id = ?1",
+        params![id, profile],
+    )
+    .map(drop)
+}
+
 /// What devices took under version `host` of macOS.
 pub(super) fn costs(db: &Connection, host: &str) -> Result<Vec<Cost>> {
-    let sql = "SELECT * FROM device_costs WHERE host = ?1 ORDER BY system";
+    let sql = "SELECT * FROM device_costs WHERE host = ?1 ORDER BY system, profile";
     let read = |r: &Row<'_>| {
         Ok(Cost {
             system: r.get("system")?,
+            profile: r.get("profile")?,
             bytes: r.get::<_, i64>("bytes")? as u64,
         })
     };
@@ -415,8 +440,8 @@ pub(super) fn costs(db: &Connection, host: &str) -> Result<Vec<Cost>> {
 pub(super) fn set_cost(db: &Connection, host: &str, cost: &Cost) -> Result<()> {
     db.execute(
         "INSERT OR REPLACE INTO device_costs (host, system, profile, bytes) \
-         VALUES (?1, ?2, 'stock', ?3)",
-        params![host, cost.system, cost.bytes as i64],
+         VALUES (?1, ?2, ?3, ?4)",
+        params![host, cost.system, cost.profile, cost.bytes as i64],
     )
     .map(drop)
 }

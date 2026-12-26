@@ -221,6 +221,8 @@ fn end_unfollowed(dir: &Path) {
 pub(super) struct Run {
     pub id: String,
     device: String,
+    /// The [`super::slim::Profile`] the device runs with.
+    profile: String,
     dir: PathBuf,
     shims: Shims,
     /// Told on every change of [`Run::row`].
@@ -320,6 +322,7 @@ impl Run {
         shims: &Shims,
         device: &str,
         backend: BackendIntent,
+        profile: &str,
         fresh: bool,
         about: About,
         changed: impl Fn() + Send + Sync + 'static,
@@ -363,6 +366,7 @@ impl Run {
         let run = Arc::new(Self {
             id,
             device: device.to_owned(),
+            profile: profile.to_owned(),
             dir,
             shims: shims.clone(),
             changed: Box::new(changed),
@@ -396,6 +400,7 @@ impl Run {
         let state = &inner.state;
         DeviceRun {
             id: self.id.clone(),
+            profile: Some(self.profile.clone()),
             link: inner.link.clone(),
             control: state.control.as_ref().map(|c| match c {
                 Actor::User => DeviceControl::User {},
@@ -429,6 +434,10 @@ impl Run {
     /// How often the user was seen to take control.
     pub fn user_came(&self) -> u64 {
         self.inner().user_came
+    }
+
+    pub fn profile(&self) -> &str {
+        &self.profile
     }
 
     pub fn journal(&self) -> PathBuf {

@@ -189,7 +189,12 @@ fn a_projects_device_settings_show_once_devices_are_on_or_they_are_set() {
     assert!(shown().contains("ci.notify_success"));
     assert!(project_rows(&shown()).is_empty(), "{}", shown());
     let settings = dir.path().join(".chasm.yaml");
-    for (key, value) in [("probe", "false"), ("exact_lines", "true")] {
+    for (key, value) in [
+        ("slim", "false"),
+        ("keep", "[push]"),
+        ("probe", "false"),
+        ("exact_lines", "true"),
+    ] {
         fs::write(&settings, format!("devices:\n  {key}: {value}\n")).unwrap();
         let shown = shown();
         let rows = project_rows(&shown);
@@ -199,7 +204,7 @@ fn a_projects_device_settings_show_once_devices_are_on_or_they_are_set() {
     }
     fs::remove_file(&settings).unwrap();
     fs::write(dir.path().join("config.yaml"), DEVICES_ON).unwrap();
-    for key in ["probe", "exact_lines"] {
+    for key in ["slim", "keep", "probe", "exact_lines"] {
         let key = format!("devices.{key}");
         assert!(shown().contains(&key), "{key}: {}", shown());
     }

@@ -138,6 +138,8 @@ enum Shot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     More,
+    /// The features that are off, a level into it.
+    Off,
 }
 
 /// Where an agent's finger is, or was.

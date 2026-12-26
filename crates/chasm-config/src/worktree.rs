@@ -57,9 +57,32 @@ pub struct Pane {
     pub target: Option<usize>,
 }
 
+/// What a project's simulators may go without, by the names `devices.keep`
+/// takes.
+pub const DEVICE_FEATURES: &[&str] = &[
+    "app-clips",
+    "healthkit",
+    "homekit",
+    "icloud",
+    "push",
+    "screen-time",
+    "siri",
+    "spotlight",
+    "storekit",
+    "universal-links",
+    "wallet",
+    "watch",
+    "widgets",
+];
+
 /// `devices`: how a project's worktrees' simulators are set up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Devices {
+    /// `devices.slim`: whether they run without the system services few
+    /// apps need. Default `true`.
+    pub slim: bool,
+    /// `devices.keep`: which of [`DEVICE_FEATURES`] work all the same.
+    pub keep: BTreeSet<String>,
     /// `devices.probe`: whether the project's own debug builds are launched
     /// with the library that tells which code made what is on the screen.
     /// Default `true`.
@@ -73,6 +96,8 @@ pub struct Devices {
 impl Default for Devices {
     fn default() -> Self {
         Self {
+            slim: true,
+            keep: BTreeSet::new(),
             probe: true,
             exact_lines: false,
         }
@@ -254,6 +279,20 @@ fn patterns(n: &Node) -> Result<Vec<String>, String> {
     Ok(patterns)
 }
 
+fn features(n: &Node) -> Result<BTreeSet<String>, String> {
+    let names = strings(n)?;
+    match names
+        .iter()
+        .find(|f| !DEVICE_FEATURES.contains(&f.as_str()))
+    {
+        Some(unknown) => Err(format!(
+            "unknown feature {unknown}, use {}",
+            DEVICE_FEATURES.join(", ")
+        )),
+        None => Ok(names.into_iter().collect()),
+    }
+}
+
 pub(crate) fn set(d: &mut Defaults, path: &str, n: &Node) -> Result<(), String> {
     match path {
         "worktree.main_branch" => d.main_branch = Some(nonempty(n)?),
@@ -312,7 +351,7 @@ fn settings(parent: &str) -> &'static [&'static str] {
     match parent {
         "" => &["ci", "devices", "worktree"],
         "ci" => &["notify_success"],
-        "devices" => &["probe", "exact_lines"],
+        "devices" => &["slim", "keep", "probe", "exact_lines"],
         "worktree" => &[
             "main_branch",
             "base_branch",
@@ -377,6 +416,8 @@ impl Project {
                 _ => {
                     match key.as_str() {
                         "ci.notify_success" => flag(&f.value).map(|v| self.notify_success = v),
+                        "devices.slim" => flag(&f.value).map(|v| self.devices.slim = v),
+                        "devices.keep" => features(&f.value).map(|v| self.devices.keep = v),
                         "devices.probe" => flag(&f.value).map(|v| self.devices.probe = v),
                         "devices.exact_lines" => {
                             flag(&f.value).map(|v| self.devices.exact_lines = v)

@@ -21,6 +21,7 @@ use super::core::{Core, Timings};
 use super::fake::{Fake, Fault};
 use super::runs::Shims;
 use super::sim::SimError;
+use super::slim::Profile;
 use super::{agent_may, carry_out, drive, pick, reached};
 use crate::publish::out::Conn;
 
@@ -54,6 +55,8 @@ struct World {
     fake: Arc<Fake>,
     t: Timings,
     limit: Option<usize>,
+    /// What projects ask for.
+    profile: Profile,
     core: Arc<Core>,
 }
 
@@ -73,6 +76,7 @@ impl World {
             fake,
             t,
             limit,
+            profile: Profile::Stock,
             core,
         };
         world.start(true);
@@ -112,7 +116,7 @@ impl World {
             from: None,
             command,
         };
-        let done = carry_out(&self.core, &call, Some(self.worktree(name)))?;
+        let done = carry_out(&self.core, &call, Some(self.worktree(name)), &self.profile)?;
         Ok(done.id)
     }
 
@@ -124,7 +128,7 @@ impl World {
             command,
         };
         let at = Some(self.worktree("a"));
-        carry_out(&self.core, &call, at).map(|done| done.id)
+        carry_out(&self.core, &call, at, &self.profile).map(|done| done.id)
     }
 
     fn open(&self, name: &str) -> String {
@@ -763,6 +767,23 @@ fn as_many_devices_run_as_the_measured_memory_has_room_for() {
 }
 
 #[test]
+fn what_a_new_device_takes_is_told_of_the_system_it_gets() {
+    let w = World::with(None, |_| ());
+    w.fake.set_memory(32 * GB, 0, 6 * GB);
+    w.opened("a");
+    let new = |s: &DevicesSnapshot| s.pool.new_bytes;
+    w.wait("measured", |s| new(s) == Some(6 * GB));
+    // Nobody measured the other system yet.
+    let add = DeviceCommand::AddBase {
+        model: None,
+        system: Some("iOS 26.5".into()),
+        apps: Vec::new(),
+    };
+    w.ask("a", add).unwrap();
+    w.wait("of the other", |s| new(s) == Some(5 * GB));
+}
+
+#[test]
 fn the_users_number_of_devices_wins_over_what_is_measured() {
     let w = World::with(Some(2), |_| ());
     w.fake.set_memory(32 * GB, 31 * GB, 6 * GB);
@@ -778,6 +799,52 @@ fn the_users_number_of_devices_wins_over_what_is_measured() {
     thread::sleep(Duration::from_millis(50));
     w.open("b");
     w.wait_row("b", "waiting", waits_for_memory);
+}
+
+#[test]
+fn a_device_boots_with_the_services_its_project_asks_for() {
+    let mut w = World::new();
+    w.profile = Profile::named("slim+push");
+    let udid = w.opened("a");
+    let services = |w: &World| {
+        let sims = w.fake.sims();
+        let of = sims.iter().find(|s| s.udid == udid);
+        of.unwrap().services.clone()
+    };
+    assert_eq!(services(&w), "slim+push");
+    // Set after the clone was made and before it first booted.
+    let calls = w.fake.calls();
+    let at = |call: String| calls.iter().position(|c| *c == call).unwrap();
+    assert!(at(format!("services {udid}")) < at(format!("boot {udid}")));
+    // The base is left as it is.
+    let given = calls.iter().filter(|c| c.starts_with("services"));
+    assert_eq!(given.count(), 1);
+
+    let has = |row: &DeviceRow, name: &str| row.off.iter().any(|f| f.name == name);
+    let row = w.row("a").unwrap();
+    assert!(has(&row, "storekit") && !has(&row, "push"));
+    let profiles = |row: &DeviceRow| {
+        let lease = row.lease.as_ref().unwrap().profile.clone();
+        (lease, row.run.as_ref().unwrap().profile.clone())
+    };
+    let named = |name: &str| Some(name.to_owned());
+    assert_eq!(profiles(&row), (named("slim+push"), named("slim+push")));
+
+    // The project changes its mind: the one that runs stays as it is, over
+    // a restart of chasmd too, and the next boot follows.
+    w.profile = Profile::Stock;
+    w.open("a");
+    w.restart();
+    let row = w.ready("a");
+    assert_eq!(profiles(&row), (named("stock"), named("slim+push")));
+    assert!(has(&row, "storekit"));
+    w.close("a");
+    w.off("a");
+    w.open("a");
+    let row = w.ready("a");
+    assert_eq!(profiles(&row), (named("stock"), named("stock")));
+    assert_eq!(services(&w), "stock");
+    assert!(row.off.is_empty());
 }
 
 #[test]
@@ -918,7 +985,7 @@ fn while_off_no_simulator_is_looked_at() {
         from: None,
         command: DeviceCommand::Open { base: None },
     };
-    let refused = carry_out(&core, &open, None).unwrap_err();
+    let refused = carry_out(&core, &open, None, &Profile::Stock).unwrap_err();
     assert!(refused.hint.contains("devices.enabled"));
     thread::sleep(Duration::from_millis(50));
     assert_eq!(fake.calls(), [""; 0]);
@@ -1026,7 +1093,7 @@ fn a_session_that_moves_away_gives_up_the_device_it_took() {
         from: Some(agent),
         command: DeviceCommand::Open { base: None },
     };
-    carry_out(&w.core, &call, Some(w.worktree("a"))).unwrap();
+    carry_out(&w.core, &call, Some(w.worktree("a")), &Profile::Stock).unwrap();
     let udid = w.ready("a").udid.unwrap();
     w.open("b");
     let a = w.worktree("a").path;

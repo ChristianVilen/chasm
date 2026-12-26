@@ -11,6 +11,7 @@
             "limit": 1,
             "fixed": true,
             "next_bytes": 2791728742,
+            "new_bytes": 2791728742,
             "total": 2,
             "booted": 1,
             "elsewhere": 1
@@ -26,13 +27,21 @@
               "model": "iPhone 18",
               "system": "iOS 27.3",
               "udid": "9C1B7C1E-0000-4000-8000-000000000001",
+              "off": [
+                {
+                  "name": "storekit",
+                  "what": "in-app purchases"
+                }
+              ],
               "memory_bytes": 2791728742,
               "lease": {
                 "since_ms": 1796731320000,
-                "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0"
+                "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0",
+                "profile": "slim"
               },
               "run": {
                 "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8R1",
+                "profile": "slim+push",
                 "link": {
                   "Connected": {}
                 },

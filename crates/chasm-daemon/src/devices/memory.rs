@@ -37,7 +37,9 @@ impl Room {
 }
 
 /// What a device is taken to need until one was measured here.
-pub(super) const GUESS: u64 = 5 * GB;
+pub(super) fn guess(slim: bool) -> u64 {
+    if slim { 3 * GB } else { 5 * GB }
+}
 
 /// What the next device is expected to take, when one that was expected to
 /// take `known` takes `measured`: at once more, but only slowly less, since

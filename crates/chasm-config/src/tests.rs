@@ -3063,13 +3063,19 @@ fn a_key_in_the_wrong_file_is_told_where_it_belongs() {
 }
 
 #[test]
-fn a_project_says_how_its_devices_are_used() {
+fn a_project_keeps_features_of_its_devices_or_turns_slimming_off() {
     let project = |text: &str| worktree::parse_project(text, &Default::default());
     let devices = |text: &str| project(text).unwrap().devices;
     assert_eq!(devices(""), worktree::Devices::default());
-    assert!(devices("").probe);
+    assert!(devices("").slim);
+    let kept = devices("devices: { keep: [storekit, push, push] }");
+    assert_eq!(Vec::from_iter(kept.keep), ["push", "storekit"]);
+    assert!(!devices("devices: { slim: false }").slim);
+    assert!(devices("devices: { slim: false }").probe);
     assert!(!devices("devices: { probe: false }").probe);
     assert!(!devices("").exact_lines);
     assert!(devices("devices: { exact_lines: true }").exact_lines);
-    assert!(project("devices: { probe: 'no' }").is_err());
+    let unknown = project("devices: { keep: [pusch] }").unwrap_err();
+    assert!(unknown.contains("pusch") && unknown.contains("universal-links"));
+    assert!(project("devices: { slim: 'no' }").is_err());
 }

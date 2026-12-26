@@ -233,6 +233,7 @@ fn show(paths: &ChannelPaths, file: &File, project: bool) -> Result<bool> {
             origin = path.display().to_string()
         }
         let devices = selection.project.devices;
+        let keep: Vec<_> = devices.keep.into_iter().collect();
         only = vec![(
             "ci.notify_success",
             selection.project.notify_success.to_string(),
@@ -240,6 +241,8 @@ fn show(paths: &ChannelPaths, file: &File, project: bool) -> Result<bool> {
         // While devices are off, only what the project sets.
         only.extend(
             [
+                ("devices.slim", devices.slim.to_string()),
+                ("devices.keep", format!("[{}]", keep.join(", "))),
                 ("devices.probe", devices.probe.to_string()),
                 ("devices.exact_lines", devices.exact_lines.to_string()),
             ]

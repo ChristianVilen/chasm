@@ -14,6 +14,7 @@ use super::copies::{Copy, Copying};
 use super::core::{BaseWork, Core, Live, Stage, State, internal, lock, problem, sim_name};
 use super::runs::Run;
 use super::sim::{SimError, Watch};
+use super::slim::Profile;
 use super::store::{self, Base, Device, Of};
 use crate::now_ms;
 
@@ -225,15 +226,33 @@ impl Core {
             Some(udid) => udid,
             None => self.clone_for(&device, progress)?,
         };
-        self.with_live(id, |l| l.udid = Some(udid.clone()));
-
+        // One that runs was booted by an earlier chasmd, or behind this
+        // one's back, and keeps what it was last given.
         let runs = progress.did(self.sims.booted())?.contains_key(&udid);
+        let profile = if runs {
+            Profile::named(device.profile.as_deref().unwrap_or("stock"))
+        } else {
+            let leases = store::leases(&self.db())?;
+            let lease = leases.iter().find(|l| l.device == id);
+            let asked = lease
+                .map(|l| l.profile.as_str())
+                .or(device.profile.as_deref());
+            let profile = Profile::named(asked.unwrap_or("stock")).on(&device.system);
+            progress.did(self.sims.set_services(&udid, &profile))?;
+            store::set_profile(&self.db(), id, &profile.to_string())?;
+            profile
+        };
+        self.with_live(id, |l| {
+            l.udid = Some(udid.clone());
+            l.profile = Some(profile.clone());
+        });
+
         // Before it boots, so that its screen can be watched from the first
         // picture on. Nobody can use it before it is checked.
         let old = self.state().live.get(id).and_then(|l| l.run.clone());
         let run = match old {
             Some(run) => run,
-            None => self.follow_run(&device, &udid, !runs)?,
+            None => self.follow_run(&device, &udid, &profile, !runs)?,
         };
         // One that runs may be in use, which this doesn't interrupt.
         if !runs {
@@ -288,6 +307,7 @@ impl Core {
         self: &Arc<Self>,
         device: &Device,
         udid: &str,
+        profile: &Profile,
         fresh: bool,
     ) -> Result<Arc<Run>, Failed> {
         let core = Arc::downgrade(self);
@@ -295,6 +315,7 @@ impl Core {
             &self.shims,
             &device.id,
             self.shims.backend(udid, self.sims.set()),
+            &profile.to_string(),
             fresh,
             About {
                 worktree: Some(device.worktree.path.clone()),
@@ -503,6 +524,10 @@ impl Core {
             progress.did(self.sims.install(&udid, Path::new(app)))?;
         }
         progress.did(self.sims.shutdown(&udid))?;
+        // A base with widgets does as well.
+        if let Err(e) = self.sims.remove_widgets(&udid) {
+            eprintln!("chasmd: cannot take the widgets off {udid}: {e:?}");
+        }
         Ok(udid)
     }
 

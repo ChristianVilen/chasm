@@ -10,6 +10,7 @@ use chasm_device_protocol::AppOutput;
 use chasm_protocol::DeviceProblem;
 
 use super::memory::Room;
+use super::slim::Profile;
 
 /// A simulator in Chasm's device set.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,7 +156,16 @@ pub(crate) trait Simulators: Send + Sync {
     /// Sets a booted base up for use without a person: no introductions,
     /// and no questions over the app.
     fn configure(&self, udid: &str) -> Result<(), SimError>;
+    /// Takes the widgets off the home screen of a simulator that is shut
+    /// down and has been booted before. Without the services that draw them
+    /// they are blank.
+    fn remove_widgets(&self, _udid: &str) -> Result<(), SimError> {
+        Ok(())
+    }
     fn containment(&self, udid: &str) -> Result<Containment, SimError>;
+    /// Has one that is shut down run with the services of `profile` from
+    /// its next boot.
+    fn set_services(&self, udid: &str, profile: &Profile) -> Result<(), SimError>;
     /// The physical memory a booted one takes, in bytes.
     fn memory(&self, udid: &str) -> Result<u64, SimError>;
 

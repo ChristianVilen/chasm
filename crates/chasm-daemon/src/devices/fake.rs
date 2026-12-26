@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::memory::Room;
 use super::sim::{Containment, Kind, Power, Runtime, Sim, SimError, Simulators, Watch};
+use super::slim::Profile;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct FakeSim {
@@ -27,6 +28,9 @@ pub(crate) struct FakeSim {
     pub boot: Option<u64>,
     /// Installed apps, with the simulator whose disk each keeps its data on.
     pub apps: BTreeMap<String, String>,
+    /// The profile it boots with.
+    #[serde(default)]
+    pub services: String,
     /// What its apps wrote on its disk.
     pub written: Vec<String>,
     /// The one it is a copy of, until all of it is copied.
@@ -448,6 +452,18 @@ impl Simulators for Fake {
             strays: Vec::new(),
             unlisted: 0,
         })
+    }
+
+    fn set_services(&self, udid: &str, profile: &Profile) -> Result<(), SimError> {
+        let then = self.call("services", udid)?;
+        let done = self.with(udid, |s| {
+            s.services = profile.to_string();
+            s.boot.is_none()
+        })?;
+        if !done {
+            return Err(SimError::Failed("it is booted".into()));
+        }
+        self.told(then)
     }
 
     fn memory(&self, _udid: &str) -> Result<u64, SimError> {

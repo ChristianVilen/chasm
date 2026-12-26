@@ -48,7 +48,8 @@ CREATE TABLE device_leases (
     asked_ms INTEGER NOT NULL,
     used_ms INTEGER NOT NULL,
     session_id TEXT,
-    -- The services its worktree's project asks for.
+    -- What the worktree's project asks for (crate::devices::slim): `stock`,
+    -- `slim`, or `slim+` and the features kept.
     profile TEXT NOT NULL
 );
 
