@@ -115,5 +115,6 @@ Project (git repo or folder)
 ## Next steps
 
 - Learn the prefix key, direct shortcuts, and numbered sidebar jumps in [Keyboard Shortcuts](/keyboard-shortcuts/).
+- Run agents on a Linux server over SSH with [Servers](/servers/).
 - Customize keybindings, themes, popups, and project defaults in [Configuration](/configuration/).
 - Check recent releases in the [Changelog](/changelog/).

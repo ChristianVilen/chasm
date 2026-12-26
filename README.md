@@ -23,6 +23,7 @@ It's built to replace tmux without breaking muscle memory. There are prefix-base
 - Reads `.chasm.yaml` project settings and handles PR checkouts, serialized rebases, merges, cleanup, and 30-day worktree snapshots.
 - Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel (branch, commit, turn and uncommitted diffs) with inline review comments, discard, rebase, merge and push.
 - Opens localhost browser previews in a split beside your chat, where you can annotate regions directly for the agent or let the agent inspect and drive the page.
+- Runs agents and terminals on Linux servers over SSH, where they keep working while your computer sleeps, with the server's files and web pages in the same app.
 - Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, sidebar, and live usage meters.
 - Scriptable like tmux via the `chasm` CLI: automate worktrees, tabs, splits, terminals, and browser previews, and let agents start workers, message each other, and watch CI.
 
@@ -57,6 +58,7 @@ Read the full documentation at **[chasm.build](https://chasm.build)**, or point 
 - [Agents](https://chasm.build/agents/): harnesses, approvals, rewind, fork, side chats, diff comments, and browser annotations
 - [Worktrees](https://chasm.build/worktrees/): parallel branches, PR checkouts, serialized rebase/merge, cleanup, and 30-day snapshots
 - [Terminals](https://chasm.build/terminals/): GPU terminals, nested splits, overlay popups, and persistent sessions
+- [Servers](https://chasm.build/servers/): agents on a Linux server over SSH, copying projects, files, ports, and connection problems
 - [Profiles & history](https://chasm.build/profiles-and-history/): isolated work/personal accounts, usage meters, and session search
 - [Configuration](https://chasm.build/configuration/): `config.yaml` and `.chasm.yaml` reference
 - [Shell completion](https://chasm.build/shell-completion/): `Tab` for commands, agents, branches and worktrees in zsh, bash and fish
@@ -124,7 +126,7 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 
 ## How it compares to Orca and T3 Code
 
-Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/stablyai/orca) and [T3 Code](https://github.com/pingdotgg/t3code), including git worktrees, diffs with inline comments, rewind/fork/side chats, browser previews with annotations, multi-agent orchestration, searchable history, and multi-account usage tracking.
+Chasm covers most of the day-to-day workflow of [Orca](https://github.com/stablyai/orca) and [T3 Code](https://github.com/pingdotgg/t3code), including git worktrees, diffs with inline comments, rewind/fork/side chats, browser previews with annotations, multi-agent orchestration, searchable history, and multi-account usage tracking.
 
 <details>
 <summary>Full feature comparison</summary>
@@ -143,7 +145,7 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
 | **Browser preview** | Localhost split, agent control, annotations | Embedded Chromium, agent control, Design Mode/annotations, extensions | Embedded/streamed browser, agent control, picker/annotations, recordings |
 | **Orchestration** | `chasm` CLI, `/coordinator`, worker auto-reports, heartbeats | `orca` CLI, workers, automations, Slack/GitHub/Linear bots | Subagents, `t3` CLI, schedules, workflows |
 | **History & accounts** | SQLite search (incl. external CLIs), isolated profiles, usage meters | Cross-agent history (incl. external CLIs), account switching, usage tracking | Cross-host search, multi-account, usage tracking |
-| **Remote & mobile** | Local only | SSH, remote server, cloud VMs, web, mobile | LAN/Tailscale, SSH, T3 Connect, web, mobile |
+| **Remote & mobile** | Linux servers over SSH (x86-64 and arm64) | SSH, remote server, cloud VMs, web, mobile | LAN/Tailscale, SSH, T3 Connect, web, mobile |
 
 </details>
 

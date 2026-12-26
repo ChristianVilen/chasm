@@ -171,6 +171,7 @@ To give visual feedback on what's rendered, click **Annotate** (or run **Annotat
 Beside a chat on a remote server, the preview opens pages served there. The start page lists the web servers running in the chat's worktree, or you can type an address such as `localhost:3000`, which means port 3000 of the server. The address bar shows the server's own address with its name beside it. Links, new windows and annotations work as they do locally.
 
 - Chasm forwards the page's port to your machine, along with every other port that jobs in the worktree listen on, so a page can call its API on another port. Ports that open later are added while the page is open. When the page goes to another port of the server, Chasm forwards that one too.
+- If the page calls a port that isn't forwarded, such as an API in Docker, the preview names it and offers **Forward 8000**, with that port's number.
 - A page can reach only the server's forwarded ports, not other services on your own machine's `localhost`. It can still load images, scripts and data from other sites.
 - If something on your machine already uses the port, the page loads from another one, which the address bar names, such as **via :5174**. Calls the page makes to a taken port by its number are blocked. Free that port on your machine, stop forwarding it from the server's menu, then open the page again.
 - While the server can't be reached, the preview says it is reconnecting. If the connection broke, the page loads again once the server is back.
