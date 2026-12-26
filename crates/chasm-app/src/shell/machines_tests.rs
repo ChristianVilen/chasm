@@ -259,3 +259,40 @@ fn agents_that_finished_while_a_server_was_away_are_listed(cx: &mut TestAppConte
         ))
     );
 }
+
+#[gpui::test]
+fn the_bar_counts_and_opens_every_connected_machines_agents(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let build = server("build");
+    m.connect(&HostId::Local, chats(&[1]), 1, cx);
+    let counted = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        m.root.read_with(cx, |root, cx| {
+            let bar = root.active_shell().read(cx).status_bar.read(cx);
+            let agents = bar.state().agents.unwrap();
+            (agents.sessions, agents.needs_you)
+        })
+    };
+    assert_eq!(counted(cx), (1, false));
+    let mut rows = chats(&[1]);
+    rows.push(waiting(titled(3, "x"), AttentionReason::Question {}, 10));
+    m.connect(&build, rows, 1, cx);
+    assert_eq!(counted(cx), (3, true));
+
+    // From either machine a click opens the session on its own.
+    let open = |host: &HostId, n, cx: &mut VisualTestContext| {
+        let shell = m.root.read_with(cx, |root, _| root.active_shell().clone());
+        let session = Hosted::new(host.clone(), sid(n));
+        shell.update(cx, |shell, cx| {
+            shell.status_bar_asked(&status_bar::bar::Asked::Open(session), cx)
+        });
+        cx.run_until_parked();
+        m.root.read_with(cx, |root, _| root.active_host().clone())
+    };
+    assert_eq!(open(&build, 3, cx), build);
+    assert_eq!(counted(cx), (3, true));
+    assert_eq!(open(&HostId::Local, 1, cx), HostId::Local);
+
+    m.drop_connection(&build, cx);
+    assert_eq!(counted(cx), (1, false));
+}

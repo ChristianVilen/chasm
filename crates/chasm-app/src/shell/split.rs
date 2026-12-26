@@ -474,7 +474,8 @@ impl Shell {
             &chat,
             move |_, _, switched: &chat::LocalDraftSwitched, cx| match switched {
                 chat::LocalDraftSwitched::Session(session) => {
-                    cx.emit(super::WindowEvent::OpenLocalSession(*session));
+                    let session = crate::hosts::Hosted::new(HostId::Local, *session);
+                    cx.emit(super::WindowEvent::OpenSession(session));
                 }
                 chat::LocalDraftSwitched::Worktree(worktree) => {
                     cx.emit(super::WindowEvent::OpenLocalWorktree(worktree.clone()));

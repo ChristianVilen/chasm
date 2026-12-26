@@ -68,6 +68,7 @@ mod open_file;
 #[cfg(test)]
 mod open_file_tests;
 mod open_links;
+mod peers;
 mod popup;
 mod prefix_mode;
 mod processes;
@@ -833,6 +834,8 @@ pub struct Shell {
     /// Whether the `Index` view last taken in was current, and its
     /// snapshot count.
     index_seen: (bool, u64),
+    /// The window's other machines.
+    peers: Rc<peers::Peers>,
     /// A server's connection, and the causes for attention known from it.
     known_causes: Option<(u64, crate::reconnect::Causes)>,
     /// The archive revision used to build `all`.
@@ -1307,6 +1310,7 @@ impl Shell {
             status_topic,
             status_reset: None,
             index_seen: (false, 0),
+            peers: Rc::default(),
             known_causes: None,
             archive_revision: 0,
             actions_shown,
@@ -1653,8 +1657,6 @@ struct LocalStatusOverride {
     conn: status_bar::Conn,
     launching: bool,
     channel: Option<String>,
-    /// Its index, once loaded.
-    model: Option<Rc<SidebarModel>>,
     plugin_problem: Option<String>,
     layout: chasm_config::BarLayout,
 }
@@ -1728,9 +1730,9 @@ impl Shell {
     }
 
     /// Refreshes the status bar. In multi-host mode, `local_override` supplies
-    /// `This Mac`'s daemon connection and live agent count, which the bar
-    /// keeps to while viewing a remote host. Its memory is that of the host
-    /// in view.
+    /// `This Mac`'s daemon connection, which the bar keeps to while viewing a
+    /// remote host. Its memory is that of the host in view, and its agents
+    /// are every connected machine's.
     fn refresh_status_with_local(
         &mut self,
         local_override: Option<LocalStatusOverride>,
@@ -1751,11 +1753,13 @@ impl Shell {
         };
         let usage = daemon.map_or(&[][..], |d| d.usage.as_slice());
         let worktree = self.selected_worktree();
+        let machines = self.machines(cx);
         let mut state = status_bar::derive(&status_bar::Inputs {
             sync: hub.state(),
             launching: self.unloaded(),
             channel: hub.channel(),
             model: self.loaded.then_some(&*self.model),
+            machines: &machines,
             worktree: worktree.as_ref(),
             usage,
             plugin_problem: daemon.and_then(|d| d.plugin_problem.as_deref()),
@@ -1766,13 +1770,10 @@ impl Shell {
             layout: &self.bar_layout,
             now_ms,
         });
-        let mut model = self.loaded.then(|| self.model.clone());
         if let Some(ov) = local_override {
             state.conn = ov.conn;
             state.launching = ov.launching;
             state.channel = ov.channel;
-            state.agents = ov.model.as_deref().map(status_bar::agents::Summary::of);
-            model = ov.model;
             state.plugin_problem = ov.plugin_problem;
             state.layout = ov.layout;
             state.update = crate::updates::Updates::try_global(cx)
@@ -1781,7 +1782,7 @@ impl Shell {
         }
         let reset = status_bar::next_reset(usage, now_ms);
         self.status_bar
-            .update(cx, |bar, cx| bar.show(state, model, cx));
+            .update(cx, |bar, cx| bar.show(state, machines, cx));
         self.tell_focus(cx);
         if self.status_reset.as_ref().map(|(at, _)| *at) != reset {
             self.status_reset = reset.map(|at| {
@@ -5889,7 +5890,7 @@ pub(crate) enum WindowEvent {
     CopyFromLocal(crate::hosts::ServerId),
     DisconnectServer(crate::hosts::ServerId),
     ReconnectServer(crate::hosts::ServerId),
-    OpenLocalSession(SessionId),
+    OpenSession(Hosted<SessionId>),
     OpenLocalWorktree(WorktreeRef),
     /// Opens the program of a status bar item, at this path on this
     /// machine, in the editor.
@@ -5935,7 +5936,7 @@ enum RemoteTerminalState {
 /// One mounted host shell paired with its window-event subscription.
 struct MountedHost {
     shell: Entity<Shell>,
-    _sub: Subscription,
+    _subs: [Subscription; 2],
 }
 
 pub struct Root {
@@ -5951,7 +5952,7 @@ pub struct Root {
     recovery: crate::reconnect::RecoveryTracker,
     recovery_rev: u64,
     traversal: Option<(traversal::Key, HostId)>,
-    _local_shell_sub: Option<Subscription>,
+    peers: Rc<peers::Peers>,
     paths: ChannelPaths,
     _registry_sub: Subscription,
     _launch_sub: Option<Subscription>,
@@ -5962,17 +5963,31 @@ impl Root {
     fn build_mounted_host(
         handle: HostHandle,
         paths: ChannelPaths,
+        peers: &Rc<peers::Peers>,
         active: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> MountedHost {
+        let host = handle.id().clone();
         let shell = cx.new(|cx| Shell::new_for_host(handle, paths, active, window, cx));
+        shell.update(cx, |shell, _| shell.peers = peers.clone());
+        peers.add(host.clone(), &shell);
+        // The status bar shows this machine's state and every machine's
+        // agents in each view.
+        let seen = cx.observe(&shell, move |this: &mut Self, _, cx| {
+            if this.shells.len() > 1 && this.active_host != host {
+                cx.notify();
+            }
+        });
         let sub = cx.subscribe_in(
             &shell,
             window,
             |this, _, event: &WindowEvent, window, cx| this.handle_window_event(event, window, cx),
         );
-        MountedHost { shell, _sub: sub }
+        MountedHost {
+            shell,
+            _subs: [sub, seen],
+        }
     }
 
     fn mount_host(
@@ -5983,12 +5998,20 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mounted = Self::build_mounted_host(handle, self.paths.clone(), active, window, cx);
+        let mounted = Self::build_mounted_host(
+            handle,
+            self.paths.clone(),
+            &self.peers.clone(),
+            active,
+            window,
+            cx,
+        );
         self.shells.insert(host_id, mounted);
     }
 
     fn unmount_host(&mut self, host_id: &HostId, cx: &mut Context<Self>) {
         self.shells.remove(host_id);
+        self.peers.remove(host_id);
         self.collapsed_hosts.remove(host_id);
         if let HostId::Remote(srv_id) = host_id {
             self.while_away.remove(srv_id);
@@ -6020,19 +6043,14 @@ impl Root {
         let registry = HostRegistry::global(cx);
         let handles = registry.read(cx).handles();
         let mut shells = std::collections::BTreeMap::new();
+        let peers = Rc::<peers::Peers>::default();
         for handle in handles {
             let id = handle.id().clone();
             let active = id.is_local();
-            let mounted = Self::build_mounted_host(handle, paths.clone(), active, window, cx);
+            let mounted =
+                Self::build_mounted_host(handle, paths.clone(), &peers, active, window, cx);
             shells.insert(id, mounted);
         }
-        let local_shell_sub = shells.get(&HostId::Local).map(|local| {
-            cx.observe(&local.shell, |this: &mut Self, _, cx| {
-                if this.shells.len() > 1 && !this.active_host.is_local() {
-                    cx.notify();
-                }
-            })
-        });
         let registry_sub = cx.subscribe_in(
             &registry,
             window,
@@ -6180,7 +6198,7 @@ impl Root {
             recovery: crate::reconnect::RecoveryTracker::default(),
             recovery_rev: 0,
             traversal: None,
-            _local_shell_sub: local_shell_sub,
+            peers,
             paths,
             _registry_sub: registry_sub,
             _launch_sub: launch_sub,
@@ -6289,11 +6307,12 @@ impl Root {
                 }
                 cx.notify();
             }
-            WindowEvent::OpenLocalSession(session) => {
-                self.activate_host(HostId::Local, window, cx);
-                if let Some(local) = self.shell_for(&HostId::Local).cloned() {
-                    local.update(cx, |s, cx| {
-                        s.show(Selection::Agent(*session), cx);
+            WindowEvent::OpenSession(session) => {
+                self.collapsed_hosts.remove(&session.host);
+                self.activate_host(session.host.clone(), window, cx);
+                if let Some(shell) = self.shell_for(&session.host).cloned() {
+                    shell.update(cx, |s, cx| {
+                        s.show(Selection::Agent(session.value), cx);
                         s.focus_selected = true;
                     });
                 }
@@ -7041,7 +7060,6 @@ impl Render for Root {
                 conn: local_conn,
                 channel: local_channel,
                 launching: local_shell.unloaded(),
-                model: local_shell.loaded.then(|| local_shell.model.clone()),
                 plugin_problem: local_daemon
                     .and_then(|d| d.plugin_problem.as_deref().map(str::to_owned)),
                 layout: local_shell.bar_layout.clone(),

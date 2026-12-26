@@ -3,6 +3,7 @@
 //! are, their icons and their times are the sidebar's to say.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use chasm_model::SessionId;
 use chasm_protocol::{AttentionReason, PeekPreview, SessionStatus};
@@ -12,6 +13,7 @@ use gpui::{
 };
 
 use super::bar::{Asked, StatusBar};
+use crate::hosts::{HostId, Hosted};
 use crate::icons::Icon;
 use crate::sidebar::model::AgentRow;
 use crate::sidebar::traversal::Key;
@@ -23,6 +25,23 @@ const WIDTH: f32 = 330.;
 /// The height its list of agents scrolls from, in design pixels.
 const LIST: f32 = 400.;
 
+/// A connected machine whose agents the bar counts and lists.
+#[derive(Clone)]
+pub struct Machine {
+    pub host: HostId,
+    /// What its agents' lines call it; `None` for the one the app is on.
+    pub name: Option<SharedString>,
+    /// Its index as the sidebar has it.
+    pub model: Rc<SidebarModel>,
+}
+
+impl PartialEq for Machine {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.host, &self.name) == (&other.host, &other.name)
+            && Rc::ptr_eq(&self.model, &other.model)
+    }
+}
+
 /// What the item in the bar says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -33,10 +52,14 @@ pub struct Summary {
 }
 
 impl Summary {
-    pub fn of(model: &SidebarModel) -> Self {
-        model.agents().fold(Self::default(), |all, row| Self {
-            sessions: all.sessions + 1,
-            needs_you: all.needs_you || matches!(Key::of(row), Some(Key::NeedsYou(..))),
+    /// Of all `machines`; unknown before any has an index.
+    pub fn of(machines: &[Machine]) -> Option<Self> {
+        let agents = machines.iter().flat_map(|m| m.model.agents());
+        (!machines.is_empty()).then(|| {
+            agents.fold(Self::default(), |all, row| Self {
+                sessions: all.sessions + 1,
+                needs_you: all.needs_you || matches!(Key::of(row), Some(Key::NeedsYou(..))),
+            })
         })
     }
 
@@ -104,9 +127,12 @@ impl Group {
 /// One agent in the card.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Line {
+    host: HostId,
     pub id: SessionId,
     glyph: (Icon, GlyphTone),
     pub title: String,
+    /// The server it is on.
+    pub server: Option<SharedString>,
     project: String,
     pub detail: Option<String>,
     age: Option<String>,
@@ -124,7 +150,7 @@ pub(super) struct Agents {
 /// approve acts on, and the reply a turn ended with. Each holds for as long
 /// as the agent's cause for attention is the one it was fetched for.
 #[derive(Debug, Default)]
-pub(super) struct Told(HashMap<SessionId, (String, Option<String>)>);
+pub(super) struct Told(HashMap<(HostId, SessionId), (String, Option<String>)>);
 
 impl Told {
     /// The cause of `row` a preview tells more of.
@@ -139,15 +165,20 @@ impl Told {
     }
 
     /// The next agent to fetch the preview of, and its cause.
-    pub fn missing(&self, model: &SidebarModel) -> Option<(SessionId, String)> {
-        model.agents().find_map(|row| {
+    pub fn missing(&self, machine: &Machine) -> Option<(SessionId, String)> {
+        machine.model.agents().find_map(|row| {
             let cause = Self::cause(row)?;
-            let known = self.0.get(&row.id).is_some_and(|(of, _)| of == cause);
-            (!known).then(|| (row.id, cause.to_owned()))
+            let known = self.0.get(&(machine.host.clone(), row.id));
+            (!known.is_some_and(|(of, _)| of == cause)).then(|| (row.id, cause.to_owned()))
         })
     }
 
-    pub fn hear(&mut self, id: SessionId, cause: String, preview: Option<&PeekPreview>) {
+    pub fn hear(
+        &mut self,
+        (host, id): (HostId, SessionId),
+        cause: String,
+        preview: Option<&PeekPreview>,
+    ) {
         let text = preview.and_then(|p| match (&p.reason, &p.assistant) {
             (Some(reason), _) => Some(chasm_model::one_line(reason)),
             (None, Some(reply)) => {
@@ -157,28 +188,31 @@ impl Told {
             }
             (None, None) => None,
         });
-        self.0.insert(id, (cause, text));
+        self.0.insert((host, id), (cause, text));
     }
 
     /// Forgets the agents a preview tells no more of.
-    pub fn prune(&mut self, model: &SidebarModel) {
-        self.0
-            .retain(|id, _| model.agent(*id).and_then(Self::cause).is_some());
+    pub fn prune(&mut self, machines: &[Machine]) {
+        self.0.retain(|(host, id), _| {
+            let machine = machines.iter().find(|m| m.host == *host);
+            let row = machine.and_then(|m| m.model.agent(*id));
+            row.and_then(Self::cause).is_some()
+        });
     }
 
-    fn of(&self, row: &AgentRow) -> Option<&str> {
-        let (cause, text) = self.0.get(&row.id)?;
+    fn of(&self, host: &HostId, row: &AgentRow) -> Option<&str> {
+        let (cause, text) = self.0.get(&(host.clone(), row.id))?;
         (Self::cause(row) == Some(cause.as_str())).then_some(text.as_deref())?
     }
 }
 
 /// What `row` wants or does, where that is known.
-fn says(row: &AgentRow, group: Group, told: &Told) -> Option<String> {
+fn says(host: &HostId, row: &AgentRow, group: Group, told: &Told) -> Option<String> {
     let text = match group {
         Group::NeedsYou => match row.effective.as_ref().map(|c| &c.reason) {
             // The index names only the tool.
             Some(AttentionReason::Approval { tool }) => {
-                let line = told.of(row).or(row.open_request.as_deref());
+                let line = told.of(host, row).or(row.open_request.as_deref());
                 let call = line
                     .and_then(|l| l.strip_prefix("approve "))
                     .unwrap_or(tool);
@@ -196,7 +230,7 @@ fn says(row: &AgentRow, group: Group, told: &Told) -> Option<String> {
             None
         }
         Group::Working => Some(status_label(Some(row), true, None).text),
-        Group::Finished => told.of(row).map(str::to_owned),
+        Group::Finished => told.of(host, row).map(str::to_owned),
     };
     text.map(|t| chasm_model::one_line(&t))
         .filter(|t| !t.is_empty())
@@ -214,35 +248,39 @@ fn project(row: &AgentRow, model: &SidebarModel) -> String {
 }
 
 impl Agents {
-    /// What the card shows of `model` at `now_ms`, and when its times next
-    /// read differently.
-    pub fn of(model: &SidebarModel, told: &Told, now_ms: i64) -> (Self, Option<i64>) {
-        let mut rows: Vec<(Group, &AgentRow)> = Vec::new();
+    /// What the card shows of `machines` at `now_ms`, and when its times
+    /// next read differently.
+    pub fn of(machines: &[Machine], told: &Told, now_ms: i64) -> (Self, Option<i64>) {
+        let mut rows: Vec<(Group, &Machine, &AgentRow)> = Vec::new();
         let mut idle = 0;
-        for row in model.agents() {
-            match Group::of(row) {
-                Some(group) => rows.push((group, row)),
-                None => idle += 1,
+        for machine in machines {
+            for row in machine.model.agents() {
+                match Group::of(row) {
+                    Some(group) => rows.push((group, machine, row)),
+                    None => idle += 1,
+                }
             }
         }
         // In the order the next-attention key goes; those at work have no
         // key and stay in the sidebar's order.
-        rows.sort_by_key(|(group, row)| Key::of(row).filter(|_| *group != Group::Working));
+        rows.sort_by_key(|(group, _, row)| Key::of(row).filter(|_| *group != Group::Working));
         let next = (rows.iter())
-            .filter_map(|(_, row)| clock::next_change(row, now_ms))
+            .filter_map(|(.., row)| clock::next_change(row, now_ms))
             .min();
-        let line = |group, row: &AgentRow| Line {
+        let line = |group, machine: &Machine, row: &AgentRow| Line {
+            host: machine.host.clone(),
             id: row.id,
             glyph: agent_glyph_tone(Some(row)),
             title: row.title.clone(),
-            project: project(row, model),
-            detail: says(row, group, told),
+            server: machine.name.clone(),
+            project: project(row, &machine.model),
+            detail: says(&machine.host, row, group, told),
             age: clock::slot(row, now_ms).map(|slot| slot.text),
         };
         let groups = Group::ALL.into_iter().filter_map(|group| {
             let lines: Vec<Line> = (rows.iter())
-                .filter(|(of, _)| *of == group)
-                .map(|(_, row)| line(group, row))
+                .filter(|(of, ..)| *of == group)
+                .map(|(_, machine, row)| line(group, machine, row))
                 .collect();
             (!lines.is_empty()).then_some((group, lines))
         });
@@ -308,25 +346,35 @@ impl Agents {
 
 impl Line {
     fn render(&self, cx: &mut Context<StatusBar>) -> Stateful<Div> {
-        let id = SharedString::from(format!("status-agent-{}", self.id));
-        let (selector, target, session) = (id.to_string(), id.clone(), self.id);
+        let id = SharedString::from(match &self.host {
+            HostId::Local => format!("status-agent-{}", self.id),
+            HostId::Remote(server) => format!("status-agent-{}-{}", server.as_str(), self.id),
+        });
+        let (selector, target) = (id.to_string(), id.clone());
+        let session = Hosted::new(self.host.clone(), self.id);
         let (icon, tone) = self.glyph;
-        let second = match &self.detail {
-            Some(detail) => format!("{} · {detail}", self.project),
-            None => self.project.clone(),
-        };
+        let second = (self.server.iter().map(|s| s.as_ref()))
+            .chain([self.project.as_str()])
+            .chain(self.detail.as_deref())
+            .collect::<Vec<_>>()
+            .join(" · ");
         let line = |cx: &App| {
             div()
                 .flex()
                 .items_center()
                 .gap(style::space::S8)
-                .child(div().flex_none().child(crate::status_fade::status_glyph(
-                    self.id,
-                    "status-bar",
-                    icon,
-                    style::icon::I14,
-                    tone.color(),
-                )))
+                .child(
+                    div()
+                        .flex_none()
+                        .child(crate::status_fade::status_glyph_for(
+                            &self.host,
+                            self.id,
+                            "status-bar",
+                            icon,
+                            style::icon::I14,
+                            tone.color(),
+                        )),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -359,7 +407,7 @@ impl Line {
             .active(|s| s.bg(style::press()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.close();
-                cx.emit(Asked::Open(session));
+                cx.emit(Asked::Open(session.clone()));
                 cx.notify();
             }))
             .child(line(cx))
@@ -418,13 +466,21 @@ pub(crate) mod tests {
     const IDLE: SessionStatus = SessionStatus::Idle {};
     const WORKING: SessionStatus = SessionStatus::Working {};
 
-    fn model(agents: Vec<Row>) -> SidebarModel {
+    fn model(agents: Vec<Row>) -> [Machine; 1] {
+        [on(HostId::Local, None, agents)]
+    }
+
+    fn on(host: HostId, name: Option<&'static str>, agents: Vec<Row>) -> Machine {
         let mut rows = vec![
             project("p", "acme", "/acme"),
             worktree("p", "/acme", Some("main"), true),
         ];
         rows.extend(agents);
-        SidebarModel::build_placed(&rows)
+        Machine {
+            host,
+            name: name.map(SharedString::from),
+            model: Rc::new(SidebarModel::build_placed(&rows)),
+        }
     }
 
     fn change(row: Row, f: impl FnOnce(&mut chasm_protocol::SessionSummary)) -> Row {
@@ -444,7 +500,7 @@ pub(crate) mod tests {
         })
     }
 
-    fn groups(model: &SidebarModel) -> (Vec<(Group, Vec<SessionId>)>, usize) {
+    fn groups(model: &[Machine]) -> (Vec<(Group, Vec<SessionId>)>, usize) {
         let (agents, _) = Agents::of(model, &Told::default(), 100_000);
         let groups = (agents.groups.iter())
             .map(|(group, lines)| (*group, lines.iter().map(|l| l.id).collect()))
@@ -454,7 +510,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_item_counts_every_session_and_marks_that_one_needs_the_user() {
-        let summary = |agents| Summary::of(&model(agents));
+        let summary = |agents| Summary::of(&model(agents)).unwrap();
         let none = summary(vec![]);
         assert_eq!(
             (none.text().as_str(), none.needs_you),
@@ -551,14 +607,14 @@ pub(crate) mod tests {
         );
 
         // The previews tell of the call and of the reply, one after another.
-        let (first, cause) = told.missing(&model).unwrap();
+        let (first, cause) = told.missing(&model[0]).unwrap();
         assert_eq!(first, id(1));
         let preview = PeekPreview {
             reason: some("approve Bash: npm run migrate"),
             ..PeekPreview::default()
         };
-        told.hear(first, cause, Some(&preview));
-        let (second, cause) = told.missing(&model).unwrap();
+        told.hear((HostId::Local, first), cause, Some(&preview));
+        let (second, cause) = told.missing(&model[0]).unwrap();
         assert_eq!(second, id(4));
         let preview = PeekPreview {
             assistant: Some(Excerpt {
@@ -569,15 +625,70 @@ pub(crate) mod tests {
             }),
             ..PeekPreview::default()
         };
-        told.hear(second, cause, Some(&preview));
-        assert_eq!(told.missing(&model), None);
+        told.hear((HostId::Local, second), cause, Some(&preview));
+        assert_eq!(told.missing(&model[0]), None);
         let known = details(&told);
         assert_eq!(known[0], some("Approve Bash: npm run migrate"));
         assert_eq!(known[3], some("“Fixed: rounded twice…”"));
 
         // A new cause is told of anew.
-        told.hear(id(4), "an older turn".into(), Some(&preview));
+        told.hear(
+            (HostId::Local, id(4)),
+            "an older turn".into(),
+            Some(&preview),
+        );
         assert_eq!(details(&told)[3], None);
-        assert!(told.missing(&model).is_some());
+        assert!(told.missing(&model[0]).is_some());
+    }
+
+    #[test]
+    fn a_servers_agents_are_listed_among_this_machines_under_its_name() {
+        let build = HostId::Remote(crate::hosts::ServerId::parse("srv-build").unwrap());
+        let machines = [
+            on(
+                HostId::Local,
+                None,
+                vec![
+                    agent(1, IDLE, Some((asks(), 30))),
+                    agent(2, WORKING, None),
+                    agent(3, IDLE, None),
+                ],
+            ),
+            on(
+                build.clone(),
+                Some("build"),
+                vec![
+                    agent(1, IDLE, Some((asks(), 10))),
+                    agent(5, IDLE, Some((done(), 40))),
+                    agent(6, IDLE, None),
+                ],
+            ),
+        ];
+        let summary = Summary::of(&machines).unwrap();
+        assert_eq!((summary.sessions, summary.needs_you), (6, true));
+        assert_eq!(Summary::of(&[]), None);
+
+        let mut told = Told::default();
+        let preview = PeekPreview {
+            reason: Some("approve this".into()),
+            ..PeekPreview::default()
+        };
+        told.hear((build.clone(), id(5)), "cause 5".into(), Some(&preview));
+        let (agents, _) = Agents::of(&machines, &told, 100_000);
+        let lines = |group: usize| {
+            let of = |l: &Line| (l.server.as_ref().map(|s| s.to_string()), l.id);
+            agents.groups[group].1.iter().map(of).collect::<Vec<_>>()
+        };
+        let there = Some("build".to_owned());
+        assert_eq!(lines(0), [(there.clone(), id(1)), (None, id(1))]);
+        assert_eq!(lines(1), [(None, id(2))]);
+        assert_eq!(lines(2), [(there, id(5))]);
+        assert_eq!(
+            agents.groups[2].1[0].detail.as_deref(),
+            Some("approve this")
+        );
+        assert_eq!(agents.idle, 2);
+        told.prune(&machines[..1]);
+        assert!(told.missing(&machines[1]).is_some());
     }
 }

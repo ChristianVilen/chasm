@@ -9,7 +9,6 @@
 //! with it.
 
 use std::collections::{BTreeMap, HashMap};
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chasm_model::SessionId;
@@ -26,11 +25,11 @@ use gpui::{
     size,
 };
 
-use super::agents::{Agents, Told};
+use super::agents::{Agents, Machine, Told};
 use super::pieces::{Clicked, PictureView, Place};
 use super::{BarState, OpenProcesses, OpenUpdate, Own, PartView, Slot};
+use crate::hosts::{HostRegistry, Hosted};
 use crate::icons::{Icon, beside_text, icon};
-use crate::sidebar::SidebarModel;
 use crate::sidebar::peek::DWELL;
 use crate::style::{self, Typed as _};
 use crate::sync::SyncHub;
@@ -69,7 +68,7 @@ pub enum Asked {
     /// A chat about the item's failure.
     Fix(Failure),
     /// This agent.
-    Open(SessionId),
+    Open(Hosted<SessionId>),
 }
 
 /// What there is to say of an item whose program broke off.
@@ -241,8 +240,8 @@ struct Card {
 
 pub struct StatusBar {
     state: BarState,
-    /// The index as the sidebar has it, for the agents' card.
-    model: Option<Rc<SidebarModel>>,
+    /// Those whose agents the card lists.
+    machines: Vec<Machine>,
     told: Told,
     /// A preview of an agent is on its way.
     asking: bool,
@@ -294,7 +293,7 @@ impl StatusBar {
         style::observe_theme_colors(cx).detach();
         let mut bar = Self {
             state: BarState::default(),
-            model: None,
+            machines: Vec::new(),
             told: Told::default(),
             asking: false,
             own: HashMap::new(),
@@ -310,20 +309,11 @@ impl StatusBar {
         bar
     }
 
-    /// Shows `state`, and `model` in the agents' card, drawing only what
-    /// changed in them.
-    pub fn show(
-        &mut self,
-        state: BarState,
-        model: Option<Rc<SidebarModel>>,
-        cx: &mut Context<Self>,
-    ) {
-        let same = match (&self.model, &model) {
-            (Some(old), Some(new)) => Rc::ptr_eq(old, new),
-            (old, new) => old.is_none() && new.is_none(),
-        };
-        self.model = model;
-        if !same {
+    /// Shows `state`, and the agents of `machines` in their card, drawing
+    /// only what changed in them.
+    pub fn show(&mut self, state: BarState, machines: Vec<Machine>, cx: &mut Context<Self>) {
+        if self.machines != machines {
+            self.machines = machines;
             self.refresh_agents(cx);
         }
         if self.state != state {
@@ -345,7 +335,7 @@ impl StatusBar {
             processes_open: open,
             ..self.state.clone()
         };
-        self.show(state, self.model.clone(), cx);
+        self.show(state, self.machines.clone(), cx);
     }
 
     #[cfg(test)]
@@ -386,14 +376,14 @@ impl StatusBar {
     /// Brings the agents' card up to date, if it is open, and again when
     /// its times read differently.
     fn refresh_agents(&mut self, cx: &mut Context<Self>) {
-        let (Some(card), Some(model)) = (&mut self.card, &self.model) else {
+        let Some(card) = &mut self.card else {
             return;
         };
         if card.of != Of::Agents {
             return;
         }
         let now_ms = crate::sidebar::now_ms();
-        let (agents, next) = Agents::of(model, &self.told, now_ms);
+        let (agents, next) = Agents::of(&self.machines, &self.told, now_ms);
         if card.agents != agents {
             card.agents = agents;
             cx.notify();
@@ -414,11 +404,19 @@ impl StatusBar {
     /// Fetches the preview of the next agent in the open card that lacks
     /// it: one at a time, so that many cost chasmd no burst of reads.
     fn ask_preview(&mut self, cx: &mut Context<Self>) {
-        let (false, Some(model), Some(hub)) = (self.asking, &self.model, SyncHub::try_global(cx))
-        else {
+        if self.asking {
             return;
-        };
-        let Some((session, cause)) = self.told.missing(model) else {
+        }
+        let missing = self.machines.iter().find_map(|m| {
+            let hub = match HostRegistry::try_global(cx) {
+                Some(reg) => reg.read(cx).get(&m.host)?.hub().clone(),
+                None => SyncHub::try_global(cx)?,
+            };
+            // A lost connection is tried again when the card next changes.
+            let missing = self.told.missing(m)?;
+            (hub.read(cx).state().connected()).then(|| (hub, m.host.clone(), missing))
+        });
+        let Some((hub, host, (session, cause))) = missing else {
             return;
         };
         self.asking = true;
@@ -429,17 +427,22 @@ impl StatusBar {
             before: None,
         };
         let me = cx.weak_entity();
+        let from = hub.downgrade();
         hub.update(cx, |hub, _| {
             hub.fetch_then(what, me, move |this, _, body, cx| {
                 this.asking = false;
                 let preview = match body {
                     Ok(FetchBody::Peek { preview, .. }) => preview,
                     // It has none, which doesn't hold up the others'.
-                    _ if SyncHub::global(cx).read(cx).state().connected() => None,
-                    // Asked again when the card next changes.
-                    _ => return,
+                    _ if from
+                        .upgrade()
+                        .is_some_and(|h| h.read(cx).state().connected()) =>
+                    {
+                        None
+                    }
+                    _ => return this.ask_preview(cx),
                 };
-                this.told.hear(session, cause, preview.as_ref());
+                this.told.hear((host, session), cause, preview.as_ref());
                 this.refresh_agents(cx);
             })
         });
@@ -563,7 +566,7 @@ impl StatusBar {
             Of::Item(file) => (self.find(file))
                 .is_some_and(|i| !i.card().is_empty() || i.health.trouble().is_some()),
             Of::Rest => self.kept.is_some(),
-            Of::Agents => self.model.is_some(),
+            Of::Agents => !self.machines.is_empty(),
         }
     }
 
@@ -679,9 +682,7 @@ impl StatusBar {
             _clicks: clicks,
             _tick: tick,
         });
-        if let Some(model) = &self.model {
-            self.told.prune(model);
-        }
+        self.told.prune(&self.machines);
         self.refresh_agents(cx);
     }
 

@@ -360,6 +360,8 @@ pub struct Inputs<'a> {
     pub channel: &'a str,
     /// The index as the sidebar has it; `None` until it is loaded.
     pub model: Option<&'a SidebarModel>,
+    /// Those whose sessions it counts.
+    pub machines: &'a [agents::Machine],
     /// The worktree the window shows.
     pub worktree: Option<&'a WorktreeRef>,
     pub usage: &'a [HarnessUsage],
@@ -389,7 +391,7 @@ pub fn derive(i: &Inputs) -> BarState {
         launching: i.launching,
         channel: (i.channel != "stable" && !i.channel.starts_with("demo-"))
             .then(|| i.channel.to_owned()),
-        agents: i.model.map(agents::Summary::of),
+        agents: agents::Summary::of(i.machines),
         pr,
         meters: meters(i.usage, i.now_ms),
         usage_meters: i.usage_meters,
@@ -1222,6 +1224,7 @@ pub(crate) mod tests {
                 launching: false,
                 channel,
                 model: None,
+                machines: &[],
                 worktree: None,
                 usage: &[],
                 plugin_problem: None,
@@ -1269,7 +1272,12 @@ pub(crate) mod tests {
                 crate::sidebar::model::ended_status(),
             ),
         ];
-        let model = SidebarModel::build_placed(&rows);
+        let model = std::rc::Rc::new(SidebarModel::build_placed(&rows));
+        let machines = [agents::Machine {
+            host: crate::hosts::HostId::Local,
+            name: None,
+            model: model.clone(),
+        }];
         let sync = SyncState::default();
         let state = |path: Option<&'static str>| {
             let worktree = path.map(|path| WorktreeRef {
@@ -1281,6 +1289,7 @@ pub(crate) mod tests {
                 launching: false,
                 channel: "stable",
                 model: Some(&model),
+                machines: &machines,
                 worktree: worktree.as_ref(),
                 usage: &[],
                 plugin_problem: None,
