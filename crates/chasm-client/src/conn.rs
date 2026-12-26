@@ -1510,7 +1510,11 @@ mod tests {
     #[test]
     fn an_unreadable_handshake_is_a_failure() {
         let (held_tx, held) = mpsc::channel::<IpcStream>();
+        // Each attempt waits for its turn, so none is under way unseen when
+        // the test retries.
+        let (turns, turn) = mpsc::channel::<()>();
         let connector = move || {
+            turn.recv().map_err(io::Error::other)?;
             let (ours, theirs) = IpcStream::pair()?;
             let held_tx = held_tx.clone();
             thread::spawn(move || {
@@ -1538,8 +1542,11 @@ mod tests {
             Duration::from_millis(1),
             Duration::from_millis(1),
         );
-        // Failures reported over the first `attempts` connection attempts.
+        // Failures reported over the next `attempts` connection attempts.
         let failures_over = |attempts: usize| {
+            for _ in 0..attempts {
+                turns.send(()).unwrap();
+            }
             let deadline = Instant::now() + Duration::from_secs(5);
             let (mut seen, mut failures) = (0, Vec::new());
             while seen < attempts {
@@ -1558,8 +1565,10 @@ mod tests {
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(failures[0].contains("handshake"), "{failures:?}");
         client.retry();
-        assert_eq!(failures_over(2).len(), 1, "reported again after a retry");
+        // The first may have begun before the retry.
+        assert_eq!(failures_over(3).len(), 1, "reported again after a retry");
         drop(client);
+        drop(turns);
         drop(held);
     }
 
