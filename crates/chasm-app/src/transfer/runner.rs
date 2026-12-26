@@ -18,15 +18,15 @@ use chasm_client::ssh::{
     SshConfig, download_transfer_bundle_with_cancel, upload_transfer_bundle_with_cancel,
 };
 use chasm_protocol::{
-    ActResult, Action, Created, FetchBody, FetchReq, ProjectId, Rejection, TransferAction,
-    TransferCreated, TransferFetch, TransferFetchBody, TransferId,
+    ActResult, Action, Created, FetchBody, FetchError, FetchReq, ProjectId, Rejection,
+    TransferAction, TransferCreated, TransferFetch, TransferFetchBody, TransferId,
 };
 use gpui::{App, Context, Entity, WeakEntity};
 
 use crate::hosts::{HostId, HostRegistry, ServerId};
 use crate::remote_launch::RemoteLaunchCoordinator;
 use crate::sheet::fetch_error;
-use crate::transfer::failure::Machines;
+use crate::transfer::failure::{Machines, recognised};
 pub(crate) use crate::transfer::machine::RunnerReply;
 use crate::transfer::machine::{
     ActionOutcome, ActionPurpose, Effect, TransferFailure, local_staging_bundle_path,
@@ -129,17 +129,31 @@ pub(crate) fn new_transfer_id() -> TransferId {
     TransferId(format!("tr-{}", chasm_client::new_action_id().0))
 }
 
+fn host_name(host: &HostId, cx: &App) -> String {
+    match HostRegistry::try_global(cx) {
+        Some(reg) if !host.is_local() => reg.read(cx).host_display_name(host).to_owned(),
+        _ => crate::hosts::local_name_in_text().to_string(),
+    }
+}
+
 /// Puts a plain sentence before why something failed on `on`, or on the way
 /// between this machine and `server`.
 fn explained(failure: TransferFailure, on: &HostId, server: &HostId, cx: &App) -> TransferFailure {
-    let name = |host: &HostId| match HostRegistry::try_global(cx) {
-        Some(reg) if !host.is_local() => reg.read(cx).host_display_name(host).to_owned(),
-        _ => crate::hosts::local_name_in_text().to_string(),
-    };
     failure.explained(&Machines {
-        on: &name(on),
-        server: &name(server),
+        on: &host_name(on, cx),
+        server: &host_name(server, cx),
     })
+}
+
+/// Why asking `host` something failed.
+fn unanswered(host: &HostId, why: &FetchError, cx: &App) -> String {
+    let name = host_name(host, cx);
+    let said = fetch_error(why);
+    let machines = Machines {
+        on: &name,
+        server: &name,
+    };
+    recognised(&said, &machines).unwrap_or(said)
 }
 
 fn host_hub(host: &HostId, cx: &App) -> Result<Entity<crate::sync::SyncHub>, String> {
@@ -537,7 +551,7 @@ fn dispatch_transfer_fetch<V: 'static>(
                     other => kind.err(op_gen, format!("Unexpected transfer response: {other:?}")),
                 },
                 Ok(other) => kind.err(op_gen, format!("Unexpected response: {other:?}")),
-                Err(e) => kind.err(op_gen, fetch_error(&e)),
+                Err(e) => kind.err(op_gen, unanswered(&host, &e, cx)),
             };
             on_reply(v, reply, cx);
         });
@@ -568,7 +582,7 @@ fn dispatch_branches_fetch<V: 'static>(
             let result = match res {
                 Ok(FetchBody::Branches { branches }) => Ok(branches),
                 Ok(other) => Err(format!("Unexpected branches response: {other:?}")),
-                Err(e) => Err(fetch_error(&e)),
+                Err(e) => Err(unanswered(&host, &e, cx)),
             };
             on_reply(v, RunnerReply::Branches { op_gen, result }, cx);
         });

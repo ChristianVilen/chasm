@@ -20,7 +20,7 @@ use gpui::{
 use crate::chooser::Dismiss;
 use crate::dev_control::maybe_target;
 use crate::fmt::bytes;
-use crate::hosts::ServerId;
+use crate::hosts::{HostChange, HostId, HostRegistry, ServerId};
 use crate::icons::{Icon, icon};
 use crate::sheet;
 use crate::style::{self, Typed as _};
@@ -100,7 +100,7 @@ pub(crate) struct TransferSheet {
     prompt_input: Entity<Editor>,
     /// Whether preview file lists longer than 40 entries are expanded.
     preview_files_expanded: bool,
-    _input_subs: Vec<Subscription>,
+    _subs: Vec<Subscription>,
     last_primary_mode: PrimaryInputKind,
     /// Whether the fields shown are new, and one is still to get the focus.
     focus_due: bool,
@@ -227,7 +227,7 @@ fn labelled(label: String, field: gpui::Div, error: Option<&str>) -> gpui::Div {
                 .child(SharedString::from(label)),
         )
         .child(field)
-        .children(error.map(sheet::inline_error))
+        .children(error.map(why))
 }
 
 /// Why a transfer failed: the sentence, and below it what the program said.
@@ -479,6 +479,16 @@ impl TransferSheet {
         });
         let prompt_input =
             cx.new(|cx| chasm_ui::theme::editor(initial_prompt, |_| prompt_style(), cx));
+        // What the server couldn't answer while it was away.
+        let sub_hosts = HostRegistry::try_global(cx).map(|registry| {
+            cx.subscribe(&registry, |this, _, change: &HostChange, cx| {
+                if let HostChange::Reconnected { host, .. } = change
+                    && matches!(host, HostId::Remote(id) if id == this.server_id())
+                {
+                    this.server_back(cx);
+                }
+            })
+        });
         let sub_primary = cx.subscribe_in(
             &primary_input,
             window,
@@ -530,7 +540,10 @@ impl TransferSheet {
             primary_input,
             prompt_input,
             preview_files_expanded: false,
-            _input_subs: vec![sub_primary, sub_prompt],
+            _subs: [sub_primary, sub_prompt]
+                .into_iter()
+                .chain(sub_hosts)
+                .collect(),
             last_primary_mode: initial_kind,
             focus_due: true,
         }
@@ -664,6 +677,26 @@ impl TransferSheet {
             UiEffect::OpenLocalWorktree(wt) => cx.emit(TransferSheetEvent::OpenLocalWorktree(wt)),
             UiEffect::Close => cx.emit(TransferSheetEvent::Close),
         }
+    }
+
+    fn server_id(&self) -> &ServerId {
+        match &self.flow {
+            ActiveFlow::Seed(m) => &m.ctx.server_id,
+            ActiveFlow::UseCurrentFiles(m) => &m.ctx.server_id,
+            ActiveFlow::BringBack(m) => &m.ctx.server_id,
+        }
+    }
+
+    /// The server is connected again: asks what it didn't answer.
+    fn server_back(&mut self, cx: &mut Context<Self>) {
+        let effects = match &mut self.flow {
+            ActiveFlow::Seed(m) => m.server_back(),
+            ActiveFlow::UseCurrentFiles(m) => m.server_back(),
+            ActiveFlow::BringBack(m) => m.server_back(),
+        };
+        self.sync_inputs(cx);
+        self.dispatch(effects, cx);
+        cx.notify();
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -1274,7 +1307,7 @@ impl TransferSheet {
                     .body(labelled(
                         "New branch".to_owned(),
                         text_field(self.primary_input.clone(), window, cx),
-                        branch.error.as_deref(),
+                        branch.why_not(),
                     ))
                     .body(only)
                     .body(setup)
@@ -1460,7 +1493,7 @@ impl TransferSheet {
                     .body(labelled(
                         "New branch".to_owned(),
                         text_field(self.primary_input.clone(), window, cx),
-                        branch.error.as_deref(),
+                        branch.why_not(),
                     ))
                     .bodies(uncommitted)
                     .bodies(files)

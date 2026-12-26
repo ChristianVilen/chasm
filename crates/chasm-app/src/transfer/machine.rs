@@ -184,6 +184,14 @@ impl BranchSelection {
         }
     }
 
+    /// What is wrong with the name, or why it can't be checked.
+    pub(crate) fn why_not(&self) -> Option<&str> {
+        match &self.existing {
+            Load::Failed(why) => Some(why),
+            _ => self.error.as_deref(),
+        }
+    }
+
     pub(crate) fn is_ready_valid(&self) -> bool {
         matches!(self.existing, Load::Ready(_))
             && self.error.is_none()
@@ -1228,6 +1236,33 @@ impl SeedMachine {
         effects
     }
 
+    /// Asks the server again what it didn't answer while it was away.
+    pub(crate) fn server_back(&mut self) -> Vec<Effect> {
+        let SeedState::Confirming {
+            dest_path,
+            dest_edited,
+            ..
+        } = &self.state
+        else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        if !dest_edited || self.remote_home.is_none() {
+            effects.push(Effect::FetchRemoteRoot {
+                op_gen: self.op_gen,
+                server_id: self.ctx.server_id.clone(),
+            });
+        }
+        if let Ok(path) = self.full_dest(dest_path) {
+            effects.push(Effect::CheckRemoteDest {
+                op_gen: self.op_gen,
+                server_id: self.ctx.server_id.clone(),
+                path,
+            });
+        }
+        effects
+    }
+
     /// Asks this machine what copying `repo` moves.
     fn inspect(&self, repo: &LocalGitProject) -> [Effect; 2] {
         [
@@ -2171,6 +2206,41 @@ impl UseCurrentFilesMachine {
             _ => return Vec::new(),
         };
         self.apply(event)
+    }
+
+    /// Asks the server again what it didn't answer while it was away.
+    pub(crate) fn server_back(&mut self) -> Vec<Effect> {
+        match &mut self.state {
+            UseCurrentFilesState::ResolvingPairing {
+                status: status @ PairingStatus::NoMatch,
+                error: error @ Some(_),
+            } => {
+                let Some(origin_url) = self.ctx.origin_url.clone() else {
+                    return Vec::new();
+                };
+                *status = PairingStatus::Loading;
+                *error = None;
+                self.op_gen += 1;
+                vec![Effect::FetchRemote {
+                    op_gen: self.op_gen,
+                    server_id: self.ctx.server_id.clone(),
+                    query: TransferFetch::SuggestPairings { origin_url },
+                }]
+            }
+            UseCurrentFilesState::Previewing {
+                dest_project,
+                branch,
+                ..
+            } if matches!(branch.existing, Load::Failed(_)) => {
+                branch.existing = Load::Loading;
+                vec![Effect::FetchRemoteBranches {
+                    op_gen: self.op_gen,
+                    server_id: self.ctx.server_id.clone(),
+                    project: dest_project.clone(),
+                }]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Returns whether the Send button should be enabled right now.
@@ -3292,6 +3362,19 @@ impl BringBackMachine {
             &[],
         );
         self.reload_preview(mode, branch, None)
+    }
+
+    /// Looks at the changes again if the server was away when it was asked.
+    pub(crate) fn server_back(&mut self) -> Vec<Effect> {
+        match self.state.clone() {
+            BringBackState::Inspecting {
+                mode,
+                preview: Load::Failed(_),
+                branch,
+                error,
+            } => self.reload_preview(mode, branch.name, error),
+            _ => Vec::new(),
+        }
     }
 
     pub(crate) fn can_confirm(&self) -> bool {

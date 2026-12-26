@@ -1716,6 +1716,83 @@ fn seed_sheet_fills_its_field_with_the_suggestion_until_edited(cx: &mut gpui::Te
     assert_eq!(suggest(cx, "/home/dev"), edited);
 }
 
+/// What a server couldn't answer while it was away is asked again once it is
+/// back, with why the last try failed still there.
+#[gpui::test]
+fn a_sheet_goes_on_once_its_server_is_back(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        chasm_editor::init(cx);
+        super::sheet::init(cx);
+        crate::hosts::HostRegistry::init_offline(cx)
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let dir = dir.path().to_path_buf();
+        super::TransferSheet::new_bring_back(return_ctx(), dir, window, cx)
+    });
+    let sheet = |cx: &mut gpui::VisualTestContext,
+                 change: &mut dyn FnMut(&mut BringBackMachine)| {
+        view.update(cx, |sheet, cx| sheet.with_bring_back(change, cx));
+        cx.run_until_parked();
+    };
+    sheet(cx, &mut |m| {
+        return_ready(m);
+        m.apply(BringBackEvent::Confirm {
+            transfer_id: TransferId("tr-1".into()),
+        });
+        let op_gen = m.op_gen;
+        m.apply(BringBackEvent::Prepared {
+            op_gen,
+            result: Err(TransferFailure::Transport("lost".into())),
+        });
+        let op_gen = m.op_gen;
+        m.apply(BringBackEvent::PreviewReady {
+            op_gen,
+            result: Err("lost".into()),
+        });
+    });
+    let mut asked = 0;
+    sheet(cx, &mut |m| asked = m.op_gen);
+    let back = |cx: &mut gpui::VisualTestContext, id: &str| {
+        let host = HostId::Remote(ServerId::parse(id).unwrap());
+        registry.update(cx, |_, cx| {
+            cx.emit(crate::hosts::HostChange::Reconnected {
+                host,
+                connection: 2,
+            });
+        });
+        cx.run_until_parked();
+    };
+    back(cx, "another");
+    sheet(cx, &mut |m| assert_eq!(m.op_gen, asked));
+    back(cx, "srv-build");
+    sheet(cx, &mut |m| {
+        assert_eq!(m.op_gen, asked + 1);
+        assert!(matches!(
+            &m.state,
+            BringBackState::Inspecting { error: Some(why), .. } if why == "lost"
+        ));
+    });
+    // A preview that is there already isn't taken away.
+    sheet(cx, &mut return_ready);
+    back(cx, "srv-build");
+    sheet(cx, &mut |m| assert_eq!(m.op_gen, asked + 1));
+
+    let (mut m, _) = UseCurrentFilesMachine::new(launch_ctx(None, "Fix it"));
+    preview_ready(&mut m);
+    assert!(m.server_back().is_empty());
+    let UseCurrentFilesState::Previewing { branch, .. } = &mut m.state else {
+        panic!("{:?}", m.state);
+    };
+    branch.existing = super::machine::Load::Failed("lost".into());
+    assert!(!m.can_send());
+    assert!(matches!(
+        m.server_back().as_slice(),
+        [Effect::FetchRemoteBranches { .. }]
+    ));
+}
+
 /// Files to use on a server that lacks their project say which one to copy.
 #[gpui::test]
 fn a_copy_for_current_files_starts_at_their_project(cx: &mut gpui::TestAppContext) {

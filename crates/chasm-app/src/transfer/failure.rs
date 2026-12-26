@@ -15,6 +15,15 @@ pub(crate) struct Machines<'a> {
 /// Words that are plain already stay as they are.
 pub(crate) fn explain(said: &str, machines: &Machines<'_>) -> String {
     let lower = said.to_lowercase();
+    if PLAIN.iter().any(|start| lower.starts_with(start)) {
+        return said.to_owned();
+    }
+    recognised(said, machines).unwrap_or_else(|| format!("The copy didn't work.\n{said}"))
+}
+
+/// Like [`explain`], but `None` for a failure it has no sentence for.
+pub(crate) fn recognised(said: &str, machines: &Machines<'_>) -> Option<String> {
+    let lower = said.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
     let Machines { on, server } = machines;
     let sentence = if has(&["insufficient disk space", "insufficientspace"]) {
@@ -43,12 +52,14 @@ pub(crate) fn explain(said: &str, machines: &Machines<'_>) -> String {
         "could not resolve",
     ]) {
         format!("The connection to {server} was lost.")
-    } else if PLAIN.iter().any(|start| lower.starts_with(start)) {
-        return said.to_owned();
     } else {
-        "The copy didn't work.".to_owned()
+        return None;
     };
-    format!("{sentence}\n{said}")
+    // One word that the sentence has said already.
+    if lower == "disconnected" {
+        return Some(sentence);
+    }
+    Some(format!("{sentence}\n{said}"))
 }
 
 /// How the failures begin that say plainly what is wrong with a repository.
@@ -107,6 +118,7 @@ mod tests {
             told("bridge closed before completion receipt"),
             "The connection to build was lost."
         );
+        assert_eq!(told("disconnected"), "The connection to build was lost.");
         assert_eq!(told("invalid bundle: bad header"), "The copy didn't work.");
         assert_eq!(
             told("branch fix already exists"),
