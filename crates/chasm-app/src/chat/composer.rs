@@ -2076,7 +2076,7 @@ impl ChatView {
             ))
         } else if sync.superseded() {
             Some(hint_text("Restart Chasm to send", style::accent()))
-        } else if !sync.connected() {
+        } else if sync.offline() {
             Some(hint_text(
                 "Offline: the draft is saved once chasmd is back",
                 style::wait(),

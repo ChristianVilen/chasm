@@ -609,7 +609,10 @@ fn following(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestConte
     let (chats, cx) = mount_split(cx);
     serve_live(cx, vec![(1, running_live())], 0);
     let chat = chats[0].clone();
-    chat.read_with(cx, |c, _| c.glide.borrow_mut().enabled = true);
+    chat.update(cx, |c, _| {
+        c.glide.borrow_mut().enabled = true;
+        c.arriving = false;
+    });
     serve(cx, turns(0, 30), None);
     assert!(chat.read_with(cx, |c, _| c.list.is_following_tail()));
     (chat, cx)

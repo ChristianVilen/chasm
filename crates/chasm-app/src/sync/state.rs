@@ -243,6 +243,16 @@ impl SyncState {
         self.conn == ConnState::Ready && self.daemon_ready
     }
 
+    /// Whether the window is cut off from chasmd, rather than still loading
+    /// a chat.
+    pub fn offline(&self) -> bool {
+        !(self.connected() || (self.synchronizing() && self.settled() && self.daemon_ready))
+    }
+
+    fn synchronizing(&self) -> bool {
+        self.conn == ConnState::Synchronizing
+    }
+
     /// Whether chasmd takes actions and the views `handles` are current,
     /// whatever the others: a chat that loads makes [`Self::can_act`] false
     /// until it has.

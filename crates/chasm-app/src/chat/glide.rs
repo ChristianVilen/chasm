@@ -104,6 +104,13 @@ impl<K: Hash + Eq> Glide<K> {
         }
     }
 
+    /// Has the next layout show what grew at once, as a chat that is
+    /// loading does: its parts come in one after another.
+    pub(super) fn skip(&mut self) {
+        self.stop();
+        self.following = false;
+    }
+
     /// Ends any glide at once.
     pub(super) fn stop(&mut self) {
         self.from = 0.;

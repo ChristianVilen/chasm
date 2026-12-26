@@ -420,6 +420,8 @@ pub struct ChatView {
     bounce: Rc<RefCell<Bounce>>,
     /// Growth at the end gliding into view.
     glide: Rc<RefCell<glide::Glide<RowKey>>>,
+    /// Its parts are still to come in for the first time.
+    arriving: bool,
     /// The transcript's selected text. Its paragraphs are keyed by row,
     /// so rows moving forget it.
     selection: Entity<TextSelection>,
@@ -909,6 +911,7 @@ impl ChatView {
             latch: latch::Latch::default(),
             bounce: Rc::default(),
             glide: Rc::default(),
+            arriving: true,
             selection,
             find: None,
             seek: None,
@@ -2584,6 +2587,11 @@ impl Render for ChatView {
             .absolute()
             .size_0()
         };
+        if self.arriving {
+            // Also in the frame that has the last of them.
+            self.glide.borrow_mut().skip();
+            self.arriving = !self.hub.read(cx).state().can_act();
+        }
         let transcript = ListBounce::new(
             "transcript-bounce",
             self.bounce.clone(),
