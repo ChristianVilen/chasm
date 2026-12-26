@@ -642,6 +642,8 @@ impl Cmd {
             "mute-project" => MuteProject,
             "copy-debug-info" => CopyDebugInfo,
             "copy-last-command" => CopyLastCommand,
+            "previous-message" => StepMessage { forward: false },
+            "next-message" => StepMessage { forward: true },
             "reopen-side-chat" => ReopenSideChat,
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,
@@ -962,7 +964,9 @@ mod tests {
     fn linux_bindings_respect_shell_and_editor_keys() {
         let map = Keymap::default();
         for (key, _) in map.direct_keys() {
-            assert!(chasm_config::terminal_direct(key), "{key}");
+            // Alt chords are the running program's.
+            let alt = parse_key(key).is_ok_and(|k| k.alt && !k.ctrl);
+            assert_eq!(chasm_config::terminal_direct(key), !alt, "{key}");
             assert!(
                 chasm_editor::action_for(&Keystroke::parse_with_os(key, KEY_OS).unwrap()).is_none(),
                 "{key}"
@@ -1620,7 +1624,7 @@ mod tests {
         }
         vcx.simulate_keystrokes(by_platform!("cmd-[ cmd-] alt-cmd-[ alt-cmd-] shift-cmd-[ shift-cmd-]","ctrl-pageup ctrl-pagedown ctrl-shift-pageup ctrl-shift-pagedown ctrl-shift-tab ctrl-tab"));
         vcx.simulate_keystrokes(
-            "k alt-up alt-down enter alt-enter ctrl-c ctrl-v ctrl-z ctrl-y ctrl-r ctrl-w alt-b",
+            "k alt-up alt-down enter alt-enter ctrl-c ctrl-v ctrl-z ctrl-y ctrl-r ctrl-w alt-b alt-pageup alt-pagedown",
         );
         view.read_with(vcx, |view, _| {
             let mut want: Vec<Cmd> = keys.iter().map(|(_, d)| Cmd::Focus(*d)).collect();
@@ -1636,7 +1640,8 @@ mod tests {
             assert_eq!(
                 view.typed,
                 [
-                    "k", "up", "down", "enter", "enter", "c", "v", "z", "y", "r", "w", "b"
+                    "k", "up", "down", "enter", "enter", "c", "v", "z", "y", "r", "w", "b",
+                    "pageup", "pagedown"
                 ]
             );
         });

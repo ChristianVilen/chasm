@@ -2356,6 +2356,8 @@ struct Shown {
     new_seen: Cell<bool>,
     /// The first and last rows in view.
     rows: Cell<Option<(usize, usize)>>,
+    /// How much of the first row in view lies above it.
+    cut: Cell<gpui::Pixels>,
     /// The rows painted so far this frame, and where.
     painted: std::cell::RefCell<Vec<(usize, gpui::Bounds<gpui::Pixels>)>>,
 }
@@ -2377,9 +2379,13 @@ impl Shown {
         if at(&|b| b.top() + height > viewport.top() && b.top() < viewport.bottom()) {
             self.new_seen.set(true);
         }
+        painted.retain(|(_, b)| b.bottom() > viewport.top() && b.top() < viewport.bottom());
+        if let Some((_, first)) = painted.iter().min_by_key(|(ix, _)| *ix) {
+            self.cut
+                .set((viewport.top() - first.top()).max(gpui::px(0.)));
+        }
         let rows = painted
             .drain(..)
-            .filter(|(_, b)| b.bottom() > viewport.top() && b.top() < viewport.bottom())
             .fold(None, |acc: Option<(usize, usize)>, (ix, _)| {
                 Some(acc.map_or((ix, ix), |(a, b)| (a.min(ix), b.max(ix))))
             });

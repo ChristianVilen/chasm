@@ -12,7 +12,7 @@ use super::approval_tests::{beside_one_agent, press, select, settle, shown};
 use super::tests::id;
 use super::*;
 
-fn row(pos: u64, status: ItemStatus, body: ItemBody) -> TimelineRow {
+pub(super) fn row(pos: u64, status: ItemStatus, body: ItemBody) -> TimelineRow {
     TimelineRow {
         pos: TimelinePos(pos),
         rev: ItemRev { epoch: 1, n: 1 },
@@ -29,7 +29,7 @@ fn row(pos: u64, status: ItemStatus, body: ItemBody) -> TimelineRow {
     }
 }
 
-fn reply(pos: u64, text: &str) -> TimelineRow {
+pub(super) fn reply(pos: u64, text: &str) -> TimelineRow {
     let body = ItemBody::AssistantText {
         text: text.into(),
         resume_at: None,
@@ -37,7 +37,7 @@ fn reply(pos: u64, text: &str) -> TimelineRow {
     row(pos, ItemStatus::Complete, body)
 }
 
-fn prompt(pos: u64, text: &str) -> TimelineRow {
+pub(super) fn prompt(pos: u64, text: &str) -> TimelineRow {
     let body = ItemBody::UserMessage {
         text: text.into(),
         action: None,
@@ -80,7 +80,12 @@ fn apply(cx: &mut VisualTestContext, n: u8, msgs: Vec<ServerMsg>) {
 }
 
 /// Serves agent `n`'s transcript: `rows`, with earlier ones before `before`.
-fn serve(cx: &mut VisualTestContext, n: u8, rows: Vec<TimelineRow>, before: Option<u64>) {
+pub(super) fn serve(
+    cx: &mut VisualTestContext,
+    n: u8,
+    rows: Vec<TimelineRow>,
+    before: Option<u64>,
+) {
     let body = TopicSnapshot::Timeline {
         len: rows.len() as u64 + before.unwrap_or(0),
         rows,

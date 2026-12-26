@@ -152,6 +152,10 @@ pub enum Cmd {
     CopyDebugInfo,
     /// Copies the last shell command the agent wrote in a reply.
     CopyLastCommand,
+    /// Scrolls the chat to the next or previous prompt.
+    StepMessage {
+        forward: bool,
+    },
     /// Shows the side chat whose pane was closed last again, beside its
     /// parent, one of the selected agent's first.
     ReopenSideChat,
@@ -468,6 +472,11 @@ const GROUPS: &[(&str, &[Row])] = &[
                 "allow / deny the request",
             ),
             row(&["copy-last-command"], &["⌃Y"], "copy last command"),
+            row(
+                &["previous-message", "next-message"],
+                &[],
+                "previous / next message",
+            ),
             row(&["rename-session"], &["$"], "rename session"),
             row(&["archive-session"], &["⌃A"], "archive session"),
             row(&["open-branch"], &["g"], "open branch or PR…"),
@@ -596,6 +605,11 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
                 "allow / deny the request",
             ),
             row(&["copy-last-command"], &[], "copy last command"),
+            row(
+                &["previous-message", "next-message"],
+                &["⌥PageUp", "⌥PageDown"],
+                "previous / next message",
+            ),
             row(&["rename-session"], &["⌃⌘R"], "rename session"),
             row(&["archive-session"], &["⌃⌘A"], "archive session"),
             row(&["toggle-changes"], &["⌘B"], "show changes"),

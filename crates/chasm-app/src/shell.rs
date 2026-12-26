@@ -76,6 +76,8 @@ mod reopen_tests;
 mod replay;
 mod session_commands;
 mod setup;
+#[cfg(test)]
+mod step_message_tests;
 pub(crate) use setup::moves_to;
 mod side_chat;
 mod sidebar_toggle;

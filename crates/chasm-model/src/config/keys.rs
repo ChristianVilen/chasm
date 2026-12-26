@@ -288,6 +288,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "mute-project",
     "copy-debug-info",
     "copy-last-command",
+    "previous-message",
+    "next-message",
     "reopen-side-chat",
     "toggle-focus",
     "toggle-changes",
@@ -492,8 +494,9 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("t", "select-theme"),
 ];
 
-/// Linux and Windows reserve these chords even in a terminal. Plain Ctrl letters,
-/// Alt chords and function keys belong to the running program.
+/// Linux and Windows reserve these chords even in a terminal, but for the
+/// Alt ones. Plain Ctrl letters, Alt chords and function keys belong to the
+/// running program.
 #[cfg(not(target_os = "macos"))]
 pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-shift-d", "split-right"),
@@ -523,6 +526,8 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-shift-x", "toggle-sidebar"),
     (ANNOTATE_PAGE, "annotate-page"),
     ("ctrl-shift-a", "next-attention"),
+    ("alt-pageup", "previous-message"),
+    ("alt-pagedown", "next-message"),
     ("ctrl-shift-p", "command-palette"),
     ("ctrl-shift-s", "search"),
     ("ctrl-shift-y", "show-history"),
@@ -538,16 +543,23 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
 ];
 
 /// A replacement for a built-in shortcut keeps its reach. Other Ctrl
-/// and Alt bindings leave the terminal's input alone.
+/// bindings, and every Alt one without Ctrl or ⌘, leave the terminal's
+/// input alone.
 pub fn terminal_direct(key: &str) -> bool {
     let key = canonical(key);
-    parse_key(&key).is_ok_and(|k| k.cmd || !(k.ctrl || k.alt))
+    let Ok(parsed) = parse_key(&key) else {
+        return false;
+    };
+    parsed.cmd
+        || !(parsed.ctrl || parsed.alt)
         || (cfg!(not(target_os = "macos"))
+            && parsed.ctrl
             && (key == RESTART_KEY || DEFAULT_DIRECT.iter().any(|(k, _)| *k == key)))
 }
 
 /// The keys that run a command without the prefix. Every key has ⌘, which a
-/// terminal never takes. They avoid the combinations
+/// terminal never takes, but the ones between messages, which a focused
+/// terminal keeps. They avoid the combinations
 /// macOS takes (⌘Space, ⌘⇥, ⌘`, ⌘H, ⌘M, ⌘Q, ⌥⌘D, ⌃⌘D, ⇧⌘/ and the
 /// screenshot keys) and the ⌃⌥ ones window managers take. Commands left out are bound by the user or run from the
 /// palette.
@@ -601,6 +613,8 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-cmd-s", "toggle-sidebar"),
     (ANNOTATE_PAGE, "annotate-page"),
     ("shift-cmd-a", "next-attention"),
+    ("alt-pageup", "previous-message"),
+    ("alt-pagedown", "next-message"),
     ("ctrl-cmd-r", "rename-session"),
     ("ctrl-cmd-a", "archive-session"),
     ("shift-cmd-u", "switch-profile"),
@@ -971,8 +985,8 @@ pub fn display_key(key: &str) -> String {
         {
             name.to_ascii_uppercase()
         }
-        "pageup" if text_labels => "PageUp".to_owned(),
-        "pagedown" if text_labels => "PageDown".to_owned(),
+        "pageup" => "PageUp".to_owned(),
+        "pagedown" => "PageDown".to_owned(),
         "backspace" if text_labels => "Backspace".to_owned(),
         "tab" if text_labels => "Tab".to_owned(),
         "space" => "Space".to_owned(),

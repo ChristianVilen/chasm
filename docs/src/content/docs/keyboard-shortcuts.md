@@ -37,7 +37,7 @@ A few prefix keys lead a two-key sequence:
 
 If you prefer direct shortcuts only, you can disable the prefix key by setting `keys.prefix_key: none` in [Configuration](/configuration/).
 
-> **Terminal passthrough:** On macOS, all direct shortcuts use `⌘` so they never conflict with terminal programs. On Linux and Windows, direct shortcuts use `Ctrl+Shift+…` (plus `Ctrl+Tab`, `Ctrl+PgUp/PgDn`, `Ctrl+±/0`, and `Ctrl+Alt+N` on Linux) so plain `Ctrl` and `Alt` chords go straight to your shell or editor.
+> **Terminal passthrough:** On macOS, direct shortcuts use `⌘` so they never conflict with terminal programs. On Linux and Windows, direct shortcuts use `Ctrl+Shift+…` (plus `Ctrl+Tab`, `Ctrl+PgUp/PgDn`, `Ctrl+±/0`, and `Ctrl+Alt+N` on Linux) so plain `Ctrl` and `Alt` chords go straight to your shell or editor. The one exception, `⌥PageUp` / `⌥PageDown` (`Alt+PageUp` / `Alt+PageDown`) for [moving between messages](#moving-between-messages), goes to the terminal while one has focus.
 
 ## Panes and splits
 
@@ -130,6 +130,18 @@ Press `<prefix> y` to allow the request an agent is waiting on, once, or `<prefi
 
 To use a direct shortcut, bind `approve-request` and `deny-request` in [Configuration](/configuration/).
 
+## Moving between messages
+
+Press `⌥PageUp` (`Alt+PageUp` on Linux and Windows) to put the message above at the top of the chat. From the middle of a long reply, that's the prompt it answers. Press again to go further back. `⌥PageDown` (`Alt+PageDown`) goes to the next message, and after the last one to the end of the chat.
+
+- On a MacBook keyboard, `PageUp` and `PageDown` are `Fn↑` and `Fn↓`, so press `⌥Fn↑` and `⌥Fn↓`.
+- They work while you're typing a prompt, and leave your draft as it is.
+- They stop at every message sent to the agent, as the ticks beside the chat do. That includes messages from other agents and scheduled wake-ups.
+- Going back stops following a reply that's still being written. Going past the last message follows it again.
+- A focused terminal keeps these keys. **Previous message** and **Next message** in the command palette work from there, as long as only one agent is in view.
+
+To use other keys, bind `previous-message` and `next-message` in [Configuration](/configuration/).
+
 ## Copying the agent's last command
 
 Press `<prefix> ⌃Y` to copy the last shell command the agent wrote in its replies, however far up the chat it is, then paste it where you want to run it. The cursor stays where it is.
@@ -184,6 +196,7 @@ These work while the Changes panel has focus.
 | Paste long text as plain text (not a chip) | `⇧⌘V` (macOS) / `Ctrl+Shift+V` (Linux/Windows) |
 | Recall previous / next prompt | `↑` / `↓` at the first / last line |
 | Scroll transcript from composer | `PageUp` / `PageDown` |
+| [Previous / next message](#moving-between-messages) | `⌥PageUp` / `⌥PageDown` (`Alt+PageUp` / `Alt+PageDown`) |
 | Select attachment chip (from start of draft) | `Backspace` (`←`/`→` move · `Enter` mark up · `Backspace` remove) |
 | Slash commands / file mentions | `/` at start of prompt · `@` anywhere |
 

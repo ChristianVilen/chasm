@@ -115,8 +115,10 @@ impl Shell {
                     _ => why("No session is shown."),
                 };
             }
-            // The chat may have the command already.
-            Cmd::CopyLastCommand => return self.session_blocked(cmd, cx).map(Into::into),
+            // The chat may have the command, or the prompt, already.
+            Cmd::CopyLastCommand | Cmd::StepMessage { .. } => {
+                return self.session_blocked(cmd, cx).map(Into::into);
+            }
             Cmd::CopyDebugInfo if !self.hub.read(cx).state().can_act() => {
                 return why("chasmd isn't connected; it knows the session's details.");
             }

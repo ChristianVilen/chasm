@@ -446,6 +446,18 @@ const SPECS: &[Spec] = &[
         "shell terminal code block clipboard paste run reply",
     ),
     spec(
+        "previous-message",
+        "Previous message",
+        Group::Agents,
+        "jump prompt question turn up chat scroll",
+    ),
+    spec(
+        "next-message",
+        "Next message",
+        Group::Agents,
+        "jump prompt question turn down chat scroll end",
+    ),
+    spec(
         "copy-debug-info",
         "Copy session debug info",
         Group::Agents,

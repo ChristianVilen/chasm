@@ -191,7 +191,7 @@ impl Shell {
                 Ok(chat) => (chat.read(cx).reply_blocked(reply_of(cmd), cx)).map(str::to_owned),
                 Err(e) => why(Err(e)),
             },
-            Cmd::CopyLastCommand => why(self.command_chat(cx).map(drop)),
+            Cmd::CopyLastCommand | Cmd::StepMessage { .. } => why(self.command_chat(cx).map(drop)),
             Cmd::ForkSession => match self.shown_chat(cx) {
                 Ok(_) if self.forking.is_some() => why(Err("A fork is on its way.")),
                 Ok(chat) => why(chat.read(cx).fork_point(cx).map(drop)),
@@ -322,6 +322,11 @@ impl Shell {
             Cmd::CopyLastCommand => {
                 if let Ok(chat) = self.command_chat(cx).cloned() {
                     chat.update(cx, |chat, cx| chat.copy_last_command(cx));
+                }
+            }
+            Cmd::StepMessage { forward } => {
+                if let Ok(chat) = self.command_chat(cx).cloned() {
+                    chat.update(cx, |chat, cx| chat.step_message(forward, cx));
                 }
             }
             Cmd::ForkSession => {

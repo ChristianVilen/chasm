@@ -103,6 +103,9 @@ const REPLY_CHARS: usize = 400;
 const PROMPT_CHARS: usize = 200;
 /// The space a jump leaves above the prompt it goes to.
 const JUMP_MARGIN: Pixels = px(16.);
+
+/// A prompt this close to where a jump puts it is the one the view is at.
+const SAME_SPOT: Pixels = px(1.);
 /// How long a scrub rests on an earlier prompt before its pages load.
 const SCRUB_SETTLE: Duration = Duration::from_millis(250);
 
@@ -230,6 +233,9 @@ pub(super) struct Minimap {
     listed: Option<PageCursor>,
     /// The earlier prompt a jump loads pages until.
     jump: Option<ItemId>,
+    /// "Previous message" waits for the prompts before the first loaded
+    /// one to be listed.
+    previous: bool,
     /// The turn, counting from 1, a jump goes to once the prompts are
     /// counted ([`ChatView::go_to_turn`]).
     pub turn: Option<super::message_link::TurnAt>,
@@ -428,6 +434,65 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Goes to the prompt above the top of the view, or `forward` to the one
+    /// below it, and past the last to the transcript's end, which it then
+    /// follows. While a jump waits for its page, it goes on from that jump's
+    /// prompt.
+    pub fn step_message(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let m = &self.minimap;
+        let earlier = m.earlier.len();
+        let pending = (m.jump.as_ref()).and_then(|id| m.earlier.iter().position(|p| p.id == *id));
+        let to = match (pending, forward) {
+            (Some(k), true) => Some(k + 1),
+            (Some(k), false) => k.checked_sub(1),
+            (None, true) if self.at_end() => None,
+            (None, true) => self.top_in_view().and_then(|(ix, offset)| {
+                (m.prompts.iter())
+                    .position(|&row| self.prompt_offset(row) > (ix, offset + SAME_SPOT))
+                    .map(|k| earlier + k)
+            }),
+            (None, false) => (self.top_in_view())
+                .and_then(|(ix, offset)| {
+                    (m.prompts.iter())
+                        .rposition(|&row| self.prompt_offset(row) < (ix, offset - SAME_SPOT))
+                        .map(|k| earlier + k)
+                })
+                .or(earlier.checked_sub(1)),
+        };
+        match to {
+            Some(k) if k < self.minimap.len() => self.go_to_prompt(k, cx),
+            _ if forward => self.jump_to_bottom(cx),
+            // The first prompt known may not be the first of the chat.
+            _ => {
+                let older = (self.view(self.hub.read(cx), &ScopeId::Main {})).and_then(|v| v.older);
+                self.minimap.previous = pending.is_none() && !self.minimap.counted(older);
+            }
+        }
+    }
+
+    /// Whether the transcript is at its end, where the list has no row at
+    /// its top.
+    fn at_end(&self) -> bool {
+        self.list.is_following_tail()
+            || self.list.logical_scroll_top().item_ix >= self.list.item_count()
+    }
+
+    /// Where the view was scrolled to, `None` while it follows the end.
+    #[cfg(test)]
+    pub(crate) fn reading_at(&self) -> Option<(usize, Pixels)> {
+        (!self.at_end()).then(|| self.top_in_view())?
+    }
+
+    /// The row at the top of the view and how much of it is above: where the
+    /// list was last told to scroll, or at the end where it was painted.
+    fn top_in_view(&self) -> Option<(usize, Pixels)> {
+        if self.at_end() {
+            return Some((self.rows_in_view()?.0, self.shown.cut.get()));
+        }
+        let top = self.list.logical_scroll_top();
+        Some((top.item_ix, top.offset_in_item))
+    }
+
     /// Loads pages until the earlier prompt `id` arrives, if it is one;
     /// whether it is.
     pub(super) fn jump_to_earlier(&mut self, id: &ItemId, cx: &mut Context<Self>) -> bool {
@@ -449,6 +514,7 @@ impl ChatView {
     pub(super) fn cancel_jump(&mut self) {
         self.sought = None;
         self.minimap.jump = None;
+        self.minimap.previous = false;
     }
 
     /// Goes on with a jump to an earlier prompt once rows changed: to the
@@ -478,13 +544,19 @@ impl ChatView {
     /// Scrolls to the prompt at `row`, [`JUMP_MARGIN`] below the top: into
     /// the space the row keeps above it.
     pub(super) fn scroll_to_prompt(&mut self, row: usize) {
+        let (item_ix, offset_in_item) = self.prompt_offset(row);
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item,
+        });
+    }
+
+    /// Where the list scrolls to for the prompt at `row`.
+    fn prompt_offset(&self, row: usize) -> (usize, Pixels) {
         let gap = self.rows.get(row).map_or(px(0.), |r| {
             super::rows::row_gap(r.gap).to_pixels(chasm_ui::tokens::REM * self.zoom)
         });
-        self.list.scroll_to(ListOffset {
-            item_ix: row,
-            offset_in_item: (gap - JUMP_MARGIN).max(px(0.)),
-        });
+        (row, (gap - JUMP_MARGIN).max(px(0.)))
     }
 
     /// Asks chasmd for the prompts on pages not loaded yet, unless it
@@ -552,6 +624,9 @@ impl ChatView {
         self.minimap.recount();
         self.resume_turn(cx);
         self.refresh_rewind(cx);
+        if std::mem::take(&mut self.minimap.previous) {
+            self.step_message(false, cx);
+        }
         cx.notify();
     }
 
@@ -1626,6 +1701,158 @@ mod tests {
             )
         });
         assert_eq!(top + gap, viewport + JUMP_MARGIN);
+    }
+
+    fn step(chat: &Entity<ChatView>, forward: bool, cx: &mut VisualTestContext) {
+        chat.update(cx, |c, cx| c.step_message(forward, cx));
+        frames(cx);
+    }
+
+    /// The prompt the view is at, as a jump leaves it.
+    fn at_prompt(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<usize> {
+        chat.read_with(cx, |c, _| {
+            let top = c.top_in_view()?;
+            (c.minimap.prompts.iter())
+                .position(|&row| c.prompt_offset(row) == top)
+                .map(|k| c.minimap.earlier.len() + k)
+        })
+    }
+
+    fn follows(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
+        chat.read_with(cx, |c, _| c.list.is_following_tail())
+    }
+
+    /// Three turns with replies many screens long, then one of a line,
+    /// still streaming.
+    fn mount_long(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut rows: Vec<_> = (0..3)
+            .flat_map(|t| {
+                let text = "A paragraph.\n\n".repeat(200);
+                [
+                    prompt(t * 2, &format!("Question {t}")),
+                    reply(t * 2 + 1, &text, ItemStatus::Complete),
+                ]
+            })
+            .collect();
+        rows.push(prompt(6, "Question 3"));
+        rows.push(reply(7, "Answer 3.", ItemStatus::Streaming));
+        serve(cx, rows, None);
+        frames(cx);
+        (chats[0].clone(), cx)
+    }
+
+    /// Previous goes back a prompt at a time and stays at the first; Next
+    /// goes the other way and ends up following the end.
+    #[gpui::test]
+    fn stepping_goes_through_every_prompt_and_ends_at_the_end(cx: &mut TestAppContext) {
+        let (chat, cx) = mount_long(cx);
+        assert!(follows(&chat, cx));
+        // The last prompt is in view, so the one above is that of the
+        // reply cut off at the top.
+        for at in [2, 1, 0, 0] {
+            step(&chat, false, cx);
+            assert_eq!(at_prompt(&chat, cx), Some(at));
+            assert!(!follows(&chat, cx));
+        }
+        for at in [1, 2] {
+            step(&chat, true, cx);
+            assert_eq!(at_prompt(&chat, cx), Some(at));
+        }
+        // The last can't reach the top: the view ends up at the end.
+        step(&chat, true, cx);
+        step(&chat, true, cx);
+        assert!(follows(&chat, cx));
+
+        // Keys pressed faster than frames are drawn each count.
+        chat.update(cx, |c, cx| {
+            c.step_message(false, cx);
+            c.step_message(false, cx);
+        });
+        frames(cx);
+        assert_eq!(at_prompt(&chat, cx), Some(1));
+    }
+
+    /// From the middle of a reply, Previous goes to the prompt it answers
+    /// and Next to the one after it.
+    #[gpui::test]
+    fn stepping_from_inside_a_reply(cx: &mut TestAppContext) {
+        let (chat, cx) = mount_long(cx);
+        for (forward, want) in [(false, 1), (true, 2)] {
+            chat.update(cx, |c, cx| {
+                c.list.scroll_to(ListOffset {
+                    item_ix: c.minimap.prompts[1] + 1,
+                    offset_in_item: px(300.),
+                });
+                cx.notify();
+            });
+            frames(cx);
+            assert_eq!(at_prompt(&chat, cx), None);
+            step(&chat, forward, cx);
+            assert_eq!(at_prompt(&chat, cx), Some(want));
+        }
+    }
+
+    /// Previous leaves the end of a streaming reply, which goes on without
+    /// moving the view; Next past the last prompt follows it again.
+    #[gpui::test]
+    fn stepping_leaves_a_streaming_reply_and_comes_back(cx: &mut TestAppContext) {
+        let long = "More.\n\n".repeat(100);
+        let (chat, cx) = mount(3, cx);
+        stream(&long, cx, 3);
+        assert!(follows(&chat, cx));
+        step(&chat, false, cx);
+        assert_eq!(at_prompt(&chat, cx), Some(2));
+        assert!(!follows(&chat, cx));
+        super::super::tests::scope_delta(
+            cx,
+            1,
+            ScopeId::Main {},
+            201,
+            2,
+            chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item({
+                let mut row = reply(5, &format!("Answer 2. {long}{long}"), ItemStatus::Streaming);
+                row.rev = ItemRev { epoch: 1, n: 3 };
+                row
+            }))),
+        );
+        frames(cx);
+        assert_eq!(at_prompt(&chat, cx), Some(2));
+        assert!(!follows(&chat, cx));
+        step(&chat, true, cx);
+        assert!(follows(&chat, cx));
+    }
+
+    /// Previous goes on to prompts on pages not loaded yet, also before
+    /// chasmd listed them, and pressed again before the page comes it goes
+    /// one further.
+    #[gpui::test]
+    fn stepping_reaches_prompts_on_earlier_pages(cx: &mut TestAppContext) {
+        use super::super::find::tests::{add_page_at, turns};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        serve(cx, turns(10, 30, &[]), Some(20));
+        frames(cx);
+        let chat = chats[0].clone();
+        chat.update(cx, |c, cx| c.go_to_prompt(0, cx));
+        frames(cx);
+        step(&chat, false, cx);
+        assert!(!chat.read_with(cx, |c, _| c.jumping()));
+        list_ten_earlier(&chat, cx);
+        let jump =
+            |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.minimap.jump.clone().unwrap());
+        assert_eq!(jump(cx), ItemId::user("i18"));
+        step(&chat, false, cx);
+        step(&chat, false, cx);
+        assert_eq!(jump(cx), ItemId::user("i14"));
+        step(&chat, true, cx);
+        assert_eq!(jump(cx), ItemId::user("i16"));
+        add_page_at(cx, 1, turns(0, 10, &[]));
+        assert!(!chat.read_with(cx, |c, _| c.jumping()));
+        assert_eq!(at_prompt(&chat, cx), Some(8));
+        step(&chat, false, cx);
+        assert_eq!(at_prompt(&chat, cx), Some(7));
     }
 
     /// A selection dragged from the transcript across the rail of `n`

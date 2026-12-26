@@ -429,6 +429,7 @@ impl Shell {
             | Cmd::ApproveRequest
             | Cmd::DenyRequest
             | Cmd::CopyLastCommand
+            | Cmd::StepMessage { .. }
             | Cmd::ForkSession
             | Cmd::EditLastPrompt
             | Cmd::EditQueuedPrompt
