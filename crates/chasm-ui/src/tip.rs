@@ -1,7 +1,8 @@
 //! Tooltips beside what they describe. GPUI draws a tooltip at the pointer,
 //! over the element it names; [`Beside::tooltip_beside`] draws it below the
 //! element instead, or above it where there's no room below, a small gap
-//! off, never over it. Nor over a menu on screen, unless the element is
+//! off, never over it; [`Beside::tooltip_right`] to the right of one in a
+//! list, whose neighbours it would cover. Nor over a menu on screen, unless the element is
 //! in that menu: a menu its element's click opens stays clear of it.
 
 use crate::float::Floats as _;
@@ -152,12 +153,31 @@ fn covers_menu(tip: Bounds<Pixels>, anchor: Bounds<Pixels>, menus: &[Bounds<Pixe
     (menus.iter()).any(|m| !m.contains(&anchor.center()) && m.intersects(&tip))
 }
 
+/// Where a tooltip goes if there is room.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Below,
+    Right,
+}
+
 pub trait Beside: StatefulInteractiveElement + ParentElement + Styled + Sized {
     /// [`StatefulInteractiveElement::tooltip`], drawn beside this element
     /// rather than at the pointer. An element not positioned otherwise
     /// becomes `.relative()`, to learn where it is.
-    fn tooltip_beside(
+    fn tooltip_beside(self, build: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip_at(Side::Below, build)
+    }
+
+    /// [`Self::tooltip_beside`], to the right of this element if there is
+    /// room.
+    fn tooltip_right(self, build: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip_at(Side::Right, build)
+    }
+
+    #[doc(hidden)]
+    fn tooltip_at(
         mut self,
+        side: Side,
         build: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
     ) -> Self {
         if self.style().position.is_none() {
@@ -172,7 +192,7 @@ pub trait Beside: StatefulInteractiveElement + ParentElement + Styled + Sized {
                 .left_0()
                 .size_full(),
         )
-        .tooltip(move |window, cx| beside(build(window, cx), anchor.get(), cx))
+        .tooltip(move |window, cx| placed(build(window, cx), anchor.get(), side, cx))
     }
 }
 
@@ -180,8 +200,19 @@ impl<E: StatefulInteractiveElement + ParentElement + Styled> Beside for E {}
 
 /// `tooltip`, drawn beside `anchor` when it is known.
 pub fn beside(tooltip: AnyView, anchor: Option<Bounds<Pixels>>, cx: &mut App) -> AnyView {
+    placed(tooltip, anchor, Side::Below, cx)
+}
+
+fn placed(tooltip: AnyView, anchor: Option<Bounds<Pixels>>, side: Side, cx: &mut App) -> AnyView {
     match anchor {
-        Some(anchor) => cx.new(|_| Placed { tooltip, anchor }).into(),
+        Some(anchor) => {
+            let placed = Placed {
+                tooltip,
+                anchor,
+                side,
+            };
+            cx.new(|_| placed).into()
+        }
         None => tooltip,
     }
 }
@@ -189,6 +220,7 @@ pub fn beside(tooltip: AnyView, anchor: Option<Bounds<Pixels>>, cx: &mut App) ->
 struct Placed {
     tooltip: AnyView,
     anchor: Bounds<Pixels>,
+    side: Side,
 }
 
 impl Render for Placed {
@@ -196,15 +228,16 @@ impl Render for Placed {
         PlacedElement {
             tooltip: self.tooltip.clone().into_any_element(),
             anchor: self.anchor,
+            side: self.side,
         }
     }
 }
 
-/// The tooltip, at the size GPUI places it by, moved down or up off its
-/// anchor.
+/// The tooltip, at the size GPUI places it by, moved off its anchor.
 struct PlacedElement {
     tooltip: AnyElement,
     anchor: Bounds<Pixels>,
+    side: Side,
 }
 
 impl IntoElement for PlacedElement {
@@ -249,12 +282,14 @@ impl Element for PlacedElement {
         cx: &mut App,
     ) -> bool {
         let gap = r(GAP).to_pixels(window.rem_size());
-        let y = place(
-            self.anchor,
-            bounds.size.height,
-            gap,
-            window.viewport_size().height,
-        );
+        let room = window.viewport_size();
+        let right = (self.side == Side::Right)
+            .then(|| place_right(self.anchor, bounds.size, gap, room))
+            .flatten();
+        let origin = right.unwrap_or_else(|| {
+            let y = place(self.anchor, bounds.size.height, gap, room.height);
+            point(bounds.origin.x, y)
+        });
         let id = window.window_handle().window_id();
         let menus: Vec<Bounds<Pixels>> = MENUS.with_borrow(|m| {
             (m.iter())
@@ -262,11 +297,11 @@ impl Element for PlacedElement {
                 .map(|(.., b)| *b)
                 .collect()
         });
-        let tip = Bounds::new(point(bounds.origin.x, y), bounds.size);
+        let tip = Bounds::new(origin, bounds.size);
         if covers_menu(tip, self.anchor, &menus) {
             return false;
         }
-        window.with_element_offset(point(px(0.), y - bounds.origin.y), |window| {
+        window.with_element_offset(origin - bounds.origin, |window| {
             self.tooltip.prepaint(window, cx)
         });
         true
@@ -301,6 +336,19 @@ fn place(anchor: Bounds<Pixels>, height: Pixels, gap: Pixels, bottom: Pixels) ->
     } else {
         below.min(bottom - EDGE - height).max(EDGE)
     }
+}
+
+/// The origin of a tooltip of `size` to the right of `anchor`, level with
+/// its middle, if it fits in a window of the size `room` there.
+fn place_right(
+    anchor: Bounds<Pixels>,
+    size: gpui::Size<Pixels>,
+    gap: Pixels,
+    room: gpui::Size<Pixels>,
+) -> Option<gpui::Point<Pixels>> {
+    let x = anchor.right() + gap;
+    let y = (anchor.center().y - size.height / 2.).min(room.height - EDGE - size.height);
+    (x + size.width <= room.width - EDGE).then(|| point(x, y.max(EDGE)))
 }
 
 /// A tooltip's view: `label`, and after it `key` as key caps, one for
@@ -409,6 +457,21 @@ mod tests {
         assert_eq!(place(560.), px(532.));
         // Just fits below.
         assert_eq!(place(548.), px(572.));
+    }
+
+    #[test]
+    fn a_tip_goes_right_of_a_row_where_there_is_room() {
+        let anchor = Bounds::new(point(px(10.), px(100.)), size(px(80.), px(20.)));
+        let place = |width| place_right(anchor, size(px(60.), px(24.)), px(4.), width);
+        assert_eq!(
+            place(size(px(600.), px(400.))),
+            Some(point(px(94.), px(98.)))
+        );
+        assert_eq!(
+            place(size(px(600.), px(110.))),
+            Some(point(px(94.), px(82.)))
+        );
+        assert_eq!(place(size(px(150.), px(400.))), None);
     }
 
     #[test]

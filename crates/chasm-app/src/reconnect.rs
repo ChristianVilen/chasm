@@ -335,6 +335,7 @@ pub fn build_while_away_summary(
     let (mut merged, mut completed, mut started) = (0usize, 0usize, 0usize);
     let mut agents_finished = 0usize;
     let (mut approvals, mut questions, mut other_requests) = (0usize, 0usize, 0usize);
+    let mut failed = 0usize;
     for link in &links {
         match link.kind {
             WhileAwayKind::Merged => merged += 1,
@@ -349,6 +350,9 @@ pub fn build_while_away_summary(
                     match eff.reason {
                         AttentionReason::Approval { .. } => approvals += 1,
                         AttentionReason::Question {} => questions += 1,
+                        AttentionReason::TurnFailed { .. }
+                        | AttentionReason::SpawnFailed { .. }
+                        | AttentionReason::RunLost { .. } => failed += 1,
                         _ => other_requests += 1,
                     }
                 } else {
@@ -369,6 +373,7 @@ pub fn build_while_away_summary(
         started,
         questions,
         approvals,
+        failed,
         other_requests,
     );
     Some(WhileAwaySummary {
@@ -602,7 +607,7 @@ mod tests {
         );
         assert_eq!(
             first.headline,
-            "1 request · 1 agent finished · 1 worker finished"
+            "1 agent failed · 1 agent finished · 1 worker finished"
         );
         // After a restart the time tells the same.
         assert_eq!(sum(&model, None, &Away::Since(Some(500))), first);
@@ -631,6 +636,32 @@ mod tests {
         )
         .unwrap();
         assert!(summary.partial_history);
+    }
+
+    #[test]
+    fn a_failed_turn_isnt_counted_as_a_request() {
+        let failed = AttentionReason::TurnFailed {
+            message: "overloaded".into(),
+        };
+        let model = model_with(vec![
+            agent_with_request(1, "a", failed),
+            agent_with_request(2, "b", AttentionReason::Question {}),
+            agent_with_request(3, "c", AttentionReason::SignedOut {}),
+        ]);
+        let summary = build_while_away_summary(
+            srv(),
+            &model,
+            None,
+            &[],
+            &Away::Since(None),
+            false,
+            &BTreeMap::new(),
+            1_700_000_010_000,
+        );
+        assert_eq!(
+            summary.unwrap().headline,
+            "1 question · 1 agent failed · 1 request"
+        );
     }
 
     #[test]

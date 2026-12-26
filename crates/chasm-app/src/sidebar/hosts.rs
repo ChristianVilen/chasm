@@ -949,7 +949,8 @@ pub fn while_away_banner(
                 .hover(|s| s.bg(style::hover()))
                 .when_some(tip, |d, tip| {
                     let tip = SharedString::from(tip);
-                    d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+                    // Not over the rows below.
+                    d.tooltip_right(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 })
                 .on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -1066,6 +1067,7 @@ pub fn while_away_banner(
 
 /// Builds a concise headline such as `"2 workers merged · 1 question"` from
 /// current attention requests and newly observed activity rows.
+#[allow(clippy::too_many_arguments)]
 pub fn build_while_away_headline(
     merged: usize,
     completed: usize,
@@ -1073,6 +1075,7 @@ pub fn build_while_away_headline(
     started: usize,
     questions: usize,
     approvals: usize,
+    agents_failed: usize,
     other_requests: usize,
 ) -> String {
     let mut parts = Vec::new();
@@ -1087,6 +1090,12 @@ pub fn build_while_away_headline(
         parts.push(format!(
             "{questions} {}",
             noun(questions, "question", "questions")
+        ));
+    }
+    if agents_failed > 0 {
+        parts.push(format!(
+            "{agents_failed} {} failed",
+            noun(agents_failed, "agent", "agents")
         ));
     }
     if other_requests > 0 {
@@ -1177,14 +1186,17 @@ mod tests {
     #[test]
     fn headline_orders_requests_before_worker_activity() {
         assert_eq!(
-            build_while_away_headline(2, 1, 0, 3, 1, 0, 0),
+            build_while_away_headline(2, 1, 0, 3, 1, 0, 0, 0),
             "1 question · 2 workers merged · 1 worker finished"
         );
         assert_eq!(
-            build_while_away_headline(0, 0, 0, 2, 0, 0, 0),
+            build_while_away_headline(0, 0, 0, 2, 0, 0, 0, 0),
             "2 workers started"
         );
-        assert_eq!(build_while_away_headline(0, 0, 0, 0, 0, 0, 0), "caught up");
+        assert_eq!(
+            build_while_away_headline(0, 0, 0, 0, 0, 0, 0, 0),
+            "caught up"
+        );
     }
 
     struct Harness {
