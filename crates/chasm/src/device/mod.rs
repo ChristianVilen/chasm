@@ -429,20 +429,38 @@ impl Cli<'_> {
 
 fn check_on(snapshot: &DevicesSnapshot) -> Result<()> {
     if !snapshot.enabled {
-        bail!(TURNED_OFF);
+        bail!(turned_off());
     }
     Ok(())
 }
 
-pub const TURNED_OFF: &str = "devices are turned off; set `devices.enabled: true` in \
-     Chasm's config.yaml (`chasm config path` shows where it is)";
+/// Why there are no devices here.
+pub fn turned_off() -> &'static str {
+    match chasm_core::remote::headless() {
+        Some(true) => ON_SERVER,
+        _ => TURNED_OFF,
+    }
+}
+
+const ON_SERVER: &str = "a server has no devices; they are of the machine Chasm runs on, \
+     for the worktrees there";
+const TURNED_OFF: &str = "devices are turned off; the user can turn them on in \
+     Chasm's Settings under Devices, or with `devices.enabled: true` in its config.yaml (`chasm config path` shows where it is)";
 
 fn problem(p: &DeviceProblem) -> String {
-    if p.hint.is_empty() {
-        p.message.clone()
-    } else {
-        format!("{}. {}", p.message, p.hint)
-    }
+    let start_over = "If opening it again doesn't help, `chasm device close --delete` deletes the \
+                      device with its apps and data, and the next open makes a new one";
+    let parts = [
+        p.message.as_str(),
+        p.detail.trim_end_matches('.'),
+        &p.hint,
+        if p.start_over { start_over } else { "" },
+    ];
+    parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(". ")
 }
 
 fn queued(position: u32, wait: &DeviceWait) -> String {
@@ -515,10 +533,25 @@ fn gigabytes(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / f64::from(1 << 30))
 }
 
+/// What an agent is told in place of the guide where there are no devices.
+pub fn no_guide() -> String {
+    if turned_off() == ON_SERVER {
+        return format!("`chasm device` is refused here: {ON_SERVER}.");
+    }
+    "Worktrees have no iOS Simulators of their own here: devices are turned off. `chasm device` \
+     is refused. Only the user turns them on, in Chasm's Settings under Devices or with \
+     `devices.enabled: true` in its config.yaml."
+        .to_owned()
+}
+
 fn list(snapshot: &DevicesSnapshot) -> String {
+    if !snapshot.enabled && turned_off() == ON_SERVER {
+        return "A server has no devices. They are of the machine Chasm runs on.".to_owned();
+    }
     if !snapshot.enabled {
         let mut lines = vec![
-            "Devices are turned off. Set `devices.enabled: true` in Chasm's config.yaml."
+            "Devices are turned off. Turn them on in Chasm's Settings under Devices, or with \
+             `devices.enabled: true` in its config.yaml."
                 .to_owned(),
         ];
         if !snapshot.devices.is_empty() || !snapshot.bases.is_empty() {

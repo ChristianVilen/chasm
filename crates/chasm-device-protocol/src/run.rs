@@ -59,6 +59,10 @@ pub struct Intent {
     /// entered earlier is on its screen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
+    /// Every shim of the run starts with the device locked, until chasmd says
+    /// otherwise. See [`crate::Request::Lock`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     /// Whose device it is, for finding the run once the device is gone.
     #[serde(default)]
     pub about: About,

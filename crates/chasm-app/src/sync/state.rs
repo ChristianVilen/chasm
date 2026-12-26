@@ -308,8 +308,8 @@ impl SyncState {
         }
     }
 
-    /// Whether actions may be sent: connected, every view but jobs current, and
-    /// chasmd done recovering. Otherwise the UI is read-only.
+    /// Whether actions may be sent: connected, every view but jobs and devices
+    /// current, and chasmd done recovering. Otherwise the UI is read-only.
     pub fn can_act(&self) -> bool {
         !self.explicitly_disconnected
             && self.identity_mismatch.is_none()
@@ -318,12 +318,14 @@ impl SyncState {
             && self
                 .store
                 .handles()
-                // Jobs, sampled on their own schedule, and the user's
-                // status bar items hold no action up.
+                // Jobs, sampled on their own schedule, the user's status bar
+                // items, and devices, which few actions are about, hold none
+                // up.
                 .all(|h| {
-                    self.store.get(h).is_some_and(|t| {
-                        t.is_current() || matches!(t.topic, Topic::Jobs {} | Topic::StatusBar {})
-                    })
+                    let apart = |t: &Topic| {
+                        matches!(t, Topic::Jobs {} | Topic::StatusBar {} | Topic::Devices {})
+                    };
+                    (self.store.get(h)).is_some_and(|t| t.is_current() || apart(&t.topic))
                 })
     }
 

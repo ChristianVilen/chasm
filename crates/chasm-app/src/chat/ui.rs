@@ -113,6 +113,23 @@ pub fn button(
         .when(!enabled, |b| b.opacity(0.5))
 }
 
+/// A [`button`] of 22 px, for a line or a card with little room.
+pub fn small_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    tone: Tone,
+    enabled: bool,
+) -> Stateful<Div> {
+    let id = id.into();
+    let shown = id.clone();
+    button(id.clone(), label, tone, enabled)
+        .h(style::height::H22)
+        .px(style::space::S8)
+        .relative()
+        .debug_selector(move || shown.to_string())
+        .children(maybe_target(|| id))
+}
+
 /// A square button of a toolbar that is only an icon, dimmed and inert
 /// unless `enabled`.
 pub fn icon_button(id: &'static str, glyph: Icon, enabled: bool) -> Stateful<Div> {
@@ -217,6 +234,21 @@ pub fn change_counts<T: std::fmt::Display>(
         .gap(gap)
         .child(figure(format!("+{added}"), style::run()))
         .child(figure(format!("−{removed}"), style::fail()))
+}
+
+/// A status dot with a soft halo.
+pub fn halo_dot(color: Rgba) -> Div {
+    div()
+        .flex_none()
+        .size(style::space::S8)
+        .rounded_full()
+        .bg(color)
+        .shadow(vec![chasm_ui::shadow(
+            style::alpha(color, 0.22).into(),
+            0.,
+            0.,
+            3.,
+        )])
 }
 
 /// A turning ring (`.st.running`), `size` square.

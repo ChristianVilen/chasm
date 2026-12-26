@@ -28,8 +28,12 @@ pub(crate) fn thousands(n: u64) -> String {
     out
 }
 
-/// `text` with its first letter a capital.
+/// `text` with its first letter a capital. A name that goes on with a capital,
+/// such as iPhone, stays as it is spelled.
 pub(crate) fn capitalised(text: &str) -> String {
+    if text.chars().nth(1).is_some_and(char::is_uppercase) {
+        return text.to_owned();
+    }
     let mut chars = text.chars();
     (chars.next().into_iter())
         .flat_map(char::to_uppercase)
@@ -68,6 +72,17 @@ pub(crate) fn bytes(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_keeps_its_spelling_at_the_start_of_a_sentence() {
+        assert_eq!(capitalised("iPhone 17 is closed"), "iPhone 17 is closed");
+        assert_eq!(
+            capitalised("all simulators stopped"),
+            "All simulators stopped"
+        );
+        assert_eq!(capitalised("a device"), "A device");
+        assert_eq!(capitalised(""), "");
+    }
 
     #[test]
     fn thousands_are_set_apart() {

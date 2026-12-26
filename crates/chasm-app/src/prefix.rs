@@ -334,6 +334,13 @@ pub enum Cmd {
     /// Signs the project's local pages out: deletes their cookies and site
     /// data.
     ClearBrowserData,
+    /// Shows or hides the selected worktree's device, starting one that is
+    /// off. Hiding it leaves it running.
+    ToggleDevice,
+    /// Shuts the selected worktree's device down.
+    CloseDevice,
+    /// Lists the kinds of devices to open one.
+    ChooseDevice,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     Script(usize),

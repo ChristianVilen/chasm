@@ -214,6 +214,7 @@ impl Core {
                     }
                 })
                 .collect(),
+            projects: self.builds.for_devices(),
             unrecorded: st.unrecorded.clone(),
             installed: st.installed.clone().unwrap_or_default(),
             looked: st.installed.is_some(),

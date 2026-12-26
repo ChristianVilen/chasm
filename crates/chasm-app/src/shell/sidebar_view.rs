@@ -96,6 +96,8 @@ pub(super) struct SidebarInputs {
     /// The merges that landed lately, by the worktree of the branch they
     /// landed on.
     pub landed: std::collections::HashMap<WorktreeRef, sidebar::merge::LandedCount>,
+    /// The devices that run or are about to, by worktree.
+    pub devices: std::collections::HashMap<WorktreeRef, (super::DeviceMark, gpui::SharedString)>,
     /// Motion is reduced.
     pub still: bool,
     pub order: SidebarOrder,
@@ -909,6 +911,7 @@ impl Shell {
             tab_drop: self.tab_drop.clone(),
             ops: self.worktree_ops(cx),
             landed: sidebar::merge::landed(&self.model),
+            devices: self.device_marks(cx),
             still: cx.reduce_motion(),
             order: self.sidebar_order(),
             icons: self.project_icons.shown(),
@@ -1363,6 +1366,7 @@ impl Rows {
             tab_drop: inputs.tab_drop.as_ref(),
             ops: &inputs.ops,
             landed: &inputs.landed,
+            devices: &inputs.devices,
             still: inputs.still,
             by_activity: inputs.order.sort == SidebarSort::Activity,
             icons: inputs.icons.as_ref(),

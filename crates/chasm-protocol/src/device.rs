@@ -10,7 +10,7 @@
 use chasm_model::SessionId;
 use serde::{Deserialize, Serialize};
 
-use crate::WorktreeRef;
+use crate::{ProjectId, WorktreeRef};
 
 /// The minutes after which a device that nobody uses or shows closes.
 pub const DEVICE_UNUSED_MINS: u32 = 10;
@@ -38,6 +38,10 @@ pub struct DevicesSnapshot {
     /// chasmd knows what is installed, if anything.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub looked: bool,
+    /// The projects that are for devices, as far as chasmd has looked: what
+    /// they build runs on one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<ProjectId>,
     /// Simulators in Chasm's device set that no record of chasmd's names.
     /// It never touches them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -201,6 +205,10 @@ pub struct DeviceRun {
     /// The agent that waits for the user to hand control over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<DeviceAsk>,
+    /// Its screen can be shown, and nobody can use it yet: chasmd is still
+    /// starting or checking the device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// An agent asked for control the user has. Handing it over answers it, as
@@ -277,6 +285,10 @@ pub struct DeviceProblem {
     /// What a tool said of it, for whoever looks into it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// Another device in place of the worktree's may do where this one
+    /// failed: [`DeviceCommand::Close`] with `delete`, then `Open`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_over: bool,
 }
 
 /// A request about devices. Those that wait, such as an install, are

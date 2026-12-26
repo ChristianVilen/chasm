@@ -420,6 +420,15 @@ impl Backend for FakeDevice {
 
     fn tree(&self, _offscreen: bool) -> Result<UiTree, BackendError> {
         self.world.running()?;
+        if self
+            .world
+            .script
+            .bare_while
+            .as_ref()
+            .is_some_and(|f| f.exists())
+        {
+            return Ok(UiTree::default());
+        }
         let screen = lock(&self.world.state).screen.clone();
         let app = self.world.script.apps.get(&screen);
         let tree = UiTree {

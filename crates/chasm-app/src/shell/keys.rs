@@ -220,6 +220,9 @@ fn needs_panes(cmd: Cmd) -> bool {
                 | Cmd::ToggleBrowser
                 | Cmd::ToggleBrowserNotes
                 | Cmd::MaximiseBrowser
+                | Cmd::ToggleDevice
+                | Cmd::CloseDevice
+                | Cmd::ChooseDevice
         )
 }
 
@@ -304,6 +307,13 @@ impl Shell {
                         .is_some_and(|v| v.focus_handle(cx).contains_focused(window, cx)) =>
             {
                 return self.close_changes(cx);
+            }
+            // So is a device.
+            Cmd::ClosePane
+                if self.device_has_keys(window, cx)
+                    || self.beside_maximised() && self.device_shown(cx) =>
+            {
+                return self.hide_shown_device(window, cx);
             }
             // So is the browser when it has the keys or covers the tabs,
             // rather than the chat's pane.
@@ -397,6 +407,14 @@ impl Shell {
             Cmd::ToggleBrowser => return self.toggle_browser(window, cx),
             Cmd::ClearBrowserData => return self.clear_browser_data(cx),
             Cmd::MaximiseBrowser => return self.maximise_beside(None, window, cx),
+            Cmd::ToggleDevice => return self.toggle_device(window, cx),
+            Cmd::CloseDevice => {
+                if let Some(worktree) = self.selected_worktree() {
+                    self.shut_device(&worktree, cx);
+                }
+                return;
+            }
+            Cmd::ChooseDevice => return self.open_palette(Some(List::Devices), window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
             Cmd::CommandPalette => return self.open_palette(None, window, cx),
@@ -1644,7 +1662,7 @@ impl Shell {
         self.page_open() || self.tabs_covered()
     }
 
-    /// Whether the changes panel or a browser covers the tabs.
+    /// Whether the changes panel, a browser or a device covers the tabs.
     pub(super) fn tabs_covered(&self) -> bool {
         self.changes_maximised() || self.beside_maximised()
     }

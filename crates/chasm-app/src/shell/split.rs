@@ -2204,6 +2204,11 @@ impl Shell {
                     })),
             )
         });
+        let top = top.children(
+            (chat.is_some() && !terse)
+                .then(|| self.device_button(id, cx))
+                .flatten(),
+        );
         let top = top
             .children(self.hub.read(cx).state().offline().then(read_only))
             .child(self.controls(at, None, terse, cx));

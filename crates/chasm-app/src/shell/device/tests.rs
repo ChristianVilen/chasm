@@ -1,0 +1,863 @@
+//! The pane against a shim over a scripted device, and against one that
+//! comes and goes.
+
+use std::io::BufReader;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use chasm_core::channel::Channel;
+use chasm_core::ipc::{IpcListener, IpcStream};
+use chasm_device_protocol::journal::{Cursor, Entry, Item, JournalReader};
+use chasm_device_protocol::run::{BackendIntent, Intent, JOURNAL_DIR, Limits};
+use chasm_device_protocol::{
+    Edge, Event, Features, FrameService, Hello, PROTOCOL, Power, Role, Screen, Welcome, read_msg,
+    write_gated,
+};
+use chasm_device_shim::fake::Script;
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+
+use super::link::Target;
+use super::*;
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+const DEVICE: &str = "fake-1";
+const RUN: &str = "run-1";
+
+fn paths() -> ChannelPaths {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    let channel = format!("test-pane-{}-{n}", std::process::id());
+    ChannelPaths::for_channel(Channel::parse(&channel).unwrap()).unwrap()
+}
+
+/// A run of a scripted device, served by a thread of the test's.
+pub(super) struct Shim {
+    pub paths: ChannelPaths,
+    tmp: tempfile::TempDir,
+}
+
+impl Shim {
+    pub fn start() -> Self {
+        Self::serve(false, "Fake 1", [400., 800., 2.])
+    }
+
+    /// Of a device that isn't let to be used yet.
+    pub fn locked(model: &str, screen: [f32; 3]) -> Self {
+        Self::serve(true, model, screen)
+    }
+
+    fn serve(locked: bool, model: &str, [width, height, scale]: [f32; 3]) -> Self {
+        let shim = Self {
+            paths: paths(),
+            tmp: tempfile::tempdir().unwrap(),
+        };
+        let now_ms = chasm_core::clock::system_ms() as u64;
+        let script = Script {
+            wall_ms: now_ms,
+            model: model.into(),
+            system: "fakeOS 1".into(),
+            screen: Screen {
+                width,
+                height,
+                scale,
+                ..Screen::default()
+            },
+            // Nothing offers it: the tests bring their own picture.
+            frames: Some(FrameService {
+                name: "fi.zendit.chasm.test.no-frames".into(),
+                version: 1,
+            }),
+            ..Script::default()
+        };
+        let file = shim.tmp.path().join("script.json");
+        std::fs::write(&file, serde_json::to_vec(&script).unwrap()).unwrap();
+        let intent = Intent {
+            device_id: DEVICE.into(),
+            run_id: RUN.into(),
+            channel: shim.paths.channel.as_str().into(),
+            backend: BackendIntent::Fake { script: file },
+            limits: Limits::default(),
+            user_away_ms: run::user_away_ms(),
+            fresh: false,
+            locked,
+            about: run::About {
+                since_ms: now_ms,
+                ..run::About::default()
+            },
+        };
+        let dir = run::create(&shim.paths, &intent).unwrap();
+        thread::spawn(move || chasm_device_shim::run(&dir, || Ok(())).unwrap());
+        shim
+    }
+
+    fn dir(&self) -> PathBuf {
+        run::run_dir(&self.paths, DEVICE, RUN).unwrap()
+    }
+
+    pub fn input(&self) -> Vec<(Actor, InputEvent)> {
+        let mut reader = JournalReader::open(&self.dir().join(JOURNAL_DIR), Cursor::Start).unwrap();
+        std::iter::from_fn(|| reader.read_next().unwrap())
+            .filter_map(|item| match item {
+                Item::Record(record) => match record.entry {
+                    Entry::Input { actor, event, .. } => Some((actor, event)),
+                    _ => None,
+                },
+                Item::Gap(gap) => panic!("{gap:?}"),
+            })
+            .collect()
+    }
+
+    /// chasmd's connection, once the shim listens.
+    pub fn daemon(&self) -> IpcStream {
+        let socket = run::socket_path(&self.paths, DEVICE, RUN).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut stream = loop {
+            match IpcStream::connect(&socket) {
+                Ok(stream) => break stream,
+                Err(e) => assert!(std::time::Instant::now() < end, "no shim: {e}"),
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let hello = Request::Hello(Hello {
+            protocol: PROTOCOL,
+            channel: self.paths.channel.as_str().into(),
+            role: Role::Daemon,
+            epoch: 1,
+            device_id: DEVICE.into(),
+            run_id: RUN.into(),
+            features: Features::EMPTY,
+        });
+        write_gated(&mut stream, Features::EMPTY, &hello).unwrap();
+        stream
+    }
+}
+
+impl Drop for Shim {
+    fn drop(&mut self) {
+        for dir in [&self.paths.data_dir, &self.paths.runtime_dir] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+pub(super) fn target() -> Target {
+    Target {
+        device_id: DEVICE.into(),
+        run_id: RUN.into(),
+    }
+}
+
+pub(super) fn mount<'a>(
+    paths: &ChannelPaths,
+    cx: &'a mut TestAppContext,
+) -> (Entity<DevicePane>, &'a mut VisualTestContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        bind_keys(cx);
+    });
+    let (pane, cx) = cx.add_window_view(|w, cx| DevicePane::new(paths.clone(), w, cx));
+    cx.simulate_resize(size(px(420.), px(760.)));
+    pane.update(cx, |pane, cx| {
+        pane.set_shown(true, cx);
+        pane.set_lease(Lease::Running(target()), cx);
+    });
+    (pane, cx)
+}
+
+/// Waits for threads of the link's and the shim's.
+pub(super) fn wait(
+    what: &str,
+    cx: &mut VisualTestContext,
+    mut ready: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        cx.run_until_parked();
+        if ready(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Gives the pane a picture once it is connected, of a device that is
+/// recorded.
+pub(super) fn go_live(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) {
+    // The shim's word that it is watched is the last until something is done,
+    // and has a state that would take the place of this one.
+    wait("connection", cx, |cx| {
+        pane.read_with(cx, |p, _| {
+            p.connection == Connection::Up && p.state.as_ref().is_some_and(|s| s.watched)
+        })
+    });
+    pane.update(cx, |p, cx| {
+        p.frames.fake(800, 1600);
+        p.state.as_mut().unwrap().recording = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |p, _| assert_eq!(p.phase(), Phase::Live));
+}
+
+fn control(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> Option<Actor> {
+    pane.read_with(cx, |p, _| p.control().cloned())
+}
+
+#[gpui::test]
+fn the_user_s_touches_and_keys_reach_the_device(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let placed = pane.read_with(cx, |p, _| p.placed.get().unwrap());
+    assert_eq!((placed.shape.width, placed.shape.height), (400., 800.));
+
+    let at = placed.to_window(DevicePoint::new(100., 200.));
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    // Off the pane, the finger stays at the screen's edge.
+    cx.simulate_mouse_move(point(px(2000.), at.y), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(px(2000.), at.y), MouseButton::Left, Modifiers::none());
+    wait("control", cx, |cx| control(&pane, cx) == Some(Actor::User));
+
+    cx.simulate_keystrokes("h alt-shift-x enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.simulate_keystrokes("cmd-a");
+    // ⌘ comes up last.
+    let command_up = InputEvent::Key {
+        usage: 0xe3,
+        phase: Press::Up,
+    };
+    wait("keys", cx, |_| {
+        shim.input().last().is_some_and(|(_, e)| *e == command_up)
+    });
+    let input = shim.input();
+    assert!(input.iter().all(|(actor, _)| *actor == Actor::User));
+    let touches: Vec<_> = (input.iter())
+        .filter_map(|(_, event)| match event {
+            InputEvent::Touch { phase, at, .. } => Some((*phase, at.x.round(), at.y.round())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        touches,
+        [
+            (TouchPhase::Down, 100., 200.),
+            (TouchPhase::Move, 400., 200.),
+            (TouchPhase::Up, 400., 200.),
+        ]
+    );
+    let usages: Vec<_> = (input.iter())
+        .filter_map(|(_, event)| match event {
+            InputEvent::Key { usage, phase } => Some((*usage, *phase == Press::Down)),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        (0x28, true),
+        (0x28, false),
+        (0xe3, true),
+        (0x04, true),
+        (0x04, false),
+        (0xe3, false),
+    ];
+    assert_eq!(usages, expected);
+
+    pane.update(cx, |p, cx| p.hand_back(cx));
+    wait("release", cx, |cx| control(&pane, cx).is_none());
+}
+
+#[gpui::test]
+fn a_held_key_is_let_go_of_as_command_goes_down(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    cx.update(|window, cx| {
+        let focus = pane.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    // macOS tells nothing of the key coming up before ⌘ does.
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("backspace").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_modifiers_change(Modifiers::command());
+    cx.simulate_modifiers_change(Modifiers::none());
+    wait("keys", cx, |_| shim.input().len() == 2);
+    let backspace = |phase| InputEvent::Key { usage: 0x2a, phase };
+    let events = shim.input().into_iter().map(|(_, event)| event);
+    let expected = [Press::Down, Press::Up].map(backspace);
+    assert!(events.eq(expected));
+}
+
+#[gpui::test]
+fn composed_text_waits_until_it_is_done(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    cx.update(|window, cx| {
+        let focus = pane.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    let mut input = text::DeviceInput {
+        pane: pane.downgrade(),
+        at: Default::default(),
+    };
+    use gpui::InputHandler as _;
+    cx.update(|w, cx| input.replace_and_mark_text_in_range(None, "´", None, w, cx));
+    // The input method has the keys meanwhile.
+    cx.simulate_keystrokes("backspace");
+    assert!(pane.read_with(cx, |p, _| p.preedit.is_some()));
+    assert_eq!(shim.input(), []);
+    cx.update(|w, cx| input.replace_text_in_range(None, "é", w, cx));
+    assert!(pane.read_with(cx, |p, _| p.preedit.is_none()));
+    wait("text", cx, |cx| control(&pane, cx) == Some(Actor::User));
+}
+
+/// It goes in the frame after focus did, with none asked for by an animation.
+#[gpui::test]
+fn composed_text_goes_once_focus_leaves(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let elsewhere = cx.update(|window, cx| {
+        window.activate_window();
+        let focus = pane.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        cx.focus_handle()
+    });
+    cx.run_until_parked();
+    let mut input = text::DeviceInput {
+        pane: pane.downgrade(),
+        at: Default::default(),
+    };
+    use gpui::InputHandler as _;
+    cx.update(|w, cx| input.replace_and_mark_text_in_range(None, "´", None, w, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("device-composing").is_some());
+    cx.update(|window, cx| window.focus(&elsewhere, cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, _| p.preedit.is_none()));
+    assert!(cx.debug_bounds("device-composing").is_none(), "still drawn");
+}
+
+#[gpui::test]
+fn a_hidden_pane_lifts_its_fingers_and_tells_the_shim(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let watched = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |p, _| p.state.as_ref().is_some_and(|s| s.watched))
+    };
+    wait("viewer", cx, watched);
+    let placed = pane.read_with(cx, |p, _| p.placed.get().unwrap());
+    cx.simulate_mouse_down(placed.screen.center(), MouseButton::Left, Modifiers::none());
+    pane.update(cx, |p, cx| p.set_shown(false, cx));
+    wait("hidden pane", cx, |cx| !watched(cx));
+    let phases: Vec<_> = (shim.input().into_iter())
+        .filter_map(|(_, event)| match event {
+            InputEvent::Touch { phase, .. } => Some(phase),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(phases, [TouchPhase::Down, TouchPhase::Cancel]);
+    pane.update(cx, |p, cx| p.set_shown(true, cx));
+    wait("viewer", cx, watched);
+}
+
+#[gpui::test]
+fn an_agent_s_touches_are_marked_until_the_user_takes_over(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let agent = Actor::Agent {
+        session: "s1".into(),
+        turn: None,
+    };
+    let mut daemon = shim.daemon();
+    let touch = Request::Input {
+        actor: agent.clone(),
+        event: InputEvent::Touch {
+            finger: 0,
+            phase: TouchPhase::Down,
+            at: DevicePoint::new(30., 40.),
+            edge: None,
+        },
+    };
+    write_gated(&mut daemon, Features::EMPTY, &touch).unwrap();
+    wait("mark", cx, |cx| {
+        pane.read_with(cx, |p, _| p.marks.contains_key(&0))
+    });
+    pane.read_with(cx, |p, _| {
+        assert_eq!(p.marks[&0].at, DevicePoint::new(30., 40.));
+        assert_eq!(p.marks[&0].lifted, None);
+    });
+    wait("control", cx, |cx| {
+        control(&pane, cx).as_ref() == Some(&agent)
+    });
+    pane.read_with(cx, |p, _| assert_eq!(p.controlling_session(), Some("s1")));
+
+    let placed = pane.read_with(cx, |p, _| p.placed.get().unwrap());
+    cx.simulate_mouse_down(placed.screen.center(), MouseButton::Left, Modifiers::none());
+    wait("takeover", cx, |cx| control(&pane, cx) == Some(Actor::User));
+    cx.simulate_mouse_up(placed.screen.center(), MouseButton::Left, Modifiers::none());
+    // The shim lifted the agent's finger.
+    wait("lift", cx, |cx| {
+        pane.read_with(cx, |p, _| {
+            p.marks.get(&0).is_none_or(|m| m.lifted.is_some())
+        })
+    });
+}
+
+#[gpui::test]
+fn a_screenshot_goes_to_the_chat_whatever_becomes_of_its_file(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let attached = Rc::new(Cell::new(None));
+    let heard = attached.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&pane, move |_, event: &DeviceEvent, _| match event {
+            DeviceEvent::Attach(_, png, name) => heard.set(Some(Ok((png.clone(), name.clone())))),
+            DeviceEvent::Failed(why) => heard.set(Some(Err(why.clone()))),
+            _ => {}
+        })
+        .detach()
+    });
+    let answer = |cx: &mut VisualTestContext| {
+        let mut heard = None;
+        wait("screenshot", cx, |_| {
+            heard = attached.take();
+            heard.is_some()
+        });
+        heard.unwrap()
+    };
+    pane.update(cx, |p, cx| p.screenshot(Shot::Attach(None), cx));
+    let (png, name) = answer(cx).unwrap();
+    let media = shim.dir().join(run::MEDIA_DIR);
+    assert_eq!(std::fs::read(media.join(&name)).unwrap(), png);
+
+    // Once it is heard of, the file may go.
+    pane.update(cx, |p, cx| {
+        p.shots.insert(77, Shot::Attach(None));
+        p.shot(77, &name, cx);
+    });
+    std::fs::remove_file(media.join(&name)).unwrap();
+    assert_eq!(answer(cx).unwrap().0, png);
+
+    // One already gone is told without its path or the system's error.
+    pane.update(cx, |p, cx| {
+        p.shots.insert(78, Shot::Attach(None));
+        p.shot(78, &name, cx);
+    });
+    assert_eq!(answer(cx).unwrap_err(), SHOT_LOST);
+}
+
+#[gpui::test]
+fn a_screenshot_is_for_the_chat_it_was_taken_in(cx: &mut TestAppContext) {
+    let chat = |n: u8| format!("{n:026}").parse::<SessionId>().ok();
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    pane.update(cx, |p, _| p.chat = chat(1));
+    let heard = Rc::new(Cell::new(None));
+    let to = heard.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&pane, move |_, event: &DeviceEvent, _| {
+            if let DeviceEvent::Attach(chat, ..) = event {
+                to.set(Some(*chat));
+            }
+        })
+        .detach()
+    });
+    // The user goes to another before the device answers.
+    pane.update(cx, |p, cx| {
+        p.screenshot(Shot::Attach(p.chat), cx);
+        p.chat = chat(2);
+    });
+    wait("screenshot", cx, |_| heard.get().is_some());
+    assert_eq!(heard.get(), Some(chat(1)));
+}
+
+#[gpui::test]
+fn the_end_of_the_run_is_said(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    write_gated(&mut shim.daemon(), Features::EMPTY, &Request::Shutdown {}).unwrap();
+    wait("end", cx, |cx| {
+        pane.read_with(cx, |p, _| matches!(p.phase(), Phase::Ended { .. }))
+    });
+}
+
+/// Accepts a viewer as a shim does.
+fn welcome(listener: &IpcListener, instance: u32) -> BufReader<IpcStream> {
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let hello = read_msg::<Request>(&mut reader).unwrap().unwrap();
+    assert!(matches!(hello, Request::Hello(_)));
+    let welcome = Event::Welcome(Box::new(Welcome {
+        protocol: PROTOCOL,
+        build_id: "test".into(),
+        device_id: DEVICE.into(),
+        run_id: RUN.into(),
+        instance,
+        features: Features::ALL,
+        next_seq: 7,
+        state: DeviceState {
+            power: Power::On,
+            capabilities: Capabilities {
+                frames: Availability::Available,
+                touch: Availability::Available,
+                ..Capabilities::default()
+            },
+            watched: true,
+            ..DeviceState::default()
+        },
+    }));
+    write_gated(&mut stream, Features::ALL, &welcome).unwrap();
+    reader
+}
+
+#[gpui::test]
+fn a_restarted_shim_is_found_and_gets_nothing_meant_for_the_last(cx: &mut TestAppContext) {
+    let paths = paths();
+    let tmp = Shim {
+        paths: paths.clone(),
+        tmp: tempfile::tempdir().unwrap(),
+    };
+    let socket = run::socket_path(&paths, DEVICE, RUN).unwrap();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = IpcListener::bind(&socket).unwrap();
+    let (pane, cx) = mount(&paths, cx);
+    let first = welcome(&listener, 1);
+    go_live(&pane, cx);
+    let placed = pane.read_with(cx, |p, _| p.placed.get().unwrap());
+    cx.simulate_mouse_down(placed.screen.center(), MouseButton::Left, Modifiers::none());
+
+    drop(first);
+    drop(listener);
+    std::fs::remove_file(&socket).unwrap();
+    wait("loss", cx, |cx| {
+        pane.read_with(cx, |p, _| p.phase() == Phase::Stale)
+    });
+    // The picture and the outline stay, and input goes nowhere.
+    assert_eq!(pane.read_with(cx, |p, _| p.placed.get()), Some(placed));
+    assert!(pane.read_with(cx, |p, _| p.frames.size().is_some()));
+    cx.simulate_mouse_up(placed.screen.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(placed.screen.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(placed.screen.center(), MouseButton::Left, Modifiers::none());
+
+    let listener = IpcListener::bind(&socket).unwrap();
+    let mut second = welcome(&listener, 2);
+    let first = read_msg::<Request>(&mut second).unwrap().unwrap();
+    assert_eq!(first, Request::Show { visible: true });
+    let tail = read_msg::<Request>(&mut second).unwrap().unwrap();
+    assert!(matches!(
+        tail,
+        Request::Tail {
+            from: Cursor::Seq(7),
+            ..
+        }
+    ));
+    go_live(&pane, cx);
+    // A swipe from beyond the lower edge starts there.
+    let below = placed.screen.bottom_center() + point(px(0.), px(4.));
+    cx.simulate_mouse_down(below, MouseButton::Left, Modifiers::none());
+    let next = read_msg::<Request>(&mut second).unwrap().unwrap();
+    assert!(matches!(
+        next,
+        Request::Input {
+            event: InputEvent::Touch {
+                phase: TouchPhase::Down,
+                edge: Some(Edge::Bottom),
+                ..
+            },
+            ..
+        }
+    ));
+    drop(tmp);
+}
+
+#[gpui::test]
+fn the_user_answers_an_agent_that_asks_for_control(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let ask = chasm_protocol::DeviceAsk {
+        session: "01JEB6Q9X1Y2Z3A4B5C6D7E8G0".parse().unwrap(),
+        why: "check the banner".into(),
+        since_ms: 1,
+    };
+    pane.update(cx, |p, cx| {
+        p.told.ask = Some(ask);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // There is nothing to answer before the user has control.
+    assert!(cx.debug_bounds("device-keep").is_none());
+    let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
+    cx.simulate_click(screen.center(), Modifiers::none());
+    wait("control", cx, |cx| control(&pane, cx) == Some(Actor::User));
+
+    let declined = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = declined.clone();
+    let _heard = cx.update(|_, cx| {
+        cx.subscribe(&pane, move |_, event, _| {
+            if *event == super::DeviceEvent::Decline {
+                count.set(count.get() + 1)
+            }
+        })
+    });
+    let click = |id, cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+    };
+    click("device-keep", cx);
+    assert_eq!(declined.get(), 1);
+    assert_eq!(control(&pane, cx), Some(Actor::User));
+    click("device-hand-over", cx);
+    wait("release", cx, |cx| control(&pane, cx).is_none());
+    assert_eq!(declined.get(), 1);
+}
+
+/// A pane whose user has control.
+fn controlled<'a>(
+    shim: &Shim,
+    cx: &'a mut TestAppContext,
+) -> (Entity<DevicePane>, &'a mut VisualTestContext) {
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
+    cx.simulate_click(screen.center(), Modifiers::none());
+    wait("control", cx, |cx| control(&pane, cx) == Some(Actor::User));
+    // The click is over once the finger is up.
+    let up = |(_, event): &(Actor, InputEvent)| {
+        matches!(
+            event,
+            InputEvent::Touch {
+                phase: TouchPhase::Up,
+                ..
+            }
+        )
+    };
+    wait("the finger to lift", cx, |_| shim.input().iter().any(up));
+    (pane, cx)
+}
+
+/// What an agent asks for control with.
+pub(super) fn asked() -> chasm_protocol::DeviceAsk {
+    chasm_protocol::DeviceAsk {
+        session: "01JEB6Q9X1Y2Z3A4B5C6D7E8G0".parse().unwrap(),
+        why: "check the banner that comes after signing in".into(),
+        since_ms: 1,
+    }
+}
+
+#[gpui::test]
+fn an_agent_that_asks_neither_moves_nor_covers_the_device(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = controlled(&shim, cx);
+    for width in [280., 340., 420.] {
+        cx.simulate_resize(size(px(width), px(760.)));
+        let set = |ask: Option<chasm_protocol::DeviceAsk>, cx: &mut VisualTestContext| {
+            pane.update(cx, |p, cx| {
+                p.told.ask = ask;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
+            (screen, cx.debug_bounds("device-strip").unwrap())
+        };
+        let before = set(None, cx);
+        assert!(cx.debug_bounds("device-ask").is_none());
+        assert_eq!(set(Some(asked()), cx), before, "{width}");
+        // All of it is in the line, whole.
+        for id in ["device-ask", "device-keep", "device-hand-over"] {
+            let part = cx.debug_bounds(id).unwrap();
+            assert_eq!(before.1.intersect(&part), part, "{id}, {width}");
+            assert!(part.size.width > px(20.), "{id}, {width}");
+        }
+        assert!(cx.debug_bounds("device-hand-back").is_none());
+        assert_eq!(set(None, cx), before, "{width}");
+    }
+}
+
+#[gpui::test]
+fn who_asks_is_said_in_words_that_fit_whole(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = controlled(&shim, cx);
+    let [short, long] = ["Quay", "Rewrite the onboarding flow for the new app"];
+    let agent = "Agent asks for control";
+    let brief = "Asks for control";
+    for (width, name, says, reason) in [
+        (900., short, "Quay asks for control", true),
+        (900., long, &*format!("{long} asks for control"), true),
+        (420., short, "Quay asks for control", false),
+        (420., long, agent, false),
+        (385., long, agent, false),
+        (340., long, agent, false),
+        (300., long, brief, false),
+        // The font of tests is a wide one.
+        (280., short, brief, false),
+        (240., long, "Asks", false),
+    ] {
+        cx.simulate_resize(size(px(width), px(760.)));
+        pane.update(cx, |p, cx| {
+            p.asks = Some(name.into());
+            p.told.ask = Some(asked());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let line = cx.debug_bounds("device-ask").unwrap();
+        // Selectors are looked up by static strings.
+        let says: &'static str = says.to_owned().leak();
+        let words = cx.debug_bounds(says);
+        let words = words.unwrap_or_else(|| panic!("{says:?} at {width}"));
+        assert_eq!(line.intersect(&words), words, "{says:?} at {width}");
+        let why = cx.debug_bounds("device-ask-why");
+        assert_eq!(why.is_some(), reason, "{name:?} at {width}");
+    }
+}
+
+#[gpui::test]
+fn the_key_answers_an_agent_that_asks(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = controlled(&shim, cx);
+    for width in [420., 280.] {
+        cx.simulate_resize(size(px(width), px(760.)));
+        pane.update(cx, |p, cx| {
+            p.told.ask = Some(asked());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("device-ask").is_some());
+    }
+    cx.simulate_keystrokes("shift-escape");
+    wait("no control", cx, |cx| control(&pane, cx).is_none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("device-ask").is_none());
+}
+
+#[gpui::test]
+fn what_is_said_of_an_agent_stays_between_its_actions(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let places = [false, true].map(|acts| {
+        pane.update(cx, |p, cx| {
+            let state = p.state.as_mut().unwrap();
+            let actor = Actor::Agent {
+                session: "s1".into(),
+                turn: None,
+            };
+            state.control = Some(actor);
+            state.acting = acts;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.debug_bounds("device-take-over").unwrap()
+    });
+    assert_eq!(places[0], places[1]);
+}
+
+#[gpui::test]
+fn a_locked_device_says_so_and_a_click_wakes_it(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = controlled(&shim, cx);
+    let says = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("device-locked").is_some()
+    };
+    assert!(!says(cx));
+    let touches = |shim: &Shim| {
+        let touch = |(_, event): &(Actor, InputEvent)| matches!(event, InputEvent::Touch { .. });
+        shim.input().iter().filter(|i| touch(i)).count()
+    };
+    let before = touches(&shim);
+    let side_button = |cx: &mut VisualTestContext| {
+        // The button pressed before it is let go of.
+        cx.executor().advance_clock(PRESS);
+        cx.run_until_parked();
+        pane.update(cx, |p, cx| p.press_button(Button::Lock, cx));
+    };
+    side_button(cx);
+    wait("lock", cx, says);
+
+    // The click goes to the button that wakes it, and not to what is there.
+    let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
+    cx.simulate_click(screen.center(), Modifiers::none());
+    wait("waking", cx, |cx| !says(cx));
+    let home = |(_, event): &(Actor, InputEvent)| {
+        matches!(
+            event,
+            InputEvent::Button {
+                button: Button::Home,
+                phase: Press::Down
+            }
+        )
+    };
+    assert_eq!(shim.input().iter().filter(|i| home(i)).count(), 1);
+    assert_eq!(touches(&shim), before);
+
+    // The side button wakes it as well.
+    for locked in [true, false] {
+        side_button(cx);
+        wait("the side button", cx, |cx| says(cx) == locked);
+    }
+}
+
+#[test]
+fn a_locked_device_is_awake_once_its_screen_moves() {
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    // Many pictures show it go dark, and then its clock moves on.
+    let sleeps = || {
+        let mut locked = Locked::new(100);
+        locked.since = start;
+        for (ms, pictures) in [
+            (16, 101),
+            (900, 140),
+            (2100, 141),
+            (60_000, 142),
+            (60_100, 144),
+        ] {
+            assert!(!locked.wakes(pictures, at(ms)), "{ms}");
+        }
+        locked
+    };
+    // Something wakes it.
+    let mut locked = sleeps();
+    let woke = (0..20).find(|n| locked.wakes(145 + n, at(70_000 + n * 16)));
+    assert!(woke.is_some());
+    // One picture a second is no wake.
+    let mut locked = sleeps();
+    assert!((0..60).all(|n| !locked.wakes(145 + n, at(70_000 + n * 1000))));
+}
+
+#[gpui::test]
+fn the_key_beside_hand_back_hands_back(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = controlled(&shim, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("device-hand-back").is_some());
+    let left = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counts = left.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&pane, move |_, event: &DeviceEvent, _| {
+            if *event == DeviceEvent::Leave {
+                counts.set(counts.get() + 1);
+            }
+        })
+        .detach()
+    });
+    cx.simulate_keystrokes("shift-escape");
+    wait("no control", cx, |cx| control(&pane, cx).is_none());
+    assert_eq!(left.get(), 1);
+}

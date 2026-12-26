@@ -83,7 +83,18 @@ struct Gate {
     held: Vec<(Held, Hold)>,
     /// The latest results, oldest first.
     results: VecDeque<(u128, ActionResult)>,
+    /// chasmd lets nobody use the device.
+    locked: bool,
     ended: bool,
+}
+
+impl Gate {
+    fn check_unlocked(&self) -> Result<(), Refused> {
+        match self.locked {
+            true => Err(Refused::new(Refusal::Busy, "the device is still starting")),
+            false => Ok(()),
+        }
+    }
 }
 
 struct Running {
@@ -151,6 +162,7 @@ impl Shim {
         journal: Journal,
         recovered: Recovered,
         media: MediaStore,
+        locked: bool,
     ) -> Self {
         let presence = Presence {
             in_control: recovered.at.control == Some(Actor::User),
@@ -162,7 +174,7 @@ impl Shim {
             clock: backend.clock(),
             backend,
             secrets: journal.secrets(),
-            clients: Clients::new(&recovered.at),
+            clients: Clients::new(&recovered.at, locked),
             journal,
             media,
             reports: Arc::default(),
@@ -173,6 +185,7 @@ impl Shim {
                 occupied: false,
                 held: Vec::new(),
                 results: recovered.actions,
+                locked,
                 ended: false,
             }),
             errors: Mutex::new(None),
@@ -327,6 +340,22 @@ impl Shim {
         self.presence(|p| p.in_control = in_control);
     }
 
+    /// Lets nobody use the device, or lets them again. Whoever has control
+    /// keeps it.
+    pub fn lock(&self, id: u64, locked: bool) -> Result<(), Refused> {
+        let mut gate = self.enter(id, true)?;
+        if gate.locked == locked {
+            return Ok(());
+        }
+        if locked {
+            self.finish_early(&mut gate, Stop::Cancelled);
+            self.lift(&mut gate, |_| true);
+        }
+        gate.locked = locked;
+        self.clients.update(|state| state.locked = locked);
+        Ok(())
+    }
+
     // Recording.
 
     /// Stops recording what happens, or goes on.
@@ -355,6 +384,7 @@ impl Shim {
     ) -> Result<(), Refused> {
         let source = Source::Client(id);
         let mut gate = self.enter(id, daemon)?;
+        gate.check_unlocked()?;
         check_control(gate.control.as_ref(), &actor)?;
         // A stray lift isn't input, so it is refused before it could take
         // control.
@@ -481,7 +511,7 @@ impl Shim {
                 .as_ref()
                 .is_some_and(|c| c.same_holder(&steps.actor)),
         };
-        if gate.ended || !may {
+        if gate.ended || gate.locked || !may {
             steps.halt.set();
             return Err(StepError::Stopped);
         }
@@ -544,6 +574,7 @@ impl Shim {
             running.waiting.push(client);
             return Ok(());
         }
+        gate.check_unlocked()?;
         // Before the check for another action, whose end wouldn't help an
         // agent that can't have control.
         check_control(gate.control.as_ref(), &act.actor)?;
@@ -694,6 +725,15 @@ impl Shim {
 
     // Reads.
 
+    /// Whether the interface may be read. chasmd reads that of a locked
+    /// device to learn when there is one, and lets no agent see it.
+    pub fn check_readable(&self, daemon: bool) -> Result<(), Refused> {
+        match daemon {
+            true => Ok(()),
+            false => lock(&self.gate).check_unlocked(),
+        }
+    }
+
     pub fn tree(&self, offscreen: bool) -> Result<UiTree, Refused> {
         let mut tree = self.backend.tree(offscreen)?;
         let _ = self.recorded(self.journal.append_tree(&tree));
@@ -704,6 +744,7 @@ impl Shim {
     }
 
     pub fn screenshot(&self) -> Result<String, Refused> {
+        lock(&self.gate).check_unlocked()?;
         let png = self.backend.screenshot()?;
         let file = self.media.add_screenshot(&png).map_err(|e| {
             Refused::new(

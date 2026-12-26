@@ -75,7 +75,7 @@ pub use export::{ExportError, Part, export};
 #[cfg(target_os = "macos")]
 pub use mach::PortError;
 #[cfg(target_os = "macos")]
-pub use mask::outline;
+pub use mask::{outline, screen};
 #[cfg(target_os = "macos")]
 pub use picture::Picture;
 #[cfg(target_os = "macos")]

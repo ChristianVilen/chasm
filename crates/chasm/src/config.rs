@@ -67,8 +67,12 @@ impl File {
     }
 }
 
-/// `devices.enabled`, as this channel's config file sets it.
+/// `devices.enabled`, as this channel's config file sets it. A server has no
+/// devices, whatever it sets.
 pub fn devices_on() -> bool {
+    if chasm_core::remote::headless() == Some(true) {
+        return false;
+    }
     let read = || {
         let config = File::locate()?.load(&ChannelPaths::current()?).config;
         Ok::<_, anyhow::Error>(config.is_some_and(|c| c.devices.enabled))

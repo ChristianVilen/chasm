@@ -230,6 +230,8 @@ pub(super) struct Run {
     used_ms: AtomicI64,
     /// chasmd stops following it. The run goes on.
     left: AtomicBool,
+    /// It began with this start of the device, which nobody has used yet.
+    unused: AtomicBool,
     /// It is being ended: no shim is started for it anymore.
     ending: AtomicBool,
     /// What agents were shown of it, and who acts now.
@@ -244,6 +246,9 @@ struct Inner {
     /// How often the user was seen to take control.
     user_came: u64,
     stream: Option<IpcStream>,
+    /// Whether nobody may use the device yet, which each shim of the run is
+    /// told. `None` leaves it as the shim has it.
+    locked: Option<bool>,
     /// Whoever waits for an answer of the shim's, by the `req` of a read or
     /// the `id` of an act. Dropped with the connection.
     asked: HashMap<u128, mpsc::Sender<Answer>>,
@@ -251,6 +256,14 @@ struct Inner {
 }
 
 impl Inner {
+    /// Tells the shim whether the device is locked.
+    fn tell_lock(&mut self) {
+        let Some(locked) = self.locked else { return };
+        if let Some(stream) = self.stream.as_mut() {
+            let _ = write_gated(stream, Features::EMPTY, &Request::Lock { locked });
+        }
+    }
+
     fn follow(&mut self, state: DeviceState) {
         let user = Some(Actor::User);
         if state.control == user && self.state.control != user {
@@ -300,8 +313,9 @@ pub(super) fn each(
 }
 
 impl Run {
-    /// Takes the device's run up again, or starts one. `fresh`: chasmd has
-    /// just booted it.
+    /// Takes the device's run up again, or starts one, whose device is locked
+    /// until [`Run::lock`] says otherwise. `fresh`: it is off, and chasmd is
+    /// about to boot it.
     pub fn follow(
         shims: &Shims,
         device: &str,
@@ -317,6 +331,7 @@ impl Run {
         };
         let old = unfinished(&runs).into_iter().find(same);
         shims.tidy(device, old.as_deref());
+        let unused = old.is_none();
         let (id, dir) = match old {
             Some(id) => {
                 let dir = runs.join(&id);
@@ -335,6 +350,7 @@ impl Run {
                         .flatten()
                         .unwrap_or_else(run::user_away_ms),
                     fresh,
+                    locked: true,
                     about: About {
                         since_ms: now_ms().max(0) as u64,
                         ..about
@@ -355,11 +371,13 @@ impl Run {
                 state: DeviceState::default(),
                 user_came: 0,
                 stream: None,
+                locked: None,
                 asked: HashMap::new(),
                 last_req: 0,
             }),
             used_ms: AtomicI64::new(0),
             left: AtomicBool::new(false),
+            unused: AtomicBool::new(unused),
             ending: AtomicBool::new(false),
             shown: Default::default(),
             work: Default::default(),
@@ -386,6 +404,7 @@ impl Run {
                 },
             }),
             ask: None,
+            locked: inner.link == DeviceLink::Connected {} && state.locked,
         }
     }
 
@@ -400,6 +419,8 @@ impl Run {
         let inner = self.inner();
         match inner.link {
             DeviceLink::Connected {} => inner.state.control.as_ref().into(),
+            // Nobody was let in before.
+            DeviceLink::Connecting {} if self.unused.load(Ordering::SeqCst) => Holder::Nobody,
             DeviceLink::Connecting {} => Holder::Unknown,
             DeviceLink::Unavailable { .. } => Holder::Nobody,
         }
@@ -436,6 +457,23 @@ impl Run {
         }
     }
 
+    /// Whether there is anything on the screen to use, the home screen or an
+    /// app: until then iOS shows its logo, and has no interface to tell of.
+    /// `None` where nothing ever tells.
+    pub fn shows_interface(&self, until: Instant) -> Option<bool> {
+        /// For one look, so that whoever calls it off isn't kept waiting.
+        const LOOK: Duration = Duration::from_secs(2);
+        if let DeviceLink::Unavailable { .. } = self.inner().link {
+            return None;
+        }
+        let deadline = until.min(Instant::now() + LOOK);
+        let offscreen = false;
+        match self.read_by(deadline, |req| Request::Tree { req, offscreen }) {
+            Ok(Answer::Tree(tree)) => Some(tree.app.is_some() && !tree.nodes.is_empty()),
+            _ => Some(false),
+        }
+    }
+
     /// Takes a picture of the screen, a PNG file.
     pub fn screenshot(&self) -> Result<PathBuf, String> {
         match self.read(|req| Request::Screenshot { req })? {
@@ -443,6 +481,17 @@ impl Run {
             Answer::Refused(_, detail) => Err(detail),
             other => Err(format!("the device's viewer answered {other:?}")),
         }
+    }
+
+    /// Lets nobody use the device, or lets them again.
+    pub fn lock(&self, locked: bool) {
+        if !locked {
+            self.unused.store(false, Ordering::SeqCst);
+        }
+        self.set(|inner| {
+            inner.locked = Some(locked);
+            inner.tell_lock();
+        });
     }
 
     /// Gives up the control `actor` has, if it has it.
@@ -459,13 +508,20 @@ impl Run {
     }
 
     fn read(&self, request: impl FnOnce(u64) -> Request) -> Result<Answer, String> {
+        self.read_by(Instant::now() + START, request)
+    }
+
+    fn read_by(
+        &self,
+        deadline: Instant,
+        request: impl FnOnce(u64) -> Request,
+    ) -> Result<Answer, String> {
         let req = {
             let mut inner = self.inner();
             inner.last_req += 1;
             inner.last_req
         };
         let never = AtomicBool::new(false);
-        let deadline = Instant::now() + START;
         self.ask(req.into(), &request(req), deadline, &never)
             .map_err(|e| e.why)
     }
@@ -582,6 +638,15 @@ impl Run {
         }
         self.leave();
         end_unfollowed(&self.dir);
+    }
+
+    /// Ends the run, and deletes it if the device was called off before
+    /// anybody could use it: nobody looks back on that.
+    pub fn end_or_drop(&self) {
+        self.end();
+        if self.unused.load(Ordering::SeqCst) {
+            delete_run(&self.dir);
+        }
     }
 
     /// Has it look as if its shim were connected and `control` had it, or,
@@ -769,6 +834,8 @@ impl Run {
             inner.link = DeviceLink::Connected {};
             inner.follow(welcome.state);
             inner.stream = Some(write);
+            // Before anything else, which it might let through.
+            inner.tell_lock();
         });
         if self.stopped() {
             // Left meanwhile, when there was no stream to close.

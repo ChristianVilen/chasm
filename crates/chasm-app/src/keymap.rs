@@ -707,6 +707,9 @@ impl Cmd {
             "annotate-page" => AnnotatePage,
             "toggle-browser-notes" => ToggleBrowserNotes,
             "toggle-browser" => ToggleBrowser,
+            "toggle-device" => ToggleDevice,
+            "close-device" => CloseDevice,
+            "choose-device" => ChooseDevice,
             "maximise-browser" => MaximiseBrowser,
             "clear-browser-data" => ClearBrowserData,
             _ => return None,
@@ -845,6 +848,7 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
     crate::chat::rewind::init(cx);
     crate::close_project::init(cx);
     crate::rebase_busy::init(cx);
+    crate::shell::init_replace_device(cx);
     crate::prompt::init(cx);
     crate::open_folder::init(cx);
     crate::root_sheet::init(cx);

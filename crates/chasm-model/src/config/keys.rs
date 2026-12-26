@@ -366,6 +366,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "toggle-browser",
     "maximise-browser",
     "clear-browser-data",
+    "toggle-device",
+    "close-device",
+    "choose-device",
 ];
 
 /// The commands a key of `keys.composer` can name.

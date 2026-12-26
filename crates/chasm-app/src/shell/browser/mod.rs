@@ -352,6 +352,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// Hides `id`'s browser, which keeps its page.
+    pub(super) fn collapse_browser(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        self.unmaximise_beside(cx);
+        if let Some(browser) = self.browsers.get(&id) {
+            browser.update(cx, |b, _| b.collapsed = true);
+        }
+        cx.notify();
+    }
+
     /// Whether `id`'s browser is open beside its chat.
     pub(super) fn browser_open(&self, id: SessionId, cx: &App) -> bool {
         (self.browsers.get(&id)).is_some_and(|browser| !browser.read(cx).collapsed)
@@ -494,21 +503,24 @@ impl Shell {
         }
     }
 
-    /// Whether a browser covers the tabs.
+    /// Whether a browser or a device covers the tabs.
     pub(super) fn beside_maximised(&self) -> bool {
         self.beside_max.is_some()
     }
 
     /// The browser that covers the tabs.
     pub(super) fn maximised_browser(&self) -> Option<&Entity<Browser>> {
-        let Beside::Browser(id) = self.beside_max.as_ref()?.owner;
-        self.browsers.get(&id)
+        match self.beside_max.as_ref()?.owner {
+            Beside::Browser(id) => self.browsers.get(&id),
+            Beside::Device => None,
+        }
     }
 
-    /// Why `maximise-browser` can't run now: it needs an agent's chat,
+    /// Why `maximise-browser` can't run now: without a device beside what
+    /// is selected it needs an agent's chat,
     /// and a page being marked keeps its size until its note is done.
     pub(super) fn beside_maximise_blocked(&self, cx: &App) -> Option<&'static str> {
-        if self.beside_maximised() {
+        if self.beside_maximised() || self.device_shown(cx) {
             return None;
         }
         let marking = (self.browser_shown_for(cx)).is_some_and(|id| {
@@ -521,9 +533,9 @@ impl Shell {
         }
     }
 
-    /// Shows the local page over the tabs, the sidebar staying, or back
-    /// beside its chat as wide as it was; `None` toggles. It opens if
-    /// hidden.
+    /// Shows the local page or the device over the tabs, the sidebar
+    /// staying, or back beside its chat as wide as it was; `None` toggles.
+    /// The page opens if neither shows.
     pub(super) fn maximise_beside(
         &mut self,
         max: Option<bool>,
@@ -532,10 +544,18 @@ impl Shell {
     ) {
         if !max.unwrap_or(!self.beside_maximised()) {
             // What has the keys keeps them.
-            if self.beside_maximised() && !self.browser_has_keys(window, cx) {
+            if self.beside_maximised()
+                && !self.browser_has_keys(window, cx)
+                && !self.device_has_keys(window, cx)
+            {
                 self.focus_selected = true;
             }
             return self.unmaximise_beside(cx);
+        }
+        if self.device_shown(cx) {
+            self.cover_tabs(Beside::Device);
+            self.focus_device(window, cx);
+            return cx.notify();
         }
         let Some(owner) = self.browser_toggle_target(cx) else {
             return;
@@ -560,7 +580,11 @@ impl Shell {
     }
 
     /// `content` over the tabs, in place of the panes.
-    fn over_tabs(&self, content: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn over_tabs(
+        &self,
+        content: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // The pane isn't laid out under it.
         self.main_edge.set(None);
         div()
@@ -576,15 +600,15 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Puts a maximised browser back beside its chat, so what's selected
-    /// shows.
+    /// Puts a maximised browser or device back beside its chat, so what's
+    /// selected shows.
     pub(super) fn unmaximise_beside(&mut self, cx: &mut Context<Self>) {
         if self.beside_max.take().is_some() {
             cx.notify();
         }
     }
 
-    /// Puts a maximised browser back once something else is selected, or
+    /// Puts a maximised browser or device back once something else is selected, or
     /// it no longer shows. A page such as History only covers it.
     pub(super) fn settle_beside(&mut self, cx: &mut Context<Self>) {
         let Some(max) = &self.beside_max else {
@@ -702,7 +726,7 @@ impl Shell {
     }
 }
 
-/// A browser shown over the tabs.
+/// A browser or a device shown over the tabs.
 pub(super) struct Maximised {
     owner: Beside,
     /// What was selected then: it goes back once that changes.

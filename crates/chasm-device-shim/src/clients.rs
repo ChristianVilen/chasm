@@ -62,10 +62,11 @@ enum Next {
 }
 
 impl Clients {
-    pub fn new(at: &Position) -> Self {
+    pub fn new(at: &Position, locked: bool) -> Self {
         let mut state = DeviceState {
             control: at.control.clone(),
             paused: at.paused,
+            locked,
             ..DeviceState::default()
         };
         state.set_device(&at.device);

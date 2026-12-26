@@ -229,11 +229,7 @@ fn run() -> Result<ExitCode> {
     }
     if let Commands::Skill { topic } = command {
         if matches!(topic, Some(SkillTopic::Device)) && !config::devices_on() {
-            println!(
-                "Worktrees have no iOS Simulators of their own here: devices are turned off. \
-                 `chasm device` is refused. Only the user turns them on, with \
-                 `devices.enabled: true` in Chasm's config.yaml."
-            );
+            println!("{}", device::no_guide());
             return Ok(ExitCode::SUCCESS);
         }
         print!(

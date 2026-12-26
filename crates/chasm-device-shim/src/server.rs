@@ -227,7 +227,10 @@ impl Server {
                 )?;
                 self.shim.release(id, daemon, &actor)
             }
-            Request::Tree { req, offscreen } => queue(reads, Read::Tree { req, offscreen }),
+            Request::Tree { req, offscreen } => {
+                self.shim.check_readable(daemon)?;
+                queue(reads, Read::Tree { req, offscreen })
+            }
             Request::Screenshot { req } => queue(reads, Read::Screenshot { req }),
             Request::Tail { from, kinds } => {
                 self.shim.clients.follow(id, from, kinds);
@@ -236,6 +239,10 @@ impl Server {
             Request::Pause { paused } => {
                 only(!daemon, "a viewer")?;
                 self.shim.pause(id, paused)
+            }
+            Request::Lock { locked } => {
+                only(daemon, "chasmd")?;
+                self.shim.lock(id, locked)
             }
             Request::Shutdown {} => {
                 only(daemon, "chasmd")?;

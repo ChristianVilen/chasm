@@ -49,6 +49,12 @@ pub enum Request {
     /// Viewer: stop recording what happens on the device, or go on. See
     /// [`crate::journal::Entry::Paused`].
     Pause { paused: bool },
+    /// Daemon: let nobody use the device, or let them again. While it is
+    /// locked its pictures are shown, and every request that would enter,
+    /// take control or read the interface is refused as [`Refusal::Busy`],
+    /// but for the daemon's own [`Request::Tree`], which tells when there is
+    /// something to use.
+    Lock { locked: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

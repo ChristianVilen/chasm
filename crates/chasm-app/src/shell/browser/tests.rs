@@ -1915,6 +1915,109 @@ mod in_the_shell {
         assert!(!has_keys(&shell, cx));
     }
 
+    /// A device shows where the browser goes, and only beside what is in
+    /// its worktree; one of the two shows at a time.
+    #[gpui::test]
+    fn a_device_shows_in_the_browser_s_place(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        shell.update(cx, |s, _| s.window_visible = true);
+        let drive = |words: &[&str], cx: &mut VisualTestContext| {
+            let said = shell.update_in(cx, |s, w, cx| s.drive_device(words, w, cx));
+            settle(cx);
+            said.unwrap()
+        };
+        let device_shown = |cx: &mut VisualTestContext| {
+            let shown = shell.read_with(cx, |s, cx| s.device_shown(cx));
+            assert_eq!(cx.debug_bounds("device-screen").is_some(), shown);
+            shown
+        };
+        // Opening it hides the browser, which keeps its page.
+        drive(&["booting", "it"], cx);
+        assert!(device_shown(cx));
+        assert!(!shell.read_with(cx, |s, cx| s.browser_open(id(0), cx)));
+
+        // The browser asked for covers it, and hiding that shows it again.
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert!(!device_shown(cx));
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert!(device_shown(cx));
+
+        // The changes panel takes its place, as it does the browser's.
+        run(&shell, prefix::Cmd::ToggleChanges, cx);
+        assert!(!device_shown(cx));
+        run(&shell, prefix::Cmd::ToggleChanges, cx);
+        assert!(device_shown(cx));
+
+        // Its divider drags, and double clicks back.
+        let width =
+            |cx: &mut VisualTestContext| cx.debug_bounds("device-screen").unwrap().size.width;
+        let before = width(cx);
+        let grab = cx.debug_bounds("browser-divider").unwrap().center();
+        cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+        for dx in [-20., -60.] {
+            cx.simulate_mouse_move(
+                grab + point(px(dx), px(0.)),
+                MouseButton::Left,
+                Modifiers::none(),
+            );
+        }
+        cx.simulate_mouse_up(
+            grab - point(px(60.), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        settle(cx);
+        assert!((width(cx) - before - px(60.)).abs() < px(2.));
+
+        // Another worktree's chat has no device beside it.
+        shell.update(cx, |s, cx| {
+            s.loose = Some(Selection::Agent(id(7)));
+            cx.notify();
+        });
+        settle(cx);
+        assert!(!device_shown(cx));
+        shell.update(cx, |s, cx| {
+            s.loose = None;
+            cx.notify();
+        });
+        settle(cx);
+
+        // Maximised it covers the tabs, with its control strip, and goes
+        // back as wide as it was.
+        let before = width(cx);
+        for (press, over) in [("device-maximise", true), ("device-restore", false)] {
+            let at = cx.debug_bounds(press).expect("a button").center();
+            cx.simulate_click(at, Modifiers::none());
+            settle(cx);
+            assert_eq!(maximised(&shell, cx), over);
+            assert!(device_shown(cx) && cx.debug_bounds("device-strip").is_some());
+            assert_eq!(shell.read_with(cx, |s, _| s.panes_covered()), over);
+            assert!(cx.update(|w, cx| shell.read(cx).device_has_keys(w, cx)));
+        }
+        assert_eq!(width(cx), before);
+        // The browser's own command does the same, and the way back to the
+        // chat uncovers it.
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+        assert!(maximised(&shell, cx) && width(cx) > before);
+        cx.simulate_keystrokes("shift-escape");
+        settle(cx);
+        assert!(!maximised(&shell, cx) && device_shown(cx));
+
+        // With the keys it is what `close-pane` closes, and the chat has
+        // them next.
+        drive(&["focus"], cx);
+        assert!(cx.update(|w, cx| shell.read(cx).device_has_keys(w, cx)));
+        cx.simulate_keystrokes("shift-escape");
+        settle(cx);
+        assert!(!cx.update(|w, cx| shell.read(cx).device_has_keys(w, cx)));
+        assert!(device_shown(cx));
+        drive(&["focus"], cx);
+        run(&shell, prefix::Cmd::ClosePane, cx);
+        assert!(!device_shown(cx));
+        assert!(shell.read_with(cx, |s, _| s.slots.contains_key(&id(1))));
+    }
+
     /// The changes panel takes the place of the page that has the keys, and
     /// its keys go on working with a chat selected under it.
     #[gpui::test]
@@ -1936,6 +2039,47 @@ mod in_the_shell {
             });
             settle(cx);
         }
+    }
+
+    /// A device over the tabs has the keys, as the changes panel and a
+    /// browser do there, whatever had them and with whatever is selected.
+    #[gpui::test]
+    fn what_covers_the_tabs_takes_the_keys(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        shell.update(cx, |s, _| s.window_visible = true);
+        let gone = cx.update(|_, cx| cx.focus_handle());
+        let refocus = |cx: &mut VisualTestContext| {
+            // As when an overlay closes.
+            shell.update(cx, |s, cx| {
+                s.focus_selected = true;
+                cx.notify();
+            });
+            settle(cx);
+        };
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+        assert!(maximised(&shell, cx) && has_keys(&shell, cx));
+        cx.update(|w, cx| w.focus(&gone, cx));
+        settle(cx);
+        assert!(has_keys(&shell, cx));
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+
+        shell
+            .update_in(cx, |s, w, cx| s.drive_device(&["booting", "it"], w, cx))
+            .unwrap();
+        settle(cx);
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+        let device =
+            |cx: &mut VisualTestContext| cx.update(|w, cx| shell.read(cx).device_has_keys(w, cx));
+        assert!(maximised(&shell, cx) && device(cx));
+        refocus(cx);
+        assert!(device(cx));
+        focus_composer(&shell, cx);
+        refocus(cx);
+        assert!(device(cx));
+        cx.update(|w, cx| w.focus(&gone, cx));
+        settle(cx);
+        assert!(device(cx));
     }
 
     /// A page held still to mark an area keeps its size.

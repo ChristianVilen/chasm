@@ -242,6 +242,7 @@ fn open(
         journal,
         std::mem::take(recovered),
         media,
+        intent.locked,
     ))
 }
 

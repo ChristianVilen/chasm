@@ -77,7 +77,7 @@ pub(super) fn shown(
     (shell, cx)
 }
 
-fn navigate(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) {
+pub(super) fn navigate(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) {
     shell.update(cx, |shell, cx| {
         shell.show_loose(Selection::Agent(id(n)), cx)
     });

@@ -56,6 +56,26 @@ impl Failed {
     }
 }
 
+/// Waits until a device shows something to use, which it does a while after it
+/// counts as booted, and no longer than `limit`. `look` says whether it does,
+/// or `None` if that can't be known.
+pub(super) fn wait_shown(
+    limit: Duration,
+    look: impl Fn(Instant) -> Option<bool>,
+    check: impl Fn() -> Result<(), Failed>,
+) -> Result<(), Failed> {
+    const AGAIN: Duration = Duration::from_millis(100);
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        check()?;
+        if look(until) != Some(false) {
+            break;
+        }
+        thread::sleep(AGAIN);
+    }
+    check()
+}
+
 /// A start or preparation in progress, as the operations it waits for see
 /// it.
 struct Progress<'a> {
@@ -152,7 +172,14 @@ impl Core {
         if !by_outage && !ours {
             let db = self.db();
             let _ = store::release(&db, id);
-            let _ = store::set_problem(&db, Of::Device(id), failed.problem().as_ref());
+            // What is wrong may be on the simulator there is.
+            let made = store::device(&db, id).ok().flatten();
+            let made = made.is_some_and(|d| d.sim.udid.is_some());
+            let mut why = failed.problem();
+            if let Some(why) = why.as_mut().filter(|_| sick && made) {
+                why.start_over = true;
+            }
+            let _ = store::set_problem(&db, Of::Device(id), why.as_ref());
         }
         self.with_live(id, |l| l.stage = Stage::Stopping);
         self.stop(id);
@@ -201,6 +228,19 @@ impl Core {
         self.with_live(id, |l| l.udid = Some(udid.clone()));
 
         let runs = progress.did(self.sims.booted())?.contains_key(&udid);
+        // Before it boots, so that its screen can be watched from the first
+        // picture on. Nobody can use it before it is checked.
+        let old = self.state().live.get(id).and_then(|l| l.run.clone());
+        let run = match old {
+            Some(run) => run,
+            None => self.follow_run(&device, &udid, !runs)?,
+        };
+        // One that runs may be in use, which this doesn't interrupt.
+        if !runs {
+            run.lock(true);
+        }
+        self.with_live(id, |l| l.run = Some(run.clone()));
+
         progress.step(DeviceStep::Boot {})?;
         store::booted(&self.db(), Of::Device(id), Some(&self.boot))?;
         progress.did(self.sims.boot(&udid, self.t.boot, progress))?;
@@ -221,51 +261,60 @@ impl Core {
         self.sims.put_back(&udid);
 
         progress.step(DeviceStep::Connect {})?;
-        let old = self.state().live.get(id).and_then(|l| l.run.clone());
-        let run = match old {
-            Some(run) => Ok(run),
-            None => {
-                let core = Arc::downgrade(self);
-                Run::follow(
-                    &self.shims,
-                    id,
-                    self.shims.backend(&udid, self.sims.set()),
-                    !runs,
-                    About {
-                        worktree: Some(device.worktree.path.clone()),
-                        model: device.model.clone(),
-                        system: device.system.clone(),
-                        since_ms: 0,
-                    },
-                    move || {
-                        if let Some(core) = core.upgrade() {
-                            core.changed();
-                            core.settle_asks();
-                        }
-                    },
-                )
-            }
-        };
-        let run = run.map_err(|e| {
-            Failed::Problem(problem(
-                format!("cannot record the device's use: {e}"),
-                "Check that the disk isn't full",
-            ))
-        })?;
+        if !runs {
+            let look = |until| run.shows_interface(until);
+            wait_shown(self.t.shows, look, || progress.check())?;
+        }
         {
             let db = self.db();
             store::used(&db, Of::Device(id), now_ms())?;
             store::set_problem(&db, Of::Device(id), note.as_ref())?;
         }
+        // Agents are let in by the stage, which comes after.
+        run.lock(false);
         self.with_live(id, |l| {
             l.boot = boot;
-            l.run = Some(run);
             l.ready = Instant::now();
             l.measured = Instant::now();
             l.used_ms = now_ms();
             l.stage = Stage::Ready;
         });
         Ok(())
+    }
+
+    /// Takes up the run of the device whose simulator is `udid`, or starts
+    /// one. `fresh`: it is off.
+    fn follow_run(
+        self: &Arc<Self>,
+        device: &Device,
+        udid: &str,
+        fresh: bool,
+    ) -> Result<Arc<Run>, Failed> {
+        let core = Arc::downgrade(self);
+        let run = Run::follow(
+            &self.shims,
+            &device.id,
+            self.shims.backend(udid, self.sims.set()),
+            fresh,
+            About {
+                worktree: Some(device.worktree.path.clone()),
+                model: device.model.clone(),
+                system: device.system.clone(),
+                since_ms: 0,
+            },
+            move || {
+                if let Some(core) = core.upgrade() {
+                    core.changed();
+                    core.settle_asks();
+                }
+            },
+        );
+        run.map_err(|e| {
+            Failed::Problem(problem(
+                format!("cannot record the device's use: {e}"),
+                "Check that the disk isn't full",
+            ))
+        })
     }
 
     /// Refuses a device whose apps keep anything outside it, or that has to
@@ -479,7 +528,7 @@ impl Core {
         };
         // First, so that its recordings are finished.
         if let Some(run) = run {
-            run.end();
+            run.end_or_drop();
         }
         if let Some(udid) = udid {
             let result = self.shut_down_for_good(id, &udid);
@@ -591,8 +640,8 @@ fn shared(how: String) -> Failed {
 }
 
 fn base_gone() -> Failed {
-    Failed::Problem(problem(
-        "the base it was made from is gone",
-        "Close it with `chasm device close --delete` and open it again",
-    ))
+    Failed::Problem(DeviceProblem {
+        start_over: true,
+        ..problem("the base it was made from is gone", "")
+    })
 }

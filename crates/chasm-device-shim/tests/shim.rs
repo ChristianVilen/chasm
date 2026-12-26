@@ -111,6 +111,95 @@ fn a_viewer_cant_speak_for_an_agent_or_end_the_run() {
     assert_eq!(daemon.refusal().0, Refusal::NotAllowed);
 }
 
+/// Sends everything that would use or read the device, and says what each is
+/// refused as.
+fn refused(client: &mut Client, actor: &Actor, daemon: bool) -> Vec<Refusal> {
+    let mut requests = vec![
+        Request::Input {
+            actor: actor.clone(),
+            event: touch(0, TouchPhase::Down, 1.0, 1.0),
+        },
+        Request::Screenshot { req: 1 },
+    ];
+    requests.push(match daemon {
+        true => Request::Act(Box::new(tap(99, "go"))),
+        false => Request::Tree {
+            req: 2,
+            offscreen: false,
+        },
+    });
+    let mut reasons = Vec::new();
+    for request in requests {
+        client.send(&request);
+        reasons.push(client.refusal().0);
+    }
+    reasons
+}
+
+#[test]
+fn a_locked_device_is_watched_and_used_by_nobody() {
+    let mut run = Run::start_locked(script());
+    let (mut viewer, welcome) = run.connect(Role::Viewer, 0);
+    assert!(welcome.state.locked);
+    let all_busy = |reasons: Vec<Refusal>| assert!(reasons.iter().all(|r| *r == Refusal::Busy));
+    all_busy(refused(&mut viewer, &Actor::User, false));
+    // Only chasmd lets anybody in, and by saying so rather than by being there.
+    viewer.send(&Request::Lock { locked: false });
+    assert_eq!(viewer.refusal().0, Refusal::NotAllowed);
+    let (mut daemon, _) = run.connect(Role::Daemon, 1);
+    all_busy(refused(&mut daemon, &agent(), true));
+
+    // It alone sees whether there is anything to use yet.
+    daemon.send(&Request::Tree {
+        req: 3,
+        offscreen: false,
+    });
+    daemon.wait(|e| matches!(e, Event::Tree { req: 3, .. }).then_some(()));
+
+    // Nor does a shim that takes the place of a killed one.
+    daemon.send(&Request::Lock { locked: false });
+    viewer.state(|s| !s.locked);
+    run.kill();
+    run.restart();
+    let (mut viewer, welcome) = run.connect(Role::Viewer, 0);
+    assert!(welcome.state.locked);
+    all_busy(refused(&mut viewer, &Actor::User, false));
+    assert_eq!(run.touches(), []);
+
+    let (mut daemon, _) = run.connect(Role::Daemon, 2);
+    daemon.send(&Request::Lock { locked: false });
+    viewer.state(|s| !s.locked);
+    assert_eq!(daemon.act(tap(2, "go")).delivered, Delivered::All);
+}
+
+#[test]
+fn locking_a_device_stops_whatever_it_is_used_for() {
+    let hold = HoldFile::new();
+    let mut script = script();
+    script.rule(When::Tap("go".into()), [(1, What::Hold(hold.path()))]);
+    let run = Run::start(script);
+    let (mut daemon, _) = run.connect(Role::Daemon, 1);
+    let (mut viewer, _) = run.connect(Role::Viewer, 0);
+    daemon.send(&Request::Act(Box::new(tap(1, "go"))));
+    run.wait_input(1);
+    daemon.send(&Request::Lock { locked: true });
+    assert_eq!(daemon.result(1).stop, Stop::Cancelled);
+    // Fingers are lifted, the user's too.
+    daemon.send(&Request::Release { actor: agent() });
+    daemon.send(&Request::Lock { locked: false });
+    viewer.state(|s| s.control.is_none() && !s.locked);
+    viewer.input(touch(0, TouchPhase::Down, 1.0, 1.0));
+    run.wait_entries(|_| run.touches().last() == Some(&(Actor::User, TouchPhase::Down)));
+    daemon.send(&Request::Lock { locked: true });
+    run.wait_entries(|_| {
+        matches!(
+            run.touches().last(),
+            Some((Actor::User, TouchPhase::Up | TouchPhase::Cancel))
+        )
+    });
+    assert_eq!(refused(&mut daemon, &agent(), true), [Refusal::Busy; 3]);
+}
+
 #[test]
 fn an_act_settles_and_says_what_changed() {
     let mut script = script();

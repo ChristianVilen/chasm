@@ -55,6 +55,7 @@ use crate::actions::focus::FocusOp;
 use crate::icons::{Icon, icon, status_icon};
 use crate::paths::tilde;
 use crate::prefix::Cmd;
+use crate::shell::DeviceMark;
 use crate::style;
 use crate::style::Typed as _;
 use crate::titlebar;
@@ -394,6 +395,9 @@ pub struct Props<'a> {
     /// The merges that landed lately, by the worktree of the branch they
     /// landed on.
     pub landed: &'a std::collections::HashMap<WorktreeRef, merge::LandedCount>,
+    /// The devices that run or are about to, by worktree, and what their
+    /// marks say.
+    pub devices: &'a std::collections::HashMap<WorktreeRef, (DeviceMark, SharedString)>,
     /// Motion is reduced.
     pub still: bool,
     /// Sorted by activity, worktrees and tabs don't drag: their order
@@ -2423,6 +2427,19 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .children(diff)
         .children(landed)
         .children(behind.map(|(tag, _)| tag))
+        .children(cx.props.devices.get(worktree).map(|(mark, says)| {
+            let (color, says) = (mark.color(), says.clone());
+            let mark = div()
+                .id(SharedString::from(format!("device-{}", group.path)))
+                .flex_none()
+                .flex()
+                .child(icon(Icon::Device, style::icon::I12).text_color(color))
+                .tooltip_beside(move |_, cx| crate::tooltip::text(says.clone(), cx));
+            worktree_hover::controls(
+                div().flex_none().flex().child(mark),
+                &cx.props.peek.worktree,
+            )
+        }))
         .children(op.map(|op| {
             let tag = op_tag(op, worktree, cx);
             // The card tells of a merge; anything else has a tooltip.

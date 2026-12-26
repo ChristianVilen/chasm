@@ -886,6 +886,7 @@ impl Render for MultiSidebar {
                         ports: &inputs.ports,
                         server: inputs.server.as_ref(),
                         strays: &inputs.strays,
+                        devices: &inputs.devices,
                         open_key: inputs.open_key.as_deref(),
                         reveal: None,
                         drop: inputs.drop.as_ref(),

@@ -27,6 +27,7 @@ mod crash_banner;
 mod debug_info;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod device;
 mod diagnostics;
 mod dimmed;
 #[cfg(test)]
@@ -35,6 +36,10 @@ mod edit;
 mod link_diff;
 #[cfg(target_os = "linux")]
 pub(crate) use desktop::open_url;
+pub(crate) use device::{
+    DeviceMark, Kind as DeviceKind, has_devices, init_replace as init_replace_device,
+};
+use device::{ReplaceDevice, ReplaceEvent};
 pub(crate) use relaunch::{leave_answers, typed_in};
 #[cfg(test)]
 mod comments_recipient_tests;
@@ -235,6 +240,7 @@ pub(crate) fn reveal(path: &std::path::Path, cx: &App) {
 pub fn bind_static(cx: &mut App) {
     use chasm_config::QUIT_KEY as QUIT;
     browser::bind_keys(cx);
+    device::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new(QUIT, Quit, None),
         KeyBinding::new(crate::keymap::RESTART_KEY, RestartApp, None),
@@ -394,6 +400,13 @@ enum PendingSheet {
     },
     /// Asking before a merge rebases a branch under an agent at work.
     RebaseBusy(merge::BusyMerge),
+    /// Asking before the worktree's device is deleted for one of another
+    /// kind.
+    ReplaceDevice {
+        worktree: WorktreeRef,
+        old: device::Replaced,
+        new: DeviceKind,
+    },
     /// The update sheet, or What's new.
     Update(crate::updates::Mode),
     /// Asking before a link opens a folder Chasm doesn't know, `changed`
@@ -465,8 +478,10 @@ pub struct Shell {
     /// What the last window had beside a chat, until that chat shows.
     page_to_open: Option<crate::last_place::Page>,
     browser_divider: browser::Divider,
-    /// The browser shown over the tabs, if one is.
+    /// The browser or device shown over the tabs, if one is.
     beside_max: Option<browser::Maximised>,
+    /// The devices open beside chats, by worktree.
+    devices: device::Devices,
     hub: Entity<SyncHub>,
     paths: ChannelPaths,
     /// A press on the top rows' empty space, which moves the window.
@@ -968,11 +983,13 @@ impl Shell {
             cx.observe(&local_hub, |this, _, cx| this.status_items_changed(cx))
                 .detach();
         }
-        let (index, workspace, jobs) = hub.update(cx, |hub, cx| {
+        let shows_devices = is_local && device::has_devices(cx);
+        let (index, workspace, jobs, devices) = hub.update(cx, |hub, cx| {
             (
                 hub.acquire(Topic::Index {}, cx),
                 hub.acquire(Topic::Workspace {}, cx),
                 hub.acquire(Topic::Jobs {}, cx),
+                shows_devices.then(|| hub.acquire(Topic::Devices {}, cx)),
             )
         });
         // Folds changed while chasmd was away are stored once it's back.
@@ -1073,6 +1090,10 @@ impl Shell {
             this.status_items_changed(cx)
         })
         .detach();
+        if let Some(devices) = &devices {
+            cx.observe(devices.cell(), |this, _, cx| this.devices_changed(cx))
+                .detach();
+        }
         if is_local {
             // What the app is asked to open is opened in a frame.
             let queue = crate::open_links::Queue::global(cx);
@@ -1257,6 +1278,7 @@ impl Shell {
             page_to_open: None,
             browser_divider: Default::default(),
             beside_max: None,
+            devices: device::Devices::new(devices),
             closing: HashMap::new(),
             leaving: Default::default(),
             gone: Default::default(),
@@ -1451,6 +1473,7 @@ impl Shell {
         self.sync_showing(cx);
         self.sync_jobs_watch(cx);
         self.park_hidden(cx);
+        self.park_devices(cx);
         cx.notify();
     }
 
@@ -1513,6 +1536,7 @@ impl Shell {
         self.window_visible = visible;
         // A hidden window may draw no frame to say so.
         self.park_hidden(cx);
+        self.park_devices(cx);
         self.sync_jobs_watch(cx);
         self.sync_showing(cx);
         cx.notify();
@@ -1743,6 +1767,7 @@ impl Shell {
             {
                 self.returning = Some((pick, worktree));
             }
+            self.forget_gone_devices();
             self.resume_checkout(cx);
             // A restored session needs no pane to be back, so it is shown;
             // one still archived once nothing is on its way wasn't restored.
@@ -2181,6 +2206,7 @@ impl Shell {
                 self.visits = Visits::parse(view.ui_state.as_deref());
                 self.opened_files =
                     crate::opened_files::OpenedFiles::parse(view.ui_state.as_deref());
+                self.devices.opened = device::Opened::parse(view.ui_state.as_deref());
                 self.ui_dirty = false;
             }
             if reprofiled {
@@ -2201,6 +2227,8 @@ impl Shell {
                     changes_split::PanelShare::parse(view.display.as_deref());
                 self.changes_prefs = crate::changes::ChangesPrefs::parse(view.display.as_deref());
                 self.page_appearance = browser::PageAppearance::parse(view.display.as_deref());
+                self.browser_divider
+                    .read_device_share(view.display.as_deref());
                 self.sidebar_hidden = sidebar::hidden_in(view.display.as_deref());
                 self.sort_choice = sidebar::SortChoice::read(view.display.as_deref());
                 self.display_dirty = false;
@@ -3187,6 +3215,7 @@ impl Shell {
         let Some(blob) = (self.folds.patch(current))
             .and_then(|blob| self.visits.patch(Some(&blob)))
             .and_then(|blob| self.opened_files.patch(Some(&blob)))
+            .and_then(|blob| self.devices.opened.patch(Some(&blob)))
         else {
             return;
         };
@@ -3227,6 +3256,7 @@ impl Shell {
             .and_then(|blob| self.changes_split.share.patch(Some(&blob)))
             .and_then(|blob| self.changes_prefs.patch(Some(&blob)))
             .and_then(|blob| self.page_appearance.patch(Some(&blob)))
+            .and_then(|blob| self.browser_divider.patch_device_share(Some(&blob)))
             .and_then(|blob| sidebar::patch_hidden(self.sidebar_hidden, Some(&blob)))
             .and_then(|blob| sidebar::SortChoice::patch(self.sort_choice, Some(&blob)))
         else {
@@ -3909,6 +3939,22 @@ impl Shell {
                         this.focus_selected = true;
                         if matches!(e, RebaseBusyEvent::Confirmed) {
                             this.start_merge(worktree.clone(), true, cx);
+                        }
+                        cx.notify();
+                    });
+                (view.into(), sub)
+            }
+            PendingSheet::ReplaceDevice { worktree, old, new } => {
+                let view = cx.new({
+                    let (old, new) = (old.clone(), new.clone());
+                    |cx| ReplaceDevice::new(old, new, window, cx)
+                });
+                let sub =
+                    cx.subscribe_in(&view, window, move |this, _, e: &ReplaceEvent, _, cx| {
+                        this.sheet = None;
+                        this.focus_selected = true;
+                        if matches!(e, ReplaceEvent::Confirmed) {
+                            this.replace_kind(&worktree, &old, &new, cx);
                         }
                         cx.notify();
                     });
@@ -4838,6 +4884,13 @@ impl Shell {
             self.focus_selected = false;
             if !handle.contains_focused(window, cx) {
                 window.focus(&handle, cx);
+            }
+            return;
+        }
+        if self.beside_maximised() && self.device_shown(cx) {
+            self.focus_selected = false;
+            if !self.device_has_keys(window, cx) {
+                self.focus_device(window, cx);
             }
             return;
         }
@@ -7662,6 +7715,7 @@ impl Shell {
         };
         let toasts = self.toast_stack(window, cx);
         let (pane, toasts) = self.browser_split(pane, toasts, cx);
+        let (pane, toasts) = self.device_split(pane, toasts, window, cx);
         let menu_commands = !self.overlays_panes() && !self.prefix.is_armed();
         let has_session = self.shown_agent().is_ok() || !self.chosen.ids().is_empty();
         self.drag

@@ -11,7 +11,7 @@ use chasm_client::{TopicHandle, View};
 use chasm_device_protocol::run::{self, EndCause, SHIM, ShimInfo, Status};
 use chasm_protocol::{
     ActResult, Action, ClientKind, DeviceCall, DeviceCommand, DeviceLink, DevicePhase, DeviceRow,
-    ProjectId, RemovalPolicy, SessionId, Topic, WorktreeRef,
+    ProjectId, Rejection, RemovalPolicy, SessionId, Topic, WorktreeRef,
 };
 use chasm_run::session_dir;
 use support::app::App;
@@ -64,6 +64,35 @@ pub(crate) fn pretend(live: &mut Live, devices: Option<&str>, script: &str) {
     live.os_vars
         .push(("CHASM_DEVICE_SHIM_BIN", device_shim().into_os_string()));
     live.start();
+}
+
+#[test]
+fn a_server_has_no_devices_whatever_its_config_says() {
+    let mut live = Live::with_config(&[], &[], "devices: { enabled: true }\n");
+    live.env.install_headless();
+    pretend(&mut live, None, BLANK);
+    let (mut app, topic) = connect(&live);
+    app.wait("what it says of devices", |app| {
+        app.store
+            .get(topic)
+            .is_some_and(|s| matches!(&s.view, View::Devices(_)))
+    });
+    assert!(matches!(&app.store.get(topic).unwrap().view, View::Devices(d) if !d.enabled));
+    let refused = app.act(Action::Device(DeviceCall {
+        worktree: Some(WorktreeRef {
+            project: ProjectId("p".into()),
+            path: live.env.home.path().to_str().unwrap().into(),
+        }),
+        from: None,
+        command: DeviceCommand::Open { base: None },
+    }));
+    let ActResult::Rejected {
+        reason: Rejection::Device(why),
+    } = &refused
+    else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(why.message, "a server has no devices");
 }
 
 #[test]

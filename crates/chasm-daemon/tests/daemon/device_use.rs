@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 use chasm_client::{TopicHandle, View};
 use chasm_device_protocol::journal::{Cursor, Item, JournalReader};
 use chasm_device_protocol::{
-    Actor, Event, Features, Hello, InputEvent, Point, Request, Role, TouchPhase, read_msg, run,
-    write_gated,
+    Actor, Event, Features, Hello, InputEvent, Point, Refusal, Request, Role, TouchPhase, read_msg,
+    run, write_gated,
 };
 use chasm_model::{SessionId, TurnState};
 use chasm_protocol::{
     Action, DeviceCall, DeviceCommand, DeviceExpect, DeviceInput, DeviceLink, DeviceOutcome,
-    DevicePhase, DeviceReport, DeviceRow, DeviceSide, DeviceText, DeviceUse, DeviceVerb, Topic,
-    ctl,
+    DevicePhase, DeviceReport, DeviceRow, DeviceSide, DeviceStep, DeviceText, DeviceUse,
+    DeviceVerb, Topic, ctl,
 };
 use serde_json::{Value, json};
 
@@ -217,6 +217,12 @@ fn touch(user: &mut UnixStream) {
         let actor = Actor::User;
         write_gated(user, Features::EMPTY, &Request::Input { actor, event }).unwrap();
     }
+}
+
+/// Whether the user has control.
+fn in_control(r: &DeviceRow) -> bool {
+    let control = r.run.as_ref().and_then(|r| r.control.clone());
+    control == Some(chasm_protocol::DeviceControl::User {})
 }
 
 fn ids(report: &DeviceReport) -> Vec<&str> {
@@ -546,10 +552,6 @@ fn while_the_user_has_control_an_agent_asks_and_is_told_their_answer() {
     w.look();
     let (mut user, reader) = w.user();
     touch(&mut user);
-    let in_control = |r: &DeviceRow| {
-        let control = r.run.as_ref().and_then(|r| r.control.clone());
-        control == Some(chasm_protocol::DeviceControl::User {})
-    };
     w.wait("the user to have control", in_control);
     let refused = w.tap("e3", None);
     assert_eq!(refused.outcome, DeviceOutcome::NotInControl, "{refused:?}");
@@ -587,6 +589,7 @@ fn while_the_user_has_control_an_agent_asks_and_is_told_their_answer() {
     w.app = App::new(&w.fx.live);
     w.devices = w.app.subscribe(Topic::Devices {});
     w.wait("the request again", |r| asking(r) && in_control(r));
+    w.wait("it to be ready", |r| r.phase == DevicePhase::Ready {});
     let actor = Actor::User;
     write_gated(&mut user, Features::EMPTY, &Request::Release { actor }).unwrap();
     told(&w, "handed you control");
@@ -618,10 +621,6 @@ fn what_the_user_holds_no_agent_closes_or_changes_over_a_restart_of_chasmd_too()
     w.command(Some(w.agent), install());
     let (mut user, _reader) = w.user();
     touch(&mut user);
-    let in_control = |r: &DeviceRow| {
-        let control = r.run.as_ref().and_then(|r| r.control.clone());
-        control == Some(chasm_protocol::DeviceControl::User {})
-    };
     let before = w.wait("the user to have control", in_control);
     let bundle = || "test.App".to_owned();
     for restarted in [false, true] {
@@ -651,6 +650,60 @@ fn what_the_user_holds_no_agent_closes_or_changes_over_a_restart_of_chasmd_too()
     // The user closes it, whoever has it.
     w.command(None, DeviceCommand::Close { delete: false });
     w.wait("it to be off", |r| r.phase == DevicePhase::Off {});
+}
+
+#[test]
+fn a_device_that_starts_is_watched_and_used_by_nobody() {
+    let mut w = World::new();
+    w.command(None, DeviceCommand::Close { delete: false });
+    w.wait("it to be off", |r| r.phase == DevicePhase::Off {});
+    w.command(None, DeviceCommand::Open { base: None });
+    let locked = |r: &DeviceRow| r.run.as_ref().is_some_and(|r| r.locked);
+    let row = w.wait("a run to watch", locked);
+    assert!(matches!(row.phase, DevicePhase::Starting { .. }), "{row:?}");
+    let (mut user, mut events) = w.user();
+    touch(&mut user);
+    let refusal = loop {
+        match read_msg::<Event>(&mut events).unwrap().unwrap() {
+            Event::Refused { reason, .. } => break reason,
+            Event::State(state) => assert_eq!(state.control, None),
+            _ => {}
+        }
+    };
+    assert_eq!(refusal, Refusal::Busy);
+    assert_ne!(w.look().outcome, DeviceOutcome::Done);
+
+    w.wait("it to be let go", |r| {
+        r.phase == DevicePhase::Ready {} && !locked(r)
+    });
+    touch(&mut user);
+    w.wait("the user to have control", in_control);
+}
+
+#[test]
+fn a_device_is_let_go_once_it_shows_something_to_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let bare = dir.path().join("bare");
+    let mut script = app_script();
+    script["bare_while"] = json!(bare);
+    let mut w = World::showing(&script, &["### respond"; 4]);
+    w.command(None, DeviceCommand::Close { delete: false });
+    w.wait("it to be off", |r| r.phase == DevicePhase::Off {});
+    fs::write(&bare, "").unwrap();
+    w.command(None, DeviceCommand::Open { base: None });
+    let connects = |r: &DeviceRow| {
+        let step = DeviceStep::Connect {};
+        matches!(&r.phase, DevicePhase::Starting { step: at, .. } if *at == step)
+    };
+    // Booted and checked, it still shows the logo.
+    w.wait("only its interface to be missing", connects);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let row = w.row().unwrap();
+    assert!(connects(&row) && row.run.unwrap().locked);
+    assert_ne!(w.look().outcome, DeviceOutcome::Done);
+    fs::remove_file(&bare).unwrap();
+    w.wait("it to be ready", |r| r.phase == DevicePhase::Ready {});
+    assert_eq!(w.look().outcome, DeviceOutcome::Done);
 }
 
 #[test]

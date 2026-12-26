@@ -147,6 +147,8 @@ impl Shell {
             Cmd::ToggleBrowser => return self.browser_toggle_blocked(cx).and_then(why),
             Cmd::MaximiseBrowser => return self.beside_maximise_blocked(cx).and_then(why),
             Cmd::ClearBrowserData => return self.clear_browser_data_blocked().and_then(why),
+            Cmd::ToggleDevice | Cmd::ChooseDevice => return self.device_blocked(cx).and_then(why),
+            Cmd::CloseDevice => return self.device_close_blocked(cx).and_then(why),
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::StepProject { .. } => {
                 return self.project_blocked(cmd, cx).and_then(why);
@@ -582,6 +584,7 @@ impl Shell {
             changes_open: self.shown_changes().is_some(),
             changes_max: self.changes_maximised(),
             beside_max: self.beside_maximised(),
+            device: self.device_shown(cx),
             project_focus: self.focus_model(cx).focused,
             sidebar_hidden: self.sidebar_hidden,
             folder: group.is_some_and(|w| w.folder),
@@ -600,10 +603,13 @@ impl Shell {
         let mut items = palette::items(&hints, &popups, &state, |run| match run {
             Chosen::Cmd(cmd) => self.blocked(*cmd, cx),
             Chosen::Popup(_) => self.popup_blocked(cx).map(SharedString::from),
-            Chosen::ToggleBanners | Chosen::Watches => None,
+            Chosen::ToggleBanners | Chosen::Watches | Chosen::DeviceSettings => None,
             Chosen::Script(_) => None,
         });
         items.push(palette::watches_item());
+        if super::has_devices(cx) {
+            items.push(palette::device_settings_item());
+        }
         if let Some(enabled) = crate::notifications::Notifier::enabled(cx) {
             items.push(palette::banner_toggle(enabled));
         }
@@ -614,6 +620,15 @@ impl Shell {
         if !self.all.multi() {
             items.retain(|i| !matches!(i.run, Chosen::Cmd(Cmd::SwitchProfile | Cmd::LastProfile)));
         }
+        if !self.devices_on(cx) {
+            let device = |cmd| {
+                matches!(
+                    cmd,
+                    Cmd::ToggleDevice | Cmd::CloseDevice | Cmd::ChooseDevice
+                )
+            };
+            items.retain(|i| !matches!(i.run, Chosen::Cmd(cmd) if device(cmd)));
+        }
         items
     }
 
@@ -622,7 +637,11 @@ impl Shell {
             && let Ok(view) = open.view.clone().downcast::<Palette>()
         {
             let items = self.palette_items(&view.read(cx).origin, cx);
-            view.update(cx, |palette, cx| palette.refresh(items, &self.keymap, cx));
+            let kinds = self.device_kinds(cx);
+            view.update(cx, |palette, cx| {
+                palette.set_devices(kinds, cx);
+                palette.refresh(items, &self.keymap, cx)
+            });
         }
     }
 
@@ -649,9 +668,11 @@ impl Shell {
         let recent = self.palette_recent.clone();
         let keymap = self.keymap.clone();
         let lists = (self.port_items(cx), self.job_items(cx));
+        let kinds = self.device_kinds(cx);
         let entity = cx.new(|cx| {
             let mut palette =
                 Palette::new((origin, items), lists, recent, &keymap, &file, window, cx);
+            palette.set_devices(kinds, cx);
             if let Some(list) = list {
                 palette.open_on(list, cx);
             }
@@ -669,6 +690,7 @@ impl Shell {
                 | PaletteEvent::Port(_, key, _)
                 | PaletteEvent::Stop(_, key, _)
                 | PaletteEvent::Watch(_, key, _)
+                | PaletteEvent::Device(_, key, _)
                 | PaletteEvent::Dismissed(key)) = event;
                 // The key that ended it is still down: its repeats aren't
                 // for what gets focus next.
@@ -686,7 +708,8 @@ impl Shell {
                         PaletteEvent::Chose(..)
                         | PaletteEvent::Port(..)
                         | PaletteEvent::Stop(..)
-                        | PaletteEvent::Watch(..),
+                        | PaletteEvent::Watch(..)
+                        | PaletteEvent::Device(..),
                     ) => window.focus(&handle, cx),
                     (Some(handle), PaletteEvent::Dismissed(_)) => this.refocus = Some(handle),
                     (None, _) => this.focus_selected = true,
@@ -701,6 +724,9 @@ impl Shell {
                     }
                     PaletteEvent::Watch(_, _, true) => {
                         palette::remember(&mut this.palette_recent, "watches")
+                    }
+                    PaletteEvent::Device(_, _, true) => {
+                        palette::remember(&mut this.palette_recent, "choose-device")
                     }
                     _ => {}
                 }
@@ -734,6 +760,7 @@ impl Shell {
                         this.stop_job(job.pid, job.start_us, job.command.clone(), cx)
                     }
                     PaletteEvent::Watch(watch, ..) => this.open_watch(watch, cx),
+                    PaletteEvent::Device(kind, ..) => this.open_kind(kind, cx),
                     PaletteEvent::Dismissed(_) => {}
                 }
                 this.mark_seen();
@@ -901,7 +928,7 @@ impl Shell {
     }
 
     /// Runs what the palette chose, and remembers it.
-    fn run_item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         palette::remember(&mut self.palette_recent, &item.name);
         match &item.run {
             // Esc in the picker comes back to the palette.
@@ -911,6 +938,9 @@ impl Shell {
             Chosen::Script(None) => {}
             Chosen::Popup(call) => self.run_popup(call.clone(), window, cx),
             Chosen::ToggleBanners => cx.defer(crate::notifications::Notifier::toggle),
+            Chosen::DeviceSettings => {
+                self.open_settings_at(crate::settings::Section::Devices, window, cx)
+            }
             // The palette lists them itself.
             Chosen::Watches => {}
         }

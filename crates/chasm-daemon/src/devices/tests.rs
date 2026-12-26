@@ -36,6 +36,7 @@ fn quick() -> Timings {
         lapse: HOUR,
         first_boot: HOUR,
         boot: HOUR,
+        shows: HOUR,
         listing: ms(200),
         late: HOUR,
         backoff: [ms(20), ms(400), ms(400), ms(400)],
@@ -43,6 +44,7 @@ fn quick() -> Timings {
         housekeeping: ms(20),
         measure: ms(20),
         known: ms(100),
+        projects: ms(20),
     }
 }
 
@@ -188,6 +190,13 @@ impl World {
         self.wait(what, |_| done());
     }
 
+    /// The runs kept of the worktree's device.
+    fn runs(&self, name: &str) -> usize {
+        let id = self.row(name).unwrap().id;
+        let runs = self.dir.path().join("data/devices").join(id).join("runs");
+        std::fs::read_dir(runs).map_or(0, |runs| runs.count())
+    }
+
     fn booted(&self) -> usize {
         self.fake.sims().iter().filter(|s| s.boot.is_some()).count()
     }
@@ -322,6 +331,8 @@ fn a_clone_that_reaches_into_its_base_is_refused_and_deleted() {
     assert!(problem.message.contains("shared files"), "{problem:?}");
     assert!(problem.detail.contains(APP), "{problem:?}");
     assert!(!problem.hint.is_empty());
+    // Its screen could be watched by then, and nothing of that is left.
+    assert_eq!((row.run, w.runs("a")), (None, 0));
     assert!(w.install("a").is_err());
     let base = &w.core.snapshot().bases[0];
     assert_eq!(base.state, DeviceBaseState::Unprepared {});
@@ -408,7 +419,10 @@ fn a_clone_that_turns_up_after_its_making_failed_is_deleted() {
         .after("clone", |_| Err(SimError::TimedOut("be cloned")));
     w.open("a");
     let row = w.wait_row("a", "failed", |r| r.problem.is_some());
-    assert!(row.problem.unwrap().message.contains("in time"));
+    let problem = row.problem.unwrap();
+    assert!(problem.message.contains("in time"));
+    // Nothing was made, so there is nothing to start over from.
+    assert!(!problem.start_over);
     w.wait_for("deleted", || w.fake.sims().len() == 1);
 }
 
@@ -424,21 +438,56 @@ fn a_boot_that_hangs_is_given_up() {
         r.problem.is_some() && r.phase == DevicePhase::Off {}
     });
     assert!(row.lease.is_none());
+    assert!(row.problem.unwrap().start_over);
     // The next try works.
     w.opened("a");
 }
 
 #[test]
+fn one_opened_while_it_closes_comes_back() {
+    let w = World::new();
+    let udid = w.opened("a");
+    let run = w.row("a").unwrap().run.unwrap().id;
+    w.close("a");
+    w.open("a");
+    let row = w.wait_row("a", "ready anew", |r| {
+        r.phase == DevicePhase::Ready {} && r.run.as_ref().is_some_and(|r| r.id != run)
+    });
+    assert_eq!(row.udid, Some(udid));
+}
+
+#[test]
 fn closing_calls_off_a_boot() {
     let w = World::new();
+    w.opened("a");
+    w.close("a");
+    w.off("a");
+    assert_eq!(w.runs("a"), 1);
     w.fake.fault("boot", Fault::Hang);
     w.open("a");
+    // It has a run before it has booted, for its screen to be watched.
     w.wait_row("a", "booting", |r| {
-        matches!(r.phase, DevicePhase::Starting { .. })
+        matches!(r.phase, DevicePhase::Starting { .. }) && r.run.is_some()
     });
+    assert_eq!(w.runs("a"), 2);
     w.close("a");
-    assert_eq!(w.off("a").problem, None);
+    let row = w.off("a");
+    assert_eq!((row.problem, row.run), (None, None));
     assert_eq!(w.booted(), 0);
+    // Nobody looks back on a start that was called off.
+    assert_eq!(w.runs("a"), 1);
+}
+
+#[test]
+fn a_device_that_never_shows_anything_is_let_go_all_the_same() {
+    use super::lifecycle::{Failed, wait_shown};
+    let begun = Instant::now();
+    let limit = Duration::from_millis(250);
+    assert!(wait_shown(limit, |_| Some(false), || Ok(())).is_ok());
+    assert!(begun.elapsed() >= limit);
+    // One that can't be asked isn't waited for, and one called off neither.
+    assert!(wait_shown(HOUR, |_| None, || Ok(())).is_ok());
+    assert!(wait_shown(HOUR, |_| Some(false), || Err(Failed::Stopped)).is_err());
 }
 
 #[test]
@@ -1409,4 +1458,54 @@ fn a_missing_xcode_is_told_until_there_is_one() {
     assert_eq!(told.message, "Chasm needs Xcode for its devices");
     assert!(!told.hint.contains("xcrun"), "{told:?}");
     w.wait("over", |s| s.problem.is_none());
+}
+
+#[test]
+fn a_project_that_turns_into_one_for_devices_is_told_of() {
+    let w = World::new();
+    let add = |id: &str| {
+        let root = w.dir.path().join(id);
+        std::fs::create_dir_all(&root).unwrap();
+        let kind = if id == "home" { "home" } else { "folder" };
+        let sql = "INSERT INTO projects (project_id, kind, root, name, created_at) \
+                   VALUES (?1, ?2, ?3, ?1, 1)";
+        let root = root.to_str().unwrap();
+        w.core.db().execute(sql, [id, kind, root]).unwrap();
+    };
+    let app = |id: &str| {
+        let app = w.dir.path().join(id).join("ios/App.xcodeproj");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("project.pbxproj"), "SDKROOT = iphoneos;\n").unwrap();
+    };
+    ["app", "home", "tool"].into_iter().for_each(add);
+    app("app");
+    app("home");
+    let told = |ids: &'static [&str]| {
+        move |s: &DevicesSnapshot| {
+            s.projects
+                .iter()
+                .map(|p| p.0.as_str())
+                .eq(ids.iter().copied())
+        }
+    };
+    w.wait("the one", told(&["app"]));
+    // Home is all of the user's, and isn't looked through.
+    thread::sleep(w.t.projects * 5);
+    assert!(told(&["app"])(&w.core.snapshot()));
+    app("tool");
+    w.wait("both", told(&["app", "tool"]));
+    // Those that come while devices are off are seen once they are on.
+    w.core.configure(false, Some(1));
+    add("late");
+    app("late");
+    w.core.configure(true, Some(1));
+    w.wait("all three", told(&["app", "late", "tool"]));
+    let gone = "DELETE FROM projects WHERE project_id = 'late'";
+    w.core.db().execute(gone, []).unwrap();
+    std::fs::remove_dir_all(w.dir.path().join("tool/ios")).unwrap();
+    w.wait("the one again", told(&["app"]));
+    (w.core.db())
+        .execute("DELETE FROM projects WHERE project_id = 'app'", [])
+        .unwrap();
+    w.wait("none", told(&[]));
 }

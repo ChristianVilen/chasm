@@ -169,12 +169,33 @@ impl Run {
         Self::start_on(backend, tmp, limits, user_away_ms)
     }
 
+    /// Where nobody may use the device before chasmd says so.
+    pub fn start_locked(script: Script) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let script_path = tmp.path().join("script.json");
+        fs::write(&script_path, serde_json::to_vec(&script).unwrap()).unwrap();
+        let backend = BackendIntent::Fake {
+            script: script_path,
+        };
+        Self::begin(backend, tmp, Limits::default(), run::user_away_ms(), true)
+    }
+
     /// On a device of any kind. `tmp` becomes the run's.
     pub fn start_on(
         backend: BackendIntent,
         tmp: tempfile::TempDir,
         limits: Limits,
         user_away_ms: u64,
+    ) -> Self {
+        Self::begin(backend, tmp, limits, user_away_ms, false)
+    }
+
+    fn begin(
+        backend: BackendIntent,
+        tmp: tempfile::TempDir,
+        limits: Limits,
+        user_away_ms: u64,
+        locked: bool,
     ) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
@@ -189,6 +210,7 @@ impl Run {
             limits,
             user_away_ms,
             fresh: false,
+            locked,
             about: Default::default(),
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();

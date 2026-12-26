@@ -9,6 +9,7 @@
 //!   [`fake`] pretended ones.
 //! - [`store`] records what chasmd made. It deletes nothing else.
 //! - [`core`] decides who has which device and what runs.
+//! - [`builds`] finds the projects that are for devices.
 //! - [`copies`] keeps simulators that are being copied as they are.
 //! - [`runs`] keeps a device's shim running and follows it.
 //! - [`hold`] says who may change a device that somebody has control of.
@@ -24,6 +25,7 @@
 //! delete those the user has it delete or whose worktree is removed.
 
 mod asks;
+mod builds;
 mod cleanup;
 mod copies;
 mod core;

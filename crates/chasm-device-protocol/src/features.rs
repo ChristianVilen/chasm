@@ -56,7 +56,8 @@ impl Gated for Request {
             | Request::Screenshot { .. }
             | Request::Tail { .. }
             | Request::Shutdown {}
-            | Request::Pause { .. } => Features::EMPTY,
+            | Request::Pause { .. }
+            | Request::Lock { .. } => Features::EMPTY,
         }
     }
 }

@@ -535,6 +535,30 @@ const TERMINAL: &[Group] = &[
     },
 ];
 
+const DEVICES: &[Group] = &[Group {
+    title: None,
+    rows: &[
+        row(
+            "devices.enabled",
+            "Give worktrees a device of their own",
+            "An iOS Simulator beside the chat, for you and your agents to run and test apps in. Needs Xcode with an iOS Simulator installed. Turning this off shuts down Chasm's simulators and keeps their apps and data.",
+            SWITCH,
+        ),
+        row(
+            "devices.max",
+            "Devices at once",
+            "Automatic runs as many as free memory has room for.",
+            Control::Segments(&[
+                ("auto", "Automatic"),
+                ("1", "1"),
+                ("2", "2"),
+                ("3", "3"),
+                ("4", "4"),
+            ]),
+        ),
+    ],
+}];
+
 /// A section of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -545,6 +569,8 @@ pub enum Section {
     StatusBar,
     Sidebar,
     Terminal,
+    /// Only where there are devices, see [`Section::is_here`].
+    Devices,
     Projects,
     Profiles,
     Keys,
@@ -554,7 +580,7 @@ pub enum Section {
 
 impl Section {
     /// Those changed on the page, then those mostly edited in the file.
-    const ORDINARY: [Self; 8] = [
+    const ORDINARY: [Self; 9] = [
         Self::Agents,
         Self::Servers,
         Self::Notifications,
@@ -562,9 +588,15 @@ impl Section {
         Self::StatusBar,
         Self::Sidebar,
         Self::Terminal,
+        Self::Devices,
         Self::Projects,
     ];
     const ADVANCED: [Self; 4] = [Self::Profiles, Self::Keys, Self::Commands, Self::All];
+
+    /// Whether this platform has what the section sets.
+    fn is_here(self, cx: &App) -> bool {
+        self != Self::Devices || crate::shell::has_devices(cx)
+    }
 
     fn id(self) -> &'static str {
         match self {
@@ -574,6 +606,7 @@ impl Section {
             Self::Appearance => "appearance",
             Self::StatusBar => "status-bar",
             Self::Terminal => "terminal",
+            Self::Devices => "devices",
             Self::Sidebar => "sidebar",
             Self::Profiles => "profiles",
             Self::Keys => "keys",
@@ -591,6 +624,7 @@ impl Section {
             Self::Appearance => "Appearance",
             Self::StatusBar => "Status bar",
             Self::Terminal => "Terminal",
+            Self::Devices => "Devices",
             Self::Sidebar => "Sidebar",
             Self::Profiles => "Profiles",
             Self::Keys => "Keys",
@@ -614,7 +648,7 @@ impl Section {
             Self::StatusBar => {
                 "What stands at either end of the bar, in this order. Drag to reorder."
             }
-            Self::Appearance | Self::Sidebar | Self::Terminal => "",
+            Self::Appearance | Self::Sidebar | Self::Terminal | Self::Devices => "",
             Self::Profiles => {
                 "Profiles separate your accounts, such as work and personal, within one Chasm. Each has its own harness sign-ins, credentials and project roots, and the sidebar shows the active profile's projects."
             }
@@ -638,6 +672,7 @@ impl Section {
                 "/configuration/#keyboard-shortcuts-and-prefix-key",
             )),
             Self::StatusBar => Some(("Learn about the status bar", "/status-bar/")),
+            Self::Devices => Some(("Learn about devices", "/configuration/#devices")),
             Self::Projects => Some(("Learn about worktrees", "/worktrees/")),
             Self::All => Some(("Learn about config.yaml", "/configuration/")),
             _ => None,
@@ -651,6 +686,7 @@ impl Section {
             Self::Appearance => APPEARANCE,
             Self::StatusBar => STATUS_BAR,
             Self::Terminal => TERMINAL,
+            Self::Devices => DEVICES,
             Self::Sidebar => SIDEBAR,
             _ => &[],
         }
@@ -859,6 +895,11 @@ impl SettingsPage {
             return Some(Away::Daemon);
         }
         whole_file(&config.diagnostics).then_some(Away::File)
+    }
+
+    #[cfg(test)]
+    pub fn section(&self) -> Section {
+        self.section
     }
 
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
@@ -1315,7 +1356,11 @@ impl SettingsPage {
             .gap(style::r(2.))
             .border_r_1()
             .border_color(style::border())
-            .children(Section::ORDINARY.map(item))
+            .children(
+                (Section::ORDINARY.into_iter())
+                    .filter(|s| s.is_here(cx))
+                    .map(item),
+            )
             .child(
                 div()
                     .flex_none()
@@ -3651,6 +3696,17 @@ mod tests {
     }
 
     #[test]
+    fn as_many_devices_can_be_chosen_as_chasm_runs() {
+        let max = DEVICES[0].rows.iter().find(|r| r.key == "devices.max");
+        let Control::Segments(options) = max.unwrap().control else {
+            panic!("not segments");
+        };
+        let numbers = (1..=chasm_config::Devices::LIMIT).map(|n| n.to_string());
+        let all: Vec<String> = std::iter::once("auto".to_owned()).chain(numbers).collect();
+        assert!(options.iter().map(|(value, _)| *value).eq(all));
+    }
+
+    #[test]
     fn every_row_names_a_key_of_its_own() {
         // Every section is in the page's list, once.
         let mut ids: Vec<_> = (Section::ORDINARY.iter().chain(&Section::ADVANCED))
@@ -3658,7 +3714,7 @@ mod tests {
             .collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 12);
+        assert_eq!(ids.len(), 13);
         let mut keys: Vec<_> = (Section::ORDINARY.iter())
             .flat_map(|s| s.rows())
             .map(|r| r.key)
@@ -3813,6 +3869,32 @@ mod tests {
         assert_eq!(shown(authorized, cx), (true, false));
         assert_eq!(shown(Status::Denied, cx), (true, true));
         assert_eq!(shown(Status::Unavailable, cx), (false, false));
+    }
+
+    #[gpui::test]
+    fn devices_are_turned_on_in_a_section_of_their_own(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            chasm_ui::menu::init(cx);
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let hub = cx.update(|cx| SyncHub::global(cx));
+        let (page, cx) =
+            cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
+        publish_config(&hub, "", 1, cx);
+        page.update(cx, |page, cx| page.show(Section::Devices, cx));
+        cx.run_until_parked();
+        let at = (cx.debug_bounds("settings-devices.enabled").unwrap()).center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+        hub.read_with(cx, |hub, _| {
+            assert!(hub.acted().iter().any(|(_, a)| matches!(
+                a,
+                Action::SetConfig { key, value }
+                    if key == "devices.enabled" && value.as_deref() == Some("true")
+            )));
+        });
     }
 
     /// Switching an agent off writes the order without it, and moves the

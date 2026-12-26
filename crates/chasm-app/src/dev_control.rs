@@ -89,6 +89,11 @@
 //!   does: what a click changes, press included. `double` presses again
 //!   after five more frames. The PNGs are written once all are drawn, so
 //!   writing one doesn't hold up the next.
+//! - `device says FILE|booting STEP...|problem MESSAGE... [| HINT...]`
+//!   opens the device pane of the selected worktree in that state, and
+//!   `device run DEVICE_ID RUN_ID` shows the run a device shim serves.
+//!   `device turn portrait|landscape`, `focus` and `close` do as they say.
+//!   Each, and `device state`, answers what the pane is at.
 //! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
 //!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
 //! - `update ARGS...` reads or drives the updater (`crate::updates::control`):
@@ -592,6 +597,19 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .join(" ")),
+        (Some("device"), words) => {
+            let shell = cx
+                .update(|cx| crate::app_window::current(cx))
+                .ok_or_else(|| anyhow!("no shell window"))?;
+            let at = shell
+                .update(cx, |root, window, cx| {
+                    let shell = root.shell().clone();
+                    shell.update(cx, |shell, cx| shell.drive_device(words, window, cx))
+                })?
+                .map_err(|why| anyhow!(why))?;
+            drawn(window, cx).await?;
+            Ok(at)
+        }
         (Some("pick"), files) if !files.is_empty() => {
             *PICKED
                 .lock()

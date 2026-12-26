@@ -31,6 +31,7 @@ use chasm_run::sample::Pressure;
 use rusqlite::Connection;
 
 use super::asks::Teller;
+use super::builds::Builds;
 use super::copies::{Copies, Copy};
 use super::hold::{Holder, Who};
 use super::memory::{self, CEILING, Room};
@@ -54,6 +55,9 @@ pub(super) struct Timings {
     pub lapse: Duration,
     pub first_boot: Duration,
     pub boot: Duration,
+    /// How long after its boot a device may show nothing to use before it is
+    /// let go all the same.
+    pub shows: Duration,
     /// How long the system may take to list the apps on a clone.
     pub listing: Duration,
     /// How long a simulator whose making was cut off may still turn up.
@@ -70,6 +74,8 @@ pub(super) struct Timings {
     /// How long an agent waits to know who has control of a device. The
     /// shim of one gets as long to serve.
     pub known: Duration,
+    /// How often it is seen whether the projects still are what they were.
+    pub projects: Duration,
 }
 
 impl Default for Timings {
@@ -82,6 +88,7 @@ impl Default for Timings {
             lapse: secs(u64::from(DEVICE_UNUSED_MINS) * 60),
             first_boot: secs(900),
             boot: secs(300),
+            shows: secs(20),
             listing: secs(60),
             late: secs(600),
             backoff: [secs(5), secs(30), secs(120), secs(600)],
@@ -89,6 +96,7 @@ impl Default for Timings {
             housekeeping: secs(600),
             measure: secs(60),
             known: secs(30),
+            projects: secs(15),
         }
     }
 }
@@ -198,6 +206,9 @@ pub(super) struct State {
     pub(super) emptying: bool,
     pub(super) trash_at: Instant,
     pub(super) housekeeping_at: Instant,
+    /// The projects are being looked at, or are next at `look_at`.
+    pub(super) looking: bool,
+    pub(super) look_at: Instant,
 }
 
 pub(super) struct Core {
@@ -211,6 +222,7 @@ pub(super) struct Core {
     state: Mutex<State>,
     wake: Condvar,
     pub(super) subs: Mutex<Subs>,
+    pub(super) builds: Builds,
     /// Held by whoever boots, shuts down or clones a base.
     pub(super) base_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Prompts agents. Not set where there are none.
@@ -269,9 +281,12 @@ impl Core {
                 emptying: false,
                 trash_at: now,
                 housekeeping_at: now,
+                looking: false,
+                look_at: now,
             }),
             wake: Condvar::new(),
             subs: Mutex::default(),
+            builds: Builds::default(),
             base_locks: Mutex::default(),
             teller: OnceLock::new(),
             who: OnceLock::new(),
@@ -493,6 +508,7 @@ impl Core {
         if st.leaving {
             return;
         }
+        self.look_at_projects(&mut st);
         st.pressure = pressure.unwrap_or(Pressure::Normal);
         st.room = room;
         match booted {
@@ -1188,7 +1204,8 @@ pub(super) fn turned_off() -> DeviceProblem {
     }
     problem(
         "devices are turned off",
-        "Set `devices.enabled: true` in Chasm's config.yaml",
+        "The user can turn them on in Chasm's Settings under Devices, or with \
+         `devices.enabled: true` in its config.yaml",
     )
 }
 

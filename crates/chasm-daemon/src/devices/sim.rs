@@ -73,8 +73,7 @@ impl SimError {
             ),
             SimError::DiskFull => (
                 "the disk is too full for another simulator".to_owned(),
-                "Free some space, or delete devices you don't need with \
-                 `chasm device close --delete`",
+                "Free some space, then open it again",
             ),
             SimError::TimedOut(what) => (
                 // What is done to it is passive: `be cloned`.
@@ -91,6 +90,7 @@ impl SimError {
             message,
             hint: hint.to_owned(),
             detail,
+            start_over: false,
         }
     }
 }

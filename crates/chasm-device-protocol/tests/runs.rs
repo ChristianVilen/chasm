@@ -24,6 +24,7 @@ fn make(paths: &ChannelPaths, run_id: &str) -> std::path::PathBuf {
         limits: Limits::default(),
         user_away_ms: run::user_away_ms(),
         fresh: false,
+        locked: false,
         about: About::default(),
     };
     let dir = create(paths, &intent).unwrap();

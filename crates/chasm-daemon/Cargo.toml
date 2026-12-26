@@ -34,6 +34,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rusqlite = { workspace = true, features = ["bundled", "fallible_uint"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
+serde_yaml_ng.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 unicode-segmentation.workspace = true

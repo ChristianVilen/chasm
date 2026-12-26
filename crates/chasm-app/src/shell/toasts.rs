@@ -37,6 +37,8 @@ pub(super) enum ToastAction {
     UndoGit(crate::changes::GitUndo),
     /// Opens System Settings at Notifications.
     SystemNotifications,
+    /// Shuts the worktree's device down.
+    CloseDevice(WorktreeRef),
 }
 
 impl ToastAction {
@@ -51,6 +53,7 @@ impl ToastAction {
             | ToastAction::RestoreQueued { .. }
             | ToastAction::UndoGit(_) => "Undo",
             ToastAction::SystemNotifications => "Open System Settings",
+            ToastAction::CloseDevice(_) => "Close device",
         }
     }
 
@@ -176,7 +179,7 @@ impl Shell {
         true
     }
 
-    fn take_toast_action(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn take_toast_action(&mut self, id: u64, cx: &mut Context<Self>) {
         let action = self.toasts.toasts.act(id, Instant::now());
         self.arm_toasts(cx);
         match action {
@@ -217,6 +220,7 @@ impl Shell {
             Some(ToastAction::SystemNotifications) => {
                 crate::notifications::Notifier::open_system_settings(cx)
             }
+            Some(ToastAction::CloseDevice(worktree)) => self.shut_device(&worktree, cx),
             None => {}
         }
         cx.notify();

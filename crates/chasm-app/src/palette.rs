@@ -14,7 +14,8 @@
 //! worktrees listen on instead, to open or copy one; "Stop process…" lists
 //! the jobs, runaways first and then by memory, to stop one; "Watches…" lists the profile's watches, paused
 //! ones too, to open the chat each checks for, and counts the paused ones
-//! beside its entry. Esc goes back to the commands.
+//! beside its entry; "Open device…" lists the kinds of iOS Simulators.
+//! Esc goes back to the commands.
 //!
 //! What is listed, how a query matches and how the rows are laid out don't
 //! need GPUI; the shell says which commands can't run and acts on the one
@@ -34,6 +35,7 @@ use crate::chooser::{self, Complete, Confirm, Dismiss, Next, Previous};
 use crate::icons::Icon;
 use crate::keymap::{Bound, Call, Keymap, Lost, display_key, prefix_label};
 use crate::prefix::Cmd;
+use crate::shell::DeviceKind as Kind;
 use crate::style::Typed as _;
 use crate::style::{self, Pressable as _};
 
@@ -93,6 +95,8 @@ pub struct State {
     pub changes_open: bool,
     pub changes_max: bool,
     pub beside_max: bool,
+    /// A device shows beside the chat, which `maximise-browser` acts on.
+    pub device: bool,
     pub project_focus: bool,
     pub sidebar_hidden: bool,
     /// The selection is a folder project's folder, which `open-in-editor`
@@ -403,6 +407,25 @@ const SPECS: &[Spec] = &[
         "Toggle the local page",
         Group::Panes,
         "browser web page localhost preview open hide show globe",
+    ),
+    toggle(
+        "toggle-device",
+        "Show device",
+        "Hide device",
+        Group::Panes,
+        "ios simulator iphone ipad open start phone screen",
+    ),
+    spec(
+        "close-device",
+        "Close device",
+        Group::Panes,
+        "ios simulator iphone ipad shut down stop quit free memory",
+    ),
+    spec(
+        "choose-device",
+        "Open device…",
+        Group::Panes,
+        "ios simulator iphone ipad choose kind model new",
     ),
     toggle(
         "maximise-browser",
@@ -985,6 +1008,8 @@ pub enum Run {
     ToggleBanners,
     /// Lists the profile's watches.
     Watches,
+    /// Opens Settings at the devices.
+    DeviceSettings,
     Script(Option<Box<chasm_protocol::pane::Launch>>),
 }
 
@@ -1042,6 +1067,7 @@ pub fn items(
             "toggle-changes" => state.changes_open,
             "maximise-changes" => state.changes_max,
             "maximise-browser" => state.beside_max,
+            "toggle-device" => state.device,
             "toggle-focus" => state.project_focus,
             "toggle-sidebar" => state.sidebar_hidden,
             "open-in-editor" => state.folder,
@@ -1053,6 +1079,10 @@ pub fn items(
         let chosen = state.chosen.iter().find(|(name, _)| *name == spec.name);
         let title = match (spec.on_title, &state.base) {
             _ if let Some((_, title)) = chosen => title.clone(),
+            _ if spec.name == "maximise-browser" && state.device => match on {
+                true => "Put the device beside the chat".to_owned(),
+                false => "Maximise the device".to_owned(),
+            },
             (Some(title), _) if on => title.to_owned(),
             (_, Some(base)) if spec.name == "rebase-worktree" => format!("Rebase onto {base}"),
             (_, Some(base)) if spec.name == "merge-worktree" => format!("Merge into {base}"),
@@ -1364,6 +1394,20 @@ pub fn watches_item() -> Item {
     }
 }
 
+/// The palette's entry for the devices' section of Settings.
+pub fn device_settings_item() -> Item {
+    Item {
+        name: "device-settings".into(),
+        title: "Device settings…".into(),
+        group: Group::App,
+        keywords: "devices ios simulator iphone ipad turn on off enable disable preferences",
+        run: Run::DeviceSettings,
+        blocked: None,
+        keys: Vec::new(),
+        lost: Vec::new(),
+    }
+}
+
 /// A watch "Watches…" lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchItem {
@@ -1405,6 +1449,14 @@ pub fn watch_lines(watches: &[WatchItem], query: &str) -> Vec<usize> {
         .collect()
 }
 
+/// The kinds of devices listed for `query`, by index.
+pub fn device_lines(kinds: &[Kind], query: &str) -> Vec<usize> {
+    let text = |k: &Kind| format!("{} {} {}", k.model, k.system, k.note);
+    (0..kinds.len())
+        .filter(|at| words_match(&text(&kinds[*at]), query))
+        .collect()
+}
+
 /// The jobs listed for `query`, by index.
 pub fn job_lines(jobs: &[JobItem], query: &str) -> Vec<usize> {
     (0..jobs.len())
@@ -1421,6 +1473,8 @@ pub enum List {
     Jobs,
     /// "Watches…"'s watches.
     Watches,
+    /// "Open device…"'s kinds.
+    Devices,
 }
 
 /// What ended the palette, with the key that did, if one did: it is
@@ -1434,6 +1488,8 @@ pub enum PaletteEvent {
     Stop(JobItem, Option<&'static str>, bool),
     /// A watch of "Watches…", likewise.
     Watch(WatchItem, Option<&'static str>, bool),
+    /// A kind of "Open device…", likewise.
+    Device(Kind, Option<&'static str>, bool),
     Dismissed(Option<&'static str>),
 }
 
@@ -1445,6 +1501,8 @@ pub struct Palette {
     /// The profile's watches, once fetched: why they couldn't be, if
     /// they couldn't.
     watches: Option<Result<Vec<WatchItem>, String>>,
+    /// The kinds of devices, and what is said without any.
+    devices: (Vec<Kind>, SharedString),
     /// It lists [`Self::ports`] or [`Self::jobs`]
     /// rather than the commands, by index.
     listing: Option<(List, Vec<usize>)>,
@@ -1497,6 +1555,7 @@ impl Palette {
             ports,
             jobs,
             watches: None,
+            devices: Default::default(),
             listing: None,
             straight: false,
             recent,
@@ -1550,6 +1609,7 @@ impl Palette {
                 List::Ports => port_lines(&self.ports, &query),
                 List::Jobs => job_lines(&self.jobs, &query),
                 List::Watches => watch_lines(fetched(&self.watches), &query),
+                List::Devices => device_lines(&self.devices.0, &query),
             };
             self.selected = 0;
             self.lines.clear();
@@ -1587,6 +1647,40 @@ impl Palette {
         }
     }
 
+    /// Takes the kinds of devices, and what to say without any, keeping
+    /// what is highlighted.
+    pub fn set_devices(&mut self, devices: (Vec<Kind>, SharedString), cx: &mut Context<Self>) {
+        if self.devices == devices {
+            return;
+        }
+        let chosen = |this: &Self| {
+            let (list, listed) = this.listing.as_ref()?;
+            let at = *listed
+                .get(this.selected)
+                .filter(|_| *list == List::Devices)?;
+            this.devices
+                .0
+                .get(at)
+                .map(|k| (k.model.clone(), k.system.clone()))
+        };
+        let before = chosen(self);
+        self.devices = devices;
+        if self.list() != Some(List::Devices) {
+            return;
+        }
+        self.refilter(cx);
+        if let Some((_, listed)) = &self.listing {
+            let same = |i: &usize| {
+                let k = &self.devices.0[*i];
+                before
+                    .as_ref()
+                    .is_some_and(|(m, s)| (m, s) == (&k.model, &k.system))
+            };
+            self.selected = listed.iter().position(same).unwrap_or(0);
+            self.scroll_to_selected();
+        }
+    }
+
     /// Opens on `list`, as its command run by its key does: Esc closes
     /// it.
     pub fn open_on(&mut self, list: List, cx: &mut Context<Self>) {
@@ -1620,6 +1714,7 @@ impl Palette {
             List::Ports => PaletteEvent::Port(self.ports[i].clone(), key, from_commands),
             List::Jobs => PaletteEvent::Stop(self.jobs[i].clone(), key, from_commands),
             List::Watches => PaletteEvent::Watch(self.watch_items()[i].clone(), key, from_commands),
+            List::Devices => PaletteEvent::Device(self.devices.0[i].clone(), key, from_commands),
         });
     }
 
@@ -1672,6 +1767,7 @@ impl Palette {
         match item.run {
             Run::Cmd(Cmd::OpenPort) => return self.show(Some(List::Ports), cx),
             Run::Cmd(Cmd::StopProcess) => return self.show(Some(List::Jobs), cx),
+            Run::Cmd(Cmd::ChooseDevice) => return self.show(Some(List::Devices), cx),
             Run::Watches => return self.show(Some(List::Watches), cx),
             _ => {}
         }
@@ -2026,6 +2122,59 @@ impl Palette {
             )
     }
 
+    /// A kind's row: its model and system, and what tells it from the
+    /// others.
+    fn device_row(&self, at: usize, kind: &Kind, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let selected = at == self.selected;
+        div()
+            .id(("palette-device", at))
+            .debug_selector(move || format!("palette-device-{at}"))
+            .flex_none()
+            .h(style::r(32.))
+            .px(style::r(10.))
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .rounded(style::radius::R7)
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.selected = at;
+                    this.choose_listed(at, None, cx);
+                }),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .ty(style::ty::UI)
+                    .text_color(style::text())
+                    .child(SharedString::from(kind.model.clone())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::muted())
+                    .child(SharedString::from(kind.system.clone())),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(gpui::relative(0.5))
+                    .truncate()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(SharedString::from(kind.note.clone())),
+            )
+    }
+
     /// What Enter does to the highlighted row.
     fn enter_does(&self) -> &'static str {
         let Some((list, listed)) = &self.listing else {
@@ -2033,7 +2182,7 @@ impl Palette {
         };
         match (list, listed.get(self.selected).copied()) {
             (List::Jobs, _) => "stop",
-            (List::Watches, _) => "open",
+            (List::Watches | List::Devices, _) => "open",
             (List::Ports, Some(i)) if !self.ports[i].target.can_open() => "copy",
             (List::Ports, _) => "open",
         }
@@ -2068,6 +2217,20 @@ impl Palette {
                     false => format!("Opens {}", watch.parent),
                 }
             }
+            List::Devices => {
+                let kind = &self.devices.0[i];
+                match &kind.replaces {
+                    Some(old) => format!(
+                        "Deletes this worktree's {} with its apps and data. Asks first.",
+                        old.model
+                    ),
+                    None if kind.ready => format!("Opens {} for this worktree", kind.model),
+                    None => format!(
+                        "Prepares {} first, which takes a minute or more. After that it opens in seconds.",
+                        kind.model
+                    ),
+                }
+            }
         };
         div().min_w_0().truncate().child(SharedString::from(text))
     }
@@ -2079,6 +2242,9 @@ impl Palette {
 fn key_tip(item: &Item, prefix: &str, file: &str) -> String {
     if item.run == Run::ToggleBanners {
         return "Notification banners for this channel".into();
+    }
+    if item.run == Run::DeviceSettings {
+        return "Settings, at the devices".into();
     }
     if item.run == Run::Watches {
         return "The watches that check for this profile's chats".into();
@@ -2195,6 +2361,9 @@ impl Render for Palette {
             Some((List::Watches, listed)) => (listed.iter().enumerate())
                 .map(|(at, i)| (self.watch_row(at, &self.watch_items()[*i], cx)).into_any_element())
                 .collect(),
+            Some((List::Devices, listed)) => (listed.iter().enumerate())
+                .map(|(at, i)| (self.device_row(at, &self.devices.0[*i], cx)).into_any_element())
+                .collect(),
             None => self.command_rows(cx),
         };
         let none = rows.is_empty();
@@ -2203,6 +2372,7 @@ impl Render for Palette {
             Some(List::Ports) => "Open a port",
             Some(List::Jobs) => "Stop a process",
             Some(List::Watches) => "Open a watch's chat",
+            Some(List::Devices) => "Open a device",
             None => "Run a command",
         };
         self.query
@@ -2224,7 +2394,10 @@ impl Render for Palette {
             |panel| {
                 panel
                     .child(crate::sheet::picker_header(
-                        Icon::Terminal,
+                        match list {
+                            Some(List::Devices) => Icon::Device,
+                            _ => Icon::Terminal,
+                        },
                         query_field,
                         None,
                     ))
@@ -2249,23 +2422,29 @@ impl Render for Palette {
                                         .ty(style::ty::LABEL)
                                         .text_color(style::faint())
                                         .child(match list {
-                                            Some(List::Ports) if self.ports.is_empty() => {
-                                                "Nothing listens on a port."
+                                            Some(List::Devices) if self.devices.0.is_empty() => {
+                                                self.devices.1.clone()
                                             }
-                                            Some(List::Ports) => "No port matches.",
-                                            Some(List::Jobs) if self.jobs.is_empty() => {
-                                                "Nothing Chasm can stop is running."
-                                            }
-                                            Some(List::Jobs) => "No process matches.",
-                                            Some(List::Watches) => match &self.watches {
-                                                None => "Loading watches…",
-                                                Some(Err(_)) => "Couldn't load the watches.",
-                                                Some(Ok(w)) if w.is_empty() => {
-                                                    "No watch checks for this profile's chats."
+                                            _ => SharedString::from(match list {
+                                                Some(List::Ports) if self.ports.is_empty() => {
+                                                    "Nothing listens on a port."
                                                 }
-                                                Some(Ok(_)) => "No watch matches.",
-                                            },
-                                            None => "No matching command.",
+                                                Some(List::Ports) => "No port matches.",
+                                                Some(List::Jobs) if self.jobs.is_empty() => {
+                                                    "Nothing Chasm can stop is running."
+                                                }
+                                                Some(List::Jobs) => "No process matches.",
+                                                Some(List::Watches) => match &self.watches {
+                                                    None => "Loading watches…",
+                                                    Some(Err(_)) => "Couldn't load the watches.",
+                                                    Some(Ok(w)) if w.is_empty() => {
+                                                        "No watch checks for this profile's chats."
+                                                    }
+                                                    Some(Ok(_)) => "No watch matches.",
+                                                },
+                                                Some(List::Devices) => "No device matches.",
+                                                None => "No matching command.",
+                                            }),
                                         }),
                                 )
                             })

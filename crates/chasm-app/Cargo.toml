@@ -29,6 +29,8 @@ chasm-catalog = { path = "../chasm-catalog" }
 chasm-client = { path = "../chasm-client" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
+chasm-device-capture = { path = "../chasm-device-capture" }
+chasm-device-protocol = { path = "../chasm-device-protocol" }
 chasm-doctor = { path = "../chasm-doctor" }
 chasm-editor = { path = "../chasm-editor" }
 chasm-markup-view = { path = "../chasm-markup-view" }
@@ -102,6 +104,7 @@ raw-window-handle.workspace = true
 [dev-dependencies]
 chasm-acp = { path = "../chasm-acp" }
 chasm-codex = { path = "../chasm-codex" }
+chasm-device-shim = { path = "../chasm-device-shim" }
 flate2 = "1"
 chasm-terminal-view = { path = "../chasm-terminal-view", features = ["test-support"] }
 chasm-ui = { path = "../chasm-ui", features = ["test-support"] }

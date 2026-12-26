@@ -25,6 +25,9 @@ pub struct Script {
     pub closing: BTreeSet<String>,
     /// The screen it starts on.
     pub start: String,
+    /// While this file exists there is no interface at all, as before iOS has
+    /// its home screen up.
+    pub bare_while: Option<PathBuf>,
     pub rules: Vec<Rule>,
 }
 

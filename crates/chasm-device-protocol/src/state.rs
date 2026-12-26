@@ -38,6 +38,9 @@ pub struct DeviceState {
     /// The user paused the recording of the run.
     #[serde(default, skip_serializing_if = "is_default")]
     pub paused: bool,
+    /// Nobody may use the device yet. See [`crate::Request::Lock`].
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub locked: bool,
     /// Where apps that are launched from now on should print to, for the
     /// journal to have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -29,6 +29,16 @@ pub fn outline(model: &str, screen: u32) -> Option<Outline> {
     }
 }
 
+/// The size of the main screen of the simulated `model` in points, with the
+/// device upright, and its pixels per point. `None` if this Mac doesn't know
+/// the model.
+pub fn screen(model: &str) -> Option<(f32, f32, f32)> {
+    let displays = built_in(&bundle(model)?.join("Contents/Resources"));
+    let of = |key| get::<NSNumber>(displays.first()?, key).map(|n| n.as_f32());
+    let (width, height, scale) = (of("width")?, of("height")?, of("scale")?);
+    (width > 0. && height > 0. && scale > 0.).then(|| (width / scale, height / scale, scale))
+}
+
 fn bundle(model: &str) -> Option<PathBuf> {
     if model.is_empty() || model.contains('/') {
         return None;
@@ -45,25 +55,7 @@ type Plist = NSDictionary<NSString>;
 
 /// The name of the screen's mask; `Some(None)` for a screen without one.
 fn name(resources: &Path, screen: u32) -> Option<Option<String>> {
-    let read = |file: &str| {
-        let url = NSURL::from_file_path(resources.join(file))?;
-        // SAFETY: a property list's keys are strings.
-        unsafe { NSDictionary::<NSString>::dictionaryWithContentsOfURL_error(&url) }.ok()
-    };
-    let capabilities = read("capabilities.plist");
-    let displays = capabilities.and_then(|all| {
-        let inner = get::<NSDictionary>(&all, "capabilities");
-        // SAFETY: as above.
-        let inner = inner.map(|inner| unsafe { Retained::cast_unchecked::<Plist>(inner) });
-        get::<NSArray>(&inner.unwrap_or(all), "displays")
-    });
-    let built_in: Vec<Retained<Plist>> = (displays.iter())
-        .flat_map(|displays| displays.iter())
-        .filter_map(|display| display.downcast::<NSDictionary>().ok())
-        // SAFETY: as above.
-        .map(|display| unsafe { Retained::cast_unchecked::<Plist>(display) })
-        .filter(|display| text(display, "displayType").as_deref() == Some("integrated"))
-        .collect();
+    let built_in = built_in(resources);
     let id = |display: &Plist| get::<NSNumber>(display, "screenID").map(|id| id.as_u32());
     let display = (built_in.iter())
         .find(|display| id(display) == Some(screen))
@@ -71,7 +63,31 @@ fn name(resources: &Path, screen: u32) -> Option<Option<String>> {
     if let Some(mask) = display.and_then(|display| text(display, "framebufferMaskIdentifier")) {
         return Some(Some(mask));
     }
-    Some(text(&*read("profile.plist")?, "framebufferMask"))
+    Some(text(&*read(resources, "profile.plist")?, "framebufferMask"))
+}
+
+fn read(resources: &Path, file: &str) -> Option<Retained<Plist>> {
+    let url = NSURL::from_file_path(resources.join(file))?;
+    // SAFETY: a property list's keys are strings.
+    unsafe { NSDictionary::<NSString>::dictionaryWithContentsOfURL_error(&url) }.ok()
+}
+
+/// The screens that are part of the device, the main one first.
+fn built_in(resources: &Path) -> Vec<Retained<Plist>> {
+    let capabilities = read(resources, "capabilities.plist");
+    let displays = capabilities.and_then(|all| {
+        let inner = get::<NSDictionary>(&all, "capabilities");
+        // SAFETY: as above.
+        let inner = inner.map(|inner| unsafe { Retained::cast_unchecked::<Plist>(inner) });
+        get::<NSArray>(&inner.unwrap_or(all), "displays")
+    });
+    (displays.iter())
+        .flat_map(|displays| displays.iter())
+        .filter_map(|display| display.downcast::<NSDictionary>().ok())
+        // SAFETY: as above.
+        .map(|display| unsafe { Retained::cast_unchecked::<Plist>(display) })
+        .filter(|display| text(display, "displayType").as_deref() == Some("integrated"))
+        .collect()
 }
 
 fn get<T: objc2::DowncastTarget>(from: &Plist, key: &str) -> Option<Retained<T>> {
