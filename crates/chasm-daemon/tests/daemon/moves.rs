@@ -1423,8 +1423,11 @@ fn a_rewind_across_a_move_takes_back_only_the_conversation() {
     let last = prompt(1);
     fs::write(fx.path("other").join("README"), "and again\n").unwrap();
     done(&rewind(&mut app, last, true));
-    wait_until("the files to go back", || {
-        readme(&fx.path("other")) == "changed in other\n"
+    // Recorded only once the files are back: until then git, which deletes
+    // a file before it writes it again, may have left it missing.
+    wait_until("the rewind to show", || {
+        story(&fx, id) == ["done first", "main -> other (0)"]
     });
+    assert_eq!(readme(&fx.path("other")), "changed in other\n");
     assert_eq!(readme(&fx.root), "changed in main\n");
 }
