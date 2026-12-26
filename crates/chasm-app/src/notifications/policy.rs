@@ -8,6 +8,12 @@
 //! posts the older one, and the session must be neither snoozed nor
 //! archived. Each cause is taken once per process.
 //!
+//! A project the user muted ([`ProjectRow::muted`]) raises nothing: its
+//! causes are taken as they arise, so unmuting it brings none back. The
+//! project is the session's or terminal's own, never its lead's.
+//!
+//! [`ProjectRow::muted`]: chasm_protocol::ProjectRow::muted
+//!
 //! A banner also needs its agent not visible in the window. A sound needs
 //! only that the user isn't looking at it: the agent not visible, or the
 //! window not active. The bursts due together play one sound, the most
@@ -17,9 +23,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use chasm_config::{NotificationSound, NotificationSounds};
+use chasm_config::{BannerScope, NotificationSound, NotificationSounds};
 use chasm_model::SessionId;
-use chasm_protocol::{AttentionRank, AttentionReason, Key, Row};
+use chasm_protocol::{AttentionRank, AttentionReason, Key, ProjectId, Row};
 
 use crate::sync::AttentionEdge;
 use crate::workspace::Selection;
@@ -42,7 +48,42 @@ pub struct Banner {
     pub visible: bool,
 }
 
+/// The projects among `rows` the user muted.
+pub fn muted_projects(rows: &HashMap<Key, Row>) -> HashSet<ProjectId> {
+    (rows.values())
+        .filter_map(|row| match row {
+            Row::Project(p) if p.muted => Some(p.id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the agent's or shell's project is muted. One without a project
+/// never is.
+pub fn muted(rows: &HashMap<Key, Row>, leaf: Selection) -> bool {
+    let project = match leaf {
+        Selection::Agent(id) => match rows.get(&Key::Session { id }) {
+            Some(Row::Session(s)) => s.project.clone(),
+            _ => None,
+        },
+        Selection::Terminal(id) => match rows.get(&Key::Terminal { id }) {
+            Some(Row::Terminal(t)) => Some(t.worktree.project.clone()),
+            _ => None,
+        },
+    };
+    let row = project.and_then(|id| rows.get(&Key::Project { id }));
+    matches!(row, Some(Row::Project(p)) if p.muted)
+}
+
 impl Banner {
+    /// Whether `scope` lets it show as a banner.
+    pub fn in_scope(&self, scope: BannerScope) -> bool {
+        match scope {
+            BannerScope::Everything => true,
+            BannerScope::NeedsYou => self.rank == AttentionRank::NeedsYou,
+        }
+    }
+
     pub fn sound<'a>(&self, sounds: &'a NotificationSounds) -> Option<&'a NotificationSound> {
         match self.rank {
             AttentionRank::NeedsYou => sounds.needs_you.as_ref(),
@@ -95,6 +136,13 @@ impl Policy {
         }
     }
 
+    /// Drops the bursts of agents in muted projects. Their causes stay
+    /// taken.
+    pub fn drop_muted(&mut self, rows: &HashMap<Key, Row>) {
+        self.pending
+            .retain(|&session, _| !muted(rows, Selection::Agent(session)));
+    }
+
     /// Drops every waiting burst, as when the `Index` stops being current
     /// or banners are turned off. Taken causes stay taken.
     pub fn reset(&mut self) {
@@ -129,7 +177,10 @@ impl Policy {
                     return None;
                 };
                 let cause = row.effective_attention.as_ref()?;
-                if row.disposition.is_some() || !burst.causes.contains(&cause.cause_id) {
+                if row.disposition.is_some()
+                    || !burst.causes.contains(&cause.cause_id)
+                    || muted(rows, Selection::Agent(session))
+                {
                     return None;
                 }
                 Some(Banner {
@@ -233,10 +284,35 @@ impl Posted {
         self.shells.insert(terminal);
     }
 
+    #[cfg(test)]
+    pub fn has(&self, leaf: Selection) -> bool {
+        match leaf {
+            Selection::Agent(id) => self.agents.contains_key(&id),
+            Selection::Terminal(id) => self.shells.contains(&id),
+        }
+    }
+
+    /// Counts what an earlier process may have posted for `project` as
+    /// posted: the banners of its agents that draw attention, and of its
+    /// shells.
+    pub fn adopt(&mut self, rows: &HashMap<Key, Row>, project: &ProjectId) {
+        for row in rows.values() {
+            match row {
+                Row::Session(s) if s.project.as_ref() == Some(project) => {
+                    if let Some(cause) = &s.effective_attention {
+                        self.agent(s.id, &cause.cause_id);
+                    }
+                }
+                Row::Terminal(t) if t.worktree.project == *project => self.shell(t.id),
+                _ => {}
+            }
+        }
+    }
+
     /// Takes out the banners to dismiss: those whose agent or shell is
     /// `seen`, and, against current `rows`, those whose agent's cause is no
-    /// longer its effective one (answered, replaced, snoozed or archived)
-    /// or whose agent or shell is gone.
+    /// longer its effective one (answered, replaced, snoozed or archived),
+    /// whose agent or shell is gone, or whose project is muted.
     pub fn stale(
         &mut self,
         rows: Option<&HashMap<Key, Row>>,
@@ -250,6 +326,7 @@ impl Posted {
                 };
                 row.disposition.is_some()
                     || row.effective_attention.as_ref().map(|a| &a.cause_id) != Some(cause_id)
+                    || muted(rows, Selection::Agent(session))
             });
             let keep = !(gone || seen(Selection::Agent(session)));
             if !keep {
@@ -258,7 +335,10 @@ impl Posted {
             keep
         });
         self.shells.retain(|&terminal| {
-            let gone = rows.is_some_and(|rows| !rows.contains_key(&Key::Terminal { id: terminal }));
+            let gone = rows.is_some_and(|rows| {
+                !rows.contains_key(&Key::Terminal { id: terminal })
+                    || muted(rows, Selection::Terminal(terminal))
+            });
             let keep = !(gone || seen(Selection::Terminal(terminal)));
             if !keep {
                 stale.push(Selection::Terminal(terminal));
@@ -339,6 +419,7 @@ mod tests {
         let project = Row::Project(ProjectRow {
             former: Vec::new(),
             worktrees_unread: false,
+            muted: false,
             images_unread: false,
             profile: None,
             id: ProjectId("p".into()),
@@ -354,6 +435,112 @@ mod tests {
         });
         rows.insert(project.key(), project);
         rows
+    }
+
+    /// `rows` with the project of [`row`]'s sessions muted or not.
+    fn with_muted(mut rows: HashMap<Key, Row>, muted: bool) -> HashMap<Key, Row> {
+        for row in rows.values_mut() {
+            if let Row::Project(p) = row {
+                p.muted = muted;
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn a_muted_project_raises_nothing_and_unmuting_brings_nothing_back() {
+        let t0 = Instant::now();
+        let list = || rows([row(id(1), Some(("a", approval())))]);
+        let (on, off) = (with_muted(list(), true), list());
+        let mut policy = Policy::default();
+        // Raised while muted, then unmuted before its burst was due.
+        policy.edge(&raised(id(1), "a"), t0);
+        policy.drop_muted(&on);
+        assert_eq!(policy.next_due(), None);
+        policy.edge(&raised(id(1), "a"), t0);
+        assert!(policy.due(t0 + COALESCE, &off, HIDDEN).is_empty());
+        // Muted while its burst gathers.
+        policy.edge(&raised(id(1), "b"), t0);
+        assert!(policy.due(t0 + COALESCE, &on, HIDDEN).is_empty());
+        // What comes after unmuting alerts again.
+        let asked = rows([row(id(1), Some(("c", AttentionReason::Question {})))]);
+        policy.edge(&raised(id(1), "c"), t0);
+        policy.drop_muted(&asked);
+        assert_eq!(policy.due(t0 + COALESCE, &asked, HIDDEN).len(), 1);
+    }
+
+    #[test]
+    fn muting_goes_by_the_sessions_own_project() {
+        let of = |n, project: Option<&str>| {
+            let Row::Session(mut s) = row(id(n), Some(("a", approval()))) else {
+                unreachable!()
+            };
+            s.project = project.map(|p| ProjectId(p.into()));
+            // Led by an agent of the muted project.
+            s.parent = Some(id(1));
+            Row::Session(s)
+        };
+        let muted_rows = with_muted(
+            rows([of(1, Some("p")), of(2, None), of(3, Some("q"))]),
+            true,
+        );
+        let is_muted = |n| muted(&muted_rows, Selection::Agent(id(n)));
+        assert_eq!([1, 2, 3].map(is_muted), [true, false, false]);
+        assert_eq!(muted_projects(&muted_rows), [ProjectId("p".into())].into());
+    }
+
+    #[test]
+    fn muting_leaves_the_dock_count() {
+        let muted = with_muted(rows([row(id(1), Some(("a", approval())))]), true);
+        assert_eq!(Badge::default().count(muted.values(), HIDDEN), 1);
+    }
+
+    #[test]
+    fn muting_takes_back_the_projects_banners() {
+        let list = || {
+            rows([
+                row(id(1), Some(("a", approval()))),
+                row(id(2), Some(("b", approval()))),
+                row(id(3), None),
+            ])
+        };
+        let mut posted = Posted::default();
+        posted.agent(id(1), "a");
+        assert!(posted.stale(Some(&list()), |_| false).is_empty());
+        let muted = with_muted(list(), true);
+        assert_eq!(
+            posted.stale(Some(&muted), |_| false),
+            [Selection::Agent(id(1))]
+        );
+        // An earlier process's too.
+        posted.adopt(&muted, &ProjectId("p".into()));
+        let mut stale = posted.stale(Some(&muted), |_| false);
+        stale.sort_by_key(|s| s.agent());
+        assert_eq!(stale, [1, 2].map(|n| Selection::Agent(id(n))));
+    }
+
+    #[test]
+    fn only_what_needs_the_user_is_in_the_narrow_scope() {
+        let of = |reason: AttentionReason| Banner {
+            session: id(1),
+            cause_id: "a".into(),
+            rank: reason.rank(),
+            reason,
+            visible: false,
+        };
+        let finished = of(AttentionReason::TurnCompleted {});
+        assert!(finished.in_scope(BannerScope::Everything));
+        assert!(!finished.in_scope(BannerScope::NeedsYou));
+        for reason in [
+            approval(),
+            AttentionReason::Question {},
+            AttentionReason::TurnFailed {
+                message: "overloaded".into(),
+            },
+            AttentionReason::SignedOut {},
+        ] {
+            assert!(of(reason).in_scope(BannerScope::NeedsYou));
+        }
     }
 
     fn raised(session: SessionId, cause: &str) -> AttentionEdge {

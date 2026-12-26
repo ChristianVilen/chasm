@@ -52,6 +52,14 @@ If an icon in the repository comes in a light and a dark version, such as `icon.
 
 To hide the icons of all projects, turn off **Project icons** under Sidebar in Settings. The icons you chose come back when you turn it on again.
 
+### Mute a project
+
+Right-click a project and choose **Mute notifications**, or run it from the command palette for the project you are in. A muted project shows no banners and plays no sounds, not even when an agent there needs you. A crossed-out bell beside its name in the sidebar marks it.
+
+Unread marks and the counts of agents that need you stay as they are, so you still see in Chasm what is waiting. Banners already showing for the project go away.
+
+The project stays muted when you restart Chasm, or close the project and open it again. **Unmute notifications** turns alerts back on for what happens from then on. To give it a key, bind `mute-project`.
+
 ## Creating a worktree
 
 Open a new worktree from a project's menu or the command palette. You can:

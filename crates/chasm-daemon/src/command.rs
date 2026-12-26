@@ -1687,6 +1687,16 @@ fn decide(
                 }
             }
         }
+        Action::MuteProject { project, muted } => {
+            let found = tx.execute(
+                "UPDATE projects SET muted = ?2 WHERE project_id = ?1",
+                params![project.0, muted],
+            )?;
+            if found == 0 {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            done()
+        }
         Action::SetGithubLevel { project, level } => {
             if !crate::github_inbox::set_level(tx, project, *level)? {
                 return Ok(rejected(Rejection::NotFound {}));

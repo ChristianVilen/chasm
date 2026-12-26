@@ -639,6 +639,7 @@ impl Cmd {
             "rename-session" => RenameSession,
             "copy-session-link" => CopySessionLink,
             "rename-project" => RenameProject,
+            "mute-project" => MuteProject,
             "copy-debug-info" => CopyDebugInfo,
             "copy-last-command" => CopyLastCommand,
             "reopen-side-chat" => ReopenSideChat,

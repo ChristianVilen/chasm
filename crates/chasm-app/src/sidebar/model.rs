@@ -189,6 +189,8 @@ pub struct ProjectGroup {
     /// See [`chasm_protocol::ProjectRow::worktrees_unread`].
     pub worktrees_unread: bool,
     pub former: Vec<chasm_protocol::FormerCheckout>,
+    /// See [`chasm_protocol::ProjectRow::muted`].
+    pub muted: bool,
     /// The icon the user chose for it.
     pub icon: Option<chasm_protocol::ProjectIcon>,
     /// The images in its repository that could be its icon.
@@ -731,6 +733,7 @@ impl SidebarModel {
                             worktrees: Vec::new(),
                             worktrees_unread: p.worktrees_unread,
                             former: p.former.clone(),
+                            muted: p.muted,
                             icon: p.icon.clone(),
                             images: p.images.clone(),
                             loose: Vec::new(),
@@ -1339,6 +1342,7 @@ pub(crate) mod tests {
         Row::Project(ProjectRow {
             former: Vec::new(),
             worktrees_unread: false,
+            muted: false,
             images_unread: false,
             profile: None,
             id: ProjectId(id.into()),

@@ -126,6 +126,20 @@ impl Shell {
         }
     }
 
+    /// The project of the selected worktree.
+    pub(super) fn selected_project(&self) -> Option<&crate::sidebar::model::ProjectGroup> {
+        let selected = self.selected_worktree()?;
+        (self.model.projects.iter()).find(|p| p.id == selected.project)
+    }
+
+    /// Mutes `project`'s banners and sounds, or unmutes them.
+    pub(super) fn mute_project(&mut self, project: ProjectId, muted: bool, cx: &mut Context<Self>) {
+        if self.hub.read(cx).state().can_act() {
+            self.hub
+                .update(cx, |hub, _| hub.act(Action::MuteProject { project, muted }));
+        }
+    }
+
     /// Opens a chat in `project`'s main checkout whose prompt, left for
     /// the user to send, asks for an icon.
     pub(super) fn ask_for_icon(&mut self, project: ProjectId, cx: &mut Context<Self>) {

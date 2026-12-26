@@ -144,6 +144,9 @@ pub enum Cmd {
     /// Edits the active project's display name in the sidebar, as its
     /// menu's "Rename" does.
     RenameProject,
+    /// Mutes the active project's banners and sounds, or unmutes them, as
+    /// its menu does.
+    MuteProject,
     /// Copies what chasmd knows of the shown session for a bug report, as
     /// its menu's "Copy debug info" does.
     CopyDebugInfo,

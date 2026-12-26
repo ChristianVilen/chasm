@@ -773,6 +773,37 @@ impl SidebarSort {
     }
 }
 
+/// The values of `notifications.banners`: which alerts show a banner while
+/// banners are on. Sounds don't follow it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BannerScope {
+    /// `everything`: agents that need the user or finished, and
+    /// notifications from programs in terminals.
+    #[default]
+    Everything,
+    /// `needs_you`: only agents that need the user.
+    NeedsYou,
+}
+
+impl BannerScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Everything => "everything",
+            Self::NeedsYou => "needs_you",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Everything, Self::NeedsYou]
+            .into_iter()
+            .find(|s| s.as_str() == text)
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The values of `github.show_new` other than `auto`: which of a project's
 /// open issues and pull requests count as new.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

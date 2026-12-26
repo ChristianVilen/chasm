@@ -240,29 +240,43 @@ fn sound_rows(value: &str) -> Vec<MenuItem<Option<String>>> {
     rows
 }
 
-const NOTIFICATIONS: &[Group] = &[Group {
-    title: None,
-    rows: &[
-        row(
-            "notifications.sound.needs_you",
-            "An agent needs you",
-            "A question, an approval or a failure.",
-            Control::Sound,
-        ),
-        row(
-            "notifications.sound.finished",
-            "An agent finished",
-            "A turn that ended while you weren't looking at it.",
-            Control::Sound,
-        ),
-        row(
-            "notifications.sound.shell",
-            "A terminal program notifies",
-            "A notification from a program in a terminal.",
-            Control::Sound,
-        ),
-    ],
-}];
+const NOTIFICATIONS: &[Group] = &[
+    Group {
+        title: None,
+        rows: &[row(
+            "notifications.banners",
+            "Show banners for",
+            "Everything includes finished turns and terminal programs. Sounds are set on their own, below.",
+            Control::Select(&[
+                ("everything", "Everything"),
+                ("needs_you", "Only when an agent needs you"),
+            ]),
+        )],
+    },
+    Group {
+        title: Some("Sounds"),
+        rows: &[
+            row(
+                "notifications.sound.needs_you",
+                "An agent needs you",
+                "A question, an approval or a failure.",
+                Control::Sound,
+            ),
+            row(
+                "notifications.sound.finished",
+                "An agent finished",
+                "A turn that ended while you weren't looking at it.",
+                Control::Sound,
+            ),
+            row(
+                "notifications.sound.shell",
+                "A terminal program notifies",
+                "A notification from a program in a terminal.",
+                Control::Sound,
+            ),
+        ],
+    },
+];
 
 const APPEARANCE: &[Group] = &[Group {
     title: None,
@@ -1341,9 +1355,10 @@ impl SettingsPage {
                 d.child(self.project_roots(config, away, cx))
             })
             .when(section == Section::Notifications, |d| {
-                d.children(Notifier::banner_state(cx).map(|banners| {
-                    self.hold("notifications.banners", banners_row(banners, cx), cx)
-                }))
+                d.children(
+                    Notifier::banner_state(cx)
+                        .map(|banners| self.hold("banners", banners_row(banners, cx), cx)),
+                )
             })
             .when(section == Section::StatusBar, |d| {
                 d.child(self.status_bar(config, away, cx))
@@ -2704,7 +2719,7 @@ fn banners_row(banners: Banners, cx: &Context<SettingsPage>) -> Div {
         Banners::Off | Banners::Denied { on: false } => Some(false),
         Banners::Unavailable => None,
     };
-    let key = "notifications.banners";
+    let key = "banners";
     div()
         .py(style::r(11.))
         .flex()
@@ -2733,8 +2748,7 @@ fn banners_row(banners: Banners, cx: &Context<SettingsPage>) -> Div {
                         .child(if cfg!(target_os = "macos") {
                             "Kept for this channel, not in config.yaml."
                         } else {
-                            "A banner when an agent needs you or finishes while you aren't \
-                             looking at it. Your desktop controls delivery. Kept for this \
+                            "A banner about an agent you aren't looking at. Your desktop controls delivery. Kept for this \
                              channel, not in config.yaml."
                         }),
                 )
@@ -2947,6 +2961,7 @@ mod tests {
             github_pr_actions: Default::default(),
             sidebar_sort: cfg.sidebar.sort,
             hide_project_chevrons: cfg.sidebar.hide_project_chevrons,
+            banners: cfg.banners,
             notification_sounds: cfg.notification_sounds,
             default_modes: cfg.agents.default_mode,
             hide_older_codex_models: cfg.agents.hide_older_codex_models,
@@ -3038,7 +3053,7 @@ mod tests {
             page.update(cx, |page, cx| page.show(Section::Notifications, cx));
             cx.run_until_parked();
             (
-                cx.debug_bounds("settings-notifications.banners").is_some(),
+                cx.debug_bounds("settings-banners").is_some(),
                 (cx.debug_bounds("settings-open-system-notifications")).is_some(),
             )
         };

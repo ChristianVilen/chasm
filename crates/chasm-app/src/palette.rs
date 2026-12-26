@@ -104,6 +104,8 @@ pub struct State {
     /// The finished turn of the session `toggle-read` acts on is unread,
     /// so it marks it read.
     pub unread: bool,
+    /// The selected project is muted, so `mute-project` unmutes it.
+    pub muted: bool,
     /// The shown session's move waits for its turn to end, so
     /// `move-to-worktree` calls it off.
     pub move_waits: bool,
@@ -682,6 +684,13 @@ const SPECS: &[Spec] = &[
         "title name label display sidebar custom",
     ),
     toggle(
+        "mute-project",
+        "Mute notifications",
+        "Unmute notifications",
+        Group::Worktrees,
+        "project banners sounds alerts silence quiet",
+    ),
+    toggle(
         "toggle-changes",
         "Show changes",
         "Hide changes",
@@ -968,6 +977,7 @@ pub fn items(
             "toggle-sidebar" => state.sidebar_hidden,
             "open-in-editor" => state.folder,
             "toggle-read" => state.unread,
+            "mute-project" => state.muted,
             "move-to-worktree" => state.move_waits,
             _ => false,
         };

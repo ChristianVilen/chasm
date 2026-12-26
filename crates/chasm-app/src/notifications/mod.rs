@@ -9,22 +9,26 @@
 //! Banners are off until the user turns them on from the app menu, the
 //! command palette or Settings; the choice is kept per channel in its data
 //! directory.
-//! Sounds follow `notifications.sound` alone, with or without banners.
+//! `notifications.banners` says which alerts show one. Sounds follow
+//! `notifications.sound` alone, with or without banners. A muted project
+//! gets neither.
 
 #[cfg(target_os = "linux")]
 mod activation;
 mod content;
 mod policy;
+#[cfg(test)]
+mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
 use chasm_client::View;
-use chasm_config::NotificationSounds;
+use chasm_config::{BannerScope, NotificationSounds};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{SessionId, TerminalId};
-use chasm_protocol::{FetchBody, FetchReq, Key, PeekPreview, Row, Topic};
+use chasm_protocol::{FetchBody, FetchReq, Key, PeekPreview, ProjectId, Row, Topic};
 use chasm_ui::notify::{self, Content, PostOutcome, Status, Tag};
 use chasm_ui::sound;
 use gpui::{
@@ -98,6 +102,8 @@ pub struct Notifier {
     seen: policy::Badge,
     /// The banners to take back once seen.
     posted: policy::Posted,
+    /// The muted projects, once an `Index` told them.
+    muted: Option<HashSet<ProjectId>>,
     /// The `Index` snapshot bursts were gathered against.
     index_snapshot: u64,
     /// The shell's window, while one is open.
@@ -154,6 +160,7 @@ impl Notifier {
                 badge: None,
                 seen: policy::Badge::default(),
                 posted: policy::Posted::default(),
+                muted: None,
                 index_snapshot: 0,
                 shell: None,
                 shell_watch: Vec::new(),
@@ -309,8 +316,25 @@ impl Notifier {
             self.policy.reset();
             self.timer = None;
         }
+        self.follow_muted(cx);
         self.update_badge(cx);
         self.route_click(cx);
+    }
+
+    /// Drops what waits for a banner or sound in muted projects, and has
+    /// the banners of one just muted taken back, an earlier process's too.
+    fn follow_muted(&mut self, cx: &App) {
+        let Some(rows) = current_rows(&self.hub, &self.index, cx) else {
+            return;
+        };
+        self.policy.drop_muted(rows);
+        let muted = policy::muted_projects(rows);
+        if let Some(before) = &self.muted {
+            for project in muted.difference(before) {
+                self.posted.adopt(rows, project);
+            }
+        }
+        self.muted = Some(muted);
     }
 
     /// Puts the count on the Dock, leaving out what the user has seen,
@@ -410,7 +434,27 @@ impl Notifier {
         for edge in &edges.0 {
             self.policy.edge(edge, now);
         }
+        self.follow_muted(cx);
         self.arm(cx);
+    }
+
+    /// Whether the agent's or shell's project is muted, by the rows last
+    /// heard while chasmd is away.
+    fn is_muted(&self, leaf: Selection, cx: &App) -> bool {
+        match self.hub.read(cx).view(&self.index) {
+            Some((View::Index(rows), _)) => policy::muted(rows, leaf),
+            _ => false,
+        }
+    }
+
+    /// `notifications.banners`.
+    fn scope(&self, cx: &App) -> BannerScope {
+        match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), _)) => {
+                view.config.as_ref().map(|c| c.banners).unwrap_or_default()
+            }
+            _ => BannerScope::default(),
+        }
     }
 
     fn sounds<'a>(&self, cx: &'a App) -> Option<&'a NotificationSounds> {
@@ -428,6 +472,10 @@ impl Notifier {
         body: &str,
         cx: &mut Context<Self>,
     ) {
+        if self.is_muted(Selection::Terminal(terminal), cx) {
+            eprintln!("chasm-app: no alert for terminal {terminal}: its project is muted");
+            return;
+        }
         let shown = self
             .visible_leaves(cx)
             .contains(&Selection::Terminal(terminal));
@@ -436,7 +484,7 @@ impl Notifier {
         {
             self.play(&sound, &format!("terminal {terminal}"));
         }
-        if !self.banners(cx) {
+        if !self.banners(cx) || self.scope(cx) == BannerScope::NeedsYou {
             return;
         }
         if shown {
@@ -510,8 +558,9 @@ impl Notifier {
         }
         // The banner says what the session's peek tells: the start of its
         // reply, or the call an approval waits on.
+        let scope = self.scope(cx);
         let this = cx.entity().downgrade();
-        for banner in banners.into_iter().filter(|banner| !banner.visible) {
+        for banner in (banners.into_iter()).filter(|b| !b.visible && b.in_scope(scope)) {
             let what = FetchReq::Peek {
                 session: banner.session,
                 tail: 0,
@@ -531,8 +580,9 @@ impl Notifier {
         self.arm(cx);
     }
 
-    /// Posts `banner` with what `preview` tells, unless its cause went or
-    /// its agent came into view while the peek was fetched.
+    /// Posts `banner` with what `preview` tells, unless its cause went,
+    /// its agent came into view or its project was muted while the peek was
+    /// fetched.
     fn post_banner(
         &mut self,
         banner: &Banner,
@@ -552,6 +602,7 @@ impl Notifier {
         if row.disposition.is_some()
             || row.effective_attention.as_ref().map(|a| &a.cause_id) != Some(&banner.cause_id)
             || visible.contains(&banner.session)
+            || policy::muted(rows, Selection::Agent(banner.session))
         {
             return;
         }
@@ -672,17 +723,24 @@ impl Notifier {
             self.set_enabled(true, cx);
             return;
         };
+        let what = match self.scope(cx) {
+            BannerScope::Everything => {
+                "when an agent needs you or finishes, or a program in a shell sends a \
+                 notification,"
+            }
+            BannerScope::NeedsYou => "when an agent needs you",
+        };
+        let detail = format!(
+            "Chasm shows a banner {what} while you aren't looking at it. macOS asks for \
+             permission the first time."
+        );
         // Menu actions run inside the window's update: prompt after it.
         cx.spawn(async move |this, cx| {
             let answer = shell.update(cx, |_, window, cx| {
                 window.prompt(
                     PromptLevel::Info,
                     "Turn on notification banners?",
-                    Some(
-                        "Chasm shows a banner when an agent needs you or finishes, or a \
-                         program in a shell sends a notification, while you aren't \
-                         looking at it. macOS asks for permission the first time.",
-                    ),
+                    Some(&detail),
                     &["Turn On", "Cancel"],
                     cx,
                 )

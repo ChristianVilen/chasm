@@ -35,6 +35,44 @@ pub(super) fn heading_name(name: &str, color: Rgba, weight: FontWeight) -> Div {
         .child(SharedString::from(name.to_owned()))
 }
 
+/// What [`muted_mark`] takes beside the name: itself and the gap.
+const MUTED: f32 = 12. + 5.;
+
+/// How wide `project`'s name shows at its full width, with its mark.
+fn name_width(project: &FocusProject, weight: FontWeight, window: &Window) -> f32 {
+    // Shaped as one line, as the name shows.
+    let one_line = project.group.name.replace(['\n', '\r'], " ");
+    let mark = if project.group.muted { MUTED } else { 0. };
+    text_width(window, &one_line, style::ty::UI, weight) + mark
+}
+
+/// `project`'s `name` with the mark of a muted project after it. The two
+/// share the name's room, so a long name is cut before the mark.
+fn with_muted_mark(name: Div, project: &FocusProject) -> Div {
+    if !project.group.muted {
+        return name;
+    }
+    let id = SharedString::from(format!("muted-{}", project.group.id.0));
+    div()
+        .flex_shrink_1()
+        .min_w_0()
+        .max_w(relative(0.5))
+        .flex()
+        .items_center()
+        .gap(style::r(5.))
+        .child(name.flex_shrink_1().min_w_0().max_w_full())
+        .child(
+            div()
+                .id(id.clone())
+                .relative()
+                .children(crate::dev_control::maybe_target(|| id.to_string()))
+                .debug_selector(move || id.to_string())
+                .flex_none()
+                .child(icon(Icon::BellOff, style::icon::I12).text_color(style::faint()))
+                .tooltip_beside(|_, cx| crate::tooltip::text("Notifications muted", cx)),
+        )
+}
+
 /// The inline editor rendered in place of [`heading_name`] while renaming a
 /// project in the sidebar.
 fn heading_editor(editor: gpui::Entity<chasm_editor::Editor>, cx: &Ctx) -> Div {
@@ -508,10 +546,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         let required: Vec<bool> = (agents.iter().map(|a| a.needs_you))
             .chain(terminals.iter().map(|_| false))
             .collect();
-        // Shaped as one line, as the name shows.
-        let one_line = project.group.name.replace(['\n', '\r'], " ");
-        let name = text_width(window, &one_line, style::ty::UI, weight)
-            .min(heading_room(cx.props.width) / 2.);
+        let name = name_width(project, weight, window).min(heading_room(cx.props.width) / 2.);
         // The chevron, the icon, the gaps between them, the name, the pips
         // and the summary, and a pixel spare for rounding.
         let hide_chevron = cx.props.hide_chevrons && cx.props.icons.is_some();
@@ -552,7 +587,8 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         } else {
             marker(required.len())
         };
-        let (summary, keep_new) = make_room(summary, new_width, around - MIN_NAME - more);
+        let least = MIN_NAME + if project.group.muted { MUTED } else { 0. };
+        let (summary, keep_new) = make_room(summary, new_width, around - least - more);
         if let Some(width) = new_width.filter(|_| !keep_new) {
             room += width;
             new = None;
@@ -776,7 +812,10 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         Some(editor) => frame.child(heading_editor(editor, cx)),
         None => frame
             // Gives way to pips that need the user, which always show.
-            .child(heading_name(&project.group.name, color, weight).flex_shrink_1())
+            .child(with_muted_mark(
+                heading_name(&project.group.name, color, weight).flex_shrink_1(),
+                project,
+            ))
             .children(pips)
             .children(new)
             .children(heat)
@@ -815,9 +854,7 @@ pub(super) fn focused_heading(
 ) -> Stateful<Div> {
     let waiting: usize = focus.waiting_elsewhere.iter().map(|w| w.agents.len()).sum();
     let counts = GithubCounts::of(project.group.github.as_ref());
-    // Shaped as one line, as the name shows.
-    let one_line = project.group.name.replace(['\n', '\r'], " ");
-    let name = text_width(window, &one_line, style::ty::UI, FontWeight::SEMIBOLD);
+    let name = name_width(project, FontWeight::SEMIBOLD, window);
     let waiting_text = format!("{waiting} elsewhere");
     let parts = Focused {
         name,
@@ -930,11 +967,15 @@ pub(super) fn focused_heading(
         Some(editor) => frame.child(heading_editor(editor, cx)),
         None => frame
             .child(
-                heading_name(&project.group.name, style::text(), FontWeight::SEMIBOLD)
-                    .debug_selector(|| "focused-name".into())
-                    .flex_shrink_1()
-                    .min_w_0()
-                    .max_w_full(),
+                with_muted_mark(
+                    heading_name(&project.group.name, style::text(), FontWeight::SEMIBOLD)
+                        .debug_selector(|| "focused-name".into())
+                        .flex_shrink_1()
+                        .min_w_0()
+                        .max_w_full(),
+                    project,
+                )
+                .max_w_full(),
             )
             .children(counts)
             .children(elsewhere)

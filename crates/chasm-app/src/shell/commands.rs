@@ -170,27 +170,24 @@ impl Shell {
                 },
                 _ => why("No session is shown to rename."),
             },
-            Cmd::RenameProject => {
-                let in_view = self
-                    .selected_worktree()
-                    .and_then(|w| self.model.projects.iter().find(|p| p.id == w.project));
-                match in_view {
-                    None => why("No project is selected to rename."),
-                    Some(p) if p.kind == chasm_protocol::ProjectKind::Home => {
-                        why("Home can't be renamed.")
-                    }
-                    Some(p)
-                        if !self
-                            .focus_model(cx)
-                            .projects
-                            .iter()
-                            .any(|listed| listed.group.id == p.id) =>
-                    {
-                        why("This project isn't shown in the sidebar.")
-                    }
-                    Some(_) => None,
+            Cmd::RenameProject => match self.selected_project() {
+                None => why("No project is selected to rename."),
+                Some(p) if p.kind == chasm_protocol::ProjectKind::Home => {
+                    why("Home can't be renamed.")
                 }
-            }
+                Some(p)
+                    if !self
+                        .focus_model(cx)
+                        .projects
+                        .iter()
+                        .any(|listed| listed.group.id == p.id) =>
+                {
+                    why("This project isn't shown in the sidebar.")
+                }
+                Some(_) => None,
+            },
+            Cmd::MuteProject => (self.selected_project().is_none())
+                .then(|| "No project is selected to mute.".into()),
             Cmd::ReopenSideChat => (self.side_chat_to_reopen(cx).is_none())
                 .then(|| "No closed side chat to reopen.".into()),
             Cmd::CopyDebugInfo => match self.selected() {
@@ -473,6 +470,7 @@ impl Shell {
             unread: (self.acted_agents(cx).ok())
                 .and_then(|rows| crate::sidebar::menu::read_op(rows.first()?))
                 == Some(crate::actions::focus::FocusOp::MarkRead),
+            muted: self.selected_project().is_some_and(|p| p.muted),
             move_waits: (self.selected().and_then(crate::workspace::Selection::agent))
                 .is_some_and(|id| self.move_waits(id)),
             chosen: self.chosen_titles(cx),

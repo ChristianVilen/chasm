@@ -347,6 +347,7 @@ mod tests {
             IndexRow::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                muted: false,
                 images_unread: false,
                 profile: None,
                 id: ProjectId(id.into()),

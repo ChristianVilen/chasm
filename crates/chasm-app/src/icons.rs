@@ -47,6 +47,7 @@ icons! {
     ArrowUpRight => "arrow-up-right.svg",
     Battery => "battery.svg",
     Bell => "bell.svg",
+    BellOff => "bell-off.svg",
     Bolt => "bolt.svg",
     Book => "book.svg",
     Brain => "brain.svg",

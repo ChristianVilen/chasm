@@ -1598,3 +1598,46 @@ fn a_project_lists_the_images_its_repository_could_be_known_by() {
     assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
     app.wait("Home's icon", |app| project(app, index, &home).icon == icon);
 }
+
+/// Muting a project is stored with it: it holds over a restart, and for one
+/// taken out of the sidebar and opened again.
+#[test]
+fn a_muted_project_stays_muted_until_it_is_unmuted() {
+    let mut live = Live::new(&[]);
+    let home = live.env.home.path().to_path_buf();
+    let folder = home.join("notes");
+    fs::create_dir_all(&folder).unwrap();
+    let (mut app, index) = app_with_index(&live);
+    let id = open(&mut app, &folder);
+    let home_id = open(&mut app, &home);
+    let mute = |project: &ProjectId, muted| Action::MuteProject {
+        project: project.clone(),
+        muted,
+    };
+    assert!(!project(&app, index, &id).muted);
+    assert_eq!(app.act(mute(&id, true)), done(None));
+    app.wait("muted", |app| project(app, index, &id).muted);
+    assert!(!project(&app, index, &home_id).muted);
+    assert_eq!(
+        app.act(mute(&ProjectId("no-such-project".into()), true)),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    );
+
+    assert_eq!(
+        app.act(Action::RemoveSidebarProject {
+            project: id.clone()
+        }),
+        done(None)
+    );
+    drop(app);
+    live.kill9();
+    live.start();
+    let (mut app, index) = app_with_index(&live);
+    assert_eq!(open(&mut app, &folder), id);
+    app.wait("still muted", |app| project(app, index, &id).muted);
+
+    assert_eq!(app.act(mute(&id, false)), done(None));
+    app.wait("unmuted", |app| !project(app, index, &id).muted);
+}

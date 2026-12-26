@@ -77,6 +77,25 @@ fn no_text_is_every_default() {
 }
 
 #[test]
+fn banners_show_for_everything_unless_told_otherwise() {
+    use crate::BannerScope;
+    assert_eq!(Config::default().banners, BannerScope::Everything);
+    for (text, want) in [
+        ("everything", BannerScope::Everything),
+        ("needs_you", BannerScope::NeedsYou),
+    ] {
+        let config = config(&format!("notifications: {{ banners: {text} }}\n"));
+        assert_eq!(config.banners, want);
+        assert_eq!(config.notification_sounds, NotificationSounds::default());
+    }
+    let parsed = parse("notifications: { banners: off }\n");
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:1: notifications.banners: expected everything or needs_you, not \"off\""]
+    );
+}
+
+#[test]
 fn notification_sounds_merge_and_validate_per_kind() {
     assert_eq!(
         config("").notification_sounds,

@@ -275,7 +275,13 @@ pub struct AppConfig {
     /// `sidebar.hide_project_chevrons`: projects fold by their icons.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_project_chevrons: bool,
-    /// `notifications.sound`, per kind of banner.
+    /// `notifications.banners`: which alerts show a banner.
+    #[serde(
+        default,
+        skip_serializing_if = "chasm_model::config::BannerScope::is_default"
+    )]
+    pub banners: chasm_model::config::BannerScope,
+    /// `notifications.sound`, per kind of alert.
     pub notification_sounds: chasm_model::config::NotificationSounds,
     /// `agents.default_mode`: the mode new sessions of each harness start
     /// in, where the file names one.
@@ -521,6 +527,7 @@ mod tests {
             github_pr_actions: Default::default(),
             sidebar_sort: Default::default(),
             hide_project_chevrons: false,
+            banners: Default::default(),
             notification_sounds: Default::default(),
             default_modes: Default::default(),
             hide_older_codex_models: false,

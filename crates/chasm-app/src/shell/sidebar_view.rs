@@ -1567,6 +1567,7 @@ pub(super) mod tests {
                     github_pr_actions: Default::default(),
                     sidebar_sort: Default::default(),
                     hide_project_chevrons: false,
+                    banners: Default::default(),
                     notification_sounds: Default::default(),
                     default_modes: Default::default(),
                     hide_older_codex_models: false,
@@ -1685,6 +1686,7 @@ pub(super) mod tests {
                     github_pr_actions: Default::default(),
                     sidebar_sort: Default::default(),
                     hide_project_chevrons: false,
+                    banners: Default::default(),
                     notification_sounds: Default::default(),
                     default_modes: Default::default(),
                     hide_older_codex_models: false,
@@ -2039,6 +2041,7 @@ pub(super) mod tests {
         let mut rows = vec![Row::Project(ProjectRow {
             former: Vec::new(),
             worktrees_unread: false,
+            muted: false,
             images_unread: false,
             profile: None,
             id: project.clone(),
@@ -3194,6 +3197,7 @@ pub(super) mod tests {
             all_rows.push(Row::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                muted: false,
                 images_unread: false,
                 profile: None,
                 id: pid.clone(),

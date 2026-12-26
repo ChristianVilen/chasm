@@ -53,6 +53,8 @@ pub enum Pick {
     CopySessionLink(SessionId),
     /// Edits the project's display name in its sidebar heading.
     RenameProject(ProjectId),
+    /// Mutes the project's banners and sounds, or unmutes them.
+    MuteProject(ProjectId, bool),
     /// Lists the icons the project can have.
     ChangeIcon(ProjectId),
     /// Gives the project that icon, or one from its repository.
@@ -1706,6 +1708,7 @@ pub struct MenuProject<'a> {
     pub kind: ProjectKind,
     /// Its main worktree, or its folder.
     pub root: &'a str,
+    pub muted: bool,
     /// Whether projects show icons, so that it offers to change its own.
     pub icons: bool,
 }
@@ -1824,8 +1827,21 @@ pub fn project_menu(
         ));
     }
     if project.icons {
-        items.push(entry("Change icon…", offline, Pick::ChangeIcon(id.clone())));
+        items.push(entry(
+            "Change icon…",
+            offline.clone(),
+            Pick::ChangeIcon(id.clone()),
+        ));
     }
+    let mute = match project.muted {
+        true => "Unmute notifications",
+        false => "Mute notifications",
+    };
+    items.push(entry(
+        mute,
+        offline,
+        Pick::MuteProject(id.clone(), !project.muted),
+    ));
     if project.kind != ProjectKind::Home {
         items.push(link_item("Copy project link", project.root));
     }
@@ -2175,7 +2191,7 @@ pub(crate) mod tests {
                 .position(|i| i.action == Some(Pick::GithubLevels(id.clone())))
                 .unwrap();
             assert_eq!(items[at - 1].label, "Change icon…");
-            assert_eq!(items[at + 1].label, "Copy project link");
+            assert_eq!(items[at + 1].label, "Mute notifications");
             assert_eq!(items[at].leads, Some(Leads::In));
             shown(&items[at..=at]).remove(0)
         };
@@ -2646,6 +2662,7 @@ pub(crate) mod tests {
             name: "acme",
             kind: ProjectKind::Git,
             root: "/src/acme",
+            muted: false,
             icons: true,
         }
     }
@@ -2662,6 +2679,7 @@ pub(crate) mod tests {
                 name: "notes",
                 kind,
                 root,
+                muted: false,
                 icons: true,
             };
             shown(&project_menu(
@@ -2689,6 +2707,7 @@ pub(crate) mod tests {
                 "Focus on this project",
                 "Rename",
                 "Change icon…",
+                "Mute notifications",
                 "Copy project link",
                 "-Close project (nothing to close)",
             ]
@@ -2700,6 +2719,7 @@ pub(crate) mod tests {
                 "New shell (~)",
                 "Focus on this project",
                 "Change icon…",
+                "Mute notifications",
                 "-Close project (nothing to close)",
             ]
         );
@@ -2763,6 +2783,7 @@ pub(crate) mod tests {
                 "Focus on this project",
                 "Rename",
                 "Change icon…",
+                "Mute notifications",
                 "Copy project link",
                 "-Close project (nothing to close)",
             ]
@@ -3525,6 +3546,7 @@ pub(crate) mod tests {
                     name: "app",
                     kind,
                     root: "/src/app/master",
+                    muted: false,
                     icons: true,
                 },
                 &closing,
@@ -3554,6 +3576,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_project_s_menu_mutes_and_unmutes_it() {
+        let id = ProjectId("acme".into());
+        let closing = Default::default();
+        for kind in [ProjectKind::Git, ProjectKind::Folder, ProjectKind::Home] {
+            for muted in [false, true] {
+                let row = |can_act| {
+                    let project = MenuProject {
+                        kind,
+                        muted,
+                        ..acme(&id)
+                    };
+                    project_menu(project, &closing, can_act, FocusItem::Focus, &[])
+                        .into_iter()
+                        .find(|i| i.action == Some(Pick::MuteProject(id.clone(), !muted)))
+                        .unwrap()
+                };
+                let label = match muted {
+                    true => "Unmute notifications",
+                    false => "Mute notifications",
+                };
+                assert_eq!(row(true).label, label);
+                assert!(row(true).enabled);
+                assert!(!row(false).enabled);
+            }
+        }
+    }
+
+    #[test]
     fn a_projects_icon_changes_only_while_icons_show() {
         let id = ProjectId("acme".into());
         let offers = |icons| {
@@ -3577,6 +3627,7 @@ pub(crate) mod tests {
         let checked = |icon: Option<ProjectIcon>| {
             let project = ProjectGroup {
                 worktrees_unread: false,
+                muted: false,
                 id: ProjectId("p".into()),
                 name: "app".into(),
                 root: "/src/app".into(),
@@ -3625,6 +3676,7 @@ pub(crate) mod tests {
                 for can_act in [true, false] {
                     let project = ProjectGroup {
                         worktrees_unread: false,
+                        muted: false,
                         id: ProjectId("p".into()),
                         name: "app".into(),
                         root: "/src/app".into(),

@@ -1367,6 +1367,7 @@ mod tests {
             Row::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                muted: false,
                 images_unread: false,
                 profile: None,
                 id: ProjectId("p".into()),
@@ -2136,6 +2137,7 @@ mod tests {
             Row::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                muted: false,
                 images_unread: false,
                 profile: None,
                 id: ProjectId("q".into()),
@@ -2706,6 +2708,7 @@ mod tests {
             Row::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                muted: false,
                 images_unread: false,
                 profile: None,
                 id: ProjectId("q".into()),
@@ -2799,6 +2802,7 @@ mod tests {
                 Row::Project(ProjectRow {
                     former: Vec::new(),
                     worktrees_unread: false,
+                    muted: false,
                     images_unread: false,
                     id: ProjectId("r".into()),
                     name: "omega".into(),

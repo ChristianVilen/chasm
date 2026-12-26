@@ -152,6 +152,7 @@ impl Shell {
                         name: &group.name,
                         kind: group.kind,
                         root: &group.root,
+                        muted: group.muted,
                         icons: self.project_icons.on(),
                     },
                     &closing,
@@ -370,6 +371,9 @@ impl Shell {
                         menu::Pick::CopySessionLink(session) => this.copy_session_link(session, cx),
                         menu::Pick::RenameProject(project) => {
                             this.start_project_rename(project, window, cx)
+                        }
+                        menu::Pick::MuteProject(project, muted) => {
+                            this.mute_project(project, muted, cx)
                         }
                         menu::Pick::ChangeIcon(project) => {
                             if let Some(at) = at {

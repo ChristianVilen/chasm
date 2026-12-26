@@ -77,8 +77,8 @@ pub use crate::themes::Themes;
 pub mod worktree;
 use crate::yaml::{Entry, Kind, Node};
 pub use chasm_model::config::{
-    BarEntry, BarLayout, BarMove, BarPart, BarSide, CustomColors, CustomTerminal, CustomTheme,
-    Diagnostic, GhosttyTerminal, GithubAction, GithubLevel, Lock, NotificationSound,
+    BannerScope, BarEntry, BarLayout, BarMove, BarPart, BarSide, CustomColors, CustomTerminal,
+    CustomTheme, Diagnostic, GhosttyTerminal, GithubAction, GithubLevel, Lock, NotificationSound,
     NotificationSounds, OutsideProcesses, PaddingColor, PopupScope, Rgb, SYNTAX_ROLES, Script,
     Setting, Severity, SidebarSort, SoundPlatform, Source, SpinnerColor, SpinnerStyle,
     TerminalColors, TerminalFont, TerminalThemeSetting, ThemeId, ThemeSetting, UsageMeters,
@@ -110,6 +110,8 @@ pub struct Config {
     pub sidebar: Sidebar,
     pub status_bar: StatusBar,
     pub github: Github,
+    /// `notifications.banners`: which alerts show a banner.
+    pub banners: BannerScope,
     pub notification_sounds: NotificationSounds,
     pub agents: Agents,
     pub power: Power,
@@ -767,6 +769,7 @@ impl Default for Config {
             sidebar: Sidebar::default(),
             status_bar: StatusBar::default(),
             github: Github::default(),
+            banners: BannerScope::default(),
             notification_sounds: NotificationSounds::default(),
             agents: Agents::default(),
             power: Power::default(),
@@ -1732,6 +1735,17 @@ const KEYS: &[Key] = &[
             let level = c.github.show_new;
             Some(level.map_or("auto", GithubLevel::as_str).to_owned())
         },
+        default: "",
+    },
+    Key {
+        path: "notifications.banners",
+        set: |c, n, _| {
+            let text = scalar(n, "everything or needs_you")?;
+            c.banners = BannerScope::parse(text.trim())
+                .ok_or_else(|| format!("expected everything or needs_you, not {text:?}"))?;
+            Ok(())
+        },
+        get: |c| Some(c.banners.as_str().to_owned()),
         default: "",
     },
     Key {

@@ -100,6 +100,22 @@ to about two lines. Banners of one project share a notification thread,
 so macOS stacks them together. Clicking one opens its agent. The content
 is built in `crates/chasm-app/src/notifications/content.rs`.
 
+## Which alerts show
+
+`notifications.banners` is `everything` or `needs_you`. The second leaves
+out finished turns and shell notifications, and goes by the attention's
+rank, as the needs-you count does. It says nothing about sounds.
+
+A project's **Mute notifications**, in its menu and the palette
+(`mute-project`), stops its banners and sounds, those of agents that need
+the user too. Unread marks and every count stay. chasmd keeps it with the
+project (`projects.muted`, `ProjectRow::muted`), so it survives a restart
+and the project being closed and opened again. An agent goes by its own
+project, not its lead's, and one without a project is never muted. Muting
+takes back the banners showing, and what a muted project raises is spent,
+so unmuting brings nothing back. The rules are in
+`crates/chasm-app/src/notifications/policy.rs`.
+
 ## Linux notification banners
 
 Turn on **Notification banners** in Settings → Notifications, or choose

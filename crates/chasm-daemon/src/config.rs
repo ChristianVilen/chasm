@@ -204,6 +204,7 @@ impl Settings {
             hide_project_chevrons: current.config.sidebar.hide_project_chevrons,
             github_issue_actions: current.config.github.issue_actions.clone(),
             github_pr_actions: current.config.github.pr_actions.clone(),
+            banners: current.config.banners,
             notification_sounds: current.config.notification_sounds.clone(),
             default_modes: current.config.agents.default_mode.clone(),
             hide_older_codex_models: current.config.agents.hide_older_codex_models,

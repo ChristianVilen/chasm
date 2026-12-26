@@ -5979,6 +5979,7 @@ pub(crate) mod tests {
             github_pr_actions: Default::default(),
             sidebar_sort: Default::default(),
             hide_project_chevrons: false,
+            banners: Default::default(),
             notification_sounds: Default::default(),
             default_modes: Default::default(),
             hide_older_codex_models: false,

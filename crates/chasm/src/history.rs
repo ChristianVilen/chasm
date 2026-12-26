@@ -742,6 +742,7 @@ mod tests {
             Row::Project(ProjectRow {
                 former: Vec::new(),
                 worktrees_unread: false,
+                muted: false,
                 images_unread: false,
                 id: project.clone(),
                 name: name.into(),

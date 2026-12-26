@@ -184,8 +184,9 @@ project_roots:
 # Terminal editors like nvim or hx open in a new terminal tab inside Chasm.
 editor: zed
 
-# Sounds for alerts: a built-in sound, a sound file's name, or none (default)
 notifications:
+  banners: everything     # everything (default) or needs_you
+  # Sounds for alerts: a built-in sound, a sound file's name, or none (default)
   sound:
     needs_you: Glass      # macOS; on Linux e.g. message-new-instant
     finished: chime.wav   # a file in your sounds directory
@@ -194,6 +195,17 @@ notifications:
 power:
   keep_awake: while_working  # while_working (default) or off
 ```
+
+### Notification banners
+
+Turn banners on or off with **Notification banners** in Settings → Notifications. That switch is kept per channel, not in `config.yaml`. While banners are on, `notifications.banners`, or **Show banners for** in Settings, chooses which alerts show one:
+
+- `everything` (default): agents that need you, finished turns, and on macOS notifications from programs in terminals.
+- `needs_you`: only agents that need you, which means a question, an approval, a failure or an agent that is signed out.
+
+Sounds don't follow this setting: with `needs_you`, a sound set for finished turns still plays.
+
+To silence one project, [mute it](/worktrees/#mute-a-project).
 
 ### Notification sounds
 

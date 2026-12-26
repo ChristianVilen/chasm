@@ -185,7 +185,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         shared.publish(GlobalMsg::Projects);
     }
     if let (
-        Action::RenameProject { project, .. } | Action::SetProjectIcon { project, .. },
+        Action::RenameProject { project, .. }
+        | Action::SetProjectIcon { project, .. }
+        | Action::MuteProject { project, .. },
         ActResult::Done { .. },
     ) = (action, &result)
     {

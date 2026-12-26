@@ -933,6 +933,10 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<ProjectIcon>,
     },
+    /// Mutes the project's banners and sounds, or unmutes them
+    /// ([`ProjectRow::muted`](crate::ProjectRow::muted)). Rejected as
+    /// `NotFound` for an unknown project.
+    MuteProject { project: ProjectId, muted: bool },
     /// Sets which of the project's issues and pull requests count as new;
     /// `None` follows `github.show_new`.
     SetGithubLevel {

@@ -96,6 +96,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::ListSidebarProject { .. }
         | Action::RenameProject { .. }
         | Action::SetProjectIcon { .. }
+        | Action::MuteProject { .. }
         | Action::SetGithubLevel { .. }
         | Action::MarkGithubSeen { .. }
         | Action::RemoveSidebarProject { .. }
@@ -264,6 +265,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         | Action::ListSidebarProject { .. }
         | Action::RenameProject { .. }
         | Action::SetProjectIcon { .. }
+        | Action::MuteProject { .. }
         | Action::SetGithubLevel { .. }
         | Action::MarkGithubSeen { .. }
         | Action::RemoveSidebarProject { .. }

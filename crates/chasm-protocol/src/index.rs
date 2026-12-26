@@ -586,6 +586,11 @@ pub struct ProjectRow {
     /// project outside every profile's roots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The user muted it: its agents and terminals raise no banner and
+    /// play no sound, whatever they need. What draws attention inside the
+    /// app is as for any project.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub muted: bool,
     /// The icon the user chose for it, over the first of `images`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<ProjectIcon>,
