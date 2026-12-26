@@ -527,6 +527,7 @@ impl Shell {
                 worktree,
                 tabs,
                 drop: None,
+                opening: None,
                 can_act: false,
                 renaming: None,
                 popup: None,

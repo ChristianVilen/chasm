@@ -782,7 +782,7 @@ impl Shell {
     fn drawn_worktree(&self) -> Option<&WorktreeRef> {
         match self.ghost() {
             Some(ghost) => ghost.worktree.as_ref(),
-            None => self.shown_worktree(),
+            None => self.staged_worktree().or(self.shown_worktree()),
         }
     }
 
@@ -873,7 +873,9 @@ impl Shell {
             rev: self.sidebar_rev,
             folds: self.ghost().map_or(&self.folds, |g| &g.folds).clone(),
             loaded: (self.loaded && !self.rows_wait()) || self.ghost().is_some(),
-            selected: self.ghost().map_or_else(|| self.selected(), |g| g.selected),
+            selected: self
+                .ghost()
+                .map_or_else(|| self.drawn_selection(), |g| g.selected),
             chosen: self.chosen.ids().to_vec(),
             chosen_worktrees: self.chosen_worktrees.ids().to_vec(),
             worktree: self.drawn_worktree().cloned(),

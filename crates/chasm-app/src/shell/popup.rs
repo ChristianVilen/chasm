@@ -78,7 +78,7 @@ impl Shell {
             (Some(e), _) => e.after,
             (None, Some(row)) if self.popup_live(row, cx) => None,
             (None, row) => {
-                if !self.hub.read(cx).state().can_act() {
+                if !self.lists_current(cx) {
                     self.notice = Some(Notice::Failed(
                         "A new popup shell waits until chasmd is back.".to_owned(),
                     ));

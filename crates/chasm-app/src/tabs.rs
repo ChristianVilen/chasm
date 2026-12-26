@@ -61,6 +61,9 @@ pub struct Props {
     /// The worktree whose tabs these are.
     pub worktree: WorktreeRef,
     pub tabs: Vec<Tab>,
+    /// The mark and name of one that was asked for and isn't there yet,
+    /// which shows as the active one.
+    pub opening: Option<(Icon, &'static str)>,
     /// Where a tab dragged over the strip, or the sidebar, would land,
     /// once seen over a tab or line: `None` in it where it would stay.
     pub drop: Option<Option<TabDropAt>>,
@@ -130,6 +133,37 @@ pub fn render(
             &on_event,
         );
         tabs = tabs.child(drop_target(element, tab.id, &props, &on_event));
+    }
+    if let Some((mark, name)) = props.opening {
+        tabs = tabs.child(
+            div()
+                .id("tab-opening")
+                .debug_selector(|| "tab-opening".into())
+                .relative()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::r(7.))
+                .pl(style::r(12.))
+                .pr(style::r(10.))
+                .border_r_1()
+                .border_color(style::border())
+                .bg(style::bg())
+                .ty(style::ty::LABEL)
+                .text_color(style::text())
+                .whitespace_nowrap()
+                .child(icon(mark, style::icon::I13).text_color(style::muted()))
+                .child(name)
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(style::r(2.))
+                        .bg(style::accent()),
+                ),
+        );
     }
     let anchor = Rc::new(std::cell::Cell::new(gpui::Point::default()));
     let position = anchor.clone();
@@ -583,6 +617,7 @@ mod tests {
                 worktree: worktree(),
                 tabs,
                 drop: None,
+                opening: None,
                 can_act: true,
                 renaming: self.1.map(|n| {
                     let editor = div().debug_selector(|| "rename-editor".into()).h(px(14.));

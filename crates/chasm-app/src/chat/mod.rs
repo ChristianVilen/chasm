@@ -61,6 +61,7 @@ mod message_link;
 mod meta;
 pub mod minimap;
 pub mod model;
+pub mod new_chat;
 mod output;
 mod patch;
 mod path_probe;

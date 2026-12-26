@@ -291,7 +291,7 @@ impl Shell {
         let (Some(open), Some(item)) = (&self.github, self.github_item(number)) else {
             return;
         };
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return self.hint("chasmd isn't connected; no agent can start now.", cx);
         }
         let Some(main) = self.main_worktree(&open.project) else {

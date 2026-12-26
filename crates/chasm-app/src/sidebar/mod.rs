@@ -268,12 +268,10 @@ impl SidebarEvent {
     }
 
     /// Whether it is of a button that shows while a chat loads and does
-    /// what needs the app able to act. An [`Self::Act`] waits by itself.
+    /// what needs the app able to act. An [`Self::Act`] waits by itself,
+    /// and what opens something doesn't wait.
     pub fn waits_to_act(&self) -> bool {
-        matches!(
-            self,
-            Self::NewAgentIn(_) | Self::NewShell(_) | Self::CloseShell(_)
-        )
+        matches!(self, Self::CloseShell(_))
     }
 }
 

@@ -25,6 +25,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
+use super::opening::Stage;
 use super::{Notice, Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
 use crate::hosts::{HostId, HostRegistry};
@@ -888,6 +889,49 @@ impl Shell {
         multi: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        match self.stage() {
+            Some(Stage::In(of)) if of == pane => self.staged(),
+            Some(Stage::Beside(of, axis, side)) if of == pane => {
+                let old = div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .child(self.own_leaf(tab, pane, binding, true, cx));
+                let new = (div().flex_1().min_w_0().min_h_0().flex())
+                    .map(|new| match (axis, side) {
+                        (Axis::LeftRight, Side::After) => new.border_l_1(),
+                        (Axis::LeftRight, Side::Before) => new.border_r_1(),
+                        (Axis::TopBottom, Side::After) => new.border_t_1(),
+                        (Axis::TopBottom, Side::Before) => new.border_b_1(),
+                    })
+                    .border_color(style::border())
+                    .child(self.staged());
+                let both = match side {
+                    Side::Before => [new, old],
+                    Side::After => [old, new],
+                };
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .when(axis == Axis::TopBottom, |d| d.flex_col())
+                    .children(both)
+                    .into_any_element()
+            }
+            _ => self.own_leaf(tab, pane, binding, multi, cx),
+        }
+    }
+
+    fn own_leaf(
+        &self,
+        tab: &Tab,
+        pane: PaneId,
+        binding: &Binding,
+        multi: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let selected = tab.window.selected == pane;
         let slot = self.slots.get(&pane);
         let shows = Selection::from(binding);
@@ -1043,7 +1087,7 @@ impl Shell {
             return;
         }
         // A click while chasmd can't take it isn't kept for later.
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return;
         }
         self.layout(
@@ -1068,7 +1112,7 @@ impl Shell {
         axis: Axis,
         cx: &mut Context<Self>,
     ) {
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return;
         }
         self.layout(
@@ -1091,7 +1135,7 @@ impl Shell {
     fn reopen(&mut self, id: TerminalId, run: RunSeq, cx: &mut Context<Self>) {
         if self.model.shell(id).is_none_or(|row| row.run != run)
             || self.ended(id).is_none()
-            || !self.hub.read(cx).state().can_act()
+            || !self.lists_current(cx)
             || self.reopening.values().any(|(t, _)| *t == id)
         {
             return;
@@ -1106,6 +1150,7 @@ impl Shell {
         };
         let action = self.act_then(action, cx, Self::reopened);
         self.reopening.insert(action, (id, run));
+        self.await_run(action, id, run, cx);
         self.notice = None;
         cx.notify();
     }
@@ -1444,14 +1489,12 @@ impl Shell {
                         ),
                 )
                 .children(ended.as_ref().map(|(reason, next)| {
-                    let action = row
-                        .filter(|_| self.hub.read(cx).state().can_act())
-                        .map(|r| {
-                            new_shell_btn(
-                                SharedString::from(format!("terminal-new-shell-{id}")),
-                                r.run,
-                            )
-                        });
+                    let action = row.filter(|_| self.lists_current(cx)).map(|r| {
+                        new_shell_btn(
+                            SharedString::from(format!("terminal-new-shell-{id}")),
+                            r.run,
+                        )
+                    });
                     div()
                         .flex()
                         .items_center()
@@ -1471,16 +1514,13 @@ impl Shell {
                 .flex_col()
                 .gap(style::space::S8)
                 .child(ended_line(reason, next))
-                .children(
-                    row.filter(|_| self.hub.read(cx).state().can_act())
-                        .map(|r| {
-                            new_shell_btn(
-                                SharedString::from(format!("terminal-new-shell-empty-{id}")),
-                                r.run,
-                            )
-                            .self_start()
-                        }),
-                ),
+                .children(row.filter(|_| self.lists_current(cx)).map(|r| {
+                    new_shell_btn(
+                        SharedString::from(format!("terminal-new-shell-empty-{id}")),
+                        r.run,
+                    )
+                    .self_start()
+                })),
             (None, None) if waits || self.types_ahead(id) => {
                 self.waiting_terminal(id, setup_stopped)
             }
@@ -2306,7 +2346,7 @@ impl Shell {
         terse: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let can_act = self.hub.read(cx).state().can_act();
+        let can_act = self.lists_current(cx);
         let controls = div()
             .flex_none()
             .flex()

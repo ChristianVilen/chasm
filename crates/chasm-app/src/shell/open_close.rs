@@ -35,7 +35,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.commit_rename(cx);
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return;
         }
         self.place_shell(&worktree, cwd, cx);
@@ -228,11 +228,21 @@ impl Shell {
 
     /// Run the picker action once chasmd has registered the project at `path`.
     pub(super) fn open_repo(&mut self, path: String, opens: Opens, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return;
         }
         let action = Action::OpenProject { path };
-        self.opening = Some((self.act_then(action, cx, Self::project_opened), opens));
+        let id = self.act_then(action, cx, Self::project_opened);
+        self.opening = Some((id, opens));
+        match opens {
+            Opens::Shell => self.await_terminal(id, cx),
+            Opens::Agent | Opens::Project => self.await_chat(
+                Some(id),
+                ChatAhead::of("Opening the project…"),
+                Spot::Tab,
+                cx,
+            ),
+        }
     }
 
     /// Sets git up in folder project `project`'s folder, which then is a
@@ -290,8 +300,16 @@ impl Shell {
                 &self.model,
                 view,
             ) {
-                Some(Resume::Show(selection)) => return self.show(selection, cx),
-                Some(Resume::Worktree(w)) => return self.select_worktree(w, cx),
+                Some(Resume::Show(selection)) => {
+                    self.goes_to(selection, None);
+                    return self.show(selection, cx);
+                }
+                Some(Resume::Worktree(w)) => {
+                    if let Some(active) = self.active_in(&w, cx) {
+                        self.goes_to(active, Some(&w));
+                    }
+                    return self.select_worktree(w, cx);
+                }
                 None => {}
             }
         }
@@ -305,7 +323,7 @@ impl Shell {
     }
 
     pub(super) fn close_shell(&mut self, terminal: TerminalId, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act() || self.closing.values().any(|t| *t == terminal) {
+        if !self.lists_current(cx) || self.closing.values().any(|t| *t == terminal) {
             return;
         }
         let action = Action::CloseTerminal { terminal };

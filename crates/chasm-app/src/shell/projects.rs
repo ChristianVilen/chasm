@@ -174,7 +174,7 @@ impl Shell {
     /// Opens a new chat in `project`'s main checkout with `prompt` in its
     /// composer.
     fn ask_in_main(&mut self, project: ProjectId, prompt: &str, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return self.hint("chasmd isn't connected; no agent can start now.", cx);
         }
         let Some(main) = self.main_worktree(&project) else {
@@ -198,7 +198,7 @@ impl Shell {
     /// asks for a status bar item: in the worktree shown, or without one
     /// in Home.
     pub(super) fn ask_for_status_item(&mut self, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return self.hint("chasmd isn't connected; no agent can start now.", cx);
         }
         let home = || {

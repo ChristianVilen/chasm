@@ -3,7 +3,7 @@
 //! whose panes were closed, the last closed first (`reopen-side-chat`) or
 //! from their parent's header.
 
-use chasm_protocol::layout::Placed;
+use chasm_protocol::layout::{Axis, Placed, Side};
 
 use super::*;
 use crate::actions::Busy;
@@ -151,9 +151,24 @@ impl Shell {
                 .ok();
             return;
         };
+        let spot = self.side_chat_spot(Some(parent));
+        self.await_chat(Some(id), ChatAhead::of("Starting a side chat…"), spot, cx);
         let this = cx.weak_entity();
         self.hub.update(cx, |hub, _| {
-            hub.on_acked(id, this, move |this: &mut Self, _, result, cx| {
+            hub.on_acked(id, this, move |this: &mut Self, id, result, cx| {
+                if let ActResult::Done {
+                    created:
+                        Some(Created::Placed {
+                            resource: Placed::Agent { session },
+                            ..
+                        }),
+                    ..
+                } = &result
+                {
+                    this.chat_made(id, *session);
+                } else {
+                    this.ask_refused(id, cx);
+                }
                 if let ActResult::Rejected { reason } = &result {
                     // The generic wording says nothing of why.
                     if matches!(reason, chasm_protocol::Rejection::NotPlaceable {}) {
@@ -221,16 +236,26 @@ impl Shell {
     /// Shows `session`, a side chat whose pane was closed, beside its
     /// parent again.
     pub(super) fn reopen_side_chat(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return;
         }
         self.notice = None;
         // Asked once: refused, the next `reopen-side-chat` takes another.
         self.closed_side_chats.forget(session);
-        self.act_then(
+        let parent = self.side_chat_row(session).and_then(|a| a.side_chat_of);
+        let id = self.act_then(
             Action::ReopenSideChat { session },
             cx,
-            |this, _, result, cx| {
+            |this, id, result, cx| {
+                if !matches!(
+                    &result,
+                    ActResult::Done {
+                        created: Some(_),
+                        ..
+                    }
+                ) {
+                    this.ask_refused(id, cx);
+                }
                 if let ActResult::Rejected { reason } = &result {
                     this.notice = Some(Notice::Failed(format!(
                         "Couldn't reopen the side chat: {}",
@@ -241,6 +266,34 @@ impl Shell {
                 this.side_chat_placed(&result, cx);
             },
         );
+        let chat = ChatAhead {
+            session: Some(session),
+            ..ChatAhead::of("Opening the side chat…")
+        };
+        let spot = self.side_chat_spot(parent);
+        self.await_chat(Some(id), chat, spot, cx);
+    }
+
+    /// Where chasmd puts another side chat of `parent`: below the newest
+    /// one beside it, else right of it.
+    fn side_chat_spot(&self, parent: Option<SessionId>) -> Spot {
+        let Some((parent, tab)) = parent.zip(self.tab.as_ref()) else {
+            return Spot::Tab;
+        };
+        let leaves = tab.window.root.leaves();
+        let of = |session: SessionId| {
+            (leaves.iter())
+                .find(|(_, b)| **b == Binding::Agent { session })
+                .map(|(pane, _)| *pane)
+        };
+        let newest = (self.all.side_chats_of(parent))
+            .filter_map(|a| of(a.id))
+            .last();
+        match (newest, of(parent)) {
+            (Some(side), Some(_)) => self.beside(side, Axis::TopBottom, Side::After),
+            (_, Some(pane)) => self.beside(pane, Axis::LeftRight, Side::After),
+            (_, None) => Spot::Tab,
+        }
     }
 
     /// `reopen-side-chat`: shows again the side chat closed last, the

@@ -1754,7 +1754,7 @@ impl Shell {
     /// Claude one from its last reply, another whole. The past session
     /// stays as it was.
     pub(super) fn fork_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return self.hint("chasmd isn't connected; nothing can start now.", cx);
         }
         if let Some(why) = &hit.no_fork {
@@ -1815,7 +1815,7 @@ impl Shell {
             return;
         }
         self.focus_selected = true;
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return self.hint("chasmd isn't connected; nothing can start now.", cx);
         }
         self.open_hit(hit, cx);
@@ -1831,7 +1831,7 @@ impl Shell {
             cx.emit(super::WindowEvent::CopyFromLocal(server_id));
             return;
         }
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return self.hint("chasmd isn't connected; the layout can't change now.", cx);
         }
         match target {

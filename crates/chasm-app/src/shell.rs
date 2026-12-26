@@ -126,6 +126,8 @@ mod worker_row_tests;
 mod worktree_log;
 pub(crate) use worktree_log::ago;
 #[cfg(test)]
+mod opening_tests;
+#[cfg(test)]
 mod worktree_tests;
 
 use std::collections::{HashMap, HashSet};
@@ -188,6 +190,7 @@ use crate::titlebar;
 use crate::visits::{self, Resume, Visits};
 use crate::workspace::{self, AgentIntent, LayoutOps, Outcome, Overlay, Place, Selection};
 use marks::Seen;
+use opening::{ChatAhead, Spot};
 use rename::{RenameTarget, Renaming};
 use sidebar_view::{ActionsShown, Peekable, SidebarView};
 use toasts::{ToastAction, ToastStack};
@@ -813,7 +816,13 @@ pub struct Shell {
     /// given to each once it runs.
     typed: HashMap<TerminalId, String>,
     /// The terminals asked for that aren't on screen yet, the newest last.
-    opening_terminals: Vec<opening::Opening>,
+    openings: Vec<opening::Opening>,
+    /// What was typed for a chat that couldn't be opened: the next new one
+    /// gets it.
+    unsent: Option<Entity<chat::new_chat::NewChat>>,
+    /// Has this machine open things as a server does.
+    #[cfg(test)]
+    late_for_test: bool,
     last_opening: u64,
     /// What the branches opened for these sessions are.
     about: HashMap<SessionId, crate::branch_picker::About>,
@@ -1013,6 +1022,9 @@ impl Shell {
                 this.actions_shown = shown;
                 this.update_leaving(cx);
                 this.let_go_answered();
+                cx.notify();
+            }
+            if this.delivering() {
                 cx.notify();
             }
             // A close waiting on a draft goes once it is saved.
@@ -1314,7 +1326,10 @@ impl Shell {
             setups: setup::Setups::default(),
             moves: moving::Moves::default(),
             typed: HashMap::new(),
-            opening_terminals: Vec::new(),
+            openings: Vec::new(),
+            unsent: None,
+            #[cfg(test)]
+            late_for_test: false,
             last_opening: 0,
             about: HashMap::new(),
             peekable: Peekable::default(),
@@ -1377,7 +1392,7 @@ impl Shell {
         }
         self.active_host = active;
         if !active {
-            self.stop_typing_ahead();
+            self.stop_typing_ahead(cx);
             self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
             self.cancel_prefix(window, cx);
             self.prefix.held = None;
@@ -2339,8 +2354,8 @@ impl Shell {
             self.cancel_navigation();
         }
         let picks = workspace::selects(&action);
-        match self.opens_terminal(&action, cx) {
-            Some(opens) => self.ops.push_opening(action, opens),
+        match self.opens(&action, &intent, cx) {
+            Some(opens) => self.ops.push_opening(action, intent, opens),
             None => self.ops.push_with_intent(action, intent),
         }
         self.send_layout(cx);
@@ -2367,9 +2382,9 @@ impl Shell {
     ) {
         self.notice = None;
         self.cancel_navigation();
-        self.opens_terminal(&action, cx);
+        let opens = self.opens(&action, &AgentIntent::Chat, cx);
         let picks = workspace::selects(&action);
-        self.ops.push_showing(action, selection);
+        self.ops.push_showing(action, selection, opens);
         self.send_layout(cx);
         if picks {
             self.workspace_changed(cx);
@@ -2540,7 +2555,7 @@ impl Shell {
             self.show_loose(selection, cx);
             return;
         };
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             self.notice = Some(Notice::Failed(
                 "Opening it in a tab waits until chasmd is back.".to_owned(),
             ));
@@ -2602,7 +2617,9 @@ impl Shell {
             self.save_ui_state(cx);
         }
         self.unmaximise_browser(cx);
-        self.stop_typing_ahead();
+        if !self.is_opening(selection) {
+            self.stop_typing_ahead(cx);
+        }
         self.notice = None;
         self.showing = Some(selection);
         self.recovery = None;
@@ -2696,7 +2713,8 @@ impl Shell {
     }
 
     fn tab_event(&mut self, event: TabEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(worktree) = self.worktree.clone() else {
+        // What is on its way may show the tabs of the worktree it opens in.
+        let Some(worktree) = self.staged_worktree().or(self.worktree.as_ref()).cloned() else {
             return;
         };
         let target = workspace::target(&worktree);
@@ -2725,7 +2743,7 @@ impl Shell {
                 cx.notify();
             }
             TabEvent::Close(id, panes) => {
-                if self.hub.read(cx).state().can_act() {
+                if self.lists_current(cx) {
                     self.closing_panes(&worktree, id, &panes, cx);
                     self.notice = None;
                     self.ops.push_close(target, id, panes);
@@ -3252,7 +3270,7 @@ impl Shell {
         chat: &Entity<ChatView>,
         cx: &mut Context<Self>,
     ) {
-        if !self.hub.read(cx).state().can_act() || self.forking.is_some() {
+        if !self.lists_current(cx) || self.forking.is_some() {
             return;
         }
         self.notice = None;
@@ -3260,18 +3278,22 @@ impl Shell {
         let action = Action::ForkSession { session, at };
         let id = self.act_then(action, cx, Self::forked);
         self.forking = Some((id, chat.downgrade()));
+        self.await_chat(Some(id), ChatAhead::of("Forking the chat…"), Spot::Tab, cx);
         cx.notify();
     }
 
     /// Starts an agent of `to` that carries on `session`'s conversation,
     /// in a new tab beside it, and shows it once chasmd made it.
     fn hand_over(&mut self, session: SessionId, to: Harness, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act() || self.handing_over.is_some() {
+        if !self.lists_current(cx) || self.handing_over.is_some() {
             return;
         }
         self.notice = None;
         let action = Action::HandOver { session, to };
-        self.handing_over = Some(self.act_then(action, cx, Self::handed_over));
+        let id = self.act_then(action, cx, Self::handed_over);
+        self.handing_over = Some(id);
+        let says = format!("Handing over to {}…", crate::harness::short_name(to));
+        self.await_chat(Some(id), ChatAhead::of(says), Spot::Tab, cx);
         cx.notify();
     }
 
@@ -3286,7 +3308,7 @@ impl Shell {
         intent: AgentIntent,
         cx: &mut Context<Self>,
     ) {
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return;
         }
         // A page or a loose session can cover even the selected worktree.
@@ -3327,7 +3349,7 @@ impl Shell {
 
     fn new_agent_with_intent(&mut self, intent: AgentIntent, cx: &mut Context<Self>) {
         self.commit_rename(cx);
-        if !self.hub.read(cx).state().can_act() || self.new_agent.is_some() || self.modal_open() {
+        if !self.lists_current(cx) || self.new_agent.is_some() || self.modal_open() {
             return;
         }
         let worktree = match &self.loose {
@@ -3559,7 +3581,7 @@ impl Shell {
     /// takes the branch and base, the one ⌘N starts if none is shown.
     pub(super) fn start_worktree(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename(cx);
-        if self.modal_open() || !self.hub.read(cx).state().can_act() {
+        if self.modal_open() || !self.lists_current(cx) {
             return;
         }
         let in_view = (self.selected_worktree().map(|w| w.project))
@@ -4034,6 +4056,22 @@ impl Shell {
         };
         let before_loose = self.loose_after.contains(&acked.id);
         let picked = self.ops.moves_selection(acked.id);
+        if let Some(opens) = self.ops.opens(acked.id)
+            && let ActResult::Done {
+                created: Some(Created::Placed { resource, .. }),
+                ..
+            } = &acked.result
+        {
+            self.opened(
+                opens,
+                match resource {
+                    chasm_protocol::layout::Placed::Agent { session } => Selection::Agent(*session),
+                    chasm_protocol::layout::Placed::Terminal { terminal, .. } => {
+                        Selection::Terminal(*terminal)
+                    }
+                },
+            );
+        }
         let outcome = self.ops.acked(acked.id, &acked.result);
         if before_loose {
             self.loose_after.retain(|id| *id != acked.id);
@@ -4057,14 +4095,21 @@ impl Shell {
                 self.preview = None;
             }
             if let Outcome::Rejected {
-                opens: Some(opens), ..
+                reason,
+                opens: Some(opens),
+                shows,
+                ..
             } = &outcome
             {
-                self.terminal_refused(*opens, cx);
+                // One that shows by itself is still on its way.
+                let shows = matches!(reason, Rejection::NotFound {})
+                    && shows.is_some_and(|s| self.showing == Some(s) && self.listed(s));
+                if !shows {
+                    self.open_refused(*opens, cx);
+                }
             }
             match outcome {
                 Outcome::Done => {}
-                Outcome::Opened(opens, terminal) => self.terminal_opened(opens, terminal),
                 Outcome::OpenWorktreeForm(session) => {
                     if dismissed.is_none_or(|sessions| !sessions.contains(&session)) {
                         self.pending_worktree_forms.insert(session);
@@ -4108,6 +4153,7 @@ impl Shell {
                         "Couldn't change the layout: {}",
                         describe(&reason)
                     )));
+                    self.say_unsent(cx);
                 }
             }
             self.send_layout(cx);
@@ -4168,14 +4214,17 @@ impl Shell {
                     project: project.clone(),
                     path: root.clone(),
                 };
+                self.goes_on(id);
                 self.open_in(worktree, opens, cx);
             }
-            ActResult::Done { .. } => {}
+            ActResult::Done { .. } => self.ask_refused(id, cx),
             ActResult::Rejected { reason } => {
                 self.notice = Some(Notice::Failed(format!(
                     "Couldn't open the project: {}",
                     describe(reason)
                 )));
+                self.ask_refused(id, cx);
+                self.say_unsent(cx);
             }
         }
         cx.notify();
@@ -4212,13 +4261,18 @@ impl Shell {
             ActResult::Done {
                 created: Some(Created::Session { session }),
                 ..
-            } => self.show(Selection::Agent(*session), cx),
-            ActResult::Done { .. } => {}
+            } => {
+                self.chat_made(id, *session);
+                self.show(Selection::Agent(*session), cx)
+            }
+            ActResult::Done { .. } => self.ask_refused(id, cx),
             ActResult::Rejected { reason } => {
                 self.notice = Some(Notice::Failed(format!(
                     "Couldn't hand over: {}",
                     describe(reason)
                 )));
+                self.ask_refused(id, cx);
+                self.say_unsent(cx);
             }
         }
         cx.notify();
@@ -4234,13 +4288,18 @@ impl Shell {
             ActResult::Done {
                 created: Some(Created::Session { session }),
                 ..
-            } => self.show(Selection::Agent(*session), cx),
-            ActResult::Done { .. } => {}
+            } => {
+                self.chat_made(id, *session);
+                self.show(Selection::Agent(*session), cx)
+            }
+            ActResult::Done { .. } => self.ask_refused(id, cx),
             ActResult::Rejected { reason } => {
                 self.notice = Some(Notice::Failed(format!(
                     "Couldn't fork: {}",
                     describe(reason)
                 )));
+                self.ask_refused(id, cx);
+                self.say_unsent(cx);
             }
         }
         cx.notify();
@@ -4278,10 +4337,11 @@ impl Shell {
                     _ => self.show(Selection::Agent(*session), cx),
                 }
             }
-            ActResult::Done { .. } => {}
+            ActResult::Done { .. } => self.ask_refused(id, cx),
             ActResult::Rejected {
                 reason: Rejection::ProfileRequired { path },
             } if self.asks_place(path) => {
+                self.ask_refused(id, cx);
                 let retry = profiles::Retry::Act(Box::new(action), intent);
                 self.unplaced = Some(profiles::Unplaced::new(path.clone(), retry));
             }
@@ -4290,6 +4350,8 @@ impl Shell {
                     "No new agent: {}",
                     describe(reason)
                 )));
+                self.ask_refused(id, cx);
+                self.say_unsent(cx);
             }
         }
         if let Some(retry) = self.worktree_retry.take() {
@@ -5461,9 +5523,10 @@ impl Shell {
     /// The worktree whose tab strip the main area has, unless a page is over
     /// it.
     fn stripped_worktree(&self, cx: &App) -> Option<&WorktreeRef> {
-        (self.worktree.as_ref())
+        (self.staged_worktree().or(self.worktree.as_ref()))
             .filter(|_| self.loose.is_none() && !self.launch_shown())
             .filter(|w| self.tab.is_some() || self.listed_in_sidebar(w, cx))
+            .or_else(|| self.staged_worktree())
     }
 
     fn shows_strip(&self, cx: &App) -> bool {
@@ -5529,6 +5592,9 @@ impl Shell {
         if launching {
             return area.child(self.launch_page(cx));
         }
+        if self.stage() == Some(opening::Stage::Tab) {
+            return area.child(self.staged());
+        }
         if let Some(loose) = self.loose {
             return area
                 .child(self.loose_leaf(loose, cx))
@@ -5570,6 +5636,13 @@ impl Shell {
                 .map(|layout| workspace::tabs(&layout, &self.model, |id| self.mark(id))),
             _ => None,
         };
+        let mut tabs = tabs.unwrap_or_default();
+        let opening = self.staged_tab(worktree, cx);
+        if opening.is_some() {
+            for tab in &mut tabs {
+                tab.active = false;
+            }
+        }
         let renaming = self
             .renaming
             .as_ref()
@@ -5586,10 +5659,11 @@ impl Shell {
             tabs::Props {
                 host: self.host.id().clone(),
                 worktree: worktree.clone(),
-                tabs: tabs.unwrap_or_default(),
+                tabs,
+                opening,
                 // A drag let go anywhere takes its indicator with it.
                 drop: self.tab_drop.clone().filter(|_| cx.has_active_drag()),
-                can_act: self.hub.read(cx).state().can_act(),
+                can_act: self.lists_current(cx),
                 renaming,
                 popup,
                 drag: self.drag.clone(),
@@ -5615,7 +5689,7 @@ impl Shell {
     /// What the main area says when the sidebar lists nothing selected:
     /// a way to open a project, or to start in Home.
     fn nothing_open(&self, cx: &mut Context<Self>) -> Div {
-        let can_act = self.hub.read(cx).state().can_act();
+        let can_act = self.lists_current(cx);
         let home = (self.model.projects.iter())
             .find(|p| p.kind == ProjectKind::Home)
             .and_then(|p| {
@@ -5705,7 +5779,7 @@ impl Shell {
     /// A worktree without tabs offers to open one, says where its branch
     /// stands and what it has of its own, and offers to remove it.
     fn empty_worktree(&self, worktree: &WorktreeRef, cx: &Context<Self>) -> gpui::Stateful<Div> {
-        let can_act = self.hub.read(cx).state().can_act();
+        let can_act = self.lists_current(cx);
         let (project, name, branch) = match self.model.worktree(worktree) {
             Some((p, w)) => (Some(p.name.clone()), w.label.clone(), !w.folder),
             None => (None, crate::paths::tilde(&worktree.path), false),
@@ -7732,7 +7806,7 @@ impl Shell {
                     .key_context(prefix::KEY_CONTEXT)
                     .on_key_down(cx.listener(Self::prefix_key)),
             )
-            .children(self.opening_panes().cloned().collect::<Vec<_>>())
+            .children(self.offstage_views())
     }
 }
 

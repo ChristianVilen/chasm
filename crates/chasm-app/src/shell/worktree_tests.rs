@@ -149,7 +149,7 @@ fn choose_form(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8, keep_op
     }
 }
 
-fn done(created: Option<Created>) -> ActResult {
+pub(super) fn done(created: Option<Created>) -> ActResult {
     ActResult::Done {
         created,
         draft_rev: None,
@@ -1293,7 +1293,7 @@ fn ask_for_terminal(
     action
 }
 
-fn composer_text(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+pub(super) fn composer_text(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
     shell.read_with(cx, |s, cx| {
         let chat = s
             .slots
@@ -1304,7 +1304,7 @@ fn composer_text(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
     })
 }
 
-fn type_and_paste(cx: &mut VisualTestContext) {
+pub(super) fn type_and_paste(cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("l s enter");
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
     cx.simulate_keystrokes(chasm_terminal_view::PASTE_KEY);
@@ -1354,7 +1354,7 @@ fn opened() -> ActResult {
     }))
 }
 
-fn ready_chat(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+pub(super) fn ready_chat(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     cx.update(chasm_ui::theme::init);
     cx.update(chasm_terminal_view::bind_keys);
     let (shell, cx) = shown(cx, Start::Placed);
@@ -1432,7 +1432,7 @@ fn typed_is_its_own(split: bool, cx: &mut TestAppContext) {
     row(cx, 3, chasm_protocol::TerminalLifecycle::Running {});
     cx.simulate_keystrokes("z");
     shell.update_in(cx, |s, w, cx| {
-        assert!(s.opening_terminals.is_empty());
+        assert!(s.openings.is_empty());
         let pane = &s.terminals[&id::<TerminalId>(3)].pane;
         assert!(pane.focus_handle(cx).is_focused(w));
         assert_eq!(pane.read(cx).text_ahead(), "ls\npasted\nxyz");

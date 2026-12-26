@@ -38,14 +38,15 @@ impl Shell {
         // Only the lists need the sidebar's lines, which take finding.
         let focus = || self.focus_model(cx);
         match &menu.target {
-            MenuTarget::NewTab(worktree) => (can_act && self.shown_worktree() == Some(worktree))
-                .then(|| {
-                    menu::new_tab_menu(
-                        worktree,
-                        self.keymap.shortcut(Cmd::NewAgentTab),
-                        self.keymap.shortcut(Cmd::NewShellTab),
-                    )
-                }),
+            MenuTarget::NewTab(worktree) => (self.lists_current(cx)
+                && self.staged_worktree().or(self.shown_worktree()) == Some(worktree))
+            .then(|| {
+                menu::new_tab_menu(
+                    worktree,
+                    self.keymap.shortcut(Cmd::NewAgentTab),
+                    self.keymap.shortcut(Cmd::NewShellTab),
+                )
+            }),
             MenuTarget::Session(id) => {
                 let row = self.model.agent(*id).filter(|r| !r.archived())?;
                 let process = self.agent_process(row, cx);
@@ -159,6 +160,7 @@ impl Shell {
                         root: &group.root,
                         muted: group.muted,
                         icons: self.project_icons.on(),
+                        can_start: self.lists_current(cx),
                     },
                     &closing,
                     can_act,
@@ -246,7 +248,8 @@ impl Shell {
             MenuTarget::SideChats(parent) => {
                 let rows = self.closed_side_chats(*parent, cx);
                 let now = sidebar::now_ms();
-                (!rows.is_empty()).then(|| menu::side_chats_menu(&rows, can_act, now))
+                (!rows.is_empty())
+                    .then(|| menu::side_chats_menu(&rows, self.lists_current(cx), now))
             }
             MenuTarget::Harness(id) => {
                 let row = self.model.agent(*id).filter(|r| !r.archived())?;
@@ -331,7 +334,7 @@ impl Shell {
                         kind,
                         branch,
                         base,
-                        can_start: can_act && group.is_some(),
+                        can_start: self.lists_current(cx) && group.is_some(),
                         busy,
                         merge_busy: busy.filter(|_| merge_busy),
                         pr: group.and_then(|w| w.pr.as_ref()).map(|pr| pr.url.as_str()),

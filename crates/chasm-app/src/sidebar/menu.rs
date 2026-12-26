@@ -1911,6 +1911,8 @@ pub struct MenuProject<'a> {
     pub muted: bool,
     /// Whether projects show icons, so that it offers to change its own.
     pub icons: bool,
+    /// Whether something can open in it now.
+    pub can_start: bool,
 }
 
 /// An item copying the link of the folder at `path`, which says why
@@ -2044,6 +2046,11 @@ pub fn project_menu(
         true => item(label, detail, pick),
         false => disabled(label, detail, pick),
     };
+    // What opens something needs only the lists, whatever chat loads.
+    let start = |label: &'static str, detail: Option<String>, pick: Pick| match project.can_start {
+        true => item(label, detail, pick),
+        false => disabled(label, detail, pick),
+    };
     let MenuProject { id, name, .. } = project;
     let close = Pick::CloseProject(id.clone());
     let at = project
@@ -2052,8 +2059,8 @@ pub fn project_menu(
         .then(|| crate::paths::tilde(project.root));
     let worktrees = match project.kind {
         ProjectKind::Git => vec![
-            entry("Open branch or PR…", None, Pick::OpenBranch(id.clone())),
-            entry("Set up worktrees…", None, Pick::SetUpWorktrees(id.clone())),
+            start("Open branch or PR…", None, Pick::OpenBranch(id.clone())),
+            start("Set up worktrees…", None, Pick::SetUpWorktrees(id.clone())),
             // The sheets fetch their lists themselves and say when they
             // can't.
             item("Clean up worktrees…", None, Pick::CleanUp(id.clone())),
@@ -2086,11 +2093,11 @@ pub fn project_menu(
     let mut items = vec![
         heading(name.to_owned()),
         marked(
-            entry("New agent", at.clone(), Pick::NewAgent(id.clone())),
+            start("New agent", at.clone(), Pick::NewAgent(id.clone())),
             Icon::Agent,
         ),
         marked(
-            entry("New shell", at, Pick::NewShell(id.clone())),
+            start("New shell", at, Pick::NewShell(id.clone())),
             Icon::Terminal,
         ),
     ];
@@ -2961,6 +2968,7 @@ pub(crate) mod tests {
             root: "/src/acme",
             muted: false,
             icons: true,
+            can_start: true,
         }
     }
 
@@ -2978,6 +2986,7 @@ pub(crate) mod tests {
                 root,
                 muted: false,
                 icons: true,
+                can_start: true,
             };
             shown(&project_menu(
                 project,
@@ -4035,6 +4044,7 @@ pub(crate) mod tests {
                     root: "/src/app/master",
                     muted: false,
                     icons: true,
+                    can_start: true,
                 },
                 &closing,
                 can_act,

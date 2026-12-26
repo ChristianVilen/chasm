@@ -9,6 +9,7 @@ use chasm_protocol::layout::LayoutAction;
 use chasm_protocol::{ActResult, Action, ProjectId, WorktreeRef};
 use gpui::{AppContext as _, Context, Entity, FocusHandle, Subscription, Window};
 
+use super::opening::{ChatAhead, Spot};
 use super::{Notice, Shell};
 use crate::actions::draft::describe;
 use crate::prefix::Held;
@@ -497,6 +498,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let id = self.act_then(action.clone(), cx, Self::agent_started);
+        let blank = matches!(&action, Action::NewSession { resume: None, .. });
+        let chat = ChatAhead {
+            blank,
+            ..ChatAhead::new(&intent)
+        };
+        self.await_chat(Some(id), chat, Spot::Tab, cx);
         self.new_agent = Some((id, action, intent));
     }
 

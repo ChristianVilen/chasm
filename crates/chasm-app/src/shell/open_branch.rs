@@ -186,7 +186,7 @@ impl Shell {
         agent: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return self.hint(commands::CHASMD_AWAY, cx);
         }
         let (name, pr, label, local) = match what {
@@ -228,6 +228,13 @@ impl Shell {
         }
         let id = self.act_then(action, cx, Self::branch_opened);
         self.note_create(id);
+        match agent {
+            true => {
+                let says = format!("Opening {label}…");
+                self.await_chat(Some(id), ChatAhead::of(says), Spot::Tab, cx);
+            }
+            false => self.await_terminal(id, cx),
+        }
         let opening = Opening {
             project,
             name: label,
@@ -288,6 +295,10 @@ impl Shell {
         let stayed = opening.over == here && !paged;
         let name = opening.name.clone();
         self.hint = None;
+        match session {
+            Some(session) => self.chat_made(id, session),
+            None => self.goes_on(id),
+        }
         if !stayed {
             // A shell alone is still wanted once the user gets there.
             if !agent {
@@ -325,7 +336,10 @@ impl Shell {
                 created: Some(Created::Worktree { path, session, .. }),
                 ..
             } => self.show_opened(id, WorktreeRef { project, path }, session, cx),
-            ActResult::Done { .. } => self.hint = None,
+            ActResult::Done { .. } => {
+                self.hint = None;
+                self.ask_refused(id, cx);
+            }
             ActResult::Rejected { reason } => {
                 let failed = operation(self.hub.read(cx), &self.index, id)
                     .map(|row| (row.path.clone(), row.attempt, row.session));
@@ -351,6 +365,8 @@ impl Shell {
                     reason => describe(reason),
                 };
                 self.notice = Some(Notice::Failed(format!("Couldn't open {name}: {why}")));
+                self.ask_refused(id, cx);
+                self.say_unsent(cx);
             }
         }
         self.branches_opening.remove(&id);

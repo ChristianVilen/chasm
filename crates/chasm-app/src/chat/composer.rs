@@ -333,7 +333,7 @@ const PAD_BOTTOM: f32 = 4.;
 const MIN_ROWS: usize = 2;
 
 /// The composer's text style.
-fn editor_style() -> EditorStyle {
+pub(super) fn editor_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::current();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
@@ -2257,6 +2257,37 @@ impl ChatView {
         }
     }
 
+    /// Whether the chat can take what was typed for it before it was
+    /// there: chasmd's draft of it is known.
+    pub(crate) fn takes_typed(&self, cx: &App) -> bool {
+        self.facts.is_some() && self.live_ref(cx).is_some()
+    }
+
+    /// Shows the draft [`Actions`] has, the caret at `caret` if it is
+    /// there.
+    pub(crate) fn show_draft(&mut self, caret: Option<usize>, cx: &mut Context<Self>) {
+        self.sync_editor(cx);
+        if let Some(at) = caret {
+            self.editor.update(cx, |editor, cx| {
+                if editor.text().is_char_boundary(at) {
+                    editor.select_range(at..at, cx);
+                }
+            });
+        }
+    }
+
+    /// Sends the draft as the composer's Enter does; whether it went.
+    pub(crate) fn send_draft(&mut self, mode: SendMode, cx: &mut Context<Self>) -> bool {
+        self.show_draft(None, cx);
+        self.send(mode, cx);
+        self.composer_locked(cx)
+            || self
+                .actions
+                .read(cx)
+                .draft(self.session)
+                .is_none_or(|d| d.is_blank())
+    }
+
     /// Takes the transcript to its end, however far up it was read, and
     /// follows it from there, so what the user just sent is in view.
     /// Following, the list lands on the sent row once it is laid out, not
@@ -3330,6 +3361,27 @@ fn composer_box(body: AnyElement, foot: Div) -> Div {
         .bg(style::panel())
         .child(body)
         .child(foot)
+}
+
+/// The composer of a chat that isn't there yet: `text`, and in its foot
+/// what `files` it has.
+pub(super) fn waiting_box(text: AnyElement, files: Option<String>, focused: bool) -> Div {
+    let foot = div()
+        .h(style::height::H30)
+        .px(style::space::S14)
+        .flex()
+        .items_center()
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .children(files.map(SharedString::from));
+    composer_box(text, foot).when(focused, |b| {
+        b.border_color(style::accent()).child(chasm_ui::focus_ring(
+            style::radius::R10,
+            px(1.),
+            px(3.),
+            style::ring().into(),
+        ))
+    })
 }
 
 /// A focused composer holding a draft of one row, whose end is selected,

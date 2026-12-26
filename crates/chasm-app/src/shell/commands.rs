@@ -22,6 +22,71 @@ use crate::themes::Target;
 /// Said where a key or a row would run what needs chasmd, when it's away.
 pub(super) const CHASMD_AWAY: &str = "chasmd isn't connected; the layout can't change now.";
 
+/// Whether `cmd` opens a chat or terminal, or goes to another one.
+fn opens_or_selects(cmd: Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::NewShellTab
+            | Cmd::NewShellIn
+            | Cmd::OpenProject
+            | Cmd::NewAgentTab
+            | Cmd::NewAgentIn
+            | Cmd::Split { .. }
+            | Cmd::StepTab { .. }
+            | Cmd::Tab(_)
+            | Cmd::LastTab
+            | Cmd::ChooseWindow
+            | Cmd::StepLine { .. }
+            | Cmd::Line(_)
+            | Cmd::Focus(_)
+            | Cmd::Navigate { .. }
+            | Cmd::Cycle { .. }
+            | Cmd::NextAttention
+            | Cmd::Search
+            | Cmd::NewWorktree
+            | Cmd::OpenBranch
+            | Cmd::ReopenSideChat
+            | Cmd::ForkSession
+            | Cmd::SwitchProject
+            | Cmd::LastProject
+    )
+}
+
+/// Whether `cmd` does something to the chat, terminal or tab that shows,
+/// which isn't the one just asked for until that is there.
+fn acts_on_shown(cmd: Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::RenameTab
+            | Cmd::CloseTab
+            | Cmd::ClosePane
+            | Cmd::CloseTerminal
+            | Cmd::ToggleZoom
+            | Cmd::SwapCycle { .. }
+            | Cmd::Swap(_)
+            | Cmd::RotatePanes
+            | Cmd::NextLayout
+            | Cmd::Resize(_)
+            | Cmd::RenameSession
+            | Cmd::ArchiveSession
+            | Cmd::SnoozeSession
+            | Cmd::ToggleRead
+            | Cmd::StopAgent
+            | Cmd::StopTurn
+            | Cmd::ApproveRequest
+            | Cmd::DenyRequest
+            | Cmd::ForkSession
+            | Cmd::EditLastPrompt
+            | Cmd::HandOver
+            | Cmd::MoveToWorktree
+            | Cmd::ChooseModel
+            | Cmd::ChooseMode
+            | Cmd::ChooseAgent
+            | Cmd::ChooseEffort
+            | Cmd::AttachFiles
+    )
+}
+
 /// Said when nothing needs the user.
 pub(super) const NOTHING_NEEDS_YOU: &str = "No agent is waiting or finished unread";
 
@@ -172,8 +237,17 @@ impl Shell {
             Cmd::RestoreSession if !self.archives_elsewhere(cx).is_empty() => return None,
             _ => {}
         }
-        if !self.hub.read(cx).state().can_act() {
+        // Only what the sidebar and the tabs show has to be known for these,
+        // whatever chat loads.
+        let ready = match opens_or_selects(cmd) {
+            true => self.lists_current(cx),
+            false => self.hub.read(cx).state().can_act(),
+        };
+        if !ready {
             return why(CHASMD_AWAY);
+        }
+        if self.stage().is_some() && acts_on_shown(cmd) {
+            return why("What you opened isn't there yet.");
         }
         match cmd {
             Cmd::NewShellTab if self.selected_worktree().is_none() => {
@@ -399,8 +473,7 @@ impl Shell {
         if self.selected_worktree().is_none() {
             return Some("A popup opens in a worktree, and this selection has none.");
         }
-        (!self.hub.read(cx).state().can_act())
-            .then_some("chasmd isn't connected; the popup can't start now.")
+        (!self.lists_current(cx)).then_some("chasmd isn't connected; the popup can't start now.")
     }
 
     /// The ports "Open port…" lists, web pages first.

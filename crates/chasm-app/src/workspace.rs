@@ -486,11 +486,11 @@ struct Queued {
     /// The agent or shell it brings into view, for showing it by itself
     /// if chasmd can't place it.
     shows: Option<Selection>,
-    /// Which of the terminals asked for it opens, if it opens one.
+    /// Which of the chats and terminals asked for it opens, if it opens one.
     opens: Option<OpensId>,
 }
 
-/// Names a terminal that was asked for until chasmd gives it an ID.
+/// Names a chat or terminal that was asked for until chasmd gives it an ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OpensId(pub u64);
 
@@ -563,7 +563,7 @@ pub enum Outcome {
         quiet: bool,
         /// What the action was to bring into view, if anything.
         shows: Option<Selection>,
-        /// The terminal it was to open, if one.
+        /// The chat or terminal it was to open, if one.
         opens: Option<OpensId>,
         /// The action, when chasmd rejected it for its place having no
         /// profile: it can go again once one is chosen.
@@ -584,19 +584,27 @@ impl LayoutOps {
         });
     }
 
-    /// Asks for a new terminal; the outcome names it by `opens`.
-    pub fn push_opening(&mut self, action: LayoutAction, opens: OpensId) {
+    /// Asks for a new chat or terminal; the outcome names it by `opens`.
+    pub fn push_opening(&mut self, action: LayoutAction, intent: AgentIntent, opens: OpensId) {
         self.enqueue(Queued {
+            intent,
             opens: Some(opens),
             ..Queued::new(action, None)
         });
     }
 
+    /// What the action `id` on its way opens, if it opens something asked
+    /// for with [`Self::push_opening`] or [`Self::push_showing`].
+    pub fn opens(&self, id: ActionId) -> Option<OpensId> {
+        self.sent.get(&id)?.1.opens
+    }
+
     /// Asks for an edit that brings `shows` into view; if chasmd refuses
     /// it as not found, the outcome names `shows`.
-    pub fn push_showing(&mut self, action: LayoutAction, shows: Selection) {
+    pub fn push_showing(&mut self, action: LayoutAction, shows: Selection, opens: Option<OpensId>) {
         self.enqueue(Queued {
             shows: Some(shows),
+            opens,
             ..Queued::new(action, None)
         });
     }
@@ -846,14 +854,6 @@ impl LayoutOps {
                 AgentIntent::NewWorktree => Outcome::OpenWorktreeForm(*session),
                 _ => Outcome::Done,
             }),
-            ActResult::Done {
-                created:
-                    Some(Created::Placed {
-                        resource: Placed::Terminal { terminal, .. },
-                        ..
-                    }),
-                ..
-            } if let Some(opens) = sent.opens => Some(Outcome::Opened(opens, *terminal)),
             ActResult::Done { .. } => Some(Outcome::Done),
             ActResult::Rejected {
                 reason: Rejection::LayoutConflict { .. },
@@ -1356,7 +1356,7 @@ mod tests {
             target: target(&wt("/gone")),
             session: id::<_>(7),
         };
-        ops.push_showing(open, Selection::Agent(id::<_>(7)));
+        ops.push_showing(open, Selection::Agent(id::<_>(7)), None);
         let sent = ops.ready(&v, |_| Readiness::Ready);
         let refused = ActResult::Rejected {
             reason: Rejection::NotFound {},

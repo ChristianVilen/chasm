@@ -94,6 +94,9 @@ impl Shell {
             key,
             why: "Its chat didn't open.",
         });
+        if cmd == Cmd::ForkSession {
+            self.await_chat(None, ChatAhead::of("Forking the chat…"), Spot::Tab, cx);
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PENDING).await;
             this.update(cx, |this, cx| {
@@ -111,6 +114,8 @@ impl Shell {
     fn give_up_pending_cmd(&mut self, cx: &mut Context<Self>) {
         if let Some(pending) = self.pending_cmd.take() {
             self.notice = Some(Notice::Failed(pending.why.to_owned()));
+            self.never_asked(cx);
+            self.say_unsent(cx);
             cx.notify();
         }
     }
@@ -328,7 +333,7 @@ impl Shell {
     /// shown agent if it works there, else its most recently active one,
     /// else a new agent started there for it. The agent shows.
     pub(super) fn create_pull_request_in(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act() {
+        if !self.lists_current(cx) {
             return;
         }
         let Some((_, group)) = self.model.worktree(&worktree) else {
@@ -359,22 +364,28 @@ impl Shell {
             mode: None,
             last_picked: false,
         };
-        self.act_then(action, cx, |this, _, result, cx| {
+        let id = self.act_then(action, cx, |this, id, result, cx| {
             match result {
                 ActResult::Done {
                     created: Some(Created::Session { session }),
                     ..
-                } => this.send_pr(session, cx),
-                ActResult::Done { .. } => {}
+                } => {
+                    this.chat_made(id, session);
+                    this.send_pr(session, cx)
+                }
+                ActResult::Done { .. } => this.ask_refused(id, cx),
                 ActResult::Rejected { reason } => {
                     this.notice = Some(Notice::Failed(format!(
                         "No agent for the pull request: {}",
                         describe(&reason)
                     )));
+                    this.ask_refused(id, cx);
+                    this.say_unsent(cx);
                 }
             }
             cx.notify();
         });
+        self.await_chat(Some(id), ChatAhead::new(&AgentIntent::Chat), Spot::Tab, cx);
     }
 
     /// Starts an agent in `worktree`, which has none, asks it to commit what
