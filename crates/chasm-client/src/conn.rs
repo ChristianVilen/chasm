@@ -1061,7 +1061,8 @@ impl RetryPolicy {
     fn wait_duration(&self, is_ui_lock: bool) -> Duration {
         if self.starting {
             STARTING_RETRY.min(self.min)
-        } else if is_ui_lock && let (Some(window), Some(since)) = (self.ui_lock_window, self.ui_lock_since)
+        } else if is_ui_lock
+            && let (Some(window), Some(since)) = (self.ui_lock_window, self.ui_lock_since)
         {
             let left = window.saturating_sub(since.elapsed());
             self.delay.min(left)

@@ -134,8 +134,8 @@ use chasm_editor::Editor;
 use chasm_model::{ActionId, Harness, ItemId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{Binding, LayoutAction, LayoutRev, PlaceResource, Placement};
 use chasm_protocol::{
-    ActResult, Action, Created, HistoryHit, Interaction, Key, ProjectId, ProjectKind, Rejection,
-    Row, TerminalLifecycle, Topic, WorktreeRef,
+    ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, ProjectKind,
+    Rejection, Row, TerminalLifecycle, Topic, WorktreeRef,
 };
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent};
 use chasm_ui::tip::Beside as _;
@@ -1620,11 +1620,12 @@ impl Shell {
 
 /// Host-level status fields supplied from `HostId::Local` so the bottom-left
 /// status bar stays scoped to this Mac while viewing a remote host.
-#[derive(Clone, Debug, PartialEq)]
 struct LocalStatusOverride {
     conn: status_bar::Conn,
+    launching: bool,
     channel: Option<String>,
-    live: Option<usize>,
+    /// Its index, once loaded.
+    model: Option<Rc<SidebarModel>>,
     plugin_problem: Option<String>,
     layout: chasm_config::BarLayout,
 }
@@ -1736,10 +1737,13 @@ impl Shell {
             layout: &self.bar_layout,
             now_ms,
         });
+        let mut model = self.loaded.then(|| self.model.clone());
         if let Some(ov) = local_override {
             state.conn = ov.conn;
+            state.launching = ov.launching;
             state.channel = ov.channel;
-            state.live = ov.live;
+            state.agents = ov.model.as_deref().map(status_bar::agents::Summary::of);
+            model = ov.model;
             state.plugin_problem = ov.plugin_problem;
             state.layout = ov.layout;
             state.update = crate::updates::Updates::try_global(cx)
@@ -1747,7 +1751,6 @@ impl Shell {
                 .filter(|_| state.conn != status_bar::Conn::Superseded);
         }
         let reset = status_bar::next_reset(usage, now_ms);
-        let model = self.loaded.then(|| self.model.clone());
         self.status_bar
             .update(cx, |bar, cx| bar.show(state, model, cx));
         self.tell_focus(cx);
@@ -6658,6 +6661,12 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Rows of the last run are only drawn.
+        if !event.works_at_rest()
+            && (self.shell_for(&host)).is_some_and(|s| s.read(cx).launch_holds())
+        {
+            return;
+        }
         if host != self.active_host {
             // Mentions stay strictly scoped within the active host.
             if matches!(
@@ -6996,7 +7005,6 @@ impl Render for Root {
         let local_status_override = multi_host.then(|| {
             let local_shell = self.shell().read(cx);
             let local_hub = local_shell.hub.read(cx);
-            let local_live = local_shell.let_local_live();
             let local_daemon = match local_hub.view(&local_shell.index) {
                 Some((View::Index(rows), _)) => match rows.get(&Key::Daemon {}) {
                     Some(Row::Daemon(daemon)) => Some(daemon),
@@ -7012,7 +7020,7 @@ impl Render for Root {
                     .flatten(),
             ) {
                 (
-                    status_bar::Conn::Connected | status_bar::Conn::Recovering,
+                    status_bar::Conn::Connected | status_bar::Conn::Recovering { .. },
                     Some(DaemonPhase::Failed { .. }),
                 ) => status_bar::Conn::Failed,
                 (conn, _) => conn,
@@ -7022,7 +7030,8 @@ impl Render for Root {
             LocalStatusOverride {
                 conn: local_conn,
                 channel: local_channel,
-                live: local_live,
+                launching: local_shell.unloaded(),
+                model: local_shell.loaded.then(|| local_shell.model.clone()),
                 plugin_problem: local_daemon
                     .and_then(|d| d.plugin_problem.as_deref().map(str::to_owned)),
                 layout: local_shell.bar_layout.clone(),
@@ -7140,10 +7149,6 @@ impl Shell {
     }
 
     /// Live agent count on this host, or `None` until the index loads.
-    fn let_local_live(&self) -> Option<usize> {
-        self.loaded.then(|| self.model.agents().count())
-    }
-
     /// The window's frame: the sidebar, the pane, the spinners' layer and
     /// what covers them, after bringing the shell up to date with the
     /// window.

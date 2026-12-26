@@ -336,3 +336,82 @@ fn a_long_recovery_says_how_far_it_is_under_the_logo(cx: &mut TestAppContext) {
         .unwrap();
     assert!(line.contains("13/20"), "{line}");
 }
+
+/// With a server, whose rows come from its own view: this machine's are
+/// dimmed as without one, and the server's are never kept for the next
+/// launch.
+#[gpui::test]
+fn a_servers_rows_are_no_part_of_the_afterimage(cx: &mut TestAppContext) {
+    use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let last = rows(&[(1, "one"), (2, "two")]);
+    let (view, icons) = (Default::default(), Default::default());
+    let stored = Stored::neutral(&last, &view, &Folds::default(), false, icons);
+    assert!(afterimage::write(dir.path(), &stored.to_bytes().unwrap()));
+    let server = HostId::Remote(ServerId::parse("srv").unwrap());
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        crate::chat::composer::init(cx);
+        let registry = HostRegistry::init_offline(cx);
+        registry.update(cx, |r, cx| {
+            let id = ServerId::parse("srv").unwrap();
+            let record = ServerRecord::new(id, "build-box", "dev@build", "store", "stable");
+            r.attach_remote_offline(record, cx).unwrap();
+        });
+    });
+    let paths = chasm_core::channel::ChannelPaths::new(
+        chasm_core::channel::Channel::parse("test").unwrap(),
+        dir.path(),
+        u32::MAX,
+    );
+    let data = paths.data_dir.clone();
+    if data != dir.path() {
+        std::fs::create_dir_all(&data).unwrap();
+        assert!(afterimage::write(&data, &stored.to_bytes().unwrap()));
+    }
+    let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+    cx.run_until_parked();
+    let local = root.read_with(cx, |r, _| r.shell().clone());
+    assert!(holds(&local, cx) && shows(cx, 1) && shows(cx, 2));
+    for n in [1, 2] {
+        let at = cx.debug_bounds(line(n).leak()).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+    assert!(acted(cx).is_empty());
+
+    // The server's view comes first, and changes nothing of the picture.
+    let hub = cx.update(|_, cx| {
+        let registry = HostRegistry::global(cx).read(cx);
+        registry.entry(&server).unwrap().hub().clone()
+    });
+    let handles = hub.read_with(cx, |hub, _| {
+        [Topic::Index {}, Topic::Workspace {}].map(|topic| hub.handle(&topic).unwrap())
+    });
+    let sub = chasm_protocol::SubId(2);
+    let mut events = index_events(handles[0], true, 0, rows(&[(3, "on the server")]));
+    let body = chasm_protocol::TopicSnapshot::Workspace {
+        sidebar_projects: Vec::new(),
+        profile: None,
+        ui_state: None,
+        display: None,
+        config: None,
+        rows: Vec::new(),
+    };
+    let handle = handles[1];
+    events.push(Event::Resubscribed { handle, sub });
+    let msg = chasm_protocol::ServerMsg::Snapshot { sub, seq: 0, body };
+    events.push(Event::Topic { handle, msg });
+    hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    assert!(holds(&local, cx) && shows(cx, 1) && shows(cx, 3));
+    assert!(on_disk(&data).contains("two") && !on_disk(&data).contains("on the server"));
+
+    index_in(cx, rows(&[(1, "one")]));
+    workspace_in(cx);
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    assert!(!holds(&local, cx) && shows(cx, 1) && !shows(cx, 2) && shows(cx, 3));
+    assert!(!on_disk(&data).contains("two") && !on_disk(&data).contains("on the server"));
+}

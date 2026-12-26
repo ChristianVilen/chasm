@@ -360,7 +360,7 @@ impl Shell {
             && !cx.reduce_motion()
         {
             // The resting glyphs cross into what the agents do.
-            crate::status_fade::note_changes(&ghost.model, &self.model);
+            crate::status_fade::note_changes_for(self.host.id(), &ghost.model, &self.model);
         }
         cx.notify();
     }
@@ -523,6 +523,7 @@ impl Shell {
         let tabs = workspace::tabs(layout, &ghost.model, |_| sidebar::Mark::None);
         Some(tabs::render(
             tabs::Props {
+                host: self.host.id().clone(),
                 worktree,
                 tabs,
                 drop: None,

@@ -345,7 +345,7 @@ impl StatusBar {
             processes_open: open,
             ..self.state.clone()
         };
-        self.show(state, cx);
+        self.show(state, self.model.clone(), cx);
     }
 
     #[cfg(test)]

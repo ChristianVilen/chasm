@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use chasm_client::Event as ClientEvent;
 use chasm_client::tunnel::ForwardError;
+use chasm_client::{ConnState, Event as ClientEvent};
 use chasm_core::channel::Channel;
 use chasm_protocol::{Job, JobOwner, JobRole, Port, ProjectId, WorktreeRef};
 use gpui::{Modifiers, TestAppContext, VisualTestContext, point, size};

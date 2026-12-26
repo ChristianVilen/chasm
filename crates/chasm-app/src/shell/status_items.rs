@@ -86,6 +86,10 @@ impl Shell {
                 self.open_menu_at(MenuTarget::StatusBar(entry.clone()), *at, cx)
             }
             Asked::Fix(failure) => self.ask_to_fix(failure, cx),
+            // The bar lists this machine's agents in every view.
+            Asked::Open(session) if !self.host.id().is_local() => {
+                cx.emit(super::WindowEvent::OpenLocalSession(*session));
+            }
             Asked::Open(session) => {
                 let selection = Selection::Agent(*session);
                 self.sidebar_event(SidebarEvent::Select(selection), cx);

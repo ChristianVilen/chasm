@@ -50,6 +50,7 @@ struct HostSectionContext {
     host: HostId,
     name: String,
     listing: Rc<super::sidebar_view::Listing>,
+    rest: sidebar::Rest,
     inputs: SidebarInputs,
     health: HostHealth,
     last_synced_ms: Option<i64>,
@@ -364,7 +365,8 @@ impl MultiSidebar {
         for (host_id, shell_entity, peek_entity, key) in &targets {
             if host_id.is_local() {
                 shell_entity.update(cx, |s, cx| {
-                    s.project_icons.refresh(&s.model, s.sidebar_rev, window, cx);
+                    let model = s.ghost().map_or(&s.model, |g| &g.model).clone();
+                    s.project_icons.refresh(&model, s.sidebar_rev, window, cx);
                 });
             }
             self.sync_section_cache(host_id, shell_entity, peek_entity, key.clone(), cx);
@@ -515,6 +517,7 @@ impl MultiSidebar {
                 host: host_id.clone(),
                 name: host_name,
                 listing: listed.listing.clone(),
+                rest: shell.sidebar_rest(cx),
                 inputs,
                 health,
                 last_synced_ms,
@@ -642,12 +645,16 @@ impl Render for MultiSidebar {
                 inputs.profile,
                 inputs.actions.undo.clone(),
                 inputs.width,
+                shell.sidebar_rest(cx),
             );
             (top_info, active_shell)
         };
         let width = top_info.5;
         let undo_el = Shell::undo_toast(&active_shell.downgrade(), top_info.4.as_ref(), cx);
         self.sync_list(new_keys, cx);
+        if top_info.6.fades() || contexts.iter().any(|ctx| ctx.rest.fades()) {
+            window.request_animation_frame();
+        }
         let contexts = Rc::new(contexts);
         let rows = Rc::new(rows);
         let root_for_host = self.root.clone();
@@ -897,6 +904,11 @@ impl Render for MultiSidebar {
                             .then_some(inputs.github_open.as_ref())
                             .flatten(),
                         shortcut_offset: ctx.shortcut_offset,
+                        swap: None,
+                        tone: match inputs.ghost {
+                            true => sidebar::Tone::STALE,
+                            false => sidebar::Tone::LIVE,
+                        },
                     };
                     let target_host = ctx.host.clone();
                     let root_weak = root_for_rows.clone();
@@ -909,14 +921,9 @@ impl Render for MultiSidebar {
                             });
                         });
                     });
-                    inset(sidebar::item(
-                        focus,
-                        *item,
-                        &props,
-                        on_row_event,
-                        now_ms,
-                        window,
-                    ))
+                    let row = sidebar::item(focus, *item, &props, on_row_event, now_ms, window);
+                    // Dimmed while they are the last run's.
+                    inset(ctx.rest.of_rows().wrap(div().w_full().child(row)))
                 }
             }
         }))
@@ -985,6 +992,7 @@ impl Render for MultiSidebar {
             on_global_event,
             width,
             sort,
+            top_info.6,
             cx,
         )
         .child(chasm_ui::scroll_edges::scroll_edges(
