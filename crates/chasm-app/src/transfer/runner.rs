@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use chasm_client::ssh::{
     SshConfig, download_transfer_bundle_with_cancel, upload_transfer_bundle_with_cancel,
 };
+use chasm_model::SessionId;
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchReq, ProjectId, Rejection,
     TransferAction, TransferCreated, TransferFetch, TransferFetchBody, TransferId,
@@ -154,6 +155,15 @@ fn unanswered(host: &HostId, why: &FetchError, cx: &App) -> String {
         server: &name,
     };
     recognised(&said, &machines).unwrap_or(said)
+}
+
+/// Makes `prompt` the draft of the chat it was typed for.
+pub(crate) fn keep_prompt(host: &HostId, session: SessionId, prompt: &str, cx: &mut App) {
+    let handle = HostRegistry::try_global(cx)
+        .and_then(|reg| reg.read(cx).entry(host).map(|e| e.handle().clone()));
+    if let Some(handle) = handle {
+        (handle.actions()).update(cx, |a, cx| a.edited(session, prompt, cx));
+    }
 }
 
 fn host_hub(host: &HostId, cx: &App) -> Result<Entity<crate::sync::SyncHub>, String> {

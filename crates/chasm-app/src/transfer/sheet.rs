@@ -31,7 +31,7 @@ use crate::transfer::machine::{
     UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer,
     short_oid,
 };
-use crate::transfer::runner::{RunnerReply, UiEffect, new_transfer_id, run_effects};
+use crate::transfer::runner::{RunnerReply, UiEffect, keep_prompt, new_transfer_id, run_effects};
 
 pub(crate) const KEY_CONTEXT: &str = "TransferSheet";
 /// Around a field of one line, where Enter confirms.
@@ -477,8 +477,11 @@ impl TransferSheet {
             editor.set_placeholder(initial_kind.placeholder(), cx);
             editor
         });
-        let prompt_input =
-            cx.new(|cx| chasm_ui::theme::editor(initial_prompt, |_| prompt_style(), cx));
+        let prompt_input = cx.new(|cx| {
+            let mut editor = chasm_ui::theme::editor(initial_prompt, |_| prompt_style(), cx);
+            editor.select_range(initial_prompt.len()..initial_prompt.len(), cx);
+            editor
+        });
         // What the server couldn't answer while it was away.
         let sub_hosts = HostRegistry::try_global(cx).map(|registry| {
             cx.subscribe(&registry, |this, _, change: &HostChange, cx| {
@@ -700,6 +703,12 @@ impl TransferSheet {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
+        // What was typed goes back to the chat the sheet was opened from.
+        if let ActiveFlow::UseCurrentFiles(m) = &self.flow
+            && let Some(session) = m.ctx.origin_session
+        {
+            keep_prompt(&HostId::Local, session, &m.ctx.prompt, cx);
+        }
         let effects = match &mut self.flow {
             ActiveFlow::Seed(m) => m.apply(SeedEvent::Cancel),
             ActiveFlow::UseCurrentFiles(m) => m.apply(UseCurrentFilesEvent::Cancel),

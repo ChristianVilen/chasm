@@ -1842,6 +1842,35 @@ fn a_project_whose_folder_is_gone_is_not_offered() {
     assert_eq!(offered[0].name, "here");
 }
 
+/// What is typed in the prompt goes on after what came from the chat, and
+/// back to the chat when the sheet closes without sending.
+#[gpui::test]
+fn a_prompt_not_sent_goes_back_to_its_chat(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        chasm_editor::init(cx);
+        super::sheet::init(cx);
+        crate::hosts::HostRegistry::init_offline(cx)
+    });
+    let session: chasm_model::SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T007".parse().unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut ctx = launch_ctx(None, "Fix it");
+        ctx.origin_session = Some(session);
+        super::TransferSheet::new_use_current_files(ctx, dir.path().to_path_buf(), window, cx)
+    });
+    view.update(cx, |sheet, cx| {
+        sheet.with_use_current_files(preview_ready, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_input(" today");
+    cx.simulate_click(gpui::point(gpui::px(2.), gpui::px(2.)), Default::default());
+    cx.run_until_parked();
+    let actions = registry.read_with(cx, |r, _| r.local().actions().clone());
+    let kept = actions.read_with(cx, |a, _| a.draft(session).map(|d| d.text().to_owned()));
+    assert_eq!(kept.as_deref(), Some("Fix it today"));
+}
+
 /// A copy that fails goes back to its form with the reason and the folder,
 /// drops what it left on the server, and goes again as another transfer.
 /// One the server has already only does the failed step again.
