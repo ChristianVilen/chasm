@@ -890,12 +890,12 @@ fn a_paired_server_that_answers_again_is_connected_to(cx: &mut gpui::TestAppCont
 fn two_accounts_on_a_server_have_names_of_their_own(cx: &mut gpui::TestAppContext) {
     let reg = cx.update(HostRegistry::init_offline);
     register(&reg, verified("dev@build", "store-1"), cx);
-    register(&reg, verified("ops@build", "store-2"), cx);
+    register(&reg, verified("ssh://ops@build:2222", "store-2"), cx);
     let mut names = reg.read_with(cx, |r, _| {
         (r.remotes().map(|(_, e)| e.display_name().to_owned())).collect::<Vec<_>>()
     });
     names.sort();
-    assert_eq!(names, ["build", "ops@build"]);
+    assert_eq!(names, ["build", "ops@build:2222"]);
 }
 
 #[gpui::test]

@@ -371,7 +371,9 @@ impl ServerSetupModal {
         // Another account on the same machine has the same host name.
         let taken = (reg.read(cx).remotes()).any(|(_, e)| e.display_name() == server.display_name);
         let name = match taken {
-            true => server.destination.clone(),
+            true => (server.destination.strip_prefix("ssh://"))
+                .unwrap_or(&server.destination)
+                .to_owned(),
             false => server.display_name,
         };
         let mut record = ServerRecord::new(
