@@ -25,7 +25,7 @@ scripts/clippy --all-targets --locked "${packages[@]}" \
   -- -D warnings -D clippy::all >"$lint_log" 2>&1 &
 lint=$!
 tests_status=0
-scripts/nextest --target-dir target/test --all-targets \
+scripts/nextest --all-targets \
   --locked --no-fail-fast --status-level fail "${packages[@]}" || tests_status=$?
 lint_status=0
 wait "$lint" || lint_status=$?

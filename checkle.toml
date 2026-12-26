@@ -124,7 +124,7 @@ command = ["scripts/nextest", "--target-dir", "target/test", "--all-targets", "-
 [[check]]
 name = "test-app"
 mode = "nextest"
-command = ["scripts/with-gpui-packages", "scripts/nextest", "--target-dir", "target/test", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
+command = ["scripts/with-gpui-packages", "scripts/nextest", "--target-dir", "target/test-app", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
 [[check]]
 name = "clippy-app"
