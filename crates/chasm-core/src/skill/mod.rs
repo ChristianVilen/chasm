@@ -36,10 +36,9 @@ you go on there by yourself. Don't create the worktree or copy files first. Add 
 `--with-changes` only if they asked to bring uncommitted changes.\n\
 - To show the user an image you made or found (a screenshot, a chart), embed it with \
 its absolute path, `![what it shows](/abs/path.png)`; the chat draws it.\n\
-- Chasm shows a question tool's card in the chat right below what you wrote, so your \
-text stays visible while it's open, whatever the tool's description says. Explain the \
-background and your reasoning in prose first, then ask a short question with brief \
-option labels and one-line descriptions.";
+- Use a question card only when the question is clear on its own. If it needs explaining, \
+or the user answered with a question of their own, explain in a normal reply, ask at the \
+end and end your turn.";
 
 /// The guide as a skill file: [`BODY`] under the frontmatter that tells
 /// an agent when to load it.
