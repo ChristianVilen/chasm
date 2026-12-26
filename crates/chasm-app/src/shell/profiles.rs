@@ -186,7 +186,12 @@ impl Shell {
         let left = self.controls.inset();
         let entries = switcher::entries(&self.all);
         let path = asking.as_ref().map(|a| a.path.as_str());
-        let view = cx.new(|cx| Switcher::new(entries, &active, path, left, window, cx));
+        let machine = crate::hosts::HostRegistry::try_global(cx).and_then(|r| {
+            let registry = r.read(cx);
+            registry.host_suffix(self.host.id())
+        });
+        let view = cx
+            .new(|cx| Switcher::new(entries, &active, path, left, window, cx).on_machine(machine));
         let events = cx.subscribe_in(
             &view,
             window,

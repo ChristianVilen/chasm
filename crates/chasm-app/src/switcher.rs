@@ -142,6 +142,9 @@ pub struct Switcher {
     /// The directory it chooses a profile for, `~` for the home
     /// directory, rather than the profile to show.
     asking: Option<String>,
+    /// The machine whose profiles they are, as "on two-a", if there are
+    /// several.
+    machine: Option<String>,
 }
 
 impl Switcher {
@@ -168,7 +171,20 @@ impl Switcher {
             entries,
             left,
             asking: asking.map(tilde),
+            machine: None,
         }
+    }
+
+    /// Says that the profiles are those `machine`, as "on two-a".
+    pub fn on_machine(mut self, machine: Option<String>) -> Self {
+        self.machine = machine;
+        self
+    }
+
+    /// What the menu says above the profiles to show.
+    fn heading(&self) -> Option<String> {
+        let machine = self.machine.as_ref().filter(|_| self.asking.is_none())?;
+        Some(format!("Profiles {machine}"))
     }
 
     /// Moves the highlight to the next profile, as ⌃P does while open.
@@ -353,7 +369,20 @@ impl Render for Switcher {
                     .shadow(switcher_shadows())
                     .floats()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(self.heading().map(|heading| {
+                        div()
+                            .px(style::r(13.))
+                            .pt(style::r(9.))
+                            .truncate()
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::muted())
+                            .child(SharedString::from(heading))
+                    }))
                     .children(self.asking.as_ref().map(|path| {
+                        let place = match &self.machine {
+                            Some(machine) => format!("{path} {machine}"),
+                            None => path.clone(),
+                        };
                         div()
                             .px(style::r(13.))
                             .pt(style::r(10.))
@@ -373,7 +402,7 @@ impl Render for Switcher {
                                     .ty(style::ty::CAPTION)
                                     .text_color(style::faint())
                                     .child(SharedString::from(format!(
-                                        "No profile's directories hold {path}. Agents and \
+                                        "No profile's directories hold {place}. Agents and \
                                          shells there will use the profile you choose."
                                     ))),
                             )
@@ -717,6 +746,27 @@ mod tests {
         cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
         cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());
         assert!(!reached.get());
+    }
+
+    #[gpui::test]
+    fn the_menu_names_the_machine_only_with_several(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let heading = |asking: Option<&str>, on: Option<&str>, cx: &mut gpui::VisualTestContext| {
+            let on = on.map(str::to_owned);
+            let menu = cx.update(|window, cx| {
+                cx.new(|cx| {
+                    Switcher::new(Vec::new(), "home", asking, px(0.), window, cx).on_machine(on)
+                })
+            });
+            menu.read_with(cx, |menu, _| menu.heading())
+        };
+        assert_eq!(heading(None, None, cx), None);
+        assert_eq!(
+            heading(None, Some("on build"), cx).as_deref(),
+            Some("Profiles on build")
+        );
+        // The question names it itself.
+        assert_eq!(heading(Some("/w"), Some("on build"), cx), None);
     }
 
     #[test]
