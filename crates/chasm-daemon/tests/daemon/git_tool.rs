@@ -398,6 +398,7 @@ fn an_agent_at_work_keeps_its_files() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),

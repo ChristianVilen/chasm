@@ -140,6 +140,9 @@ pub struct Prefill {
     pub pull: Option<Pull>,
     /// Sends the prompt at once.
     pub send: bool,
+    /// Starts with the model and effort the user last picked, as a new chat
+    /// does: an action configured for GitHub items starts with its own.
+    pub last_picked: bool,
 }
 
 /// An issue to make a worktree for, whose branch is named after it.
@@ -436,10 +439,10 @@ impl ChatView {
         }
         // The model first: it decides which efforts there are.
         if let Some(model) = &prefill.model {
-            self.set_model(model, cx);
+            self.set_model(model, false, cx);
         }
         if let Some(effort) = &prefill.effort {
-            self.set_effort(effort.clone(), cx);
+            self.choose_effort(effort.clone(), false, cx);
         }
         let session = self.session;
         self.actions
@@ -1422,6 +1425,7 @@ impl ChatView {
             effort: facts.effort.clone(),
             issue: issue.as_ref().map(|i| i.number),
             issue_title: issue.map(|i| i.title),
+            last_picked: false,
         };
         let id = self
             .actions
@@ -2090,6 +2094,7 @@ mod tests {
             }),
             pull: None,
             send: true,
+            last_picked: false,
         };
         let fill = |cx: &mut gpui::VisualTestContext| {
             chat.update(cx, |chat, cx| {

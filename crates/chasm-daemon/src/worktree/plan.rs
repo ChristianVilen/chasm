@@ -103,6 +103,7 @@ pub(super) fn plan(
             effort,
             issue,
             issue_title,
+            last_picked,
             ..
         } => {
             let requested = start.as_ref().map(|path| project.root.join(path));
@@ -152,6 +153,7 @@ pub(super) fn plan(
             }
             request.model = model.clone();
             request.effort = effort.clone();
+            request.last_picked = *last_picked && !first && model.is_none() && effort.is_none();
             // Only a worktree with an agent needs its harness to start.
             if *agent || first {
                 let driver = crate::harness::startable(*harness, &profile).map_err(|reason| {

@@ -219,6 +219,7 @@ impl Shell {
             issue_title: None,
             model: None,
             effort: None,
+            last_picked: agent,
         };
         self.notice = None;
         if matches!(&action, Action::CreateWorktree { pr: Some(_), .. }) {

@@ -15,6 +15,10 @@ Before sending your first message in a new session, pick which harness to run fr
 - **Permission mode:** choose how much autonomy the agent has (such as Default, Accept edits, Plan, Auto, or Bypass permissions, depending on the harness).
 - **Reasoning effort & speed:** adjust thinking effort and speed tiers where supported by the model.
 
+A new chat starts with the model and reasoning effort you last picked for its harness, in any project. A pick in a running chat counts too, so a one-off switch carries over to the next new chat. An effort is remembered with the model you picked it for. Until you pick, a new chat follows the harness's own settings, and picking the harness's default model or effort again goes back to them. If a remembered model is no longer available, new chats use the harness's default. Each [profile](/profiles-and-history/) remembers its own picks.
+
+Agents started with `chasm agent new`, by another agent or from a GitHub action don't use your last pick: without a model or effort of their own, they follow the harness's settings.
+
 If you want to switch to a different harness mid-conversation, use **Hand over to…** from the session menu (or **Continue in another agent…** in the command palette). Chasm starts a new session with the target harness in the same worktree and passes along the conversation so far, leaving the original session intact.
 
 ## Working in the composer

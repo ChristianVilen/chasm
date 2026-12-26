@@ -503,6 +503,7 @@ fn merged_removal(fail_hook: bool, busy: bool) {
             resume: None,
             fork: false,
             ask_approvals: false,
+            last_picked: false,
         }) {
             ActResult::Done {
                 created: Some(chasm_protocol::Created::Session { session }),

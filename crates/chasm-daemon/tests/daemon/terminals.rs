@@ -1547,6 +1547,7 @@ fn panes_create_and_close_their_resources() {
             cwd: None,
             harness: chasm_model::Harness::Claude,
             ask_approvals: false,
+            last_picked: false,
         },
         at: split(window, p1, Axis::LeftRight),
     };
@@ -1610,6 +1611,7 @@ fn panes_create_and_close_their_resources() {
             cwd: None,
             harness: chasm_model::Harness::Claude,
             ask_approvals: false,
+            last_picked: false,
         },
     ] {
         assert_eq!(
@@ -1634,6 +1636,7 @@ fn panes_create_and_close_their_resources() {
                     cwd: Some(elsewhere),
                     harness: chasm_model::Harness::Claude,
                     ask_approvals: false,
+                    last_picked: false,
                 },
                 at: split(window, p1, Axis::LeftRight),
             },
@@ -2069,6 +2072,7 @@ fn new_session(app: &mut App, cwd: &Path) -> chasm_model::SessionId {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -2988,6 +2992,7 @@ fn an_untouched_blank_tab_leaves_no_trace() {
                     cwd: None,
                     harness: chasm_model::Harness::Claude,
                     ask_approvals: false,
+                    last_picked: false,
                 },
                 at: Placement::NewTab {
                     name: None,
@@ -3206,6 +3211,7 @@ fn pane_replacement_checks_the_session_and_replays_the_same_chat() {
             cwd: None,
             harness: chasm_model::Harness::Claude,
             ask_approvals: false,
+            last_picked: false,
         },
         at: Placement::Replace {
             shell,
@@ -3256,6 +3262,7 @@ fn a_pane_opens_for_the_preferred_harness_when_none_are_ready() {
             cwd: None,
             harness: chasm_model::Harness::Claude,
             ask_approvals: false,
+            last_picked: false,
         },
         at: Placement::Pane {
             beside: None,
@@ -3320,6 +3327,7 @@ fn a_pane_for_a_missing_harness_is_refused_while_another_can_run() {
             cwd: None,
             harness: chasm_model::Harness::Codex,
             ask_approvals: false,
+            last_picked: false,
         },
         at: Placement::NewTab {
             name: None,

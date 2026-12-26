@@ -124,6 +124,7 @@ fn prefill(item: &GithubItem, action: &GithubAction) -> Prefill {
             title: item.title.clone(),
         }),
         send: action.send,
+        last_picked: false,
     }
 }
 
@@ -1511,9 +1512,15 @@ mod tests {
         match action {
             Action::Layout(LayoutAction::Place {
                 target,
-                resource: PlaceResource::Agent { harness, .. },
+                resource:
+                    PlaceResource::Agent {
+                        harness,
+                        last_picked,
+                        ..
+                    },
                 ..
             }) => {
+                assert!(!last_picked, "it starts as its action says");
                 assert_eq!(target.worktree.path, "/repo", "not the main checkout");
                 harness
             }
@@ -1597,8 +1604,14 @@ mod tests {
         show_chat(cx);
         check_form(&shell, cx, 2, false);
         let chosen = |a: &Action| match a {
-            Action::SetModel { model, .. } => Some(model.clone()),
-            Action::SetEffort { effort, .. } => Some(effort.clone()),
+            Action::SetModel { model, picked, .. } => {
+                assert!(!picked, "an action's model isn't the user's pick");
+                Some(model.clone())
+            }
+            Action::SetEffort { effort, picked, .. } => {
+                assert!(!picked);
+                Some(effort.clone())
+            }
             _ => None,
         };
         let asked: Vec<_> = (acted(cx).into_iter())

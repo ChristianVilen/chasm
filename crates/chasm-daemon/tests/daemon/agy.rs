@@ -47,6 +47,7 @@ fn new_session(live: &Live, app: &mut App, ask_approvals: bool) -> SessionId {
         resume: None,
         fork: false,
         ask_approvals,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -642,6 +643,7 @@ fn a_conversation_kept_outside_chasm_resumes_with_its_steps() {
         resume: Some(CONVERSATION.to_owned()),
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -990,6 +992,7 @@ fn agy_not_installed_gets_no_session() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     });
     let ActResult::Rejected {
         reason: Rejection::HarnessUnavailable { harness, reason },
@@ -1330,10 +1333,12 @@ fn a_model_and_effort_chosen_before_the_first_prompt_are_given_in_order() {
         Action::SetModel {
             session,
             model: "gemini-4-carbon".into(),
+            picked: false,
         },
         Action::SetEffort {
             session,
             effort: "low".into(),
+            picked: false,
         },
     ] {
         let set = app.act(action);
@@ -1377,6 +1382,7 @@ fn a_model_and_effort_chosen_before_the_first_prompt_are_given_in_order() {
     let set = app.act(Action::SetEffort {
         session,
         effort: "xhigh".into(),
+        picked: false,
     });
     assert!(
         matches!(

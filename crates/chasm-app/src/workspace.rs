@@ -438,6 +438,16 @@ pub enum AgentIntent {
     Prefill(Rc<Prefill>),
 }
 
+impl AgentIntent {
+    /// Whether the agent starts with the model and effort last picked.
+    pub fn last_picked(&self) -> bool {
+        match self {
+            Self::Chat | Self::NewWorktree => true,
+            Self::Prefill(prefill) => prefill.last_picked,
+        }
+    }
+}
+
 struct Queued {
     action: LayoutAction,
     intent: AgentIntent,

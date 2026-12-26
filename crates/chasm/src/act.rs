@@ -486,6 +486,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             resume,
             fork: false,
             ask_approvals,
+            last_picked: false,
         },
         Command::ForkSession { session, at } => Action::ForkSession {
             session,
@@ -754,12 +755,20 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             session,
             mode: chasm_model::ApprovalMode::parse(&mode).expect("checked by clap"),
         },
-        Command::SetModel { session, model } => Action::SetModel { session, model },
+        Command::SetModel { session, model } => Action::SetModel {
+            session,
+            model,
+            picked: false,
+        },
         Command::SetMode { session, mode } => Action::SetMode {
             session,
             mode: chasm_model::AgentMode::parse(&mode).expect("checked by clap"),
         },
-        Command::SetEffort { session, effort } => Action::SetEffort { session, effort },
+        Command::SetEffort { session, effort } => Action::SetEffort {
+            session,
+            effort,
+            picked: false,
+        },
         Command::NewWorktree {
             project,
             name,
@@ -795,6 +804,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 effort: None,
                 issue: None,
                 issue_title: None,
+                last_picked: false,
             }
         }
         Command::RemoveWorktree {

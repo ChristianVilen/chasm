@@ -871,6 +871,7 @@ fn project_close_ends_the_terminal_and_keeps_its_snoozed_neighbor() {
             cwd: None,
             harness: chasm_model::Harness::Claude,
             ask_approvals: false,
+            last_picked: false,
         },
         Placement::NewTab {
             name: None,
@@ -1362,6 +1363,7 @@ fn custom_project_names_rename_persist_promote_and_stay_display_only() {
         effort: None,
         issue: None,
         issue_title: None,
+        last_picked: false,
     }) {
         ActResult::Rejected {
             reason: Rejection::WorktreeFailed(f),

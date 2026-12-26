@@ -300,6 +300,9 @@ struct Prepared {
     /// The modes new sessions start in by harness, for a `NewSession` or
     /// `SetHarness` (`agents.default_mode`).
     default_modes: std::collections::BTreeMap<Harness, AgentMode>,
+    /// What a `NewSession`'s session starts with of the user's last picks,
+    /// or a `SetHarness`'s if it changes.
+    start: chasm_protocol::StartPick,
     /// The config in force, for the profiles sessions start in.
     config: std::sync::Arc<chasm_config::Config>,
     /// What a side chat starts from, for the `Send` or `SetGoal` that is
@@ -316,6 +319,7 @@ impl Default for Prepared {
             owner: None,
             resuming: false,
             default_modes: Default::default(),
+            start: Default::default(),
             config: Default::default(),
             begins: Ok(None),
             kind: Prep::None,
@@ -367,6 +371,9 @@ enum Prep {
     AddHeartbeat(Option<crate::schedule::Carry>),
     /// An `AddWatch`'s spec, its programs and model found.
     AddWatch(Box<Result<chasm_protocol::WatchSpec, Rejection>>),
+    /// What a `SetModel` or `SetEffort` the user picked is judged by, unless
+    /// its session is unknown.
+    Pick(Option<Box<crate::last_pick::Picking>>),
 }
 
 /// Takes the one kind of preparation its action made, which [`prepare`]
@@ -526,6 +533,7 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             harness,
             resume,
             fork,
+            last_picked,
             ..
         } => {
             // An agent's session goes on in the profile whose files hold
@@ -598,9 +606,16 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                 _ => None,
             };
             prepared.owner = crate::layout::owner_of_new(shared, Path::new(cwd))?;
-            prepared.kind = Prep::NewSession(
-                allocate(shared, cwd, &profile).map(|allocated| (allocated, (fork_tip, earlier))),
-            );
+            let allocated = allocate(shared, cwd, &profile);
+            if let Ok((_, cwd, _)) = &allocated
+                && *last_picked
+                && resume.is_none()
+            {
+                prepared.start =
+                    crate::last_pick::starting(shared, *harness, Path::new(cwd), &profile);
+            }
+            prepared.kind =
+                Prep::NewSession(allocated.map(|allocated| (allocated, (fork_tip, earlier))));
         }
         Action::ForkSession { session, at } => {
             prepared.kind =
@@ -650,8 +665,29 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                 Err(reason) => Err(reason),
             });
         }
-        Action::SetHarness { session, .. } => {
+        Action::SetModel {
+            session,
+            picked: true,
+            ..
+        }
+        | Action::SetEffort {
+            session,
+            picked: true,
+            ..
+        } => {
+            let picking = crate::last_pick::Picking::read(shared, *session)?;
+            prepared.kind = Prep::Pick(picking.map(Box::new));
+        }
+        Action::SetHarness { session, harness } => {
             prepared.owner = crate::layout::owner_of(shared, *session)?;
+            let id = session.to_string();
+            let row = session_row(&shared.db(), &id).map_err(|e| e.to_string())?;
+            if let Some((cwd, None)) = row
+                && let Ok(profile) = shared.engine().profile_of(&id)
+            {
+                prepared.start =
+                    crate::last_pick::starting(shared, *harness, Path::new(&cwd), &profile);
+            }
         }
         Action::Rewind { session, to, files } => {
             prepared.kind = Prep::Rewind(Box::new(crate::rewind::prepare(

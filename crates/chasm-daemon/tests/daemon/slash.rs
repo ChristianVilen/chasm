@@ -19,6 +19,7 @@ fn new_session(live: &Live, app: &mut App, harness: Harness, cwd: &Path) -> Sess
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -98,6 +99,7 @@ fn speed_consent_is_per_session_and_tier_and_survives_a_restart() {
     done(app.act(Action::SetModel {
         session,
         model: "gpt-6-astra".into(),
+        picked: false,
     }));
     assert_eq!(app.act(choose(session, "priority", true)), rejected);
     let after = listed(&mut app, session);
@@ -257,6 +259,7 @@ fn a_new_claude_session_shows_the_effort_claude_says_it_starts_on() {
         app.act(Action::SetModel {
             session,
             model: "fable".into(),
+            picked: false,
         }),
         ActResult::Done { .. }
     ));
@@ -415,6 +418,7 @@ fn a_new_codex_session_shows_its_configured_effort_else_its_models() {
     let choose = |model: &str| Action::SetModel {
         session,
         model: model.into(),
+        picked: false,
     };
     assert!(matches!(
         app.act(choose("gpt-6-astra")),

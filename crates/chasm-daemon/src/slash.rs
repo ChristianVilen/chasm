@@ -492,6 +492,20 @@ impl Slash {
         self.read_models(&(harness, cwd.to_owned(), profile.clone()))
     }
 
+    /// The models to show for `harness` in `cwd` in `profile`: those last
+    /// read there, else elsewhere ([`seed`]); none if never read.
+    pub(crate) fn shown_models(
+        &self,
+        harness: Harness,
+        cwd: &Path,
+        profile: &Profile,
+    ) -> Vec<ModelOption> {
+        let key = (harness, cwd.to_owned(), profile.clone());
+        self.warm(&key);
+        let entries = self.entries.lock().unwrap();
+        (entries.get(&key)).map_or_else(Vec::new, |e| e.models.clone())
+    }
+
     fn read_models(&self, key: &Key) -> Vec<ModelOption> {
         let entries = self.entries.lock().unwrap();
         (entries.get(key))

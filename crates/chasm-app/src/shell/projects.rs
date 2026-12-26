@@ -147,6 +147,7 @@ impl Shell {
             issue: None,
             pull: None,
             send: false,
+            last_picked: true,
         };
         self.place_agent_with_intent(main, AgentIntent::Prefill(Rc::new(prefill)), cx);
     }
@@ -174,6 +175,7 @@ impl Shell {
             issue: None,
             pull: None,
             send: false,
+            last_picked: true,
         }));
         // Where a new chat starts by itself, when none is shown.
         let default = || {

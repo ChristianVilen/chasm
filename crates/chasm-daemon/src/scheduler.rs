@@ -2324,6 +2324,8 @@ fn commit(
 /// session the session was made to continue. Its attach pokes the
 /// scheduler again.
 fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), String> {
+    // Before the run is given them.
+    shared.engine().settle_start(session, true);
     let last = shared
         .engine()
         .source()

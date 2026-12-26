@@ -69,6 +69,7 @@ impl Crew {
             resume: None,
             fork: false,
             ask_approvals: true,
+            last_picked: false,
         }) {
             ActResult::Done {
                 created: Some(Created::Session { session }),

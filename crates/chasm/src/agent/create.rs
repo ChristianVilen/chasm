@@ -179,6 +179,7 @@ pub(super) fn new(
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })? {
         ActResult::Done { created, .. } => created,
         ActResult::Rejected { reason } => bail!("{}", start_rejection(&start.chosen, &reason)),
@@ -188,10 +189,18 @@ pub(super) fn new(
     };
     // Chosen before its first prompt goes, which they come ahead of.
     if let Some(model) = model {
-        ctx.act(Action::SetModel { session, model })?;
+        ctx.act(Action::SetModel {
+            session,
+            model,
+            picked: false,
+        })?;
     }
     if let Some(effort) = effort {
-        ctx.act(Action::SetEffort { session, effort })?;
+        ctx.act(Action::SetEffort {
+            session,
+            effort,
+            picked: false,
+        })?;
     }
     ctx.refresh()?;
     let agent = ctx.agent(session)?;
@@ -315,6 +324,7 @@ pub(super) fn new_worktree(
         effort,
         issue: None,
         issue_title: None,
+        last_picked: false,
     };
     let session = match (ctx.chasmd).act_worktree(id, action, |op| told.warn(op))? {
         ActResult::Done {

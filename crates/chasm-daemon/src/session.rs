@@ -603,6 +603,9 @@ impl Engine {
     /// A list of commands `session` got as pending is in, with what its
     /// agent says it starts with, which is read again if `models` changed.
     pub(crate) fn catalog_changed(&self, session: &str, models: bool) {
+        if models {
+            self.settle_start(session, false);
+        }
         self.tell(session, Msg::CatalogChanged);
         if models && let Ok(id) = session.parse::<SessionId>() {
             let _ = self.out.global.send(GlobalMsg::StartDefaults(id));
@@ -626,6 +629,75 @@ impl Engine {
             cwd,
             profile,
         )
+    }
+
+    /// What `harness`'s settings start it with in `cwd` in `profile`, on
+    /// `model` if one is chosen.
+    pub(crate) fn start_settings(
+        &self,
+        harness: Harness,
+        cwd: &Path,
+        profile: &crate::profile::Profile,
+        model: Option<&str>,
+    ) -> chasm_protocol::StartDefaults {
+        let config = (harness == Harness::Claude && !profile.is_configured())
+            .then(|| self.claude_config_for(cwd))
+            .flatten();
+        crate::harness::defaults::of_session(profile, harness, cwd, model, config)
+    }
+
+    /// The model `harness` starts on in `cwd` in `profile` where none is
+    /// chosen: its settings', else the one marked so in `models`, its list.
+    pub(crate) fn default_model(
+        &self,
+        harness: Harness,
+        cwd: &Path,
+        profile: &crate::profile::Profile,
+        models: &[chasm_model::ModelOption],
+    ) -> Option<String> {
+        let set = self.start_settings(harness, cwd, profile, None).model;
+        set.map(|m| m.value().to_owned())
+            .or_else(|| models.iter().find(|m| m.default).map(|m| m.id.clone()))
+    }
+
+    /// Drops what `session`, if it never ran, carried of the last picked
+    /// model and effort and its agent doesn't list
+    /// ([`crate::last_pick::settle`]), by the list shown for it or, with
+    /// `ask`, by one its agent gave, waiting for it.
+    pub(crate) fn settle_start(&self, session: &str, ask: bool) {
+        let settled = || -> Result<bool, String> {
+            let carried = crate::last_pick::carried(&self.db.lock().unwrap(), session)
+                .map_err(|e| e.to_string())?;
+            let Some(carried) = carried else {
+                return Ok(false);
+            };
+            let profile = self.profile_of(session)?;
+            let (harness, cwd) = (carried.harness, Path::new(&carried.cwd));
+            let mut models = Vec::new();
+            if ask {
+                models = self.start_models(harness, cwd, profile.clone());
+            }
+            if models.is_empty() {
+                models = self.slash.shown_models(harness, cwd, &profile);
+            }
+            let default = self.default_model(harness, cwd, &profile, &models);
+            let known = crate::last_pick::Known {
+                harness,
+                models: &models,
+                default: default.as_deref(),
+            };
+            crate::last_pick::settle(&self.db.lock().unwrap(), session, &carried, &known)
+                .map_err(|e| e.to_string())
+        };
+        match settled() {
+            Ok(true) => {
+                if let Ok(id) = session.parse::<SessionId>() {
+                    let _ = self.out.global.send(GlobalMsg::Session(id));
+                }
+            }
+            Ok(false) => {}
+            Err(e) => eprintln!("chasmd: session {session}'s last picked model: {e}"),
+        }
     }
 
     /// The commands, models and start settings agents list.

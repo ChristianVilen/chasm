@@ -415,6 +415,7 @@ fn a_fork_prepared_before_its_directory_was_removed_is_refused() {
             resume: Some("p".into()),
             fork: true,
             ask_approvals: false,
+            last_picked: false,
         },
         Prep::NewSession(Ok((
             allocated(),

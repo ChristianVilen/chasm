@@ -2828,6 +2828,7 @@ impl Shell {
                     cwd: None,
                     harness,
                     ask_approvals: false,
+                    last_picked: intent.last_picked(),
                 },
                 at: Placement::NewTab {
                     name: None,
@@ -2885,6 +2886,7 @@ impl Shell {
             resume: None,
             fork: false,
             ask_approvals: false,
+            last_picked: intent.last_picked(),
         };
         self.notice = None;
         self.start_agent(action, intent, cx);

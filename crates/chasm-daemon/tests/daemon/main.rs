@@ -18,6 +18,7 @@ mod git_calls;
 mod git_tool;
 mod github_inbox;
 mod jobs;
+mod last_pick;
 mod live;
 mod moves;
 mod opencode;

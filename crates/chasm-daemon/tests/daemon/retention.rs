@@ -200,6 +200,7 @@ fn prompts_pruned_with_their_rows_are_still_recalled() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(chasm_protocol::Created::Session { session }),
@@ -261,6 +262,7 @@ fn a_sent_attachment_stays_a_window_past_its_send() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(chasm_protocol::Created::Session { session }),

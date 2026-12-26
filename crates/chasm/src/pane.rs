@@ -526,6 +526,7 @@ fn chat(cwd: Option<String>, harness: Option<Harness>) -> PlaceResource {
         cwd,
         harness: harness.unwrap_or(Harness::Claude),
         ask_approvals: false,
+        last_picked: false,
     }
 }
 

@@ -178,6 +178,12 @@ pub enum Action {
         /// Attributes; chasmd doesn't check it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<SessionId>,
+        /// The user opens it as a new chat in the app: it starts with the
+        /// model and effort they last picked for the harness, as far as it
+        /// lists them, rather than its own settings'. Ignored with
+        /// `resume`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        last_picked: bool,
     },
     /// Queues or steers a prompt and clears the draft at
     /// `consumes_draft_rev`, if given, only when it is still current.
@@ -538,6 +544,12 @@ pub enum Action {
         issue: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue_title: Option<String>,
+        /// The user opens it as a new chat in the app: it starts with the
+        /// model and effort they last picked for the harness, as far as it
+        /// lists them, rather than its own settings'. Ignored with
+        /// a `prompt`, `model` or `effort`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        last_picked: bool,
     },
     /// Removes `worktree` if it still matches `token`, the token of an
     /// [`InspectWorktree`](crate::FetchReq::InspectWorktree) shown to the
@@ -935,6 +947,8 @@ pub enum Action {
     /// once it has a run or a queued prompt, as `HarnessUnavailable` for a
     /// harness chasmd can't start, and as `Unsupported` for a session that
     /// resumes one of its own harness or was handed over from `harness`.
+    /// It starts with the model and effort the user last picked for
+    /// `harness`, as a new chat does.
     SetHarness {
         session: SessionId,
         harness: Harness,
@@ -950,7 +964,14 @@ pub enum Action {
     /// lists ([`LiveSnapshot::models`](crate::LiveSnapshot::models)), from
     /// its next turn on: a turn that runs keeps the model it started with.
     /// Rejected as `Unsupported` for a model it doesn't list.
-    SetModel { session: SessionId, model: String },
+    SetModel {
+        session: SessionId,
+        model: String,
+        /// The user picked it in the app: new chats start with it from
+        /// then on. A preset's, an agent's or the CLI's choice isn't a pick.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picked: bool,
+    },
     /// Switches the session's agent to `mode`, one of its harness's
     /// [`modes`](Harness::modes), from its next turn on. A mode the agent
     /// leaves on its own, as approving a plan leaves plan mode, stays
@@ -1014,7 +1035,14 @@ pub enum Action {
     /// Gives the session's agent the reasoning effort `effort`, one of its
     /// harness's [`efforts`](Harness::efforts), from its next turn on.
     /// Rejected as `Unsupported` for a harness without the effort.
-    SetEffort { session: SessionId, effort: String },
+    SetEffort {
+        session: SessionId,
+        effort: String,
+        /// The user picked it in the app: new chats start with it from
+        /// then on. A preset's, an agent's or the CLI's choice isn't a pick.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picked: bool,
+    },
     /// Select a tier for this session. The first selection of each extra
     /// tier requires explicit confirmation for that tier.
     SetSpeed {

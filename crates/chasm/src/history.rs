@@ -714,6 +714,7 @@ pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()
         resume: Some(hit.native_id),
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })? {
         chasm_protocol::ActResult::Done { created, .. } => created,
         chasm_protocol::ActResult::Rejected { reason } => bail!("{}", rejection(&reason)),

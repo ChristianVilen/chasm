@@ -42,6 +42,7 @@ fn new_session(live: &Live, app: &mut App, ask_approvals: bool) -> SessionId {
         resume: None,
         fork: false,
         ask_approvals,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -494,6 +495,7 @@ fn new_close_project(live: &Live, app: &mut App) -> (chasm_protocol::ProjectId, 
         resume: None,
         fork: false,
         ask_approvals: true,
+        last_picked: false,
     })
     else {
         panic!("could not create agent")
@@ -839,17 +841,20 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
     assert_eq!(
         app.act(Action::SetModel {
             session,
-            model: "nope".into()
+            model: "nope".into(),
+            picked: false,
         }),
         unsupported
     );
     done(app.act(Action::SetModel {
         session,
         model: "gpt-6.2-sol".into(),
+        picked: false,
     }));
     done(app.act(Action::SetEffort {
         session,
         effort: "low".into(),
+        picked: false,
     }));
     send_as(
         &mut app,
@@ -1912,6 +1917,7 @@ fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -2298,6 +2304,7 @@ fn new_codex_session(live: &Live, app: &mut App, cwd: &std::path::Path) -> Sessi
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -2836,6 +2843,7 @@ fn a_thread_kept_outside_chasm_resumes_with_its_conversation() {
         resume: Some(THREAD.to_owned()),
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -3083,6 +3091,7 @@ fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());

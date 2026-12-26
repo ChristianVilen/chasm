@@ -94,6 +94,7 @@ impl Resource {
                 cwd,
                 harness: self.harness,
                 ask_approvals: false,
+                last_picked: false,
             },
         })
     }

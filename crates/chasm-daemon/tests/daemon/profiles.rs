@@ -196,6 +196,7 @@ fn a_place_outside_the_roots_is_chosen_for() {
             resume: None,
             fork: false,
             ask_approvals: false,
+            last_picked: false,
         }),
         ActResult::Rejected {
             reason: Rejection::ProfileRequired { path: deep }
@@ -484,6 +485,7 @@ fn a_resumed_session_keeps_the_profile_holding_it() {
         resume: Some(sid.into()),
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),

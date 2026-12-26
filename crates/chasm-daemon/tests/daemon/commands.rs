@@ -40,6 +40,7 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -684,6 +685,7 @@ fn project_close_rechecks_activity(agent_changes: bool) {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("could not create the agent")
@@ -1161,6 +1163,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         resume: Some(native_id),
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -1202,6 +1205,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         resume: Some(SID.to_owned()),
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     });
     assert_eq!(
         again,
@@ -1282,6 +1286,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         resume: Some("--help".into()),
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     });
     assert!(matches!(refused, ActResult::Rejected { .. }), "{refused:?}");
 }
@@ -1443,6 +1448,7 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
         resume: Some(B.to_owned()),
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     });
     assert!(matches!(resumed, ActResult::Done { .. }), "{resumed:?}");
     let Ok(FetchBody::HistoryDeletion { deletion }) = app.fetch(ask(B)) else {
@@ -1615,6 +1621,7 @@ fn a_past_claude_session_forks_at_its_last_reply() {
         resume: Some(SID.to_owned()),
         fork: true,
         ask_approvals: false,
+        last_picked: false,
     };
     // Pi has no session of that ID to fork, or isn't installed here.
     let refused = app.act(fork(chasm_model::Harness::Pi));
@@ -2385,6 +2392,7 @@ fn a_turns_changes_run_between_its_checkpoints() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -2551,6 +2559,7 @@ fn a_scopes_patches_follow_the_files_as_they_change() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -2658,6 +2667,7 @@ fn timing_of_a_file_patch_per_scope() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -2812,6 +2822,7 @@ fn an_ended_turn_keeps_its_diff_and_the_running_one_follows_the_files() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -2976,6 +2987,7 @@ fn timing_of_switching_turns() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -3092,6 +3104,7 @@ fn a_steer_that_starts_a_turn_can_be_rewound_to() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -3162,6 +3175,7 @@ fn a_rewind_leaves_child_agents_and_their_worktrees_alone() {
             resume: None,
             fork: false,
             ask_approvals: false,
+            last_picked: false,
         }) {
             ActResult::Done {
                 created: Some(Created::Session { session }),
@@ -3295,6 +3309,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -3359,6 +3374,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no second session\n{}", live.log());
@@ -3755,6 +3771,7 @@ fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -3893,6 +3910,7 @@ impl Rewinding {
             resume: None,
             fork: false,
             ask_approvals: false,
+            last_picked: false,
         })
         else {
             panic!("no session\n{}", live.log());
@@ -4531,6 +4549,7 @@ fn a_session_putting_files_back_is_neither_archived_nor_forked() {
             resume: Some(SID.to_owned()),
             fork: true,
             ask_approvals: false,
+            last_picked: false,
         },
     ] {
         assert_eq!(r.app.act(action.clone()), busy, "{action:?}");
@@ -5284,6 +5303,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     };
     let id = chasm_client::new_action_id();
     let first = app.act_as(id, action.clone());
@@ -5304,6 +5324,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     };
     assert_eq!(
         app.act_as(id, other),
@@ -5339,6 +5360,7 @@ fn a_harness_that_cannot_start_gets_no_session() {
             resume: None,
             fork: false,
             ask_approvals: false,
+            last_picked: false,
         });
         assert_eq!(
             refused,
@@ -5861,6 +5883,7 @@ fn session_in_a_project(live: &Live) -> (App, chasm_client::TopicHandle, Session
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -5936,6 +5959,7 @@ fn set_model(session: SessionId, model: &str) -> Action {
     Action::SetModel {
         session,
         model: model.into(),
+        picked: false,
     }
 }
 
@@ -6424,6 +6448,7 @@ fn mode_and_effort_choices_reach_the_agent_before_its_next_turn() {
     let effort = |effort: &str| Action::SetEffort {
         session,
         effort: effort.into(),
+        picked: false,
     };
 
     assert_eq!(app.act(mode(chasm_model::AgentMode::Plan)), done(None));
@@ -6525,7 +6550,8 @@ fn refused_auto_holds_prompts_until_the_user_confirms_another_mode() {
     assert_eq!(
         app.act(Action::SetModel {
             session,
-            model: "sonnet".into()
+            model: "sonnet".into(),
+            picked: false,
         }),
         done(None)
     );
@@ -6621,7 +6647,8 @@ fn a_refusal_is_not_consent_to_restore_auto() {
     assert_eq!(
         app.act(Action::SetModel {
             session,
-            model: "sonnet".into()
+            model: "sonnet".into(),
+            picked: false,
         }),
         done(None)
     );
@@ -6692,6 +6719,7 @@ fn a_mode_chosen_mid_turn_reaches_claude_at_once() {
     let effort = Action::SetEffort {
         session,
         effort: "high".into(),
+        picked: false,
     };
     assert_eq!(app.act(effort), done(None));
     let bypass = Action::SetMode {
@@ -7525,6 +7553,7 @@ fn claude_speed_waits_for_explicit_opt_in_and_resets_on_an_unsupported_model() {
     let model = |id: &str| Action::SetModel {
         session,
         model: id.into(),
+        picked: false,
     };
     assert_eq!(app.act(model("opus")), done(None));
     let handle = app.subscribe(Topic::Live { session });
@@ -7575,6 +7604,7 @@ fn a_claude_run_reports_the_effort_it_takes() {
     let choose = Action::SetModel {
         session,
         model: "opus".into(),
+        picked: false,
     };
     assert_eq!(app.act(choose), done(None));
     assert_eq!(

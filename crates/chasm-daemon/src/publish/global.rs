@@ -53,8 +53,9 @@ use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AppConfig, AttentionReason, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key,
     Op, Preset, ProfileRow, ProjectIcon, ProjectId, ProjectImage, ProjectKind, ProjectRow,
-    PullRequest, Row, RunStop, ServerMsg, SessionStatus, SessionSummary, StartDefaults, SubId,
-    TerminalRow, Topic, TopicSnapshot, WorktreeMergeRow, WorktreeOpRow, WorktreeRef, WorktreeRow,
+    PullRequest, Row, RunStop, ServerMsg, SessionStatus, SessionSummary, StartDefaults, StartPick,
+    SubId, TerminalRow, Topic, TopicSnapshot, WorktreeMergeRow, WorktreeOpRow, WorktreeRef,
+    WorktreeRow,
 };
 use rusqlite::{Connection, OptionalExtension};
 
@@ -80,9 +81,9 @@ mod workspace;
 pub use self::db::projects;
 use self::db::{
     Chosen, approvals, chosen, harnesses, pending_choices_sql, profiles, run_approvals,
-    session_profile, start_effort,
+    session_profile,
 };
-pub(crate) use self::db::{PROJECT_COLUMNS, last_harness, project_row};
+pub(crate) use self::db::{PROJECT_COLUMNS, last_harness, project_row, start_effort};
 pub use self::terminals::MetaInbox;
 use self::workspace::WorkspaceState;
 
@@ -1615,12 +1616,44 @@ impl Actor {
             &profile,
         );
         if matches!(entry.facts.status, SessionStatus::New {}) {
+            let picked = self.last_picked(entry, entry.harness, &profile);
+            defaults.picked = Some(picked).filter(|p| *p != StartPick::default());
             defaults.others = (Harness::ALL.into_iter())
                 .filter(|h| *h != entry.harness)
-                .map(|h| (h, self.harness_defaults(entry, h, None, &profile)))
+                .map(|h| {
+                    let picked = self.last_picked(entry, h, &profile);
+                    let model = picked.model.as_deref();
+                    let mut defaults = self.harness_defaults(entry, h, model, &profile);
+                    defaults.picked = Some(picked).filter(|p| *p != StartPick::default());
+                    (h, defaults)
+                })
                 .collect();
         }
         Some(defaults)
+    }
+
+    /// What `entry`'s session would choose of the user's last picks on a
+    /// change to `harness`.
+    fn last_picked(
+        &self,
+        entry: &SessionEntry,
+        harness: Harness,
+        profile: &crate::profile::Profile,
+    ) -> StartPick {
+        let cwd = Path::new(&entry.cwd);
+        let models = || {
+            let shared = self.setup.shared.upgrade();
+            shared.map_or_else(Vec::new, |shared| {
+                (shared.engine().slash()).shown_models(harness, cwd, profile)
+            })
+        };
+        // Its own settings', else the one its list marks.
+        let default = |models: &[chasm_model::ModelOption]| {
+            let set = self.harness_defaults(entry, harness, None, profile).model;
+            set.map(|m| m.value().to_owned())
+                .or_else(|| models.iter().find(|m| m.default).map(|m| m.id.clone()))
+        };
+        crate::last_pick::start_in(&self.setup.db, profile, harness, models, default)
     }
 
     /// What `entry`'s session would start with running `harness` on

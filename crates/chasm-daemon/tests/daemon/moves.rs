@@ -30,6 +30,7 @@ fn session(fx: &Fixture, app: &mut App) -> SessionId {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -336,6 +337,7 @@ fn a_move_to_an_existing_worktree_takes_only_its_own_pane() {
             cwd: None,
             harness: Harness::Claude,
             ask_approvals: false,
+            last_picked: false,
         },
         at: Placement::Split {
             window,

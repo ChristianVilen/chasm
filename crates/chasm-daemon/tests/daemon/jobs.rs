@@ -73,6 +73,7 @@ fn project_and_agent(live: &Live, app: &mut App) -> (WorktreeRef, chasm_model::S
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),

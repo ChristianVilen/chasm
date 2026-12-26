@@ -233,6 +233,7 @@ fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
         listed_model: None,
         effort: effort.as_deref().and_then(set),
         others: Vec::new(),
+        picked: None,
     }
 }
 
@@ -270,6 +271,7 @@ fn codex(src: &Sources<'_>) -> StartDefaults {
         mode: None,
         effort: key("model_reasoning_effort"),
         others: Vec::new(),
+        picked: None,
     }
 }
 
@@ -308,6 +310,7 @@ fn pi(src: &Sources<'_>) -> StartDefaults {
                 }),
         ),
         others: Vec::new(),
+        picked: None,
     }
 }
 
@@ -332,6 +335,7 @@ fn agy(src: &Sources<'_>) -> StartDefaults {
         mode: None,
         effort: effort.as_deref().and_then(set),
         others: Vec::new(),
+        picked: None,
     }
 }
 

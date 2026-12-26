@@ -736,6 +736,7 @@ fn skew_ui_lock_and_actions() {
             effort: None,
             issue: None,
             issue_title: None,
+            last_picked: false,
         },
     });
     assert_eq!(

@@ -977,18 +977,22 @@ pub(super) fn attach(
     // The Index lists the new worktree, so the session gets a tab in it.
     let panes = plan.panes.as_ref().filter(|p| !p.is_agent_alone());
     refresh(shared, &plan.main_root);
-    let profile = crate::profile::of_project(shared, &op.project)?;
-    let (session, cwd, profile) = allocate(shared, &plan.working_dir().to_string_lossy(), &profile)
+    let owned = crate::profile::of_project(shared, &op.project)?;
+    let (session, cwd, profile) = allocate(shared, &plan.working_dir().to_string_lossy(), &owned)
         .map_err(|reason| match reason {
-            Rejection::Internal { message } => message,
-            other => format!("{other:?}"),
-        })?;
+        Rejection::Internal { message } => message,
+        other => format!("{other:?}"),
+    })?;
     let owner = crate::layout::owner_of_dir(shared, Path::new(&cwd)).unwrap_or_else(|e| {
         eprintln!("chasmd: no tab for the session in {cwd}: {e}");
         None
     });
     let harness = op.request.harness.unwrap_or(Harness::Claude);
     let mode = command::default_mode(shared, harness);
+    let start = match op.request.last_picked {
+        true => crate::last_pick::starting(shared, harness, Path::new(&cwd), &owned),
+        false => Default::default(),
+    };
     let mut made = Vec::new();
     let stored = (|| {
         let mut db = shared.db();
@@ -1004,6 +1008,7 @@ pub(super) fn attach(
             op.request.effort.as_deref(),
             op.id,
         )?;
+        crate::last_pick::carry(&tx, session, &start)?;
         if let Some(owner) = &owner {
             crate::layout::place_new_session(&tx, owner, session)?;
             if let Some(panes) = panes {

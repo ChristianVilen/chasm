@@ -2724,7 +2724,8 @@ impl ChatView {
                 menu_panel(
                     &items,
                     move |model: String, _, cx| {
-                        this.update(cx, |this, cx| this.set_model(&model, cx)).ok();
+                        this.update(cx, |this, cx| this.set_model(&model, true, cx))
+                            .ok();
                     },
                     move |_, cx| {
                         dismiss
@@ -2785,12 +2786,14 @@ impl ChatView {
         self.model_view(cx).and_then(|(view, _)| view.now)
     }
 
-    /// Asks chasmd to make the agent use `model` from its next turn on.
-    pub(super) fn set_model(&mut self, model: &str, cx: &mut Context<Self>) {
+    /// Asks chasmd to make the agent use `model` from its next turn on, and
+    /// new chats start with it if the user `picked` it.
+    pub(super) fn set_model(&mut self, model: &str, picked: bool, cx: &mut Context<Self>) {
         self.model_menu = false;
         let action = Action::SetModel {
             session: self.session,
             model: model.to_owned(),
+            picked,
         };
         self.send_choice(super::settings::Choice::Model(model.to_owned()), action, cx);
     }

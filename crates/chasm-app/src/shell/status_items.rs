@@ -188,6 +188,7 @@ impl Shell {
             issue: None,
             pull: None,
             send: false,
+            last_picked: true,
         };
         self.new_agent_with_intent(AgentIntent::Prefill(Rc::new(prefill)), cx);
     }

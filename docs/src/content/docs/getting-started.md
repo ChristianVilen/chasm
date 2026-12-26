@@ -76,7 +76,7 @@ You can open a project in two ways:
 Once your project is open:
 
 1. Open a new agent tab with `⌘T` (macOS) or `Ctrl+Shift+T` (Linux/Windows), or press `<prefix> a c`.
-2. In the composer footer, choose your agent harness, model, mode, or reasoning effort if you want to change the defaults. Before sending your first message, `⇧Tab` cycles through available agents; once a session has started, `⇧Tab` cycles its mode.
+2. In the composer footer, choose your agent harness, model, mode, or reasoning effort if you want to change the defaults. New chats start with the model and effort you last picked. Before sending your first message, `⇧Tab` cycles through available agents; once a session has started, `⇧Tab` cycles its mode.
 3. Type your prompt and press `Enter`.
 
 A few composer tips right away:

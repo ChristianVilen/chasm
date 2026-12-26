@@ -30,7 +30,7 @@ pub(crate) const PROJECT_COLUMNS: &str =
 /// listed its commands. Claude's answer counts everything its settings
 /// say and more, its organization's limits and its model's default, so
 /// it leads; another agent's only gives the model's default.
-pub(super) fn start_effort(
+pub(crate) fn start_effort(
     harness: Harness,
     read: Option<Preset>,
     asked: Option<String>,

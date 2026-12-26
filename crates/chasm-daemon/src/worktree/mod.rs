@@ -339,6 +339,9 @@ struct Request {
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
+    /// The session starts with the user's last picks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    last_picked: bool,
     /// The issue the new worktree is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<chasm_worktree::snapshot::IssueRef>,

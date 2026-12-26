@@ -21,6 +21,7 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),

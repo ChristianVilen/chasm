@@ -19,6 +19,7 @@ pub(super) fn decide(
     let Prepared {
         owner,
         default_modes,
+        start,
         kind,
         ..
     } = prepared;
@@ -81,6 +82,7 @@ pub(super) fn decide(
                     *ask_approvals,
                     default_modes.get(harness).copied(),
                 )?;
+                crate::last_pick::carry(tx, session, &start)?;
                 if let (Some(native), Some(tip)) = (resume, &fork_tip) {
                     let owner = fork_owner(tx, *harness, native)?;
                     crate::fork::record_tip(tx, session, owner, native, tip, action_id)?;
@@ -330,10 +332,11 @@ pub(super) fn decide(
                 "UPDATE sessions SET harness = ?1 WHERE session_id = ?2",
                 params![harness.as_str(), id],
             )?;
-            if was != *harness
-                && let Some(&mode) = default_modes.get(harness)
-            {
-                put_in_mode(tx, &id, *harness, mode, action_id)?;
+            if was != *harness {
+                if let Some(&mode) = default_modes.get(harness) {
+                    put_in_mode(tx, &id, *harness, mode, action_id)?;
+                }
+                crate::last_pick::carry(tx, *session, &start)?;
             }
             if let Some(owner) = &owner {
                 remember_harness(tx, &owner.project, *harness)?;
@@ -363,7 +366,7 @@ pub(super) fn decide(
         }
         // The scheduler gives the choice to the session's run between
         // turns ([`crate::scheduler`]).
-        Action::SetModel { session, model } => {
+        Action::SetModel { session, model, .. } => {
             let id = session.to_string();
             let Some((_, current_run)) = session_row(tx, &id)? else {
                 return Ok(rejected(Rejection::NotFound {}));
@@ -378,6 +381,9 @@ pub(super) fn decide(
             };
             if !offered {
                 return Ok(rejected(Rejection::Unsupported {}));
+            }
+            if let Prep::Pick(Some(picking)) = &kind {
+                picking.model(tx, *session, model)?;
             }
             let changed = tx.execute(
                 "UPDATE sessions SET model = ?1, model_action = ?2 \
@@ -487,7 +493,9 @@ pub(super) fn decide(
             fx.poke = true;
             done()
         }
-        Action::SetEffort { session, effort } => {
+        Action::SetEffort {
+            session, effort, ..
+        } => {
             let id = session.to_string();
             if session_row(tx, &id)?.is_none() {
                 return Ok(rejected(Rejection::NotFound {}));
@@ -514,6 +522,9 @@ pub(super) fn decide(
             };
             if !offered {
                 return Ok(rejected(Rejection::Unsupported {}));
+            }
+            if let Prep::Pick(Some(picking)) = &kind {
+                picking.effort(tx, *session, effort)?;
             }
             // Chosen again, it is given again, as a mode is.
             tx.execute(

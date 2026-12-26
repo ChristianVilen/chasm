@@ -104,7 +104,13 @@ pub(super) fn sent(cx: &mut VisualTestContext, start: Start) -> ActionId {
                 ..
             })
         ),
-        Start::Loose => matches!(action, Action::NewSession { .. }),
+        Start::Loose => matches!(
+            action,
+            Action::NewSession {
+                last_picked: true,
+                ..
+            }
+        ),
     })
     .expect("requested agent")
     .0
@@ -797,7 +803,10 @@ fn an_unselected_worktree_uses_a_listed_git_project(cx: &mut TestAppContext) {
         action,
         Action::Layout(LayoutAction::Place {
             target,
-            resource: PlaceResource::Agent { .. },
+            resource: PlaceResource::Agent {
+                last_picked: true,
+                ..
+            },
             ..
         }) if target == workspace::target(&repo())
     ));

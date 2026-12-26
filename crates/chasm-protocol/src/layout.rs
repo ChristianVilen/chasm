@@ -1414,6 +1414,10 @@ pub enum PlaceResource {
         /// [`Action::NewSession`](crate::Action::NewSession).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ask_approvals: bool,
+        /// It starts with the model and effort the user last picked, as for
+        /// [`Action::NewSession`](crate::Action::NewSession).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        last_picked: bool,
     },
     /// A new interactive shell.
     Shell {

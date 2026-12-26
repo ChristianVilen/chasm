@@ -191,6 +191,7 @@ impl Fixture {
             effort: None,
             issue: None,
             issue_title: None,
+            last_picked: false,
         }
     }
 
@@ -1525,6 +1526,73 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
         effort: None,
         issue: None,
         issue_title: None,
+        last_picked: false,
+    }
+}
+
+/// A blank agent in a new worktree or tab starts with the user's last pick
+/// where the app opens it for them, and with Claude's settings otherwise.
+#[test]
+fn a_blank_agent_the_user_opens_starts_with_their_last_pick() {
+    use chasm_protocol::layout::{
+        LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement,
+    };
+    let fx = Fixture::new(30_000);
+    fx.live
+        .env
+        .db()
+        .execute(
+            "INSERT INTO last_picks (profile_id, harness, model) \
+             VALUES ('default', 'claude', 'sonnet')",
+            [],
+        )
+        .unwrap();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    for (name, picked) in [("theirs", true), ("workers", false)] {
+        let mut create = fx.create(name, true);
+        if let Action::CreateWorktree {
+            last_picked,
+            prompt,
+            ..
+        } = &mut create
+        {
+            *prompt = None;
+            *last_picked = picked;
+        }
+        let (path, session) = created(&app.act(create));
+        let placed = app.act(Action::Layout(LayoutAction::Place {
+            target: LayoutTarget {
+                worktree: fx.worktree(name),
+                base_rev: Some(LayoutRev(1)),
+            },
+            resource: PlaceResource::Agent {
+                cwd: Some(path),
+                harness: chasm_model::Harness::Claude,
+                ask_approvals: false,
+                last_picked: picked,
+            },
+            at: Placement::NewTab {
+                name: None,
+                activate: true,
+            },
+        }));
+        let ActResult::Done {
+            created:
+                Some(Created::Placed {
+                    resource: Placed::Agent { session: tab },
+                    ..
+                }),
+            ..
+        } = placed
+        else {
+            panic!("{placed:?}")
+        };
+        for session in [session.expect("an agent"), tab] {
+            app.wait("the row", |app| app.summary(index, session).is_some());
+            let model = app.summary(index, session).unwrap().model;
+            assert_eq!(model.as_deref(), picked.then_some("sonnet"), "{name}");
+        }
     }
 }
 
@@ -2228,6 +2296,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         effort: None,
         issue: None,
         issue_title: None,
+        last_picked: false,
     });
     let (path, session) = created(&made);
     let session = session.expect("an agent");
@@ -2339,6 +2408,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }));
     busy(app.act(Action::CreateShell {
         worktree: worktree.clone(),
@@ -2494,6 +2564,7 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
         effort: None,
         issue: None,
         issue_title: None,
+        last_picked: false,
     });
     let (path, session) = created(&made);
     let session = session.expect("an agent");
@@ -2561,6 +2632,7 @@ fn with_responders(name: &str, agents: usize) -> (Fixture, App, Vec<SessionId>) 
                 resume: None,
                 fork: false,
                 ask_approvals: false,
+                last_picked: false,
             }) {
                 ActResult::Done {
                     created: Some(Created::Session { session }),

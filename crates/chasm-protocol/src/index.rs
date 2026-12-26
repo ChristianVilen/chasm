@@ -1191,6 +1191,21 @@ pub struct StartDefaults {
     /// with in its place, so a change of harness shows them at once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<(Harness, StartDefaults)>,
+    /// For a session that never ran, the model and effort the user last
+    /// picked for the harness, which a change to it chooses. In `others`,
+    /// `listed_model` and `effort` are that model's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<StartPick>,
+}
+
+/// A model and effort the user last picked, as far as a new chat can start
+/// with them; `None` follows the harness's settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartPick {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// One of a session's [`StartDefaults`].

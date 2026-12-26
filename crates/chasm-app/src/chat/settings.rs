@@ -1324,11 +1324,18 @@ impl ChatView {
         self.send_choice(Choice::Mode { mode, running }, action, cx);
     }
 
-    /// Asks chasmd to give the agent `effort` from its next turn.
+    /// Gives the agent the `effort` the user picked.
     pub(super) fn set_effort(&mut self, effort: String, cx: &mut Context<Self>) {
+        self.choose_effort(effort, true, cx);
+    }
+
+    /// Asks chasmd to give the agent `effort` from its next turn, and new
+    /// chats start with it if the user `picked` it.
+    pub(super) fn choose_effort(&mut self, effort: String, picked: bool, cx: &mut Context<Self>) {
         let action = Action::SetEffort {
             session: self.session,
             effort: effort.clone(),
+            picked,
         };
         self.send_choice(Choice::Effort(effort), action, cx);
     }
@@ -1488,7 +1495,7 @@ impl Choice {
     fn apply(&self, facts: &mut super::facts::Facts) {
         match self {
             // chasmd drops another harness's choices, and puts it in its
-            // default mode.
+            // default mode, on the model and effort last picked for it.
             Self::Harness {
                 harness,
                 defaults,
@@ -1498,9 +1505,11 @@ impl Choice {
                     return;
                 }
                 facts.harness = *harness;
-                facts.model = None;
+                // The user's last picks for it, which chasmd chooses.
+                let picked = defaults.picked.clone().unwrap_or_default();
+                facts.model = picked.model;
                 facts.mode = None;
-                facts.effort = None;
+                facts.effort = picked.effort;
                 facts.approvals = ApprovalMode::Skip;
                 facts.run_approvals = None;
                 facts.defaults = defaults.clone();
@@ -1574,6 +1583,7 @@ mod tests {
                     Action::SetEffort {
                         session: id,
                         effort,
+                        ..
                     } => {
                         assert_eq!(*id, session(1));
                         Some(effort.clone())
@@ -2128,6 +2138,52 @@ mod tests {
             chat.facts = Some(session);
             assert!(!chat.model_listing(cx));
             assert_eq!(chat.model_name(cx).as_deref(), Some("local/custom"));
+        });
+    }
+
+    /// A change of harness shows what chasmd will choose for it of the
+    /// user's last picks, before chasmd answers.
+    #[test]
+    fn a_changed_harness_shows_the_model_and_effort_last_picked_for_it() {
+        let mut session = facts(Harness::Claude, "/".into());
+        session.model = Some("opus".into());
+        let change = |picked| Choice::Harness {
+            harness: Harness::Codex,
+            defaults: StartDefaults {
+                picked,
+                ..StartDefaults::default()
+            },
+            mode: None,
+        };
+        let picked = chasm_protocol::StartPick {
+            model: Some("gpt-6-astra".into()),
+            effort: Some("high".into()),
+        };
+        let mut codex = session.clone();
+        change(Some(picked)).apply(&mut codex);
+        assert_eq!(codex.model.as_deref(), Some("gpt-6-astra"));
+        assert_eq!(codex.effort.as_deref(), Some("high"));
+        change(None).apply(&mut session);
+        assert_eq!((session.model, session.effort), (None, None));
+    }
+
+    /// What the user picks in the composer is remembered for new chats.
+    #[gpui::test]
+    fn the_composer_s_choices_are_the_user_s_picks(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        serve_index(cx, 1, indexed("high", "a"), Vec::new());
+        chat.update(cx, |chat, cx| {
+            chat.set_model("sonnet", true, cx);
+            chat.set_effort("max".into(), cx);
+            let picked: Vec<_> = (chat.hub.read(cx).acted().iter())
+                .filter_map(|(_, a)| match a {
+                    Action::SetModel { picked, .. } | Action::SetEffort { picked, .. } => {
+                        Some(*picked)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(picked, [true, true]);
         });
     }
 

@@ -63,6 +63,7 @@ mod idle;
 pub mod idle_stop;
 pub(crate) mod import;
 mod jobs;
+mod last_pick;
 pub mod launch;
 pub mod layout;
 mod live;

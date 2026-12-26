@@ -565,7 +565,8 @@ pub(crate) fn resolve_target(
 pub(crate) enum Fresh {
     /// A session [`allocate`](crate::command::allocate)d, with its
     /// canonical working directory, its profile, the harness it runs, whether its
-    /// agent asks before it runs a tool and the mode it starts in.
+    /// agent asks before it runs a tool, the mode it starts in and what it
+    /// starts with of the user's last picks.
     Agent(
         SessionId,
         String,
@@ -573,6 +574,7 @@ pub(crate) enum Fresh {
         Harness,
         bool,
         Option<chasm_model::AgentMode>,
+        chasm_protocol::StartPick,
     ),
     /// A terminal, with the directory it starts in, the command it runs
     /// in place of an interactive shell, if it has one, whether its pane
@@ -621,7 +623,14 @@ pub(crate) fn prepare(
             cwd,
             harness,
             ask_approvals,
-        } => (cwd, Some((*harness, *ask_approvals)), None, false, &[][..]),
+            last_picked,
+        } => (
+            cwd,
+            Some((*harness, *ask_approvals, *last_picked)),
+            None,
+            false,
+            &[][..],
+        ),
         PlaceResource::Shell { cwd } => (cwd, None, None, false, &[][..]),
         PlaceResource::Command {
             command,
@@ -682,7 +691,7 @@ pub(crate) fn prepare(
         }),
         None => None,
     };
-    Ok(Some(if let Some((harness, ask)) = agent {
+    Ok(Some(if let Some((harness, ask, last_picked)) = agent {
         let automatic = matches!(
             at,
             Placement::Pane {
@@ -743,8 +752,13 @@ pub(crate) fn prepare(
             return Ok(Some(Err(unavailable.into())));
         }
         let mode = crate::command::default_mode(shared, harness);
-        crate::command::allocate(shared, &dir, &profile)
-            .map(|(session, cwd, profile)| Fresh::Agent(session, cwd, profile, harness, ask, mode))
+        crate::command::allocate(shared, &dir, &profile).map(|(session, cwd, id)| {
+            let start = match last_picked {
+                true => crate::last_pick::starting(shared, harness, Path::new(&cwd), &profile),
+                false => Default::default(),
+            };
+            Fresh::Agent(session, cwd, id, harness, ask, mode, start)
+        })
     } else {
         Ok(Fresh::Terminal(dir, command, remain, env.to_vec()))
     }))
@@ -1017,7 +1031,7 @@ fn create(
     Ok(Ok(
         match fresh.expect("a resolved worktree's resource is prepared") {
             Err(reason) => return Ok(Err(reason)),
-            Ok(Fresh::Agent(session, cwd, profile, harness, ask_approvals, mode)) => {
+            Ok(Fresh::Agent(session, cwd, profile, harness, ask_approvals, mode, start)) => {
                 crate::command::insert_session(
                     tx,
                     session,
@@ -1029,6 +1043,7 @@ fn create(
                 )?;
                 crate::discard::mark(tx, session)?;
                 crate::command::start_mode(tx, session, harness, ask_approvals, mode)?;
+                crate::last_pick::carry(tx, session, &start)?;
                 (Binding::Agent { session }, Placed::Agent { session })
             }
             Ok(Fresh::Terminal(cwd, command, remain, env)) => {

@@ -200,6 +200,7 @@ impl Repo {
             resume: None,
             fork: false,
             ask_approvals: false,
+            last_picked: false,
         }) {
             ActResult::Done {
                 created: Some(Created::Session { session }),

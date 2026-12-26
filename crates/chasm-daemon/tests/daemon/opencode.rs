@@ -134,6 +134,7 @@ fn retry_refused_model_releases_queued_prompt_once() {
     let choose = || Action::SetModel {
         session,
         model: "test/second".into(),
+        picked: false,
     };
     assert!(matches!(app.act(choose()), ActResult::Done { .. }));
     let sent = app.act(Action::Send {
@@ -239,6 +240,7 @@ fn choices_denial_question_and_steering_survive_replay() {
         Action::SetModel {
             session,
             model: "test/second".into(),
+            picked: false,
         },
     );
     act(
@@ -246,6 +248,7 @@ fn choices_denial_question_and_steering_survive_replay() {
         Action::SetEffort {
             session,
             effort: "high".into(),
+            picked: false,
         },
     );
     act(&mut app, send("Probe deny", SendMode::Queue));
@@ -338,6 +341,7 @@ fn create(live: &Live, app: &mut App, resume: Option<String>) -> chasm_model::Se
         resume,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     });
     let ActResult::Done {
         created: Some(Created::Session { session }),
@@ -668,6 +672,7 @@ fn a_moved_session_is_moved_in_opencode_s_store_before_it_runs_again() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!()

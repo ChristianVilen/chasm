@@ -69,6 +69,7 @@ fn a_watch_without_a_model_reports_a_changed_page() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),

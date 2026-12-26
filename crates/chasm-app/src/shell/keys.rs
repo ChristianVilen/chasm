@@ -611,6 +611,7 @@ impl Shell {
                         cwd: None,
                         harness: self.new_harness(Some(&worktree.project), cx),
                         ask_approvals: false,
+                        last_picked: true,
                     }
                 } else {
                     PlaceResource::Shell { cwd: None }
@@ -1563,6 +1564,7 @@ impl Shell {
             resume: Some(hit.native_id.clone()),
             fork: true,
             ask_approvals: false,
+            last_picked: false,
         };
         self.notice = None;
         self.start_agent(action, AgentIntent::Chat, cx);
@@ -1621,6 +1623,7 @@ impl Shell {
                     resume: Some(native_id),
                     fork: false,
                     ask_approvals: false,
+                    last_picked: false,
                 };
                 self.notice = None;
                 self.start_agent(action, AgentIntent::Chat, cx);

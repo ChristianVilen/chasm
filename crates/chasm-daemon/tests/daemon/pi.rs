@@ -43,6 +43,7 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -276,10 +277,12 @@ fn a_model_and_thinking_level_are_chosen_between_turns() {
     let set_model = |model: &str| Action::SetModel {
         session,
         model: model.into(),
+        picked: false,
     };
     let set_effort = |effort: &str| Action::SetEffort {
         session,
         effort: effort.into(),
+        picked: false,
     };
     let unsupported = ActResult::Rejected {
         reason: Rejection::Unsupported {},
@@ -339,10 +342,12 @@ fn a_choice_made_before_the_run_starts_is_given_to_it() {
     done(app.act(Action::SetModel {
         session,
         model: "deepseek/deepseek-flash".into(),
+        picked: false,
     }));
     done(app.act(Action::SetEffort {
         session,
         effort: "low".into(),
+        picked: false,
     }));
     send(&mut app, session, "Say hello.");
     wait_turn(&live, &session_id, RunSeq(1), 1);
@@ -641,6 +646,7 @@ fn a_session_kept_outside_chasm_resumes_with_its_conversation() {
         resume: Some(PI_SESSION.to_owned()),
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -898,6 +904,7 @@ fn pi_not_installed_gets_no_session() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     });
     let ActResult::Rejected {
         reason: Rejection::HarnessUnavailable { harness, reason },
@@ -958,6 +965,7 @@ fn a_claude_session_handed_over_to_pi_carries_its_conversation() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        last_picked: false,
     })
     else {
         panic!("no session\n{}", live.log());
