@@ -19,7 +19,8 @@ use super::*;
 const PHONE: (&str, [f32; 3]) = ("iPhone 18", [410., 890., 3.]);
 
 /// All that has a place of its own on the way in.
-const PLACED: [&str; 8] = [
+const PLACED: [&str; 9] = [
+    "device-inspect",
     "device-shot",
     "device-look-back",
     "device-home",
@@ -364,7 +365,7 @@ fn closing_a_device_moves_nothing_until_it_is_off(cx: &mut TestAppContext) {
     hear(&pane, &at(PHONE.0, DevicePhase::Off {}, None), &none, cx);
     let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
     assert_eq!(Some(screen), before[0].1);
-    assert_eq!(cx.debug_bounds("device-strip"), before[8].1);
+    assert_eq!(cx.debug_bounds("device-strip"), before[9].1);
     assert!(cx.debug_bounds("device-card").is_some());
     assert!(cx.debug_bounds("device-shut-down").is_none());
     // What is left stands together, where the last of it was.
@@ -372,10 +373,15 @@ fn closing_a_device_moves_nothing_until_it_is_off(cx: &mut TestAppContext) {
     let past = bounds("device-look-back", cx);
     let maximise = bounds("device-maximise", cx);
     let hide = bounds("device-hide", cx);
-    assert_eq!([Some(maximise), Some(hide)], [before[6].1, before[7].1]);
+    assert_eq!([Some(maximise), Some(hide)], [before[7].1, before[8].1]);
     let gap = hide.left() - maximise.right();
     assert_eq!(maximise.left() - past.right(), gap);
-    for id in ["device-shot", "device-home", "device-more"] {
+    for id in [
+        "device-inspect",
+        "device-shot",
+        "device-home",
+        "device-more",
+    ] {
         assert!(cx.debug_bounds(id).is_none(), "{id}");
     }
     // And it opens as it did the first time.

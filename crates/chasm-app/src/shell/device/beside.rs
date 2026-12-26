@@ -16,6 +16,7 @@ use super::lease::{self, Card, Lease, Told};
 use super::link::Target;
 use super::{DeviceEvent, DevicePane, Opened};
 use crate::chat::attachments::Pending;
+use crate::sidebar::model::agent_name;
 use crate::workspace::Selection;
 use gpui::prelude::*;
 
@@ -79,6 +80,20 @@ impl Shell {
                     files,
                 } => shell.show_device_turn(&at, session, *wall_ms, *files, window, cx),
                 DeviceEvent::Send(chat, note) => shell.attach_moment(*chat, (**note).clone(), cx),
+                DeviceEvent::Source(path, line) => {
+                    let open = crate::chat::OpenFile {
+                        worktree: at.clone(),
+                        path: path.clone(),
+                        line: *line,
+                    };
+                    shell.open_file(&open, window, cx)
+                }
+                // Unless something else is over the tabs by now.
+                DeviceEvent::NoteSent => {
+                    if shell.device_shown_for(cx).as_ref() == Some(&at) {
+                        shell.unmaximise_beside(cx)
+                    }
+                }
             },
         )
         .detach();
@@ -257,10 +272,11 @@ impl Shell {
         let names = (device.read(cx).timeline.sessions())
             .filter_map(|s| Some((s.to_owned(), self.device_user(s)?.into())))
             .collect();
-        let beside = self.chat_beside_device();
+        let chat =
+            (self.chat_beside_device()).map(|id| (id, agent_name(self.all.agent(id)).into()));
         device.update(cx, |device, _| {
             device.timeline.set_names(names);
-            device.chat = beside;
+            device.chat = chat;
             device.agent = name.map(Into::into);
             device.asks = asks.map(Into::into);
             device.maximised = maximised;

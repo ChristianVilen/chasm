@@ -521,11 +521,11 @@ fn a_screenshot_goes_to_the_chat_whatever_becomes_of_its_file(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a_screenshot_is_for_the_chat_it_was_taken_in(cx: &mut TestAppContext) {
-    let chat = |n: u8| format!("{n:026}").parse::<SessionId>().ok();
+    let chat = |n: u8| format!("{n:026}").parse::<SessionId>().unwrap();
     let shim = Shim::start();
     let (pane, cx) = mount(&shim.paths, cx);
     go_live(&pane, cx);
-    pane.update(cx, |p, _| p.chat = chat(1));
+    pane.update(cx, |p, _| p.chat = Some((chat(1), "First".into())));
     let heard = Rc::new(Cell::new(None));
     let to = heard.clone();
     cx.update(|_, cx| {
@@ -538,11 +538,11 @@ fn a_screenshot_is_for_the_chat_it_was_taken_in(cx: &mut TestAppContext) {
     });
     // The user goes to another before the device answers.
     pane.update(cx, |p, cx| {
-        p.screenshot(Shot::Attach(p.chat), cx);
-        p.chat = chat(2);
+        p.screenshot(Shot::Attach(p.chat_id()), cx);
+        p.chat = Some((chat(2), "Second".into()));
     });
     wait("screenshot", cx, |_| heard.get().is_some());
-    assert_eq!(heard.get(), Some(chat(1)));
+    assert_eq!(heard.get(), Some(Some(chat(1))));
 }
 
 #[gpui::test]
@@ -948,4 +948,14 @@ fn the_key_beside_hand_back_hands_back(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-escape");
     wait("no control", cx, |cx| control(&pane, cx).is_none());
     assert_eq!(left.get(), 1);
+}
+
+#[gpui::test]
+fn leaving_what_is_inspected_by_the_key_hands_nothing_back(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = controlled(&shim, cx);
+    assert!(pane.read_with(cx, |p, _| p.leaving_hands_back()));
+    cx.update(|window, cx| pane.update(cx, |p, cx| p.toggle_inspecting(window, cx)));
+    pane.update(cx, |p, _| assert!(p.inspecting()));
+    assert!(!pane.read_with(cx, |p, _| p.leaving_hands_back()));
 }

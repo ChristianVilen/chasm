@@ -342,6 +342,9 @@ pub enum Cmd {
     /// Looks back through what happened on the device beside the chat, or
     /// goes back to what it shows now.
     LookBackDevice,
+    /// Points at something on the device beside the chat to get the code
+    /// that made it, or goes back to using the device.
+    InspectDevice,
     /// Lists the kinds of devices to open one.
     ChooseDevice,
     /// Runs a configured popup: the call `n` of the keymap.

@@ -15,22 +15,64 @@ const NOTE_GAP: f32 = 8.;
 const NARROW: f32 = 400.;
 /// The note's field sends with the key that submits a field: ⌘↵ on
 /// macOS and ⌃↵ elsewhere.
-pub(super) const SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
+pub(in crate::shell) const SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
 /// What the pane is for, as it says before a page opens.
 const INTRO: &str = "Preview your web app beside the chat.";
 
 /// Dims the frozen page around the marked area, enough that the area
 /// reads as the lit part on a light page and a dark one.
-pub(super) fn veil(strength: f32) -> gpui::Rgba {
+pub(in crate::shell) fn veil(strength: f32) -> gpui::Rgba {
     style::alpha(style::annotate_veil(), strength)
 }
 
 /// The ring and drop shadow under the annotation note popover.
-fn note_shadows() -> Vec<gpui::BoxShadow> {
+pub(in crate::shell) fn note_shadows() -> Vec<gpui::BoxShadow> {
     vec![
         chasm_ui::shadow(style::shadow().into(), 0., 0., 1.),
         chasm_ui::shadow(style::shadows::float_shadow().into(), 12., 32., 0.),
     ]
+}
+
+/// The field of a note's card, its text in `editor`.
+pub(in crate::shell) fn comment_field(
+    editor: &Entity<Editor>,
+    id: &'static str,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let focused = editor.focus_handle(cx).is_focused(window);
+    let empty = editor.read(cx).text().is_empty();
+    div()
+        .relative()
+        .px(style::space::S8)
+        .py(style::space::S6)
+        .rounded(style::radius::R6)
+        .border_1()
+        .bg(style::bg())
+        .map(|field| match focused {
+            true => field
+                .border_color(style::accent())
+                .child(chasm_ui::focus_ring(
+                    style::radius::R6,
+                    px(1.),
+                    px(3.),
+                    style::ring().into(),
+                )),
+            false => field.border_color(style::border()),
+        })
+        .child(editor.clone())
+        .when(empty, |field| {
+            field.child(
+                div()
+                    .absolute()
+                    .top(style::space::S6)
+                    .left(style::space::S8)
+                    .ty(style::ty::UI)
+                    .text_color(style::faint())
+                    .child("What should change here?"),
+            )
+        })
+        .children(maybe_target(|| id))
 }
 
 /// A button of the toolbar that goes back or forward in the page's
@@ -74,7 +116,7 @@ fn text_button(id: &'static str, label: &'static str, key: &'static str) -> gpui
 
 /// A line of trouble: what went wrong with the page, the address or the
 /// note.
-pub(super) fn trouble(message: &str) -> Div {
+pub(in crate::shell) fn trouble(message: &str) -> Div {
     line(Icon::Warn, style::wait(), message)
 }
 
@@ -869,8 +911,6 @@ impl Browser {
         let height = style::r(NOTE_HEIGHT).to_pixels(rem);
         let left = rect.origin.x.min(bounds.width - width - gap).max(gap);
         let below = rect.bottom() + gap;
-        let focused = self.editor.focus_handle(cx).is_focused(window);
-        let empty = self.editor.read(cx).text().is_empty();
         let sending = self.delivery != Delivery::Idle;
         let kept = self.notes.notes.len();
         let send = ui::button(
@@ -936,39 +976,7 @@ impl Browser {
                             .child(SharedString::from(self.title.clone())),
                     ),
             )
-            .child(
-                div()
-                    .relative()
-                    .px(style::space::S8)
-                    .py(style::space::S6)
-                    .rounded(style::radius::R6)
-                    .border_1()
-                    .bg(style::bg())
-                    .map(|field| match focused {
-                        true => field
-                            .border_color(style::accent())
-                            .child(chasm_ui::focus_ring(
-                                style::radius::R6,
-                                px(1.),
-                                px(3.),
-                                style::ring().into(),
-                            )),
-                        false => field.border_color(style::border()),
-                    })
-                    .child(self.editor.clone())
-                    .when(empty, |field| {
-                        field.child(
-                            div()
-                                .absolute()
-                                .top(style::space::S6)
-                                .left(style::space::S8)
-                                .ty(style::ty::UI)
-                                .text_color(style::faint())
-                                .child("What should change here?"),
-                        )
-                    })
-                    .children(maybe_target(|| "browser-comment")),
-            )
+            .child(comment_field(&self.editor, "browser-comment", window, cx))
             .children(self.error.as_deref().map(trouble))
             .child(
                 div()

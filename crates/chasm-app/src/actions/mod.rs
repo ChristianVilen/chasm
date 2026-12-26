@@ -58,8 +58,8 @@ pub enum Busy {
     Rewind(SessionId),
     /// Review comments sent as a prompt ([`Actions::send_text`]).
     Comments(SessionId),
-    /// A browser page's note sent as a prompt.
-    BrowserNote(SessionId),
+    /// A note on a browser's page or a device's screen, sent as a prompt.
+    Note(SessionId),
     /// An answer sent as a prompt, independent of the composer's draft.
     AsyncAnswer(SessionId, String),
     /// A Restore or Delete of a stashed draft, by the action that stashed
@@ -76,8 +76,8 @@ pub enum Busy {
 impl Busy {
     fn session(&self) -> SessionId {
         match self {
-            Self::BrowserNote(s) => *s,
             Self::Request(s, _)
+            | Self::Note(s)
             | Self::Interrupt(s)
             | Self::Stop(s, _)
             | Self::Outbox(s, _)

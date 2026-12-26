@@ -369,6 +369,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "toggle-device",
     "close-device",
     "look-back-device",
+    "inspect-device",
     "choose-device",
 ];
 

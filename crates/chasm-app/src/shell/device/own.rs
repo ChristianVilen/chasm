@@ -97,6 +97,26 @@ impl Shell {
         })
     }
 
+    /// Why there is nothing to inspect on the device.
+    pub(in crate::shell) fn device_inspect_blocked(&self, cx: &App) -> Option<&'static str> {
+        self.device_blocked(cx)
+            .or_else(|| match self.shown_device_pane(cx) {
+                Some(pane) => pane.read(cx).inspect_blocked(),
+                None => Some("Show the device to inspect its screen."),
+            })
+    }
+
+    /// Lets the user point at something on the device beside the chat, or
+    /// goes back to using it.
+    pub(in crate::shell) fn inspect_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = self.device_inspect_blocked(cx) {
+            return self.hint(why, cx);
+        }
+        if let Some(pane) = self.shown_device_pane(cx).cloned() {
+            pane.update(cx, |pane, cx| pane.toggle_inspecting(window, cx));
+        }
+    }
+
     fn device_active(&self, worktree: &WorktreeRef, cx: &App) -> bool {
         let row = (self.devices_known(cx)).and_then(|all| lease::row_of(all, worktree));
         row.is_some_and(lease::is_active)

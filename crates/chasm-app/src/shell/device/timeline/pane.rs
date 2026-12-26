@@ -549,6 +549,7 @@ impl DevicePane {
     /// Lets go of the device, if it is what is shown, for the past to be.
     pub(super) fn leave_for_past(&mut self, cx: &mut Context<Self>) {
         if !self.looking_back() {
+            self.end_inspection(cx);
             self.leave_live(cx);
         }
     }
@@ -559,9 +560,7 @@ impl DevicePane {
         if self.timeline.story.is_empty() {
             return;
         }
-        if !self.looking_back() {
-            self.leave_live(cx);
-        }
+        self.leave_for_past(cx);
         let story = &self.timeline.story;
         let t = t.clamp(story.start, story.end);
         // The track shows them all, in red.
@@ -1007,7 +1006,7 @@ impl DevicePane {
             "device {}.png",
             time_of_day(story.wall_ms(t), true).replace(':', ".")
         );
-        let chat = self.chat;
+        let chat = self.chat_id();
         let work = cx.background_spawn(async move {
             #[cfg(target_os = "macos")]
             let png = still.and_then(|still| png(&still)).map(|png| (png, name));

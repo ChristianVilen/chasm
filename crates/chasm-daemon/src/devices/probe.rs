@@ -370,7 +370,8 @@ impl Probes {
     }
 }
 
-/// What the device tells, for an app that tells nothing itself.
+/// What the device tells, for an app that tells nothing itself. Which of them
+/// only hold others isn't told, and one may be as large as the screen.
 fn stand_ins(shown: &[Shown]) -> Vec<DevicePart> {
     (shown.iter())
         .map(|s| DevicePart {
@@ -378,7 +379,6 @@ fn stand_ins(shown: &[Shown]) -> Vec<DevicePart> {
             text: s.text.clone(),
             identifier: s.identifier.clone(),
             frame: s.frame,
-            draws: true,
             ..DevicePart::default()
         })
         .collect()
@@ -441,6 +441,25 @@ fn blames_library(report: &str, pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_is_found_under_a_container_the_size_of_the_screen() {
+        let shown = |kind: &str, frame| Shown {
+            kind: kind.into(),
+            frame,
+            ..Shown::default()
+        };
+        let parts = stand_ins(&[
+            shown("Table", [0., 0., 400., 800.]),
+            shown("Cell", [0., 100., 400., 50.]),
+            shown("Toolbar", [0., 0., 400., 800.]),
+        ]);
+        let screen = DeviceInspection {
+            parts,
+            ..DeviceInspection::default()
+        };
+        assert_eq!(screen.at(200., 120.), Some(1));
+    }
 
     #[test]
     fn an_app_that_ends_with_the_library_runs_without_it() {

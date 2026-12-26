@@ -422,6 +422,12 @@ const SPECS: &[Spec] = &[
         "ios simulator recording timeline replay history crash scrub past",
     ),
     spec(
+        "inspect-device",
+        "Inspect device",
+        Group::Panes,
+        "ios simulator element view source code annotate note point pick",
+    ),
+    spec(
         "close-device",
         "Close device",
         Group::Panes,

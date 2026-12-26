@@ -125,8 +125,8 @@ impl DevicePane {
         }
         // One that is all black is what is there already.
         if way.appeared.is_none()
-            && self.frames.size().is_some()
-            && (phase.is_live() || self.frames.shows_something())
+            && let Some(still) = self.frames.still()
+            && (phase.is_live() || still.shows_something())
         {
             way.appeared = Some(now);
         }

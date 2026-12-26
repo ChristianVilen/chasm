@@ -12,6 +12,7 @@ mod beside;
 mod frames;
 mod geometry;
 mod gesture;
+mod inspect;
 mod keys;
 mod lease;
 mod link;
@@ -23,6 +24,7 @@ mod own;
 mod own_tests;
 mod phase;
 mod replace;
+mod still;
 #[cfg(all(test, unix))]
 mod tests;
 mod text;
@@ -36,6 +38,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Read as _;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chasm_core::channel::ChannelPaths;
@@ -47,13 +50,14 @@ use chasm_model::SessionId;
 use chasm_protocol::WorktreeRef;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent,
-    ModifiersChangedEvent, SharedString, Subscription, Task, Window, actions,
+    ModifiersChangedEvent, RenderImage, SharedString, Subscription, Task, Window, actions,
 };
 
 pub(super) use beside::Devices;
 use frames::Frames;
 use geometry::{Placed, Shape};
 use gesture::Gestures;
+use inspect::Inspector;
 use keys::Keys;
 use lease::{Card, Lease, Offer, Told, Tone};
 pub(crate) use lease::{Kind, Mark as DeviceMark};
@@ -112,6 +116,10 @@ enum DeviceEvent {
     },
     /// A moment for the next message of the chat it was chosen for.
     Send(Option<SessionId>, Box<MomentNote>),
+    /// Shows a file of the worktree's in Chasm's viewer, at a line.
+    Source(String, Option<u32>),
+    /// The note on what was inspected is in the chat.
+    NoteSent,
 }
 
 /// The most read of a screenshot's file.
@@ -184,6 +192,8 @@ impl Locked {
 /// actions they use are the local ones.
 struct DevicePane {
     paths: ChannelPaths,
+    /// Whose device it is.
+    worktree: WorktreeRef,
     focus: FocusHandle,
     lease: Lease,
     told: Told,
@@ -192,6 +202,7 @@ struct DevicePane {
     state: Option<DeviceState>,
     timeline: Timeline,
     frames: Frames,
+    inspector: Inspector,
     /// The last shape known, kept so the outline stays as it is while
     /// nothing says what the screen is.
     shape: Shape,
@@ -214,8 +225,8 @@ struct DevicePane {
     locked: Option<Locked>,
     /// The name of the agent in control.
     agent: Option<SharedString>,
-    /// The chat beside the pane.
-    chat: Option<SessionId>,
+    /// The chat beside the pane, which notes go to, and its title.
+    chat: Option<(SessionId, SharedString)>,
     /// The name of the agent that asks for control.
     asks: Option<SharedString>,
     /// The news of the device are shown.
@@ -266,8 +277,11 @@ impl DevicePane {
                 }
             }),
         ];
+        cx.on_release(|this, cx| this.inspector.release(cx))
+            .detach();
         Self {
             paths,
+            worktree,
             focus,
             lease: Lease::Held(Card::default()),
             told: Told::default(),
@@ -276,6 +290,7 @@ impl DevicePane {
             state: None,
             timeline: Timeline::new(changed.clone(), path),
             frames: Frames::new(changed),
+            inspector: Inspector::new(cx),
             shape: Shape::PHONE,
             shape_of: SharedString::default(),
             way: Way::default(),
@@ -328,6 +343,7 @@ impl DevicePane {
         let running = self.target().cloned();
         self.lease = lease;
         if before != target {
+            self.end_inspection(cx);
             self.disconnect();
             if let Some(target) = target {
                 match Link::open(&self.paths, &target, self.shown) {
@@ -352,6 +368,10 @@ impl DevicePane {
             self.follow_run(run.as_ref(), cx);
         }
         cx.notify();
+    }
+
+    fn chat_id(&self) -> Option<SessionId> {
+        self.chat.as_ref().map(|(id, _)| *id)
     }
 
     /// Its model, and the system it runs.
@@ -497,7 +517,7 @@ impl DevicePane {
 
     /// The shape to draw: the screen's, turned as the picture shown is.
     fn drawn_shape(&self) -> Shape {
-        match self.frames.size() {
+        match self.inspector.size().or_else(|| self.frames.size()) {
             Some((width, height)) => self.shape.turned_as(width, height),
             None => self.shape,
         }
@@ -563,6 +583,9 @@ impl DevicePane {
         if self.looking_back() {
             return Err("You are looking back. Esc goes back to the device".into());
         }
+        if self.inspecting() {
+            return Err("You are inspecting the screen. Esc goes back to the device".into());
+        }
         let state = self.state.as_ref().map(|s| of(&s.capabilities));
         match state {
             Some(Availability::Available) => Ok(()),
@@ -571,11 +594,17 @@ impl DevicePane {
         }
     }
 
+    /// Whether the pane shows something else than the device's screen as it
+    /// is now.
+    fn held_still(&self) -> bool {
+        self.looking_back() || self.inspecting()
+    }
+
     /// Sends the user's input, which takes control of the device.
-    /// Nothing is sent while the pane looks back: what the user sees
-    /// then is not what it would reach.
+    /// Nothing is sent while the pane looks back or inspects: what the user
+    /// sees then is not what it would reach.
     fn send(&self, events: Vec<InputEvent>) {
-        if let Some(link) = self.link.as_ref().filter(|_| !self.looking_back()) {
+        if let Some(link) = self.link.as_ref().filter(|_| !self.held_still()) {
             for event in events {
                 link.send(Request::Input {
                     actor: Actor::User,
@@ -630,6 +659,12 @@ impl DevicePane {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inspecting() {
+            if self.inspect_key(event, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         // The input method has the keys while it composes.
         if !self.focus.is_focused(window) || self.preedit.is_some() {
             return;
@@ -676,7 +711,7 @@ impl DevicePane {
     /// Sends `keys` as a chord, for one a binding has made an action of.
     fn chord(&mut self, keys: &'static str) {
         if self.phase().is_live()
-            && !self.looking_back()
+            && !self.held_still()
             && let Ok(key) = gpui::Keystroke::parse(keys)
             && let Some(events) = self.keys.down(&key, false)
         {
@@ -778,7 +813,7 @@ impl DevicePane {
     /// Whether leaving by the key hands the device back too: where the line
     /// under it says that the user has control.
     fn leaving_hands_back(&self) -> bool {
-        let shown = !self.looking_back();
+        let shown = !self.looking_back() && !self.inspecting();
         shown && self.phase().is_live() && self.control() == Some(&Actor::User)
     }
 
@@ -868,13 +903,12 @@ impl DevicePane {
 }
 
 /// `picture` for GPUI, which draws blue first whatever the buffer's type says.
-#[cfg(target_os = "macos")]
-fn drawable(picture: &image::RgbImage) -> std::sync::Arc<gpui::RenderImage> {
+fn drawable(picture: &image::RgbImage) -> Arc<RenderImage> {
     let bgra = image::RgbaImage::from_fn(picture.width(), picture.height(), |x, y| {
         let [r, g, b] = picture.get_pixel(x, y).0;
         image::Rgba([b, g, r, 255])
     });
-    std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(bgra)]))
+    Arc::new(RenderImage::new([image::Frame::new(bgra)]))
 }
 
 /// Whether `file` names a file in a directory, and not one elsewhere.

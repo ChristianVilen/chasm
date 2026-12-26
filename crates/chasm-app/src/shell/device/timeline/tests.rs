@@ -340,6 +340,40 @@ fn the_moment_leads_to_the_turn_of_the_agent_before_it(cx: &mut TestAppContext) 
     );
 }
 
+#[gpui::test]
+fn looking_back_and_inspecting_leave_each_other(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    tell(&pane, cx);
+    let modes = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        pane.read_with(cx, |p, _| (p.looking_back(), p.inspecting()))
+    };
+    let inspect = |cx: &mut VisualTestContext| {
+        pane.update_in(cx, |p, window, cx| p.toggle_inspecting(window, cx))
+    };
+
+    pane.update(cx, |p, cx| p.look_at(SECOND, cx));
+    assert_eq!(modes(cx), (true, false));
+    inspect(cx);
+    assert_eq!(modes(cx), (false, true));
+    assert!(cx.debug_bounds("device-inspect-strip").is_some());
+
+    open(cx);
+    assert_eq!(modes(cx), (true, false));
+    assert!(cx.debug_bounds("device-inspect-strip").is_none());
+
+    // From either, one key goes to the device as it is.
+    cx.simulate_keystrokes("escape");
+    assert_eq!(modes(cx), (false, false));
+    pane.update(cx, |p, cx| p.look_at(SECOND, cx));
+    inspect(cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(modes(cx), (false, false));
+    assert_eq!(shim.input(), []);
+}
+
 /// When the story begins that the tests tell.
 const BEGAN: u64 = 1_700_000_000_000;
 

@@ -1000,7 +1000,7 @@ fn what_a_device_gives_goes_to_the_chat_it_is_for(cx: &mut TestAppContext) {
     run(&shell, Cmd::ToggleDevice, cx);
     let pane = shell.read_with(cx, |s, cx| {
         let pane = s.devices.panes[&repo()].clone();
-        assert_eq!(pane.read(cx).chat, s.chat_beside_device());
+        assert_eq!(pane.read(cx).chat_id(), s.chat_beside_device());
         pane
     });
     navigate(&shell, cx, 0);

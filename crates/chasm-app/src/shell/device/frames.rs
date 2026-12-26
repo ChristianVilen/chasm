@@ -1,24 +1,15 @@
 //! The device's picture: the newest one the shim's frame service gave, and
 //! painting it.
 
+use super::still::Still;
 use async_channel::Sender;
 use chasm_device_protocol::FrameService;
 use gpui::{Bounds, Pixels, Window};
 
 use super::phase::Picture;
 
-/// A picture the device's shim gave. Its memory is the shim's, which leaves
-/// it alone for as long as this is kept.
-#[derive(Clone)]
-struct Shown {
-    width: u32,
-    height: u32,
-    #[cfg(target_os = "macos")]
-    frame: Option<chasm_device_capture::Frame>,
-}
-
 pub(super) struct Frames {
-    shown: Option<Shown>,
+    shown: Option<Still>,
     /// Counts the pictures that came.
     pictures: u64,
     visible: bool,
@@ -86,7 +77,7 @@ impl Frames {
             && let Some(frame) = self.client.as_ref().and_then(|client| client.take())
         {
             self.pictures += 1;
-            self.shown = Some(Shown {
+            self.shown = Some(Still {
                 width: frame.width,
                 height: frame.height,
                 frame: Some(frame),
@@ -102,24 +93,6 @@ impl Frames {
     /// The size of the picture shown, in its own pixels.
     pub fn size(&self) -> Option<(u32, u32)> {
         self.shown.as_ref().map(|s| (s.width, s.height))
-    }
-
-    /// Whether there is anything but black in the middle, where iOS has all
-    /// it shows while it starts.
-    pub fn shows_something(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        if let Some(shown) = &self.shown
-            && let Some(frame) = &shown.frame
-        {
-            const ACROSS: u32 = 240;
-            let across = ACROSS.min(shown.width).min(shown.height);
-            let left = (shown.width - across) / 2;
-            let top = (shown.height - across) / 2;
-            let middle = frame.rgb([left, top, across, across]);
-            // What can't be read is shown.
-            return middle.is_none_or(|rgb| rgb.iter().any(|&v| v > 40));
-        }
-        self.shown.is_some()
     }
 
     pub fn picture(&self) -> Picture {
@@ -155,28 +128,20 @@ impl Frames {
     pub fn painter(&self) -> impl FnOnce(Bounds<Pixels>, &mut Window) + 'static {
         let shown = self.shown.clone();
         move |bounds, window| {
-            #[cfg(target_os = "macos")]
-            if let Some(frame) = shown.and_then(|shown| shown.frame) {
-                window.paint_surface(bounds, frame.picture.buffer().clone());
+            if let Some(shown) = shown {
+                shown.paint(bounds, window)
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (shown, bounds, window);
         }
     }
 
-    /// Whether the picture is black, by some lines across it.
+    /// The picture, to be held while newer ones come.
+    pub fn still(&self) -> Option<Still> {
+        self.shown.clone()
+    }
+
+    /// Whether the picture is black all over.
     pub fn is_black(&self) -> bool {
-        let Some(shown) = &self.shown else {
-            return false;
-        };
-        #[cfg(target_os = "macos")]
-        if let Some(frame) = &shown.frame {
-            return (1..10).all(|tenth| {
-                let line = frame.rgb([0, shown.height / 10 * tenth, shown.width, 2]);
-                line.is_some_and(|line| line.iter().all(|&v| v < 16))
-            });
-        }
-        cfg!(test) && shown.height > 0
+        self.shown.as_ref().is_some_and(Still::is_black)
     }
 
     /// How many pictures came. Another number is another picture.
@@ -189,7 +154,7 @@ impl Frames {
     pub fn fake(&mut self, width: u32, height: u32) {
         self.faked = true;
         self.pictures += 1;
-        self.shown = Some(Shown {
+        self.shown = Some(Still {
             width,
             height,
             #[cfg(target_os = "macos")]

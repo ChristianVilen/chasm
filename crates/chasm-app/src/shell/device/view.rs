@@ -68,6 +68,7 @@ const NOTCH: f32 = 32.;
 enum Pick {
     Press(Button),
     Turn(Orientation),
+    Inspect,
     LookBack,
     AddScreenshot,
     CopyScreenshot,
@@ -85,6 +86,7 @@ fn menu_items(able: Option<&Capabilities>, past: bool, turned: Orientation) -> V
         ..MenuItem::action(label, pick)
     };
     let mut items = vec![
+        item("Inspect", Pick::Inspect, able.is_some()),
         item("Look back", Pick::LookBack, past),
         MenuItem::separator(),
         item("Add screenshot to chat", Pick::AddScreenshot, shots),
@@ -165,6 +167,13 @@ impl DevicePane {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        if self.inspecting() {
+            // The click that brings the window forward chooses nothing.
+            if !event.first_mouse {
+                self.inspect_press(event.position, window, cx);
+            }
+            return;
+        }
         window.focus(&self.focus, cx);
         // The click that brings the window forward isn't one on the device,
         // which would take it from an agent.
@@ -234,12 +243,13 @@ impl DevicePane {
         self.send_gestures();
     }
 
-    fn pick(&mut self, pick: Pick, _: &mut Window, cx: &mut Context<Self>) {
+    fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         match pick {
             Pick::Press(button) => self.press_button(button, cx),
             Pick::Turn(to) => self.rotate(to, cx),
+            Pick::Inspect => self.toggle_inspecting(window, cx),
             Pick::LookBack => self.toggle_looking_back(cx),
-            Pick::AddScreenshot => self.screenshot(Shot::Attach(self.chat), cx),
+            Pick::AddScreenshot => self.screenshot(Shot::Attach(self.chat_id()), cx),
             Pick::CopyScreenshot => self.screenshot(Shot::Copy, cx),
         }
     }
@@ -304,12 +314,13 @@ impl DevicePane {
                     .justify_end()
                     .gap_x(style::space::S2)
                     .overflow_hidden()
+                    .child(self.inspect_button(cx))
                     .child(
                         button("device-shot", Icon::Camera, "Add a screenshot to the chat").when(
                             live,
                             |b| {
                                 b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.screenshot(Shot::Attach(this.chat), cx)
+                                    this.screenshot(Shot::Attach(this.chat_id()), cx)
                                 }))
                             },
                         ),
@@ -1079,13 +1090,22 @@ impl DevicePane {
             false => self.drawn_shape(),
         };
         let backing = window.scale_factor();
+        let inspecting = self.inspecting();
+        let held = self.inspector.still();
+        let outlined = self.outlined();
         let (past, now) = match back {
             true => (Some(self.past_painter()), None),
             false => (None, Some(self.frames.painter())),
         };
-        let live = phase.is_live() && !back;
-        let dim = !back && !self.is_current(phase);
-        let faded_in = match back {
+        let now = now.map(|now| {
+            move |bounds, window: &mut Window| match held {
+                Some(held) => held.paint(bounds, window),
+                None => now(bounds, window),
+            }
+        });
+        let live = phase.is_live() && !self.held_still();
+        let dim = !self.held_still() && !self.is_current(phase);
+        let faded_in = match back || inspecting {
             true => 1.,
             false => self.faded_in(cx),
         };
@@ -1128,7 +1148,7 @@ impl DevicePane {
                     pane: pane.clone(),
                     at,
                 };
-                if !back {
+                if !back && !inspecting {
                     window.handle_input(&focus, input, cx);
                 }
 
@@ -1148,6 +1168,9 @@ impl DevicePane {
                 }
                 if dim && faded_in > 0. {
                     window.paint_quad(fill(screen, style::alpha(style::bg(), 0.6)));
+                }
+                if let Some(outlined) = outlined {
+                    outlined.paint(placed, window);
                 }
                 for (at, strength) in marks {
                     paint_mark(placed.to_window(at), strength, window);
@@ -1342,19 +1365,21 @@ impl Render for DevicePane {
         }
         self.follow_lock();
         let phase = self.phase();
+        let inspecting = self.inspecting();
+        self.keep_keys(window, cx);
         self.follow_way(&phase, cx);
         let faded_in = self.faded_in(cx);
         if self.way_shows() && faded_in < 1. {
             window.request_animation_frame();
         }
-        let live = (phase.is_live() || self.is_calm(&phase)) && !back;
+        let live = (phase.is_live() || self.is_calm(&phase)) && !self.held_still();
         self.marks
             .retain(|_, mark| mark.lifted.is_none_or(|at| at.elapsed() < MARK));
         if self.marks.values().any(|mark| mark.lifted.is_some()) {
             window.request_animation_frame();
         }
         let focused = self.focus.is_focused(window);
-        let news = match back {
+        let news = match back || inspecting {
             true => None,
             false => self.news(&phase, cx),
         };
@@ -1371,6 +1396,7 @@ impl Render for DevicePane {
             .children(
                 match back {
                     true => self.gap_card(),
+                    false if inspecting => None,
                     false => (self.underway(&phase, cx))
                         .or_else(|| self.card(&phase, cx))
                         .or_else(|| self.locked_card()),
@@ -1397,7 +1423,19 @@ impl Render for DevicePane {
                     .justify_center()
                     .child(text)
             }))
+            .children(self.inspection(window, cx))
             .children(maybe_target(|| "device-screen"))
+            .when(inspecting, |body| {
+                body.cursor(gpui::CursorStyle::Crosshair)
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        this.inspect_hover(Some(event.position), cx)
+                    }))
+                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                        if !over {
+                            this.inspect_hover(None, cx)
+                        }
+                    }))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(Self::scrolled))
             .on_pinch(cx.listener(Self::pinched));
@@ -1436,6 +1474,7 @@ impl Render for DevicePane {
             .children(news)
             .child(match back {
                 true => self.past_strip(cx),
+                false if inspecting => self.inspect_strip(cx),
                 false => self.strip(&phase, focused, cx),
             });
         crate::titlebar::fit_corners(pane)

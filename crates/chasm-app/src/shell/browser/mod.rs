@@ -40,6 +40,7 @@ pub(super) use divider::{Beside, Divider};
 use gpui::{Bounds, EventEmitter, Size};
 use host::Host;
 use std::cell::Cell;
+pub(super) use view::{SEND_KEY, comment_field, note_shadows, trouble, veil};
 
 type Rect = Bounds<Pixels>;
 
@@ -880,7 +881,7 @@ pub(super) struct Browser {
 }
 
 /// A field's editor, `rows` tall, its text in `role`.
-fn editor(rows: usize, role: style::ty::Type, cx: &mut App) -> Entity<Editor> {
+pub(super) fn editor(rows: usize, role: style::ty::Type, cx: &mut App) -> Entity<Editor> {
     cx.new(|cx| {
         chasm_ui::theme::editor(
             "",
@@ -1785,7 +1786,7 @@ impl Browser {
                 };
                 let id = b.owner_host.actions().update(cx, |a, cx| {
                     a.send_prompt(
-                        Busy::BrowserNote(b.owner),
+                        Busy::Note(b.owner),
                         prompt,
                         attachments,
                         SendMode::Queue,
