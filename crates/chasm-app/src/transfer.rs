@@ -16,6 +16,7 @@
 //! - [`sheet`]: GPUI modal sheets rendering the state machines with shared
 //!   [`crate::sheet`] widgets, `style::ty` roles, and theme color tokens.
 
+mod failure;
 pub(crate) mod machine;
 pub(crate) mod origin;
 pub(crate) mod runner;

@@ -26,6 +26,7 @@ use gpui::{App, Context, Entity, WeakEntity};
 use crate::hosts::{HostId, HostRegistry, ServerId};
 use crate::remote_launch::RemoteLaunchCoordinator;
 use crate::sheet::fetch_error;
+use crate::transfer::failure::Machines;
 pub(crate) use crate::transfer::machine::RunnerReply;
 use crate::transfer::machine::{
     ActionOutcome, ActionPurpose, Effect, TransferFailure, local_staging_bundle_path,
@@ -126,6 +127,19 @@ fn is_preview_changed_message(err: &str) -> bool {
 /// Generates a fresh, safe transfer ID matching daemon validation rules.
 pub(crate) fn new_transfer_id() -> TransferId {
     TransferId(format!("tr-{}", chasm_client::new_action_id().0))
+}
+
+/// Puts a plain sentence before why something failed on `on`, or on the way
+/// between this machine and `server`.
+fn explained(failure: TransferFailure, on: &HostId, server: &HostId, cx: &App) -> TransferFailure {
+    let name = |host: &HostId| match HostRegistry::try_global(cx) {
+        Some(reg) if !host.is_local() => reg.read(cx).host_display_name(host).to_owned(),
+        _ => crate::hosts::local_name_in_text().to_string(),
+    };
+    failure.explained(&Machines {
+        on: &name(on),
+        server: &name(server),
+    })
 }
 
 fn host_hub(host: &HostId, cx: &App) -> Result<Entity<crate::sync::SyncHub>, String> {
@@ -315,12 +329,14 @@ pub(crate) fn run_effects<V: 'static>(
                 expected_sha256,
                 max_bytes,
             } => {
+                let server = HostId::Remote(server_id.clone());
                 let ssh = match remote_ssh_config(&server_id, cx) {
                     Ok(cfg) => cfg,
                     Err(e) => {
+                        let failure = TransferFailure::Transport(e);
                         immediate.push(UiEffect::Reply(Box::new(RunnerReply::BundleFinished {
                             op_gen,
-                            result: Err(TransferFailure::Transport(e)),
+                            result: Err(explained(failure, &server, &server, cx)),
                         })));
                         continue;
                     }
@@ -333,6 +349,7 @@ pub(crate) fn run_effects<V: 'static>(
                     view.clone(),
                     on_reply,
                     cancel_flag.clone(),
+                    (server.clone(), server),
                     cx,
                     move |on_progress| {
                         run_upload_bundle(
@@ -355,12 +372,14 @@ pub(crate) fn run_effects<V: 'static>(
                 transfer_kind,
                 max_bytes,
             } => {
+                let server = HostId::Remote(server_id.clone());
                 let ssh = match remote_ssh_config(&server_id, cx) {
                     Ok(cfg) => cfg,
                     Err(e) => {
+                        let failure = TransferFailure::Transport(e);
                         immediate.push(UiEffect::Reply(Box::new(RunnerReply::BundleFinished {
                             op_gen,
-                            result: Err(TransferFailure::Transport(e)),
+                            result: Err(explained(failure, &server, &server, cx)),
                         })));
                         continue;
                     }
@@ -373,6 +392,7 @@ pub(crate) fn run_effects<V: 'static>(
                     view.clone(),
                     on_reply,
                     cancel_flag.clone(),
+                    (HostId::Local, server),
                     cx,
                     move |on_progress| {
                         run_download_bundle(
@@ -568,10 +588,11 @@ fn dispatch_action<V: 'static>(
     let hub = match host_hub(&host, cx) {
         Ok(h) => h,
         Err(err) => {
+            let failure = TransferFailure::Transport(err);
             return Some(RunnerReply::ActionCompleted {
                 op_gen,
                 purpose,
-                result: Err(TransferFailure::Transport(err)),
+                result: Err(explained(failure, &host, &host, cx)),
             });
         }
     };
@@ -587,18 +608,19 @@ fn dispatch_action<V: 'static>(
                         TransferCreated::Updated { record, .. } => {
                             Ok(ActionOutcome::Updated(record))
                         }
-                        _ if purpose == ActionPurpose::DeletePairing => Ok(ActionOutcome::Empty),
+                        _ if purpose == ActionPurpose::Discard => Ok(ActionOutcome::Empty),
                         other => Err(TransferFailure::Transport(format!(
                             "Unexpected transfer result: {other:?}"
                         ))),
                     },
-                    None if purpose == ActionPurpose::DeletePairing => Ok(ActionOutcome::Empty),
+                    None if purpose == ActionPurpose::Discard => Ok(ActionOutcome::Empty),
                     other => Err(TransferFailure::Transport(format!(
                         "Unexpected action result: {other:?}"
                     ))),
                 },
                 ActResult::Rejected { reason } => Err(classify_rejection(&reason)),
             };
+            let result = result.map_err(|failure| explained(failure, &host, &host, cx));
             on_reply(
                 v,
                 RunnerReply::ActionCompleted {
@@ -618,6 +640,7 @@ fn spawn_bundle_io<V: 'static>(
     view: WeakEntity<V>,
     on_reply: fn(&mut V, RunnerReply, &mut Context<V>),
     cancel: Arc<AtomicBool>,
+    (on, server): (HostId, HostId),
     cx: &mut Context<V>,
     run: impl FnOnce(&mut dyn FnMut(u64)) -> Result<(), String> + Send + 'static,
 ) {
@@ -642,6 +665,7 @@ fn spawn_bundle_io<V: 'static>(
                 let result = work.await.map_err(TransferFailure::Transport);
                 if !cancel.load(Ordering::Acquire) {
                     let _ = view.update(cx, |v, cx| {
+                        let result = result.map_err(|e| explained(e, &on, &server, cx));
                         on_reply(v, RunnerReply::BundleFinished { op_gen, result }, cx);
                     });
                 }

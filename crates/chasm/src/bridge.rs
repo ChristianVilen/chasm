@@ -1706,14 +1706,14 @@ fn run_transfer_upload(
     };
 
     // Free-disk-space check for remaining bytes (plus small headroom).
-    let remaining = expected_bytes.saturating_sub(resume_offset);
+    let need = (expected_bytes.saturating_sub(resume_offset)).saturating_add(4 << 20);
     if let Some(free) = free_bytes(&staging_dir)
-        && free < remaining.saturating_add(4 << 20)
+        && free < need
     {
         emit_error(
             BridgeErrorCode::InsufficientSpace,
             format!(
-                "insufficient disk space in staging directory (need {remaining} bytes, free {free} bytes)"
+                "insufficient disk space in staging directory (need {need} bytes, free {free} bytes)"
             ),
             Some(channel),
             Some(info.store_id),

@@ -19,15 +19,17 @@ use gpui::{
 
 use crate::chooser::Dismiss;
 use crate::dev_control::maybe_target;
+use crate::fmt::bytes;
 use crate::hosts::ServerId;
 use crate::icons::{Icon, icon};
 use crate::sheet;
 use crate::style::{self, Typed as _};
+use crate::transfer::failure;
 use crate::transfer::machine::{
     BringBackContext, BringBackEvent, BringBackMachine, BringBackState, Load, PUBLISHING_NOTICE,
-    PairingStatus, SeedContext, SeedEvent, SeedMachine, SeedStage, SeedState,
-    UseCurrentFilesContext, UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState,
-    format_bytes, is_large_transfer, short_oid,
+    PairingStatus, SeedContext, SeedEvent, SeedMachine, SeedState, UseCurrentFilesContext,
+    UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer,
+    short_oid,
 };
 use crate::transfer::runner::{RunnerReply, UiEffect, new_transfer_id, run_effects};
 
@@ -143,7 +145,7 @@ impl Parts {
             .flex()
             .flex_col()
             .gap(style::r(12.))
-            .children(error.map(sheet::inline_error))
+            .children(error.map(why))
             .child(
                 div()
                     .flex()
@@ -228,12 +230,32 @@ fn labelled(label: String, field: gpui::Div, error: Option<&str>) -> gpui::Div {
         .children(error.map(sheet::inline_error))
 }
 
-/// A warning that `bytes`, not compressed yet, may be more than can be sent.
-fn too_much(bytes: u64) -> Option<AnyElement> {
-    (bytes > MAX_TRANSFER_BUNDLE_BYTES).then(|| {
+/// Why a transfer failed: the sentence, and below it what the program said.
+fn why(error: &str) -> gpui::Div {
+    let (sentence, said) = failure::parts(error);
+    let said = said.map(|said| {
+        div()
+            .pl(style::r(20.))
+            .min_w_0()
+            .line_clamp(4)
+            .ty(style::ty::CAPTION.mono())
+            .text_color(style::faint())
+            .child(SharedString::from(said.to_owned()))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(style::space::S4)
+        .child(sheet::inline_error(sentence))
+        .children(said)
+}
+
+/// A warning that `size`, not compressed yet, may be more than can be sent.
+fn too_much(size: u64) -> Option<AnyElement> {
+    (size > MAX_TRANSFER_BUNDLE_BYTES).then(|| {
         let text = format!(
             "This may be too much: at most {} compressed can go.",
-            format_bytes(MAX_TRANSFER_BUNDLE_BYTES)
+            bytes(MAX_TRANSFER_BUNDLE_BYTES)
         );
         sheet::inline_warning(&text).into_any_element()
     })
@@ -333,6 +355,19 @@ impl TransferSheet {
             let root = Some(root.to_owned());
             self.on_runner_reply(RunnerReply::RemoteRoot { op_gen, root }, cx);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_seed(
+        &mut self,
+        change: impl FnOnce(&mut SeedMachine),
+        cx: &mut Context<Self>,
+    ) {
+        if let ActiveFlow::Seed(m) = &mut self.flow {
+            change(m);
+        }
+        self.sync_inputs(cx);
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -510,18 +545,19 @@ impl TransferSheet {
         window.focus(&to, cx);
     }
 
-    /// Focuses the field to type in first, once there is one: the prompt
-    /// where there is one, else the one-line field.
+    /// Focuses the field to type in first: the prompt where there is one,
+    /// else the one-line field. Without a field the sheet itself has the
+    /// focus, for its keys.
     fn focus_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus_due || self.last_primary_mode == PrimaryInputKind::None {
+        if !self.focus_due {
             return;
         }
         self.focus_due = false;
         let field = match self.last_primary_mode {
-            PrimaryInputKind::LaunchBranch => &self.prompt_input,
-            _ => &self.primary_input,
+            PrimaryInputKind::None => self.focus.clone(),
+            PrimaryInputKind::LaunchBranch => self.prompt_input.read(cx).focus_handle(cx),
+            _ => self.primary_input.read(cx).focus_handle(cx),
         };
-        let field = field.read(cx).focus_handle(cx);
         cx.defer_in(window, move |_, window, cx| window.focus(&field, cx));
     }
 
@@ -772,10 +808,10 @@ impl TransferSheet {
                         let heading = if large {
                             format!(
                                 "Initial transfer size: ~{} (large repository)",
-                                format_bytes(shown_bytes)
+                                bytes(shown_bytes)
                             )
                         } else if repo_bytes.is_some() {
-                            format!("Main branch history (~{})", format_bytes(shown_bytes))
+                            format!("Main branch history (~{})", bytes(shown_bytes))
                         } else {
                             "Main branch history (measuring size…)".to_owned()
                         };
@@ -803,7 +839,7 @@ impl TransferSheet {
                             rows,
                         )
                     }
-                    Load::Failed(e) => sheet::inline_error(e).into_any_element(),
+                    Load::Failed(e) => why(e).into_any_element(),
                 };
                 let back = sheet::button("transfer-back", "Back", sheet::Look::Quiet).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -855,8 +891,8 @@ impl TransferSheet {
                     format!(
                         "{} ({} / {})",
                         stage.label(&host),
-                        format_bytes(bytes_sent),
-                        format_bytes(total_bytes)
+                        bytes(bytes_sent),
+                        bytes(total_bytes)
                     )
                 } else {
                     stage.label(&host)
@@ -865,30 +901,27 @@ impl TransferSheet {
                     .body(sheet::checking(&label, cx))
                     .foot(None, None, vec![self.cancel_action("Cancel", cx)])
             }
-            SeedState::Failed { stage, error, .. } => {
-                let mut buttons = Vec::new();
-                if *stage == SeedStage::ConfirmingLocalPairing {
-                    let retry = |this: &mut Self, _: &_, _: &mut _, cx: &mut Context<Self>| {
-                        if let ActiveFlow::Seed(m) = &mut this.flow {
-                            let effects = m.apply(SeedEvent::RetryLocalPairing);
-                            this.dispatch(effects, cx);
-                            cx.notify();
-                        }
-                    };
-                    buttons.push(
-                        sheet::button(
-                            "transfer-retry-pairing",
-                            "Retry pairing",
-                            sheet::Look::Plain,
-                        )
-                        .on_click(cx.listener(retry))
-                        .into_any_element(),
-                    );
-                }
-                buttons.push(self.cancel_action("Close", cx));
-                Parts::new(&format!("Copy to {host} failed"), cx)
-                    .body(sheet::inline_error(error))
-                    .foot(None, None, buttons)
+            SeedState::Failed { error, .. } => {
+                let retry = |this: &mut Self, _: &_, _: &mut _, cx: &mut Context<Self>| {
+                    if let ActiveFlow::Seed(m) = &mut this.flow {
+                        let effects = m.apply(SeedEvent::Retry);
+                        this.sync_inputs(cx);
+                        this.dispatch(effects, cx);
+                        cx.notify();
+                    }
+                };
+                let again = sheet::button("transfer-retry", "Try again", sheet::Look::Plain)
+                    .on_click(cx.listener(retry));
+                Parts::new(&format!("Copy to {host} isn't finished"), cx)
+                    .body(sheet::note(
+                        &format!("The project is on {host}, but the last step failed."),
+                        style::muted(),
+                    ))
+                    .foot(
+                        Some(error),
+                        None,
+                        vec![self.cancel_action("Close", cx), again.into_any_element()],
+                    )
             }
             SeedState::Done { dest_path, .. } => Parts::new(&format!("Copied to {host}"), cx)
                 .body(sheet::note(dest_path, style::muted())),
@@ -920,8 +953,8 @@ impl TransferSheet {
                 };
                 let detail = match (f.status, f.untracked) {
                     ('D', _) => "deleted".to_owned(),
-                    (_, true) => format!("new · {}", format_bytes(f.size_bytes)),
-                    _ => format_bytes(f.size_bytes),
+                    (_, true) => format!("new · {}", bytes(f.size_bytes)),
+                    _ => bytes(f.size_bytes),
                 };
                 sheet::line(&f.status.to_string(), color, f.path.clone(), detail)
             })
@@ -989,7 +1022,7 @@ impl TransferSheet {
             let heading = format!(
                 "{} · {}",
                 count(uncommitted, "uncommitted file", "uncommitted files"),
-                format_bytes(preview.total_bytes)
+                bytes(preview.total_bytes)
             );
             let rows = self.file_rows(
                 "transfer-uncommitted-files",
@@ -1167,7 +1200,7 @@ impl TransferSheet {
                 let files = match preview {
                     Load::Loading => vec![sheet::checking("Looking at the files…", cx)],
                     Load::Ready(p) => self.render_files(p, Going::There, cx),
-                    Load::Failed(e) => vec![sheet::inline_error(e).into_any_element()],
+                    Load::Failed(e) => vec![why(e).into_any_element()],
                 };
                 let prompt = div()
                     .debug_selector(|| "transfer-prompt".into())
@@ -1227,9 +1260,7 @@ impl TransferSheet {
                         ),
                         style::muted(),
                     ))
-                    .bodies(
-                        (stale_error.as_deref()).map(|e| sheet::inline_error(e).into_any_element()),
-                    )
+                    .bodies((stale_error.as_deref()).map(|e| why(e).into_any_element()))
                     .body(labelled("Prompt".to_owned(), prompt, None))
                     .body(labelled(
                         "New branch".to_owned(),
@@ -1252,8 +1283,8 @@ impl TransferSheet {
                     format!(
                         "{} ({} / {})",
                         stage.label(&host),
-                        format_bytes(bytes_sent),
-                        format_bytes(total_bytes)
+                        bytes(bytes_sent),
+                        bytes(total_bytes)
                     )
                 } else {
                     stage.label(&host)
@@ -1376,7 +1407,7 @@ impl TransferSheet {
                 let files = match preview {
                     Load::Loading => vec![sheet::checking("Looking at the changes…", cx)],
                     Load::Ready(p) => self.render_files(p, Going::Back, cx),
-                    Load::Failed(e) => vec![sheet::inline_error(e).into_any_element()],
+                    Load::Failed(e) => vec![why(e).into_any_element()],
                 };
                 let working = m.ctx.remote_agent_working.then(|| {
                     sheet::inline_warning(
@@ -1436,8 +1467,8 @@ impl TransferSheet {
                     format!(
                         "{} ({} / {})",
                         stage.label(&host),
-                        format_bytes(bytes_received),
-                        format_bytes(total_bytes)
+                        bytes(bytes_received),
+                        bytes(total_bytes)
                     )
                 } else {
                     stage.label(&host)

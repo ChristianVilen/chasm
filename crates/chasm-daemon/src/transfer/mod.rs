@@ -831,13 +831,14 @@ fn stage_begin(
     }
     let dir = staging_dir(shared);
     ensure_private_dir(&dir).map_err(err_internal)?;
+    let need = manifest.bundle_bytes.saturating_add(FREE_SPACE_HEADROOM);
     if let Some(free) = free_bytes(&dir)
-        && free < manifest.bundle_bytes.saturating_add(FREE_SPACE_HEADROOM)
+        && free < need
     {
         return Err(Rejection::Internal {
             message: format!(
-                "insufficient disk space for transfer {} (need {} bytes, free {free} bytes)",
-                transfer_id.0, manifest.bundle_bytes
+                "insufficient disk space for transfer {} (need {need} bytes, free {free} bytes)",
+                transfer_id.0
             ),
         });
     }

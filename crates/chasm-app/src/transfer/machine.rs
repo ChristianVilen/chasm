@@ -20,6 +20,7 @@ use chasm_protocol::{
 
 use crate::hosts::{HostId, ServerId};
 use crate::remote_launch::{CurrentFiles, LaunchChoice, LaunchPlace};
+use crate::transfer::failure::{Machines, explain};
 use crate::transfer::origin::TransferOrigin;
 
 /// Threshold above which initial transfers show an explicit large-size notice.
@@ -34,22 +35,6 @@ pub(crate) const PUBLISHING_NOTICE: &str =
 pub(crate) const INCOMING_REF_PREFIX: &str = "refs/chasm/incoming/";
 /// Return ref prefix expected by `chasm-daemon` for reverse-return imports.
 pub(crate) const RETURNS_REF_PREFIX: &str = "refs/chasm/returns/";
-
-/// Human-readable byte size formatting.
-pub(crate) fn format_bytes(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-    if bytes >= (GIB as u64) {
-        format!("{:.1} GiB", bytes as f64 / GIB)
-    } else if bytes >= (MIB as u64) {
-        format!("{:.1} MiB", bytes as f64 / MIB)
-    } else if bytes >= (KIB as u64) {
-        format!("{:.1} KiB", bytes as f64 / KIB)
-    } else {
-        format!("{bytes} B")
-    }
-}
 
 /// Whether `bytes` warrants a prominent large-transfer preview notice.
 pub(crate) fn is_large_transfer(bytes: u64) -> bool {
@@ -235,7 +220,8 @@ pub(crate) enum ActionPurpose {
     Import,
     Finalize,
     CreateReview,
-    DeletePairing,
+    /// Drops what a failed or cancelled transfer left; nothing waits for it.
+    Discard,
 }
 
 /// Typed failure surfaced at the runner boundary so state machines never match
@@ -248,6 +234,16 @@ pub(crate) enum TransferFailure {
 }
 
 impl TransferFailure {
+    /// The failure with a plain sentence before its own words. A changed
+    /// preview has a sentence in each flow.
+    pub(crate) fn explained(self, machines: &Machines<'_>) -> Self {
+        match self {
+            Self::Rejected(said) => Self::Rejected(explain(&said, machines)),
+            Self::Transport(said) => Self::Transport(explain(&said, machines)),
+            changed @ Self::PreviewChanged(_) => changed,
+        }
+    }
+
     pub(crate) fn into_message(self) -> String {
         match self {
             Self::PreviewChanged(msg) | Self::Rejected(msg) | Self::Transport(msg) => msg,
@@ -859,13 +855,10 @@ pub(crate) enum SeedPhase {
     /// Running `ReserveAndSetup` against the real registered remote project.
     Finalizing {
         remote_project: ProjectId,
-        manifest: TransferManifest,
+        branch: String,
     },
     /// Confirming the final pairing on the local daemon.
-    ConfirmingLocalPairing {
-        remote_project: ProjectId,
-        manifest: Option<TransferManifest>,
-    },
+    ConfirmingLocalPairing { remote_project: ProjectId },
 }
 
 impl SeedPhase {
@@ -926,14 +919,13 @@ pub(crate) enum SeedState {
         placeholder_project: ProjectId,
         phase: SeedPhase,
     },
+    /// The server has the repository, but `phase`, one of those after that,
+    /// failed.
     Failed {
         repo: LocalGitProject,
         dest_path: String,
         transfer_id: TransferId,
-        stage: SeedStage,
-        remote_project: Option<ProjectId>,
-        pairing_id: Option<String>,
-        manifest: Option<TransferManifest>,
+        phase: SeedPhase,
         error: String,
     },
     Done {
@@ -1015,7 +1007,8 @@ pub(crate) enum SeedEvent {
         op_gen: u64,
         result: Result<RepoPairing, String>,
     },
-    RetryLocalPairing,
+    /// Does the step again that failed after the server had the repository.
+    Retry,
     Cancel,
 }
 
@@ -1075,7 +1068,7 @@ impl SeedMachine {
                     op_gen,
                     result: expect_pairing(result),
                 },
-                ActionPurpose::CreateReview | ActionPurpose::DeletePairing => return Vec::new(),
+                ActionPurpose::CreateReview | ActionPurpose::Discard => return Vec::new(),
             },
             RunnerReply::BundleProgress { op_gen, bytes } => {
                 SeedEvent::UploadProgress { op_gen, bytes }
@@ -1094,7 +1087,7 @@ impl SeedMachine {
         Some(Effect::ActRemote {
             op_gen: self.op_gen,
             server_id: self.ctx.server_id.clone(),
-            purpose: ActionPurpose::DeletePairing,
+            purpose: ActionPurpose::Discard,
             action: Action::Transfer {
                 action: Box::new(TransferAction::DeletePairing { pairing_id }),
             },
@@ -1118,6 +1111,109 @@ impl SeedMachine {
                 origin_url: None,
             }),
         }
+    }
+
+    /// The action of the running phase, one of those after the server has
+    /// the repository.
+    fn run_phase(&self) -> Vec<Effect> {
+        let SeedState::Running {
+            repo,
+            dest_path,
+            transfer_id,
+            phase,
+            ..
+        } = &self.state
+        else {
+            return Vec::new();
+        };
+        match phase {
+            SeedPhase::Finalizing {
+                remote_project,
+                branch,
+            } => vec![Effect::ActRemote {
+                op_gen: self.op_gen,
+                server_id: self.ctx.server_id.clone(),
+                purpose: ActionPurpose::Finalize,
+                action: Action::Transfer {
+                    action: Box::new(TransferAction::ReserveAndSetup {
+                        transfer_id: transfer_id.clone(),
+                        project: remote_project.clone(),
+                        branch: branch.clone(),
+                        trust_setup: false,
+                    }),
+                },
+            }],
+            SeedPhase::ConfirmingLocalPairing { remote_project } => vec![Effect::ActLocal {
+                op_gen: self.op_gen,
+                purpose: ActionPurpose::ConfirmLocalPairing,
+                action: self.local_confirm_pairing_action(
+                    repo.project.clone(),
+                    remote_project.clone(),
+                    dest_path.clone(),
+                ),
+            }],
+            SeedPhase::Transfer { .. } | SeedPhase::RegisteringDestination { .. } => Vec::new(),
+        }
+    }
+
+    /// Shows the form again with why the copy failed, to copy as a transfer
+    /// of its own. `left` is the failed one and its placeholder pairing,
+    /// which the server drops.
+    fn back_to_form(
+        &mut self,
+        repo: LocalGitProject,
+        dest_path: String,
+        left: Option<(TransferId, Option<String>)>,
+        why: String,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if let Some((transfer_id, pairing_id)) = left {
+            effects.extend(self.delete_placeholder_pairing_effect(pairing_id.as_deref()));
+            effects.push(Effect::ActRemote {
+                op_gen: self.op_gen,
+                server_id: self.ctx.server_id.clone(),
+                purpose: ActionPurpose::Discard,
+                action: Action::Transfer {
+                    action: Box::new(TransferAction::Cancel { transfer_id }),
+                },
+            });
+        }
+        self.op_gen += 1;
+        effects.extend(self.inspect(&repo));
+        self.state = SeedState::Confirming {
+            repo,
+            dest_path: String::new(),
+            dest_edited: true,
+            dest_error: None,
+            dest_note: None,
+            preview: Load::Loading,
+            repo_bytes: None,
+            error: None,
+        };
+        effects.extend(self.set_dest(dest_path));
+        if let SeedState::Confirming { error, .. } = &mut self.state {
+            *error = Some(why);
+        }
+        effects
+    }
+
+    /// Asks this machine what copying `repo` moves.
+    fn inspect(&self, repo: &LocalGitProject) -> [Effect; 2] {
+        [
+            Effect::FetchLocal {
+                op_gen: self.op_gen,
+                query: TransferFetch::Preview {
+                    project: repo.project.clone(),
+                    worktree: repo.main_root.clone(),
+                    mode: TransferMode::CommittedOnly {},
+                    base: None,
+                },
+            },
+            Effect::MeasureLocalRepoSize {
+                op_gen: self.op_gen,
+                path: PathBuf::from(&repo.main_root),
+            },
+        ]
     }
 
     /// The folder on the server that `path`, as typed, means, or why it
@@ -1201,13 +1297,11 @@ impl SeedMachine {
                     return Vec::new();
                 };
                 self.op_gen += 1;
-                let query = TransferFetch::Preview {
-                    project: repo.project.clone(),
-                    worktree: repo.main_root.clone(),
-                    mode: TransferMode::CommittedOnly {},
-                    base: None,
-                };
-                let size_path = PathBuf::from(&repo.main_root);
+                let mut effects = Vec::from(self.inspect(&repo));
+                effects.push(Effect::FetchRemoteRoot {
+                    op_gen: self.op_gen,
+                    server_id: self.ctx.server_id.clone(),
+                });
                 self.state = SeedState::Confirming {
                     repo,
                     dest_path: String::new(),
@@ -1218,20 +1312,7 @@ impl SeedMachine {
                     repo_bytes: None,
                     error: None,
                 };
-                vec![
-                    Effect::FetchLocal {
-                        op_gen: self.op_gen,
-                        query,
-                    },
-                    Effect::MeasureLocalRepoSize {
-                        op_gen: self.op_gen,
-                        path: size_path,
-                    },
-                    Effect::FetchRemoteRoot {
-                        op_gen: self.op_gen,
-                        server_id: self.ctx.server_id.clone(),
-                    },
-                ]
+                effects
             }
             SeedEvent::BackToPicker => {
                 self.op_gen += 1;
@@ -1409,17 +1490,13 @@ impl SeedMachine {
                 let (_rec, manifest) = match result {
                     Ok(pair) => pair,
                     Err(error) => {
-                        self.state = SeedState::Failed {
-                            repo,
-                            dest_path,
-                            transfer_id,
-                            stage: SeedStage::PreparingBundle,
-                            remote_project: None,
-                            pairing_id: None,
-                            manifest: None,
-                            error: error.into_message(),
+                        let why = match error {
+                            TransferFailure::PreviewChanged(_) => {
+                                "The project changed meanwhile. Check it, then copy it.".to_owned()
+                            }
+                            other => other.into_message(),
                         };
-                        return Vec::new();
+                        return self.back_to_form(repo, dest_path, None, why);
                     }
                 };
                 if !transfer.mark_staging(manifest) {
@@ -1466,19 +1543,7 @@ impl SeedMachine {
                 };
                 let pairing = match result {
                     Ok(p) => p,
-                    Err(error) => {
-                        self.state = SeedState::Failed {
-                            repo,
-                            dest_path,
-                            transfer_id,
-                            stage: SeedStage::RegisteringDestination,
-                            remote_project: None,
-                            pairing_id: None,
-                            manifest: transfer.take_manifest(),
-                            error,
-                        };
-                        return Vec::new();
-                    }
+                    Err(error) => return self.back_to_form(repo, dest_path, None, error),
                 };
                 self.op_gen += 1;
                 let pairing_id = pairing.pairing_id;
@@ -1524,18 +1589,8 @@ impl SeedMachine {
                     return Vec::new();
                 };
                 if let Err(error) = result {
-                    let cleanup = self.delete_placeholder_pairing_effect(pairing_id.as_deref());
-                    self.state = SeedState::Failed {
-                        repo,
-                        dest_path,
-                        transfer_id,
-                        stage: SeedStage::StagingRemote,
-                        remote_project: None,
-                        pairing_id: None,
-                        manifest: transfer.take_manifest(),
-                        error,
-                    };
-                    return cleanup.into_iter().collect();
+                    let left = Some((transfer_id, pairing_id));
+                    return self.back_to_form(repo, dest_path, left, error);
                 }
                 self.op_gen += 1;
                 let Some(effect) =
@@ -1587,18 +1642,8 @@ impl SeedMachine {
                     return Vec::new();
                 };
                 if let Err(error) = result {
-                    let cleanup = self.delete_placeholder_pairing_effect(pairing_id.as_deref());
-                    self.state = SeedState::Failed {
-                        repo,
-                        dest_path,
-                        transfer_id,
-                        stage: SeedStage::Uploading,
-                        remote_project: None,
-                        pairing_id: None,
-                        manifest: transfer.take_manifest(),
-                        error,
-                    };
-                    return cleanup.into_iter().collect();
+                    let left = Some((transfer_id, pairing_id));
+                    return self.back_to_form(repo, dest_path, left, error);
                 }
                 self.op_gen += 1;
                 let Some(effect) = transfer.advance_to_importing(
@@ -1639,25 +1684,14 @@ impl SeedMachine {
                 else {
                     return Vec::new();
                 };
-                let manifest = transfer.take_manifest();
                 let rec = match result {
                     Ok(rec) => rec,
                     Err(error) => {
-                        let cleanup = self.delete_placeholder_pairing_effect(pairing_id.as_deref());
-                        self.state = SeedState::Failed {
-                            repo,
-                            dest_path,
-                            transfer_id,
-                            stage: SeedStage::Importing,
-                            remote_project: None,
-                            pairing_id: None,
-                            manifest,
-                            error,
-                        };
-                        return cleanup.into_iter().collect();
+                        let left = Some((transfer_id, pairing_id));
+                        return self.back_to_form(repo, dest_path, left, error);
                     }
                 };
-                let Some(manifest) = manifest else {
+                let Some(manifest) = transfer.take_manifest() else {
                     return Vec::new();
                 };
                 let remote_project = rec.project_id;
@@ -1680,26 +1714,14 @@ impl SeedMachine {
                 self.state = SeedState::Running {
                     repo,
                     dest_path,
-                    transfer_id: transfer_id.clone(),
+                    transfer_id,
                     placeholder_project,
                     phase: SeedPhase::Finalizing {
-                        remote_project: remote_project.clone(),
-                        manifest,
+                        remote_project,
+                        branch,
                     },
                 };
-                vec![Effect::ActRemote {
-                    op_gen: self.op_gen,
-                    server_id: self.ctx.server_id.clone(),
-                    purpose: ActionPurpose::Finalize,
-                    action: Action::Transfer {
-                        action: Box::new(TransferAction::ReserveAndSetup {
-                            transfer_id,
-                            project: remote_project,
-                            branch,
-                            trust_setup: false,
-                        }),
-                    },
-                }]
+                self.run_phase()
             }
             SeedEvent::Finalized { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -1710,13 +1732,12 @@ impl SeedMachine {
                     dest_path,
                     transfer_id,
                     placeholder_project,
-                    phase:
-                        SeedPhase::Finalizing {
-                            remote_project,
-                            manifest,
-                        },
+                    phase,
                 } = self.state.clone()
                 else {
+                    return Vec::new();
+                };
+                let SeedPhase::Finalizing { remote_project, .. } = &phase else {
                     return Vec::new();
                 };
                 if let Err(error) = result {
@@ -1724,35 +1745,22 @@ impl SeedMachine {
                         repo,
                         dest_path,
                         transfer_id,
-                        stage: SeedStage::Finalizing,
-                        remote_project: Some(remote_project),
-                        pairing_id: None,
-                        manifest: Some(manifest),
+                        phase,
                         error,
                     };
                     return Vec::new();
                 }
                 self.op_gen += 1;
-                let pairing = self.local_confirm_pairing_action(
-                    repo.project.clone(),
-                    remote_project.clone(),
-                    dest_path.clone(),
-                );
                 self.state = SeedState::Running {
                     repo,
                     dest_path,
                     transfer_id,
                     placeholder_project,
                     phase: SeedPhase::ConfirmingLocalPairing {
-                        remote_project,
-                        manifest: Some(manifest),
+                        remote_project: remote_project.clone(),
                     },
                 };
-                vec![Effect::ActLocal {
-                    op_gen: self.op_gen,
-                    purpose: ActionPurpose::ConfirmLocalPairing,
-                    action: pairing,
-                }]
+                self.run_phase()
             }
             SeedEvent::LocalPairingConfirmed { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -1762,30 +1770,19 @@ impl SeedMachine {
                     repo,
                     dest_path,
                     transfer_id,
-                    phase:
-                        SeedPhase::ConfirmingLocalPairing {
-                            remote_project,
-                            manifest,
-                        },
+                    phase: SeedPhase::ConfirmingLocalPairing { remote_project },
                     ..
                 } = self.state.clone()
                 else {
                     return Vec::new();
                 };
-                if let Err(err) = result {
+                if let Err(error) = result {
                     self.state = SeedState::Failed {
                         repo,
                         dest_path,
                         transfer_id,
-                        stage: SeedStage::ConfirmingLocalPairing,
-                        remote_project: Some(remote_project),
-                        pairing_id: None,
-                        manifest,
-                        error: format!(
-                            "Copied repository to {}, but saving the pairing on {} failed: {err}",
-                            self.ctx.host_name,
-                            crate::hosts::local_name_in_text()
-                        ),
+                        phase: SeedPhase::ConfirmingLocalPairing { remote_project },
+                        error,
                     };
                     return Vec::new();
                 }
@@ -1811,86 +1808,50 @@ impl SeedMachine {
                 }
                 effects
             }
-            SeedEvent::RetryLocalPairing => {
+            SeedEvent::Retry => {
                 let SeedState::Failed {
                     repo,
                     dest_path,
                     transfer_id,
-                    stage: SeedStage::ConfirmingLocalPairing,
-                    remote_project: Some(remote_project),
-                    manifest,
+                    phase,
                     ..
                 } = self.state.clone()
                 else {
                     return Vec::new();
                 };
                 self.op_gen += 1;
-                let placeholder_project = seed_placeholder_project(&transfer_id);
-                let pairing = self.local_confirm_pairing_action(
-                    repo.project.clone(),
-                    remote_project.clone(),
-                    dest_path.clone(),
-                );
                 self.state = SeedState::Running {
                     repo,
                     dest_path,
+                    placeholder_project: seed_placeholder_project(&transfer_id),
                     transfer_id,
-                    placeholder_project,
-                    phase: SeedPhase::ConfirmingLocalPairing {
-                        remote_project,
-                        manifest,
-                    },
+                    phase,
                 };
-                vec![Effect::ActLocal {
-                    op_gen: self.op_gen,
-                    purpose: ActionPurpose::ConfirmLocalPairing,
-                    action: pairing,
-                }]
+                self.run_phase()
             }
             SeedEvent::Cancel => {
                 self.op_gen += 1;
                 let mut effects = Vec::new();
-                match &self.state {
-                    SeedState::Running {
-                        transfer_id, phase, ..
-                    } => {
-                        if let SeedPhase::Transfer { pairing_id, .. } = phase {
-                            if let Some(del) =
-                                self.delete_placeholder_pairing_effect(pairing_id.as_deref())
-                            {
-                                effects.push(del);
-                            }
-                            effects.push(Effect::CancelTransfer {
-                                host: HostId::Remote(self.ctx.server_id.clone()),
-                                transfer_id: transfer_id.clone(),
-                            });
-                        } else if matches!(phase, SeedPhase::RegisteringDestination { .. }) {
-                            effects.push(Effect::CancelTransfer {
-                                host: HostId::Remote(self.ctx.server_id.clone()),
-                                transfer_id: transfer_id.clone(),
-                            });
-                        }
-                    }
-                    SeedState::Failed {
-                        transfer_id,
-                        remote_project,
-                        pairing_id,
-                        ..
-                    } => {
-                        if remote_project.is_none()
-                            && let Some(del) =
-                                self.delete_placeholder_pairing_effect(pairing_id.as_deref())
+                if let SeedState::Running {
+                    transfer_id, phase, ..
+                } = &self.state
+                {
+                    if let SeedPhase::Transfer { pairing_id, .. } = phase {
+                        if let Some(del) =
+                            self.delete_placeholder_pairing_effect(pairing_id.as_deref())
                         {
                             effects.push(del);
                         }
-                        if remote_project.is_none() {
-                            effects.push(Effect::CancelTransfer {
-                                host: HostId::Remote(self.ctx.server_id.clone()),
-                                transfer_id: transfer_id.clone(),
-                            });
-                        }
+                        effects.push(Effect::CancelTransfer {
+                            host: HostId::Remote(self.ctx.server_id.clone()),
+                            transfer_id: transfer_id.clone(),
+                        });
+                    } else if matches!(phase, SeedPhase::RegisteringDestination { .. }) {
+                        effects.push(Effect::CancelTransfer {
+                            host: HostId::Remote(self.ctx.server_id.clone()),
+                            transfer_id: transfer_id.clone(),
+                        });
                     }
-                    _ => {}
                 }
                 effects.push(Effect::Close);
                 effects
@@ -2165,7 +2126,7 @@ impl UseCurrentFilesMachine {
                 ActionPurpose::ConfirmRemotePairing
                 | ActionPurpose::Finalize
                 | ActionPurpose::CreateReview
-                | ActionPurpose::DeletePairing => return Vec::new(),
+                | ActionPurpose::Discard => return Vec::new(),
             },
             RunnerReply::BundleProgress { op_gen, bytes } => {
                 UseCurrentFilesEvent::UploadProgress { op_gen, bytes }
@@ -2639,8 +2600,8 @@ impl UseCurrentFilesMachine {
                     if let UseCurrentFilesState::Previewing { error, .. } = &mut self.state {
                         *error = Some(format!(
                             "Files ({}) exceed the {} transfer limit.",
-                            format_bytes(preview.total_bytes),
-                            format_bytes(MAX_TRANSFER_BUNDLE_BYTES)
+                            crate::fmt::bytes(preview.total_bytes),
+                            crate::fmt::bytes(MAX_TRANSFER_BUNDLE_BYTES)
                         ));
                     }
                     return Vec::new();
@@ -3259,7 +3220,7 @@ impl BringBackMachine {
                 ActionPurpose::ConfirmLocalPairing
                 | ActionPurpose::ConfirmRemotePairing
                 | ActionPurpose::Finalize
-                | ActionPurpose::DeletePairing => return Vec::new(),
+                | ActionPurpose::Discard => return Vec::new(),
             },
             RunnerReply::BundleProgress { op_gen, bytes } => {
                 BringBackEvent::DownloadProgress { op_gen, bytes }

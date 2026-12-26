@@ -1009,7 +1009,7 @@ pub(crate) fn remote_attachment_summary(
         chasm_model::Attachment::Text { lines, bytes, .. } => (
             format!(
                 "Large paste unavailable ({lines} lines, {})",
-                crate::transfer::machine::format_bytes(*bytes)
+                crate::fmt::bytes(*bytes)
             ),
             None,
         ),
@@ -1025,10 +1025,7 @@ pub(crate) fn remote_attachment_summary(
                 .filter(|s| !s.is_empty())
                 .unwrap_or(path);
             (
-                format!(
-                    "{kind} unavailable ({base}, {})",
-                    crate::transfer::machine::format_bytes(*bytes)
-                ),
+                format!("{kind} unavailable ({base}, {})", crate::fmt::bytes(*bytes)),
                 Some(path.clone()),
             )
         }

@@ -14,7 +14,7 @@ use super::machine::{
     ActionOutcome, ActionPurpose, BringBackContext, BringBackEvent, BringBackMachine,
     BringBackState, Effect, INCOMING_REF_PREFIX, LARGE_TRANSFER_BYTES, LocalGitProject,
     PUBLISHING_NOTICE, PairingStatus, RETURNS_REF_PREFIX, RunnerReply, SeedContext, SeedEvent,
-    SeedMachine, SeedStage, SeedState, TransferFailure, UseCurrentFilesContext,
+    SeedMachine, SeedPhase, SeedStage, SeedState, TransferFailure, UseCurrentFilesContext,
     UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer,
     new_project_root, seed_placeholder_project, unique_branch_name, validate_destination_branch,
 };
@@ -610,14 +610,13 @@ fn seed_lists_local_projects_with_full_paths_and_never_preselects() {
     assert!(matches!(
         &m.state,
         SeedState::Failed {
-            stage: SeedStage::ConfirmingLocalPairing,
-            remote_project: Some(p),
+            phase: SeedPhase::ConfirmingLocalPairing { remote_project: p },
             error,
             ..
         } if p.0 == "p-remote-real" && error.contains("local daemon busy")
     ));
 
-    let retry_effects = m.apply(SeedEvent::RetryLocalPairing);
+    let retry_effects = m.apply(SeedEvent::Retry);
     assert!(matches!(
         retry_effects.as_slice(),
         [Effect::ActLocal {
@@ -1717,6 +1716,110 @@ fn seed_sheet_fills_its_field_with_the_suggestion_until_edited(cx: &mut gpui::Te
     assert_eq!(suggest(cx, "/home/dev"), edited);
 }
 
+/// A copy that fails goes back to its form with the reason and the folder,
+/// drops what it left on the server, and goes again as another transfer.
+/// One the server has already only does the failed step again.
+#[gpui::test]
+fn a_failed_copy_can_be_tried_again_or_closed(cx: &mut gpui::TestAppContext) {
+    let mut m = seed_confirming();
+    m.apply(SeedEvent::SetDestPath("/srv/code/mine".into()));
+    let start = |m: &mut SeedMachine, id: &str| {
+        let op_gen = m.op_gen;
+        m.apply(SeedEvent::PreviewReady {
+            op_gen,
+            result: Ok(sample_preview("h1", TransferMode::CommittedOnly {}, 0)),
+        });
+        m.apply(SeedEvent::Confirm {
+            transfer_id: TransferId(id.into()),
+        });
+        let op_gen = m.op_gen;
+        m.apply(SeedEvent::BundlePrepared {
+            op_gen,
+            result: Ok((
+                Box::new(sample_record(id, "p-a", None)),
+                sample_manifest(id, "tip1", "h1", 64),
+            )),
+        });
+        let op_gen = m.op_gen;
+        m.apply(SeedEvent::RemotePairingConfirmed {
+            op_gen,
+            result: Ok(paired()),
+        });
+    };
+    start(&mut m, "tr-1");
+    let op_gen = m.op_gen;
+    let effects = m.apply(SeedEvent::StageBegan {
+        op_gen,
+        result: Err("There isn't enough space on build.".into()),
+    });
+    assert_eq!(dest(&m).0, "/srv/code/mine");
+    assert!(matches!(
+        &m.state,
+        SeedState::Confirming { error: Some(e), .. } if e.contains("enough space")
+    ));
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::ActRemote { action: Action::Transfer { action }, .. }
+            if matches!(action.as_ref(), TransferAction::Cancel { transfer_id } if transfer_id.0 == "tr-1")
+    )));
+
+    start(&mut m, "tr-2");
+    for step in 0..3 {
+        let op_gen = m.op_gen;
+        let record = Box::new(sample_record("tr-2", "p-remote", Some("/srv/code/mine")));
+        m.apply(match step {
+            0 => SeedEvent::StageBegan {
+                op_gen,
+                result: Ok(()),
+            },
+            1 => SeedEvent::UploadFinished {
+                op_gen,
+                result: Ok(()),
+            },
+            _ => SeedEvent::Imported {
+                op_gen,
+                result: Ok(record),
+            },
+        });
+    }
+    let op_gen = m.op_gen;
+    m.apply(SeedEvent::Finalized {
+        op_gen,
+        result: Err("The copy didn't work.\nbusy".into()),
+    });
+    let effects = m.clone().apply(SeedEvent::Retry);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::ActRemote { purpose: ActionPurpose::Finalize, action: Action::Transfer { action }, .. }]
+            if matches!(action.as_ref(), TransferAction::ReserveAndSetup { transfer_id, .. } if transfer_id.0 == "tr-2")
+    ));
+
+    // Without a field to type in, Esc still closes the sheet.
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        chasm_editor::init(cx);
+        super::sheet::init(cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::TransferSheet::new_seed(seed_ctx(), dir.path().to_path_buf(), window, cx)
+    });
+    let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let closed_c = closed.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &super::TransferSheetEvent, _| {
+            if matches!(event, super::TransferSheetEvent::Close) {
+                closed_c.set(true);
+            }
+        })
+    });
+    view.update(cx, |sheet, cx| sheet.with_seed(|seed| *seed = m, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(closed.get());
+}
+
 fn paired() -> RepoPairing {
     RepoPairing {
         pairing_id: "pair-1".into(),
@@ -1953,7 +2056,7 @@ fn handle_reply_routes_only_matching_action_purpose() {
     // Wrong purpose (e.g. DeletePairing or ConfirmLocalPairing) is ignored.
     let ignored = seed.handle_reply(RunnerReply::ActionCompleted {
         op_gen,
-        purpose: ActionPurpose::DeletePairing,
+        purpose: ActionPurpose::Discard,
         result: Ok(ActionOutcome::Empty),
     });
     assert!(ignored.is_empty());
@@ -2027,10 +2130,10 @@ fn ordinary_send_cancel_preserves_existing_pairings() {
     assert!(!effects.iter().any(|e| matches!(
         e,
         Effect::ActLocal {
-            purpose: ActionPurpose::DeletePairing,
+            purpose: ActionPurpose::Discard,
             ..
         } | Effect::ActRemote {
-            purpose: ActionPurpose::DeletePairing,
+            purpose: ActionPurpose::Discard,
             ..
         }
     )));
