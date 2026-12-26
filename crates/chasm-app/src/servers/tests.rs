@@ -41,6 +41,11 @@ fn base_preflight(dest: &str, installation: InstallationStatus) -> Preflight {
         systemd_user: CheckResult::Ok,
         linger: CheckResult::Ok,
         git: CheckResult::Ok,
+        versions: Versions {
+            libc: "glibc 2.35".into(),
+            python: "Python 3.10.12".into(),
+            git: "git version 2.36.0".into(),
+        },
     }
 }
 
@@ -368,6 +373,161 @@ fn preflight_blocks_when_linger_disabled_or_git_missing() {
         }
         other => panic!("expected PreflightBlocked, got {other:?}"),
     }
+}
+
+/// The phase setup reaches with what preflight found, and that it asked
+/// for nothing to be done.
+fn phase_after(pf: Preflight) -> SetupPhase {
+    let mut machine = SetupMachine::new("stable");
+    machine.transition(SetupEvent::Connect {
+        destination: pf.destination.clone(),
+    });
+    assert!(
+        machine
+            .transition(SetupEvent::PreflightDone(Ok(pf)))
+            .is_empty()
+    );
+    machine.phase
+}
+
+#[test]
+fn requirements_a_server_lacks_are_told_before_an_install() {
+    let lacking = |libc: &str, python: &str, git: &str| {
+        let mut pf = base_preflight("dev@build", InstallationStatus::Missing);
+        pf.versions = Versions {
+            libc: libc.into(),
+            python: python.into(),
+            git: git.into(),
+        };
+        match phase_after(pf) {
+            SetupPhase::PreflightBlocked { error, .. } => {
+                assert!(error.retryable);
+                Some((error.message, error.output.unwrap()))
+            }
+            SetupPhase::ConfirmInstall { .. } => None,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let (glibc, python, git) = ("glibc 2.35", "Python 3.8.0", "git version 2.36.0");
+    for (libc, python, git) in [
+        (glibc, python, git),
+        (
+            "glibc 2.41",
+            "Python 3.13.1",
+            "git version 2.51.0.windows.1",
+        ),
+        ("ldd (Ubuntu GLIBC 2.35-0ubuntu3.8) 2.35", python, git),
+        // What a server doesn't tell doesn't hold it back.
+        ("", "", ""),
+        ("sh: 1: ldd: not found", python, git),
+    ] {
+        assert_eq!(lacking(libc, python, git), None);
+    }
+
+    let told = |message: &str, output: &str| Some((message.to_owned(), output.to_owned()));
+    assert_eq!(
+        lacking("glibc 2.31", python, git),
+        told(
+            "build has glibc 2.31, but Chasm needs 2.35 or later.",
+            "glibc 2.31"
+        )
+    );
+    assert_eq!(
+        lacking("musl libc (x86_64)", python, git),
+        told(
+            "build uses musl instead of glibc. Chasm needs glibc 2.35 or later.",
+            "musl libc (x86_64)"
+        )
+    );
+    assert_eq!(
+        lacking(glibc, "Python 3.6.8", git),
+        told(
+            "build has Python 3.6, but Chasm needs 3.8 or later.",
+            "Python 3.6.8"
+        )
+    );
+    // All at once, so that one retry is enough.
+    assert_eq!(
+        lacking(glibc, "sh: 1: python3: not found", "git version 2.34.1"),
+        told(
+            "Python 3 isn't installed on build. Chasm needs Python 3.8 or later. \
+             build has Git 2.34, but Chasm needs 2.36 or later.",
+            "sh: 1: python3: not found\ngit version 2.34.1"
+        )
+    );
+}
+
+#[test]
+fn requirements_hold_back_an_update_but_not_a_server_in_use() {
+    let old = Versions {
+        libc: "glibc 2.35".into(),
+        python: "sh: 1: python3: not found".into(),
+        git: "git version 2.34.1".into(),
+    };
+    let current = chasm_protocol::PROTOCOL;
+    let mut pf = base_preflight(
+        "build",
+        InstallationStatus::ProtocolMismatch(Box::new(status(current - 1, "store-1"))),
+    );
+    pf.versions = old.clone();
+    match phase_after(pf) {
+        SetupPhase::PreflightBlocked { error, .. } => assert_eq!(
+            error.message,
+            "Python 3 isn't installed on build. Chasm needs Python 3.8 or later."
+        ),
+        other => panic!("expected PreflightBlocked, got {other:?}"),
+    }
+
+    let running = InstallationStatus::Compatible(Box::new(status(current, "store-1")));
+    let mut pf = base_preflight("build", running);
+    pf.versions = old;
+    assert_eq!(pf.blocking_issue(), None);
+}
+
+/// The script runs in whatever `sh` a server has and reports what its
+/// tools print, or that they are missing.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_preflight_script_reports_what_the_tools_print() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["uname", "head", "tr", "id"] {
+        let found = ["/usr/bin", "/bin"]
+            .map(|bin| std::path::Path::new(bin).join(name))
+            .into_iter()
+            .find(|path| path.exists())
+            .unwrap();
+        std::os::unix::fs::symlink(found, dir.path().join(name)).unwrap();
+    }
+    let tool = |name: &str, script: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    tool("getconf", "echo unknown variable >&2; exit 1");
+    tool(
+        "ldd",
+        "echo 'musl libc (x86_64)' >&2; echo 'Version 1.2.5' >&2; exit 1",
+    );
+    tool("git", "echo git version 2.34.1");
+    let output = chasm_core::spawn::output(
+        std::process::Command::new("/bin/sh")
+            .args(["-c", super::ssh::PREFLIGHT_SCRIPT, "--", "stable"])
+            .env("PATH", dir.path())
+            .env("HOME", dir.path()),
+    )
+    .unwrap();
+    assert!(output.status.success());
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let value = |key: &str| {
+        (printed.lines())
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .unwrap_or_else(|| panic!("no {key} in {printed}"))
+    };
+    assert_eq!(value("libc_version"), "musl libc (x86_64)");
+    assert!(value("python_version").contains("not found"), "{printed}");
+    assert_eq!(value("git_version"), "git version 2.34.1");
 }
 
 #[test]

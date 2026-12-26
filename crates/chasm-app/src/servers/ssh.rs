@@ -14,13 +14,13 @@ use chasm_update::version::Build;
 
 use super::types::{
     CheckResult, InstallReceipt, InstallationStatus, Preflight, ServerRunner, SetupError,
-    SetupTarget, VerifiedServer, classify_protocol_skew, may_uninstall,
+    SetupTarget, VerifiedServer, Versions, classify_protocol_skew, may_uninstall,
 };
 use super::{INSTALL_TIMEOUT, MAX_CMD_OUTPUT, PREFLIGHT_TIMEOUT};
 
 /// Constant remote preflight probe script invoked via `sh -c <SCRIPT> -- <channel>`.
 /// All inputs arrive via positional parameters; no shell interpolation is used.
-const PREFLIGHT_SCRIPT: &str = r#"
+pub(super) const PREFLIGHT_SCRIPT: &str = r#"
 ch="$1"
 name="chasm"
 if [ "$ch" != "stable" ]; then name="chasm-$ch"; fi
@@ -43,6 +43,13 @@ if command -v loginctl >/dev/null 2>&1; then
   printf 'linger=%s\n' "$linger"
 else
   printf 'linger=unknown\n'
+fi
+# macOS answers for a missing python3 or git with an install dialog.
+if [ "$(uname -s 2>/dev/null)" = Linux ]; then
+  libc="$(getconf GNU_LIBC_VERSION 2>/dev/null)" || libc="$(ldd --version 2>&1 | head -n 1)"
+  printf 'libc_version=%s\n' "$libc"
+  printf 'python_version=%s\n' "$(python3 --version 2>&1 | head -n 1)"
+  printf 'git_version=%s\n' "$(git --version 2>&1 | head -n 1)"
 fi
 "#;
 
@@ -174,6 +181,7 @@ impl ServerRunner for SshServerRunner {
             detail: "not checked".into(),
         };
 
+        let mut versions = Versions::default();
         for line in stdout.lines() {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
@@ -183,6 +191,9 @@ impl ServerRunner for SshServerRunner {
                 "os" => os = v.to_owned(),
                 "arch" => arch = v.to_owned(),
                 "bin" if !v.is_empty() => bin = Some(v.to_owned()),
+                "libc_version" => versions.libc = v.to_owned(),
+                "python_version" => versions.python = v.to_owned(),
+                "git_version" => versions.git = v.to_owned(),
                 "git" => {
                     git = if v == "ok" {
                         CheckResult::Ok
@@ -285,6 +296,7 @@ impl ServerRunner for SshServerRunner {
             systemd_user,
             linger,
             git,
+            versions,
         })
     }
 

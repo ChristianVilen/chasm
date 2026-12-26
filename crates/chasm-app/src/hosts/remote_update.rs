@@ -795,6 +795,7 @@ mod tests {
                 systemd_user: CheckResult::Ok,
                 linger: CheckResult::Ok,
                 git: CheckResult::Ok,
+                versions: Default::default(),
             })
         }
 

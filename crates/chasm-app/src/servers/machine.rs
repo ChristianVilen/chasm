@@ -453,7 +453,7 @@ impl SetupMachine {
         if let Some(issue) = pf.blocking_issue() {
             self.phase = SetupPhase::PreflightBlocked {
                 target,
-                error: SetupError::new(issue),
+                error: issue,
                 manual_open: false,
             };
             return Vec::new();

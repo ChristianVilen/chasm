@@ -100,37 +100,140 @@ pub struct Preflight {
     pub systemd_user: CheckResult,
     pub linger: CheckResult,
     pub git: CheckResult,
+    pub versions: Versions,
+}
+
+/// What the server's own tools print of their versions, as they print it:
+/// an error where one is missing. Empty where nothing was asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Versions {
+    pub libc: String,
+    pub python: String,
+    pub git: String,
+}
+
+/// What the published server binaries are built against.
+const MIN_GLIBC: (u32, u32) = (2, 35);
+/// What `scripts/install-linux` runs on.
+const MIN_PYTHON: (u32, u32) = (3, 8);
+/// The first with `git worktree list --porcelain -z`, without which chasmd
+/// can't open a repository.
+const MIN_GIT: (u32, u32) = (2, 36);
+
+/// The first `major.minor` in `line`, as in `git version 2.34.1`.
+fn version_in(line: &str) -> Option<(u32, u32)> {
+    line.split_whitespace().find_map(|word| {
+        let (major, rest) = word.split_once('.')?;
+        let digits = rest.find(|c: char| !c.is_ascii_digit());
+        let minor = &rest[..digits.unwrap_or(rest.len())];
+        Some((major.parse().ok()?, minor.parse().ok()?))
+    })
+}
+
+impl Versions {
+    /// What `host` lacks to have Chasm installed, or updated if
+    /// `is_update`: all of it at once, with what the server printed. A
+    /// version it doesn't tell is let through.
+    fn missing(&self, host: &str, is_update: bool) -> Option<SetupError> {
+        let mut lacks = Vec::new();
+        let mut printed = Vec::new();
+        let mut check = |line: &str,
+                         (major, minor): (u32, u32),
+                         name: &str,
+                         absent: Option<String>| {
+            let why = match version_in(line) {
+                Some(found) if found >= (major, minor) => return,
+                Some((a, b)) => {
+                    format!("{host} has {name} {a}.{b}, but Chasm needs {major}.{minor} or later.")
+                }
+                None => match absent {
+                    Some(absent) => {
+                        format!("{absent} Chasm needs {name} {major}.{minor} or later.")
+                    }
+                    None => return,
+                },
+            };
+            lacks.push(why);
+            printed.push(line.to_owned());
+        };
+        let musl = self.libc.contains("musl");
+        check(
+            &self.libc,
+            MIN_GLIBC,
+            "glibc",
+            musl.then(|| format!("{host} uses musl instead of glibc.")),
+        );
+        check(
+            &self.python,
+            MIN_PYTHON,
+            "Python",
+            (!self.python.is_empty()).then(|| format!("Python 3 isn't installed on {host}.")),
+        );
+        // An installed Chasm does without a newer Git as well as before.
+        if !is_update {
+            let absent = self.git.contains("not found");
+            check(
+                &self.git,
+                MIN_GIT,
+                "Git",
+                absent.then(|| format!("Git isn't installed on {host}.")),
+            );
+        }
+        (!lacks.is_empty())
+            .then(|| SetupError::new(lacks.join(" ")).with_output(&printed.join("\n")))
+    }
 }
 
 impl Preflight {
     /// Returns the first blocking preflight issue with a concrete impact
     /// message, if any.
-    pub fn blocking_issue(&self) -> Option<String> {
+    pub fn blocking_issue(&self) -> Option<SetupError> {
         let host = host_label(&self.destination);
         if let Some(platform) = &self.platform
             && !platform.starts_with("linux-")
         {
-            return Some(format!(
+            return Some(SetupError::new(format!(
                 "Guided setup supports Linux hosts; {host} reports {platform}."
-            ));
+            )));
+        }
+        if let Some(is_update) = self.installs()
+            && let Some(missing) = self.versions.missing(host, is_update)
+        {
+            return Some(missing);
         }
         if let CheckResult::Failed { detail } = &self.systemd_user {
-            return Some(format!(
+            return Some(SetupError::new(format!(
                 "Agents would stop when you disconnect because systemd user services aren't available on {host} ({detail})."
-            ));
+            )));
         }
         if let CheckResult::Failed { .. } = &self.linger {
-            return Some(format!(
+            return Some(SetupError::new(format!(
                 "Agents would stop when you disconnect. Set up background execution on {host} (loginctl enable-linger {}).",
                 self.account
-            ));
+            )));
         }
         if let CheckResult::Failed { .. } = &self.git {
-            return Some(format!(
+            return Some(SetupError::new(format!(
                 "Git isn't installed on {host}. Install git on {host}, then retry."
-            ));
+            )));
         }
         None
+    }
+
+    /// Whether setup goes on to install Chasm on the server
+    /// (`Some(false)`) or update it (`Some(true)`).
+    fn installs(&self) -> Option<bool> {
+        match &self.installation {
+            InstallationStatus::Missing => Some(false),
+            InstallationStatus::Compatible(status)
+            | InstallationStatus::ProtocolMismatch(status)
+                if classify_protocol_skew(status) == Some(SkewKind::ServerOlder)
+                    && may_push_headless(status) =>
+            {
+                Some(true)
+            }
+            _ => None,
+        }
     }
 }
 

@@ -9,8 +9,9 @@ The examples use a server called `build-box`. Chasm calls your own computer **Th
 
 ## What a server needs
 
-- Linux on x86-64 or arm64, with glibc 2.35 or later (Ubuntu 22.04 or newer, for example).
-- Git 2.36 or later, and Python 3 for the installer.
+- Linux on x86-64 or arm64, with glibc 2.35 or later, as in Ubuntu 22.04 or Debian 12. Alpine and others that use musl don't work.
+- Git 2.36 or later. Ubuntu 22.04 comes with 2.34, so install a newer one there first, for example from the `ppa:git-core/ppa` repository.
+- Python 3.8 or later, for the installer.
 - systemd user services, with lingering on for your account so that agents outlive your login. To turn it on, run this on the server:
 
   ```sh
@@ -18,6 +19,8 @@ The examples use a server called `build-box`. Chasm calls your own computer **Th
   ```
 
 - SSH login with a key. Chasm uses your computer's `ssh` and its config, and never asks for a password or a key's passphrase. If your key has a passphrase, unlock it with `ssh-add` first.
+
+Chasm checks these before it installs anything, and says what is missing.
 
 Connect once with `ssh build-box` in a terminal before adding a server you've never used, so that you can check and accept its host key.
 
@@ -31,7 +34,7 @@ Chasm is installed for your account only, in `~/.local/lib/chasm`, and runs as a
 
 ### If it can't be added
 
-The dialog says what is wrong, with SSH's own output below and a command to copy where one helps. Fix the cause and click **Retry**.
+The dialog says what is wrong, with what SSH or the server printed below and a command to copy where one helps. Fix the cause and click **Retry**.
 
 | Problem | What to do |
 | --- | --- |
@@ -40,6 +43,7 @@ The dialog says what is wrong, with SSH's own output below and a command to copy
 | The server didn't accept your SSH key | Unlock the key with `ssh-add`, or add its public half to `~/.ssh/authorized_keys` on the server. |
 | The server only accepts a password | Turn on key login on the server. |
 | The server can't be reached | Check the address, your network or VPN, and that the server is on. |
+| glibc, Python or Git is missing or too old | Install or upgrade it on the server. For glibc, that means a newer release of its Linux distribution. |
 | Agents would stop when you disconnect | Turn on lingering with the command above. If systemd user services aren't available, the server can't be used. |
 | Chasm's background service isn't running | Run `systemctl --user start chasmd.service` on the server. |
 
