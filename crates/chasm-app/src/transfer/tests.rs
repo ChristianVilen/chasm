@@ -1631,6 +1631,97 @@ fn seed_sheet_fills_its_field_with_the_suggestion_until_edited(cx: &mut gpui::Te
     assert_eq!(suggest(cx, "/home/dev"), edited);
 }
 
+/// The sheet before sending files from a chat with nothing typed: a click
+/// in the prompt's box types there, and Tab goes between the fields.
+#[gpui::test]
+fn use_current_files_sheet_takes_a_prompt(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        chasm_editor::init(cx);
+        super::sheet::init(cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let ctx = launch_ctx(None, "");
+        super::TransferSheet::new_use_current_files(ctx, dir.path().to_path_buf(), window, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(1400.)));
+    view.update(cx, |sheet, cx| {
+        sheet.with_use_current_files(
+            |m| {
+                let op_gen = m.op_gen;
+                m.apply(UseCurrentFilesEvent::PairingsLoaded {
+                    op_gen,
+                    result: Ok(vec![RepoPairing {
+                        pairing_id: "pair-1".into(),
+                        source_store_id: "store-local".into(),
+                        source_project_id: ProjectId("p-local".into()),
+                        dest_store_id: "store-remote".into(),
+                        dest_channel: "stable".into(),
+                        dest_project_id: ProjectId("r1".into()),
+                        dest_main_root: "/srv/r1".into(),
+                        dest_common_git_dir: None,
+                        origin_url: None,
+                        created_at_ms: 1,
+                        updated_at_ms: 1,
+                    }]),
+                });
+                let op_gen = m.op_gen;
+                m.apply(UseCurrentFilesEvent::PreviewReady {
+                    op_gen,
+                    result: Ok(sample_preview("h1", TransferMode::WorkingTree {}, 100)),
+                });
+                m.apply(UseCurrentFilesEvent::RemoteBranchesReady {
+                    op_gen,
+                    result: Ok(vec!["main".into()]),
+                });
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let fields = |cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |sheet, cx| {
+            let (mut prompt, mut sendable) = (String::new(), false);
+            sheet.with_use_current_files(
+                |m| {
+                    if let UseCurrentFilesState::Previewing { prompt: p, .. } = &m.state {
+                        prompt = p.clone();
+                    }
+                    sendable = m.can_send();
+                },
+                cx,
+            );
+            (sheet.primary_text(cx), prompt, sendable)
+        })
+    };
+    let (branch, prompt, sendable) = fields(cx);
+    assert_eq!((prompt.as_str(), sendable), ("", false));
+
+    // Near the box's edge, not on a line of text.
+    let bounds = cx.debug_bounds("transfer-prompt").unwrap();
+    let corner = bounds.bottom_right() - gpui::point(gpui::px(4.), gpui::px(4.));
+    cx.simulate_click(corner, gpui::Modifiers::default());
+    cx.simulate_input("Fix it");
+    cx.run_until_parked();
+    assert_eq!(fields(cx), (branch.clone(), "Fix it".to_owned(), true));
+
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("!");
+    cx.run_until_parked();
+    let (other, prompt, _) = fields(cx);
+    assert_eq!(prompt, "Fix it!");
+    assert_eq!(other.replace('x', ""), branch.replace('x', ""));
+    assert_ne!(other, branch);
+
+    // A label too long for its line leaves the box its size.
+    let short = cx.debug_bounds("transfer-committed-only-box").unwrap();
+    let long = cx.debug_bounds("transfer-trust-setup-box").unwrap();
+    assert_eq!(long.size, short.size);
+}
+
 #[test]
 fn handle_reply_routes_only_matching_action_purpose() {
     let mut seed = SeedMachine::new(seed_ctx());

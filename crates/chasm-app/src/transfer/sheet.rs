@@ -32,11 +32,18 @@ use crate::transfer::runner::{RunnerReply, UiEffect, new_transfer_id, run_effect
 
 pub(crate) const KEY_CONTEXT: &str = "TransferSheet";
 
-/// Registers Escape dismissal bindings for the transfer sheet and its editors.
+gpui::actions!(transfer_sheet, [SwitchField]);
+
+/// Registers the keys that close the transfer sheet and go between its
+/// fields.
 pub(crate) fn init(cx: &mut App) {
     let field = format!("{KEY_CONTEXT} > Editor");
     for ctx in [Some(KEY_CONTEXT), Some(field.as_str())] {
-        cx.bind_keys([KeyBinding::new("escape", Dismiss, ctx)]);
+        cx.bind_keys([
+            KeyBinding::new("escape", Dismiss, ctx),
+            KeyBinding::new("tab", SwitchField, ctx),
+            KeyBinding::new("shift-tab", SwitchField, ctx),
+        ]);
     }
 }
 
@@ -116,9 +123,14 @@ fn input_style() -> EditorStyle {
     }
 }
 
+/// The prompt's text: two rows, growing to eight. The padding is the
+/// editor's own, so a click anywhere in the box focuses it.
 fn prompt_style() -> EditorStyle {
     EditorStyle {
-        grow_rows: None,
+        padding_x: gpui::px(10.),
+        padding_top: gpui::px(6.),
+        padding_bottom: gpui::px(6.),
+        grow_rows: Some((2, 8)),
         ..chasm_ui::theme::Palette::current().inline_editor_style(style::ty::UI)
     }
 }
@@ -226,6 +238,19 @@ impl TransferSheet {
             let root = Some(root.to_owned());
             self.on_runner_reply(RunnerReply::RemoteRoot { op_gen, root }, cx);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_use_current_files(
+        &mut self,
+        change: impl FnOnce(&mut UseCurrentFilesMachine),
+        cx: &mut Context<Self>,
+    ) {
+        if let ActiveFlow::UseCurrentFiles(m) = &mut self.flow {
+            change(m);
+        }
+        self.sync_inputs(cx);
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -357,6 +382,23 @@ impl TransferSheet {
             _input_subs: vec![sub_primary, sub_prompt],
             last_primary_mode: initial_kind,
         }
+    }
+
+    /// Goes to the other of the two fields shown before sending files, the
+    /// branch and the prompt, or to the branch from neither.
+    fn switch_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ActiveFlow::UseCurrentFiles(m) = &self.flow else {
+            return;
+        };
+        if !matches!(m.state, UseCurrentFilesState::Previewing { .. }) {
+            return;
+        }
+        let branch = self.primary_input.read(cx).focus_handle(cx);
+        let to = match branch.is_focused(window) {
+            true => self.prompt_input.read(cx).focus_handle(cx),
+            false => branch,
+        };
+        window.focus(&to, cx);
     }
 
     fn sync_inputs(&mut self, cx: &mut Context<Self>) {
@@ -1151,9 +1193,7 @@ impl TransferSheet {
                             )
                             .child(
                                 div()
-                                    .min_h(style::r(56.))
-                                    .px(style::r(10.))
-                                    .py(style::r(6.))
+                                    .debug_selector(|| "transfer-prompt".into())
                                     .rounded(style::radius::R6)
                                     .border_1()
                                     .border_color(style::edge())
@@ -1546,6 +1586,9 @@ impl Render for TransferSheet {
         sheet::sheet(KEY_CONTEXT, &self.focus, window, div(), body, div())
             .children(maybe_target(|| "transfer-sheet"))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.cancel(cx)))
+            .on_action(
+                cx.listener(|this, _: &SwitchField, window, cx| this.switch_field(window, cx)),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.cancel(cx)),

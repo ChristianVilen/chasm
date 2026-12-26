@@ -206,7 +206,9 @@ pub(crate) fn checkbox(
         .hover(|s| s.text_color(style::text()))
         .child(
             div()
+                .debug_selector(move || format!("{id}-box"))
                 .size(style::r(14.))
+                .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -222,7 +224,8 @@ pub(crate) fn checkbox(
                     }
                 }),
         )
-        .child(label.into())
+        // Shrinks, so that a long label goes on on the next line.
+        .child(div().min_w_0().child(label.into()))
         .children(key.map(|k| kbd(k, Look::Quiet)))
 }
 
