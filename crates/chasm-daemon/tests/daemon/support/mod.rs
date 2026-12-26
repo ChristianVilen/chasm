@@ -264,7 +264,7 @@ impl Env {
         run: &str,
         max_file: Option<u64>,
     ) -> Shim {
-        let mut command = chasm_fake::locate::channel_command(shim_bin());
+        let mut command = self.shim_command();
         command
             .arg(mode)
             .arg(&dir)
@@ -326,6 +326,15 @@ impl Env {
         if fs::hard_link(chasmd_bin(), &bin).is_err() {
             fs::copy(chasmd_bin(), &bin).unwrap();
         }
+    }
+
+    /// A shim on this channel and home, where its crash reports go too.
+    pub fn shim_command(&self) -> std::process::Command {
+        let mut command = chasm_fake::locate::channel_command(shim_bin());
+        command
+            .env("HOME", self.home.path())
+            .env("CHASM_CHANNEL", self.paths.channel.as_str());
+        command
     }
 
     /// Runs the chasmd binary on this channel.

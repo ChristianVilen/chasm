@@ -33,6 +33,10 @@ pub fn startup(binary: &'static str, build_id: &'static str) {
         println!("{binary} {build_id}");
         std::process::exit(0);
     }
+    if let Err(e @ channel::ChannelError::StableInTest) = channel::ChannelPaths::current() {
+        eprintln!("{binary}: {e}");
+        std::process::exit(1);
+    }
     crash::install(binary, build_id);
 }
 

@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_client::terminal::{Failure, Refused, SendError, Status, Target, Viewer};
-use chasm_core::channel::{Channel, ChannelPaths};
+use chasm_core::channel::{CHANNEL_ENV, Channel, ChannelPaths};
 use chasm_model::{RunSeq, TerminalId};
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, INTENT, Intent, SHIM_LOG};
 use chasm_shim_protocol::{
@@ -80,6 +80,7 @@ impl Shell {
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
         let shim = chasm_fake::locate::channel_command(shim_bin())
+            .env(CHANNEL_ENV, &channel)
             .arg("--pty")
             .arg(&dir)
             .stdin(Stdio::null())
@@ -138,7 +139,7 @@ impl Drop for Shell {
         }
         let _ = self.shim.kill();
         let _ = self.shim.wait();
-        let _ = fs::remove_dir_all(&self.paths.runtime_dir);
+        chasm_fake::locate::remove_channel(self.paths.channel.as_str());
     }
 }
 

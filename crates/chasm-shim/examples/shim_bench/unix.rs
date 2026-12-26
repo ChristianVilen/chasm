@@ -391,6 +391,7 @@ fn start(scenario: &str, tmp: &Path) -> (Shim, UnixStream) {
     let shim_exe = exe.parent().unwrap().parent().unwrap().join("chasm-shim");
     let shim = Shim {
         child: Command::new(&shim_exe)
+            .env(chasm_core::channel::CHANNEL_ENV, &channel)
             .arg("--pty")
             .arg(&dir)
             .stdin(Stdio::null())

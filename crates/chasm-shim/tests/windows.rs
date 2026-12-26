@@ -25,6 +25,7 @@ fn conpty_records_before_execution_and_drains_on_exit() {
             chasm_core::channel::LOCAL_APP_DATA_ENV,
             paths.data_dir.parent().unwrap().parent().unwrap(),
         )
+        .env(chasm_core::channel::CHANNEL_ENV, &channel)
         .env("LOCALAPPDATA", dir);
     let mut shim = command
         .stdin(std::process::Stdio::null())
@@ -141,13 +142,15 @@ fn batch_agent_is_recorded_and_its_job_dies_with_the_shim() {
     let script = dir.join("test agent.cmd");
     fs::write(&script, "@echo off\r\nif not exist child.json exit /b 2\r\necho %1\r\nping.exe -n 60 127.0.0.1 >nul\r\n").unwrap();
     let token = session_dir::new_run_token().unwrap();
+    let channel = format!("test-job-{}", std::process::id());
     let intent = serde_json::json!({
         "session_id":"01JF0TESTSESSION000000000A","run_id":"1",
-        "channel":format!("test-job-{}",std::process::id()),"run_token":token,
+        "channel":channel,"run_token":token,
         "argv":[script,"safe & echo injected>bad"],"cwd":dir
     });
     session_dir::write_json_atomic(dir, INTENT, &intent).unwrap();
     let mut shim = Command::new(env!("CARGO_BIN_EXE_chasm-shim"))
+        .env(chasm_core::channel::CHANNEL_ENV, &channel)
         .arg("--agent")
         .arg(dir)
         .spawn()
@@ -184,13 +187,15 @@ fn suspended_child_dies_even_before_run_job_assignment() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let hold = dir.join("held");
+    let channel = format!("test-gate-{}", std::process::id());
     let intent = serde_json::json!({
         "session_id":"01JF0TESTSESSION000000000A","run_id":"1",
-        "channel":format!("test-gate-{}",std::process::id()),"run_token":session_dir::new_run_token().unwrap(),
+        "channel":channel,"run_token":session_dir::new_run_token().unwrap(),
         "argv":["cmd.exe","/d","/c","echo ran>ran"],"cwd":dir
     });
     session_dir::write_json_atomic(dir, INTENT, &intent).unwrap();
     let mut shim = Command::new(env!("CARGO_BIN_EXE_chasm-shim"))
+        .env(chasm_core::channel::CHANNEL_ENV, &channel)
         .env("CHASM_SHIM_TEST_HOLD_CHILD", &hold)
         .arg("--agent")
         .arg(dir)

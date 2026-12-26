@@ -37,6 +37,9 @@ use std::path::{Component, Path, PathBuf};
 /// Environment variable that overrides the build's default channel.
 pub const CHANNEL_ENV: &str = "CHASM_CHANNEL";
 
+/// Set by nextest for every test, and so for the processes tests start.
+const TEST_RUN_ENV: &str = "NEXTEST";
+
 /// Keep shims and nested clients on the daemon's channel roots even when
 /// a child profile changes LOCALAPPDATA.
 #[cfg(windows)]
@@ -452,7 +455,14 @@ impl ChannelPaths {
     }
 
     /// Resolve process paths for an explicit channel, e.g. a shim's intent.
+    /// A debug build that a test started refuses the user's own channel.
     pub fn for_channel(channel: Channel) -> Result<Self, ChannelError> {
+        if cfg!(debug_assertions)
+            && channel.as_str() == "stable"
+            && std::env::var_os(TEST_RUN_ENV).is_some()
+        {
+            return Err(ChannelError::StableInTest);
+        }
         #[cfg(windows)]
         if let Some(base) = [LOCAL_APP_DATA_ENV, "LOCALAPPDATA"]
             .into_iter()
@@ -619,6 +629,9 @@ pub enum ChannelError {
     InstallChannel(PathBuf, String),
     InvalidName(String),
     NoHome,
+    /// A test's process is on the user's channel; see
+    /// [`ChannelPaths::for_channel`].
+    StableInTest,
     InvalidSocketName(String),
     SocketPathTooLong {
         path: PathBuf,
@@ -644,6 +657,10 @@ impl fmt::Display for ChannelError {
                 write!(f, "cannot read {}: {reason}", path.display())
             }
             Self::NoHome => f.write_str("cannot determine the home directory"),
+            Self::StableInTest => write!(
+                f,
+                "a test must not use the stable channel: set {CHANNEL_ENV} to one of its own"
+            ),
             Self::InvalidSocketName(name) => write!(
                 f,
                 "invalid socket name {name:?}: must be a relative path inside the runtime \
@@ -688,6 +705,37 @@ mod tests {
             &"a".repeat(49),
         ] {
             assert!(Channel::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Runs only this test in a child whose environment is a test run's.
+    #[test]
+    fn a_test_run_is_refused_the_stable_channel() {
+        const PROBE: &str = "CHASM_TEST_REFUSED_CHANNEL";
+        if std::env::var_os(PROBE).is_some() {
+            println!(
+                "refused={}",
+                ChannelPaths::current() == Err(ChannelError::StableInTest)
+            );
+            return;
+        }
+        for (name, refused) in [("stable", cfg!(debug_assertions)), ("test-refused", false)] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "channel::tests::a_test_run_is_refused_the_stable_channel",
+                    "--nocapture",
+                ])
+                .env(PROBE, "1")
+                .env(TEST_RUN_ENV, "1")
+                .env(CHANNEL_ENV, name)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                stdout.contains(&format!("refused={refused}")),
+                "{name}: {stdout}"
+            );
         }
     }
 

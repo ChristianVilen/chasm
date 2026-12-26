@@ -258,8 +258,16 @@ def pin_build_id() -> None:
             os.environ[var] = value
 
 
+def leave_channel() -> None:
+    """Drops the caller's channel. A terminal of the installed app names the
+    user's own there, and tests and what they start would inherit it."""
+    for var in ("CHASM_CHANNEL", "CHASM_CHANNEL_DATA_DIR", "CHASM_CHANNEL_RUNTIME_DIR"):
+        os.environ.pop(var, None)
+
+
 def main() -> int:
     args = with_shared_features(sys.argv[1:])
+    leave_channel()
     pin_build_id()
     # Tests run git, which must not follow this user's settings, such as a
     # global ignore file or `push.default`.

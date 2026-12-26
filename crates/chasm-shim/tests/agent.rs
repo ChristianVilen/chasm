@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use chasm_core::channel::{Channel, ChannelPaths};
+use chasm_core::channel::{CHANNEL_ENV, Channel, ChannelPaths};
 use chasm_fake::claude;
 use chasm_run::sample;
 use chasm_run::session_dir::{
@@ -113,6 +113,7 @@ impl Session {
             env!("CARGO_BIN_EXE_chasm-shim"),
         ));
         command
+            .env(CHANNEL_ENV, &channel)
             .arg("--agent")
             .arg(&dir)
             .stdin(Stdio::null())
@@ -250,9 +251,7 @@ impl Drop for Session {
         }
         let _ = self.shim.kill();
         let _ = self.shim.wait();
-        if let Some(channel_dir) = self.socket.parent().and_then(Path::parent) {
-            let _ = fs::remove_dir_all(channel_dir);
-        }
+        chasm_fake::locate::remove_channel(&self.channel);
     }
 }
 

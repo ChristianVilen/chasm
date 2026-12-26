@@ -7,9 +7,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Run a chasm binary with the same platform defaults as ChannelPaths::new.
+use chasm_core::channel::CHANNEL_ENV;
+#[cfg(unix)]
+use chasm_core::channel::{Channel, ChannelPaths};
+
+/// Run a chasm binary with the same platform defaults as ChannelPaths::new,
+/// on a test channel no other command has. The channel in the test's own
+/// environment is the user's: a terminal of the installed app names `stable`
+/// there. A caller that has a channel sets [`CHANNEL_ENV`] to it, and removes
+/// what the binary leaves on it with [`remove_channel`].
 pub fn channel_command(binary: impl AsRef<std::ffi::OsStr>) -> Command {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let channel = format!(
+        "test-cmd-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
     let mut command = Command::new(binary);
+    command.env(CHANNEL_ENV, channel);
     #[cfg(windows)]
     command
         .env_remove("CHASM_LOCALAPPDATA")
@@ -20,6 +35,23 @@ pub fn channel_command(binary: impl AsRef<std::ffi::OsStr>) -> Command {
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_RUNTIME_DIR");
     command
+}
+
+/// Removes the runtime and data directories, crash reports included, that
+/// binaries started by [`channel_command`] made for the test channel
+/// `channel`. Panics on a channel that isn't named `test-`.
+#[cfg(unix)]
+pub fn remove_channel(channel: &str) {
+    assert!(channel.starts_with("test-"), "{channel} is no test channel");
+    let paths = ChannelPaths::new(
+        Channel::parse(channel).unwrap(),
+        &std::env::home_dir().unwrap(),
+        // SAFETY: no preconditions.
+        unsafe { libc::geteuid() },
+    );
+    for dir in [&paths.runtime_dir, &paths.data_dir] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// A binary of the calling test's own package: `built`, the path

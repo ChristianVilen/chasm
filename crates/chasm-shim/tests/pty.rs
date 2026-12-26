@@ -12,7 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use chasm_core::channel::{Channel, ChannelPaths};
+use chasm_core::channel::{CHANNEL_ENV, Channel, ChannelPaths};
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, ExitInfo, INTENT, Intent, SHIM_LOG};
 use chasm_shim_protocol::{
     DefaultColors, Effect, Event, Features, InputEvent, Key, KeyKind, Meta, Modes, Mods, PROTOCOL,
@@ -93,6 +93,7 @@ impl Session {
             "CHASM_TEST_SHIM_BIN",
             env!("CARGO_BIN_EXE_chasm-shim"),
         ))
+        .env(CHANNEL_ENV, &channel)
         .arg("--pty")
         .arg(&dir)
         .stdin(Stdio::null())
@@ -171,9 +172,7 @@ impl Drop for Session {
         }
         let _ = self.shim.kill();
         let _ = self.shim.wait();
-        if let Some(channel_dir) = self.socket.parent().and_then(Path::parent) {
-            let _ = fs::remove_dir_all(channel_dir);
-        }
+        chasm_fake::locate::remove_channel(&self.channel);
     }
 }
 

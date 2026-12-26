@@ -191,7 +191,8 @@ fn bind_failure_is_a_failed_spawn() {
     env.paths.ensure_shim_socket_dir().unwrap();
     let socket = env.paths.shim_socket_path("s1", &run).unwrap();
     let _squatter = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let shim = chasm_fake::locate::channel_command(shim_bin())
+    let shim = env
+        .shim_command()
         .arg("--agent")
         .arg(&dir)
         .stdin(Stdio::null())
@@ -288,7 +289,8 @@ fn spawn_failed_pauses_and_ends_an_unrecorded_child() {
     // A shim that reaches the run only now, as one started just before its
     // chasmd died would, refuses it instead of starting a child.
     assert!(dir.join(ABANDONED).exists());
-    let late = chasm_fake::locate::channel_command(shim_bin())
+    let late = env
+        .shim_command()
         .arg("--agent")
         .arg(&dir)
         .stdin(Stdio::null())
@@ -1121,7 +1123,8 @@ fn a_dropped_env_ends_a_shim_still_starting() {
     let paths = env.paths.clone();
     let run = env.run("starting");
     let (dir, _cwd) = env.pty_intent("s", &run, &["/bin/sh", "-c", "sleep 600"]);
-    let mut shim = chasm_fake::locate::channel_command(shim_bin())
+    let mut shim = env
+        .shim_command()
         .arg("--pty")
         .arg(&dir)
         .stdin(Stdio::null())
