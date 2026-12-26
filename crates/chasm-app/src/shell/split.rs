@@ -471,6 +471,13 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(&chat, |_, _, left: &chat::OpenLeftWorktree, cx| {
+            cx.emit(super::WindowEvent::OpenRemoteWorktree(
+                left.server_id.clone(),
+                left.worktree.clone(),
+            ));
+        })
+        .detach();
         cx.subscribe(
             &chat,
             move |_, _, switched: &chat::LocalDraftSwitched, cx| match switched {

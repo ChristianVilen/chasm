@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, LaunchRequestId,
-    LaunchStatus, ProjectId, Rejection, RemoteLaunch, SessionStatus, TransferPreviewToken,
-    WorktreeRef,
+    LaunchStatus, LeftWorktree, ProjectId, Rejection, RemoteLaunch, SessionStatus,
+    TransferPreviewToken, WorktreeRef,
 };
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription};
 
@@ -184,6 +184,8 @@ pub struct TrackedLaunch {
     pub pinned_store_id: String,
     pub channel: String,
     pub choice: Option<LaunchChoice>,
+    /// The worktree it left on the server, having stopped without an agent.
+    pub left: Option<LeftWorktree>,
     /// The user dismissed its card in the sidebar.
     dismissed: bool,
     action_id: Option<ActionId>,
@@ -228,8 +230,11 @@ enum LaunchOutcome {
     },
     Refused {
         reason: String,
+        left: Option<LeftWorktree>,
     },
-    Canceled,
+    Canceled {
+        left: Option<LeftWorktree>,
+    },
 }
 
 /// Coordinates durable remote agent launches and reconnect recovery across all
@@ -488,7 +493,12 @@ impl RemoteLaunchCoordinator {
                 failed,
             } = snap;
             self.ensure_hub_sub(&server_id, &handle, cx);
-            for FailedLaunch { launch, reason } in failed {
+            for FailedLaunch {
+                launch,
+                reason,
+                left,
+            } in failed
+            {
                 if self.launches.contains_key(&launch.request_id) {
                     continue;
                 }
@@ -510,6 +520,7 @@ impl RemoteLaunchCoordinator {
                         pinned_store_id: store_id.clone(),
                         channel: channel.clone(),
                         choice: launch.choice,
+                        left,
                         dismissed: true,
                         action_id: None,
                         in_flight_check: None,
@@ -543,6 +554,7 @@ impl RemoteLaunchCoordinator {
                         pinned_store_id: store_id.clone(),
                         channel: channel.clone(),
                         choice: item.choice,
+                        left: None,
                         dismissed: false,
                         action_id: None,
                         in_flight_check: None,
@@ -661,6 +673,7 @@ impl RemoteLaunchCoordinator {
                 pinned_store_id: store_id,
                 channel,
                 choice,
+                left: None,
                 dismissed: false,
                 action_id: None,
                 in_flight_check: None,
@@ -752,7 +765,14 @@ impl RemoteLaunchCoordinator {
                         cx.notify();
                     }
                     _ => {
-                        self.settle(request_id, LaunchOutcome::Refused { reason: msg }, cx);
+                        self.settle(
+                            request_id,
+                            LaunchOutcome::Refused {
+                                reason: msg,
+                                left: None,
+                            },
+                            cx,
+                        );
                         self.bump_rev();
                         cx.emit(LaunchEvent::Updated(request_id));
                         cx.notify();
@@ -1042,15 +1062,18 @@ impl RemoteLaunchCoordinator {
 
         let persist_err = match &outcome {
             LaunchOutcome::Accepted { .. } => self.resolve_persisted(&server_id, request_id, cx),
-            LaunchOutcome::Refused { reason } => {
-                let reason = Some(reason.clone());
+            LaunchOutcome::Refused { reason, left } => {
+                let (reason, left) = (Some(reason.clone()), left.clone());
                 self.registry.update(cx, |reg, cx| {
-                    reg.fail_pending_launch(&server_id, request_id, reason, cx)
+                    reg.fail_pending_launch(&server_id, request_id, reason, left, cx)
                 })
             }
-            LaunchOutcome::Canceled => self.registry.update(cx, |reg, cx| {
-                reg.fail_pending_launch(&server_id, request_id, None, cx)
-            }),
+            LaunchOutcome::Canceled { left } => {
+                let left = left.clone();
+                self.registry.update(cx, |reg, cx| {
+                    reg.fail_pending_launch(&server_id, request_id, None, left, cx)
+                })
+            }
         }
         .err();
         self.polls.remove(&request_id);
@@ -1094,8 +1117,9 @@ impl RemoteLaunchCoordinator {
                     origin_session,
                 })
             }
-            LaunchOutcome::Refused { reason } => {
+            LaunchOutcome::Refused { reason, left } => {
                 if let Some(entry) = self.launches.get_mut(&request_id) {
+                    entry.left = left;
                     entry.in_flight_check = None;
                     entry.needs_reconcile = false;
                     entry.phase = match persist_err {
@@ -1107,8 +1131,9 @@ impl RemoteLaunchCoordinator {
                 }
                 None
             }
-            LaunchOutcome::Canceled => {
+            LaunchOutcome::Canceled { left } => {
                 if let Some(entry) = self.launches.get_mut(&request_id) {
+                    entry.left = left;
                     entry.in_flight_check = None;
                     entry.needs_reconcile = false;
                     entry.phase = match persist_err {
@@ -1171,9 +1196,19 @@ impl RemoteLaunchCoordinator {
                     self.schedule_repoll(server_id, request_id, generation, cx);
                 }
             }
-            LaunchStatus::SettingUp { branch, step, .. } => {
+            LaunchStatus::SettingUp {
+                worktree,
+                branch,
+                step,
+            } => {
                 let uncertain_hook = step.as_deref().is_some_and(|s| s.contains(":uncertain"));
                 if let Some(entry) = self.launches.get_mut(&request_id) {
+                    if uncertain_hook {
+                        entry.left = worktree.map(|worktree| LeftWorktree {
+                            worktree,
+                            branch: branch.clone(),
+                        });
+                    }
                     if branch.is_some() {
                         entry.branch = branch;
                     }
@@ -1217,11 +1252,11 @@ impl RemoteLaunchCoordinator {
                     cx,
                 );
             }
-            LaunchStatus::Refused { reason } => {
-                self.settle(request_id, LaunchOutcome::Refused { reason }, cx);
+            LaunchStatus::Refused { reason, left } => {
+                self.settle(request_id, LaunchOutcome::Refused { reason, left }, cx);
             }
-            LaunchStatus::Canceled {} => {
-                self.settle(request_id, LaunchOutcome::Canceled, cx);
+            LaunchStatus::Canceled { left } => {
+                self.settle(request_id, LaunchOutcome::Canceled { left }, cx);
             }
         }
         self.bump_rev();
@@ -1854,6 +1889,7 @@ pub(crate) mod tests {
                         created: Some(Created::Launch {
                             request_id: refused_req,
                             status: Box::new(LaunchStatus::Refused {
+                                left: None,
                                 reason: "Sign in to Claude on build, then retry.".into(),
                             }),
                         }),
@@ -1964,7 +2000,15 @@ pub(crate) mod tests {
             assert!(reg.read_with(cx, |r, _| r.pending_launches_for(&sid).is_empty()));
             cx.update(|cx| RemoteLaunchCoordinator::init(reg, cx))
         };
+        let left = LeftWorktree {
+            worktree: WorktreeRef {
+                project: ProjectId("proj-1".into()),
+                path: "/srv/left".into(),
+            },
+            branch: Some("left".into()),
+        };
         let refused = || LaunchStatus::Refused {
+            left: Some(left.clone()),
             reason: "setup failed".into(),
         };
         let first = run(refused(), cx);
@@ -1974,6 +2018,7 @@ pub(crate) mod tests {
                 let kept = c.for_origin(&HostId::Local, draft).unwrap();
                 assert_eq!(kept.request_id, first);
                 assert_eq!(kept.choice.as_ref(), Some(&choice));
+                assert_eq!(kept.left.as_ref(), Some(&left));
                 assert!(matches!(
                     &kept.phase,
                     RemoteLaunchPhase::NeedsSetup { reason } if reason == "setup failed"
@@ -1982,7 +2027,7 @@ pub(crate) mod tests {
             });
         }
         // The next one takes its place.
-        let second = run(LaunchStatus::Canceled {}, cx);
+        let second = run(LaunchStatus::Canceled { left: None }, cx);
         let again = reopened(cx);
         again.read_with(cx, |c, _| {
             assert!(c.get(first).is_none());

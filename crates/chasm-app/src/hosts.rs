@@ -278,6 +278,8 @@ pub struct FailedLaunch {
     pub launch: PendingLaunch,
     /// Why it failed; `None` when the user canceled it.
     pub reason: Option<String>,
+    /// The worktree it left on the server.
+    pub left: Option<chasm_protocol::LeftWorktree>,
 }
 
 impl FailedLaunch {
@@ -286,6 +288,9 @@ impl FailedLaunch {
         if let Some(reason) = &self.reason {
             obj["reason"] = json!(reason);
         }
+        if let Some(left) = &self.left {
+            obj["left"] = json!(left);
+        }
         obj
     }
 
@@ -293,6 +298,7 @@ impl FailedLaunch {
         Ok(Self {
             launch: PendingLaunch::from_json(item)?,
             reason: (item.get("reason").and_then(Value::as_str)).map(str::to_owned),
+            left: (item.get("left")).and_then(|left| serde_json::from_value(left.clone()).ok()),
         })
     }
 }
@@ -1636,6 +1642,7 @@ impl HostRegistry {
         id: &ServerId,
         request_id: LaunchRequestId,
         reason: Option<String>,
+        left: Option<chasm_protocol::LeftWorktree>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if self.update_record(id, |rec| {
@@ -1649,7 +1656,11 @@ impl HostRegistry {
                     f.launch.origin_session != launch.origin_session
                         || f.launch.origin_host != launch.origin_host
                 });
-                rec.failed_launches.push(FailedLaunch { launch, reason });
+                rec.failed_launches.push(FailedLaunch {
+                    launch,
+                    reason,
+                    left,
+                });
             }
             Ok(true)
         })? {

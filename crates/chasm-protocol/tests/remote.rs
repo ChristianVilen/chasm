@@ -291,8 +291,9 @@ fn remote_types_round_trip_and_unknown_variants_fail() {
         },
         LaunchStatus::Refused {
             reason: "signed out".into(),
+            left: None,
         },
-        LaunchStatus::Canceled {},
+        LaunchStatus::Canceled { left: None },
     ];
     for status in statuses {
         let created = Created::Launch {

@@ -183,6 +183,16 @@ pub struct UseCurrentFilesRequested {
 
 impl EventEmitter<UseCurrentFilesRequested> for ChatView {}
 
+/// Emitted when the user opens the worktree a launch that failed left on a
+/// server.
+#[derive(Clone, Debug)]
+pub struct OpenLeftWorktree {
+    pub server_id: crate::hosts::ServerId,
+    pub worktree: chasm_protocol::WorktreeRef,
+}
+
+impl EventEmitter<OpenLeftWorktree> for ChatView {}
+
 /// Emitted after switching a blank draft's destination to `This Mac` succeeds
 /// so the window activates the local host and focuses the created session or
 /// worktree.
@@ -2958,8 +2968,31 @@ impl ChatView {
                 RemoteLaunchPhase::Canceled => Some(next.to_owned()),
                 phase => phase.detail().map(str::to_owned),
             };
+            let left = launch.left.as_ref();
+            let detail = match left {
+                Some(left) => {
+                    let name = (left.branch.as_deref()).unwrap_or(&left.worktree.path);
+                    let stays = format!("Its worktree {name} is still on {}.", launch.host_name);
+                    Some(detail.map_or(stays.clone(), |d| format!("{d} {stays}")))
+                }
+                None => detail,
+            };
             let tone = launch.phase.tone();
             let mut actions = Vec::new();
+            if let Some(left) = left {
+                let open = OpenLeftWorktree {
+                    server_id: launch.server_id.clone(),
+                    worktree: left.worktree.clone(),
+                };
+                actions.push(
+                    text_button("launch-open-left", "Open worktree", true)
+                        .children(crate::dev_control::maybe_target(
+                            || "composer-launch-open-left",
+                        ))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(open.clone())))
+                        .into_any_element(),
+                );
+            }
             if matches!(
                 launch.phase,
                 crate::remote_launch::RemoteLaunchPhase::Uncertain { .. }
@@ -4709,9 +4742,10 @@ mod tests {
         send_blank(&chat, "Fix it", cx);
         for (n, status) in [
             LaunchStatus::Refused {
+                left: None,
                 reason: "setup step ./setup.sh failed".into(),
             },
-            LaunchStatus::Canceled {},
+            LaunchStatus::Canceled { left: None },
         ]
         .into_iter()
         .enumerate()
@@ -4911,7 +4945,7 @@ mod tests {
                 });
             });
             let sent = launches_on(&build, cx).pop().unwrap();
-            let canceled = chasm_protocol::LaunchStatus::Canceled {};
+            let canceled = chasm_protocol::LaunchStatus::Canceled { left: None };
             answer_launch(&build, &sent, canceled, cx);
         }
         for (session, choice) in cases {
@@ -4976,6 +5010,7 @@ mod tests {
             });
             let sent = launches_on(&build, cx).pop().unwrap();
             let refused = LaunchStatus::Refused {
+                left: None,
                 reason: "setup failed".into(),
             };
             answer_launch(&build, &sent, refused, cx);

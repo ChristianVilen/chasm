@@ -79,11 +79,31 @@ pub(crate) fn project_launch_status(
         error,
     } = row;
 
+    // A step before the worktree's leaves none. A refusal at that step may be
+    // because something else is at the path.
+    let made = match setup_step.as_deref() {
+        None => false,
+        Some("worktree" | "worktree:running") => state == "canceled",
+        Some(step) => !step.starts_with("fetch"),
+    };
+    let left = || match (&project_id, &worktree_path) {
+        (Some(project), Some(path)) if made && std::path::Path::new(path).is_dir() => {
+            Some(chasm_protocol::LeftWorktree {
+                worktree: WorktreeRef {
+                    project: ProjectId(project.clone()),
+                    path: path.clone(),
+                },
+                branch: branch.clone(),
+            })
+        }
+        _ => None,
+    };
     match state.as_str() {
         "refused" => Ok(LaunchStatus::Refused {
+            left: left(),
             reason: error.ok_or_else(|| corrupt(request_id, "missing error"))?,
         }),
-        "canceled" => Ok(LaunchStatus::Canceled {}),
+        "canceled" => Ok(LaunchStatus::Canceled { left: left() }),
         "preparing" | "setting_up" => {
             let worktree = match (project_id, worktree_path) {
                 (Some(project), Some(path)) => Some(WorktreeRef {
@@ -782,6 +802,7 @@ mod tests {
             launch_status(&db, LaunchRequestId(r4)).unwrap(),
             LaunchStatus::Refused {
                 reason: "not signed in".into(),
+                left: None,
             }
         );
 
@@ -795,7 +816,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             launch_status(&db, LaunchRequestId(r5)).unwrap(),
-            LaunchStatus::Canceled {}
+            LaunchStatus::Canceled { left: None }
         );
 
         // Refused and canceled rows may retain project_id without a worktree_path.
@@ -811,6 +832,7 @@ mod tests {
             launch_status(&db, LaunchRequestId(r6)).unwrap(),
             LaunchStatus::Refused {
                 reason: "provider unavailable".into(),
+                left: None,
             }
         );
 
@@ -824,7 +846,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             launch_status(&db, LaunchRequestId(r7)).unwrap(),
-            LaunchStatus::Canceled {}
+            LaunchStatus::Canceled { left: None }
         );
 
         // Preparing with project_id only omits worktree cleanly.

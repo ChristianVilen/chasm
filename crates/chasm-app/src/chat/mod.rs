@@ -520,7 +520,9 @@ pub use file_mention::{MentionMenu, OpenMentioned};
 pub use found_message::FoundMessage;
 pub use git_mention::{NoComposer, ReferInChat, Referred, ShowGitReference};
 pub use kept::KeptAnswers;
-pub use launch::{LocalDraftSwitched, UseCurrentFilesRequested, WorktreeChosen, WorktreeStarted};
+pub use launch::{
+    LocalDraftSwitched, OpenLeftWorktree, UseCurrentFilesRequested, WorktreeChosen, WorktreeStarted,
+};
 pub(crate) use message_link::TurnAt;
 pub use message_link::{MessageLinkCopied, QuoteCopied};
 pub(crate) use path_probe::PathProbe;

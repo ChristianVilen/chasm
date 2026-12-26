@@ -161,9 +161,25 @@ pub enum LaunchStatus {
         branch: Option<String>,
     },
     /// Terminal refusal before acceptance.
-    Refused { reason: String },
+    Refused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<LeftWorktree>,
+    },
     /// Terminal cancellation tombstone preventing any later acceptance.
-    Canceled {},
+    Canceled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<LeftWorktree>,
+    },
+}
+
+/// The worktree a launch made before it ended without an agent. It stays,
+/// as it can hold files nothing else has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftWorktree {
+    pub worktree: WorktreeRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// One durable remote activity event for "While away" reconnect summaries.

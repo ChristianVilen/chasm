@@ -188,7 +188,9 @@ fn launch_act_result(request_id: LaunchRequestId, status: LaunchStatus) -> (ActR
 fn is_terminal(status: &LaunchStatus) -> bool {
     matches!(
         status,
-        LaunchStatus::Accepted { .. } | LaunchStatus::Refused { .. } | LaunchStatus::Canceled {}
+        LaunchStatus::Accepted { .. }
+            | LaunchStatus::Refused { .. }
+            | LaunchStatus::Canceled { .. }
     )
 }
 
@@ -230,7 +232,7 @@ pub(crate) fn cancel(
     })();
     match res {
         Ok(status) => {
-            if matches!(status, LaunchStatus::Canceled {}) {
+            if matches!(status, LaunchStatus::Canceled { .. }) {
                 shared.launches.signal_cancel(request_id);
             }
             launch_act_result(request_id, status)
@@ -258,6 +260,15 @@ pub(crate) fn launch(shared: &Arc<Shared>, launch: &RemoteLaunch) -> (ActResult,
     // Clear any stale flag only when we have verified the row is not canceled.
     let outcome = run_launch(shared, launch, &digest, &entry.stop);
     shared.launches.remove_if_idle(launch.request_id);
+    // The worktree a launch left is listed, for the user to open it.
+    let left = match &outcome {
+        Ok(LaunchStatus::Refused { left, .. } | LaunchStatus::Canceled { left }) => left.is_some(),
+        Ok(LaunchStatus::SettingUp { .. }) => true,
+        _ => false,
+    };
+    if left && let Ok(Some(project)) = crate::worktree::project_of(shared, &launch.project) {
+        let _ = crate::worktree::refresh(shared, &project.root);
+    }
     match outcome {
         Ok(status) => launch_act_result(launch.request_id, status),
         Err(reason) => {
@@ -398,7 +409,7 @@ fn load_existing(
     };
     // A pre-submission cancel tombstone has digest = NULL.
     if launch_row.state == "canceled" && stored_digest.is_none() {
-        return Ok(Some((LaunchStatus::Canceled {}, None)));
+        return Ok(Some((LaunchStatus::Canceled { left: None }, None)));
     }
     if stored_digest.as_deref() != Some(digest) {
         return Err(Rejection::PayloadMismatch {});
@@ -1661,7 +1672,7 @@ mod tests {
             ActResult::Done {
                 created: Some(Created::Launch { status, .. }),
                 ..
-            } if matches!(*status, LaunchStatus::Canceled {})
+            } if matches!(*status, LaunchStatus::Canceled { .. })
         ));
         let mut late = sample_launch(req_id(5), "too late");
         late.store_id = store;
@@ -1676,7 +1687,7 @@ mod tests {
             ActResult::Done {
                 created: Some(Created::Launch { status, .. }),
                 ..
-            } if matches!(*status, LaunchStatus::Canceled {})
+            } if matches!(*status, LaunchStatus::Canceled { .. })
         ));
     }
 
@@ -1925,6 +1936,85 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_that_fails_or_is_canceled_names_the_worktree_it_left() {
+        let (_home, _guard, daemon, project, repo) = test_daemon("left");
+        let shared = daemon.shared();
+        std::fs::write(
+            repo.join(".chasm.yaml"),
+            "worktree:\n  hooks:\n    post_create:\n      - \"false\"\n",
+        )
+        .unwrap();
+        for args in [
+            &["add", ".chasm.yaml"][..],
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-qm",
+                "h",
+            ],
+        ] {
+            let git = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(git.success());
+        }
+        let mut req = sample_launch(req_id(1), "try");
+        req.store_id = shared.store_id.clone();
+        req.channel = shared.paths.channel.to_string();
+        req.project = project.clone();
+        req.target = LaunchTarget::NewWorktree {
+            start: None,
+            base: Some("main".into()),
+            name: Some("tried".into()),
+        };
+        let (res, _) = launch(shared, &req);
+        let ActResult::Done {
+            created: Some(Created::Launch { status, .. }),
+            ..
+        } = res
+        else {
+            panic!("{res:?}");
+        };
+        let LaunchStatus::Refused {
+            left: Some(left), ..
+        } = *status
+        else {
+            panic!("{status:?}");
+        };
+        assert_eq!(left.branch.as_deref(), Some("tried"));
+        assert_eq!(left.worktree.project, project);
+        assert!(Path::new(&left.worktree.path).join(".chasm.yaml").exists());
+
+        // Once canceled it is still named, until it is removed.
+        let status = |state: &str, step: Option<&str>| {
+            shared.with_db(|db| {
+                db.execute(
+                    "UPDATE launch_requests SET state = ?1, setup_step = ?2",
+                    params![state, step],
+                )
+                .unwrap();
+                crate::remote::launch_status(db, req_id(1)).unwrap()
+            })
+        };
+        let canceled = |left| LaunchStatus::Canceled { left };
+        let here = || canceled(Some(left.clone()));
+        assert_eq!(status("canceled", Some("hook:0:uncertain")), here());
+        assert_eq!(status("canceled", None), canceled(None));
+        // What is at the path when making the worktree fails isn't its own.
+        assert!(matches!(
+            status("refused", Some("worktree:running")),
+            LaunchStatus::Refused { left: None, .. }
+        ));
+        std::fs::remove_dir_all(&left.worktree.path).unwrap();
+        assert_eq!(status("canceled", Some("ready")), canceled(None));
+    }
+
+    #[test]
     fn reconcile_refuses_interrupted_non_hook_launches_and_releases_transfers() {
         let (_home, _guard, daemon, project, _repo) = test_daemon("reconcile-nonhook");
         let shared = daemon.shared();
@@ -1997,11 +2087,11 @@ mod tests {
         let db = shared.db();
         assert!(matches!(
             crate::remote::launch_status(&db, prep_id).unwrap(),
-            LaunchStatus::Refused { reason } if reason.contains("restarted")
+            LaunchStatus::Refused { reason, .. } if reason.contains("restarted")
         ));
         assert!(matches!(
             crate::remote::launch_status(&db, setup_id).unwrap(),
-            LaunchStatus::Refused { reason } if reason.contains("restarted")
+            LaunchStatus::Refused { reason, .. } if reason.contains("restarted")
         ));
         assert!(matches!(
             crate::remote::launch_status(&db, hook_id).unwrap(),
@@ -2239,7 +2329,7 @@ mod tests {
 
         match update_step(shared, id, &digest, "hook:0:uncertain", Some(&res_json)).unwrap() {
             Transition::Superseded(status) => {
-                assert_eq!(status, LaunchStatus::Canceled {});
+                assert_eq!(status, LaunchStatus::Canceled { left: None });
             }
             Transition::Applied(()) => panic!("canceled launch must not accept checkpoint update"),
         }
@@ -2247,7 +2337,7 @@ mod tests {
         // Calling run_launch on a canceled row with in_flight_hook must return Canceled.
         let stop = Arc::new(AtomicBool::new(false));
         let status = run_launch(shared, &req, &digest, &stop).unwrap();
-        assert_eq!(status, LaunchStatus::Canceled {});
+        assert_eq!(status, LaunchStatus::Canceled { left: None });
     }
 
     #[test]
