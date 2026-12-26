@@ -458,7 +458,12 @@ impl Watches {
         let handler = move |event| {
             let _ = send.send(event);
         };
-        let mut watcher = notify::recommended_watcher(handler).map_err(|e| e.to_string())?;
+        // Links aren't followed, as git doesn't. inotify has one watch a
+        // directory, whatever it is reached by, so one a link leads to would
+        // tell of its changes under the link's path, which git may ignore.
+        let config = notify::Config::default().with_follow_symlinks(false);
+        let mut watcher =
+            notify::RecommendedWatcher::new(handler, config).map_err(|e| e.to_string())?;
         let mut roots: Vec<_> = members.iter().map(|m| m.top.as_path()).collect();
         if !roots.iter().any(|root| common.starts_with(root)) {
             roots.push(common);
@@ -1560,6 +1565,32 @@ mod tests {
             after,
             "target/ no longer ignored"
         );
+    }
+
+    /// npm's workspaces link each of the project's packages from an ignored
+    /// directory: a package's files still count, whichever is listed first.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_linked_from_an_ignored_one_counts() {
+        let (_tmp, top) = repo();
+        fs::create_dir(top.join("a")).unwrap();
+        fs::create_dir(top.join("links.log")).unwrap();
+        fs::create_dir(top.join("b")).unwrap();
+        for package in ["a", "b"] {
+            let link = top.join("links.log").join(package);
+            std::os::unix::fs::symlink(Path::new("..").join(package), link).unwrap();
+        }
+        let watches = Arc::new(Watches::default());
+        let mut seen = watches.stamp(&Tools::inherit(), &top).unwrap();
+        for (n, package) in ["a", "b"].into_iter().enumerate() {
+            let asked = (1, n as u32);
+            let waiting = wait_in_thread(&watches, &top, seen, Duration::from_secs(5), asked);
+            std::thread::sleep(Duration::from_millis(50));
+            fs::write(top.join(package).join("file"), "x").unwrap();
+            let moved = waiting.join().unwrap().unwrap();
+            assert_ne!(moved, seen, "a change in {package} went unseen");
+            seen = moved;
+        }
     }
 
     /// A change after a while is told of soon, to all who wait, and the ones
