@@ -153,6 +153,11 @@ impl Host {
         self.engine.guard(rules)
     }
 
+    /// Has the page prefer dark or light.
+    pub fn set_dark(&self, dark: bool) {
+        self.engine.set_dark(dark)
+    }
+
     /// Goes one page back in the page's history, or forward.
     pub fn go(&self, forward: bool) {
         self.engine.go(forward)

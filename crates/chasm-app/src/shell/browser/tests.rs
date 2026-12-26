@@ -2112,4 +2112,102 @@ mod in_the_shell {
         #[cfg(target_os = "linux")]
         assert!(!draws(&browser, cx));
     }
+
+    fn press(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, Modifiers::none());
+        settle(cx);
+    }
+
+    fn dark(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> bool {
+        browser.read_with(cx, |b, _| b.dark)
+    }
+
+    #[gpui::test]
+    fn pages_follow_the_system_and_not_the_theme_until_told(cx: &mut TestAppContext) {
+        use chasm_config::{ThemeId, ThemeSetting};
+        use chasm_ui::theme;
+
+        let (_, browser, cx) = shown(cx);
+        load(&browser, cx);
+        cx.update(|_, cx| {
+            theme::init(cx);
+            theme::set_system_dark(false, cx);
+            let (light, dark) = (ThemeId::CatppuccinLatte, ThemeId::Default);
+            theme::set_theme_config(ThemeSetting::Fixed(ThemeId::Dracula), light, dark, cx);
+            assert!(theme::is_dark(cx) && !theme::system_dark(cx));
+        });
+        settle(cx);
+        assert!(!dark(&browser, cx));
+        // The system switches by itself, under the same theme.
+        cx.update(|_, cx| theme::set_system_dark(true, cx));
+        settle(cx);
+        assert!(dark(&browser, cx));
+
+        for (choice, want) in [(PageAppearance::Light, false), (PageAppearance::Dark, true)] {
+            cx.update(|_, cx| cx.set_global(choice));
+            for system in [true, false] {
+                cx.update(|_, cx| theme::set_system_dark(system, cx));
+                settle(cx);
+                assert_eq!(dark(&browser, cx), want, "{choice:?}, system {system}");
+            }
+        }
+        cx.update(|_, cx| cx.set_global(PageAppearance::Auto));
+        settle(cx);
+        assert!(!dark(&browser, cx));
+    }
+
+    #[gpui::test]
+    fn the_appearance_menu_turns_every_page_and_is_stored(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        cx.update(|_, cx| chasm_ui::theme::set_system_dark(false, cx));
+        let other = shell.update_in(cx, |s, w, cx| s.create_browser(id(1), w, cx));
+        settle(cx);
+
+        // The page shows beside the menu, without its input.
+        press("browser-appearance", cx);
+        assert!(browser.read_with(cx, |b, _| b.appearance_menu && !b.takes_input()));
+        assert_eq!(over(&browser, cx), Over::Nothing);
+        assert_eq!(cut(&browser, cx).len(), 1);
+        // The button closes it again.
+        press("browser-appearance", cx);
+        assert!(browser.read_with(cx, |b, _| b.takes_input()));
+
+        press("browser-appearance", cx);
+        press("menu-item-2", cx);
+        assert!(browser.read_with(cx, |b, _| b.takes_input()));
+        assert!(cut(&browser, cx).is_empty());
+        assert!(dark(&browser, cx) && dark(&other, cx));
+        // One opened later is dark too.
+        let later = shell.update_in(cx, |s, w, cx| s.create_browser(id(2), w, cx));
+        assert!(dark(&later, cx));
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let stored = hub.read_with(cx, |hub, _| {
+            (hub.acted().iter().rev()).find_map(|(_, action)| match action {
+                Action::SetDisplayState { display } => Some(display.clone()),
+                _ => None,
+            })
+        });
+        assert_eq!(
+            PageAppearance::parse(stored.as_deref()),
+            PageAppearance::Dark
+        );
+    }
+
+    #[gpui::test]
+    fn the_appearance_kept_is_back_after_a_restart(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        cx.update(|_, cx| crate::shell::init(cx));
+        let kept = r#"{"browser_appearance":"dark"}"#;
+        crate::shell::sidebar_toggle::tests::load_rows(cx, 0, kept, None, rows(1, 0));
+        settle(cx);
+        cx.update(|_, cx| chasm_ui::theme::set_system_dark(false, cx));
+        let browser = shell.update_in(cx, |s, w, cx| s.create_browser(id(0), w, cx));
+        assert!(dark(&browser, cx));
+        assert!(
+            shell.read_with(cx, |s, _| s.display_sent.is_none()),
+            "a choice read isn't stored again"
+        );
+    }
 }

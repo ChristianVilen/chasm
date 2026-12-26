@@ -147,6 +147,8 @@ Chasm refuses an action if the branch or files have changed since the panel last
 
 When you're building a web app, open the built-in browser preview beside your chat to view pages served from `localhost`. It includes standard navigation controls (address bar, back/forward, reload) without leaving your workspace.
 
+Pages see light or dark as your system is set, whatever Chasm's theme. The button beside **Annotate** switches every preview between **Auto**, **Light** and **Dark**.
+
 Clicking a link to a local page in a chat opens it there too. `Shift`-click it to use your system browser instead, or right-click it to choose or to copy the link. Links to other sites always open in the system browser, as do local pages where Chasm's browser isn't available, such as on Windows.
 
 Your agent can use the same page to check its work: read it, click through it and take screenshots, also while you are in another chat. It can take them at a phone, tablet or desktop size. That never changes a page you are looking at, and a page the agent resized takes the pane's size again when you open its chat.

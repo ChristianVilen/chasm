@@ -12,7 +12,7 @@ const NOTE_HEIGHT: f32 = 190.;
 /// The space kept between the card and the page's edges and the area.
 const NOTE_GAP: f32 = 8.;
 /// The pane's width below which the toolbar drops what it can spare.
-const NARROW: f32 = 340.;
+const NARROW: f32 = 400.;
 /// The note's field sends with the key that submits a field: ⌘↵ on
 /// macOS and ⌃↵ elsewhere.
 pub(super) const SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
@@ -34,7 +34,7 @@ fn note_shadows() -> Vec<gpui::BoxShadow> {
 }
 
 /// A square button of the toolbar that is only an icon.
-fn icon_button(id: &'static str, glyph: Icon) -> gpui::Stateful<Div> {
+pub(super) fn icon_button(id: &'static str, glyph: Icon) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .group(id)
@@ -318,6 +318,7 @@ impl Browser {
                         .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.reload(cx))),
                 )
                 .child(self.address_field(window, cx))
+                .child(self.appearance_button(cx))
                 .child(self.annotate_button(window, cx))
                 .child(ends()),
             Mode::Capturing => bar
@@ -343,8 +344,8 @@ impl Browser {
     }
 
     /// Freezes the page to mark an area of it, once the page has loaded,
-    /// with its icon and the key that does the same while the pane has
-    /// room for them.
+    /// with its name and the key that does the same while the pane has
+    /// room for them, and in a tooltip while it hasn't.
     fn annotate_button(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let ready = self.annotate_blocked().is_none();
         let narrow = self.narrow(window);
@@ -365,10 +366,13 @@ impl Browser {
             .ty(style::ty::LABEL)
             .font_weight(FontWeight::MEDIUM)
             .text_color(style::accent())
-            .children(
-                (!narrow).then(|| icon(Icon::Region, style::icon::I13).text_color(style::accent())),
-            )
-            .child("Annotate")
+            .child(icon(Icon::Region, style::icon::I13).text_color(style::accent()))
+            .when(!narrow, |button| button.child("Annotate"))
+            .when(narrow, |button| {
+                button.px(style::r(4.5)).tooltip_beside(|_, cx| {
+                    crate::tooltip::command("Annotate", crate::prefix::Cmd::AnnotatePage, cx)
+                })
+            })
             .children(key.map(|key| ui::kbd(key, ui::Cap::Outline)))
             .children(maybe_target(|| "browser-annotate"))
             .map(|button| match ready {

@@ -9,7 +9,8 @@
 //! page's, 0 for chasm's), `C` script (run in the page's world as each
 //! document starts), `B` rules (WebKit content rules as JSON, in place of
 //! those before; a later `L` waits for them), `G` forward (1 to go forward in
-//! the page's history, 0 back), `D` id ok text (the answer to dialog `id`: 0
+//! the page's history, 0 back), `T` dark (1 for a page that prefers dark, 0
+//! light), `D` id ok text (the answer to dialog `id`: 0
 //! to cancel, else OK with a prompt's text) and `J` id paths (the files
 //! chosen for request `id`, each ending in a NUL; none cancels). From it: `R`
 //! (ready), `S` some text, `U` url (empty for none), `I` width height
@@ -64,6 +65,7 @@ pub(super) enum Command<'a> {
     Console(&'a str),
     Guard(&'a str),
     Go(bool),
+    Dark(bool),
     /// The answer to a dialog: `None` cancels, `Some` is OK with a
     /// prompt's text.
     Answer(u32, Option<&'a str>),
@@ -132,6 +134,7 @@ impl Command<'_> {
                 b.extend_from_slice(rules.as_bytes());
             }
             Command::Go(forward) => b.extend_from_slice(&[b'G', forward.into()]),
+            Command::Dark(dark) => b.extend_from_slice(&[b'T', dark.into()]),
             Command::Answer(id, text) => {
                 b.push(b'D');
                 b.extend_from_slice(&id.to_le_bytes());

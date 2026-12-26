@@ -218,6 +218,7 @@ fn browser_engine_commands_are_length_prefixed() {
         [6, 0, 0, 0, b'Z', 5, 0, 0, 0, b'x']
     );
     assert_eq!(Cmd::Go(true).encode(), [2, 0, 0, 0, b'G', 1]);
+    assert_eq!(Cmd::Dark(true).encode(), [2, 0, 0, 0, b'T', 1]);
     assert_eq!(Cmd::Guard("[]").encode(), *b"\x03\0\0\0B[]");
     for c in [Cmd::Hide, Cmd::Ack, Cmd::Focus(true)] {
         assert_eq!(c.encode()[0] as usize, c.encode().len() - 4);
@@ -462,6 +463,13 @@ ask.onclick = () => {
 file.onchange = async () => document.title = file.files[0].name + ":" + await file.files[0].text();
 </script></body></html>"#;
 
+    /// Blue where light is preferred, and orange where dark is.
+    const SCHEME: &str = r#"<!doctype html><html><head><style>
+:root { color-scheme: light dark; }
+body { margin: 0; background: rgb(0, 0, 255); }
+@media (prefers-color-scheme: dark) { body { background: rgb(255, 128, 0); } }
+</style></head><body></body></html>"#;
+
     /// Blocks of 40 points: green once laid out for a phone, once told of
     /// a new size and once faded in, else white.
     const FADE: &str = r#"<!doctype html><html><head><style>
@@ -475,7 +483,7 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
 <script>addEventListener("resize", () => heard.style.background = "rgb(0, 255, 0)");</script>
 </body></html>"#;
 
-    /// Serves `STILL` at `/still`, `FADE` at `/fade`, `STORE` at `/store`, `FINE` at `/fine`,
+    /// Serves `SCHEME` at `/scheme`, `STILL` at `/still`, `FADE` at `/fade`, `STORE` at `/store`, `FINE` at `/fine`,
     /// `LOGIN` at `/login`, whether it signed in at `/private`,
     /// `OPEN` at `/open`, `DIALOG` at `/dialog` and `PAGE` at anything else
     /// on a loopback port.
@@ -510,6 +518,8 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
             } else {
                 SIGNED_OUT
             }
+        } else if request.starts_with("GET /scheme ") {
+            SCHEME
         } else if request.starts_with("GET /still ") {
             STILL
         } else if request.starts_with("GET /fade ") {
@@ -720,6 +730,43 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
             .iter()
             .map(|n| n.as_f64().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn browser_engine_turns_an_open_page_light_or_dark() {
+        let page = address(&format!("127.0.0.1:{}/scheme", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.show(320, 200, 1.);
+        h.engine.set_dark(true);
+        h.engine.load(Some(&page));
+        // Dark from its first frame with anything on it, and nothing light
+        // before that.
+        h.wait_frame("a dark page", |b| {
+            let at = rgb(b, 100, 100);
+            assert!(at != BLUE && at != WHITE, "{at:?} before the page is dark");
+            near(b, 100, 100, ORANGE)
+        });
+        h.wait_status(None);
+        let run = |script: &str| {
+            futures_lite::future::block_on(h.engine.run(script, true).recv())
+                .unwrap()
+                .unwrap()
+        };
+        run("window.kept = 'kept'; return ''");
+        for (dark, color) in [(false, BLUE), (true, ORANGE)] {
+            h.engine.set_dark(dark);
+            // A capture asked for at once has it.
+            let capture = h.freeze().expect("a frozen page");
+            assert!(near(&capture.bitmap, 100, 100, color), "dark {dark}");
+            h.wait_frame("the page turned", |b| near(b, 100, 100, color));
+            let is = run("return String(matchMedia('(prefers-color-scheme: dark)').matches)");
+            assert_eq!(is, dark.to_string());
+        }
+        assert_eq!(
+            run("return String(window.kept)"),
+            "kept",
+            "not loaded again"
+        );
     }
 
     #[test]

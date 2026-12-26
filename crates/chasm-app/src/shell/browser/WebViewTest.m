@@ -801,6 +801,8 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc > 1 && !strcmp(argv[1], "keys"))
             return keys();
+        if (argc > 1 && !strcmp(argv[1], "dark"))
+            return dark();
         if (argc > 5 && !strcmp(argv[1], "guard"))
             return guard(argv);
         [NSApplication sharedApplication];

@@ -232,6 +232,8 @@ pub(crate) struct Engine {
     address: RefCell<Option<BrowserUrl>>,
     /// The rules the page is kept to, for a helper that starts again.
     rules: RefCell<Option<String>>,
+    /// Whether the page is dark, for a helper that starts again.
+    dark: Cell<bool>,
     shown: Cell<Option<(u32, u32, f32)>>,
     focused: Cell<bool>,
 }
@@ -254,6 +256,7 @@ impl Engine {
             process: RefCell::new(None),
             address: RefCell::new(None),
             rules: RefCell::new(None),
+            dark: Cell::new(false),
             shown: Cell::new(None),
             focused: Cell::new(false),
         }
@@ -314,6 +317,7 @@ impl Engine {
         if self.focused.get() {
             process.send(Cmd::Focus(true));
         }
+        process.send(Cmd::Dark(self.dark.get()));
         process.send(Cmd::Console(include_str!("../shell/browser/console.js")));
         if let Some(rules) = &*self.rules.borrow() {
             process.send(Cmd::Guard(rules));
@@ -328,6 +332,13 @@ impl Engine {
         if self.rules.borrow().as_deref() != Some(rules) {
             self.send(Cmd::Guard(rules));
             *self.rules.borrow_mut() = Some(rules.to_owned());
+        }
+    }
+
+    /// Has the page prefer dark or light.
+    pub fn set_dark(&self, dark: bool) {
+        if self.dark.replace(dark) != dark {
+            self.send(Cmd::Dark(dark));
         }
     }
 

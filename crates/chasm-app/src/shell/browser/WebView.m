@@ -281,6 +281,8 @@ static void keepClipboardItems(NSMenu *menu) {
     for (NSMenuItem *item in menu.itemArray)
         if (!item.identifier || ![kept containsObject:item.identifier])
             [menu removeItem:item];
+    // The menu is chasm's, not the page's, which can be light in a dark app.
+    menu.appearance = NSApp.effectiveAppearance;
     // Nor does AppKit add other apps' items.
     menu.allowsContextMenuPlugIns = NO;
 }
@@ -883,6 +885,15 @@ void chasm_browser_load(ChasmBrowser *web, const char *address) {
           done();
         }];
     }
+}
+
+// Has the page prefer dark or light, whatever the app's appearance, which
+// the view would take on. A capture under way fails, as it could hold
+// either.
+void chasm_browser_dark(ChasmBrowser *web, bool dark) {
+    web.generation++;
+    web.appearance =
+        [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
 }
 
 // Goes one page back in the page's history, or forward, giving up an

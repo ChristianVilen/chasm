@@ -746,6 +746,9 @@ pub struct Shell {
     /// The changes panel's toolbar choices as last read or stored, which
     /// the panels' global follows.
     changes_prefs: crate::changes::ChangesPrefs,
+    /// Whether the browser's pages are light or dark, as last read or
+    /// stored, which the browsers' global follows.
+    page_appearance: browser::PageAppearance,
     /// The `display` the sizes were last read from; `None` before the
     /// first `Workspace`.
     display_seen: Option<Option<String>>,
@@ -934,6 +937,16 @@ impl Shell {
                 let share = *cx.global::<crate::changes::TreeShare>();
                 if share != this.tree_share {
                     this.tree_share = share;
+                    this.display_dirty = true;
+                    this.save_display_state(cx);
+                }
+            })
+            .detach();
+            // A choice in a browser's toolbar is stored.
+            cx.observe_global::<browser::PageAppearance>(|this, cx| {
+                let choice = *cx.global::<browser::PageAppearance>();
+                if choice != this.page_appearance {
+                    this.page_appearance = choice;
                     this.display_dirty = true;
                     this.save_display_state(cx);
                 }
@@ -1249,6 +1262,7 @@ impl Shell {
             tree_share: crate::changes::TreeShare::default(),
             changes_split: Default::default(),
             changes_prefs: Default::default(),
+            page_appearance: Default::default(),
             display_seen: None,
             display_sent: None,
             ui_state_seen: None,
@@ -1991,6 +2005,7 @@ impl Shell {
                 self.changes_split.share =
                     changes_split::PanelShare::parse(view.display.as_deref());
                 self.changes_prefs = crate::changes::ChangesPrefs::parse(view.display.as_deref());
+                self.page_appearance = browser::PageAppearance::parse(view.display.as_deref());
                 self.sidebar_hidden = sidebar::hidden_in(view.display.as_deref());
                 self.sort_choice = sidebar::SortChoice::read(view.display.as_deref());
                 self.display_dirty = false;
@@ -2111,6 +2126,9 @@ impl Shell {
             }
             if cx.try_global::<crate::changes::ChangesPrefs>() != Some(&self.changes_prefs) {
                 cx.set_global(self.changes_prefs);
+            }
+            if cx.try_global::<browser::PageAppearance>() != Some(&self.page_appearance) {
+                cx.set_global(self.page_appearance);
             }
             if cx.try_global::<chasm_terminal_view::TerminalSettings>() != Some(&terminal_settings)
             {
@@ -3007,6 +3025,7 @@ impl Shell {
             .and_then(|blob| self.tree_share.patch(Some(&blob)))
             .and_then(|blob| self.changes_split.share.patch(Some(&blob)))
             .and_then(|blob| self.changes_prefs.patch(Some(&blob)))
+            .and_then(|blob| self.page_appearance.patch(Some(&blob)))
             .and_then(|blob| sidebar::patch_hidden(self.sidebar_hidden, Some(&blob)))
             .and_then(|blob| sidebar::SortChoice::patch(self.sort_choice, Some(&blob)))
         else {

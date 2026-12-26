@@ -68,6 +68,7 @@ icons! {
     Claude => "claude.svg",
     Codex => "codex.svg",
     Compact => "compact.svg",
+    Contrast => "contrast.svg",
     Copy => "copy.svg",
     Cpu => "cpu.svg",
     Database => "database.svg",

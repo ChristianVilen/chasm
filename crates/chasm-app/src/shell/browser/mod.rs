@@ -4,6 +4,7 @@
 //! page that GPUI paints on Linux. Selection, editing and sending all
 //! belong to GPUI.
 mod agent;
+mod appearance;
 mod capture;
 mod divider;
 #[cfg(target_os = "macos")]
@@ -29,6 +30,7 @@ use super::*;
 use crate::actions::Busy;
 use crate::chat::attachments::{self, Pending};
 use crate::chat::viewer::ImageHost as _;
+pub(super) use appearance::PageAppearance;
 use capture::{Crop, Frame};
 use chasm_protocol::SendMode;
 use chasm_protocol::layout::Direction;
@@ -723,6 +725,10 @@ pub(super) struct Browser {
     owner_host: crate::hosts::HostHandle,
     owner: SessionId,
     split: Direction,
+    /// Whether the page is told that dark is preferred.
+    dark: bool,
+    /// The toolbar's menu of [`PageAppearance`] is open.
+    appearance_menu: bool,
     title: String,
     worktree: Option<WorktreeRef>,
     /// The project whose cookies and site data the page has.
@@ -903,10 +909,12 @@ impl Browser {
             b.notes.clear(cx)
         })
         .detach();
-        Self {
+        let mut this = Self {
             owner_host,
             owner,
             split: Direction::Right,
+            dark: false,
+            appearance_menu: false,
             title: String::new(),
             worktree: None,
             project: None,
@@ -962,7 +970,9 @@ impl Browser {
             agent_ended: None,
             answered: Vec::new(),
             answered_more: 0,
-        }
+        };
+        this.follow_appearance(cx);
+        this
     }
 
     #[cfg(target_os = "macos")]
@@ -1051,7 +1061,7 @@ impl Browser {
     /// Whether the page takes the keys and the pointer, or would were it
     /// live, as no overlay has them.
     fn takes_input(&self) -> bool {
-        self.over.get() == Over::Nothing
+        self.over.get() == Over::Nothing && !self.appearance_menu
     }
 
     /// Whether an agent is acting on the page through `chasm browser`,
@@ -1558,12 +1568,13 @@ impl Browser {
     }
 
     /// Takes the page's pixels and layout at the pane's size, to freeze
-    /// it with once they come, or again if the pane changed size or the
-    /// window's scale changed first.
+    /// it with once they come, or again if the pane changed size, the
+    /// window's scale changed or the page turned light or dark first.
     fn capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let epoch = self.epoch;
         let size = self.bounds.get().size;
         let scale = window.scale_factor();
+        let dark = self.dark;
         let capture = self.host.freeze(window, LAYOUT);
         cx.spawn_in(window, async move |this, cx| {
             let frame = capture.await;
@@ -1571,8 +1582,9 @@ impl Browser {
                 if epoch != b.epoch || !matches!(b.mode, Mode::Capturing) {
                     return;
                 }
-                let resized = size != b.bounds.get().size || scale != window.scale_factor();
-                if resized && !b.hidden() {
+                let outdated =
+                    size != b.bounds.get().size || scale != window.scale_factor() || dark != b.dark;
+                if outdated && !b.hidden() {
                     return b.capture(window, cx);
                 }
                 b.host.hold_keys(false);

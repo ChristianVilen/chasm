@@ -73,6 +73,8 @@ pub(super) struct Host {
     events: Box<Events>,
     /// The rules the page is kept to, for one that doesn't exist yet.
     rules: std::cell::RefCell<Option<CString>>,
+    /// Whether the page is dark, for one that doesn't exist yet.
+    dark: std::cell::Cell<bool>,
 }
 
 unsafe extern "C" fn status(ctx: *const c_void, message: *const c_char) {
@@ -245,6 +247,8 @@ impl Host {
                     sessions,
                 )
             };
+            // SAFETY: the view is live.
+            unsafe { chasm_browser_dark(web, self.dark.get()) }
             if let Some(rules) = &*self.rules.borrow() {
                 // SAFETY: the view is live, and copies the rules at once.
                 unsafe { chasm_browser_guard(web, rules.as_ptr()) }
@@ -648,6 +652,11 @@ mod tests {
     #[test]
     fn keys_do_in_the_page_what_they_do_in_a_page_alone() {
         web_view_test(&["keys"]);
+    }
+
+    #[test]
+    fn the_page_is_light_or_dark_apart_from_the_window() {
+        web_view_test(&["dark"]);
     }
 
     #[test]
