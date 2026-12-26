@@ -382,11 +382,11 @@ fn opencode_session_fork_does_not_need_a_forkable_reply(cx: &mut TestAppContext)
     );
 }
 
-fn upsert(row: chasm_protocol::TimelineRow) -> chasm_protocol::Op {
+pub(super) fn upsert(row: chasm_protocol::TimelineRow) -> chasm_protocol::Op {
     chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item(row)))
 }
 
-fn timeline_delta(cx: &mut VisualTestContext, seq: u64, op: chasm_protocol::Op) {
+pub(super) fn timeline_delta(cx: &mut VisualTestContext, seq: u64, op: chasm_protocol::Op) {
     scope_delta(cx, 1, ScopeId::Main {}, 201, seq, op)
 }
 

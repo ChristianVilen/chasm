@@ -485,6 +485,7 @@ fn fixtures_cover_every_variant() {
         ("ShimKind", variants::<chasm_shim_protocol::ShimKind>()),
         ("GithubLevel", variants::<model::config::GithubLevel>()),
         ("Involves", variants::<chasm_protocol::Involves>()),
+        ("AnsweredBy", variants::<chasm_protocol::AnsweredBy>()),
         ("Result", &["Ok", "Err"][..]),
     ]);
     let unlisted: Vec<_> = seen

@@ -2002,9 +2002,12 @@ impl ChatView {
 
     fn placeholder(&self, follow_up: bool, cx: &App) -> SharedString {
         if let Some(on_send) = self.on_send(cx) {
-            on_send.placeholder().into()
+            on_send.placeholder(self.beside_workers()).into()
         } else if follow_up {
-            "Write a follow-up".into()
+            match self.beside_workers() {
+                Some(agent) => format!("Write a follow-up to {agent}").into(),
+                None => "Write a follow-up".into(),
+            }
         } else {
             self.idle_placeholder(cx).into()
         }
@@ -2220,7 +2223,10 @@ impl ChatView {
             SharedString::default()
         } else {
             match &answering {
-                Some(_) => SharedString::from("Type your own answer"),
+                Some(_) => match self.beside_workers() {
+                    Some(agent) => format!("Type your own answer to {agent}").into(),
+                    None => SharedString::from("Type your own answer"),
+                },
                 None if editing => self.placeholder(follow_up, cx),
                 _ if opening => {
                     let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());

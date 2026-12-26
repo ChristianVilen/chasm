@@ -103,7 +103,7 @@ fn arrival(source: &PromptSource, waited: &[Watch]) -> Option<Arrived> {
     match source {
         PromptSource::Agent { session, .. } => Some(Arrived::Message(*session)),
         PromptSource::Chasm {
-            reason: ChasmSource::Report { session },
+            reason: ChasmSource::Report { session, .. },
         } if !waited.iter().any(|w| w.session == *session) => Some(Arrived::Report(*session)),
         PromptSource::Chasm { .. } => None,
     }
@@ -707,7 +707,10 @@ mod tests {
             no_report: false,
         };
         let report = PromptSource::Chasm {
-            reason: ChasmSource::Report { session },
+            reason: ChasmSource::Report {
+                session,
+                request: None,
+            },
         };
         assert_eq!(arrival(&message, &waited), Some(Arrived::Message(session)));
         assert_eq!(arrival(&report, &waited), None);

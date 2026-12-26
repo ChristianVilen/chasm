@@ -130,6 +130,17 @@ pub enum FetchReq {
         session: SessionId,
         before: TimelinePos,
     },
+    /// What request `request` of `session` asked, and how it was answered
+    /// if it was: a [`RequestOutcome`], for another session's chat that
+    /// tells of it.
+    RequestOutcome {
+        session: SessionId,
+        request: chasm_model::RequestId,
+        /// The request's texts whole, to answer it by; else cut to
+        /// [`RequestOutcome::TEXT_CHARS`].
+        #[serde(default, skip_serializing_if = "is_false")]
+        whole: bool,
+    },
     /// Up to `limit` past sessions of any harness matching `query`, best
     /// matches first: those with a title, directory or message
     /// containing every word of it, the last word as a prefix unless the
@@ -352,6 +363,34 @@ pub enum FetchReq {
     FilesMovedEnd { req: FetchId },
 }
 
+/// What a request asked and what became of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RequestOutcome {
+    pub req: chasm_model::Request,
+    /// When it was asked.
+    pub opened_ms: i64,
+    /// None while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<chasm_model::Resolution>,
+    /// Who answered it, when not the user in the session's own chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<AnsweredBy>,
+}
+
+impl RequestOutcome {
+    /// The most characters of a text in a request not asked for whole.
+    pub const TEXT_CHARS: usize = 300;
+}
+
+/// Who answered a request, when not the user in its session's own chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnsweredBy {
+    /// The agent of `session`.
+    Agent { session: SessionId },
+    /// The user, in the chat of `session`.
+    Chat { session: SessionId },
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FetchBody {
     Ci {
@@ -383,6 +422,7 @@ pub enum FetchBody {
     SessionPrompts {
         prompts: Vec<PromptSummary>,
     },
+    RequestOutcome(Box<RequestOutcome>),
     SearchHistory {
         hits: Vec<HistoryHit>,
         /// The index is still reading the history for the first time, so

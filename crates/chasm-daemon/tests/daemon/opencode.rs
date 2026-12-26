@@ -271,6 +271,7 @@ fn choices_denial_question_and_steering_survive_replay() {
             request: open.id.clone(),
             message: None,
             from: None,
+            chat: None,
         },
     );
     let wait = |n| {
@@ -399,6 +400,7 @@ fn child_permission_and_report_survive_daemon_restart() {
         request: open.id.clone(),
         mode: None,
         from: None,
+        chat: None,
     });
     assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
     wait_until("child report", || {

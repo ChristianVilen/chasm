@@ -72,6 +72,7 @@ impl ChatView {
             request: request.clone(),
             message,
             from: None,
+            chat: None,
         };
         let sent = self
             .actions

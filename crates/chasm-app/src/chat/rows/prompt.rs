@@ -2,6 +2,7 @@ use super::*;
 use crate::chat::agent_report::{self, AgentReport};
 use crate::chat::sender;
 use crate::chat::viewer::ImageHost as _;
+use crate::chat::workers::Line;
 
 impl ChatView {
     /// A prompt the user or Chasm sent.
@@ -35,6 +36,21 @@ impl ChatView {
             let rewind = rewindable.then(|| item.id.clone());
             self.prompt_actions(item, rewind, text, &group_name("prompt", key), cx)
         });
+        if let Some((session, request)) = agent_report::on_request(source) {
+            let harness = self.harness();
+            let line = self.workers.update(cx, |workers, cx| {
+                let outcome = match workers.line(session, request, cx) {
+                    Line::Missing => return None,
+                    Line::Loading => None,
+                    Line::Known(outcome) => Some(outcome),
+                };
+                Some(workers.report_line(session, outcome.as_deref(), harness, cx))
+            });
+            // One chasmd knows nothing of reads as the agent got it.
+            if let Some(line) = line {
+                return line.into_any_element();
+            }
+        }
         if let Some(report) = AgentReport::folding(text, source) {
             return self.report_card(key, &item.id, &report, actions, open, ix, cx);
         }

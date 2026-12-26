@@ -94,6 +94,7 @@ mod to_composer;
 pub mod ui;
 pub mod viewer;
 pub(crate) mod watches;
+mod workers;
 mod worktree_mention;
 
 use crate::chat::viewer::ImageHost as _;
@@ -471,6 +472,10 @@ pub struct ChatView {
     link_menu: Option<message_link::LinkMenu>,
     /// Where the blank session starts, if not where it is.
     launch: launch::Launch,
+    /// What the agents this one started wait on the user for.
+    workers: Entity<workers::Workers>,
+    /// Their strip was drawn with the last frame.
+    workers_shown: bool,
     /// The goal sent from the draft and its text, until chasmd answers.
     goal_sent: Option<goal::Sent>,
 }
@@ -804,6 +809,13 @@ impl ChatView {
             let (found, current) = chasm_ui::find_bar::found_colors();
             s.set_found_colors(found, current)
         });
+        let workers = cx.new(|cx| workers::Workers::new(session, cx));
+        cx.subscribe(&workers, |_, _, _: &workers::Changed, cx| cx.notify())
+            .detach();
+        cx.subscribe(&workers, |_, _, show: &ShowSession, cx| {
+            cx.emit(ShowSession(show.0));
+        })
+        .detach();
         let mut view = Self {
             session,
             mode,
@@ -961,6 +973,8 @@ impl ChatView {
             quote: quote::QuoteUi::default(),
             link_menu: None,
             launch: launch::Launch::default(),
+            workers,
+            workers_shown: false,
             goal_sent: None,
         };
         if let Some(kept) = crate::kept::take_answers(session, cx) {
@@ -2557,6 +2571,7 @@ impl Render for ChatView {
             self.unreconciled = true;
         }
         self.reconcile(window, cx);
+        self.note_workers(cx);
         self.note_approval(cx);
         self.note_request(cx);
         let settled = attachments::texts_settled(cx);

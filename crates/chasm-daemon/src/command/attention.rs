@@ -383,6 +383,21 @@ pub(super) fn answer(
                     params![action_id.to_string(), session, from.to_string(), now_ms()],
                 )?;
             }
+            // A chat that tells of the request says whether it was
+            // answered there or here.
+            if let Action::Approve {
+                chat: Some(chat), ..
+            }
+            | Action::Deny {
+                chat: Some(chat), ..
+            } = action
+            {
+                tx.execute(
+                    "INSERT OR IGNORE INTO chat_answers (action_id, session_id, chat) \
+                     VALUES (?1, ?2, ?3)",
+                    params![action_id.to_string(), session, chat.to_string()],
+                )?;
+            }
             fx.kick = Some((session.to_owned(), run));
             Ok(done())
         }

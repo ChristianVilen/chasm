@@ -317,6 +317,11 @@ impl ChatView {
     /// the row of their request and newest last. A question without a row
     /// of its own in the main transcript keeps its card in the dock.
     pub(super) fn asked_rows(&self, cx: &App) -> Vec<(usize, RequestId)> {
+        // Beside the workers' requests, the chat's own docks too: next to
+        // the composer that answers it.
+        if self.workers_shown {
+            return Vec::new();
+        }
         let Some(live) = self.live_ref(cx) else {
             return Vec::new();
         };
@@ -357,6 +362,9 @@ impl ChatView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        if self.workers_shown {
+            return None;
+        }
         let state = &self.live_ref(cx)?.state;
         let open = (state.open_requests.iter())
             .find(|r| r.id == *id && matches!(r.req, Request::Question { .. }))?;
@@ -373,7 +381,61 @@ impl ChatView {
         ))
     }
 
+    /// Notes whether this frame draws the workers' strip. Where the chat's
+    /// own question is drawn goes by it, so its row is laid out again.
+    pub(super) fn note_workers(&mut self, cx: &mut Context<Self>) {
+        let hidden = self.archived || self.rewinding() || self.approval_keys.off_screen;
+        let shows = !hidden && self.workers.read(cx).shows();
+        if shows != self.workers_shown {
+            self.workers_shown = shows;
+            self.workers.update(cx, |w, _| w.unsettle());
+            self.dirty = true;
+            self.list.remeasure();
+        }
+    }
+
+    /// What stands between the transcript and the composer: the workers'
+    /// strip, then the chat's own. Together they leave the transcript half
+    /// the height, the strip's list giving way first.
     pub(super) fn dock(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let own = self.own_dock(window, cx);
+        if !self.workers_shown {
+            return own;
+        }
+        let strip = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .w_full()
+            .min_h(self.workers.read(cx).least_height())
+            // Gives way long before the chat's own requests do.
+            .flex_shrink(1000.)
+            .px(style::column::GUTTER)
+            .pb(if own.is_some() {
+                style::space::S6
+            } else {
+                style::space::S9
+            })
+            .child(
+                dock_row()
+                    .flex_shrink(1.)
+                    .min_h_0()
+                    .child(self.workers.clone()),
+            );
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .w_full()
+                .max_h(relative(0.5))
+                .child(strip)
+                .children(own)
+                .into_any_element(),
+        )
+    }
+
+    fn own_dock(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let live = self.live_ref(cx)?;
         let can_act = self.hub.read(cx).state().can_act();
         let actions = self.actions.read(cx);
@@ -430,8 +492,10 @@ impl ChatView {
             chasm_ui::scroll_edges::shaded(
                 div()
                     .id("dock")
-                    .flex_none()
-                    .max_h(relative(0.5))
+                    .map(|d| match self.workers_shown {
+                        true => d.flex_shrink(1.).min_h_0(),
+                        false => d.flex_none().max_h(relative(0.5)),
+                    })
                     .overflow_y_scroll()
                     .w_full()
                     .flex()
@@ -2550,7 +2614,7 @@ fn bubble(text: String) -> Div {
 }
 
 /// A bordered strip above the composer (`.qdock`, `.tdock`, `.bgdock`).
-fn strip() -> Div {
+pub(super) fn strip() -> Div {
     div()
         .flex()
         .flex_col()
@@ -2711,7 +2775,7 @@ fn heading_part(part: Heading, mcp: Option<String>, tone: Rgba) -> AnyElement {
 }
 
 /// What an approval asks of a tool `approval_text` knows nothing about.
-const GENERIC_VERB: &str = "to run?";
+pub(super) const GENERIC_VERB: &str = "to run?";
 
 fn dock_row() -> Div {
     div()
@@ -2725,7 +2789,7 @@ fn dock_row() -> Div {
 /// What the approval asks, after the tool name, and all of the input it
 /// would allow.
 /// A shell command's text comes without its `$`, which the well adds.
-fn approval_text(
+pub(super) fn approval_text(
     tool: &str,
     input: &serde_json::Value,
     dirs: &[String],

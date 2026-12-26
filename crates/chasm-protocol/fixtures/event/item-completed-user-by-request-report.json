@@ -1,0 +1,35 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "user:0193966b-a7a1-f0be-3511-65619a7721ed",
+      "scope": {
+        "Main": {}
+      },
+      "turn": {
+        "run": 1,
+        "n": 6
+      },
+      "status": "Complete",
+      "at_ms": 1764850049800,
+      "body": {
+        "UserMessage": {
+          "text": "[Agent proj is waiting for the user, sent through chasm.]\n\nIt waits on approval to run Bash.",
+          "action": "01JEB6Q9X1Y2Z3A4B5C6D7E8G2",
+          "source": {
+            "Chasm": {
+              "reason": {
+                "Report": {
+                  "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8G3",
+                  "request": {
+                    "run": 1,
+                    "provider": "perm-1"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

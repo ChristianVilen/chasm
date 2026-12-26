@@ -261,6 +261,8 @@ fn trash_native(path: &Path) -> Result<(), String> {
 const ROWS: &[&str] = &[
     // Before "prompts", whose deletion would stash an open edit.
     "queue_edits",
+    "agent_answers",
+    "chat_answers",
     "checkout_origins",
     "auto_continues",
     "claude_configs",

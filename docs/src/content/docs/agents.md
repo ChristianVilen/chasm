@@ -167,6 +167,16 @@ When a worker finishes a turn that another agent asked for, its report goes to t
 - the report can't reach the agent, for example because you archived it
 - the coordinating agent itself finishes
 
+### Answer workers from their lead's chat
+
+While workers wait for you, their requests also show above the composer in the chat of the agent that started them, oldest first. Click **Allow** or **Deny** to answer there, and **2 more** to see the rest. Questions, plans and other requests that need more than yes or no have **Open**, which takes you to the worker's chat. So does clicking the worker's name, for **Always allow** or to deny with feedback.
+
+Only a click answers a worker. The approval shortcuts, and what you type in the composer, go to the agent whose chat it is. When a request has only just appeared, its buttons take half a second to work, so a click meant for the one before it doesn't answer it.
+
+In the conversation, each request a worker reports is a single line. Once it's answered, the line says how, such as "You allowed rate-limits".
+
+### Detached agents, terminals and past sessions
+
 Agents started with `chasm agent new --detach` report to nobody, so they notify you as any other agent does.
 
 Agents can also open [terminals](/terminals/) for dev servers or long-running tasks and launch browser previews beside your chat on their own, so you can watch builds or inspect a running app without setting up panes by hand.

@@ -443,6 +443,7 @@ fn a_busy_agent_hears_of_its_findings_after_its_turn_in_one_prompt() {
         request,
         mode: None,
         from: None,
+        chat: None,
     });
     assert!(matches!(approved, ActResult::Done { .. }), "{approved:?}");
 

@@ -282,6 +282,10 @@ pub enum Action {
         /// rather than the user. Attributes, doesn't authenticate.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
+        /// The session in whose chat the user answered, when not in the
+        /// asking session's own. The answer is the user's all the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<SessionId>,
     },
     /// Approves as `Approve` does, and takes the request's
     /// [`AlwaysOffer`](chasm_model::AlwaysOffer): the agent allows calls
@@ -302,6 +306,9 @@ pub enum Action {
         /// As `Approve`'s.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
+        /// As `Approve`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<SessionId>,
     },
     Answer {
         session: SessionId,

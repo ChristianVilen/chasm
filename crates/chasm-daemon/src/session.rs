@@ -1663,7 +1663,16 @@ impl Actor {
                     self.live().into_owned()
                 });
                 let driver = self.projector().driver();
+                if let Err(message) = self.db() {
+                    conn.push_global(chasm_protocol::ServerMsg::FetchResult {
+                        req,
+                        body: Err(chasm_protocol::FetchError::Internal { message }),
+                    });
+                    return;
+                }
+                let db = self.db.take().expect("opened");
                 let Some((publish, items)) = self.split() else {
+                    self.db = Some(db);
                     conn.push_global(chasm_protocol::ServerMsg::FetchResult {
                         req,
                         body: Err(chasm_protocol::FetchError::Internal {
@@ -1676,7 +1685,8 @@ impl Actor {
                     source: &source,
                     driver,
                 };
-                publish.fetch(&conn, req, what, &items, live.as_ref(), spool);
+                publish.fetch(&conn, req, what, &items, live.as_ref(), spool, &db);
+                self.db = Some(db);
             }
             Msg::Rewound => {
                 if let Err(e) = self.reproject() {

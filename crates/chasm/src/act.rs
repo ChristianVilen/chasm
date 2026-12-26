@@ -551,6 +551,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             request: request(run, r),
             mode: mode.map(|mode| chasm_model::AgentMode::parse(&mode).expect("checked by clap")),
             from: None,
+            chat: None,
         },
         Command::ApproveAlways {
             session,
@@ -571,6 +572,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             request: request(run, r),
             message,
             from: None,
+            chat: None,
         },
         Command::Answer {
             session,

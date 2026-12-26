@@ -29,7 +29,7 @@ pub(crate) fn reason(reason: &ChasmSource, name: impl FnOnce(SessionId) -> Strin
         ChasmSource::Ci {} => "CI watch".to_owned(),
         ChasmSource::Moved { .. } => "Continued in the new worktree".to_owned(),
         ChasmSource::Watch {} => "Watch findings".to_owned(),
-        ChasmSource::Report { session } => format!("Report on {}", name(*session)),
+        ChasmSource::Report { session, .. } => format!("Report on {}", name(*session)),
     }
 }
 
@@ -123,12 +123,21 @@ mod tests {
         assert_eq!(
             read(
                 "[Agent w finished its turn, sent through chasm.]\nDone.",
-                ChasmSource::Report { session: id() }
+                ChasmSource::Report {
+                    session: id(),
+                    request: None
+                }
             ),
             (chasm("w finished its turn"), "Done.")
         );
         assert_eq!(
-            read("Unknown", ChasmSource::Report { session: id() }),
+            read(
+                "Unknown",
+                ChasmSource::Report {
+                    session: id(),
+                    request: None
+                }
+            ),
             (chasm("Report on Plan the release"), "Unknown")
         );
         assert_eq!(

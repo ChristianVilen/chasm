@@ -363,6 +363,9 @@ pub enum ChasmSource {
     /// this session's agent: the turn ended, or waits on the user.
     Report {
         session: SessionId,
+        /// The request the turn waits on, for a report on one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<RequestId>,
     },
     /// To go on in the worktree the session was moved to: its agent asked
     /// for the move in the turn before.

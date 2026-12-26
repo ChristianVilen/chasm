@@ -1,0 +1,20 @@
+{
+  "FetchResult": {
+    "req": 12,
+    "body": {
+      "Ok": {
+        "RequestOutcome": {
+          "req": {
+            "Approval": {
+              "tool": "Bash",
+              "input": {
+                "command": "npm test"
+              }
+            }
+          },
+          "opened_ms": 1764850000000
+        }
+      }
+    }
+  }
+}

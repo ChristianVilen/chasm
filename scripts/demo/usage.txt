@@ -169,7 +169,8 @@ The beacon agents raise a cause whenever a prompt starts with its word,
 over and over, whichever agent gets it. Type the word in an agent's
 composer, or send it with `trigger`.
 
-  approval    asks to run a Bash command and waits for the answer
+  approval    asks to run a Bash command and waits for the answer;
+              `approval: COMMAND` asks to run that one
   question    asks a question (AskUserQuestion) and waits for the answer
   plan        proposes a plan (ExitPlanMode) and waits for its approval;
               `plan N` proposes a long one of N steps. beacon-plan's

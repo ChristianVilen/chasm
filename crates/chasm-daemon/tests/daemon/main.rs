@@ -29,6 +29,7 @@ mod pull_requests;
 mod queued_edits;
 mod recovery;
 mod reported_finish;
+mod request_outcome;
 mod retention;
 mod side_chat;
 mod slash;

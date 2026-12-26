@@ -76,9 +76,24 @@ impl OnSend {
         }
     }
 
-    /// The empty composer's text.
-    pub fn placeholder(&self) -> &'static str {
-        match self.does() {
+    /// The empty composer's text. Beside the workers' requests it names
+    /// `agent`, whose request it is for.
+    pub fn placeholder(&self, agent: Option<&str>) -> String {
+        if let Some(agent) = agent
+            && let Some(does) = self.does()
+        {
+            return match does {
+                Does::Answer { questions, qi } => match questions.get(*qi) {
+                    Some(q) if q.options.is_empty() => format!("Type your answer to {agent}"),
+                    _ => format!("Type your own answer to {agent}"),
+                },
+                Does::Deny { plan: true, .. } => format!("Say what to change in {agent}'s plan"),
+                Does::Deny { .. } => {
+                    format!("Deny {agent}'s request and say what to do instead")
+                }
+            };
+        }
+        let text = match self.does() {
             None => "Edit the queued prompt",
             Some(Does::Answer { questions, qi }) => match questions.get(*qi) {
                 Some(q) if q.options.is_empty() => "Type your answer",
@@ -86,7 +101,8 @@ impl OnSend {
             },
             Some(Does::Deny { plan: true, .. }) => "Say what to change in the plan",
             Some(Does::Deny { .. }) => "Deny and say what to do instead",
-        }
+        };
+        text.to_owned()
     }
 
     /// What the button's label leaves out.
@@ -342,6 +358,12 @@ impl ChatView {
         }
     }
 
+    /// The agent's name while the strip of its workers' requests shows, so
+    /// that what the composer says can't be read as about one of those.
+    pub(super) fn beside_workers(&self) -> Option<&'static str> {
+        (self.workers_shown).then(|| crate::harness::short_name(self.harness()))
+    }
+
     /// [`OnSend::tip`], with the key that stops the turn, if one does.
     pub(super) fn send_tip(
         &self,
@@ -349,7 +371,11 @@ impl ChatView {
         stop: Option<String>,
     ) -> Option<SharedString> {
         let stop = stop.map(|stop| format!("Stop the turn with {stop}."));
-        let tip = on_send.map(|o| o.tip(self.harness()));
+        let tip = match on_send {
+            Some(on_send) => Some(on_send.tip(self.harness())),
+            None => (self.beside_workers())
+                .map(|agent| format!("Goes to {agent}, the lead. Workers' requests stay open.")),
+        };
         let parts: Vec<String> = tip.into_iter().chain(stop).collect();
         (!parts.is_empty()).then(|| parts.join(" ").into())
     }

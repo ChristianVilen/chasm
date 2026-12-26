@@ -250,6 +250,7 @@ fn snoozes_hold_their_baseline_and_deadlines_across_a_restart() {
             },
             mode: None,
             from: None,
+            chat: None,
         },
     );
     assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
@@ -546,6 +547,7 @@ fn a_snooze_until_woken_outlasts_prompts_causes_and_a_restart() {
             },
             mode: None,
             from: None,
+            chat: None,
         },
     ));
     fs::write(&go, "").unwrap();

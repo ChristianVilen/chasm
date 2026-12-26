@@ -60,6 +60,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0042_archive_holds.sql"),
     include_str!("../migrations/0043_project_muted.sql"),
     include_str!("../migrations/0044_queue_edits.sql"),
+    include_str!("../migrations/0045_chat_answers.sql"),
 ];
 
 #[derive(Debug)]
@@ -242,6 +243,7 @@ mod tests {
                 "active_profile",
                 "agent_answers",
                 "auto_continues",
+                "chat_answers",
                 "checkout_history",
                 "checkout_origins",
                 "ci_held",

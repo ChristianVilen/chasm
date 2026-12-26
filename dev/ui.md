@@ -305,6 +305,7 @@ images instead of comparing whole-frame hashes across runs.
 | `review` | Deny a fake approval, expand the folded turn to see the receipt, then switch from source to test and wait for the selected patch to load. |
 | `showcase` | Inspect overview, approval, diff review, focus mode, palette and History after the same settling intervals as the screenshot workflow. |
 | `terminal` | Open an invoice shell and check the output row and fresh prompt. The typed command has two spaces between arguments and its output has one. |
+| `worker_approvals` | In the lab, with a live clock: a lead's three workers wait at once. Allow the oldest above the lead's composer, check that a click as the next takes its place answers nothing, answer one in its own chat, and check that the lead's own request sits below its workers'. |
 
 Use the showcase's generated session IDs for `worktree-agent-<session>`
 and `worktree-untitled-selected-<session>`. Wait for `history-preview` for

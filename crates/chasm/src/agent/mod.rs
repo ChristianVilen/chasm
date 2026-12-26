@@ -784,6 +784,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                     request: id.clone(),
                     mode: None,
                     from: me(),
+                    chat: None,
                 },
             })?;
             closed(&mut ctx, &agent, &id)?;
@@ -801,6 +802,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 request: id.clone(),
                 message: reason,
                 from: me(),
+                chat: None,
             })?;
             closed(&mut ctx, &agent, &id)?;
             println!("denied");

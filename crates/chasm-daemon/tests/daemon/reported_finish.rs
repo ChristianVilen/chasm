@@ -20,11 +20,11 @@ use support::live::Live;
 const SETTLED: Duration = Duration::from_millis(1500);
 
 /// A lead and what follows it.
-struct Crew {
-    live: Live,
-    app: App,
+pub(crate) struct Crew {
+    pub(crate) live: Live,
+    pub(crate) app: App,
     index: TopicHandle,
-    lead: SessionId,
+    pub(crate) lead: SessionId,
     cwd: tempfile::TempDir,
 }
 
@@ -45,7 +45,7 @@ fn reason(row: &SessionSummary) -> Option<&AttentionReason> {
 }
 
 impl Crew {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let live = Live::new(&["### respond"; 6]);
         let mut app = App::new(&live);
         let index = app.subscribe(Topic::Index {});
@@ -79,12 +79,12 @@ impl Crew {
         }
     }
 
-    fn worker(&mut self) -> SessionId {
+    pub(crate) fn worker(&mut self) -> SessionId {
         self.agent(Some(self.lead))
     }
 
     /// Sends `text` to `to`, from an agent or from the user.
-    fn tell(&mut self, to: SessionId, text: &str, from: Option<SessionId>) {
+    pub(crate) fn tell(&mut self, to: SessionId, text: &str, from: Option<SessionId>) {
         self.tell_as(to, text, from, false);
     }
 
@@ -101,7 +101,7 @@ impl Crew {
     }
 
     #[track_caller]
-    fn act(&mut self, action: Action) {
+    pub(crate) fn act(&mut self, action: Action) {
         let result = self.app.act(action);
         assert!(
             matches!(result, ActResult::Done { .. }),
@@ -111,7 +111,12 @@ impl Crew {
     }
 
     #[track_caller]
-    fn row(&mut self, of: SessionId, what: &str, cond: impl Fn(&SessionSummary) -> bool) {
+    pub(crate) fn row(
+        &mut self,
+        of: SessionId,
+        what: &str,
+        cond: impl Fn(&SessionSummary) -> bool,
+    ) {
         let index = self.index;
         let came = (self.app).holds_within(support::TIMEOUT, |app| {
             app.summary(index, of).is_some_and(|s| cond(&s))
@@ -162,7 +167,7 @@ impl Crew {
     }
 
     /// Restarts chasmd, running `down` meanwhile, and connects again.
-    fn restart(&mut self, down: impl FnOnce(&Live)) {
+    pub(crate) fn restart(&mut self, down: impl FnOnce(&Live)) {
         self.live.kill9();
         down(&self.live);
         self.live.start();

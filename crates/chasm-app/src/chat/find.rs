@@ -731,6 +731,13 @@ impl ChatView {
                 attachments,
                 ..
             } => {
+                // A report on a request reads as a line of what chasmd says
+                // of it, not of its text.
+                if super::agent_report::on_request(source.as_ref()).is_some_and(
+                    |(session, request)| self.workers.read(cx).draws_line(session, request),
+                ) {
+                    return RowText::default();
+                }
                 let attachments = attachments.clone();
                 let mut volatile = !attachments.is_empty();
                 // A folded report shows none of its text but its gist:
@@ -1528,6 +1535,7 @@ pub(super) mod tests {
         *source = Some(chasm_model::PromptSource::Chasm {
             reason: chasm_model::ChasmSource::Report {
                 session: "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap(),
+                request: None,
             },
         });
         let mut rows = turns(0, 3, &[]);

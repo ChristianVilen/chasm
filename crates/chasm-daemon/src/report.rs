@@ -93,8 +93,9 @@ use std::time::Duration;
 
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
-    ActionId, ChasmSource, ItemBody, LiveState, PromptSource, Request, Resolution, RunState,
-    ScopeId, SessionId, TaskKind, TaskState, TaskStatus, TurnEnd, TurnId, TurnOutcome, TurnState,
+    ActionId, ChasmSource, ItemBody, LiveState, PromptSource, Request, RequestId, Resolution,
+    RunState, ScopeId, SessionId, TaskKind, TaskState, TaskStatus, TurnEnd, TurnId, TurnOutcome,
+    TurnState,
 };
 use chasm_protocol::{ActResult, Created, Rejection, SendMode};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -406,9 +407,8 @@ pub enum What {
         outcome: TurnOutcome,
         reply: Option<String>,
     },
-    /// The turn waits on the user for a request: its key and what it
-    /// asks.
-    Waits { request: String, asks: String },
+    /// The turn waits on the user for a request: which, and what it asks.
+    Waits { request: RequestId, asks: String },
 }
 
 /// The tasks the agent left running whose end wakes it, for a harness
@@ -537,7 +537,7 @@ pub(crate) fn owed(
             owed.push(Owed {
                 session,
                 what: What::Waits {
-                    request: format!("{}:{}", open.id.run.0, open.id.provider),
+                    request: open.id.clone(),
                     asks: asks(&open.req),
                 },
                 prompts: prompts.clone(),
@@ -581,7 +581,9 @@ fn asks(req: &Request) -> String {
 fn key(what: &What, action: ActionId) -> String {
     match what {
         What::Ended { turn, .. } => end_key(*turn, action),
-        What::Waits { request, .. } => format!("request:{request}:{action}"),
+        What::Waits { request, .. } => {
+            format!("request:{}:{}:{action}", request.run.0, request.provider)
+        }
     }
 }
 
@@ -793,7 +795,11 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
         .name("chasmd-merge-report".into())
         .spawn(move || {
             let key = format!("merge:{action}");
-            if let Err(e) = send_one(&shared, worker, parent, &[key], &text, None) {
+            let source = ChasmSource::Report {
+                session: worker,
+                request: None,
+            };
+            if let Err(e) = send_one(&shared, worker, parent, &[key], &text, source, None) {
                 eprintln!("chasmd: session {worker}: cannot report its merge: {e}");
             }
         });
@@ -1099,7 +1105,14 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
     let mut failed = Ok(());
     for (to, keys) in senders {
         let finish = owed.quiet_turn();
-        if let Err(e) = send_one(shared, owed.session, to, &keys, &text, finish) {
+        let source = ChasmSource::Report {
+            session: owed.session,
+            request: match &owed.what {
+                What::Waits { request, .. } => Some(request.clone()),
+                What::Ended { .. } => None,
+            },
+        };
+        if let Err(e) = send_one(shared, owed.session, to, &keys, &text, source, finish) {
             failed = Err(e);
         }
     }
@@ -1110,7 +1123,7 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
 }
 
 /// Records `keys` reported to `to` and queues `text` for it, unless every
-/// key was reported already. `finish` is the turn it tells of, if that is
+/// key was reported already. `source` is what it tells of, `finish` is the turn it tells of, if that is
 /// for `to` to act on rather than the user ([`crate::finish`]).
 fn send_one(
     shared: &Arc<Shared>,
@@ -1118,6 +1131,7 @@ fn send_one(
     to: SessionId,
     keys: &[String],
     text: &str,
+    source: ChasmSource,
     finish: Option<TurnId>,
 ) -> Result<(), String> {
     let sql = |e: rusqlite::Error| e.to_string();
@@ -1145,9 +1159,7 @@ fn send_one(
         if !fresh {
             return Ok(());
         }
-        let source = PromptSource::Chasm {
-            reason: ChasmSource::Report { session },
-        };
+        let source = PromptSource::Chasm { reason: source };
         let action = ActionId(ulid::Ulid::generate());
         let queued = crate::command::queue_system_prompt(
             &tx,
@@ -1190,7 +1202,7 @@ fn send_one(
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{Item, ItemId, ItemStatus, OpenRequest, RequestId, RunSeq};
+    use chasm_model::{Item, ItemId, ItemStatus, OpenRequest, RunSeq};
 
     use super::*;
 
@@ -1342,7 +1354,10 @@ mod tests {
             4,
             "turn/steer",
             Some(PromptSource::Chasm {
-                reason: ChasmSource::Report { session: other },
+                reason: ChasmSource::Report {
+                    session: other,
+                    request: None,
+                },
             }),
         );
         let reports = finish(&mut p);
@@ -1419,7 +1434,10 @@ mod tests {
                 3,
                 NOW - 7,
                 Some(PromptSource::Chasm {
-                    reason: ChasmSource::Report { session: me() },
+                    reason: ChasmSource::Report {
+                        session: me(),
+                        request: None,
+                    },
                 }),
             ),
         ];
@@ -1491,7 +1509,10 @@ mod tests {
              told you to. Look with: chasm agent read 01M9JANFQK"
         );
         let question = What::Waits {
-            request: "1:r2".into(),
+            request: RequestId {
+                run: RunSeq(1),
+                provider: "r2".into(),
+            },
             asks: "an answer: Which one?".into(),
         };
         let text = text(&question, "scene", "01M9JANFQK").unwrap();

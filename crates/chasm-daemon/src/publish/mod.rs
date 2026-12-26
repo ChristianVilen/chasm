@@ -26,6 +26,7 @@ pub mod global;
 mod images;
 pub mod inbox;
 pub mod out;
+mod outcome;
 mod peek;
 pub mod pr;
 mod prompts;
@@ -1815,6 +1816,16 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
             session_fetch(
                 session,
                 SessionFetch::Read(SessionRead::SessionPrompts { before }),
+            );
+        }
+        FetchReq::RequestOutcome {
+            session,
+            request,
+            whole,
+        } => {
+            session_fetch(
+                session,
+                SessionFetch::Read(SessionRead::RequestOutcome { request, whole }),
             );
         }
     }

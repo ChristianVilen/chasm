@@ -101,6 +101,7 @@ fn a_finding_is_carried_once_with_the_user_s_next_message() {
         request,
         mode: None,
         from: None,
+        chat: None,
     });
     assert!(matches!(approved, ActResult::Done { .. }), "{approved:?}");
     wait_until("the user's message", || {

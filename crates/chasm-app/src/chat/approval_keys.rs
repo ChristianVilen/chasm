@@ -169,6 +169,7 @@ impl ChatView {
             request: request.clone(),
             mode,
             from: None,
+            chat: None,
         };
         let sent = self
             .actions

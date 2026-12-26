@@ -347,6 +347,7 @@ fn a_command_codex_asks_to_run_is_approved() {
         request: open.id.clone(),
         mode: None,
         from: None,
+        chat: None,
     }));
     wait_turn(&live, &session_id, RunSeq(1), 1);
 
@@ -651,6 +652,7 @@ fn project_close_rechecks_second_approval(queued: bool) {
         request: requests[1].id.clone(),
         mode: None,
         from: None,
+        chat: None,
     }));
     let reply_projected = |app: &App| {
         app.live(detail).is_some_and(|s| {
@@ -1970,7 +1972,10 @@ fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
     assert_eq!(
         report,
         Some(chasm_model::PromptSource::Chasm {
-            reason: chasm_model::ChasmSource::Report { session: worker },
+            reason: chasm_model::ChasmSource::Report {
+                session: worker,
+                request: None
+            },
         })
     );
     let id = coordinator.to_string();
@@ -1979,7 +1984,7 @@ fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
         item.body,
         ItemBody::UserMessage {
             source: Some(chasm_model::PromptSource::Chasm {
-                reason: chasm_model::ChasmSource::Report { session },
+                reason: chasm_model::ChasmSource::Report { session, .. },
             }),
             text, ..
         } if session == boss && text.ends_with("Teal it is.")
@@ -2463,6 +2468,7 @@ fn a_question_codex_asks_can_be_denied() {
         request: open.id.clone(),
         message: None,
         from: None,
+        chat: None,
     }));
     wait_turn(&live, &session_id, RunSeq(1), 1);
     let writes = written(&live, &session_id, "1");
@@ -2519,6 +2525,7 @@ fn codex_interaction_permissions_are_retired_on_disconnect_or_withdrawal() {
                 request: open.id.clone(),
                 mode: None,
                 from: None,
+                chat: None,
             }),
             ActResult::Rejected { .. }
         ));
@@ -3245,6 +3252,7 @@ fn codex_modes_are_each_turn_s_approvals_and_sandbox() {
         request: open.id,
         mode: None,
         from: None,
+        chat: None,
     }));
     wait_turn(&live, &sid, RunSeq(1), 2);
     assert_eq!(

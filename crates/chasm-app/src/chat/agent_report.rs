@@ -9,7 +9,7 @@
 //! is searched: going to a match in it opens the card. Copy copies the
 //! whole report whichever way it shows.
 
-use chasm_model::{ChasmSource, PromptSource};
+use chasm_model::{ChasmSource, PromptSource, RequestId, SessionId};
 
 use super::subagent_cards::gist;
 
@@ -96,16 +96,30 @@ impl<'a> AgentReport<'a> {
     }
 }
 
+/// The session and the request a report on one that waits is about, if it
+/// says which.
+pub(super) fn on_request(source: Option<&PromptSource>) -> Option<(SessionId, &RequestId)> {
+    match source? {
+        PromptSource::Chasm {
+            reason:
+                ChasmSource::Report {
+                    session,
+                    request: Some(request),
+                },
+        } => Some((*session, request)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use chasm_model::SessionId;
-
     use super::*;
 
     fn report() -> PromptSource {
         PromptSource::Chasm {
             reason: ChasmSource::Report {
                 session: "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse::<SessionId>().unwrap(),
+                request: None,
             },
         }
     }

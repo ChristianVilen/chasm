@@ -807,6 +807,13 @@ impl<W: Write> Agent<'_, W> {
                 let tool = self.tool_use("Bash", json!({"command": "cargo test --workspace"}));
                 self.request(tool, "Bash", json!({"command": "cargo test --workspace"}));
             }
+            // Asks to run the rest of the prompt.
+            "approval:" => {
+                let command = text.trim_start().strip_prefix("approval:").unwrap_or_default();
+                let input = json!({"command": command.trim()});
+                let tool = self.tool_use("Bash", input.clone());
+                self.request(tool, "Bash", input);
+            }
             "flagged" => {
                 let n = text.split_whitespace().nth(1).and_then(|n| n.parse().ok());
                 self.flagged = n.unwrap_or(1);

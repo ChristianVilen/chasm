@@ -2453,6 +2453,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         request: request.clone(),
         mode: None,
         from: None,
+        chat: None,
     }));
     busy(app.act(Action::ApproveAlways {
         session,
@@ -2464,6 +2465,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         request: request.clone(),
         message: None,
         from: None,
+        chat: None,
     }));
     busy(app.act(Action::Answer {
         session,

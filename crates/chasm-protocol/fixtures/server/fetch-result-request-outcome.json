@@ -1,0 +1,30 @@
+{
+  "FetchResult": {
+    "req": 12,
+    "body": {
+      "Ok": {
+        "RequestOutcome": {
+          "req": {
+            "Approval": {
+              "tool": "Bash",
+              "input": {
+                "command": "npm test"
+              }
+            }
+          },
+          "resolution": {
+            "Approved": {
+              "action": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9"
+            }
+          },
+          "by": {
+            "Chat": {
+              "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8G3"
+            }
+          },
+          "opened_ms": 1764850000000
+        }
+      }
+    }
+  }
+}

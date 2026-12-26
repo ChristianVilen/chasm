@@ -654,7 +654,7 @@ impl Shell {
         let session = match loaded.prompt.as_ref()?.source.as_deref()? {
             PromptSource::Agent { session, .. }
             | PromptSource::Chasm {
-                reason: ChasmSource::Report { session },
+                reason: ChasmSource::Report { session, .. },
             } => *session,
             PromptSource::Chasm { .. } => return None,
         };

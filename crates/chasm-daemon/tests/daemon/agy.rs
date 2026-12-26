@@ -515,6 +515,7 @@ fn an_interrupt_cancels_the_turn() {
         request: open.id,
         mode: None,
         from: None,
+        chat: None,
     });
     assert!(matches!(approved, ActResult::Done { .. }), "{approved:?}");
     let turn = live.live_state(&session_id).turn;

@@ -26,7 +26,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chasm_model::reducer::{ItemChange, ItemSeq};
-use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile, SpoolPos};
+use chasm_model::{
+    Item, ItemBody, ItemId, LiveState, RequestId, ScopeId, SessionId, SpoolFile, SpoolPos,
+};
 use chasm_protocol::wire::json_len;
 use chasm_protocol::{
     CommandCatalog, FetchBody, FetchError, FetchId, ItemRev, Key, LiveSnapshot, Op, OutboxRow,
@@ -425,6 +427,10 @@ pub(crate) enum SessionRead {
         before: TimelinePos,
     },
     FindMessage(super::find_message::Wanted),
+    RequestOutcome {
+        request: RequestId,
+        whole: bool,
+    },
 }
 
 pub struct SessionPub {
@@ -1301,6 +1307,7 @@ impl SessionPub {
     }
 
     /// Answers a fetch.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn fetch(
         &mut self,
         conn: &Conn,
@@ -1309,6 +1316,7 @@ impl SessionPub {
         items: &Items,
         live: Option<&LiveState>,
         spool: Spool,
+        db: &Connection,
     ) {
         let body = match what {
             SessionRead::Peek { tail, before, .. } => self
@@ -1325,6 +1333,9 @@ impl SessionPub {
                 Ok(None) => Err(FetchError::NotFound {}),
                 Err(message) => Err(FetchError::Internal { message }),
             },
+            SessionRead::RequestOutcome { request, whole } => {
+                super::outcome::read(items, db, &request, whole)
+            }
         };
         conn.push_global(ServerMsg::FetchResult { req, body });
     }
