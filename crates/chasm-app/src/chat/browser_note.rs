@@ -1,7 +1,8 @@
-//! A browser note's layout, and a marked-up image's callouts, in the
-//! transcript: a quiet line under the comment's bubble that says how much
-//! went with it, and opens to list what the agent received.
+//! The layout of a note on a web page or a device, and a marked-up image's
+//! callouts, in the transcript: a quiet line under the comment's bubble that
+//! says how much went with it, and opens to list what the agent received.
 
+use chasm_model::browser_note::Kind;
 use chasm_ui::selectable::Select;
 use gpui::{AnyElement, ClickEvent, Context, SharedString, div, prelude::*};
 use serde_json::Value;
@@ -41,10 +42,20 @@ fn property(key: &str) -> String {
     out
 }
 
-/// What the line says of `layout`: the region's size and how many elements
-/// are listed.
+/// What the line says of `layout`: for a page the region's size and how
+/// many elements are listed, for a device the view and its source.
 pub(crate) fn summary(layout: &str) -> String {
     let value: Value = serde_json::from_str(layout).unwrap_or_default();
+    if Kind::of(layout) == Kind::Device {
+        let first = &value["elements"][0];
+        let name = first["element"].as_str().unwrap_or("view");
+        return match first["source"].as_str() {
+            Some(source) => {
+                format!("{name} · {}", crate::paths::basename(source))
+            }
+            None => name.to_owned(),
+        };
+    }
     let size = |i: usize| value["region"][i].as_f64().map(|n| n.round().to_string());
     let elements = match value["elements"].as_array().map_or(0, Vec::len) {
         1 => "1 element".to_owned(),
@@ -71,6 +82,9 @@ pub(super) fn listing(layout: &str) -> Listing {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     };
+    if Kind::of(layout) == Kind::Device {
+        return device_listing(&value);
+    }
     let element = |element: &Value| {
         let fields = element.as_object()?;
         let mut details = vec![placed(&element["bounds"])];
@@ -98,13 +112,42 @@ pub(super) fn listing(layout: &str) -> Listing {
     }
 }
 
+fn device_listing(value: &Value) -> Listing {
+    let element = |element: &Value| {
+        let field = |key: &str| element[key].as_str().map(str::to_owned);
+        let mut details = vec![placed(&element["frame"])];
+        details.extend(field("text").map(|t| format!("“{t}”")));
+        details.extend(
+            field("source").map(|source| match element["certainty"].as_str() {
+                Some(certainty) => format!("{source} ({certainty})"),
+                None => source,
+            }),
+        );
+        (
+            field("element").unwrap_or_else(|| "view".to_owned()),
+            details.join(" · "),
+        )
+    };
+    Listing {
+        region: format!(
+            "{} on a {} × {} screen",
+            placed(&value["region"]),
+            number(&value["screen"][0]),
+            number(&value["screen"][1]),
+        ),
+        elements: (value["elements"].as_array().into_iter().flatten())
+            .map(element)
+            .collect(),
+    }
+}
+
 /// The paragraphs an open [`ChatView::layout_line`] lists `layout` in.
 pub(super) fn paragraphs(layout: &str) -> usize {
     1 + 2 * listing(layout).elements.len()
 }
 
 impl ChatView {
-    /// The line under a browser note on row `key`, for the `layout` sent
+    /// The line under a note on row `key`, for the `layout` sent
     /// with the prompt's image number `image`, which it names if
     /// `numbered`. Open, it lists the layout in paragraphs from `select`
     /// on.
@@ -146,7 +189,15 @@ impl ChatView {
                 }
             }))
             .child(icon(Icon::Region, style::icon::I12).text_color(style::faint()))
-            .child(div().flex_none().whitespace_nowrap().child("Layout data"))
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(match Kind::of(layout) {
+                        Kind::Page => "Layout data",
+                        Kind::Device => "Device view",
+                    }),
+            )
             .child(
                 div()
                     .min_w_0()
@@ -419,6 +470,25 @@ mod tests {
         assert_eq!(
             listing.elements,
             elements.map(|(selector, details)| (selector.to_owned(), details.to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_device_note_names_the_view_and_its_source() {
+        let layout = r#"{"device":"iPhone 17","screen":[402,874],"region":[16,116.04,370,20],"elements":[{"element":"UILabel","text":"Hello","frame":[16,116.04,370,20],"source":"App/List.swift:4","certainty":"exact line"},{"element":"UIStackView","frame":[16,116,370,724]}]}"#;
+        assert_eq!(summary(layout), "UILabel · List.swift:4");
+        let listing = listing(layout);
+        assert_eq!(listing.region, "370 × 20 at 16, 116 on a 402 × 874 screen");
+        let elements = [
+            (
+                "UILabel",
+                "370 × 20 at 16, 116 · “Hello” · App/List.swift:4 (exact line)",
+            ),
+            ("UIStackView", "370 × 724 at 16, 116"),
+        ];
+        assert_eq!(
+            listing.elements,
+            elements.map(|(name, details)| (name.to_owned(), details.to_owned()))
         );
     }
 

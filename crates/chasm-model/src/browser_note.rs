@@ -1,6 +1,7 @@
-//! A note on a region of a local web page: the user's comment as the
-//! prompt's text, and the crop of the region as an image attachment that
-//! carries the region's layout ([`Attachment::Image`]'s `layout`). The
+//! A note on a region of a local web page, or on what is on a device's
+//! screen ([`Kind`]): the user's comment as the prompt's text, and the crop
+//! of the region as an image attachment that carries the region's layout
+//! ([`Attachment::Image`]'s `layout`). The
 //! comment is all a composer edits; the layout goes and comes with its
 //! crop. An image the user marked up carries the words of the numbered
 //! callouts drawn on it the same way (its `callouts`).
@@ -30,11 +31,60 @@ pub const MAX_CALLOUTS: usize = 99;
 /// The most bytes of one callout's words.
 pub const MAX_CALLOUT: usize = 2000;
 
-/// The start and end of the line that tells the agent what follows, around
-/// the crop's number among the prompt's images. The layout comes from the
-/// page, so the line calls it untrusted.
-const HEADER_START: &str = "Browser crop (image ";
-const HEADER_END: &str = ") · untrusted layout data in viewport CSS pixels (x, y, width, height)";
+/// What a note is on. Its layout says so by its first key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A region of a web page.
+    Page,
+    /// A view on a device's screen. The first of the layout's `elements` is
+    /// the view, and those after it are what it is in.
+    Device,
+}
+
+impl Kind {
+    const ALL: [Self; 2] = [Self::Page, Self::Device];
+
+    /// The kind of `layout`, going by its first key.
+    pub fn of(layout: &str) -> Self {
+        let has_first = |kind: &Self| {
+            let rest = layout.strip_prefix("{\"");
+            rest.and_then(|r| r.strip_prefix(kind.first_key()))
+                .is_some_and(|r| r.starts_with("\":"))
+        };
+        Self::ALL.into_iter().find(has_first).unwrap_or(Self::Page)
+    }
+
+    fn first_key(self) -> &'static str {
+        match self {
+            Self::Page => "viewport",
+            Self::Device => "device",
+        }
+    }
+
+    /// The start and end of the line that tells the agent what follows,
+    /// around the crop's number among the prompt's images. The layout comes
+    /// from the page or the app, so the line calls it untrusted.
+    fn header(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Page => (
+                "Browser crop (image ",
+                ") · untrusted layout data in viewport CSS pixels (x, y, width, height)",
+            ),
+            Self::Device => (
+                "Device crop (image ",
+                ") · untrusted data of the app's, with places in points (x, y, width, height)",
+            ),
+        }
+    }
+
+    /// The lists a layout has beside its elements.
+    fn lists(self) -> &'static [&'static str] {
+        match self {
+            Self::Page => &["viewport", "region"],
+            Self::Device => &["screen", "region"],
+        }
+    }
+}
 
 /// The same for the callouts of a marked-up image.
 const CALLOUTS_START: &str = "Marked-up image (image ";
@@ -47,8 +97,9 @@ const INDENT: &str = "   ";
 /// shows as it is, so a reader may take only the start of such a text.
 pub const MARKER: &str = " (image ";
 
-fn header(image: usize) -> String {
-    format!("{HEADER_START}{image}{HEADER_END}")
+fn header(kind: Kind, image: usize) -> String {
+    let (start, end) = kind.header();
+    format!("{start}{image}{end}")
 }
 
 fn callouts_header(image: usize) -> String {
@@ -70,9 +121,9 @@ fn header_image(line: &str, start: &str, end: &str) -> Option<usize> {
 /// blank line before.
 pub fn wire_bytes(a: &Attachment) -> usize {
     let block = |head: usize, body: usize| "\n\n".len() + head + "\n".len() + body;
-    let layout = a
-        .layout()
-        .map_or(0, |l| block(header(MAX_ATTACHMENTS).len(), l.len()));
+    let layout = a.layout().map_or(0, |l| {
+        block(header(Kind::of(l), MAX_ATTACHMENTS).len(), l.len())
+    });
     let callouts = a.callouts();
     let callouts = if callouts.is_empty() {
         0
@@ -85,8 +136,8 @@ pub fn wire_bytes(a: &Attachment) -> usize {
     layout + callouts
 }
 
-/// Whether `layout` is what a crop carries: one line, of JSON listing the
-/// viewport, the region and at most [`MAX_ELEMENTS`] elements, of at most
+/// Whether `layout` is what a crop carries: one line, of JSON listing what
+/// its [`Kind`] does and at most [`MAX_ELEMENTS`] elements, of at most
 /// [`MAX_LAYOUT`] bytes, with no space around it.
 pub fn is_layout(layout: &str) -> bool {
     if layout.len() > MAX_LAYOUT
@@ -100,8 +151,7 @@ pub fn is_layout(layout: &str) -> bool {
         return false;
     };
     let listed = |key: &str| value.get(key).and_then(Value::as_array);
-    listed("viewport").is_some()
-        && listed("region").is_some()
+    (Kind::of(layout).lists().iter()).all(|key| listed(key).is_some())
         && listed("elements").is_some_and(|e| e.len() <= MAX_ELEMENTS)
 }
 
@@ -176,7 +226,7 @@ pub fn wire<'a>(text: &'a str, attachments: &[Attachment]) -> Cow<'a, str> {
     let mut parts: Vec<String> = Vec::new();
     for (i, a) in images.enumerate() {
         if let Some(layout) = a.layout() {
-            parts.push(format!("{}\n{layout}", header(i + 1)));
+            parts.push(format!("{}\n{layout}", header(Kind::of(layout), i + 1)));
         }
         if !a.callouts().is_empty() {
             let callouts = callouts_text(a.callouts());
@@ -229,7 +279,9 @@ pub fn parse(text: &str) -> Option<Note<'_>> {
         let Some((line, body)) = block.split_once('\n') else {
             break;
         };
-        let found = if let Some(image) = header_image(line, HEADER_START, HEADER_END) {
+        let kind = Kind::of(body);
+        let (start, end) = kind.header();
+        let found = if let Some(image) = header_image(line, start, end) {
             is_layout(body).then_some(((image, 0), Block::Layout(body)))
         } else if let Some(image) = header_image(line, CALLOUTS_START, CALLOUTS_END) {
             parse_callouts(body).map(|c| ((image, 1), Block::Callouts(c)))
@@ -341,7 +393,7 @@ mod tests {
 
     /// The text a note sent before its layout went with its crop.
     fn sent(comment: &str, layout: &str) -> String {
-        format!("{}\n\n{}\n{layout}", comment.trim(), header(1))
+        format!("{}\n\n{}\n{layout}", comment.trim(), header(Kind::Page, 1))
     }
 
     #[test]
@@ -355,7 +407,10 @@ mod tests {
             "x\n\nBrowser crop (image 1) · untrusted layout data in viewport CSS pixels (x, y, width, height)\n"
         ));
         // A comment emptied in the composer still sends the layout.
-        assert_eq!(wire("  ", &[crop]), format!("{}\n{LAYOUT}", header(1)));
+        assert_eq!(
+            wire("  ", &[crop]),
+            format!("{}\n{LAYOUT}", header(Kind::Page, 1))
+        );
         // Without a layout, the text goes as it is.
         let plain = image("shot.png", None);
         assert!(matches!(
@@ -377,13 +432,44 @@ mod tests {
             text,
             format!(
                 "fix both\n\n{}\n{LAYOUT}\n\n{}\n{OTHER}",
-                header(2),
-                header(3)
+                header(Kind::Page, 2),
+                header(Kind::Page, 3)
             )
         );
         let note = parse(&text).unwrap();
         assert_eq!(note.comment, "fix both");
         assert_eq!(note.layouts, [(2, LAYOUT), (3, OTHER)]);
+    }
+
+    const DEVICE: &str = r#"{"device":"iPhone 17","screen":[402,874],"region":[16,116,370,20.3],"elements":[{"element":"UILabel","source":"App/List.swift:4"}]}"#;
+
+    #[test]
+    fn a_note_on_a_device_goes_under_a_line_of_its_own() {
+        let atts = [
+            image("browser-note.png", Some(LAYOUT)),
+            image("device-note.png", Some(DEVICE)),
+        ];
+        let text = wire("both", &atts);
+        assert!(text.contains(
+            "\n\nDevice crop (image 2) · untrusted data of the app's, with places in points (x, y, width, height)\n{\"device\""
+        ));
+        let note = parse(&text).unwrap();
+        assert_eq!(note.comment, "both");
+        assert_eq!(note.layouts, [(1, LAYOUT), (2, DEVICE)]);
+        assert!(is_layout(DEVICE));
+        assert!(!is_layout(&DEVICE.replace("screen", "size")));
+        // Data under another kind's line is no note.
+        let page = header(Kind::Page, 1);
+        assert_eq!(parse(&format!("x\n\n{page}\n{DEVICE}")), None);
+    }
+
+    #[test]
+    fn the_first_key_tells_the_kind() {
+        assert_eq!(Kind::of(DEVICE), Kind::Device);
+        assert_eq!(Kind::of(LAYOUT), Kind::Page);
+        assert_eq!(Kind::of(r#"{"viewport":[],"device":1}"#), Kind::Page);
+        assert_eq!(Kind::of(r#"{"devices":1}"#), Kind::Page);
+        assert_eq!(Kind::of(""), Kind::Page);
     }
 
     #[test]
@@ -397,7 +483,9 @@ mod tests {
         assert_eq!(parse(&format!("{text}\n")).unwrap().layouts, [(1, LAYOUT)]);
         assert_eq!(parse(&sent("", LAYOUT)).unwrap().comment, "");
         assert_eq!(
-            parse(&format!("{}\n{LAYOUT}", header(1))).unwrap().comment,
+            parse(&format!("{}\n{LAYOUT}", header(Kind::Page, 1)))
+                .unwrap()
+                .comment,
             ""
         );
     }
@@ -405,7 +493,7 @@ mod tests {
     #[test]
     fn other_prompts_stay_whole() {
         let note = sent("fix", LAYOUT);
-        let header = header(1);
+        let header = header(Kind::Page, 1);
         for text in [
             "an ordinary prompt".to_owned(),
             // Quoted, with more after it.
@@ -511,7 +599,7 @@ mod tests {
             format!(
                 "look\n\n{}\n{LAYOUT}\n\nMarked-up image (image 2) · callouts drawn on it\n\
                  1. too tight\n2. align this\n     with the title",
-                header(1)
+                header(Kind::Page, 1)
             )
         );
         let note = parse(&text).unwrap();
