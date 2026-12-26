@@ -228,6 +228,17 @@ fn labelled(label: String, field: gpui::Div, error: Option<&str>) -> gpui::Div {
         .children(error.map(sheet::inline_error))
 }
 
+/// A warning that `bytes`, not compressed yet, may be more than can be sent.
+fn too_much(bytes: u64) -> Option<AnyElement> {
+    (bytes > MAX_TRANSFER_BUNDLE_BYTES).then(|| {
+        let text = format!(
+            "This may be too much: at most {} compressed can go.",
+            format_bytes(MAX_TRANSFER_BUNDLE_BYTES)
+        );
+        sheet::inline_warning(&text).into_any_element()
+    })
+}
+
 /// A single-line text field in the sheet.
 fn text_field(input: Entity<Editor>, window: &Window, cx: &App) -> gpui::Div {
     let border = field_border(&input, window, cx);
@@ -815,6 +826,7 @@ impl TransferSheet {
                         ),
                     )
                     .body(preview_block)
+                    .bodies(repo_bytes.and_then(too_much))
                     .foot(
                         error.as_deref(),
                         Some(back.into_any_element()),
@@ -1006,13 +1018,7 @@ impl TransferSheet {
             let text = format!("May hold secrets: {}", paths.join(", "));
             out.push(sheet::inline_warning(&text).into_any_element());
         }
-        if preview.total_bytes > MAX_TRANSFER_BUNDLE_BYTES {
-            let text = format!(
-                "This may be too much: at most {} compressed can go.",
-                format_bytes(MAX_TRANSFER_BUNDLE_BYTES)
-            );
-            out.push(sheet::inline_warning(&text).into_any_element());
-        }
+        out.extend(too_much(preview.total_bytes));
         out
     }
 

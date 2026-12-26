@@ -759,6 +759,9 @@ pub fn create_bundle(
             }
         }
     };
+    // `git bundle` starts `git pack-objects`, which outlives it and holds
+    // stderr open for as long as what it writes has a reader.
+    drop(stdout);
     let status = child.wait().map_err(|e| TransferError::Failed {
         message: format!("cannot wait on git bundle create: {e}"),
     })?;

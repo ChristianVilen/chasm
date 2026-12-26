@@ -759,3 +759,34 @@ fn validate_transfer_id_delegates_to_core_preserving_error_variant() {
         })
     );
 }
+
+/// Git's own helper still has much to write when the limit is reached.
+#[test]
+fn a_bundle_far_over_the_limit_is_refused_without_waiting_for_git() {
+    let repo = init_repo();
+    // Doesn't compress, and is more than a pipe holds.
+    let mut noise = Vec::new();
+    let mut block = Sha256::digest(b"seed");
+    while noise.len() < 4 * 1024 * 1024 {
+        noise.extend_from_slice(&block);
+        block = Sha256::digest(block);
+    }
+    fs::write(repo.path().join("noise.bin"), noise).unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "noise"]);
+    let prev = preview(&tools(), repo.path(), TransferMode::CommittedOnly).unwrap();
+    let snap = freeze_outgoing(&tools(), repo.path(), "tx-large", &prev.token, 1_000).unwrap();
+
+    let bundles = tempfile::tempdir().unwrap();
+    let path = bundles.path().join("large.bundle");
+    let (send, receive) = std::sync::mpsc::channel();
+    let (dir, dest) = (repo.path().to_owned(), path.clone());
+    std::thread::spawn(move || {
+        let _ = send.send(create_bundle(&tools(), &dir, &snap, &[], &dest, 1024, true));
+    });
+    let made = receive
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("it waits for git");
+    assert!(matches!(made, Err(TransferError::BundleTooLarge { .. })));
+    assert_eq!(fs::read_dir(bundles.path()).unwrap().count(), 0);
+}
