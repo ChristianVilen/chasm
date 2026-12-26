@@ -223,8 +223,8 @@ impl Shell {
                 let archives: Vec<_> = (std::iter::once(own))
                     .chain(others.iter().map(|m| sidebar::archived::Archive {
                         elsewhere: Some((&m.host, m.name.as_ref())),
-                        rows: &m.model.archived,
-                        names: sidebar::archived::Names::of(&m.model.projects),
+                        rows: &m.archived,
+                        names: sidebar::archived::Names::of(&m.index.projects),
                     }))
                     .collect();
                 if archives.iter().all(|a| a.rows.is_empty()) {

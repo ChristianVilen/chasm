@@ -12,6 +12,7 @@ use gpui::{App, AppContext as _, Context, Modifiers, SharedString, Window};
 use super::Shell;
 use super::chosen::{ActsOn, CHOSEN_HIDDEN};
 use super::keys::{OverHistory, over_history};
+use super::navigation::Destination;
 use super::server_ports::PortUse;
 use crate::palette::{self, Item, List, Palette, PaletteEvent, Run as Chosen, State};
 use crate::prefix::{Cmd, Held};
@@ -150,10 +151,14 @@ impl Shell {
             Cmd::TerminalAddToChat => return self.selection_blocked(cx).and_then(why),
             // Another machine may have the visit to go to.
             Cmd::Navigate { forward } => {
-                if self.switch_pending() || (self.all.multi() && self.profile.is_none()) {
+                let to = self.navigation_target(forward, cx);
+                let elsewhere = matches!(to, Some((_, Destination::Machine(_))));
+                let settling =
+                    self.switch_pending() || (self.all.multi() && self.profile.is_none());
+                if settling && !elsewhere {
                     return why("Waiting for the active profile.");
                 }
-                if self.navigation_target(forward, cx).is_some() {
+                if to.is_some() {
                     return None;
                 }
                 if self.hub.read(cx).state().can_act() {
@@ -163,6 +168,8 @@ impl Shell {
                     });
                 }
             }
+            // Another machine's can be restored while this one is away.
+            Cmd::RestoreSession if !self.archives_elsewhere(cx).is_empty() => return None,
             _ => {}
         }
         if !self.hub.read(cx).state().can_act() {

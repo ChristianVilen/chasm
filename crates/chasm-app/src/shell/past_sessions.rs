@@ -11,7 +11,17 @@ use crate::history::{HistoryAct, Machine};
 use crate::hosts::{HostId, HostRegistry, Hosted};
 use crate::search;
 use crate::sidebar::SidebarModel;
+use crate::sidebar::model::Archived;
 use crate::sync::SyncHub;
+
+/// Another machine's archived sessions.
+pub(super) struct Elsewhere {
+    pub host: HostId,
+    pub name: gpui::SharedString,
+    pub archived: Archived,
+    /// Every profile's rows.
+    pub index: Rc<SidebarModel>,
+}
 
 impl Shell {
     /// Every machine whose sessions History can list, this one's first.
@@ -64,12 +74,22 @@ impl Shell {
         }
     }
 
-    /// The other connected machines with archived sessions.
-    pub(super) fn archives_elsewhere(&self, cx: &gpui::App) -> Vec<Machine> {
-        let mut machines = self.history_machines(cx);
-        machines
-            .retain(|m| m.host != *self.host.id() && m.connected && !m.model.archived.is_empty());
-        machines
+    /// The archived sessions of the other connected machines, each in the
+    /// profile shown there.
+    pub(super) fn archives_elsewhere(&self, cx: &gpui::App) -> Vec<Elsewhere> {
+        (self.history_machines(cx).into_iter())
+            .filter(|m| m.connected && m.host != *self.host.id())
+            .filter_map(|m| {
+                let shell = self.peers.get(&m.host)?;
+                let archived = shell.read(cx).model.archived.clone();
+                (!archived.is_empty()).then_some(Elsewhere {
+                    host: m.host,
+                    name: m.name,
+                    archived,
+                    index: m.model,
+                })
+            })
+            .collect()
     }
 
     /// Does `act` on its machine, going there if it isn't the one in view.

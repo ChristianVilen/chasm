@@ -142,7 +142,7 @@ impl Shell {
     /// Notes what this machine shows as the user comes to it, unless
     /// something else is about to show or covers it.
     pub(super) fn note_arrival(&mut self) {
-        if !self.page_open() && !self.hides_tabs() {
+        if !self.page_open() && !self.hides_tabs() && self.new_agent.is_none() {
             self.note_navigation();
         }
     }

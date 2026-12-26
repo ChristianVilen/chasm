@@ -598,3 +598,58 @@ fn an_archived_session_is_restored_on_its_machine(cx: &mut TestAppContext) {
         assert!(hub.acted().iter().any(|(_, a)| restores(a)));
     });
 }
+
+#[gpui::test]
+fn history_follows_servers_as_they_come_and_go(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let (here, build) = (HostId::Local, server("build"));
+    m.connect(&here, chats(&[1]), 1, cx);
+    m.connect(&build, chats(&[1]), 1, cx);
+    let shell = m.shell(&here, cx);
+    shell.update_in(cx, |s, window, cx| s.open_history(window, cx));
+    let browses = |cx: &mut VisualTestContext| {
+        m.hub(&build, cx).read_with(cx, |hub, _| {
+            (hub.asked().iter())
+                .filter_map(|(_, what)| match what {
+                    FetchReq::BrowseHistory { query, .. } => Some(query.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let kind = |what: &FetchReq| matches!(what, FetchReq::BrowseHistory { .. });
+    let page = |n| {
+        Ok(FetchBody::BrowseHistory {
+            hits: vec![past(n)],
+            next: None,
+            indexing: false,
+        })
+    };
+    m.answer(&here, kind, page(2), cx);
+    m.answer(&build, kind, page(1), cx);
+    // A query typed while the server is away is asked of it once it's back,
+    // though no machine has answered it yet.
+    m.drop_connection(&build, cx);
+    cx.simulate_keystrokes("y");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(browses(cx), [""]);
+    m.connect(&build, chats(&[1]), 1, cx);
+    assert_eq!(browses(cx), ["", "y"]);
+    m.answer(&build, kind, page(1), cx);
+    let previewed = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let history = s.history.as_ref().unwrap().view.read(cx);
+            history.previewed().map(|(host, _)| host)
+        })
+    };
+    assert_eq!(previewed(cx), Some(build.clone()));
+    m.answer(&here, kind, page(2), cx);
+    // Its row goes with a server that is removed.
+    m.reg.update(cx, |reg, cx| {
+        reg.remove_remote(build.remote_id().unwrap(), cx).unwrap()
+    });
+    cx.run_until_parked();
+    assert_eq!(previewed(cx), Some(here));
+}

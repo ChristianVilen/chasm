@@ -682,7 +682,7 @@ impl HistoryBrowser {
                 changed = true;
             }
             let mut ask = came && (source.error.is_some() || source.shown.is_none());
-            ask |= came && !source.answers(self.shown.as_ref());
+            ask |= came && !source.answers(self.asked.as_ref());
             if source.profile != machine.profile {
                 source.profile = machine.profile;
                 ask |= !self.everywhere;
@@ -717,8 +717,21 @@ impl HistoryBrowser {
                 self.ask_one(&host, cx);
             }
             self.arrange();
+            self.drop_gone(cx);
         }
         cx.notify();
+    }
+
+    /// Lets go of the selection and the menu of rows that went with their
+    /// machine.
+    fn drop_gone(&mut self, cx: &mut Context<Self>) {
+        if (self.row_menu.as_ref()).is_some_and(|m| self.hit(&m.key).is_none()) {
+            self.row_menu = None;
+        }
+        let gone = |k: &Key| self.hit(k).is_none();
+        if self.selected.as_ref().is_some_and(gone) {
+            self.select_first(cx);
+        }
     }
 
     /// Whether `source` is asked with the filters as they are.
@@ -774,12 +787,15 @@ impl HistoryBrowser {
     }
 
     /// Asks for the pages after the rows shown, unless they're on their
-    /// way or newer rows are.
-    fn ask_more(&mut self, cx: &mut Context<Self>) {
+    /// way or newer rows are; those that didn't come only to `retry`.
+    fn ask_more(&mut self, retry: bool, cx: &mut Context<Self>) {
         if self.debounce.is_some() || self.shown != self.asked {
             return;
         }
-        let hosts: Vec<HostId> = self.ending().map(|s| s.host.clone()).collect();
+        let hosts: Vec<HostId> = (self.ending())
+            .filter(|s| retry || s.more_failed.is_none())
+            .map(|s| s.host.clone())
+            .collect();
         for host in hosts {
             if let Some(source) = self.source_mut(&host) {
                 source.ask_more(cx);
@@ -794,6 +810,7 @@ impl HistoryBrowser {
         };
         if source.req == Some(req) {
             source.late = true;
+            self.show_answers(cx);
         } else if source.more == Some(req) {
             source.loose = true;
             self.arrange();
@@ -958,12 +975,35 @@ impl HistoryBrowser {
         // Rows shown while it was late stay.
         source.loose = std::mem::take(&mut source.late);
         source.shown = source.asked.clone();
-        let failed = source.error.is_some();
+        // What an index has read since shows by itself, while only its
+        // first page is loaded.
+        if self.sources.iter().any(|s| s.indexing) {
+            self.refresh = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(REFRESH).await;
+                let _ = this.update(cx, |this, cx| this.refresh(cx));
+            }));
+        }
+        self.show_answers(cx);
+        self.settle(cx);
+        cx.notify();
+    }
+
+    /// Lists what the machines answered to what was asked last, once one
+    /// did.
+    fn show_answers(&mut self, cx: &mut Context<Self>) {
+        let asked = self.asked.as_ref();
+        let mut answered = (self.sources.iter())
+            .filter(|s| s.answers(asked))
+            .peekable();
+        if answered.peek().is_none() {
+            return;
+        }
+        let nothing = answered.all(|s| s.hits.is_empty());
         // The same rows asked again while the index reads keep their place.
         let fresh = self.shown != self.asked;
         // What was listed stays until a machine has something else to list.
-        if fresh && failed && self.sources.iter().any(|s| s.req.is_some()) {
-            return cx.notify();
+        if fresh && nothing && self.sources.iter().any(|s| s.req.is_some() && !s.late) {
+            return;
         }
         let query = |asked: &Option<Question>| asked.as_ref().map(|a| a.query.clone());
         let retyped = query(&self.shown) != query(&self.asked);
@@ -1251,7 +1291,7 @@ impl HistoryBrowser {
         };
         self.select(Some(key_of(&self.hits[order[to]])), cx);
         if to + AHEAD >= order.len() {
-            self.ask_more(cx);
+            self.ask_more(false, cx);
         }
     }
 
@@ -1629,12 +1669,12 @@ fn preview_rows(preview: &Preview) -> usize {
 impl HistoryBrowser {
     fn line(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         if ix + AHEAD >= self.lines.len()
-            && (self.ending()).any(|s| s.more.is_none() && s.req.is_none())
-            && self.ending().all(|s| s.more_failed.is_none())
+            && (self.ending())
+                .any(|s| s.more.is_none() && s.req.is_none() && s.more_failed.is_none())
         {
             let this = cx.entity().downgrade();
             cx.defer(move |cx| {
-                let _ = this.update(cx, |this, cx| this.ask_more(cx));
+                let _ = this.update(cx, |this, cx| this.ask_more(false, cx));
             });
         }
         match self.lines.get(ix) {
@@ -2121,6 +2161,7 @@ impl HistoryBrowser {
                 Some(format!("Listing failed: {}", s.error.as_deref()?))
             }
             // A line each says why.
+            _ if self.sources.iter().any(|s| s.req.is_some() && s.late) => None,
             _ if answered.iter().all(|s| s.error.is_some()) => None,
             _ if answered.iter().any(|s| s.indexing) => {
                 Some("Reading the history for the first time…".to_owned())
@@ -2135,7 +2176,9 @@ impl HistoryBrowser {
     fn absent(&self) -> impl Iterator<Item = String> {
         let several = self.several();
         (self.sources.iter())
-            .filter(move |s| several && self.asks(s))
+            .filter(move |s| several && self.filters.takes(&s.host))
+            // Not why it had nothing for an earlier question.
+            .filter(|s| s.req.is_some() || s.answers(self.asked.as_ref()))
             .filter_map(|s| match &s.error {
                 _ if s.req.is_some() && s.late => Some(format!("Waiting for {}…", s.name)),
                 Some(e) => Some(format!("Listing {}'s sessions failed: {e}", s.name)),
@@ -2773,7 +2816,7 @@ impl Render for HistoryBrowser {
                                         .tinted()
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.keep_keys(window, cx);
-                                            this.ask_more(cx);
+                                            this.ask_more(true, cx);
                                             cx.notify();
                                         }))
                                         .child(heading(
@@ -3272,7 +3315,7 @@ mod tests {
         });
         answer(&view, first, page(0..60, true), cx);
         // Nothing pages on for the old query while the new one waits.
-        view.update(cx, |view, cx| view.ask_more(cx));
+        view.update(cx, |view, cx| view.ask_more(false, cx));
         assert_eq!(browses().len(), 1);
         cx.executor().advance_clock(DEBOUNCE * 2);
         cx.run_until_parked();
@@ -3285,7 +3328,7 @@ mod tests {
         view.update(cx, |view, cx| {
             view.query.update(cx, |q, cx| q.set_text("yaks", cx));
             view.debounce = None;
-            view.ask_more(cx);
+            view.ask_more(false, cx);
         });
         let (_, req) = browses().last().cloned().unwrap();
         assert!(
