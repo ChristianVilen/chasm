@@ -170,12 +170,15 @@ fn a_click_on_a_project_with_nothing_to_fold_goes_to_it(cx: &mut TestAppContext)
     click(cx, at, 1);
     assert!(!folded(&shell, cx, "q"));
     assert_eq!(moves(cx), before + 1);
-    let (_, last) = acted(cx).pop().unwrap();
+    let last = (acted(cx).into_iter().rev()).find(|(_, a)| matches!(a, Action::Layout(_)));
     assert!(
-        matches!(&last, Action::Layout(LayoutAction::SelectWorktree { worktree, .. })
+        matches!(&last, Some((_, Action::Layout(LayoutAction::SelectWorktree { worktree, .. })))
             if worktree.project == id("q")),
         "{last:?}"
     );
+    // It shows before chasmd answers.
+    let current = shell.read_with(cx, |s, _| s.current_project());
+    assert_eq!(current, Some(id("q")));
 }
 
 #[gpui::test]

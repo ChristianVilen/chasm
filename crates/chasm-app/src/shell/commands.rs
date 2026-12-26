@@ -340,7 +340,9 @@ impl Shell {
             return why("No worktree is selected");
         };
         let layout = match self.hub.read(cx).view(&self.workspace) {
-            Some((View::Workspace(view), true)) => view.layouts.get(worktree),
+            Some((View::Workspace(view), true)) => {
+                (view.layouts.get(worktree)).map(|l| self.ops.picked(l))
+            }
             _ => None,
         };
         let (Some(layout), Some(tab)) = (layout, &self.tab) else {

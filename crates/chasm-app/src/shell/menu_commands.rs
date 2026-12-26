@@ -183,7 +183,7 @@ impl Shell {
         let Some((View::Workspace(view), _)) = self.hub.read(cx).view(&self.workspace) else {
             return Err("no layout yet");
         };
-        let layout = view.layouts.get(&worktree).ok_or("no tab to split")?;
+        let layout = (self.ops).picked(view.layouts.get(&worktree).ok_or("no tab to split")?);
         let window = (layout.active)
             .and_then(|id| layout.window(id))
             .ok_or("no tab to split")?;

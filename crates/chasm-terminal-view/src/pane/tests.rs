@@ -822,6 +822,29 @@ fn open_suspended_skips_viewer_attach_until_reconnected(cx: &mut TestAppContext)
     });
 }
 
+/// One that runs on a server already is typed into before it connects too.
+#[gpui::test]
+fn input_for_a_servers_terminal_waits_until_it_first_connects(cx: &mut TestAppContext) {
+    cx.update(chasm_ui::theme::init);
+    let config = SshConfig::new(
+        chasm_client::ssh::SshTransport::Command {
+            program: "/bin/false".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+        },
+        "stable",
+    )
+    .with_pinned_store_id("store");
+    let endpoint = TerminalEndpoint::remote(config).unwrap();
+    let id = format!("{:026}", 6).parse().unwrap();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        TerminalPane::open_with_endpoint(endpoint, id, RunSeq(1), window, cx).unwrap()
+    });
+    cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
+    cx.simulate_keystrokes("l s enter");
+    assert_eq!(pane.read_with(cx, |pane, _| pane.text_ahead()), "ls\n");
+}
+
 /// What is typed and pasted for a new terminal on a server arrives there
 /// once, in order; after a drop, input is discarded as before.
 #[gpui::test]

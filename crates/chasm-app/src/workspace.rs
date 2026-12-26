@@ -4,9 +4,11 @@
 //!
 //! chasmd owns the selection. The app keeps no copy of its own: what it
 //! shows follows the topic, so an edit from `chasm ctl layout` shows up as
-//! one from the app does. The one exception is a pane picked in the tab
-//! on screen, which shows picked while the pick is on its way.
+//! one from the app does. The one exception is what the user picks, which
+//! shows picked while the pick is on its way: a server takes a while to
+//! answer, and what is typed meanwhile is for what was picked.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
@@ -398,13 +400,25 @@ fn set_base(action: &mut LayoutAction, rev: Option<LayoutRev>) {
 
 /// Whether the action only moves the selection, so a newer one of the
 /// same record replaces it.
-fn selects(action: &LayoutAction) -> bool {
+pub fn selects(action: &LayoutAction) -> bool {
     matches!(
         action,
         LayoutAction::SelectWorktree { .. }
             | LayoutAction::SelectTab { .. }
             | LayoutAction::SelectPane { .. }
     )
+}
+
+/// Whether `newer`, a selection, leaves nothing of the selection `older`.
+/// Each tab keeps the pane picked in it, so a pick in another tab does.
+fn replaces(newer: &LayoutAction, older: &LayoutAction) -> bool {
+    match (newer, older) {
+        (
+            LayoutAction::SelectPane { window: newer, .. },
+            LayoutAction::SelectPane { window: older, .. },
+        ) => newer == older,
+        _ => selects(newer) && std::mem::discriminant(newer) == std::mem::discriminant(older),
+    }
 }
 
 /// An active placement can arrive separately from the worktree selection
@@ -628,6 +642,65 @@ impl LayoutOps {
         })
     }
 
+    /// `layout` with the tab and pane picked in it that chasmd hasn't
+    /// answered for yet. One that is gone from it stays unpicked.
+    pub fn picked<'a>(&self, layout: &'a WorktreeLayout) -> Cow<'a, WorktreeLayout> {
+        let mut shown = Cow::Borrowed(layout);
+        for q in self.pending(&Record::Worktree(layout.worktree.clone())) {
+            match q.action {
+                LayoutAction::SelectTab { window, .. } if layout.window(window).is_some() => {
+                    shown.to_mut().select_window(window).ok();
+                }
+                LayoutAction::SelectPane { window, pane, .. }
+                    if (layout.window(window)).is_some_and(|w| w.root.binding(pane).is_some()) =>
+                {
+                    shown.to_mut().select_pane(window, pane).ok();
+                }
+                _ => {}
+            }
+        }
+        shown
+    }
+
+    /// `view` with what is [`Self::picked`] in its layouts.
+    pub fn picked_view<'a>(&self, view: &'a WorkspaceView) -> Cow<'a, WorkspaceView> {
+        let mut shown = Cow::Borrowed(view);
+        for (worktree, layout) in &view.layouts {
+            if let Cow::Owned(picked) = self.picked(layout) {
+                shown.to_mut().layouts.insert(worktree.clone(), picked);
+            }
+        }
+        shown
+    }
+
+    /// The worktree picked that chasmd hasn't answered for yet. One still
+    /// getting the tab it is to show isn't it: it shows with that.
+    pub fn picked_worktree(&self) -> Option<&WorktreeRef> {
+        let worktree = (self.pending(&Record::Selection))
+            .filter_map(|q| match &q.action {
+                LayoutAction::SelectWorktree { worktree, .. } => Some(worktree),
+                _ => None,
+            })
+            .last()?;
+        let placing = (self.pending(&Record::Worktree(worktree.clone())))
+            .filter(|q| changes_selection(&q.action))
+            .last()
+            .is_some_and(|q| !selects(&q.action));
+        (!placing).then_some(worktree)
+    }
+
+    /// What of `record` is on its way or waits, in the order asked for.
+    fn pending<'a>(&'a self, record: &'a Record) -> impl Iterator<Item = &'a Queued> {
+        (self.sent.values())
+            .filter_map(move |(r, q)| (r == record).then_some(q))
+            .chain(self.queued.get(record).into_iter().flatten())
+    }
+
+    /// Whether the action `id` on its way changes what is shown.
+    pub fn moves_selection(&self, id: ActionId) -> bool {
+        (self.sent.get(&id)).is_some_and(|(_, q)| changes_selection(&q.action))
+    }
+
     /// A pane and its worktree can be selected in separate records.
     /// Until both settle, the window may show an intermediate selection.
     pub fn selecting(&self) -> bool {
@@ -671,10 +744,7 @@ impl LayoutOps {
             }
         }
         let queue = self.queued.entry(record(&queued.action)).or_default();
-        let same = |q: &Queued| {
-            std::mem::discriminant(&q.action) == std::mem::discriminant(&queued.action)
-        };
-        if selects(&queued.action) && queue.back().is_some_and(same) {
+        if (queue.back()).is_some_and(|q| replaces(&queued.action, &q.action)) {
             queue.pop_back();
         }
         queue.push_back(queued);
@@ -805,14 +875,10 @@ impl LayoutOps {
         }
     }
 
-    /// Whether a newer selection of the same kind waits behind `sent`.
+    /// Whether a newer selection that replaces `sent` waits behind it.
     fn superseded(&self, record: &Record, sent: &Queued) -> bool {
-        let kind = std::mem::discriminant(&sent.action);
-        selects(&sent.action)
-            && self
-                .queued
-                .get(record)
-                .is_some_and(|q| q.iter().any(|q| std::mem::discriminant(&q.action) == kind))
+        (self.queued.get(record))
+            .is_some_and(|q| q.iter().any(|q| replaces(&q.action, &sent.action)))
     }
 }
 
@@ -1388,6 +1454,69 @@ mod tests {
         };
         ops.acked(sent[0].0, &refused);
         assert_eq!(ops.selecting_pane(&wt("/a")), None);
+    }
+
+    #[test]
+    fn a_tab_keeps_the_pane_picked_in_it_when_another_tabs_is_picked() {
+        let mut ops = LayoutOps::default();
+        let windows: &[(u8, &[(u8, Binding)])] =
+            &[(1, &[(1, agent(1)), (2, agent(2))]), (2, &[(3, agent(3))])];
+        let a = layout("/a", 1, windows, 2);
+        let v = view(vec![a.clone()], None);
+        let pick = |window: u8, pane: u8| LayoutAction::SelectPane {
+            target: target(&wt("/a")),
+            window: id::<_>(window),
+            pane: id::<_>(pane),
+        };
+        ops.push(select_tab("/a", 1));
+        ops.ready(&v, |_| Readiness::Ready);
+        ops.push(pick(1, 2));
+        ops.push(pick(2, 3));
+        ops.push(select_tab("/a", 1));
+        let shown = ops.picked(&a);
+        assert_eq!(shown.active, Some(id::<_>(1)));
+        assert_eq!(shown.window(id(1)).unwrap().selected, id(2));
+        assert_eq!(ops.picked_view(&v).layouts[&wt("/a")], *shown);
+    }
+
+    #[test]
+    fn a_picked_tab_and_worktree_show_until_chasmd_answers() {
+        let mut ops = LayoutOps::default();
+        let a = layout("/a", 1, &[(1, &[(1, agent(1))]), (2, &[(2, agent(2))])], 1);
+        let v = view(vec![a.clone()], None);
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        ops.push(select_tab("/a", 2));
+        let sent = ops.ready(&v, |_| Readiness::Ready);
+        assert_eq!(ops.picked(&a).active, Some(id::<_>(2)));
+        // The newest wins, and one that is gone picks nothing.
+        ops.push(select_tab("/a", 1));
+        assert_eq!(ops.picked(&a).active, Some(id::<_>(1)));
+        ops.push(select_tab("/a", 9));
+        assert_eq!(ops.picked(&a).active, Some(id::<_>(2)));
+        ops.acked(sent[0].0, &done);
+        assert_eq!(ops.picked(&a).active, a.active);
+
+        // A worktree still getting an agent's tab shows once it has it.
+        let mut ops = LayoutOps::default();
+        ops.push(LayoutAction::OpenAgent {
+            target: target(&wt("/a")),
+            session: session(3),
+        });
+        ops.push(LayoutAction::SelectWorktree {
+            worktree: wt("/a"),
+            base_rev: None,
+        });
+        assert_eq!(ops.picked_worktree(), None);
+        let sent = ops.ready(&v, |_| Readiness::Ready);
+        assert_eq!(ops.picked_worktree(), None);
+        assert!(ops.moves_selection(sent[0].0));
+        ops.acked(sent[0].0, &done);
+        assert_eq!(ops.picked_worktree(), Some(&wt("/a")));
+        ops.acked(sent[1].0, &done);
+        assert_eq!(ops.picked_worktree(), None);
     }
 
     #[test]

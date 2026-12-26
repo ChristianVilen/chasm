@@ -589,7 +589,9 @@ impl Shell {
             return;
         };
         let layout = match self.hub.read(cx).view(&self.workspace) {
-            Some((View::Workspace(view), true)) => view.layouts.get(&worktree).cloned(),
+            Some((View::Workspace(view), true)) => {
+                (view.layouts.get(&worktree)).map(|l| self.ops.picked(l).into_owned())
+            }
             _ => return,
         };
         let Some(layout) = layout else {

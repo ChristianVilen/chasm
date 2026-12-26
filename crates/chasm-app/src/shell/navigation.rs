@@ -127,6 +127,19 @@ impl Shell {
         }
     }
 
+    /// Notes what the user picked, which shows already: Back can follow it
+    /// before chasmd answers.
+    pub(super) fn note_pick(&self) {
+        if self.workspace_loaded
+            && self.loaded
+            && self.loose.is_none()
+            && !self.switch_pending()
+            && self.pending_jump.is_none()
+        {
+            self.observe_visit(false);
+        }
+    }
+
     /// Notes the visit to what shows, chasmd having confirmed it or not.
     pub(super) fn observe_visit(&self, loose: bool) {
         if self.active_host {

@@ -857,7 +857,7 @@ impl<'a> FocusModel<'a> {
     /// none marked as in no tab.
     pub fn build(
         model: &'a SidebarModel,
-        view: Option<&'a WorkspaceView>,
+        view: Option<&WorkspaceView>,
         shown: Presentation,
     ) -> Self {
         let none = Gone::default();

@@ -478,8 +478,9 @@ mod tests {
             assert_eq!((told.len(), told.last()), (seq + 1, Some(&focus)));
         }
         // A removed worktree is left for another, with nowhere in between.
-        let told = select(7, Some(("p", "/code/chasm__gone")), cx).len();
-        assert_eq!(told, 6);
+        let told = select(7, Some(("p", "/code/chasm__gone")), cx);
+        let left_for = told.last().and_then(|focus| focus.worktree.as_deref());
+        assert_eq!((told.len(), left_for), (7, Some("/code/chasm")));
     }
 
     /// Hands `rows` on as the next of the index's changes.

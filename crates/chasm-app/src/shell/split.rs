@@ -1054,11 +1054,8 @@ impl Shell {
             },
             cx,
         );
-        self.workspace_changed(cx);
-        // This pick is already visible. Back can follow it before chasmd
-        // acknowledges the selection.
-        if !selected && !self.switch_pending() {
-            self.observe_visit(false);
+        if !selected {
+            self.note_pick();
         }
     }
 

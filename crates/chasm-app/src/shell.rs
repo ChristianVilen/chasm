@@ -486,12 +486,12 @@ pub struct Shell {
     loaded: bool,
     /// The `Workspace` view arrived at least once.
     workspace_loaded: bool,
-    /// chasmd's selected worktree.
+    /// The selected worktree as shown: one picked shows before chasmd has
+    /// the pick.
     worktree: Option<WorktreeRef>,
-    /// Its active tab's selected pane, as chasmd has it.
-    recorded: Option<Place>,
-    /// Its active tab's selected pane as shown: a pane picked in it
-    /// shows before chasmd has the pick.
+    /// chasmd's selected worktree, and its active tab's selected pane.
+    recorded: (Option<WorktreeRef>, Option<Place>),
+    /// The shown worktree's active tab's selected pane, as shown.
     place: Option<Place>,
     /// Its active tab.
     tab: Option<split::Tab>,
@@ -1152,7 +1152,7 @@ impl Shell {
             loaded: false,
             workspace_loaded: false,
             worktree: None,
-            recorded: None,
+            recorded: (None, None),
             place: None,
             tab: None,
             slots: HashMap::new(),
@@ -1957,44 +1957,46 @@ impl Shell {
             self.previous_profile = std::mem::replace(&mut self.profile, view.profile.clone());
             self.model = self.scoped(None);
         }
-        let mut worktree = workspace::selected_worktree(view).cloned();
-        let mut recorded = workspace::selected_place(view);
+        let mut recorded = (
+            workspace::selected_worktree(view).cloned(),
+            workspace::selected_place(view),
+        );
         // A selection in a project another profile took since isn't shown.
-        if let Some(w) = &worktree
+        if let Some(w) = &recorded.0
             && !self.in_scope(&w.project)
         {
-            worktree = None;
-            recorded = None;
+            recorded = (None, None);
         }
         // One removed since, or by another process, isn't a place: chasmd
         // never forgets a removed worktree's selection or layout.
-        let stale = worktree
+        let stale = (recorded.0)
             .clone()
             .filter(|w| self.loaded && workspace::gone(&self.model, w));
         if stale.is_some() {
-            worktree = None;
-            recorded = None;
+            recorded = (None, None);
         }
-        let mut place = recorded.clone();
-        let mut tab = worktree.as_ref().and_then(|w| {
-            let layout = view.layouts.get(w)?;
+        // What the user picked shows at once, not once chasmd's record of
+        // it comes back.
+        let picked = (self.ops.picked_worktree())
+            .filter(|w| self.in_scope(&w.project) && !workspace::gone(&self.model, w))
+            .cloned();
+        let worktree = picked.or_else(|| recorded.0.clone());
+        let tab = worktree.as_ref().and_then(|w| {
+            let layout = self.ops.picked(view.layouts.get(w)?);
             Some(split::Tab {
                 worktree: w.clone(),
                 rev: layout.rev,
                 window: layout.window(layout.active?)?.clone(),
             })
         });
-        // A pane picked in the tab on screen shows picked at once, not
-        // once chasmd's record of it comes back.
-        if let (Some(tab), Some(place)) = (&mut tab, &mut place)
-            && let Some((window, pane)) = self.ops.selecting_pane(&tab.worktree)
-            && tab.window.id == window
-            && let Some(binding) = tab.window.root.binding(pane)
-        {
-            place.pane = pane;
-            place.shows = binding.into();
-            tab.window.selected = pane;
-        }
+        let place = tab.as_ref().and_then(|tab| {
+            Some(Place {
+                worktree: tab.worktree.clone(),
+                window: tab.window.id,
+                pane: tab.window.selected,
+                shows: tab.window.root.binding(tab.window.selected)?.into(),
+            })
+        });
         // The stored folds and text size, first; then another's, unless
         // the app's own are on their way. An unchanged `ui_state` leaves
         // those the app couldn't store in it.
@@ -2112,7 +2114,7 @@ impl Shell {
         });
         // Only chasmd moving on, not a pick of the app's showing or
         // giving way, takes the main area back from a loose selection.
-        let moved = worktree != self.worktree || recorded != self.recorded;
+        let moved = recorded != self.recorded;
         let left = worktree != self.worktree;
         if reprofiled {
             self.left_profile(cx);
@@ -2158,7 +2160,7 @@ impl Shell {
         if moved
             && !reprofiled
             && self.workspace_loaded
-            && let Some(w) = &worktree
+            && let Some(w) = &recorded.0
         {
             self.unfold(&w.project);
         }
@@ -2288,11 +2290,15 @@ impl Shell {
         if workspace::changes_selection(&action) {
             self.cancel_navigation();
         }
+        let picks = workspace::selects(&action);
         match self.opens_terminal(&action, cx) {
             Some(opens) => self.ops.push_opening(action, opens),
             None => self.ops.push_with_intent(action, intent),
         }
         self.send_layout(cx);
+        if picks {
+            self.workspace_changed(cx);
+        }
     }
 
     /// Asks for a layout edit against revision `rev` of its record, which
@@ -2314,8 +2320,12 @@ impl Shell {
         self.notice = None;
         self.cancel_navigation();
         self.opens_terminal(&action, cx);
+        let picks = workspace::selects(&action);
         self.ops.push_showing(action, selection);
         self.send_layout(cx);
+        if picks {
+            self.workspace_changed(cx);
+        }
     }
 
     /// Sends the layout edits that can go now, against the current view.
@@ -2364,6 +2374,7 @@ impl Shell {
             return;
         }
         self.select_worktree_showing(worktree, None, cx);
+        self.note_pick();
     }
 
     /// Selects `worktree` to bring `shows` into view; if chasmd no longer
@@ -2464,6 +2475,7 @@ impl Shell {
                 return;
             }
             self.show_place(place, Some(selection), cx);
+            self.note_pick();
             return;
         }
         // A side chat shows beside its parent, as chasmd places it. One
@@ -2661,6 +2673,7 @@ impl Shell {
                     self.focus_selected = true;
                 }
                 self.layout(LayoutAction::SelectTab { target, window: id }, cx);
+                self.note_pick();
                 cx.notify();
             }
             TabEvent::Close(id, panes) => {
@@ -3972,11 +3985,7 @@ impl Shell {
             self.dismissed_worktree_forms.remove(&acked.id)
         };
         let before_loose = self.loose_after.contains(&acked.id);
-        let picking = |this: &Self| {
-            let tab = this.tab.as_ref()?;
-            this.ops.selecting_pane(&tab.worktree)
-        };
-        let picked = picking(self);
+        let picked = self.ops.moves_selection(acked.id);
         let outcome = self.ops.acked(acked.id, &acked.result);
         if before_loose {
             self.loose_after.retain(|id| *id != acked.id);
@@ -3988,7 +3997,7 @@ impl Shell {
         }
         // A pick shown before chasmd had it gives way to chasmd's record,
         // which may have moved on since, or never taken it.
-        if picking(self) != picked {
+        if picked {
             self.workspace_changed(cx);
         }
         if let Some(outcome) = outcome {
@@ -5509,7 +5518,8 @@ impl Shell {
             Some((View::Workspace(view), _)) => view
                 .layouts
                 .get(worktree)
-                .map(|layout| workspace::tabs(layout, &self.model, |id| self.mark(id))),
+                .map(|layout| self.ops.picked(layout))
+                .map(|layout| workspace::tabs(&layout, &self.model, |id| self.mark(id))),
             _ => None,
         };
         let renaming = self

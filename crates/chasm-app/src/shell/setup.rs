@@ -1319,7 +1319,10 @@ mod tests {
             matches!(a, Action::Layout(chasm_protocol::layout::LayoutAction::SelectWorktree { worktree, .. })
                 if worktree.path == "/repo")
         });
-        assert!(went.is_some());
+        let (went, _) = went.expect("went back");
+        // chasmd keeps the selection there, for a second try.
+        let reason = Rejection::NotFound {};
+        ack(cx, went, ActResult::Rejected { reason });
         // Refused, as when the files came first, nothing is said to have
         // stopped.
         click(cx, "setup-cancel");

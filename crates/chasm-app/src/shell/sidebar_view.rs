@@ -695,9 +695,10 @@ impl Shell {
     pub(super) fn focus_model<'a>(&'a self, cx: &'a App) -> FocusModel<'a> {
         let busy = self.busy_worktrees(cx);
         let view = match self.hub.read(cx).view(&self.workspace) {
-            Some((View::Workspace(view), _)) => Some(view),
+            Some((View::Workspace(view), _)) => Some(self.ops.picked_view(view)),
             _ => None,
         };
+        let view = view.as_deref();
         let shown = Presentation {
             folds: Some(&self.folds),
             selected: self.shown_worktree(),

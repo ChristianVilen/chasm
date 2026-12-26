@@ -1517,3 +1517,78 @@ fn what_is_typed_for_a_popup_shell_is_its_own(cx: &mut TestAppContext) {
     type_and_paste(cx);
     assert_eq!(composer_text(&shell, cx), "");
 }
+
+/// Terminal 3 running in a tab beside the chat's, which shows with the
+/// keys in its composer.
+fn chat_beside_terminal(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    use crate::sidebar::model::tests::terminal;
+    let (shell, cx) = ready_chat(cx);
+    let mut row = terminal(3, "p", "/repo", chasm_protocol::TerminalKind::Shell);
+    if let Row::Terminal(row) = &mut row {
+        row.id = id(3);
+        row.lifecycle = chasm_protocol::TerminalLifecycle::Running {};
+    }
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, false, 2, vec![row]), cx);
+    });
+    let mut layout = with_terminal(false);
+    layout.select_window(id(10)).unwrap();
+    workspace(cx, layout);
+    (shell, cx)
+}
+
+#[gpui::test]
+fn a_picked_tab_has_the_keys_before_chasmd_answers(cx: &mut TestAppContext) {
+    let (shell, cx) = chat_beside_terminal(cx);
+    let terminal = |s: &Shell, w: &Window, cx: &App| {
+        (s.terminals.get(&id::<TerminalId>(3)))
+            .is_some_and(|t| t.pane.focus_handle(cx).is_focused(w))
+    };
+    let picks: [fn(&mut Shell, &mut Window, &mut Context<Shell>); 2] = [
+        // Its row in the sidebar, and its tab.
+        |s, _, cx| s.show(Selection::Terminal(id(3)), cx),
+        |s, w, cx| s.tab_event(TabEvent::Select(id(20)), w, cx),
+    ];
+    for pick in picks {
+        shell.update_in(cx, pick);
+        cx.run_until_parked();
+        type_and_paste(cx);
+        shell.update_in(cx, |s, w, cx| {
+            assert_eq!(s.selected(), Some(Selection::Terminal(id(3))));
+            assert!(terminal(s, w, cx));
+        });
+        let draft = shell.read_with(cx, |s, cx| {
+            let actions = s.actions.read(cx);
+            actions.draft(id(2)).map(|d| d.text().to_owned())
+        });
+        assert_eq!(draft.unwrap_or_default(), "");
+
+        // Refused, the chat is back with the keys.
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let sent = hub.read_with(cx, |hub, _| hub.acted().to_vec());
+        for (action, _) in sent {
+            ack(
+                cx,
+                action,
+                ActResult::Rejected {
+                    reason: Rejection::NotFound {},
+                },
+            );
+        }
+        cx.run_until_parked();
+        shell.update(cx, |s, cx| {
+            // A row whose place is gone shows its terminal by itself.
+            s.leave_loose(cx);
+            assert_eq!(
+                s.place.as_ref().map(|p| p.shows),
+                Some(Selection::Agent(id(2)))
+            );
+        });
+        cx.run_until_parked();
+        assert!(!shell.update_in(cx, |s, w, cx| terminal(s, w, cx)));
+    }
+    cx.simulate_input("hi");
+    assert_eq!(composer_text(&shell, cx), "hi");
+}

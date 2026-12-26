@@ -290,8 +290,9 @@ pub struct TerminalPane {
     _blink: Option<Task<()>>,
     keyboard: Keyboard,
     pending_paste: Option<paste::Pending>,
-    /// What was typed for a new terminal, from when it was asked for until
-    /// it first takes input.
+    /// What was typed before the terminal first takes input: for a new
+    /// one from when it was asked for, for one on a server from when it is
+    /// opened here.
     ahead: Option<paste::Ahead>,
     /// It takes the keys without being on screen, so it has no size.
     offstage: bool,
@@ -365,15 +366,11 @@ impl TerminalPane {
     ) -> Result<Self, String> {
         let (wake, pump) = pump(cx);
         let viewer = endpoint.attach(terminal, run, wake)?;
-        Ok(Self::with_viewer(
-            endpoint,
-            terminal,
-            run,
-            Some(viewer),
-            pump,
-            window,
-            cx,
-        ))
+        // A viewer here takes input before it is attached.
+        let ahead = endpoint.is_remote().then(paste::Ahead::default);
+        let mut pane = Self::with_viewer(endpoint, terminal, run, Some(viewer), pump, window, cx);
+        pane.ahead = ahead;
+        Ok(pane)
     }
 
     /// Mounts a remote terminal directly in suspended state without opening or

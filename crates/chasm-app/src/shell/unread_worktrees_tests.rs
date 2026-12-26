@@ -198,7 +198,7 @@ fn a_worktree_removed_while_connected_is_left(cx: &mut TestAppContext) {
         path: "/branch".into(),
     });
     index_delta(cx, 1, vec![gone]);
-    assert_eq!(shown(&shell, cx), (None, false));
+    assert_eq!(shown(&shell, cx), (Some(at("p", "/p")), false));
     assert_eq!(selects(cx, 0), [at("p", "/p")]);
 }
 
