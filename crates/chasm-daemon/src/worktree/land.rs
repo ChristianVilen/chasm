@@ -178,9 +178,6 @@ impl<'a> Hold<'a> {
         let mut queues = ops.merges.lock().unwrap();
         let queue = queues.entry(key.clone()).or_default();
         let ahead = queue.len();
-        if ahead > 0 && self.wait.is_none() {
-            return Err(rejected(Rejection::WorktreeBusy {}));
-        }
         queue.push_back(self.action);
         self.target = Some(key.clone());
         board::asked(self.shared, &key, queue, asked);
@@ -190,15 +187,16 @@ impl<'a> Hold<'a> {
         }
 
         self.release();
-        let conn = self.wait.expect("only a waiting merge queues");
-        conn.push_global(ServerMsg::MergeWaiting {
-            action_id: self.action,
-            into: into.to_owned(),
-            ahead,
-        });
+        if let Some(conn) = self.wait {
+            conn.push_global(ServerMsg::MergeWaiting {
+                action_id: self.action,
+                into: into.to_owned(),
+                ahead,
+            });
+        }
         let mut queues = ops.merges.lock().unwrap();
         loop {
-            if conn.is_closed() {
+            if self.wait.is_some_and(Conn::is_closed) {
                 self.canceled = true;
                 return Err(check_failed("merge canceled while waiting".into(), None));
             }

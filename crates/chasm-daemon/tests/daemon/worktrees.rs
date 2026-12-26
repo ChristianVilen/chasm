@@ -3548,7 +3548,7 @@ const GATED_MERGE: &str = r#"pre_merge:
 
 /// A merge holds its worktree and its base's checkout while it runs: the
 /// same action sent again waits for it, and neither checkout can be
-/// rebased or merged meanwhile. Its result is kept, and the Index shows
+/// rebased meanwhile. Its result is kept, and the Index shows
 /// the base moved when it is acknowledged.
 #[test]
 fn a_merge_runs_once_and_holds_both_checkouts() {
@@ -3556,7 +3556,6 @@ fn a_merge_runs_once_and_holds_both_checkouts() {
     let mut app = App::new(&fx.live);
     let index = app.subscribe(Topic::Index {});
     created(&app.act(fx.create("held", false)));
-    created(&app.act(fx.create("other", false)));
     let wt = fx.path("held");
     fs::write(wt.join("new"), "new\n").unwrap();
     git(&wt, &["add", "new"]);
@@ -3587,11 +3586,6 @@ fn a_merge_runs_once_and_holds_both_checkouts() {
         path: fx.root.to_string_lossy().into_owned(),
     };
     assert_eq!(other.act(rebase(main.clone())), busy);
-    assert_eq!(
-        other.act(merge_into_base(fx.worktree("other"))),
-        busy,
-        "its base is held"
-    );
 
     fs::write(fx.dir.join("release"), "").unwrap();
     let result = app.ack(id);
@@ -3974,6 +3968,67 @@ fn a_merge_the_app_asked_for_outlives_its_connection() {
     drop(app);
     std::thread::sleep(Duration::from_millis(500));
     fs::write(fx.dir.join("release"), "").unwrap();
+    wait_until("it to land", || {
+        git(&fx.root, &["log", "-1", "--format=%s", "main"]) == "next"
+    });
+}
+
+/// A merge the app asks for while another into the same branch runs waits
+/// its turn. The connection's other actions go on, its worktree isn't held
+/// meanwhile, and at its turn it merges what is there then, onto what the
+/// first left.
+#[test]
+fn a_merge_the_app_asked_for_waits_its_turn() {
+    let fx = Fixture::with_config(60_000, GATED_MERGE);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    two_to_merge(&fx, &mut app);
+    let first = chasm_client::new_action_id();
+    app.client
+        .act_with_id(first, merge_into_base(fx.worktree("one")));
+    wait_for_pid("the hook", &fx.dir.join("merge.pid"));
+    let queued = chasm_client::new_action_id();
+    app.client
+        .act_with_id(queued, merge_into_base(fx.worktree("next")));
+    app.wait("it queues", |app| {
+        matches!(merge_row(app, index, "next"),
+            Some(chasm_protocol::MergeState::Queued { ahead }) if ahead == ["one"])
+    });
+
+    let rebased = app.act(rebase(fx.worktree("next")));
+    assert!(matches!(rebased, ActResult::Done { .. }), "{rebased:?}");
+    commit_file(&fx.path("next"), "late", "x\n");
+
+    fs::write(fx.dir.join("release"), "").unwrap();
+    let [first, queued] = app.acks([first, queued]);
+    assert!(!was_rebased(first));
+    assert!(was_rebased(queued));
+    let landed = git(&fx.root, &["log", "-3", "--format=%s", "main"]);
+    assert_eq!(landed, "late\nnext\none");
+}
+
+/// A merge the app asked for keeps its place without the app.
+#[test]
+fn a_queued_merge_the_app_asked_for_outlives_its_connection() {
+    let fx = Fixture::with_config(60_000, GATED_MERGE);
+    let mut observer = App::with_kind(&fx.live, ClientKind::Ctl);
+    let index = observer.subscribe(Topic::Index {});
+    two_to_merge(&fx, &mut observer);
+    let (mut first, first_id) = cli_merge(&fx, "one", None, false);
+    wait_for_pid("the hook", &fx.dir.join("merge.pid"));
+    let app = App::new(&fx.live);
+    app.client.act(merge_into_base(fx.worktree("next")));
+    let queued = |app: &App| {
+        matches!(
+            merge_row(app, index, "next"),
+            Some(chasm_protocol::MergeState::Queued { .. })
+        )
+    };
+    observer.wait("it queues", queued);
+    drop(app);
+    std::thread::sleep(Duration::from_millis(500));
+    fs::write(fx.dir.join("release"), "").unwrap();
+    done(&first.ack(first_id));
     wait_until("it to land", || {
         git(&fx.root, &["log", "-1", "--format=%s", "main"]) == "next"
     });
