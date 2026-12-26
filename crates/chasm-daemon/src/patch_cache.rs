@@ -7,7 +7,9 @@
 //! [`crate::watch::Watches::stamp`] taken before git ran: a change to the
 //! files, the index or the branches moves the count, and a patch asked
 //! after it reads the scope again. A change made while git ran moves it
-//! too, so what was read is never kept as current past it.
+//! too, so what was read is never kept as current past it. The branch's
+//! changes are kept under the main branch the config names as well, which
+//! can change with the count as it was.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -38,6 +40,9 @@ pub(crate) type File = (String, Option<String>);
 pub(crate) struct Read {
     /// The worktree's change count when it was read.
     pub stamp: u64,
+    /// The main branch the worktree's config named before it was read, for
+    /// the branch's changes, whose base can come from it.
+    pub main: Option<String>,
     /// The scope ends at a checkpoint or a commit, not at the files now:
     /// what it holds can't change, whatever the count.
     pub ended: bool,

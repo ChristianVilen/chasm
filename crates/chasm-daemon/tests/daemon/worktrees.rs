@@ -466,10 +466,11 @@ fn nested_worktree_stats_and_branch_changes_exclude_the_base_branch() {
         };
         patch
     };
-    assert!(matches!(
-        patch(&mut app),
-        chasm_protocol::FilePatch::Hunks { .. }
-    ));
+    let broken = patch(&mut app);
+    assert!(
+        matches!(broken, chasm_protocol::FilePatch::Hunks { .. }),
+        "{broken:?}"
+    );
     fs::write(&config, "worktree: {main_branch: main}\n").unwrap();
     assert_eq!(patch(&mut app), chasm_protocol::FilePatch::Unchanged {});
 }

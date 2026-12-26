@@ -774,6 +774,45 @@ fn a_branch_read_before_follows_its_base() {
     assert_eq!(from(&mut repo, &wt), ("trunk".into(), init, 2));
 }
 
+/// chasm's own settings name the main branch too, and no change to a
+/// worktree tells of them.
+#[test]
+fn a_files_patch_follows_the_main_branch_the_settings_name() {
+    let (mut repo, wt) = Repo::new(&[]);
+    commit(&wt, "first", "1\n", "first");
+    git(&repo.root, &["branch", "trunk", "feature"]);
+    commit(&wt, "second", "2\n", "second");
+    repo.settled(&wt);
+    let paths = |repo: &mut Repo| -> Vec<String> {
+        let changes = repo.changes(&wt, ChangeScope::Branch {});
+        changes.files.into_iter().map(|f| f.path).collect()
+    };
+    assert_eq!(paths(&mut repo), ["first", "second"]);
+    assert_eq!(repo.lines(&wt, ChangeScope::Branch {}, "first"), ["+1"]);
+
+    repo.live
+        .env
+        .write_config("worktree: { main_branch: trunk }\n");
+    wait_until("the changes since trunk", || paths(&mut repo) == ["second"]);
+    let worktree = repo.at(&wt);
+    let patch = repo.app.fetch(FetchReq::ChangedFile {
+        worktree,
+        scope: ChangeScope::Branch {},
+        path: "first".into(),
+        old_path: None,
+        ignore_whitespace: false,
+    });
+    assert!(
+        matches!(
+            patch,
+            Ok(FetchBody::ChangedFile {
+                patch: FilePatch::Unchanged {}
+            })
+        ),
+        "{patch:?}"
+    );
+}
+
 /// Commits of two sessions' turns and of the user between them, before and
 /// after they are rebased and amended.
 #[test]

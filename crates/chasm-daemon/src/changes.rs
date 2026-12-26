@@ -367,7 +367,8 @@ fn file_patch(patch: Patch) -> FilePatch {
 
 /// The patch of the file at `path` as [`crate::patch_cache`] has it,
 /// reading the whole scope's diff first if it has none read since the
-/// worktree's files last changed. `None` when the file is to be read
+/// worktree's files last changed, or its config named another main branch
+/// then. `None` when the file is to be read
 /// alone: the scope is too large to keep, its path is one git quotes, or
 /// the worktree can't be watched.
 fn cached_patch(
@@ -390,7 +391,17 @@ fn cached_patch(
         ignore_whitespace,
     });
     let mut read = slot.read.lock().unwrap();
-    if read.as_ref().is_none_or(|r| !r.ended && r.stamp != stamp) {
+    // Read each time, as in [`target`]: the watch may tell of a change to
+    // the project's config late, and tells of none to chasm's settings.
+    // A config that can't be read names no base to keep a diff under.
+    let main = match scope {
+        ChangeScope::Branch {} => chasm_worktree::config::landing(tools, &top)
+            .ok()
+            .map(|config| config.main_branch),
+        _ => Some(None),
+    };
+    let current = |r: &Read| r.ended || (r.stamp == stamp && main.as_ref() == Some(&r.main));
+    if !read.as_ref().is_some_and(current) {
         let (catalog, at) = checkout(shared, worktree, deadline)?;
         let dir = catalog.worktrees[at].path.clone();
         let steps = shared.steps.count(&dir);
@@ -411,15 +422,16 @@ fn cached_patch(
         })?;
         // A temporary target lookup failure can clear without a watch
         // event. Serve this patch but never reuse the fallback diff.
-        if fallback {
+        let (Some(main), false) = (main, fallback) else {
             return Ok(file
                 .and_then(|(path, old)| diff.as_ref()?.patch(path, old))
                 .map(file_patch));
-        }
+        };
         slot.keep(
             &mut read,
             Read {
                 stamp,
+                main,
                 ended,
                 diff,
                 cut: HashMap::new(),
